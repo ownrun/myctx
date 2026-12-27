@@ -10,13 +10,13 @@ use crate::components::{CommandPalette, ShortcutsModal};
 use crate::pages::circles::{CirclesCoordinator, CirclesView};
 use crate::pages::documents::{DocumentReaderView, DocumentsView};
 use crate::pages::feed::{FeedRouteParams, FeedView};
-use crate::pages::files::{FilePageView, FilesView};
+use crate::pages::files::{FilePageView, FilesFilter, FilesView};
 use crate::pages::question::QuestionView;
 use crate::pages::settings::SettingsView;
 use crate::pages::shared::SharedView;
 use crate::pages::trash::TrashView;
 use crate::routes::{
-    CircleRouteTarget, ConsoleRoute, DocPanel, FeedStatusFilter, FileKindFilter, FlashMessage,
+    CircleRouteTarget, ConsoleRoute, DocPanel, FeedStatusFilter, FlashMessage,
     HistoryMode, SettingsRoute,
 };
 use crate::ui::EmptyState;
@@ -90,21 +90,8 @@ pub(super) fn SignedInRouteView(
     })
     .into();
 
-    let files_kind: Signal<FileKindFilter> = Memo::new(move |_| match state.route.get() {
-        ConsoleRoute::Files { kind, .. } => kind,
-        _ => FileKindFilter::ALL,
-    })
-    .into();
-    let files_space: Signal<Option<SpaceName>> = Memo::new(move |_| match state.route.get() {
-        ConsoleRoute::Files { space, .. } => space,
-        _ => None,
-    })
-    .into();
-    let files_query: Signal<Option<String>> = Memo::new(move |_| match state.route.get() {
-        ConsoleRoute::Files { query, .. } => query,
-        _ => None,
-    })
-    .into();
+    let files_filter: Signal<FilesFilter> =
+        Memo::new(move |_| FilesFilter::from_route(state.route.get())).into();
 
     let feed_source_id: Signal<Option<SourceUuid>> = Memo::new(move |_| match state.route.get() {
         ConsoleRoute::Feed { source, .. } => source,
@@ -221,6 +208,7 @@ pub(super) fn SignedInRouteView(
                             can_import_email=can_import
                             uploads=session.uploads.clone()
                             allowed_spaces=allowed_spaces
+                            home=session.target_space.clone()
                             route_subview=doc_subview
                             previous_doc=prev_doc_sig
                             on_open_related_doc=Callback::new(
@@ -294,13 +282,14 @@ pub(super) fn SignedInRouteView(
                 ActivePage::Files => view! {
                     <FilesView
                         api=api
-                        kind=files_kind
-                        space=files_space
-                        query=files_query
+                        filter=files_filter
                         overview=overview_ok
                         uploads=session.uploads.clone()
+                        user_id=session.user_id
+                        home=session.target_space.clone()
+                        spaces=allowed_spaces
                         on_update_route=update_route_cb
-                        on_open_doc=move |id| state.navigate(ConsoleRoute::document(id))
+                        on_navigate
                         on_flash=app_on_flash
                         on_auth_err=move |err| state.handle_auth_error(err)
                     />

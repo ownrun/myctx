@@ -4,8 +4,11 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{RecordUuid, ShortDescription, UploadFilename, UploadUuid, UserId};
+use myctx_types::{
+    RecordUuid, ShortDescription, SpaceName, UploadFilename, UploadUuid, UserId,
+};
 use myctx_wire::auth::UploadCapabilitiesView;
+use myctx_wire::content::UploadedFileView;
 
 use super::model::{
     ActiveFileMeta, ActiveUploadKind, PendingChoiceMeta, ReplaceTarget, UploadAbortReason, UploadUiState,
@@ -24,12 +27,33 @@ use crate::api::upload::{
     save_stored_session, slice_part_range,
 };
 use crate::api::{ApiClientError, ConsoleApi};
+use crate::components::{Place, PlaceChoice};
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, format_bytes};
 
+fn done_message(target: &UploadTarget, file: &UploadedFileView) -> String {
+    match target {
+        UploadTarget::Replace { .. } => format!("Replaced {}.", file.filename),
+        UploadTarget::New {
+            attach_to: Some(_), ..
+        } => format!("Attached {}.", file.filename),
+        UploadTarget::New { .. } => {
+            let place = Place {
+                space: file.space.clone(),
+                prefix: file.prefix.clone(),
+            };
+            format!("Uploaded {} to {place}.", file.filename)
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
-pub(super) struct UploadController {
-    pub document_id: RecordUuid,
+pub(crate) struct UploadController {
+    /// The document or file whose page this is. Missing for the list of files.
+    pub page: Option<RecordUuid>,
+    /// The document that a new file is attached to.
+    pub document: Signal<Option<(RecordUuid, Place)>>,
+    pub place: PlaceChoice,
     pub upload_mode: AttachmentUploadMode,
     pub can_write: Signal<bool>,
     pub api_store: StoredValue<ConsoleApi>,
@@ -46,8 +70,10 @@ pub(super) struct UploadController {
     pub set_choice_description: WriteSignal<String>,
     pub pending_file_handle: StoredValue<Option<web_sys::File>, LocalStorage>,
     pub active_file_handle: StoredValue<Option<web_sys::File>, LocalStorage>,
-    pub run_tracker: StoredValue<Rc<RefCell<RunTrackerInner>>, LocalStorage>,
+    pub(super) run_tracker: StoredValue<Rc<RefCell<RunTrackerInner>>, LocalStorage>,
     pub pending_replace_target: StoredValue<Option<ReplaceTarget>>,
+    /// The file that was uploaded last, to offer sharing it with the people of its document.
+    pub uploaded: RwSignal<Option<UploadedFileView>>,
     pub on_reload_doc: Callback<()>,
     pub on_flash: Callback<FlashMessage>,
     pub on_auth_err: Callback<ApiClientError>,
@@ -58,10 +84,12 @@ impl UploadController {
         clippy::too_many_arguments,
         reason = "initializes the upload state machine with its owning panel signals and callbacks"
     )]
-    pub(super) fn new(
+    pub(crate) fn new(
         api_store: StoredValue<ConsoleApi>,
         alive: AliveGuard,
-        document_id: RecordUuid,
+        page: Option<RecordUuid>,
+        document: Signal<Option<(RecordUuid, Place)>>,
+        home: SpaceName,
         user_id: UserId,
         can_write: Signal<bool>,
         uploads: UploadCapabilitiesView,
@@ -73,7 +101,7 @@ impl UploadController {
         let upload_mode = resolve_attachment_upload_mode(Some(&uploads));
         let uploads_store = StoredValue::new(uploads);
         let initial_saved = if upload_mode == AttachmentUploadMode::Multipart {
-            list_stored_sessions_for_record(user_id, document_id)
+            list_stored_sessions_for_record(user_id, page)
         } else {
             Vec::new()
         };
@@ -102,7 +130,9 @@ impl UploadController {
         });
 
         Self {
-            document_id,
+            page,
+            document,
+            place: PlaceChoice::new(home),
             upload_mode,
             can_write,
             api_store,
@@ -121,31 +151,32 @@ impl UploadController {
             active_file_handle,
             run_tracker,
             pending_replace_target,
+            uploaded: RwSignal::new(None),
             on_reload_doc,
             on_flash,
             on_auth_err,
         }
     }
 
-    pub(super) fn is_single_shot(self) -> bool {
+    pub(crate) fn is_single_shot(self) -> bool {
         self.upload_mode == AttachmentUploadMode::SingleShot
     }
 
-    pub(super) fn can_upload(self) -> bool {
+    pub(crate) fn can_upload(self) -> bool {
         self.uploads_store.try_get_value().is_some_and(|u| {
             can_upload_attachment(self.can_write.get(), Some(&u))
         })
     }
 
-    pub(super) fn can_upload_untracked(self) -> bool {
+    pub(crate) fn can_upload_untracked(self) -> bool {
         self.uploads_store.try_get_value().is_some_and(|u| {
             can_upload_attachment(self.can_write.get_untracked(), Some(&u))
         })
     }
 
-    pub(super) fn refresh_saved_sessions(self) {
+    pub(crate) fn refresh_saved_sessions(self) {
         let saved = if self.upload_mode == AttachmentUploadMode::Multipart {
-            list_stored_sessions_for_record(self.user_id, self.document_id)
+            list_stored_sessions_for_record(self.user_id, self.page)
         } else {
             Vec::new()
         };
@@ -154,7 +185,7 @@ impl UploadController {
             .try_update(|s| s.saved_sessions = saved);
     }
 
-    pub(super) fn stage_choice(
+    pub(crate) fn stage_choice(
         self,
         file: web_sys::File,
         replace_target: Option<ReplaceTarget>,
@@ -211,12 +242,12 @@ impl UploadController {
             }
             self.pending_file_handle.set_value(Some(file));
             self.set_choice_sensitive.set(saved.target.sensitive());
-            self.set_choice_description.set(saved.description);
-            let replaces = match saved.target {
+            self.set_choice_description.set(saved.description.clone());
+            let replaces = match &saved.target {
                 UploadTarget::Replace { file_id, revision } => Some(ReplaceTarget {
-                    id: file_id,
-                    filename: saved.replace_filename.unwrap_or_default(),
-                    revision,
+                    id: *file_id,
+                    filename: saved.replace_filename.clone().unwrap_or_default(),
+                    revision: *revision,
                 }),
                 UploadTarget::New { .. } => None,
             };
@@ -224,7 +255,7 @@ impl UploadController {
                 filename,
                 size_bytes,
                 replaces,
-                resuming_session_id: Some(saved.upload_id),
+                resumes: Some(saved),
             }));
             return;
         }
@@ -232,11 +263,17 @@ impl UploadController {
         self.pending_file_handle.set_value(Some(file));
         self.set_choice_sensitive.set(false);
         self.set_choice_description.set(String::new());
+        self.place.reset(
+            self.document
+                .get_untracked()
+                .as_ref()
+                .map(|(_, place)| place),
+        );
         self.set_pending_choice.set(Some(PendingChoiceMeta {
             filename,
             size_bytes,
             replaces: replace_target,
-            resuming_session_id: None,
+            resumes: None,
         }));
         self.set_upload_state.update(|s| {
             if s.phase == UploadPhase::Error {
@@ -247,7 +284,7 @@ impl UploadController {
         });
     }
 
-    pub(super) fn confirm_choice(self) {
+    pub(crate) fn confirm_choice(self) {
         let Some(choice) = self.pending_choice.get_untracked() else {
             return;
         };
@@ -256,7 +293,7 @@ impl UploadController {
         }
         let sensitive = self.choice_sensitive.get_untracked();
         let description = self.choice_description.get_untracked();
-        if choice.resuming_session_id.is_none() {
+        if choice.resumes.is_none() {
             let trimmed_desc = description.trim();
             if !trimmed_desc.is_empty()
                 && let Err(err) = ShortDescription::try_truncated(trimmed_desc)
@@ -267,48 +304,65 @@ impl UploadController {
                 return;
             }
         }
+        let replace_filename = choice.replaces.as_ref().map(|file| file.filename.clone());
+        let target = match (&choice.resumes, choice.replaces) {
+            (Some(saved), _) => saved.target.clone(),
+            (None, Some(file)) => UploadTarget::Replace {
+                file_id: file.id,
+                revision: file.revision,
+            },
+            (None, None) => match untrack(|| self.place.chosen()) {
+                Ok(place) => UploadTarget::New {
+                    filename: None,
+                    space: place.space,
+                    prefix: place.prefix,
+                    attach_to: self.document.get_untracked().map(|(id, _)| id),
+                    sensitive,
+                },
+                // The field of the prefix shows what is wrong.
+                Err(_invalid_prefix) => return,
+            },
+        };
         let Some(file) = self.pending_file_handle.try_get_value().flatten() else {
             self.set_pending_choice.set(None);
             return;
         };
         self.pending_file_handle.set_value(None);
         self.set_pending_choice.set(None);
+        self.start(file, target, replace_filename, description, choice.resumes);
+    }
 
-        let replace_filename = choice.replaces.as_ref().map(|file| file.filename.clone());
-        let target = match choice.replaces {
-            Some(file) => UploadTarget::Replace {
-                file_id: file.id,
-                revision: file.revision,
-            },
-            None => UploadTarget::attached(self.document_id, sensitive),
-        };
+    /// Upload it in parts, or in one request if the server has no store for parts.
+    pub(crate) fn start(
+        self,
+        file: web_sys::File,
+        target: UploadTarget,
+        replace_filename: Option<String>,
+        description: String,
+        resumes: Option<StoredMultipartSession>,
+    ) {
         let meta = ActiveFileMeta {
-            filename: choice.filename,
-            size_bytes: choice.size_bytes,
+            filename: file.name(),
+            size_bytes: file.size() as u64,
             last_modified: file.last_modified() as i64,
             mime_type: file.type_(),
             target,
             replace_filename,
             description,
         };
-        let explicit_session = choice.resuming_session_id.and_then(|uid| {
-            load_stored_sessions()
-                .into_iter()
-                .find(|s| s.upload_id == uid)
-        });
         match self.upload_mode {
-            AttachmentUploadMode::Multipart => self.run_multipart(file, meta, explicit_session),
+            AttachmentUploadMode::Multipart => self.run_multipart(file, meta, resumes),
             AttachmentUploadMode::SingleShot => self.run_single_shot(file, meta),
             AttachmentUploadMode::None => {
                 self.set_upload_state.update(|s| {
                     s.phase = UploadPhase::Error;
-                    s.error_text = Some("Attachment uploads are currently disabled.".to_string());
+                    s.error_text = Some("Uploads are currently disabled.".to_string());
                 });
             }
         }
     }
 
-    pub(super) fn pause_upload(self) {
+    pub(crate) fn pause_upload(self) {
         let st = self.upload_state.get_untracked();
         if !st.phase.can_pause(self.is_single_shot()) {
             return;
@@ -332,7 +386,7 @@ impl UploadController {
         });
     }
 
-    pub(super) fn resume_upload(self) {
+    pub(crate) fn resume_upload(self) {
         let state = self.upload_state.get_untracked();
         let Some(meta) = state.active_file else {
             return;
@@ -343,7 +397,7 @@ impl UploadController {
         self.run_multipart(file, meta, state.active_session);
     }
 
-    pub(super) fn cancel_upload(self) {
+    pub(crate) fn cancel_upload(self) {
         let st = self.upload_state.get_untracked();
         if !st.phase.can_cancel() {
             return;
@@ -372,7 +426,7 @@ impl UploadController {
                     return;
                 };
                 let uid = self.user_id;
-                let document_id = self.document_id;
+                let page = self.page;
                 let set_upload_state = self.set_upload_state;
                 let on_auth_err = self.on_auth_err;
                 let on_flash = self.on_flash;
@@ -388,7 +442,7 @@ impl UploadController {
                     match res {
                         Ok(()) => {
                             remove_stored_session(session.upload_id);
-                            let saved = list_stored_sessions_for_record(uid, document_id);
+                            let saved = list_stored_sessions_for_record(uid, page);
                             let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                         }
                         Err(err) => {
@@ -398,7 +452,7 @@ impl UploadController {
                             }
                             if is_completion_abort_conflict(err.status, err.code.as_deref()) {
                                 remove_stored_session(session.upload_id);
-                                let saved = list_stored_sessions_for_record(uid, document_id);
+                                let saved = list_stored_sessions_for_record(uid, page);
                                 let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                                 let _ = on_flash
                                     .try_run(FlashMessage::err(COMPLETION_ABORT_CONFLICT_WARNING));
@@ -407,7 +461,7 @@ impl UploadController {
                             }
                             if err.status == 404 || err.status == 410 {
                                 remove_stored_session(session.upload_id);
-                                let saved = list_stored_sessions_for_record(uid, document_id);
+                                let saved = list_stored_sessions_for_record(uid, page);
                                 let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                                 return;
                             }
@@ -427,7 +481,7 @@ impl UploadController {
         }
 
         let saved = if self.upload_mode == AttachmentUploadMode::Multipart {
-            list_stored_sessions_for_record(self.user_id, self.document_id)
+            list_stored_sessions_for_record(self.user_id, self.page)
         } else {
             Vec::new()
         };
@@ -472,6 +526,7 @@ impl UploadController {
         let active_file_handle = self.active_file_handle;
         let set_upload_state = self.set_upload_state;
         let on_flash = self.on_flash;
+        let uploaded = self.uploaded;
         let on_reload_doc = self.on_reload_doc;
         let on_auth_err = self.on_auth_err;
 
@@ -494,10 +549,8 @@ impl UploadController {
                         let saved = s.saved_sessions.clone();
                         *s = UploadUiState::idle(saved);
                     });
-                    let _ = on_flash.try_run(FlashMessage::ok(format!(
-                        "Attached {}.",
-                        completed.filename
-                    )));
+                    let _ = on_flash.try_run(FlashMessage::ok(done_message(&meta.target, &completed)));
+                    let _ = uploaded.try_set(Some(completed));
                     let _ = on_reload_doc.try_run(());
                 }
                 Err(err) => {
@@ -558,10 +611,11 @@ impl UploadController {
             s.status_note = None;
         });
 
-        let document_id = self.document_id;
+        let page = self.page;
         let set_upload_state = self.set_upload_state;
         let active_file_handle = self.active_file_handle;
         let on_flash = self.on_flash;
+        let uploaded = self.uploaded;
         let on_reload_doc = self.on_reload_doc;
         let on_auth_err = self.on_auth_err;
 
@@ -580,7 +634,7 @@ impl UploadController {
                 if let Some(uid) = clear_session {
                     remove_stored_session(uid);
                 }
-                let saved = list_stored_sessions_for_record(current_uid, document_id);
+                let saved = list_stored_sessions_for_record(current_uid, page);
                 let _ = set_upload_state.try_update(|s| {
                     s.phase = UploadPhase::Error;
                     s.pending_init_action = PendingInitAction::None;
@@ -591,7 +645,7 @@ impl UploadController {
                 });
             };
 
-            let identity = meta.identity(current_uid, document_id);
+            let identity = meta.identity(current_uid, page);
             let mut session = resolve_resumable_session(
                 manual_resume_session,
                 &load_stored_sessions(),
@@ -618,7 +672,7 @@ impl UploadController {
                             run.finish();
                             remove_stored_session(existing.upload_id);
                             let _ = active_file_handle.try_set_value(None);
-                            let saved = list_stored_sessions_for_record(current_uid, document_id);
+                            let saved = list_stored_sessions_for_record(current_uid, page);
                             let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                             let _ = on_flash
                                 .try_run(FlashMessage::ok(format!("Uploaded {}.", meta.filename)));
@@ -635,7 +689,7 @@ impl UploadController {
                             existing.total_parts = st.total_parts;
                             save_stored_session(existing.clone());
                             next_part_number = st.next_part_number;
-                            let saved = list_stored_sessions_for_record(current_uid, document_id);
+                            let saved = list_stored_sessions_for_record(current_uid, page);
                             let resume_note = (next_part_number > 1).then(|| {
                                 format!(
                                     "Resuming from part {} / {}",
@@ -694,7 +748,7 @@ impl UploadController {
                                         let _ = active_file_handle.try_set_value(None);
                                         let saved = list_stored_sessions_for_record(
                                             current_uid,
-                                            document_id,
+                                            page,
                                         );
                                         let _ =
                                             set_upload_state.try_set(UploadUiState::idle(saved));
@@ -765,7 +819,7 @@ impl UploadController {
                             }
                         }
                         let _ = active_file_handle.try_set_value(None);
-                        let saved = list_stored_sessions_for_record(current_uid, document_id);
+                        let saved = list_stored_sessions_for_record(current_uid, page);
                         let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                         run.finish();
                         return;
@@ -845,7 +899,7 @@ impl UploadController {
                                 if deferred == PendingInitAction::Cancel {
                                     let _ = active_file_handle.try_set_value(None);
                                     let saved =
-                                        list_stored_sessions_for_record(current_uid, document_id);
+                                        list_stored_sessions_for_record(current_uid, page);
                                     let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                                 }
                                 return;
@@ -865,7 +919,7 @@ impl UploadController {
                                 replace_filename: meta.replace_filename.clone(),
                                 description: meta.description.trim().to_string(),
                                 upload_id: init_resp.upload_id,
-                                record_id: document_id,
+                                record_id: page,
                                 filename: meta.filename.clone(),
                                 size: meta.size_bytes,
                                 last_modified: meta.last_modified,
@@ -873,7 +927,7 @@ impl UploadController {
                                 total_parts: init_resp.total_parts,
                             };
                             save_stored_session(stored.clone());
-                            let saved = list_stored_sessions_for_record(current_uid, document_id);
+                            let saved = list_stored_sessions_for_record(current_uid, page);
                             next_part_number = 1;
                             let _ = set_upload_state.try_update(|s| {
                                 s.active_session = Some(stored.clone());
@@ -901,7 +955,7 @@ impl UploadController {
                                 {
                                     let _ = active_file_handle.try_set_value(None);
                                     let saved =
-                                        list_stored_sessions_for_record(current_uid, document_id);
+                                        list_stored_sessions_for_record(current_uid, page);
                                     let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                                 }
                                 run.finish();
@@ -1174,12 +1228,11 @@ impl UploadController {
                         }
                         remove_stored_session(active_session.upload_id);
                         let _ = active_file_handle.try_set_value(None);
-                        let saved = list_stored_sessions_for_record(current_uid, document_id);
+                        let saved = list_stored_sessions_for_record(current_uid, page);
                         let _ = set_upload_state.try_set(UploadUiState::idle(saved));
-                        let _ = on_flash.try_run(FlashMessage::ok(format!(
-                            "Attached {}.",
-                            completed.filename
-                        )));
+                        let _ = on_flash
+                            .try_run(FlashMessage::ok(done_message(&meta.target, &completed)));
+                        let _ = uploaded.try_set(Some(completed));
                         let _ = on_reload_doc.try_run(());
                         return;
                     }

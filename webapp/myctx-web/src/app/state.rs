@@ -943,6 +943,7 @@ mod tests {
                 kind: FileKindFilter::of(FileKind::Pdf),
                 space: Some(SpaceName::try_new("family")?),
                 prefix: None,
+                show: crate::routes::FileShow::All,
                 query: Some("receipt".to_string()),
             }),
             ActivePage::Files

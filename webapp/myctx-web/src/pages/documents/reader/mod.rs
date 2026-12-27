@@ -29,6 +29,7 @@ use super::history::{HistoryMode, HistoryPanel};
 use super::relations::RelationsPanel;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::AppOverlayState;
+use crate::components::Place;
 use crate::editor::EditorState;
 use crate::routes::{ConsoleRoute, FeedStatusFilter, FlashMessage};
 use crate::ui::{
@@ -45,6 +46,8 @@ pub fn DocumentReaderView(
     can_import_email: Signal<bool>,
     uploads: UploadCapabilitiesView,
     allowed_spaces: Signal<Vec<SpaceName>>,
+    /// The personal space.
+    home: SpaceName,
     route_subview: Signal<DocSubviewRoute>,
     #[prop(optional)] previous_doc: Option<Signal<Option<(RecordUuid, String)>>>,
     #[prop(optional)] on_open_related_doc: Option<Callback<(RecordUuid, RecordUuid, String)>>,
@@ -60,6 +63,7 @@ pub fn DocumentReaderView(
     let load_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
     let username_store = StoredValue::new(current_username);
+    let home = StoredValue::new(home);
     let uploads_store = StoredValue::new(uploads);
 
     let initial_subview = route_subview.get_untracked();
@@ -739,6 +743,14 @@ pub fn DocumentReaderView(
                                                     <AttachmentsPanel
                                                         api=api_store.get_value()
                                                         document_id=id
+                                                        place=Signal::derive(move || {
+                                                            doc_state.get().and_then(Result::ok).map(|d| Place {
+                                                                space: d.space,
+                                                                prefix: d.prefix,
+                                                            })
+                                                        })
+                                                        home=home.get_value()
+                                                        spaces=allowed_spaces
                                                         user_id=user_id
                                                         files=files_sig
                                                         can_write=can_write_sig

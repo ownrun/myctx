@@ -276,6 +276,52 @@ impl FileKindFilter {
     }
 }
 
+/// Which files the list shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FileShow {
+    #[default]
+    All,
+    /// On no document that the person can see.
+    Unattached,
+    Sensitive,
+    /// Every other choice leaves archived files out.
+    Archived,
+}
+
+impl FileShow {
+    pub const VARIANTS: [Self; 4] = [
+        Self::All,
+        Self::Unattached,
+        Self::Sensitive,
+        Self::Archived,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All files",
+            Self::Unattached => "On no document",
+            Self::Sensitive => "Sensitive",
+            Self::Archived => "Archived",
+        }
+    }
+
+    pub const fn query_value(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::Unattached => Some("unattached"),
+            Self::Sensitive => Some("sensitive"),
+            Self::Archived => Some("archived"),
+        }
+    }
+
+    pub fn from_query(raw: Option<&str>) -> Self {
+        Self::VARIANTS
+            .into_iter()
+            .find(|show| show.query_value() == raw)
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DocPanel {
     #[default]
@@ -363,6 +409,7 @@ pub enum ConsoleRoute {
         kind: FileKindFilter,
         space: Option<SpaceName>,
         prefix: Option<RecordPrefix>,
+        show: FileShow,
         query: Option<String>,
     },
     Trash,
@@ -414,6 +461,7 @@ impl ConsoleRoute {
             kind: FileKindFilter::ALL,
             space: None,
             prefix: None,
+            show: FileShow::All,
             query: None,
         }
     }
@@ -542,11 +590,15 @@ impl ConsoleRoute {
                 kind,
                 space,
                 prefix,
+                show,
                 query,
             } => {
                 ser.append_pair("tab", "files");
                 if let Some(k) = kind.query_value() {
                     ser.append_pair("kind", k);
+                }
+                if let Some(show) = show.query_value() {
+                    ser.append_pair("show", show);
                 }
                 if let Some(sp) = space {
                     ser.append_pair("space", sp.as_str());
@@ -644,6 +696,7 @@ impl ConsoleRoute {
         let mut space: Option<String> = None;
         let mut query: Option<String> = None;
         let mut kind: Option<String> = None;
+        let mut show: Option<String> = None;
         let mut circle: Option<String> = None;
         let mut action: Option<String> = None;
         let mut agent: Option<String> = None;
@@ -692,6 +745,7 @@ impl ConsoleRoute {
                 archived = norm == "1" || norm.eq_ignore_ascii_case("true");
             }
             "kind" => kind = Some(v.into_owned()),
+            "show" => show = Some(v.into_owned()),
             "circle" => circle = Some(v.into_owned()),
             "action" => action = Some(v.into_owned()),
             "agent" => agent = Some(v.into_owned()),
@@ -774,6 +828,7 @@ impl ConsoleRoute {
                 kind: FileKindFilter::from_query(kind.as_deref()),
                 space: validated_space,
                 prefix: validated_prefix,
+                show: FileShow::from_query(show.as_deref()),
                 query: cleaned_query,
             },
             Some("trash") => Self::Trash,
@@ -1240,6 +1295,7 @@ mod tests {
                 kind: FileKindFilter::of(FileKind::Pdf),
                 space: Some(family),
                 prefix: None,
+                show: FileShow::Archived,
                 query: Some("vaccine".to_string()),
             },
             ConsoleRoute::Feed {
@@ -1409,6 +1465,7 @@ mod tests {
                 kind: FileKindFilter::ALL,
                 space: None,
                 prefix: None,
+                show: FileShow::All,
                 query: None,
             }
         );
@@ -1572,6 +1629,7 @@ mod tests {
                 kind: FileKindFilter::ALL,
                 space: Some(family),
                 prefix: None,
+                show: FileShow::All,
                 query: None,
             }
             .topbar_title(),

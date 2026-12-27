@@ -1,4 +1,4 @@
-use myctx_types::{RecordUuid, UploadUuid, UserId};
+use myctx_types::{RecordUuid, UserId};
 use myctx_wire::content::{ContentFileView, PreviewKind};
 
 use crate::api::upload::{
@@ -6,49 +6,49 @@ use crate::api::upload::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ActiveUploadKind {
+pub(crate) enum ActiveUploadKind {
     SingleShot,
     Multipart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum UploadAbortReason {
+pub(crate) enum UploadAbortReason {
     Pause,
     Cancel,
 }
 
 /// The file that gets a new version.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ReplaceTarget {
-    pub(super) id: RecordUuid,
-    pub(super) filename: String,
-    pub(super) revision: i32,
+pub(crate) struct ReplaceTarget {
+    pub(crate) id: RecordUuid,
+    pub(crate) filename: String,
+    pub(crate) revision: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PendingChoiceMeta {
-    pub(super) filename: String,
-    pub(super) size_bytes: u64,
-    pub(super) replaces: Option<ReplaceTarget>,
-    pub(super) resuming_session_id: Option<UploadUuid>,
+pub(crate) struct PendingChoiceMeta {
+    pub(crate) filename: String,
+    pub(crate) size_bytes: u64,
+    pub(crate) replaces: Option<ReplaceTarget>,
+    pub(crate) resumes: Option<StoredMultipartSession>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ActiveFileMeta {
-    pub(super) filename: String,
-    pub(super) size_bytes: u64,
-    pub(super) last_modified: i64,
-    pub(super) mime_type: String,
-    pub(super) target: UploadTarget,
-    pub(super) replace_filename: Option<String>,
-    pub(super) description: String,
+pub(crate) struct ActiveFileMeta {
+    pub(crate) filename: String,
+    pub(crate) size_bytes: u64,
+    pub(crate) last_modified: i64,
+    pub(crate) mime_type: String,
+    pub(crate) target: UploadTarget,
+    pub(crate) replace_filename: Option<String>,
+    pub(crate) description: String,
 }
 
 impl ActiveFileMeta {
-    pub(super) fn identity<'a>(
+    pub(crate) fn identity<'a>(
         &'a self,
         user_id: UserId,
-        record_id: RecordUuid,
+        record_id: Option<RecordUuid>,
     ) -> SessionIdentity<'a> {
         SessionIdentity {
             user_id,
@@ -63,20 +63,20 @@ impl ActiveFileMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct UploadUiState {
-    pub(super) phase: UploadPhase,
-    pub(super) pending_init_action: PendingInitAction,
-    pub(super) active_file: Option<ActiveFileMeta>,
-    pub(super) active_session: Option<StoredMultipartSession>,
-    pub(super) uploaded_bytes: u64,
-    pub(super) next_part_number: u32,
-    pub(super) status_note: Option<String>,
-    pub(super) error_text: Option<String>,
-    pub(super) saved_sessions: Vec<StoredMultipartSession>,
+pub(crate) struct UploadUiState {
+    pub(crate) phase: UploadPhase,
+    pub(crate) pending_init_action: PendingInitAction,
+    pub(crate) active_file: Option<ActiveFileMeta>,
+    pub(crate) active_session: Option<StoredMultipartSession>,
+    pub(crate) uploaded_bytes: u64,
+    pub(crate) next_part_number: u32,
+    pub(crate) status_note: Option<String>,
+    pub(crate) error_text: Option<String>,
+    pub(crate) saved_sessions: Vec<StoredMultipartSession>,
 }
 
 impl UploadUiState {
-    pub(super) fn idle(saved_sessions: Vec<StoredMultipartSession>) -> Self {
+    pub(crate) fn idle(saved_sessions: Vec<StoredMultipartSession>) -> Self {
         Self {
             phase: UploadPhase::Idle,
             pending_init_action: PendingInitAction::None,
@@ -92,21 +92,21 @@ impl UploadUiState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum AttachmentKind {
+pub(crate) enum AttachmentKind {
     Pdf,
     Image,
     Other,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct AttachmentKindCounts {
-    pub(super) total: usize,
-    pub(super) pdf: usize,
-    pub(super) image: usize,
-    pub(super) other: usize,
+pub(crate) struct AttachmentKindCounts {
+    pub(crate) total: usize,
+    pub(crate) pdf: usize,
+    pub(crate) image: usize,
+    pub(crate) other: usize,
 }
 
-pub(super) fn classify_attachment_kind(file: &ContentFileView) -> AttachmentKind {
+pub(crate) fn classify_attachment_kind(file: &ContentFileView) -> AttachmentKind {
     let mime = file.mime_type.to_ascii_lowercase();
     if file.preview_kind == Some(PreviewKind::Pdf)
         || mime == "application/pdf"
@@ -120,7 +120,7 @@ pub(super) fn classify_attachment_kind(file: &ContentFileView) -> AttachmentKind
     }
 }
 
-pub(super) fn count_attachment_kinds(files: &[ContentFileView]) -> AttachmentKindCounts {
+pub(crate) fn count_attachment_kinds(files: &[ContentFileView]) -> AttachmentKindCounts {
     files
         .iter()
         .fold(AttachmentKindCounts::default(), |mut acc, f| {
@@ -134,7 +134,7 @@ pub(super) fn count_attachment_kinds(files: &[ContentFileView]) -> AttachmentKin
         })
 }
 
-pub(super) fn filter_attachments(
+pub(crate) fn filter_attachments(
     files: Vec<ContentFileView>,
     kind_filter: Option<AttachmentKind>,
     raw_query: &str,

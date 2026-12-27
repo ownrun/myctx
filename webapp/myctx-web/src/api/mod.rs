@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use myctx_types::{
     AgentId, AgentName, AuditReason, CircleName, OidcProviderId, QuestionUuid, RecordKind,
-    RecordPrefix, RecordUuid, SessionUuid, SourceUuid, SpaceName, UploadUuid, Username,
+    RecordPrefix, RecordUuid, SessionUuid, SourceUuid, SpaceName, UploadFilename,
+    UploadUuid, Username,
 };
 use myctx_wire::agents::{
     AgentApprovalsQuery, AgentApprovalsResponse, AgentLimitsRequest, AgentRecordsQuery,
@@ -126,20 +127,11 @@ pub struct UploadCall {
     client: ConsoleApi,
     target: UploadTarget,
     file: web_sys::File,
-    filename: Option<String>,
     description: Option<String>,
     signal: Option<AbortSignal>,
 }
 
 impl UploadCall {
-    pub fn filename(mut self, filename: Option<&str>) -> Self {
-        self.filename = filename
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        self
-    }
-
     pub fn description(mut self, description: Option<&str>) -> Self {
         self.description = description
             .map(str::trim)
@@ -157,7 +149,7 @@ impl UploadCall {
         let req = ApiRequest::post(build_single_shot_upload_path(&self.target))
             .multipart_file(
                 &self.file,
-                self.filename.as_deref(),
+                self.target.filename().map(UploadFilename::as_str),
                 self.description.as_deref(),
             )
             .route_group(RouteGroup::File)
@@ -703,7 +695,6 @@ impl ConsoleApi {
             client: self.clone(),
             target,
             file: file.clone(),
-            filename: None,
             description: None,
             signal: None,
         }
@@ -1172,14 +1163,11 @@ pub fn build_single_shot_upload_path(target: &UploadTarget) -> String {
             prefix,
             attach_to,
             sensitive,
+            ..
         } => {
-            append_non_empty(
-                &mut ser,
-                &[
-                    ("space", space.as_ref().map(SpaceName::as_str)),
-                    ("prefix", prefix.as_ref().map(RecordPrefix::as_str)),
-                ],
-            );
+            // An empty prefix is sent too. Without one, the server takes that of the document.
+            ser.append_pair("space", space.as_str())
+                .append_pair("prefix", prefix.as_str());
             if let Some(document) = attach_to {
                 ser.append_pair("attach_to", &document.to_string());
             }
@@ -1334,9 +1322,17 @@ pub fn build_files_path(query: &FilesQuery) -> String {
         ("before", query.before.as_deref()),
     ];
     append_non_empty(&mut ser, &pairs);
-    if let Some(attached) = query.attached {
-        ser.append_pair("attached", if attached { "1" } else { "0" });
-    }
+    [
+        ("attached", query.attached),
+        ("sensitive", query.sensitive),
+        ("archived", query.archived),
+    ]
+    .into_iter()
+    .for_each(|(name, value)| {
+        if let Some(value) = value {
+            ser.append_pair(name, if value { "1" } else { "0" });
+        }
+    });
     if let Some(document) = query.document {
         ser.append_pair("document", &document.to_string());
     }
@@ -1405,6 +1401,8 @@ mod tests {
             attached: Some(false),
             document: None,
             before: Some("cursor-1".to_string()),
+            sensitive: Some(true),
+            archived: Some(true),
             limit: Some(25),
         };
         let files_path = build_files_path(&files);
@@ -1414,6 +1412,8 @@ mod tests {
             "space=home",
             "prefix=house",
             "attached=0",
+            "sensitive=1",
+            "archived=1",
             "before=cursor-1",
             "limit=25",
         ]
@@ -1450,8 +1450,9 @@ mod tests {
         );
         assert_eq!(
             build_single_shot_upload_path(&UploadTarget::New {
-                space: Some(SpaceName::try_new("family")?),
-                prefix: Some(RecordPrefix::try_new("house/boiler")?),
+                filename: None,
+                space: SpaceName::try_new("family")?,
+                prefix: RecordPrefix::try_new("house/boiler")?,
                 attach_to: Some(doc_id),
                 sensitive: true,
             }),

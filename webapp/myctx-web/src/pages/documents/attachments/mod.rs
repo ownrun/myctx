@@ -9,16 +9,18 @@ mod upload_ui;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_types::{RecordUuid, UserId};
+use myctx_types::{RecordUuid, SpaceName, UserId};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::ContentFileView;
 
-use self::engine::UploadController;
+pub(crate) use self::engine::UploadController;
 use self::list::{AttachmentFilterToolbar, AttachmentsTable};
 use self::model::AttachmentKind;
 use self::sensitive::{ConfirmSensitive, SensitiveToggle};
-use self::upload_ui::{UploadHeaderSection, UploadStagingAndProgress};
+use self::upload_ui::UploadHeaderSection;
+pub(crate) use self::upload_ui::UploadStagingAndProgress;
 use crate::api::{ApiClientError, ConsoleApi};
+use crate::components::Place;
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, FileDropTracker, PreviewTarget, format_bytes};
 
@@ -26,6 +28,12 @@ use crate::ui::{AliveGuard, FileDropTracker, PreviewTarget, format_bytes};
 pub fn AttachmentsPanel(
     api: ConsoleApi,
     document_id: RecordUuid,
+    /// Where the document is.
+    place: Signal<Option<Place>>,
+    /// The personal space.
+    home: SpaceName,
+    /// Where the person can add records.
+    spaces: Signal<Vec<SpaceName>>,
     user_id: UserId,
     files: Signal<Vec<ContentFileView>>,
     #[prop(into)] can_write: Signal<bool>,
@@ -46,7 +54,9 @@ pub fn AttachmentsPanel(
     let upload = UploadController::new(
         api_store,
         alive,
-        document_id,
+        Some(document_id),
+        Signal::derive(move || place.get().map(|place| (document_id, place))),
+        home,
         user_id,
         can_write,
         uploads,
@@ -86,6 +96,7 @@ pub fn AttachmentsPanel(
 
             <UploadStagingAndProgress
                 upload=upload
+                spaces=spaces
             />
 
             <AttachmentFilterToolbar

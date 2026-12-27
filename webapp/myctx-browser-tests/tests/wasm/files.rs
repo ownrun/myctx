@@ -7,9 +7,13 @@ use myctx_browser_tests::fixtures::{
     empty_files_response, empty_overview, file_list_entry, record_ref, signed_in_me,
     signed_in_me_builder, space_summary, uploaded_file,
 };
-use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
-use myctx_types::{PageNumber, RecordUuid};
+use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
+use myctx_types::{AclRole, PageNumber, RecordPrefix, RecordUuid, SpaceName, StoreName, UploadUuid, VersionUuid};
 use myctx_wire::auth::UploadCapabilitiesView;
+use myctx_wire::content::{
+    ContentOverviewResponse, FileListEntry, FilesResponse, MultipartInitRequest,
+    MultipartInitResponse, MultipartPartResponse,
+};
 use tokio::sync::Mutex;
 
 #[tokio::test]
@@ -327,5 +331,318 @@ async fn space_menus_offer_spaces_of_directly_shared_documents() -> Result<()> {
     space_menu.click().await?;
     mom.wait_for().await?;
 
+    page.close().await
+}
+
+/// Alice writes in the circle household and only reads in the circle school.
+fn overview_with_circles() -> Result<ContentOverviewResponse> {
+    let mut overview = empty_overview()?;
+    overview.allowed_spaces = ["alice", "household", "school"]
+        .into_iter()
+        .map(SpaceName::try_new)
+        .collect::<Result<_, _>>()?;
+    overview.spaces = vec![space_summary("alice", 1)?, space_summary("household", 1)?];
+    overview.circles = vec![
+        circle_summary("household", AclRole::Write, true, "", 2, 1)?,
+        circle_summary("school", AclRole::Read, false, "", 2, 1)?,
+    ];
+    Ok(overview)
+}
+
+fn entry(name: &str, space: &str, prefix: &str) -> Result<FileListEntry> {
+    let file = content_file_view(RecordUuid::now_v7(), name, "application/pdf");
+    let mut entry = file_list_entry(file, space, Vec::new())?;
+    entry.prefix = RecordPrefix::try_new(prefix)?;
+    Ok(entry)
+}
+
+async fn sign_in(page: &Page, multipart: bool) -> Result<()> {
+    let me = signed_in_me_builder()
+        .with_uploads(UploadCapabilitiesView {
+            multipart_enabled: multipart,
+            single_shot_enabled: !multipart,
+            upload_cutoff_bytes: 4,
+            max_blob_bytes: 25 * 1024 * 1024,
+        })
+        .build()?;
+    page.route_json("**/api/me", me).await?;
+    page.route_json("**/api/content/overview*", overview_with_circles()?)
+        .await
+}
+
+async fn choose_file(page: &Page, name: &str, text: &str) -> Result<()> {
+    page.get_by_role("button", Some(NameMatch::exact("Upload")))
+        .click()
+        .await?;
+    page.get_by_label("Choose a file to upload")
+        .set_input_files(&[FilePayload::new(name, "text/plain", text.as_bytes().to_vec())])
+        .await
+}
+
+#[tokio::test]
+async fn an_upload_shows_where_it_goes_and_attaching_moves_it_nowhere() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let document = RecordUuid::now_v7();
+    sign_in(&page, false).await?;
+    let mut trip = document_summary(document, "household", "Summer trip")?;
+    trip.prefix = RecordPrefix::try_new("Travel/2026")?;
+    let mut documents = empty_documents_response();
+    documents.documents = vec![trip];
+    page.route_json("**/api/content/{documents,search}*", documents)
+        .await?;
+    let posted: Arc<Mutex<Vec<RouteRequest>>> = Arc::default();
+    let posts = Arc::clone(&posted);
+    page.route("**/api/content/files*", move |req| {
+        let posts = Arc::clone(&posts);
+        async move {
+            if req.method != "POST" {
+                return RouteAction::json(empty_files_response());
+            }
+            let attached = req.query_param("attach_to").map(|_| document);
+            let answer = uploaded_file(RecordUuid::now_v7(), attached, "lease.txt", "text/plain", 5);
+            posts.lock().await.push(req);
+            RouteAction::from_result(answer.map(|file| RouteAction::json_status(201, file)))
+        }
+    })
+    .await?;
+
+    // Another name, a circle, a prefix, and sensitive.
+    page.goto(&env.url("/?tab=files")).await?;
+    choose_file(&page, "IMG_1.txt", "lease").await?;
+    page.get_by_text("Only you see it until you share it.")
+        .wait_for()
+        .await?;
+    page.get_by_label("Filename").fill("lease.txt").await?;
+    page.get_by_role("button", Some(NameMatch::contains("Space: alice")))
+        .click()
+        .await?;
+    // Nobody can add to a circle that they only read.
+    assert_eq!(
+        page.get_by_role("menuitem", Some(NameMatch::contains("school")))
+            .count()
+            .await?,
+        0
+    );
+    page.get_by_role("menuitem", Some(NameMatch::contains("household")))
+        .click()
+        .await?;
+    page.get_by_text("Everybody in household sees it.")
+        .wait_for()
+        .await?;
+    page.get_by_label("Prefix").fill("House/Lease").await?;
+    page.get_by_role("checkbox", Some(NameMatch::exact("Sensitive")))
+        .check()
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Upload sensitive file")))
+        .click()
+        .await?;
+    page.get_by_text("Uploaded lease.txt").wait_for().await?;
+
+    // Attaching shares nothing. The place of the document is only offered.
+    choose_file(&page, "ticket.txt", "x").await?;
+    page.get_by_role("tab", Some(NameMatch::exact("Attach to document")))
+        .click()
+        .await?;
+    page.get_by_role("option", Some(NameMatch::contains("Summer trip")))
+        .click()
+        .await?;
+    let offer = page.get_by_role(
+        "button",
+        Some(NameMatch::exact(
+            "Use the place of the document: household / Travel/2026",
+        )),
+    );
+    offer.wait_for().await?;
+    let attach = page.get_by_role("button", Some(NameMatch::exact("Attach file")));
+    attach.click().await?;
+    page.get_by_text("Attached lease.txt").wait_for().await?;
+    choose_file(&page, "ticket.txt", "x").await?;
+    page.get_by_role("option", Some(NameMatch::contains("Summer trip")))
+        .click()
+        .await?;
+    offer.click().await?;
+    offer.wait_for_detached().await?;
+    attach.click().await?;
+    page.locator(".upload-picker").wait_for_detached().await?;
+    page.get_by_text("Attached lease.txt").wait_for().await?;
+
+    let on = document.to_string();
+    let places: Vec<_> = posted
+        .lock()
+        .await
+        .iter()
+        .map(|req| {
+            ["space", "prefix", "attach_to", "sensitive"].map(|key| req.query_param(key))
+        })
+        .collect();
+    let place = |values: [Option<&str>; 4]| values.map(|value| value.map(str::to_owned));
+    assert_eq!(
+        places,
+        [
+            place([Some("household"), Some("House/Lease"), None, Some("true")]),
+            place([Some("alice"), Some(""), Some(&on), None]),
+            place([Some("household"), Some("Travel/2026"), Some(&on), None]),
+        ]
+    );
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_large_file_goes_up_in_parts_and_old_unfinished_uploads_are_gone() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let upload_id = UploadUuid::now_v7();
+    sign_in(&page, true).await?;
+    page.route_json("**/api/content/{documents,search}*", empty_documents_response())
+        .await?;
+    let started: Arc<Mutex<Vec<MultipartInitRequest>>> = Arc::default();
+    let starts = Arc::clone(&started);
+    page.route("**/api/content/files*", move |req| {
+        let starts = Arc::clone(&starts);
+        async move {
+            if req.url.ends_with("/init") {
+                let Ok(init) = req.post_data_as::<MultipartInitRequest>() else {
+                    return RouteAction::Abort;
+                };
+                let filename = init.filename.to_string();
+                starts.lock().await.push(init);
+                return RouteAction::from_result(StoreName::parse_strict("primary").map(|store_name| {
+                    RouteAction::json_status(
+                        201,
+                        MultipartInitResponse {
+                            upload_id,
+                            version_id: VersionUuid::now_v7(),
+                            document_id: None,
+                            store_name,
+                            filename,
+                            total_size_bytes: 10,
+                            part_size_bytes: 6,
+                            total_parts: 2,
+                            chunks_per_part: 1,
+                            next_part_number: 1,
+                            expires_at: myctx_browser_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
+                        },
+                    )
+                }).map_err(Into::into));
+            }
+            if req.url.contains("/parts/") {
+                let last = req.url.ends_with("/2");
+                return RouteAction::json(MultipartPartResponse {
+                    upload_id,
+                    part_number: if last { 2 } else { 1 },
+                    next_part_number: if last { 3 } else { 2 },
+                    total_parts: 2,
+                    plaintext_bytes: if last { 4 } else { 6 },
+                    ciphertext_bytes: if last { 4 } else { 6 },
+                    uploaded_bytes: if last { 10 } else { 6 },
+                    total_size_bytes: 10,
+                    complete_ready: last,
+                    resolved_mime_type: None,
+                });
+            }
+            if req.url.ends_with("/complete") {
+                return RouteAction::from_result(
+                    uploaded_file(RecordUuid::now_v7(), None, "film.txt", "text/plain", 10)
+                        .map(RouteAction::json),
+                );
+            }
+            RouteAction::json(empty_files_response())
+        }
+    })
+    .await?;
+
+    // Unfinished uploads: one from an old console, and one of the same file to another place.
+    let user = myctx_browser_tests::fixtures::ALICE_USER_UUID;
+    let stored = |name: &str| {
+        format!(
+            r#"{{"userId":"{user}","upload_id":"{upload_id}","filename":"{name}","size":10,
+                "lastModified":0,"part_size_bytes":6,"total_parts":2,"description":"",
+                "target":{{"new":{{"filename":null,"space":"household","prefix":"Shared","attach_to":null,"sensitive":false}}}}}}"#
+        )
+    };
+    let old = format!(
+        r#"{{"userId":"{user}","documentId":"{upload_id}","isSecret":true,"uploadId":"{upload_id}",
+            "filename":"passport.txt","size":10,"lastModified":0,"partSizeBytes":6,"totalParts":2}}"#
+    );
+    page.goto(&env.url("/?tab=files")).await?;
+    let sessions = format!("[{old},{}]", stored("film.txt")).replace('\n', "");
+    page.eval_json(&format!(
+        "['v1','v2'].forEach(v => sessionStorage.setItem('myctx.multipart.uploads.' + v, `{sessions}`))"
+    ))
+    .await?;
+    page.reload().await?;
+    page.get_by_text("Unfinished upload:").wait_for().await?;
+    page.get_by_text("To household / Shared").wait_for().await?;
+    assert_eq!(page.get_by_text("passport.txt").count().await?, 0);
+
+    choose_file(&page, "film.txt", "0123456789").await?;
+    page.get_by_label("Prefix").fill("Films").await?;
+    page.get_by_role("button", Some(NameMatch::exact("Upload file")))
+        .click()
+        .await?;
+    page.get_by_text("Uploaded film.txt").wait_for().await?;
+    let started = started.lock().await;
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].space, Some(SpaceName::try_new("alice")?));
+    assert_eq!(started[0].prefix, Some(RecordPrefix::try_new("Films")?));
+    assert_eq!(started[0].attach_to, None);
+    page.close().await
+}
+
+#[tokio::test]
+async fn the_list_narrows_to_a_prefix_and_to_kinds_of_files() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    sign_in(&page, false).await?;
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let asks = Arc::clone(&asked);
+    page.route("**/api/content/files*", move |req| {
+        let asks = Arc::clone(&asks);
+        async move {
+            let query = req.url.split_once('?').map_or("", |(_, query)| query);
+            asks.lock().await.push(query.to_owned());
+            let name = match query {
+                q if q.contains("archived=1") => "old-lease.pdf",
+                q if q.contains("attached=0") => "loose.pdf",
+                q if q.contains("sensitive=1") => "passport.pdf",
+                _ => "lease.pdf",
+            };
+            RouteAction::from_result(entry(name, "household", "House/Lease").map(|file| {
+                RouteAction::json(FilesResponse {
+                    files: vec![file],
+                    next_cursor: None,
+                })
+            }))
+        }
+    })
+    .await?;
+
+    page.goto(&env.url("/?tab=files")).await?;
+    page.get_by_role("button", Some(NameMatch::exact("House/Lease")))
+        .click()
+        .await?;
+    page.locator(".active-filter-pill")
+        .filter_has_text("Prefix: House/Lease")
+        .wait_for()
+        .await?;
+    for (label, name) in [
+        ("On no document", "loose.pdf"),
+        ("Sensitive", "passport.pdf"),
+        ("Archived", "old-lease.pdf"),
+    ] {
+        page.get_by_role("button", Some(NameMatch::contains("Choose which files to show")))
+            .click()
+            .await?;
+        page.get_by_role("menuitem", Some(NameMatch::exact(label)))
+            .click()
+            .await?;
+        page.get_by_role("link", Some(NameMatch::exact(name)))
+            .wait_for()
+            .await?;
+    }
+    // The other filters stay.
+    let last = asked.lock().await.last().cloned().unwrap_or_default();
+    assert_eq!(last, "space=household&prefix=House%2FLease&archived=1");
     page.close().await
 }

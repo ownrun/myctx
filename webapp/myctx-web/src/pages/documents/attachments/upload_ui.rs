@@ -1,5 +1,6 @@
 use leptos::ev;
 use leptos::prelude::*;
+use myctx_types::SpaceName;
 use myctx_wire::content::ContentFileView;
 use wasm_bindgen::JsCast;
 
@@ -7,10 +8,11 @@ use super::engine::UploadController;
 use crate::api::upload::{
     PendingInitAction, UploadPhase, calculate_upload_progress, remove_stored_session,
 };
+use crate::components::PlacePicker;
 use crate::ui::{Icon, IconName, IconSize, SensitiveFileOption, format_bytes};
 
 #[component]
-pub(super) fn UploadHeaderSection(
+pub(crate) fn UploadHeaderSection(
     upload: UploadController,
     files: Signal<Vec<ContentFileView>>,
     upload_input_ref: NodeRef<leptos::html::Input>,
@@ -101,14 +103,18 @@ pub(super) fn UploadHeaderSection(
 }
 
 #[component]
-pub(super) fn UploadStagingAndProgress(upload: UploadController) -> impl IntoView {
+pub(crate) fn UploadStagingAndProgress(
+    upload: UploadController,
+    /// Where the person can add records.
+    spaces: Signal<Vec<SpaceName>>,
+) -> impl IntoView {
     let is_single_shot = upload.is_single_shot();
 
     view! {
         {move || {
             if let Some(choice) = upload.pending_choice.get() {
                 let is_replace = choice.replaces.is_some();
-                let is_resuming = choice.resuming_session_id.is_some();
+                let is_resuming = choice.resumes.is_some();
                 return view! {
                     <section class="upload-panel" aria-label="Review upload">
                         {if let Some(old_name) = choice.replaces.clone().map(|file| file.filename) {
@@ -162,6 +168,15 @@ pub(super) fn UploadStagingAndProgress(upload: UploadController) -> impl IntoVie
                                             })
                                         />
                                     </div>
+                                    {(!is_resuming).then(|| view! {
+                                        <PlacePicker
+                                            choice=upload.place
+                                            spaces=spaces
+                                            document=Signal::derive(move || {
+                                                upload.document.get().map(|(_, place)| place)
+                                            })
+                                        />
+                                    })}
                                 </div>
                             }
                             .into_any()
@@ -170,6 +185,9 @@ pub(super) fn UploadStagingAndProgress(upload: UploadController) -> impl IntoVie
                             <button
                                 type="button"
                                 class="btn btn-primary btn-sm"
+                                disabled=move || {
+                                    !is_resuming && !is_replace && upload.place.chosen().is_err()
+                                }
                                 on:click=move |_| upload.confirm_choice()
                             >
                                 {move || if is_resuming {
@@ -213,6 +231,7 @@ pub(super) fn UploadStagingAndProgress(upload: UploadController) -> impl IntoVie
                                 let uid = saved.upload_id;
                                 let saved_for_resume = saved.clone();
                                 let replace_label = saved.replace_filename.clone();
+                                let place = saved.target.place();
                                 view! {
                                     <div class="upload-resume-hint">
                                         <div>
@@ -226,6 +245,9 @@ pub(super) fn UploadStagingAndProgress(upload: UploadController) -> impl IntoVie
                                             })}
                                             {replace_label.map(|r| view! {
                                                 <span class="badge u-ml-6">{format!("Replaces {r}")}</span>
+                                            })}
+                                            {place.map(|place| view! {
+                                                <span class="badge u-ml-6">{format!("To {place}")}</span>
                                             })}
                                             {(!saved.description.trim().is_empty()).then(|| view! {
                                                 <div class="muted u-mt-2">

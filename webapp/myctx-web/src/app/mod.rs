@@ -185,13 +185,22 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
 
     let active_page = Memo::new(move |_| ActivePage::from_route(&state.route.get()));
     let overview_ok = Signal::derive(move || state.overview.get().and_then(Result::ok));
+    // The person can add records there. Not to a circle that they only read.
     let allowed_spaces: Signal<Vec<SpaceName>> = Signal::derive(move || {
-        state
-            .overview
-            .get()
-            .and_then(Result::ok)
-            .map(|o| o.allowed_spaces)
-            .unwrap_or_default()
+        let Some(overview) = overview_ok.get() else {
+            return Vec::new();
+        };
+        let read_only = |space: &SpaceName| {
+            overview
+                .circles
+                .iter()
+                .any(|c| c.circle.as_str() == space.as_str() && !c.role.can_write())
+        };
+        overview
+            .allowed_spaces
+            .into_iter()
+            .filter(|space| !read_only(space))
+            .collect()
     });
     let sources_enabled = session.sources_enabled;
     let can_import = Signal::derive(move || sources_enabled && !state.sources.get().is_empty());

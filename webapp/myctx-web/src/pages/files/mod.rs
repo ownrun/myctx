@@ -12,19 +12,21 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{RecordUuid, SpaceName};
+use myctx_types::{SpaceName, UserId};
 use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::{ContentOverviewResponse, FileListEntry, FilesQuery};
+use myctx_wire::content::{ContentOverviewResponse, FileListEntry};
 
+pub use self::model::FilesFilter;
 pub use self::page::FilePageView;
 use self::table::FilesTable;
 use self::toolbar::{
     FilesActiveChips, FilesDesktopTopbar, FilesIntroRow, FilesMobileFilterbar, FilesToolbarState,
 };
-use self::upload_picker::{FilesUploadPicker, UploadPickerState};
+use self::upload_picker::{AttachDocument, FilesUploadPicker, UploadPickerState};
 use crate::api::{ApiClientError, ConsoleApi};
-use crate::components::ResolvedShellTopbar;
-use crate::routes::{ConsoleRoute, FileKindFilter, FlashMessage};
+use crate::components::{KnownPrefixes, ResolvedShellTopbar};
+use crate::pages::documents::attachments::UploadController;
+use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
     AliveGuard, FileDropTracker, FilePreviewModal, FlashError, GenCounter, PreviewTarget,
     TimerSlot,
@@ -33,13 +35,16 @@ use crate::ui::{
 #[component]
 pub fn FilesView(
     api: ConsoleApi,
-    kind: Signal<FileKindFilter>,
-    space: Signal<Option<SpaceName>>,
-    query: Signal<Option<String>>,
+    filter: Signal<FilesFilter>,
     overview: Signal<Option<ContentOverviewResponse>>,
     uploads: UploadCapabilitiesView,
+    user_id: UserId,
+    /// The personal space.
+    home: SpaceName,
+    /// Where the person can add records.
+    spaces: Signal<Vec<SpaceName>>,
     on_update_route: Callback<(ConsoleRoute, bool)>,
-    on_open_doc: impl Fn(RecordUuid) + Copy + Send + Sync + 'static,
+    on_navigate: Callback<ConsoleRoute>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
@@ -49,21 +54,17 @@ pub fn FilesView(
     let append_abort = StoredValue::new_local(Option::<web_sys::AbortController>::None);
     let inline_debounce = TimerSlot::new();
     let last_committed_trimmed = StoredValue::new(
-        query
+        filter
             .get_untracked()
-            .as_deref()
-            .map(str::trim)
+            .query
             .unwrap_or_default()
+            .trim()
             .to_string(),
     );
     let last_failed = StoredValue::new(false);
     // Known only after a load without filters. A reload empties `items`, so `items` alone would
     // remove the text box while the person is typing in it.
-    let (no_files, set_no_files) = signal(
-        kind.get_untracked().is_all()
-            && space.with_untracked(Option::is_none)
-            && query.with_untracked(Option::is_none),
-    );
+    let (no_files, set_no_files) = signal(filter.with_untracked(FilesFilter::is_empty));
     let internal_commit = StoredValue::new(false);
 
     let (items, set_items) = signal(Vec::<FileListEntry>::new());
@@ -74,7 +75,7 @@ pub fn FilesView(
     let drop_tracker = FileDropTracker::new();
     let drag_over = drop_tracker.signal();
     let (preview_target, set_preview_target) = signal(Option::<PreviewTarget>::None);
-    let (filter_input, set_filter_input) = signal(query.get_untracked().unwrap_or_default());
+    let (filter_input, set_filter_input) = signal(filter.get_untracked().query.unwrap_or_default());
     let (retry_nonce, set_retry_nonce) = signal(0u64);
 
     let api_store = StoredValue::new(api);
@@ -92,9 +93,7 @@ pub fn FilesView(
     };
 
     Effect::new(move || {
-        let _ = kind.get();
-        let _ = space.get();
-        let route_q = query.get().unwrap_or_default();
+        let route_q = filter.get().query.unwrap_or_default();
         let trimmed = route_q.trim().to_string();
         if internal_commit.get_value() {
             internal_commit.set_value(false);
@@ -118,13 +117,9 @@ pub fn FilesView(
         let Some((req_gen, gen_arc)) = files_gen.next_token() else {
             return;
         };
-        let req = FilesQuery {
-            q: query.get_untracked(),
-            kind: kind.get_untracked().0,
-            space: space.get_untracked(),
-            before: cursor,
-            ..FilesQuery::default()
-        };
+        let now = filter.get_untracked();
+        let unfiltered = now.is_empty();
+        let req = now.into_request(cursor);
         if append {
             abort_append();
             set_loading_more.set(true);
@@ -141,7 +136,6 @@ pub fn FilesView(
             set_error.set(None);
             set_loading.set(true);
         }
-        let unfiltered = req.q.is_none() && req.kind.is_none() && req.space.is_none();
         let controller = web_sys::AbortController::new().ok();
         let signal = controller.as_ref().map(|c| c.signal());
         if append {
@@ -186,21 +180,38 @@ pub fn FilesView(
     };
 
     Effect::new(move || {
-        let _ = kind.get();
-        let _ = space.get();
-        let _ = query.get();
+        filter.track();
         let _ = retry_nonce.get();
         fetch_page(None, false);
     });
 
-    let upload_state = UploadPickerState::new(
+    let on_filter = Callback::new(move |next: FilesFilter| {
+        let _ = on_update_route.try_run((next.into_route(), false));
+    });
+
+    let max_blob_bytes = uploads.max_blob_bytes;
+    let known_prefixes = use_context::<KnownPrefixes>();
+    let attach_to = RwSignal::new(None::<AttachDocument>);
+    let upload = UploadController::new(
         api_store,
         alive,
+        None,
+        Signal::derive(move || attach_to.get().map(|document| (document.id, document.place))),
+        home,
+        user_id,
+        Signal::stored(true),
         uploads,
-        Callback::new(move |()| fetch_page(None, false)),
+        Callback::new(|_| ()),
+        Callback::new(move |()| {
+            fetch_page(None, false);
+            if let Some(known) = known_prefixes {
+                known.reload.run(());
+            }
+        }),
         on_flash,
         Callback::new(on_auth_err),
     );
+    let upload_state = UploadPickerState::new(upload, attach_to, max_blob_bytes);
 
     on_cleanup(move || {
         fetch_abort.update_value(|slot| {
@@ -209,7 +220,6 @@ pub fn FilesView(
             }
         });
         abort_append();
-        upload_state.abort_on_cleanup();
     });
 
     let handle_inline_input = Callback::new(move |next: String| {
@@ -246,15 +256,11 @@ pub fn FilesView(
             }
             let _ = last_committed_trimmed.try_set_value(trimmed.clone());
             let _ = internal_commit.try_set_value(true);
-            let _ = on_update_route.try_run((
-                ConsoleRoute::Files {
-                    kind: kind.get_untracked(),
-                    space: space.get_untracked(),
-                    prefix: None,
-                    query: (!trimmed.is_empty()).then_some(trimmed),
-                },
-                true,
-            ));
+            let next = FilesFilter {
+                query: (!trimmed.is_empty()).then_some(trimmed),
+                ..filter.get_untracked()
+            };
+            let _ = on_update_route.try_run((next.into_route(), true));
         });
     });
 
@@ -263,48 +269,34 @@ pub fn FilesView(
         set_filter_input.set(String::new());
         if !last_committed_trimmed.get_value().is_empty() {
             last_committed_trimmed.set_value(String::new());
-            let _ = on_update_route.try_run((
-                ConsoleRoute::Files {
-                    kind: kind.get_untracked(),
-                    space: space.get_untracked(),
-                    prefix: None,
-                    query: None,
-                },
-                true,
-            ));
+            let next = FilesFilter {
+                query: None,
+                ..filter.get_untracked()
+            };
+            let _ = on_update_route.try_run((next.into_route(), true));
         }
     });
 
     let has_any_filter = Signal::derive(move || {
-        !kind.get().is_all() || space.get().is_some() || query.get().is_some()
+        filter.with(|now| !now.is_empty())
     });
 
     let clear_all_filters = Callback::new(move |()| {
         cancel_debounce();
         last_committed_trimmed.set_value(String::new());
         set_filter_input.set(String::new());
-        let _ = on_update_route.try_run((
-            ConsoleRoute::Files {
-                kind: FileKindFilter::ALL,
-                space: None,
-                prefix: None,
-                query: None,
-            },
-            false,
-        ));
+        let _ = on_filter.try_run(FilesFilter::default());
     });
 
     let shell = ResolvedShellTopbar::from_context();
     let toolbar = FilesToolbarState::new(
-        kind,
-        space,
-        query,
+        filter,
+        on_filter,
         overview,
         Signal::derive(move || upload_state.can_upload()),
         upload_state.picking_upload(),
         upload_state.uploading(),
         Callback::new(move |()| upload_state.toggle_picking()),
-        on_update_route,
     );
 
     let preview_gallery = Memo::new(move |_| {
@@ -320,7 +312,7 @@ pub fn FilesView(
         !no_files.get() || has_any_filter.get() || !filter_input.get().is_empty()
     });
     let show_space_picker = Signal::derive(move || {
-        space.get().is_some()
+        filter.with(|now| now.space.is_some())
             || (show_file_filters.get()
                 && overview.with(|o| o.as_ref().is_some_and(|o| o.spaces.len() > 1)))
     });
@@ -371,14 +363,13 @@ pub fn FilesView(
 
                 <FilesUploadPicker
                     state=upload_state
+                    spaces=spaces
                     drag_over=drag_over
                 />
 
                 <FilesActiveChips
-                    kind=kind
-                    space=space
-                    query=query
-                    on_update_route=on_update_route
+                    filter=filter
+                    on_filter=on_filter
                     on_clear_all=clear_all_filters
                 />
 
@@ -397,7 +388,14 @@ pub fn FilesView(
                     next_cursor=next_cursor
                     has_any_filter=has_any_filter
                     on_clear_all=clear_all_filters
-                    on_open_doc=Callback::new(on_open_doc)
+                    on_navigate=on_navigate
+                    on_filter_prefix=Callback::new(move |(space, prefix)| {
+                        let _ = on_filter.try_run(FilesFilter {
+                            space: Some(space),
+                            prefix: Some(prefix),
+                            ..filter.get_untracked()
+                        });
+                    })
                     on_preview=Callback::new(move |target| set_preview_target.set(Some(target)))
                     on_load_more=Callback::new(move |cursor| fetch_page(Some(cursor), true))
                 />

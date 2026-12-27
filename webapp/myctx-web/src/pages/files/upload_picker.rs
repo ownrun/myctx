@@ -4,35 +4,37 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{RecordUuid, UploadFilename};
-use myctx_wire::auth::UploadCapabilitiesView;
+use myctx_types::{RecordUuid, SpaceName, UploadFilename};
 use myctx_wire::content::{ContentDocumentSummary, DocumentsQuery};
 use wasm_bindgen::JsCast;
 
-use super::model::{
-    UploadTargetMode, can_upload_any, initial_upload_target_mode, validate_staged_file_size,
-};
-use crate::api::upload::{SINGLE_SHOT_CANCEL_WARNING, UploadTarget};
-use crate::api::{ApiClientError, ConsoleApi};
+use super::model::{UploadTargetMode, validate_staged_file_size};
+use crate::api::upload::UploadTarget;
+use crate::components::{Place, PlacePicker};
+use crate::pages::documents::attachments::{UploadController, UploadStagingAndProgress};
 use crate::routes::FlashMessage;
 use crate::ui::{
-    AliveGuard, DocPickerOption, DocumentSearchPicker, GenCounter, Icon, IconName, IconSize,
+    DocPickerOption, DocumentSearchPicker, GenCounter, Icon, IconName, IconSize,
     SensitiveFileOption, TimerSlot, format_bytes,
 };
 
+/// The document that the new file will be attached to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AttachDocument {
+    pub id: RecordUuid,
+    title: String,
+    pub place: Place,
+}
+
+/// Chooses a file, its name and its place. `upload` then sends it.
 #[derive(Clone, Copy)]
 pub(super) struct UploadPickerState {
-    api_store: StoredValue<ConsoleApi>,
-    alive: AliveGuard,
-    upload_gen: GenCounter,
+    pub upload: UploadController,
+    attach_to: RwSignal<Option<AttachDocument>>,
     doc_search_gen: GenCounter,
-    uploads_store: StoredValue<UploadCapabilitiesView>,
     max_blob_bytes: u64,
-    upload_abort: StoredValue<Option<web_sys::AbortController>, LocalStorage>,
     pending_file: StoredValue<Option<web_sys::File>, LocalStorage>,
     doc_picker_timer: TimerSlot,
-    uploading: ReadSignal<bool>,
-    set_uploading: WriteSignal<bool>,
     picking_upload: ReadSignal<bool>,
     set_picking_upload: WriteSignal<bool>,
     pending_meta: ReadSignal<Option<(String, u64)>>,
@@ -49,50 +51,31 @@ pub(super) struct UploadPickerState {
     set_attach_doc_results: WriteSignal<Vec<ContentDocumentSummary>>,
     attach_doc_loading: ReadSignal<bool>,
     set_attach_doc_loading: WriteSignal<bool>,
-    attach_target_doc: ReadSignal<Option<(RecordUuid, String, String)>>,
-    set_attach_target_doc: WriteSignal<Option<(RecordUuid, String, String)>>,
-    on_uploaded: Callback<()>,
-    on_flash: Callback<FlashMessage>,
-    on_auth_err: Callback<ApiClientError>,
 }
 
 impl UploadPickerState {
     pub(super) fn new(
-        api_store: StoredValue<ConsoleApi>,
-        alive: AliveGuard,
-        uploads: UploadCapabilitiesView,
-        on_uploaded: Callback<()>,
-        on_flash: Callback<FlashMessage>,
-        on_auth_err: Callback<ApiClientError>,
+        upload: UploadController,
+        attach_to: RwSignal<Option<AttachDocument>>,
+        max_blob_bytes: u64,
     ) -> Self {
-        let initial_upload_mode = initial_upload_target_mode(&uploads);
-        let max_blob_bytes = uploads.max_blob_bytes;
-        let uploads_store = StoredValue::new(uploads);
-        let (uploading, set_uploading) = signal(false);
         let (picking_upload, set_picking_upload) = signal(false);
         let (pending_meta, set_pending_meta) = signal(Option::<(String, u64)>::None);
         let (pending_filename, set_pending_filename) = signal(String::new());
-        let (upload_mode, set_upload_mode) = signal(initial_upload_mode);
+        let (upload_mode, set_upload_mode) = signal(UploadTargetMode::Alone);
         let (upload_sensitive, set_upload_sensitive) = signal(false);
         let (attach_doc_query, set_attach_doc_query) = signal(String::new());
         let (attach_doc_results, set_attach_doc_results) =
             signal(Vec::<ContentDocumentSummary>::new());
         let (attach_doc_loading, set_attach_doc_loading) = signal(false);
-        let (attach_target_doc, set_attach_target_doc) =
-            signal(Option::<(RecordUuid, String, String)>::None);
 
         Self {
-            api_store,
-            alive,
-            upload_gen: GenCounter::new(),
+            upload,
+            attach_to,
             doc_search_gen: GenCounter::new(),
-            uploads_store,
             max_blob_bytes,
-            upload_abort: StoredValue::new_local(Option::<web_sys::AbortController>::None),
             pending_file: StoredValue::new_local(Option::<web_sys::File>::None),
             doc_picker_timer: TimerSlot::new(),
-            uploading,
-            set_uploading,
             picking_upload,
             set_picking_upload,
             pending_meta,
@@ -109,39 +92,32 @@ impl UploadPickerState {
             set_attach_doc_results,
             attach_doc_loading,
             set_attach_doc_loading,
-            attach_target_doc,
-            set_attach_target_doc,
-            on_uploaded,
-            on_flash,
-            on_auth_err,
         }
     }
 
     pub(super) fn can_upload(self) -> bool {
-        self.uploads_store
-            .try_get_value()
-            .is_some_and(|u| can_upload_any(&u))
-    }
-
-    pub(super) fn can_upload_alone(self) -> bool {
-        self.uploads_store
-            .try_get_value()
-            .is_some_and(|u| u.single_shot_enabled)
+        self.upload.can_upload()
     }
 
     pub(super) fn picking_upload(self) -> ReadSignal<bool> {
         self.picking_upload
     }
 
-    pub(super) fn uploading(self) -> ReadSignal<bool> {
-        self.uploading
+    pub(super) fn uploading(self) -> Signal<bool> {
+        Signal::derive(move || self.upload.upload_state.get().phase.is_busy())
     }
 
-    pub(super) fn clear_staged(self) {
+    fn clear_staged(self) {
         self.pending_file.set_value(None);
         self.set_pending_meta.set(None);
         self.set_pending_filename.set(String::new());
-        self.set_attach_target_doc.set(None);
+        self.set_upload_sensitive.set(false);
+        self.choose_document(None);
+    }
+
+    fn choose_document(self, document: Option<AttachDocument>) {
+        self.upload.place.reset(document.as_ref().map(|d| &d.place));
+        self.attach_to.set(document);
     }
 
     pub(super) fn toggle_picking(self) {
@@ -152,18 +128,7 @@ impl UploadPickerState {
         self.set_picking_upload.set(next);
     }
 
-    pub(super) fn abort_on_cleanup(self) {
-        self.upload_gen.bump();
-        if let Some(ctrl) = self.upload_abort.try_get_value().flatten() {
-            self.upload_abort.set_value(None);
-            ctrl.abort();
-            let _ = self
-                .on_flash
-                .try_run(FlashMessage::err(SINGLE_SHOT_CANCEL_WARNING));
-        }
-    }
-
-    pub(super) fn schedule_attach_doc_search(self, raw: String) {
+    fn schedule_attach_doc_search(self, raw: String) {
         self.doc_picker_timer.clear();
         let trimmed = raw.trim().to_string();
         let delay = if trimmed.is_empty() {
@@ -172,7 +137,7 @@ impl UploadPickerState {
             Duration::from_millis(200)
         };
         self.set_attach_doc_loading.set(true);
-        let alive_tok = self.alive.token();
+        let alive_tok = self.upload.alive.token();
         self.doc_picker_timer.schedule(delay, move || {
             if alive_tok
                 .as_ref()
@@ -180,10 +145,10 @@ impl UploadPickerState {
             {
                 return;
             }
-            let Some(client) = self.api_store.try_get_value() else {
+            let Some(client) = self.upload.api_store.try_get_value() else {
                 return;
             };
-            let Some(alive_tok) = self.alive.token() else {
+            let Some(alive_tok) = self.upload.alive.token() else {
                 return;
             };
             let Some((req_gen, gen_arc)) = self.doc_search_gen.next_token() else {
@@ -210,9 +175,9 @@ impl UploadPickerState {
                     Err(err) => {
                         let _ = self.set_attach_doc_results.try_set(Vec::new());
                         if err.requires_auth_redirect() {
-                            let _ = self.on_auth_err.try_run(err);
+                            let _ = self.upload.on_auth_err.try_run(err);
                         } else {
-                            let _ = self.on_flash.try_run(FlashMessage::err(err.message));
+                            let _ = self.upload.on_flash.try_run(FlashMessage::err(err.message));
                         }
                     }
                 }
@@ -221,12 +186,14 @@ impl UploadPickerState {
     }
 
     pub(super) fn accept_staged_file(self, file: web_sys::File) {
-        if !self.can_upload() || self.uploading.get_untracked() {
+        if !self.upload.can_upload_untracked()
+            || self.upload.upload_state.get_untracked().phase.is_busy()
+        {
             return;
         }
         let size_bytes = file.size() as u64;
         if let Some(msg) = validate_staged_file_size(size_bytes, self.max_blob_bytes) {
-            let _ = self.on_flash.try_run(FlashMessage::err(msg));
+            let _ = self.upload.on_flash.try_run(FlashMessage::err(msg));
             return;
         }
         let name = file.name();
@@ -234,123 +201,38 @@ impl UploadPickerState {
         self.set_pending_meta.set(Some((name.clone(), size_bytes)));
         self.set_pending_filename.set(name);
         self.set_picking_upload.set(true);
-        if !self.can_upload_alone() {
-            self.set_upload_mode.set(UploadTargetMode::Attach);
-            self.schedule_attach_doc_search(self.attach_doc_query.get_untracked());
-        }
     }
 
-    pub(super) fn submit_staged_upload(self, target_doc: Option<(RecordUuid, String)>) {
-        if !self.can_upload() || self.uploading.get_untracked() {
+    fn valid_filename(self) -> Option<UploadFilename> {
+        UploadFilename::try_new(self.pending_filename.get().trim()).ok()
+    }
+
+    fn submit(self) {
+        let (Some(filename), Ok(place)) =
+            untrack(|| (self.valid_filename(), self.upload.place.chosen()))
+        else {
             return;
-        }
+        };
         let Some(file) = self.pending_file.try_get_value().flatten() else {
             return;
         };
-        let own_filename = if target_doc.is_none() {
-            let name_trimmed = self.pending_filename.get_untracked().trim().to_string();
-            match UploadFilename::try_new(name_trimmed) {
-                Ok(valid) => Some(valid.into_inner()),
-                Err(err) => {
-                    let _ = self.on_flash.try_run(FlashMessage::err(err.to_string()));
-                    return;
-                }
-            }
-        } else {
-            None
+        let target = UploadTarget::New {
+            filename: Some(filename),
+            space: place.space,
+            prefix: place.prefix,
+            attach_to: self.attach_to.get_untracked().map(|document| document.id),
+            sensitive: self.upload_sensitive.get_untracked(),
         };
-        let Some(client) = self.api_store.try_get_value() else {
-            return;
-        };
-        let Some(alive_tok) = self.alive.token() else {
-            return;
-        };
-        let Some((req_gen, gen_arc)) = self.upload_gen.next_token() else {
-            return;
-        };
-        let Ok(ctrl) = web_sys::AbortController::new() else {
-            let _ = self
-                .on_flash
-                .try_run(FlashMessage::err("Failed to initialize upload controller."));
-            return;
-        };
-        let signal = ctrl.signal();
-        self.upload_abort.set_value(Some(ctrl));
-        let sensitive = self.upload_sensitive.get_untracked();
-        let file_name_display = file.name();
-        self.set_uploading.set(true);
-        spawn_local(async move {
-            let res = if let Some((doc_id, ref doc_title)) = target_doc {
-                client
-                    .upload_file(UploadTarget::attached(doc_id, sensitive), &file)
-                    .signal(&signal)
-                    .await
-                    .map(|u| format!("Attached {} to \"{doc_title}\".", u.filename))
-            } else {
-                let target = UploadTarget::New {
-                    space: None,
-                    prefix: None,
-                    attach_to: None,
-                    sensitive,
-                };
-                client
-                    .upload_file(target, &file)
-                    .filename(own_filename.as_deref())
-                    .signal(&signal)
-                    .await
-                    .map(|u| format!("Uploaded {} to {}.", u.filename, u.space))
-            };
-            if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
-                return;
-            }
-            self.upload_abort.set_value(None);
-            let _ = self.set_uploading.try_set(false);
-            match res {
-                Ok(msg) => {
-                    self.pending_file.set_value(None);
-                    let _ = self.set_pending_meta.try_set(None);
-                    let _ = self.set_pending_filename.try_set(String::new());
-                    let _ = self.set_attach_target_doc.try_set(None);
-                    let _ = self.set_picking_upload.try_set(false);
-                    let _ = self.on_flash.try_run(FlashMessage::ok(msg));
-                    let _ = self.on_uploaded.try_run(());
-                }
-                Err(err) => {
-                    if err.aborted {
-                        let _ = self
-                            .on_flash
-                            .try_run(FlashMessage::err(SINGLE_SHOT_CANCEL_WARNING));
-                        return;
-                    }
-                    if err.requires_auth_redirect() {
-                        let _ = self.on_auth_err.try_run(err);
-                        return;
-                    }
-                    let _ = self.on_flash.try_run(FlashMessage::err(format!(
-                        "Upload failed for '{file_name_display}': {}",
-                        err.message
-                    )));
-                }
-            }
-        });
-    }
-
-    pub(super) fn cancel_upload(self) {
-        self.upload_gen.bump();
-        if let Some(ctrl) = self.upload_abort.try_get_value().flatten() {
-            self.upload_abort.set_value(None);
-            ctrl.abort();
-            self.set_uploading.set(false);
-            let _ = self
-                .on_flash
-                .try_run(FlashMessage::err(SINGLE_SHOT_CANCEL_WARNING));
-        }
+        self.set_picking_upload.set(false);
+        self.clear_staged();
+        self.upload.start(file, target, None, String::new(), None);
     }
 }
 
 #[component]
 pub(super) fn FilesUploadPicker(
     state: UploadPickerState,
+    spaces: Signal<Vec<SpaceName>>,
     drag_over: ReadSignal<bool>,
 ) -> impl IntoView {
     let file_input_ref = NodeRef::<leptos::html::Input>::new();
@@ -379,6 +261,19 @@ pub(super) fn FilesUploadPicker(
             .collect::<Vec<_>>()
     });
 
+    let choosing_document = move || {
+        state.upload_mode.get() == UploadTargetMode::Attach && state.attach_to.get().is_none()
+    };
+    let submit_label = move || {
+        let attach = state.upload_mode.get() == UploadTargetMode::Attach;
+        match (attach, state.upload_sensitive.get()) {
+            (false, false) => "Upload file",
+            (false, true) => "Upload sensitive file",
+            (true, false) => "Attach file",
+            (true, true) => "Attach sensitive file",
+        }
+    };
+
     view! {
         <Show when=move || drag_over.get() && state.can_upload()>
             <div class="files-view-drop-banner" role="status">
@@ -386,6 +281,8 @@ pub(super) fn FilesUploadPicker(
                 <span>"Drop file to upload"</span>
             </div>
         </Show>
+
+        <UploadStagingAndProgress upload=state.upload spaces=spaces />
 
         <Show when=move || state.picking_upload.get() && state.can_upload()>
             <div class="files-upload-panel">
@@ -399,7 +296,6 @@ pub(super) fn FilesUploadPicker(
                         type="file"
                         hidden=true
                         aria-label="Choose a file to upload"
-                        disabled=move || state.uploading.get()
                         on:change=move |ev: ev::Event| {
                             if let Some(target) = ev.target()
                                 && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
@@ -420,8 +316,7 @@ pub(super) fn FilesUploadPicker(
                                 <button
                                     type="button"
                                     class="dropzone"
-                                    disabled=move || state.uploading.get()
-                                    on:click=move |_| {
+                                                on:click=move |_| {
                                         if let Some(el) = file_input_ref.get_untracked() {
                                             el.click();
                                         }
@@ -451,7 +346,6 @@ pub(super) fn FilesUploadPicker(
                                         <button
                                             type="button"
                                             class="btn btn-sm"
-                                            disabled=move || state.uploading.get()
                                             on:click=move |_| {
                                                 if let Some(el) = file_input_ref.get_untracked() {
                                                     el.click();
@@ -463,7 +357,6 @@ pub(super) fn FilesUploadPicker(
                                         <button
                                             type="button"
                                             class="btn btn-ghost btn-sm"
-                                            disabled=move || state.uploading.get()
                                             on:click=move |_| state.clear_staged()
                                         >
                                             "Clear"
@@ -471,18 +364,16 @@ pub(super) fn FilesUploadPicker(
                                     </div>
                                 </div>
 
-                                <Show when=move || state.can_upload_alone()>
                                     <div class="dest-switch" role="tablist" aria-label="Upload destination">
                                         <button
                                             type="button"
                                             role="tab"
                                             aria-selected=move || if state.upload_mode.get() == UploadTargetMode::Alone { "true" } else { "false" }
-                                            disabled=move || state.uploading.get()
                                             class="dest-tab"
                                             class:dest-tab-active=move || state.upload_mode.get() == UploadTargetMode::Alone
                                             on:click=move |_| {
                                                 state.set_upload_mode.set(UploadTargetMode::Alone);
-                                                state.set_attach_target_doc.set(None);
+                                                state.choose_document(None);
                                             }
                                         >
                                             "On its own"
@@ -491,7 +382,6 @@ pub(super) fn FilesUploadPicker(
                                             type="button"
                                             role="tab"
                                             aria-selected=move || if state.upload_mode.get() == UploadTargetMode::Attach { "true" } else { "false" }
-                                            disabled=move || state.uploading.get()
                                             class="dest-tab"
                                             class:dest-tab-active=move || state.upload_mode.get() == UploadTargetMode::Attach
                                             on:click=move |_| {
@@ -502,126 +392,14 @@ pub(super) fn FilesUploadPicker(
                                             "Attach to document"
                                         </button>
                                     </div>
-                                </Show>
 
-                                {move || {
-                                    let alone = state.upload_mode.get() == UploadTargetMode::Alone && state.can_upload_alone();
-                                    if alone {
-                                        let valid_name = move || {
-                                            let raw = state.pending_filename.get();
-                                            let stripped = raw.trim().trim_start_matches(['.', ' ']);
-                                            !stripped.is_empty() && !raw.contains(['/', '\\'])
-                                        };
-                                        view! {
-                                            <form
-                                                class="dest-form"
-                                                on:submit=move |ev: ev::SubmitEvent| {
-                                                    ev.prevent_default();
-                                                    state.submit_staged_upload(None);
-                                                }
-                                            >
-                                                <label class="field-label">
-                                                    <span>"Filename"</span>
-                                                    <input
-                                                        type="text"
-                                                        required=true
-                                                        disabled=move || state.uploading.get()
-                                                        prop:value=move || state.pending_filename.get()
-                                                        on:input=move |ev| state.set_pending_filename.set(event_target_value(&ev))
-                                                    />
-                                                </label>
-                                                <Show when=move || !valid_name()>
-                                                    <p class="dest-err" role="alert">"Enter a filename without slashes."</p>
-                                                </Show>
-                                                <SensitiveFileOption
-                                                    checked=state.upload_sensitive
-                                                    disabled=state.uploading
-                                                    on_change=Callback::new(move |val| state.set_upload_sensitive.set(val))
-                                                />
-                                                <div class="dest-actions">
-                                                    <button
-                                                        class="btn btn-primary btn-sm"
-                                                        type="submit"
-                                                        disabled=move || state.uploading.get() || !valid_name()
-                                                    >
-                                                        {move || if state.uploading.get() {
-                                                            "Uploading..."
-                                                        } else if state.upload_sensitive.get() {
-                                                            "Upload sensitive file"
-                                                        } else {
-                                                            "Upload file"
-                                                        }}
-                                                    </button>
-                                                    <Show when=move || state.uploading.get()>
-                                                        <button
-                                                            type="button"
-                                                            class="btn btn-sm"
-                                                            on:click=move |_| state.cancel_upload()
-                                                        >
-                                                            "Cancel"
-                                                        </button>
-                                                    </Show>
-                                                </div>
-                                            </form>
-                                        }.into_any()
-                                    } else if let Some((did, title, sp)) = state.attach_target_doc.get() {
-                                        let title_submit = title.clone();
-                                        view! {
-                                            <>
-                                                <div class="destination">
-                                                    <div class="destination-copy">
-                                                        <strong>{title}</strong>
-                                                        <small>{sp}</small>
-                                                    </div>
-                                                    <button
-                                                        type="button"
-                                                        class="btn btn-sm"
-                                                        disabled=move || state.uploading.get()
-                                                        on:click=move |_| state.set_attach_target_doc.set(None)
-                                                    >
-                                                        "Change"
-                                                    </button>
-                                                </div>
-                                                <SensitiveFileOption
-                                                    checked=state.upload_sensitive
-                                                    disabled=state.uploading
-                                                    on_change=Callback::new(move |val| state.set_upload_sensitive.set(val))
-                                                />
-                                                <div class="dest-actions">
-                                                    <button
-                                                        type="button"
-                                                        class="btn btn-primary btn-sm"
-                                                        disabled=move || state.uploading.get()
-                                                        on:click=move |_| state.submit_staged_upload(Some((did, title_submit.clone())))
-                                                    >
-                                                        {move || if state.uploading.get() {
-                                                            "Uploading..."
-                                                        } else if state.upload_sensitive.get() {
-                                                            "Attach sensitive file"
-                                                        } else {
-                                                            "Attach file"
-                                                        }}
-                                                    </button>
-                                                    <Show when=move || state.uploading.get()>
-                                                        <button
-                                                            type="button"
-                                                            class="btn btn-sm"
-                                                            on:click=move |_| state.cancel_upload()
-                                                        >
-                                                            "Cancel"
-                                                        </button>
-                                                    </Show>
-                                                </div>
-                                            </>
-                                        }.into_any()
-                                    } else {
-                                        view! {
+
+                                <Show when=choosing_document>
                                             <div class="doc-picker">
                                                 <DocumentSearchPicker
                                                     query=state.attach_doc_query
                                                     options=attach_doc_options
                                                     loading=state.attach_doc_loading
-                                                    disabled=state.uploading
                                                     placeholder="Search documents..."
                                                     aria_label="Find a document"
                                                     listbox_label="Documents to attach to"
@@ -640,20 +418,81 @@ pub(super) fn FilesUploadPicker(
                                                             .into_iter()
                                                             .find(|d| d.id == did)
                                                         {
-                                                            state.set_attach_target_doc.set(Some((
-                                                                did,
-                                                                doc.title,
-                                                                doc.space.into_inner(),
-                                                            )));
+                                                            state.choose_document(Some(AttachDocument {
+                                                                id: did,
+                                                                title: doc.title,
+                                                                place: Place {
+                                                                    space: doc.space,
+                                                                    prefix: doc.prefix,
+                                                                },
+                                                            }));
                                                         }
                                                     })
                                                 />
                                             </div>
-                                        }.into_any()
-                                    }
-                                }}
+                                </Show>
+
+                                {move || state.attach_to.get().map(|document| view! {
+                                    <div class="destination">
+                                        <div class="destination-copy">
+                                            <strong>{document.title}</strong>
+                                            <small>{document.place.to_string()}</small>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm"
+                                            on:click=move |_| state.choose_document(None)
+                                        >
+                                            "Change"
+                                        </button>
+                                    </div>
+                                })}
+
+                                <Show when=move || !choosing_document()>
+                                    <form
+                                        class="dest-form"
+                                        on:submit=move |ev: ev::SubmitEvent| {
+                                            ev.prevent_default();
+                                            state.submit();
+                                        }
+                                    >
+                                        <label class="field-label">
+                                            <span>"Filename"</span>
+                                            <input
+                                                type="text"
+                                                required=true
+                                                prop:value=move || state.pending_filename.get()
+                                                on:input=move |ev| state.set_pending_filename.set(event_target_value(&ev))
+                                            />
+                                        </label>
+                                        <Show when=move || state.valid_filename().is_none()>
+                                            <p class="dest-err" role="alert">"Enter a filename without slashes."</p>
+                                        </Show>
+                                        <PlacePicker
+                                            choice=state.upload.place
+                                            spaces=spaces
+                                            document=Signal::derive(move || state.attach_to.get().map(|d| d.place))
+                                        />
+                                        <SensitiveFileOption
+                                            checked=state.upload_sensitive
+                                            on_change=Callback::new(move |val| state.set_upload_sensitive.set(val))
+                                        />
+                                        <div class="dest-actions">
+                                            <button
+                                                class="btn btn-primary btn-sm"
+                                                type="submit"
+                                                disabled=move || {
+                                                    state.valid_filename().is_none()
+                                                        || state.upload.place.chosen().is_err()
+                                                }
+                                            >
+                                                {submit_label}
+                                            </button>
+                                        </div>
+                                    </form>
+                                </Show>
                             </>
-                        }.into_any(),
+                        }.into_any()
                     }}
                 </section>
             </div>
