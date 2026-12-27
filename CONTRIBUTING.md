@@ -87,7 +87,7 @@ rustup target add wasm32-unknown-unknown
 cargo install trunk --locked
 ```
 
-If the latest Trunk does not work, install the version [CI uses](.github/actions/build-web/action.yml). Trunk downloads the other tools it needs.
+If the latest Trunk does not work, install the version [CI uses](.github/workflows/frontend.yml). Trunk downloads the other tools it needs.
 
 Build the console, then the server. Rebuild both after changing the console:
 

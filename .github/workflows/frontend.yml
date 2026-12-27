@@ -89,9 +89,22 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # Trunk downloads the wasm-bindgen version in Cargo.lock, so no version is repeated here.
+      # The shipped bundle comes from the Dockerfile, which verifies every tool.
+      - name: Install Trunk
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: trunk@0.22.2
+          fallback: none
+
       # The server embeds the console, so build the console first.
       - name: Build the console with Trunk
-        uses: ./.github/actions/build-web
+        working-directory: webapp/myctx-web
+        env:
+          # Quicker to build than the settings of the shipped bundle.
+          CARGO_PROFILE_WEB_RELEASE_LTO: thin
+          CARGO_PROFILE_WEB_RELEASE_CODEGEN_UNITS: 8
+        run: trunk build --locked --release
 
       - name: Test the browser test helpers
         run: cargo test --locked -p myctx-browser-tests --lib
