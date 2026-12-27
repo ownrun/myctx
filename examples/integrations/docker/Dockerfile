@@ -46,12 +46,12 @@ RUN set -eu; \
     rm -f /tmp/trunk.tar.gz /tmp/wbg.tar.gz /tmp/binaryen.tar.gz
 
 # Build the WebAssembly console bundle (offline Trunk, path-remapped). Cargo needs every workspace member
-# to resolve, so stub the server and browser-test crates. Server and test edits then reuse this layer.
+# to resolve, so stub the server and test crates. Server and test edits then reuse this layer.
 FROM base AS web
 ARG TARGETARCH
 COPY Cargo.toml Cargo.lock ./
-COPY --parents database/*/Cargo.toml server/*/Cargo.toml webapp/myctx-browser-tests/Cargo.toml ./
-RUN for crate in database/* server/* webapp/myctx-browser-tests; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
+COPY --parents database/*/Cargo.toml e2e/Cargo.toml server/*/Cargo.toml webapp/myctx-browser-tests/Cargo.toml ./
+RUN for crate in database/* e2e server/* webapp/myctx-browser-tests; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
     mkdir -p server/myctx-api-tests/benches/search && touch server/myctx-api-tests/benches/search/main.rs
 COPY domain ./domain
 COPY webapp/myctx-text ./webapp/myctx-text
@@ -83,6 +83,7 @@ COPY database/sql/setup.sql database/sql/check.sql ./database/sql/
 COPY database/sql/migrations ./database/sql/migrations
 COPY database/sql/rules ./database/sql/rules
 COPY domain ./domain
+COPY --parents e2e/Cargo.toml e2e/src/lib.rs ./
 COPY server ./server
 COPY --exclude=**/dist --exclude=myctx-browser-tests/tests webapp ./webapp
 COPY --from=web-dist / ./webapp/myctx-web/dist

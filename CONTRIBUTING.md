@@ -38,6 +38,7 @@ Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI]
 | `webapp/`, `server/` or `domain/` | Frontend / Browser tests | [Trunk](#web-console), Google Chrome and [PostgreSQL](#postgresql) |
 | `Cargo.toml` or `Cargo.lock` | Lint / Dependencies and licenses | `cargo-machete` and `cargo-deny` |
 | `server.json`, Docker or release files | Lint / Docs, workflows and scripts and [Package](.github/workflows/package.yml) | Nothing. CI runs these for you |
+| `e2e/` | Package / Use the image as an agent | [An image](#mcp-end-to-end) |
 | A demo in `examples/` | Browser demo, Agent demo and Offline page in [Examples](.github/workflows/examples.yml) | Docker, and [Trunk](#web-console) for the browser demo |
 
 Some checks run differently on your machine:
@@ -65,6 +66,15 @@ cargo test --locked -p myctx-database-tests -p myctx-api-tests -p myctx-files -p
 - The browser test with a real server also needs Google Chrome and [the console built first](#web-console). Run `cargo test --locked -p myctx-browser-tests --test e2e`.
 - To test administration commands such as `myctx db bootstrap`, run `cargo test --locked -p myctx --test operations -- --ignored`. The cluster must ask for passwords, as the project's image does. The backup and restore test also needs `restic`, `flock`, `pg_dump` 18 and `MYCTX_TEST_POSTGRES_CONTAINER`, set to the cluster's container ID.
 - To compare search speed, see the [benchmark guide](server/myctx-api-tests/benches/README.md).
+
+### MCP end to end
+
+These tests run an image with PostgreSQL and Rauthy, as described in [compose.yaml](e2e/compose.yaml). They sign in as an agent does and call the MCP tools. They need Docker with Compose.
+
+```sh
+docker build -f examples/integrations/docker/Dockerfile -t myctx:e2e .
+MYCTX_IMAGE=myctx:e2e cargo test --locked -p myctx-e2e-tests
+```
 
 <a name="23-web-console"></a>
 
@@ -113,6 +123,6 @@ AI tools and agents are welcome. They may write code and guides, and open issues
 
 Submit the workspace version bump, lockfile and a nonempty `## vX.Y.Z` section in [the changelog](CHANGELOG.md) together. CI checks the release notes and validates the versioned MCP Registry metadata before merge. After merging, wait for [CI](.github/workflows/ci.yml) on `main`, then run [Release](.github/workflows/release.yml) on that commit from GitHub Actions. Release creates the tag. Public stable releases also run [Release to the MCP registry](.github/workflows/release-mcp-registry.yml). Prereleases skip the registry and leave `latest` unchanged.
 
-[Package](.github/workflows/package.yml) builds the production Dockerfile natively and copies the Linux downloads out of the images. [Tests](tests/install/test_install.py) install each image with Docker Compose, and the last release is upgraded with each download. It runs for every commit on `main`, and for pull requests that change packaging files. The final CI summary identifies release bundles. If the current commit has no bundle or it expired, manually run CI on `main` first. Release uses the successful run's artifacts without rebuilding them.
+[Package](.github/workflows/package.yml) builds the production Dockerfile natively and copies the Linux downloads out of the images. [Tests](tests/install/test_install.py) install each image with Docker Compose, and the last release is upgraded with each download. [More tests](e2e/tests/) use the amd64 image over MCP. It runs for every commit on `main`, and for pull requests that change packaging files. The final CI summary identifies release bundles. If the current commit has no bundle or it expired, manually run CI on `main` first. Release uses the successful run's artifacts without rebuilding them.
 
 Restrict the GitHub `release` environment to `main`. To retry, rerun the failed jobs. A retry replaces an unfinished draft, but never a published version.

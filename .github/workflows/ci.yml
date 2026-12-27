@@ -52,6 +52,7 @@ jobs:
               - .github/actions/setup-grype/**
               - .github/release/**
               - database/**
+              - e2e/**
               - server/myctx/src/admin_cli/**
               - server/myctx-config/src/**
               - examples/compose.postgres.yaml
