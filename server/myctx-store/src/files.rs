@@ -13,6 +13,7 @@ use sqlx::types::Json;
 use sqlx::{Postgres, Row, Transaction};
 
 use crate::access_role;
+use crate::approvals::ApprovedRecord;
 use crate::documents::shown_page;
 
 /// A document or file by name, where the rest does not matter.
@@ -70,6 +71,23 @@ impl FileContents {
 
     pub fn size_bytes(&self) -> Option<u64> {
         self.size_bytes.and_then(|size| u64::try_from(size).ok())
+    }
+}
+
+impl From<ApprovedRecord> for FileContents {
+    fn from(approved: ApprovedRecord) -> Self {
+        Self {
+            version_id: approved.version_id,
+            version: approved.version,
+            is_current: approved.replaced_at.is_none(),
+            description: approved.body,
+            mime_type: approved.mime_type.unwrap_or_default(),
+            external_uri: approved.external_uri,
+            size_bytes: approved.size_bytes,
+            checksum: approved.checksum,
+            created_by: approved.changed_by,
+            created_at: approved.changed_at,
+        }
     }
 }
 

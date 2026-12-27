@@ -1,7 +1,7 @@
 //! Questions of assistants to a person, the answers, and the names of assistants.
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, to_raw_uuids};
 use myctx_types::{
     AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, QuestionUuid, RecordKind, RecordLevel,
@@ -79,23 +79,29 @@ pub struct ApprovedRecord {
     /// Where the contents of a file are. `data` holds them if they are in the database.
     pub uri: Option<String>,
     pub data: Option<Vec<u8>>,
+    pub changed_at: Timestamp,
+    pub changed_by: String,
+    pub actor_app: Option<String>,
+    pub change_reason: Option<String>,
+    /// Missing for the current version.
+    pub replaced_at: Option<Timestamp>,
 }
 
 /// Read a record with an approval that is in force, and log it. It needs a transaction that can write, and locks the
-/// approval, so call it after a save.
+/// approval, so call it after a save. With an approval, a version that is not there is `NOT_FOUND`.
 pub async fn read_approved(
     tx: &mut Transaction<'_, Postgres>,
     id: RecordOrVersionUuid,
     version: Option<i32>,
 ) -> Result<Option<ApprovedRecord>, AppError> {
-    sqlx::query("SELECT * FROM context.read_approved($1, $2)")
+    let approved: Option<ApprovedRecord> = sqlx::query("SELECT * FROM context.read_approved($1, $2)")
         .bind(id.as_uuid())
         .bind(version)
         .fetch_optional(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?
         .map(|row| {
-            Ok(ApprovedRecord {
+            Ok::<_, AppError>(ApprovedRecord {
                 record_id: row.entity_uuid("record_id")?,
                 version_id: row.entity_uuid("version_id")?,
                 version: row.get("version"),
@@ -110,9 +116,25 @@ pub async fn read_approved(
                 checksum: row.opt_validated("checksum")?,
                 uri: row.get("uri"),
                 data: row.get("data"),
+                changed_at: row.timestamp("changed_at"),
+                changed_by: row.get("changed_by"),
+                actor_app: row.get("actor_app"),
+                change_reason: row.get("change_reason"),
+                replaced_at: row.opt_timestamp("replaced_at"),
             })
         })
-        .transpose()
+        .transpose()?;
+    if approved.is_none() && version.is_some() {
+        let has_approval: bool = sqlx::query_scalar("SELECT context.my_grant($1) IS NOT NULL")
+            .bind(id.as_uuid())
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
+        if has_approval {
+            return Err(AppError::tool(ErrorCode::NotFound, "Requested version not found."));
+        }
+    }
+    Ok(approved)
 }
 
 /// Log that somebody opened a version of a sensitive record in the console.

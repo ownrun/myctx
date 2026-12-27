@@ -1,5 +1,6 @@
 use jiff::Timestamp;
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_store::documents::RecordChange;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use myctx_types::{
     AclRole, DocumentBody, PageNumber, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
@@ -216,18 +217,11 @@ pub struct DocumentText {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_body_offset: Option<u32>,
     pub version: i32,
-    pub latest_version: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_version: Option<i32>,
     pub is_historical: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub changed_at: Option<Timestamp>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub changed_by: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub actor_app: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub change_reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub changed_fields: Option<Vec<String>>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub change: Option<RecordChange>,
 }
 
 #[derive(Debug, Serialize)]

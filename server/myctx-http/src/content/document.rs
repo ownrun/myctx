@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_store::documents::save::{RecordPatch, patch_record_in_tx};
 use myctx_store::documents::{
-    self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams,
+    self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams, RecordText,
 };
 use myctx_store::{MemberOrder, compute_body_pagination};
 use myctx_types::{
@@ -60,10 +60,13 @@ fn detail_params(
     }
 }
 
-fn render_detail(raw: DocumentDetailRecord, body_offset: i32) -> ContentDocumentDetailResponse {
-    let returned_chars = raw.body.chars().count();
+fn render_detail(
+    (raw, text): (DocumentDetailRecord, RecordText),
+    body_offset: i32,
+) -> ContentDocumentDetailResponse {
+    let returned_chars = text.body.chars().count();
     let (body_total_chars, body_offset, body_truncated, next_body_offset) =
-        compute_body_pagination(body_offset, raw.body_total_chars, returned_chars);
+        compute_body_pagination(body_offset, text.body_total_chars, returned_chars);
     let attached_to = raw
         .file
         .iter()
@@ -76,7 +79,7 @@ fn render_detail(raw: DocumentDetailRecord, body_offset: i32) -> ContentDocument
         space: raw.space,
         prefix: raw.prefix,
         title: raw.title,
-        body: raw.body,
+        body: text.body,
         body_total_chars,
         body_offset,
         body_truncated,
@@ -86,7 +89,7 @@ fn render_detail(raw: DocumentDetailRecord, body_offset: i32) -> ContentDocument
         starts_on: raw.starts_on,
         ends_on: raw.ends_on,
         days_left: raw.days_left,
-        version: raw.version,
+        version: text.version,
         revision: raw.revision,
         created_at: raw.created_at,
         updated_at: raw.updated_at,
@@ -110,19 +113,18 @@ async fn get_api_content_document(
     let document_id = parse_document_id(&raw_id)?;
     let query = parse_query(query)?;
     let params = parse_detail_params(&query);
-    let tx_ctx = state.read_tx(session.user_id);
-    let raw = match documents_domain::get_document_detail(
-        &state.pools,
-        &tx_ctx,
-        detail_params(
-            document_id,
-            params.body_offset,
-            params.max_body_chars,
-            params.include_archived,
-        ),
-    )
-    .await
-    {
+    let tx_ctx = state.write_tx(session.user_id, "Opened in web console".to_string());
+    let detail = detail_params(
+        document_id,
+        params.body_offset,
+        params.max_body_chars,
+        params.include_archived,
+    );
+    let opened = state
+        .pools
+        .with_user_tx(&tx_ctx, move |tx| Box::pin(documents_domain::open_document(tx, detail)))
+        .await;
+    let raw = match opened {
         Ok(document) => document,
         // Uniform 404 across nonexistent IDs, archived rows, and other users' private spaces.
         Err(AppError::Tool {
@@ -278,7 +280,7 @@ async fn patch_api_content_document(
                 let revision = validated.expected_revision;
                 patch_record_in_tx(tx, document_id, revision, validated.patch).await?;
                 // Return the exact version saved. A later writer may commit as soon as we release the row.
-                documents_domain::get_document_detail_in_tx(tx, params).await
+                documents_domain::open_document(tx, params).await
             })
         })
         .await?;

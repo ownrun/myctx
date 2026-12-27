@@ -1,11 +1,12 @@
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
+use myctx_store::approvals::read_approved;
 use myctx_store::files::{FileFilter, FileRow, FileSearch, RecordName, browse_files, load_file};
 use myctx_types::{AuthScope, RecordOrVersionUuid, RecordPrefix};
 use rmcp::model::{CallToolResult, ContentBlock};
 
 use super::downloads::download;
-use super::{ToolDeps, json_success, require_scopes, ro_ctx};
+use super::{ToolDeps, json_success, require_scopes, ro_ctx, rw_ctx};
 use crate::schema::files::{
     AttachedDocument, FileHit, GetFileInput, GetFileOutput, SearchFilesInput, SearchFilesOutput,
 };
@@ -78,11 +79,32 @@ pub async fn get_file(
     let id: RecordOrVersionUuid = parse_uuid(&input.file_id, "file_id")?;
     let version = input.version;
     let ctx = ro_ctx(deps, auth);
-    let mut file = deps
+    let found = deps
         .pools
         .with_user_tx(&ctx, move |tx| Box::pin(load_file(tx, id, version)))
-        .await?
-        .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "File not found."))?;
+        .await?;
+    let found = if found.as_ref().is_some_and(|file| file.contents.is_some()) {
+        found
+    } else {
+        let ctx = rw_ctx(deps, auth, "Read an approved file".to_string());
+        deps.pools
+            .with_user_tx(&ctx, move |tx| {
+                Box::pin(async move {
+                    // An assistant that can only find a file does not see which file an earlier version is of.
+                    let Some(approved) = read_approved(tx, id, version).await? else {
+                        return Ok(found);
+                    };
+                    let file = load_file(tx, approved.record_id.into(), None).await?;
+                    Ok(file.map(|file| FileRow {
+                        filename: approved.title.clone(),
+                        contents: Some(approved.into()),
+                        ..file
+                    }))
+                })
+            })
+            .await?
+    };
+    let mut file = found.ok_or_else(|| AppError::tool(ErrorCode::NotFound, "File not found."))?;
 
     let (download, image) = match &file.contents {
         Some(contents) => {

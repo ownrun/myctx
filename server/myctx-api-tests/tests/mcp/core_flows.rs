@@ -367,13 +367,11 @@ pub async fn moving_a_sensitive_document(
     // Bob and Kid can open it. Their assistants need an approval.
     let bob = env.bob_web().await?;
     assert_eq!(bob.get_json(&path).await?["space"], "family");
-    env.tool_err(
-        bob_jwt,
-        "get_document",
-        json!({ "id": document_id }),
-        "APPROVAL_REQUIRED",
-    )
-    .await?;
+    let withheld = env
+        .tool_ok(bob_jwt, "get_document", json!({ "id": document_id }))
+        .await?;
+    assert_eq!(withheld["needs_approval"], true);
+    assert!(withheld.get("body").is_none(), "{withheld}");
     env.tool_err(
         kid_jwt,
         "create_upload_link",
@@ -634,13 +632,12 @@ pub async fn file_transfers(
         program(Method::GET).send().await?.status(),
         StatusCode::NOT_FOUND
     );
-    env.tool_err(
-        alice_jwt,
-        "get_file",
-        json!({"file_id":uploaded_file_id}),
-        "APPROVAL_REQUIRED",
-    )
-    .await?;
+    let withheld = env
+        .tool_ok(alice_jwt, "get_file", json!({"file_id":uploaded_file_id}))
+        .await?;
+    assert_eq!(withheld["filename"], "passport.pdf");
+    assert_eq!(withheld["needs_approval"], true);
+    assert!(withheld.get("raw_download_header").is_none(), "{withheld}");
     alice
         .put_status(&path, limits(revision + 1, RecordLevel::Edit), StatusCode::OK)
         .await?;

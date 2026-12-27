@@ -4,6 +4,7 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
+use myctx_store::approvals::read_approved;
 use myctx_store::circles::load_members_by_circle;
 use myctx_store::documents::catalog::{
     load_catalog, load_expiring_soon, load_prefixes, load_recent_documents,
@@ -15,11 +16,12 @@ use myctx_store::documents::{
 };
 use myctx_store::{MemberOrder, load_my_circles, load_my_levels, load_whoami};
 use myctx_types::{
-    AuthScope, ExternalKey, MAX_QUERY_CHARS, RecordKind, RecordPrefix, SourceUuid, SpaceName, Tag,
+    AuthScope, ExternalKey, MAX_QUERY_CHARS, RecordKind, RecordOrVersionUuid, RecordPrefix,
+    SourceUuid, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
-use super::{ToolDeps, json_success, reject_if, require_scopes, ro_ctx};
+use super::{ToolDeps, json_success, reject_if, require_scopes, ro_ctx, rw_ctx};
 use crate::schema::documents::{
     CatalogEntry, DEFAULT_GET_BODY_CHARS, DocumentLinkEntry, DocumentLinks, DocumentText,
     ExpiringDocumentSummary, GetDocumentInput, GetDocumentOutput, MAX_GET_BODY_CHARS,
@@ -441,7 +443,7 @@ pub async fn get_document(
 
     let ctx = ro_ctx(deps, auth);
 
-    let rec = documents_domain::get_document_detail(
+    let mut rec = documents_domain::get_document_detail(
         &deps.pools,
         &ctx,
         GetDocumentParams {
@@ -455,6 +457,21 @@ pub async fn get_document(
         },
     )
     .await?;
+    if rec.text.is_none() {
+        let id = RecordOrVersionUuid::from(rec.id);
+        let ctx = rw_ctx(deps, auth, "Read an approved record".to_string());
+        let approved = deps
+            .pools
+            .with_user_tx(&ctx, move |tx| {
+                Box::pin(read_approved(tx, id, requested_version))
+            })
+            .await?;
+        if let Some(approved) = approved {
+            let start = body_offset as usize;
+            let page = start..start + max_body_chars as usize;
+            rec.show_approved(approved, page, requested_version.is_some());
+        }
+    }
 
     let files = rec
         .files
@@ -465,10 +482,22 @@ pub async fn get_document(
         })
         .collect();
 
-    let returned_chars = rec.body.chars().count() as u32;
-    let end_pos = body_offset.saturating_add(returned_chars);
-    let body_truncated = i64::from(end_pos) < i64::from(rec.body_total_chars);
-    let next_body_offset = body_truncated.then_some(end_pos);
+    let text = rec.text.map(|text| {
+        let returned_chars = text.body.chars().count() as u32;
+        let end_pos = body_offset.saturating_add(returned_chars);
+        let body_truncated = i64::from(end_pos) < i64::from(text.body_total_chars);
+        DocumentText {
+            body: text.body,
+            body_offset,
+            body_total_chars: text.body_total_chars,
+            body_truncated,
+            next_body_offset: body_truncated.then_some(end_pos),
+            version: text.version,
+            latest_version: text.latest_version,
+            is_historical: text.change.is_some(),
+            change: text.change,
+        }
+    });
 
     let map_link = |l: DocumentLinkDetailRow| DocumentLinkEntry {
         document_id: l.document_id,
@@ -496,22 +525,8 @@ pub async fn get_document(
         my_access: rec.my_access,
         title: rec.title,
         sensitive: rec.sensitive,
-        needs_approval: false,
-        text: Some(DocumentText {
-            body: rec.body,
-            body_offset,
-            body_total_chars: rec.body_total_chars,
-            body_truncated,
-            next_body_offset,
-            version: rec.version,
-            latest_version: rec.latest_version,
-            is_historical: rec.is_historical,
-            changed_at: rec.changed_at,
-            changed_by: rec.changed_by,
-            actor_app: rec.actor_app,
-            change_reason: rec.change_reason,
-            changed_fields: rec.changed_fields,
-        }),
+        needs_approval: text.is_none(),
+        text,
         tags: rec.tags,
         external_key: rec.external_key,
         starts_on: rec.starts_on,

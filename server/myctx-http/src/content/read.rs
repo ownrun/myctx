@@ -247,18 +247,25 @@ async fn get_api_content_document_version(
     let version = parse_version(&raw_version)?;
     let query = parse_query(query)?;
     let params = parse_version_detail_params(&query);
-    let tx_ctx = state.read_tx(session.user_id);
+    let tx_ctx = state.write_tx(session.user_id, "Opened version in web console".to_string());
 
     let res = state
         .pools
         .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(load_document_version_detail(
-                tx,
-                document_id,
-                version,
-                params.body_offset,
-                params.max_body_chars,
-            ))
+            Box::pin(async move {
+                let found = load_document_version_detail(
+                    tx,
+                    document_id,
+                    version,
+                    params.body_offset,
+                    params.max_body_chars,
+                )
+                .await?;
+                if let Some(found) = &found {
+                    approvals::log_opened(tx, found.version_id).await?;
+                }
+                Ok(found)
+            })
         })
         .await;
     let ver = match res {

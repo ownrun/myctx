@@ -134,10 +134,19 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
     let records = sensitive_records(env).await?;
     let document = json!({ "id": records.document });
     let file = json!({ "file_id": records.alone });
-    env.tool_err(&jwt, "get_document", document.clone(), "APPROVAL_REQUIRED")
+    let withheld = env
+        .tool_ok(&jwt, "get_document", document.clone())
         .await?;
-    env.tool_err(&jwt, "get_file", file.clone(), "APPROVAL_REQUIRED")
-        .await?;
+    assert_eq!(withheld["needs_approval"], true);
+    assert_eq!(withheld["title"], "Bank login");
+    for key in ["body", "body_total_chars", "version"] {
+        assert!(withheld.get(key).is_none(), "{key} in {withheld}");
+    }
+    let withheld = env.tool_ok(&jwt, "get_file", file.clone()).await?;
+    assert_eq!(withheld["needs_approval"], true);
+    for key in ["description", "size_bytes", "checksum", "download_url"] {
+        assert!(withheld.get(key).is_none(), "{key} in {withheld}");
+    }
     let ask = json!({ "read_ids": [records.document, records.alone], "reason": "test" });
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
     alice
@@ -146,16 +155,35 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
     let opened = env
         .tool_ok(&jwt, "get_document", document.clone())
         .await?;
+    assert_eq!(opened["needs_approval"], false);
     assert_eq!(opened["body"], "Bank login");
-    env.tool_ok(&jwt, "get_file", file).await?;
+    let mut page = document.clone();
+    page["version"] = json!(1);
+    page["body_offset"] = json!(5);
+    let page = env.tool_ok(&jwt, "get_document", page).await?;
+    assert_eq!(page["body"], "login");
+    assert_eq!(page["body_total_chars"], 10);
+    assert_eq!(page["is_historical"], true);
+    let mut missing = document.clone();
+    missing["version"] = json!(9);
+    env.tool_err(&jwt, "get_document", missing, "NOT_FOUND")
+        .await?;
+    let opened = env.tool_ok(&jwt, "get_file", file).await?;
+    assert_eq!(opened["mime_type"], "text/plain");
+    assert!(opened["raw_download_header"].is_string(), "{opened}");
+    let reads = format!("/api/content/records/{}/reads", records.document);
+    let reads = alice.get_json(&reads).await?;
+    assert_eq!(reads.as_array().map(Vec::len), Some(2), "{reads}");
+    assert!(reads[0]["reader"]["agent"].is_string(), "{reads}");
     let other = env.rauthy.sign_client_token(
         &env.url("/mcp"),
         "rauthy-sub-alice",
         FULL_MCP_SCOPES,
         "second-client",
     )?;
-    env.tool_err(&other, "get_document", document, "APPROVAL_REQUIRED")
-        .await?;
+    let withheld = env.tool_ok(&other, "get_document", document).await?;
+    assert_eq!(withheld["needs_approval"], true);
+    assert!(withheld.get("body").is_none(), "{withheld}");
     Ok(())
 }
 

@@ -24,6 +24,7 @@ use sqlx::{Postgres, Row, Transaction};
 
 use self::history::VersionContents;
 use self::links::{DocumentLinkDetailRow, load_document_links_by_dir};
+use crate::approvals::{ApprovedRecord, log_opened};
 use crate::files::{FileRow, load_document_files, load_file};
 use crate::{DocumentCircleRow, DocumentMemberRow, MemberOrder, access_role, load_document_acl_rows};
 
@@ -187,6 +188,34 @@ pub struct DocumentVersionDetailRow {
     pub contents: Option<VersionContents>,
 }
 
+/// One page of the text of a version.
+#[derive(Debug, Clone)]
+pub struct RecordText {
+    pub version_id: VersionUuid,
+    pub version: i32,
+    /// Missing for an earlier version that was approved. The approval shows only this one.
+    pub latest_version: Option<i32>,
+    pub body: String,
+    pub body_total_chars: i32,
+    /// Only for a version that was asked for by its number.
+    pub change: Option<RecordChange>,
+}
+
+/// Who made a version, and why.
+/// MCP tools return it as it is. Keep internal data out of this type.
+#[derive(Debug, Clone, Serialize)]
+pub struct RecordChange {
+    pub changed_at: Timestamp,
+    pub changed_by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor_app: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change_reason: Option<String>,
+    /// Missing for an approved version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed_fields: Option<Vec<String>>,
+}
+
 /// Complete document detail record returned by `get_document_detail`.
 #[derive(Debug, Clone)]
 pub struct DocumentDetailRecord {
@@ -195,28 +224,20 @@ pub struct DocumentDetailRecord {
     pub space: SpaceName,
     pub prefix: RecordPrefix,
     pub title: String,
-    pub body: String,
-    pub body_total_chars: i32,
+    /// Missing if an assistant can only find the record.
+    pub text: Option<RecordText>,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
     pub starts_on: Option<Timestamp>,
     pub ends_on: Option<Timestamp>,
     pub days_left: Option<i32>,
-    pub version: i32,
-    pub latest_version: i32,
     pub revision: i32,
     pub sensitive: bool,
-    pub is_historical: bool,
     pub created_by: String,
     pub updated_by: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub archived_at: Option<Timestamp>,
-    pub changed_at: Option<Timestamp>,
-    pub changed_by: Option<String>,
-    pub actor_app: Option<String>,
-    pub change_reason: Option<String>,
-    pub changed_fields: Option<Vec<String>>,
     pub my_access: AclRole,
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
@@ -225,6 +246,31 @@ pub struct DocumentDetailRecord {
     pub files: Vec<FileRow>,
     /// The contents of a file, and what it is attached to.
     pub file: Option<FileRow>,
+}
+
+impl DocumentDetailRecord {
+    /// Show a version that the person approved, in place of a withheld text.
+    pub fn show_approved(&mut self, approved: ApprovedRecord, page: Range<usize>, by_number: bool) {
+        let is_current = approved.replaced_at.is_none();
+        self.title = approved.title;
+        self.tags = approved.tags.unwrap_or_default();
+        self.starts_on = approved.starts_on;
+        self.ends_on = approved.ends_on;
+        self.text = Some(RecordText {
+            version_id: approved.version_id,
+            version: approved.version,
+            latest_version: is_current.then_some(approved.version),
+            body_total_chars: approved.body.chars().count() as i32,
+            body: approved.body.chars().skip(page.start).take(page.len()).collect(),
+            change: by_number.then_some(RecordChange {
+                changed_at: approved.changed_at,
+                changed_by: approved.changed_by,
+                actor_app: approved.actor_app,
+                change_reason: approved.change_reason,
+                changed_fields: None,
+            }),
+        });
+    }
 }
 
 // ============================================================================
@@ -793,13 +839,13 @@ pub async fn get_document_detail_in_tx(
                      THEN FLOOR(EXTRACT(EPOCH FROM (r.ends_on - now())) / 86400)::integer
                      ELSE NULL
                    END AS days_left,
-                   v.version, r.revision, r.sensitive, r.archived_at,
+                   v.id AS version_id, v.version, r.revision, r.sensitive, r.archived_at,
                    context.person_name(r.created_by) AS created_by,
                    context.person_name(r.updated_by) AS updated_by, r.created_at, r.updated_at,
                    context.my_record_access(r.id) AS my_access_level
                  FROM context.records r
-                 JOIN context.record_texts t ON t.record_id = r.id
-                 JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
+                 LEFT JOIN context.record_texts t ON t.record_id = r.id
+                 LEFT JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
                  WHERE ",
                 $where
             )
@@ -841,7 +887,16 @@ pub async fn get_document_detail_in_tx(
     .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
 
     let document_id: RecordUuid = row.entity_uuid("id")?;
-    let latest_version: i32 = row.get("version");
+    let text = row
+        .opt_entity_uuid("version_id")?
+        .map(|version_id| RecordText {
+            version_id,
+            version: row.get("version"),
+            latest_version: row.get("version"),
+            body: row.get("body"),
+            body_total_chars: row.get("body_total_chars"),
+            change: None,
+        });
     let my_access = access_role(row.get("my_access_level"));
 
     let (members, circles) = load_document_acl_rows(tx, document_id, params.member_order).await?;
@@ -866,28 +921,19 @@ pub async fn get_document_detail_in_tx(
         space: row.validated("space")?,
         prefix: row.validated("prefix")?,
         title: row.get("title"),
-        body: row.get("body"),
-        body_total_chars: row.get("body_total_chars"),
+        text,
         tags: row.get("tags"),
         external_key: row.get("external_key"),
         starts_on: row.opt_timestamp("starts_on"),
         ends_on: row.opt_timestamp("ends_on"),
         days_left: row.get("days_left"),
-        version: latest_version,
-        latest_version,
         revision: row.get("revision"),
         sensitive: row.get("sensitive"),
-        is_historical: false,
         created_by: row.get("created_by"),
         updated_by: row.get("updated_by"),
         created_at: row.timestamp("created_at"),
         updated_at: row.timestamp("updated_at"),
         archived_at: row.opt_timestamp("archived_at"),
-        changed_at: None,
-        changed_by: None,
-        actor_app: None,
-        change_reason: None,
-        changed_fields: None,
         my_access,
         members,
         circles,
@@ -897,7 +943,7 @@ pub async fn get_document_detail_in_tx(
         file,
     };
 
-    if let Some(req_ver) = params.requested_version {
+    if let (Some(req_ver), Some(text)) = (params.requested_version, &mut rec.text) {
         let ver = load_document_version_detail(
             tx,
             document_id,
@@ -909,23 +955,44 @@ pub async fn get_document_detail_in_tx(
         .ok_or_else(|| {
             AppError::tool(ErrorCode::NotFound, "Requested document version not found.")
         })?;
+        *text = RecordText {
+            version_id: ver.version_id,
+            version: ver.version,
+            latest_version: text.latest_version,
+            body: ver.body,
+            body_total_chars: ver.body_total_chars,
+            change: Some(RecordChange {
+                changed_at: ver.changed_at,
+                changed_by: ver.changed_by.clone(),
+                actor_app: ver.actor_app,
+                change_reason: ver.change_reason,
+                changed_fields: Some(ver.changed_fields),
+            }),
+        };
         rec.title = ver.title;
-        rec.body = ver.body;
-        rec.body_total_chars = ver.body_total_chars;
         rec.tags = ver.tags;
         rec.starts_on = ver.starts_on;
         rec.ends_on = ver.ends_on;
         rec.days_left = ver.days_left;
-        rec.version = ver.version;
-        rec.is_historical = true;
-        rec.updated_by = ver.changed_by.clone();
+        rec.updated_by = ver.changed_by;
         rec.updated_at = ver.changed_at;
-        rec.changed_at = Some(ver.changed_at);
-        rec.changed_by = Some(ver.changed_by);
-        rec.actor_app = ver.actor_app;
-        rec.change_reason = ver.change_reason;
-        rec.changed_fields = Some(ver.changed_fields);
     }
 
     Ok(rec)
+}
+
+/// Load a record with its text for a person in the console. If it is sensitive, write down who opened it.
+pub async fn open_document(
+    tx: &mut Transaction<'_, Postgres>,
+    params: GetDocumentParams,
+) -> Result<(DocumentDetailRecord, RecordText), AppError> {
+    let mut record = get_document_detail_in_tx(tx, params).await?;
+    let text = record
+        .text
+        .take()
+        .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
+    if record.sensitive {
+        log_opened(tx, text.version_id).await?;
+    }
+    Ok((record, text))
 }

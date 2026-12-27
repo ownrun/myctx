@@ -37,7 +37,8 @@ pub struct DocumentLinkMutationResult {
     pub changed: bool,
 }
 
-/// Load outgoing and incoming explicit links from `context.record_links` (two-sided RLS applies).
+/// Load outgoing and incoming explicit links from `context.record_links` (two-sided RLS applies). The files of a
+/// document are listed on their own, or thousands of them would push out the other links.
 pub async fn load_document_links_by_dir(
     tx: &mut Transaction<'_, Postgres>,
     document_id: RecordUuid,
@@ -45,7 +46,7 @@ pub async fn load_document_links_by_dir(
 ) -> Result<(Vec<DocumentLinkDetailRow>, Vec<DocumentLinkDetailRow>), AppError> {
     const MAX_LINKS_PER_DIRECTION: i64 = 50;
     macro_rules! link_sql {
-        ($join_col:literal, $where_col:literal, $order:literal) => {
+        ($join_col:literal, $where:literal, $order:literal) => {
             concat!(
                 "SELECT l.relation, l.note, context.person_name(l.created_by) AS created_by, l.created_at,
                         i.id AS document_id, i.space, i.title,
@@ -54,9 +55,9 @@ pub async fn load_document_links_by_dir(
                  FROM context.record_links l
                  JOIN context.records i ON i.id = l.",
                 $join_col,
-                " WHERE l.",
-                $where_col,
-                " = $1::uuid ORDER BY ",
+                " WHERE ",
+                $where,
+                " ORDER BY ",
                 $order,
                 " LIMIT $2"
             )
@@ -67,19 +68,27 @@ pub async fn load_document_links_by_dir(
         (
             link_sql!(
                 "to_id",
-                "from_id",
+                "l.from_id = $1 AND l.relation <> 'attachment'",
                 "l.relation ASC, l.created_at DESC, i.id ASC"
             ),
             link_sql!(
                 "from_id",
-                "to_id",
+                "l.to_id = $1",
                 "l.relation ASC, l.created_at DESC, i.id ASC"
             ),
         )
     } else {
         (
-            link_sql!("to_id", "from_id", "l.relation, i.title, l.to_id"),
-            link_sql!("from_id", "to_id", "l.relation, i.title, l.from_id"),
+            link_sql!(
+                "to_id",
+                "l.from_id = $1 AND l.relation <> 'attachment'",
+                "l.relation, i.title, l.to_id"
+            ),
+            link_sql!(
+                "from_id",
+                "l.to_id = $1",
+                "l.relation, i.title, l.from_id"
+            ),
         )
     };
 
