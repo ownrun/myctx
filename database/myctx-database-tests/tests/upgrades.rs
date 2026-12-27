@@ -500,18 +500,32 @@ async fn each_version_of_a_secret_field_becomes_a_row() -> Result<()> {
         assert!(refused.is_err_and(|error| error.to_string().contains("encrypt-secrets")));
         plain.rollback().await?;
 
-        // An administrator can have deleted the fields of a document. Then none may come back.
-        let mut deleted = owner.begin().await?;
-        deleted.execute("DELETE FROM vault.secrets").await?;
-        deleted.execute(up.sql.clone()).await?;
-        let kept: (i64, i64) = sqlx::query_as(
-            "SELECT count(*), count(*) FILTER (WHERE e.archived_at IS NULL)
-             FROM vault.entries e JOIN vault.field_versions v ON v.entry_id = e.id",
-        )
-        .fetch_one(&mut *deleted)
-        .await?;
-        assert_eq!(kept, (5, 0));
-        deleted.rollback().await?;
+        // An administrator can have deleted the fields of a document. Then none may come back, and
+        // people who got access after that must not see them. The log has the time, but it can be missing.
+        for (logged, expected) in [
+            (true, "code 01-04, code 02-01, pin 02-01"),
+            (false, "code 01-04, code 01-05, pin 01-06"),
+        ] {
+            let mut deleted = owner.begin().await?;
+            deleted.execute("DELETE FROM vault.secrets").await?;
+            sqlx::query(
+                "INSERT INTO context.audit_log(changed_at,table_name,action,document_id,space)
+                 SELECT '2026-02-01', 'vault.secrets', 'DELETE', id, 'ana' FROM context.documents WHERE $1",
+            )
+            .bind(logged)
+            .execute(&mut *deleted)
+            .await?;
+            deleted.execute(up.sql.clone()).await?;
+            let kept: (i64, String) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM vault.field_versions),
+                   string_agg(concat_ws(' ', name, to_char(archived_at,'MM-DD')), ', ' ORDER BY name, archived_at)
+                 FROM vault.entries",
+            )
+            .fetch_one(&mut *deleted)
+            .await?;
+            assert_eq!(kept, (5, expected.to_owned()));
+            deleted.rollback().await?;
+        }
 
         cmd_migrate(&owner).await?;
         let rows = "SELECT concat_ws(' ', e.name, v.revision, split_part(v.value,':',3),

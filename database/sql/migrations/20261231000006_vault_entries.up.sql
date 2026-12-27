@@ -114,7 +114,15 @@ WITH events AS (
 numbered AS (
   SELECT
     *,
-    document_id NOT IN (SELECT s.document_id FROM vault.secrets s) AS deleted,
+    -- An administrator may have deleted all fields of a document. Their history is still there. People
+    -- who got access later must not see it, so take the time from the log, or else the earliest one.
+    CASE WHEN document_id NOT IN (SELECT s.document_id FROM vault.secrets s) THEN greatest(
+      changed_at + interval '1 microsecond',
+      (
+        SELECT max(a.changed_at) FROM context.audit_log a
+        WHERE a.document_id = events.document_id AND a.table_name = 'vault.secrets' AND a.action = 'DELETE'
+      )
+    ) END AS deleted_at,
     uuidv7() AS id,
     count(*) FILTER (WHERE value IS NOT NULL AND continued IS NOT TRUE)
       OVER (PARTITION BY document_id, name ORDER BY version) AS series
@@ -128,8 +136,7 @@ SELECT
   version,
   changed_at,
   changed_by,
-  -- An administrator may have deleted all fields of a document. Their history is still there.
-  coalesce(ended, CASE WHEN deleted THEN now() END) AS ended,
+  coalesce(ended, deleted_at) AS ended,
   value,
   coalesce(continues, FALSE) AS replaced,
   first_value(id) OVER s AS entry_id,

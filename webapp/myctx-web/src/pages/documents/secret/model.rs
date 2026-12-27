@@ -132,7 +132,8 @@ pub(super) fn secret_changes(
             }
         }
         fields.push(SecretFieldInput {
-            name: SecretFieldKey::try_new(name)?,
+            // An old name can have spaces around it. The server compares names exactly.
+            name: SecretFieldKey::try_new(same_field.map_or(name, |old| old.name.as_str()))?,
             value: row.to_json_value(),
             replaces: same_field.map(|old| old.id),
         });

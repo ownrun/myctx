@@ -343,19 +343,25 @@ pub async fn save_fields(
                         })
                     })
                     .collect();
-                let sealed = changed
-                    .iter()
-                    .map(|(change, _)| {
-                        cipher.seal(
+                let mut changed = changed
+                    .into_iter()
+                    .map(|(change, old)| {
+                        let sealed = cipher.seal(
                             document_id,
                             change.name.as_str(),
                             &serde_json::to_vec(&change.value)?,
-                        )
+                        )?;
+                        Ok((change, old, sealed))
                     })
                     .collect::<anyhow::Result<Vec<_>>>()?;
+                // The database checks the total size after each field, so shorter values go first.
+                changed.sort_by_key(|(_, old, sealed)| {
+                    old.as_ref()
+                        .is_none_or(|old| sealed.as_str().len() > old.stored.as_str().len())
+                });
                 let replaces: Vec<Option<Uuid>> = changed
                     .iter()
-                    .map(|(_, old)| old.as_ref().map(|old| old.id.into_uuid()))
+                    .map(|(_, old, _)| old.as_ref().map(|old| old.id.into_uuid()))
                     .collect();
 
                 sqlx::query(
@@ -374,10 +380,15 @@ pub async fn save_fields(
                 .bind(
                     changed
                         .iter()
-                        .map(|(change, _)| change.name.as_str())
+                        .map(|(change, _, _)| change.name.as_str())
                         .collect::<Vec<_>>(),
                 )
-                .bind(sealed.iter().map(EncryptedValue::as_str).collect::<Vec<_>>())
+                .bind(
+                    changed
+                        .iter()
+                        .map(|(_, _, sealed)| sealed.as_str())
+                        .collect::<Vec<_>>(),
+                )
                 .bind(&replaces)
                 .execute(&mut **tx)
                 .await
@@ -469,11 +480,12 @@ pub async fn protect_file(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                // Uploads lock the document first too, so the two never wait for each other.
+                // Uploads lock the document first too, so the two never wait for each other. A stronger
+                // lock would also stop a removal of the file that queues the document for indexing.
                 sqlx::query(
                     "SELECT FROM context.documents WHERE id = (
                        SELECT e.document_id FROM vault.file_versions v JOIN vault.entries e ON e.id = v.entry_id
-                       WHERE v.id = $1) FOR UPDATE",
+                       WHERE v.id = $1) FOR NO KEY UPDATE",
                 )
                 .bind(id.as_uuid())
                 .execute(&mut **tx)

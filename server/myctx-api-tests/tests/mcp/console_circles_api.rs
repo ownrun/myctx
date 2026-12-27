@@ -1109,6 +1109,41 @@ async fn run_flow_15d_secret_manage_and_space_move(
         .await?;
     assert!(too_large.contains("secret is too large"), "{too_large}");
 
+    // Only the size after the save counts, also when one field grows before another gets shorter.
+    let long = "v".repeat(40_000);
+    let sizes = env
+        .tool_ok(
+            &env.alice_jwt()?,
+            "save_document",
+            json!({"title": "Long values", "reason": "test the size limit"}),
+        )
+        .await?;
+    let sizes = format!("/api/content/documents/{}/secret", json_str(&sizes, "id")?);
+    alice
+        .put_status(
+            &sizes,
+            json!({ "fields": [{ "name": "a", "value": "v" }, { "name": "z", "value": long }] }),
+            StatusCode::OK,
+        )
+        .await?;
+    let saved = alice.get_json(&format!("{sizes}/versions")).await?;
+    let version = |name: &str| {
+        saved
+            .as_array()
+            .and_then(|versions| versions.iter().find(|version| version["name"] == name))
+            .map(|version| version["id"].clone())
+    };
+    alice
+        .put_status(
+            &sizes,
+            json!({ "fields": [
+                { "name": "a", "value": long, "replaces": version("a") },
+                { "name": "z", "value": "v", "replaces": version("z") },
+            ] }),
+            StatusCode::OK,
+        )
+        .await?;
+
     // Create two new fields
     let put_v1 = alice
         .put_status(

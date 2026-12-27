@@ -255,8 +255,9 @@ EXECUTE FUNCTION vault.set_archive_time();
 
 -- Limit the size of a secret. The lock makes saves wait for each other, so the sum is exact. The 8
 -- bytes per field are the JSON around it in v0.1.10, so what fits here also fits there after a revert.
+-- A plan made while the tables are still empty reads them fully for each field of a large save.
 CREATE FUNCTION vault.check_field_limits() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET plan_cache_mode = force_custom_plan AS $$
 DECLARE
   entry uuid;
   doc uuid;

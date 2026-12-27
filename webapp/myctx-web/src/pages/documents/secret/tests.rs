@@ -130,6 +130,7 @@ fn a_save_sends_only_what_changed() -> anyhow::Result<()> {
         ("reverted", json!(8080)),
         ("same", json!({"host": "db.example"})),
         ("port", json!(5432)),
+        (" spaced ", json!("old")),
     ])?;
     let ids: Vec<FieldVersionUuid> = shown.iter().map(|field| field.id).collect();
     let mut next_id = 0;
@@ -141,7 +142,7 @@ fn a_save_sends_only_what_changed() -> anyhow::Result<()> {
 
     rows.retain(|row| row.key != "deleted");
     rows.iter_mut().for_each(|row| match row.key.as_str() {
-        "changed" => row.value = "  new \n ".to_string(),
+        "changed" | " spaced " => row.value = "  new \n ".to_string(),
         "reverted" => {
             row.value = "8081".to_string();
             row.value = "8080".to_string();
@@ -164,6 +165,7 @@ fn a_save_sends_only_what_changed() -> anyhow::Result<()> {
             ("changed", &json!("  new \n "), Some(entry(1)?)),
             // A new name is a new field. Its value keeps the type.
             ("db_port", &json!(5432), None),
+            (" spaced ", &json!("  new \n "), Some(entry(6)?)),
             ("added", &json!("5432"), None),
         ]
     );

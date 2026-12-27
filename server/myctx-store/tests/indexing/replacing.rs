@@ -137,6 +137,36 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
     read.context("reading and saving waited for each other")?;
     reading.rollback().await?;
 
+    // Removing a file queues its document for indexing. The foreign key of the queue locks the document.
+    let contents = myctx_database_tests::store_blob(db, "note").await?;
+    let mut tx = env.begin_vault_tx().await?;
+    let note: Uuid =
+        sqlx::query_scalar("SELECT vault.save_file($1, 'note.txt', 'text/plain', $2)")
+            .bind(doc)
+            .bind(contents)
+            .fetch_one(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    let mut removing = env.begin_vault_tx().await?;
+    sqlx::query("SELECT FROM vault.file_versions WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(note)
+        .execute(&mut *removing)
+        .await?;
+    let seen = FileUuid::from_non_nil(note)?;
+    let (removed, protected) = tokio::join!(
+        async {
+            someone_waits(db).await?;
+            sqlx::query("SELECT FROM context.documents WHERE id = $1 FOR KEY SHARE")
+                .bind(doc)
+                .execute(&mut *removing)
+                .await?;
+            anyhow::Ok(removing.rollback().await?)
+        },
+        protect_file(&env.pools, &console, seen, true)
+    );
+    removed.context("removing and the change of protection waited for each other")?;
+    protected.context("the change of protection and removing waited for each other")?;
+
     let mut saving = env.begin_vault_tx().await?;
     sqlx::query("SELECT FROM context.documents WHERE id = $1 FOR SHARE")
         .bind(doc)

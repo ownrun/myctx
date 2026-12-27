@@ -22,7 +22,7 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         )
         .await?;
     let id = json_str(&saved, "id")?;
-    for name in ["active.txt", "archived.txt"] {
+    for name in ["active.txt", "archived.txt", "replaced.txt"] {
         env.tool_ok(&jwt, "upload_file", json!({
             "document_id":id, "filename":name, "content_text":name, "reason":"seed referenced file"
         })).await?;
@@ -49,6 +49,18 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
     assert_eq!(result["id"], archived["id"]);
     assert_eq!(result["archived"], true);
     assert_eq!(result["changed"], true);
+
+    let replaced = find("replaced.txt")?;
+    let replaced_blob_hex = json_str(replaced, "checksum")?;
+    env.tool_ok(
+        &jwt,
+        "upload_file",
+        json!({
+            "document_id":id, "filename":"new.txt", "content_text":"new",
+            "replace_file_id":replaced["id"], "reason":"replace a file"
+        }),
+    )
+    .await?;
 
     // Plant an unreferenced orphan blob on disk with a backdated 48h-old mtime
     let orphan_hex = "deadbeef".repeat(8);
@@ -122,6 +134,10 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
     assert!(
         blob_path(archived_blob_hex).exists(),
         "soft-archived referenced blob must be preserved"
+    );
+    assert!(
+        blob_path(replaced_blob_hex).exists(),
+        "the contents of an earlier version must be preserved"
     );
 
     // Move contents that an older version kept in the database into the store. The size of the
