@@ -158,6 +158,18 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
         let found = env.tool_ok(&jwt, "search_documents", args.clone()).await?;
         assert_eq!(kinds(&found, "documents")?, (4, 3), "{args}");
     }
+    let old = Seed {
+        days_left: Some(2),
+        ..Seed::new(RecordKind::File, &env.alice_space, "old pass.pdf", "")
+    };
+    let old = add(env, env.alice_id, old).await?;
+    let archive = json!({ "expected_revision": 1 });
+    let path = format!("/api/content/records/{old}/archive");
+    alice.post_json(&path, archive, StatusCode::OK).await?;
+    let args = json!({ "expiring_within_days": 30, "include_archived": true });
+    let found = env.tool_ok(&jwt, "search_documents", args).await?;
+    assert_eq!(kinds(&found, "documents")?, (5, 4), "{found}");
+    assert_eq!(found["documents"][0]["id"], json!(old), "{found}");
 
     let overview = alice
         .get_json(&format!("/api/content/overview?space={}", env.alice_space))
@@ -509,6 +521,25 @@ pub async fn many_files(env: &TestServer) -> Result<()> {
         }
         assert_eq!(names.len(), 120, "{filter}");
     }
+
+    // The kind is a filter of the list, so it must reach behind any number of newer hits.
+    let old = Seed::new(RecordKind::File, &env.alice_space, "invoice.pdf", "");
+    let old = add(env, env.alice_id, old).await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
+    sqlx::query(
+        "SELECT context.add_record('file', $1, 'invoice ' || n || '.png', p_mime => 'image/png', p_uri => 'paperless:doc/7')
+         FROM generate_series(1, 1001) n",
+    )
+    .bind(&env.alice_space)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let found = alice
+        .get_json("/api/content/files?q=invoice&kind=pdf")
+        .await?;
+    let files = json_arr(&found, "files")?;
+    assert_eq!(files.len(), 1, "{found}");
+    assert!(has(files, "id", old), "{found}");
     Ok(())
 }
 

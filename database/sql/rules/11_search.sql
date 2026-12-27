@@ -261,7 +261,8 @@ TO myctx_user;
 -- Find records, best first. There are two lists. In what the caller can read, every word counts. What it can only
 -- find matches by title, tags and prefix, so neither a hit nor its place tells anything about the text. The
 -- caller gives filters only, never a list of records. It gets no text: page and extractor name the first page
--- that matches, for page_match, and terms are the words for record_headline.
+-- that matches, for page_match, and terms are the words for record_headline. With p_limit NULL it returns every hit,
+-- for a list that filters further, but not what the caller may do with it.
 CREATE FUNCTION context.search_records(
   q text DEFAULT NULL, p_space text DEFAULT NULL, p_prefix text DEFAULT NULL, p_kind text DEFAULT NULL,
   p_tags text[] DEFAULT NULL, p_archived boolean DEFAULT FALSE, p_limit integer DEFAULT 10,
@@ -283,7 +284,7 @@ CREATE FUNCTION context.search_records(
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     started timestamptz := clock_timestamp();
-    window_size integer := greatest(1,least(p_limit,1000));
+    window_size integer := CASE WHEN p_limit IS NOT NULL THEN greatest(1,least(p_limit,1000)) END;
     below text := lower(btrim(p_prefix,'/'));
     in_circle boolean := context.agent_allows_circle(p_space);
     needle text := context.search_norm(q);
@@ -391,7 +392,7 @@ BEGIN
     -- Look up the access only for the hits that are left.
     SELECT w.id,w.terms::text,w.score,w.match_type,w.title_rank=3,levels[a.n],reads[a.n],
            w.page_no::integer,w.extractor,access_us
-    FROM winners w CROSS JOIN LATERAL (SELECT array_position(found,w.id) AS n) a
+    FROM winners w LEFT JOIN LATERAL (SELECT array_position(found,w.id) AS n WHERE p_limit IS NOT NULL) a ON true
     ORDER BY w.pos;
 END;
 $$;

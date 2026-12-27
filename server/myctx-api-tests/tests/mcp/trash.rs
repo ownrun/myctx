@@ -230,6 +230,8 @@ pub async fn an_earlier_version_in_the_trash(env: &TestServer) -> Result<()> {
         let found = trash(&alice).await?;
         assert_eq!(found.len(), 1);
         assert_eq!(found[0]["version"], 1);
+        let link = format!("/f/{}", json_str(&found[0], "version_id")?);
+        alice.get_status(&link, StatusCode::NOT_FOUND).await?;
         let version = json!({ "version_id": json_str(&found[0], "version_id")? });
         let restore = format!("/api/trash/{id}/restore");
         bob.post_status(&restore, version.clone(), StatusCode::NOT_FOUND)

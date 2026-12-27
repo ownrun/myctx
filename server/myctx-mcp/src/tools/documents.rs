@@ -287,8 +287,10 @@ pub async fn search_documents(
     let expiring_within_days = input.expiring_within_days;
     let ctx = ro_ctx(deps, auth);
     let expiring_only = query.is_none() && expiring_within_days.is_some();
+    // `expiring_soon` holds only active records.
     let rows = if let Some(days) = expiring_within_days
         && query.is_none()
+        && !include_archived
     {
         deps.pools
             .with_user_tx(&ctx, move |tx| {
@@ -321,7 +323,10 @@ pub async fn search_documents(
             &deps.config,
             SearchDocumentsQuery {
                 // Files would fill a list of a whole space.
-                kind: (query.is_none() && prefix.is_none() && tags.is_none())
+                kind: (query.is_none()
+                    && prefix.is_none()
+                    && tags.is_none()
+                    && !expiring_only)
                     .then_some(RecordKind::Document),
                 query,
                 space,
@@ -335,7 +340,11 @@ pub async fn search_documents(
                 }),
                 origin: None,
                 source_prefix: None,
-                sort: DocumentSortOrder::Relevance,
+                sort: if expiring_only {
+                    DocumentSortOrder::Expiring
+                } else {
+                    DocumentSortOrder::Relevance
+                },
             },
             0..limit as usize,
         ))

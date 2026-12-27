@@ -178,7 +178,7 @@ pub async fn load_file(
             WHEN $2::integer IS NOT NULL THEN v.version = $2
             WHEN r.id = $1 THEN v.replaced_at IS NULL
             ELSE v.id = $1 END
-          WHERE r.id IN ($1, (SELECT record_id FROM context.record_versions WHERE id = $1)) AND r.kind = 'file'"
+          WHERE r.id IN ($1, (SELECT record_id FROM context.record_versions WHERE id = $1 AND purge_at IS NULL)) AND r.kind = 'file'"
     ))
     .bind(id.as_uuid())
     .bind(version)
@@ -331,9 +331,9 @@ pub async fn browse_files(
         .filter(|q| !q.is_empty());
     let mut rows = sqlx::query(concat!(
         "WITH hits AS MATERIALIZED (
-            -- shortcut: the 1000 matches changed last, page them in the function when somebody has more.
+            -- All of them, because the filters and the page come after.
             SELECT h.* FROM context.search_records(
-              q => $1, p_space => $3, p_prefix => $4, p_kind => 'file', p_archived => $11, p_limit => 1000, p_sort => 'updated',
+              q => $1, p_space => $3, p_prefix => $4, p_kind => 'file', p_archived => $11, p_limit => NULL, p_sort => 'updated',
               p_extractor => $9) h
             WHERE $1::text IS NOT NULL
          )

@@ -20,7 +20,7 @@ WITH scored AS NOT MATERIALIZED (
 )
 SELECT i.id,i.kind,i.space,i.prefix,i.title,b.start_char,b.end_char,nullif(b.page_no,0) AS page,b.extractor,
        i.tags,context.record_key(i.id,i.space,i.external_key) AS external_key,i.starts_on,i.ends_on,
-       NULL::integer AS days_left,i.revision,i.sensitive,i.updated_at,
+       floor(extract(epoch FROM (i.ends_on-now()))/86400)::integer AS days_left,i.revision,i.sensitive,i.updated_at,
        context.person_name(i.updated_by) AS updated_by,i.archived_at,
        context.my_record_access(i.id) AS my_access_level,true AS can_read,
        false AS exact_title,(1-b.distance)::float8 AS score,'semantic'::text AS match_type

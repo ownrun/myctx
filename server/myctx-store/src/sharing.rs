@@ -241,10 +241,11 @@ pub async fn shared_with(
            WHERE u.username = $1
            UNION
            SELECT l.record_id FROM context.record_circles l
-           JOIN context.circles c ON c.name = l.circle AND c.archived_at IS NULL
-           WHERE c.name = $1 OR EXISTS (
-             SELECT FROM context.circle_members m JOIN context.user_directory u ON u.id = m.user_id
-             WHERE m.circle = c.name AND u.username = $1)) END
+           -- A circle that the caller is not in is not among their circles, but still counts.
+           WHERE NOT EXISTS (SELECT FROM context.circles c WHERE c.name = l.circle AND c.archived_at IS NOT NULL)
+             AND (l.circle = $1 OR EXISTS (
+               SELECT FROM context.circle_members m JOIN context.user_directory u ON u.id = m.user_id
+               WHERE m.circle = l.circle AND u.username = $1))) END
          ORDER BY i.updated_at DESC, i.id DESC LIMIT $2 OFFSET $3",
     )
     .bind(with.map(SpaceName::as_str))
