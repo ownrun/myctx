@@ -647,7 +647,7 @@ Everything else uses a token: a download by a program and an upload link. A toke
 | An upload link for a sensitive document stores a sensitive file. One that replaces a sensitive file needs an approval to edit. | Function |
 | The number of new tokens and links per person and minute is limited, and so is the number open on the whole server. | Function |
 
-An upload in several parts belongs to one person. For each part, only the server checks the person or link, the expiry and the last sign-out. PostgreSQL checks the person again when the file is published.
+An upload in several parts belongs to one person. For each part, only the server checks the person or link, the expiry and the last sign-out. PostgreSQL checks the person again when the file is published. The person can always cancel it, also without access to the place any more.
 
 <a name="mail-and-paperless-sources"></a>
 

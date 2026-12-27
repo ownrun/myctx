@@ -85,6 +85,7 @@ Files with the same contents now share one stored copy. Each file still counts i
 - The worker always reads the text of `.txt`, `.json` and other text files for search if they are stored unencrypted and not sensitive. Before, it needed the PDF service or semantic search. After the upgrade, it also reads the files that you already have. See [what it reads](docs/operations/search.md#index-pdf-text-and-scans).
 - The optional PDF service is gone, with `compose.pdf.yaml` and `MYCTX_PDF_EXTRACTOR_URL`. Text that it saved stays searchable. New PDFs are found by their name and description, or by the text that Paperless-ngx supplies. Text files in an encrypted store and sensitive files are now read only with semantic search for files.
 - Uploads to an encrypted local store no longer wait or fail while `gc-blobs` or `keys` runs. The file `.maintenance.lock` is gone. In an existing store it does nothing, and you can delete it if you will not go back to an older version.
+- You can cancel your own unfinished upload in several parts, also after you lost access to its place. Before, it counted against your limit of open uploads until it expired.
 - If `keys rewrap` on a local store was stopped halfway, the next run names the leftover file to delete. The old key still works.
 - `migrate-blobs`, `verify-blobs` and `keys rotate-gen` count stored contents instead of files. In their JSON output, a failure has `sha256` and `uri` instead of the file ID.
 
@@ -101,7 +102,7 @@ Files with the same contents now share one stored copy. Each file still counts i
 
 ### Background jobs
 
-`myctx serve` no longer runs background jobs. The new command `myctx worker` indexes files and documents, syncs sources and deletes expired data. To run everything in one process as before, use `myctx serve --with-worker`. The image does this unless you give it another command. See [background jobs](docs/operations.md#background-jobs).
+`myctx serve` no longer runs background jobs. The new command `myctx worker` indexes files and documents, syncs sources and deletes expired data. To run everything in one process as before, use `myctx serve --with-worker`. The image does this unless you give it another command. If a job fails for good, the whole process now ends with an error, so that the service restarts. See [background jobs](docs/operations.md#background-jobs).
 
 A source no longer reports "already in progress in another process" for a while after its sync was cancelled at the wrong moment.
 
@@ -167,7 +168,7 @@ This is what the migration does to your data:
 - [Secret fields](#secret-fields) become sensitive documents, and secret files become sensitive files.
 - Files keep their IDs, versions and readers. Old links to files and documents still work.
 - Files of archived documents become archived too. An archived document still shows them. When you restore it, also tick its files, or they stay in the archive.
-- Links between two documents that you called `attachment` are now called `attached_document`.
+- Links between two documents that you called `attachment` are now called `attached_document`. If the same two documents have a link with that name already, it gets a number, such as `attached_document_2`.
 - **Always allow** for a file stays as reading until you end it. All other approvals, open questions, and links to upload or download that an assistant made end.
 
 **6. Start `myctx`**, and then the worker. Sign in and open a document, a file and a former secret field.

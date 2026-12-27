@@ -752,7 +752,8 @@ The tables, the two layers and the upgrade work with made-up data. These details
 - The new document is called like the old one with "(secret fields)", and is linked with the relation
   `secret_fields`. Author, app, reason and dates of each change stay. The entries of the change log follow it.
 - **Always allow** stays for files that are in use. Every other approval and open question ends.
-- Links between two documents that already use the word `attachment` get `attached_document`.
+- Links between two documents that already use the word `attachment` get `attached_document`, with a number if
+  the two have a link with that word too.
 - It needs free disk space of about the size of the database, and again as much for its log.
 
 **Speed and locks**
