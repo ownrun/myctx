@@ -1,6 +1,7 @@
 mod approvals;
 mod circles_and_links;
 mod console_circles_api;
+mod console_reads;
 mod core_flows;
 mod email_and_archive;
 mod protocol;
@@ -286,4 +287,14 @@ async fn many_files() -> Result<()> {
 #[tokio::test]
 async fn lists_read_one_page() -> Result<()> {
     with_server(async |env| reading::lists_read_one_page(env).await).await
+}
+
+#[tokio::test]
+async fn pages_of_files() -> Result<()> {
+    with_server(async |env| reading::pages_of_files(env).await).await
+}
+
+#[tokio::test]
+async fn console_previews() -> Result<()> {
+    with_server(async |env| Box::pin(console_reads::console_previews(env)).await).await
 }

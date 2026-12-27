@@ -5,8 +5,8 @@ use myctx_store::documents::{
     BrowseDocumentsQuery, DocumentSortOrder, catalog, query_browse_documents,
 };
 use myctx_store::files::{FileFilter, FileSearch, browse_files, load_file};
-use myctx_test_support::fixtures::{TestServer, json_arr, json_str};
-use myctx_types::{RecordKind, RecordUuid, UserId};
+use myctx_test_support::fixtures::{NewFile, TestServer, json_arr, json_str};
+use myctx_types::{FILE_EXTRACTOR_VERSION, RecordKind, RecordUuid, UserId};
 use serde_json::{Value, json};
 use sqlx::Executor;
 use uuid::Uuid;
@@ -450,5 +450,74 @@ pub async fn lists_read_one_page(env: &TestServer) -> Result<()> {
     let after: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
     // Each of the four once or twice for a row that is shown.
     assert!((1..=100).contains(&(after - before)), "{} calls", after - before);
+    Ok(())
+}
+
+/// Search finds a page of a file with all words, and shows the part that has them. The text of a sensitive file is
+/// found only by people.
+pub async fn pages_of_files(env: &TestServer) -> Result<()> {
+    let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;
+    let jwt = env.alice_jwt()?;
+    let document = Seed::new(RecordKind::Document, &env.alice_space, "Proofs", "");
+    let document = add(env, env.alice_id, document).await?;
+    let file = NewFile {
+        space: &env.alice_space,
+        filename: "solo-proof.pdf",
+        mime_type: "application/pdf",
+        sensitive: false,
+        attach_to: Some(document.into_uuid()),
+    };
+    let file = env.add_file(env.alice_id, file, b"%PDF-1.4\n").await?;
+    let long = format!("longproof {}sectionproof of the longproof", "filler ".repeat(4000));
+    for (page, text) in [(2, "A rare verificationphrase here"), (3, &long)] {
+        sqlx::query(
+            "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
+             SELECT id, record_id, $2, $3, $4 FROM context.record_versions WHERE record_id = $1",
+        )
+        .bind(file.as_uuid())
+        .bind(FILE_EXTRACTOR_VERSION)
+        .bind(page)
+        .bind(text)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    }
+    let search = async |query: &str| -> Result<[Value; 2]> {
+        let args = json!({ "query": query, "kind": "pdf" });
+        Ok([
+            alice.get_json(&format!("/api/content/files?q={query}")).await?,
+            env.tool_ok(&jwt, "search_files", args).await?,
+        ])
+    };
+    for (query, page, excerpt) in [
+        ("verificationphrase RARE", 2, "A rare verificationphrase here"),
+        // Not the first word of a long page.
+        ("longproof sectionproof", 3, "sectionproof of the longproof"),
+    ] {
+        for (found, key) in search(query).await?.iter().zip(["id", "file_id"]) {
+            let hit = &found["files"][0];
+            assert_eq!((&hit[key], &hit["page"]), (&json!(file), &json!(page)));
+            assert!(json_str(hit, "excerpt")?.ends_with(excerpt), "{hit}");
+            assert!(hit.get("external_uri").is_none_or(Value::is_null), "{hit}");
+        }
+        let hidden = bob.get_json(&format!("/api/content/files?q={query}")).await?;
+        assert_eq!(hidden["files"], json!([]));
+        // The document of the file does not have the words.
+        let documents = alice.get_json(&format!("/api/content/documents?q={query}")).await?;
+        assert_eq!(documents["documents"], json!([]));
+    }
+
+    alice.set_sensitive(&file.to_string(), true).await?;
+    let [web, assistant] = search("verificationphrase").await?;
+    let hit = &web["files"][0];
+    assert_eq!((&hit["id"], &hit["page"]), (&json!(file), &json!(2)));
+    assert!(hit["excerpt"].is_null(), "{hit}");
+    assert_eq!(assistant["files"], json!([]));
+    // What kind of file it is belongs to its contents, so the assistant finds it only by the name.
+    assert_eq!(search("solo-proof.pdf").await?[1]["files"], json!([]));
+    let args = json!({ "query": "solo-proof.pdf" });
+    let by_name = env.tool_ok(&jwt, "search_files", args).await?;
+    let hit = &by_name["files"][0];
+    assert_eq!((&hit["file_id"], &hit["needs_approval"]), (&json!(file), &json!(true)));
+    assert!(hit.get("excerpt").is_none(), "{hit}");
     Ok(())
 }
