@@ -434,6 +434,7 @@ async fn an_upload_shows_where_it_goes_and_attaching_moves_it_nowhere() -> Resul
     page.get_by_role("checkbox", Some(NameMatch::exact("Sensitive")))
         .check()
         .await?;
+    page.screenshots("files-upload").await?;
     page.get_by_role("button", Some(NameMatch::exact("Upload sensitive file")))
         .click()
         .await?;
@@ -454,6 +455,7 @@ async fn an_upload_shows_where_it_goes_and_attaching_moves_it_nowhere() -> Resul
         )),
     );
     offer.wait_for().await?;
+    page.screenshots("files-attach").await?;
     let attach = page.get_by_role("button", Some(NameMatch::exact("Attach file")));
     attach.click().await?;
     page.get_by_text("Attached lease.txt").wait_for().await?;
@@ -641,6 +643,7 @@ async fn the_list_narrows_to_a_prefix_and_to_kinds_of_files() -> Result<()> {
             .wait_for()
             .await?;
     }
+    page.screenshots("files-list").await?;
     // The other filters stay.
     let last = asked.lock().await.last().cloned().unwrap_or_default();
     assert_eq!(last, "space=household&prefix=House%2FLease&archived=1");

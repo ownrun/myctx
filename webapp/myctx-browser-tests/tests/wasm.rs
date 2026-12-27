@@ -18,6 +18,8 @@ mod document_reader;
 mod documents_list;
 #[path = "wasm/feed.rs"]
 mod feed;
+#[path = "wasm/file_page.rs"]
+mod file_page;
 #[path = "wasm/files.rs"]
 mod files;
 #[path = "wasm/navigation_rail.rs"]

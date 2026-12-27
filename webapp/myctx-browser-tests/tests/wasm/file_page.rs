@@ -1,0 +1,498 @@
+//! What a person does on the page of one file.
+use std::sync::Arc;
+
+use anyhow::Result;
+use myctx_browser_tests::fixtures::{
+    DEFAULT_TIMESTAMP, api_error, api_error_with_code, content_file_view,
+    document_summary, empty_circles_response, empty_documents_response, empty_files_response,
+    empty_overview, file_detail, owner_member, record_ref, signed_in_me_builder, uploaded_file, utc_ts,
+};
+use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
+use myctx_types::{AclRole, CircleName, LinkRelation, RecordPrefix, RecordUuid, Username, VersionUuid};
+use myctx_wire::OkResponse;
+use myctx_wire::auth::UploadCapabilitiesView;
+use myctx_wire::content::{
+    CannotSee, ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
+    ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionSummary,
+    DeleteDocumentLinkResponse, DeleteRecordResponse, PreviewKind, VersionContentsView,
+};
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+/// The server with one file. It keeps each change that the page sends.
+struct Server {
+    file: ContentDocumentDetailResponse,
+    sent: Vec<(String, Value)>,
+    /// Somebody else saves the file before the next change.
+    changed_by_others: bool,
+    /// The version that is in the trash.
+    deleted: Option<i32>,
+}
+
+type Shared = Arc<Mutex<Server>>;
+
+fn lease() -> Result<ContentDocumentDetailResponse> {
+    let mut contents = content_file_view(RecordUuid::now_v7(), "lease.pdf", "application/pdf");
+    contents.preview_kind = Some(PreviewKind::Pdf);
+    contents.version = 2;
+    contents.revision = 7;
+    contents.description = "The signed lease".to_string();
+    let mut file = file_detail(contents, "alice", Vec::new())?;
+    file.prefix = RecordPrefix::try_new("House")?;
+    file.tags = vec!["home".to_string()];
+    file.ends_on = Some(utc_ts(2027, 1, 31, 0, 0, 0));
+    file.members = vec![owner_member("alice")?];
+    Ok(file)
+}
+
+fn version(number: i32, name: &str) -> ContentVersionSummary {
+    ContentVersionSummary {
+        version_id: VersionUuid::now_v7(),
+        version: number,
+        changed_at: DEFAULT_TIMESTAMP,
+        changed_by: "alice".to_string(),
+        actor_app: None,
+        change_reason: None,
+        changed_fields: Vec::new(),
+        title: name.to_string(),
+        tags: Vec::new(),
+        starts_on: None,
+        ends_on: None,
+        body_chars: 0,
+        contents: Some(VersionContentsView {
+            mime_type: "application/pdf".to_string(),
+            size_bytes: Some(2048),
+            external_uri: None,
+            downloadable: true,
+            preview_kind: Some(PreviewKind::Pdf),
+        }),
+    }
+}
+
+async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
+    let mut server = server.lock().await;
+    let url = req.parsed_url()?;
+    let id = server.file.id;
+    let action = url
+        .path()
+        .trim_start_matches(&format!("/api/content/records/{id}"))
+        .to_string();
+    if req.method == "GET" {
+        return Ok(match action.as_str() {
+            "" => RouteAction::json(&server.file),
+            "/versions" => RouteAction::json(ContentDocumentVersionsResponse {
+                record_id: id,
+                current_version: server.file.version,
+                revision: server.file.revision,
+                hidden_earlier_versions: server.file.my_access != AclRole::Owner,
+                versions: (1..=server.file.version)
+                    .rev()
+                    .filter(|number| server.deleted != Some(*number))
+                    .filter(|_| server.file.my_access == AclRole::Owner)
+                    .map(|number| version(number, "lease.pdf"))
+                    .collect(),
+            }),
+            // Which assistants can open it, and who did.
+            _ => RouteAction::json(json!([])),
+        });
+    }
+    let body = req.post_data_json().unwrap_or(Value::Null);
+    server.sent.push((format!("{} {action}", req.method), body.clone()));
+    if std::mem::take(&mut server.changed_by_others) {
+        server.file.revision += 1;
+        return Ok(RouteAction::json_status(
+            409,
+            api_error_with_code("Reload and try again.", "version_conflict"),
+        ));
+    }
+    if action == "/versions/2/delete" {
+        // This changes nothing about the file.
+        server.deleted = Some(2);
+        return Ok(RouteAction::json(gone_later()));
+    }
+    server.file.revision += 1;
+    if req.method == "PATCH" {
+        if let Some(name) = body["title"].as_str() {
+            server.file.title = name.to_string();
+        }
+        if let Some(prefix) = body["prefix"].as_str() {
+            server.file.prefix = RecordPrefix::try_new(prefix)?;
+        }
+        return Ok(RouteAction::json(&server.file));
+    }
+    Ok(match action.as_str() {
+        "/archive" => {
+            server.file.archived_at = Some(DEFAULT_TIMESTAMP);
+            RouteAction::json(mutation(&server.file))
+        }
+        "/restore" => {
+            server.file.archived_at = None;
+            RouteAction::json(mutation(&server.file))
+        }
+        "/versions/1/restore" => {
+            server.file.version += 1;
+            RouteAction::json(mutation(&server.file))
+        }
+        _ => RouteAction::json(gone_later()),
+    })
+}
+
+fn gone_later() -> DeleteRecordResponse {
+    DeleteRecordResponse {
+        purge_at: utc_ts(2099, 1, 1, 0, 0, 0),
+    }
+}
+
+fn mutation(file: &ContentDocumentDetailResponse) -> ContentDocumentMutationResponse {
+    ContentDocumentMutationResponse {
+        id: file.id,
+        revision: file.revision,
+        archived_at: file.archived_at,
+        changed: true,
+    }
+}
+
+async fn open(page: &Page, file: ContentDocumentDetailResponse) -> Result<Shared> {
+    let env = WasmTestEnv::shared().await?;
+    let id = file.id;
+    let server = Arc::new(Mutex::new(Server {
+        file,
+        sent: Vec::new(),
+        changed_by_others: false,
+        deleted: None,
+    }));
+    let me = signed_in_me_builder()
+        .with_uploads(UploadCapabilitiesView {
+            multipart_enabled: false,
+            single_shot_enabled: true,
+            upload_cutoff_bytes: 26_214_400,
+            max_blob_bytes: 26_214_400,
+        })
+        .build()?;
+    page.route_json("**/api/me", me).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
+        .await?;
+    page.route_json("**/api/circles*", empty_circles_response()?)
+        .await?;
+    page.route_json("**/api/content/files*", empty_files_response())
+        .await?;
+    let shared = Arc::clone(&server);
+    page.route(format!("**/api/content/records/{id}*"), move |req| {
+        let shared = Arc::clone(&shared);
+        async move { RouteAction::from_result(answer(shared, req).await) }
+    })
+    .await?;
+    page.goto(&env.url(&format!("/?file={id}"))).await?;
+    Ok(server)
+}
+
+fn button(name: &str) -> Option<NameMatch> {
+    Some(NameMatch::exact(name))
+}
+
+#[tokio::test]
+async fn saving_details_sends_only_what_changed_and_survives_a_change_by_others() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut file = lease()?;
+    file.sensitive = true;
+    let server = open(&page, file).await?;
+    page.get_by_role("heading", Some(NameMatch::exact("lease.pdf")))
+        .wait_for()
+        .await?;
+    page.get_by_text("alice / House").wait_for().await?;
+    page.get_by_text("The signed lease").wait_for().await?;
+    page.get_by_text("2027-01-31").wait_for().await?;
+    page.screenshots("file-page").await?;
+
+    page.get_by_role("button", button("Edit details")).click().await?;
+    page.get_by_label(NameMatch::exact("Name")).fill("lease-2026.pdf").await?;
+    page.get_by_label(NameMatch::exact("Prefix")).fill("House/Lease").await?;
+    page.get_by_label(NameMatch::exact("Ends on")).fill("").await?;
+    page.screenshots("file-edit").await?;
+    // Nothing of a sensitive file stays in the browser.
+    let stored = page
+        .eval_json("JSON.stringify({...localStorage}) + JSON.stringify({...sessionStorage})")
+        .await?;
+    assert!(!stored.to_string().contains("lease"), "{stored}");
+
+    server.lock().await.changed_by_others = true;
+    page.get_by_role("button", button("Save")).click().await?;
+    page.get_by_text("Somebody changed this file in the meantime.")
+        .wait_for()
+        .await?;
+    assert_eq!(page.get_by_label(NameMatch::exact("Name")).input_value().await?, "lease-2026.pdf");
+    // The page has loaded the new state before the second try.
+    page.wait_for_function(
+        "() => ![...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Save' && b.disabled)",
+        std::time::Duration::from_millis(20),
+        None,
+    )
+    .await?;
+    page.get_by_role("button", button("Save")).click().await?;
+    page.get_by_role("heading", Some(NameMatch::exact("lease-2026.pdf")))
+        .wait_for()
+        .await?;
+    page.get_by_text("alice / House/Lease").wait_for().await?;
+
+    let sent = server.lock().await.sent.clone();
+    let change = |revision: i32| {
+        json!({
+            "expected_revision": revision, "title": "lease-2026.pdf", "body": null, "tags": null,
+            "prefix": "House/Lease", "ends_on": null, "reason": null
+        })
+    };
+    assert_eq!(
+        sent,
+        [("PATCH ".to_string(), change(7)), ("PATCH ".to_string(), change(8))]
+    );
+    page.close().await
+}
+
+#[tokio::test]
+async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let server = open(&page, lease()?).await?;
+    let id = server.lock().await.file.id;
+    let uploads: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (seen, shared) = (Arc::clone(&uploads), Arc::clone(&server));
+    page.route("**/api/content/files*", move |req| {
+        let (seen, shared) = (Arc::clone(&seen), Arc::clone(&shared));
+        async move {
+            seen.lock().await.push(
+                req.url.split_once('?').map_or("", |(_, query)| query).to_string(),
+            );
+            let mut server = shared.lock().await;
+            server.file.version += 1;
+            server.file.revision += 1;
+            RouteAction::from_result(
+                uploaded_file(id, None, "lease.pdf", "application/pdf", 10)
+                    .map(|file| RouteAction::json_status(201, file)),
+            )
+        }
+    })
+    .await?;
+
+    page.get_by_role("button", button("Replace")).wait_for().await?;
+    page.get_by_label("Choose the new contents")
+        .set_input_files(&[FilePayload::new(
+            "scan-0042.pdf",
+            "application/pdf",
+            b"%PDF-1.7 new".to_vec(),
+        )])
+        .await?;
+    page.get_by_text("Replace lease.pdf with scan-0042.pdf?")
+        .wait_for()
+        .await?;
+    page.get_by_role("button", button("Replace file")).click().await?;
+    page.get_by_text("Replaced lease.pdf.").wait_for().await?;
+    page.get_by_text(NameMatch::exact("Version 3")).wait_for().await?;
+    // No place, because a new version stays where the file is.
+    assert_eq!(
+        *uploads.lock().await,
+        [format!("replace_file_id={id}&expected_revision=7")]
+    );
+
+    page.get_by_role("link", button("Versions")).click().await?;
+    let current = page.get_by_role("button", button("Delete version 3"));
+    let earlier = page.get_by_role("button", button("Delete version 2"));
+    earlier.wait_for().await?;
+    page.screenshots("file-versions").await?;
+    // The current version goes only with the whole file.
+    assert_eq!(current.count().await?, 0);
+    let download = page.get_by_role("link", button("Download version 1"));
+    assert_eq!(
+        download.get_attribute("href").await?,
+        Some(format!("/api/content/files/{id}?version=1"))
+    );
+    page.get_by_role("button", button("Restore version 1")).click().await?;
+    page.get_by_text("Restored as a new version.").wait_for().await?;
+    page.get_by_text(NameMatch::contains("Version 4 \u{00B7} lease.pdf"))
+        .wait_for()
+        .await?;
+    earlier.click().await?;
+    page.get_by_text("A password that leaked must still be changed.")
+        .wait_for()
+        .await?;
+    page.get_by_role("button", button("Delete version")).click().await?;
+    page.get_by_text("Moved the version to the trash.").wait_for().await?;
+    earlier.wait_for_detached().await?;
+
+    let sent = server.lock().await.sent.clone();
+    let named = |revision: i32| json!({"expected_revision": revision, "reason": null});
+    assert_eq!(
+        sent,
+        [
+            ("POST /versions/1/restore".to_string(), named(8)),
+            ("POST /versions/2/delete".to_string(), named(9)),
+        ]
+    );
+    page.close().await
+}
+
+#[tokio::test]
+async fn attaching_shares_nothing_until_the_person_ticks_somebody() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let document = RecordUuid::now_v7();
+    let server = open(&page, lease()?).await?;
+    let id = server.lock().await.file.id;
+    let mut trip = empty_documents_response();
+    trip.documents = vec![document_summary(document, "alice", "Summer trip")?];
+    page.route_json("**/api/content/{documents,search}*", trip).await?;
+    let links: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+    let (seen, shared) = (Arc::clone(&links), Arc::clone(&server));
+    page.route(format!("**/api/content/records/{document}/links"), move |req| {
+        let (seen, shared) = (Arc::clone(&seen), Arc::clone(&shared));
+        async move {
+            RouteAction::from_result(
+                async {
+                    seen.lock().await.push((req.method.clone(), req.post_data_json()?));
+                    let mut server = shared.lock().await;
+                    if req.method == "DELETE" {
+                        server.file.attached_to.clear();
+                        return Ok(RouteAction::json(DeleteDocumentLinkResponse { deleted: true }));
+                    }
+                    server.file.attached_to = vec![record_ref(document, "Summer trip")];
+                    Ok(RouteAction::json_status(
+                        201,
+                        ContentDocumentLinkMutationResponse {
+                            from_id: document,
+                            to_id: id,
+                            relation: LinkRelation::try_new("attachment")?,
+                            note: String::new(),
+                            created_by: "alice".to_string(),
+                            created_at: DEFAULT_TIMESTAMP,
+                            cannot_see: Some(CannotSee {
+                                members: vec![Username::try_new("bob")?],
+                                circles: vec![CircleName::try_new("family")?],
+                            }),
+                        },
+                    ))
+                }
+                .await,
+            )
+        }
+    })
+    .await?;
+    let shares: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let seen = Arc::clone(&shares);
+    page.route("**/api/content/records/access", move |req| {
+        let seen = Arc::clone(&seen);
+        async move {
+            let Ok(body) = req.post_data_json() else {
+                return RouteAction::Abort;
+            };
+            seen.lock().await.push(body);
+            RouteAction::json(OkResponse { ok: true })
+        }
+    })
+    .await?;
+
+    page.get_by_text("On no document.").wait_for().await?;
+    page.get_by_role("button", button("Attach to a document"))
+        .click()
+        .await?;
+    page.get_by_role("option", Some(NameMatch::contains("Summer trip")))
+        .click()
+        .await?;
+    page.get_by_text("Share lease.pdf too?").wait_for().await?;
+    let share = page.get_by_role("dialog", None).get_by_role("button", button("Share"));
+    let bob = page.get_by_role("checkbox", Some(NameMatch::contains("bob")));
+    page.screenshots("file-share-offer").await?;
+    assert!(!bob.is_checked().await?);
+    assert!(share.is_disabled().await?);
+    bob.check().await?;
+    share.click().await?;
+    page.get_by_text(NameMatch::exact("Shared.")).wait_for().await?;
+    let shared = shares.lock().await.clone();
+    assert_eq!(shared.len(), 1);
+    assert_eq!(shared[0]["ids"], json!([id]));
+    assert_eq!(shared[0]["member"], "bob");
+    assert_eq!(shared[0]["role"], "read");
+
+    page.get_by_role("button", button("Detach from Summer trip"))
+        .click()
+        .await?;
+    page.get_by_text("On no document.").wait_for().await?;
+    assert_eq!(links.lock().await.len(), 2);
+    page.close().await
+}
+
+#[tokio::test]
+async fn an_owner_archives_restores_and_deletes() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let server = open(&page, lease()?).await?;
+    page.get_by_role("button", button("Archive")).click().await?;
+    page.get_by_role("button", button("Restore")).wait_for().await?;
+    // An archived file does not change until it is back.
+    assert_eq!(page.get_by_role("button", button("Edit details")).count().await?, 0);
+    assert_eq!(page.get_by_role("button", button("Replace")).count().await?, 0);
+    page.get_by_role("button", button("Restore")).click().await?;
+    page.get_by_role("button", button("Edit details")).wait_for().await?;
+
+    page.get_by_role("button", button("Delete")).click().await?;
+    let dialog = page.get_by_role("dialog", None);
+    page.get_by_text("Delete lease.pdf?").wait_for().await?;
+    page.screenshots("file-delete").await?;
+    dialog.get_by_role("button", button("Delete")).click().await?;
+    page.wait_for_url(|url| url.query() == Some("tab=files")).await?;
+    let sent: Vec<String> = server.lock().await.sent.iter().map(|(what, _)| what.clone()).collect();
+    assert_eq!(sent, ["POST /archive", "POST /restore", "POST /delete"]);
+    page.close().await
+}
+
+#[tokio::test]
+async fn somebody_who_only_reads_sees_no_change_no_hidden_document_and_no_count() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut file = lease()?;
+    file.sensitive = true;
+    file.space = myctx_types::SpaceName::try_new("mom")?;
+    file.my_access = AclRole::Read;
+    file.members = vec![owner_member("mom")?];
+    file.attached_to = vec![record_ref(RecordUuid::now_v7(), "Shared household")];
+    let server = open(&page, file).await?;
+
+    page.get_by_role("link", Some(NameMatch::exact("Shared household")))
+        .wait_for()
+        .await?;
+    page.get_by_role("link", button("Versions")).click().await?;
+    page.get_by_text("Versions from before you got access are not shown.")
+        .wait_for()
+        .await?;
+    for name in [
+        "Edit details",
+        "Replace",
+        "Archive",
+        "Delete",
+        "Mark as not sensitive",
+        "Restore version 1",
+        "Delete version 1",
+    ] {
+        assert_eq!(
+            page.get_by_role("button", button(name)).count().await?,
+            0,
+            "{name}"
+        );
+    }
+    page.screenshots("file-reader").await?;
+    // Who opened it is for owners.
+    assert_eq!(page.get_by_text("Who opened it").count().await?, 0);
+    assert!(server.lock().await.sent.is_empty());
+
+    // Without access the page is the same as for a file that never existed.
+    let id = server.lock().await.file.id;
+    page.route(format!("**/api/content/records/{id}*"), |_| async {
+        RouteAction::json_status(404, api_error("Not found"))
+    })
+    .await?;
+    page.reload().await?;
+    page.get_by_text("This file does not exist, or you have no access to it.")
+        .wait_for()
+        .await?;
+    assert_eq!(page.get_by_text("lease.pdf").count().await?, 0);
+    page.close().await
+}

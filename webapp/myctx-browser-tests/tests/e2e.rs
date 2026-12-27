@@ -242,3 +242,83 @@ async fn ask_for_two_and_allow_one(env: &TestServer) -> Result<()> {
     alice.close().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn alice_keeps_a_file_on_its_own_and_its_history() -> Result<()> {
+    with_server(file_on_its_own).await
+}
+
+async fn file_on_its_own(env: &TestServer) -> Result<()> {
+    let page = sign_in(env, env.alice_id, "rauthy-sub-alice").await?;
+    let text = |name: &str, text: &str| {
+        [FilePayload::new(name, "text/plain", text.as_bytes().to_vec())]
+    };
+    page.goto(&format!("{}/?tab=files", env.base_url)).await?;
+    exact_button(&page, "Upload").click().await?;
+    page.get_by_label("Choose a file to upload")
+        .set_input_files(&text("lease.txt", "unsigned"))
+        .await?;
+    page.get_by_label(NameMatch::exact("Prefix"))
+        .fill("House")
+        .await?;
+    exact_button(&page, "Upload file").click().await?;
+    page.get_by_role("link", Some(NameMatch::exact("lease.txt")))
+        .click()
+        .await?;
+
+    exact_button(&page, "Edit details").click().await?;
+    page.get_by_label(NameMatch::exact("Tags"))
+        .fill("home, contract")
+        .await?;
+    page.get_by_label(NameMatch::exact("Prefix"))
+        .fill("House/Lease")
+        .await?;
+    page.get_by_label(NameMatch::exact("Ends on"))
+        .fill("2027-01-31")
+        .await?;
+    exact_button(&page, "Save").click().await?;
+    page.get_by_text("contract, home").wait_for().await?;
+    page.get_by_text("2027-01-31").wait_for().await?;
+
+    page.get_by_label("Choose the new contents")
+        .set_input_files(&text("scan.txt", "signed"))
+        .await?;
+    exact_button(&page, "Replace file").click().await?;
+    page.get_by_role("heading", Some(NameMatch::exact("lease.txt")))
+        .wait_for()
+        .await?;
+    page.get_by_text(NameMatch::exact("Version 2"))
+        .wait_for()
+        .await?;
+    page.get_by_role("link", Some(NameMatch::exact("Versions")))
+        .click()
+        .await?;
+    exact_button(&page, "Restore version 1").click().await?;
+    page.get_by_text(NameMatch::exact("Version 3"))
+        .wait_for()
+        .await?;
+    exact_button(&page, "Delete version 2").click().await?;
+    exact_button(&page, "Delete version").click().await?;
+    exact_button(&page, "Delete version 2")
+        .wait_for_detached()
+        .await?;
+
+    let web = env.alice_web().await?;
+    let files = web.get_json("/api/content/files").await?["files"].clone();
+    assert_eq!(files[0]["prefix"], "House/Lease");
+    let id = json_str(&files[0], "id")?;
+    let stored = web.get(&format!("/api/content/files/{id}")).await?;
+    assert_eq!(stored.text().await?, "unsigned");
+
+    exact_button(&page, "Delete").click().await?;
+    page.get_by_role("dialog", None)
+        .get_by_role("button", Some(NameMatch::exact("Delete")))
+        .click()
+        .await?;
+    page.get_by_text("Moved the file to the trash.")
+        .wait_for()
+        .await?;
+    web.get_status(&format!("/api/content/records/{id}"), StatusCode::NOT_FOUND)
+        .await?;
+    page.close().await
+}
