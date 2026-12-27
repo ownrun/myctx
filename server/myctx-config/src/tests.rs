@@ -626,9 +626,6 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
         vec!["myctx".to_string()]
     );
 
-    let demo_toml = fs::read_to_string(repo_root.join("examples/demo/demo.toml"))?;
-    Config::from_toml_and_secrets(&demo_toml, minimal_secrets())?;
-
     // 2. Rauthy external-AS integration config + bootstrap JSON files must parse and cross-check.
     let rauthy_dir = repo_root.join("examples/integrations/rauthy-external-as");
     let rauthy_toml_path = rauthy_dir.join("myctx.toml");

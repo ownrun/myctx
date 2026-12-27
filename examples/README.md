@@ -6,10 +6,8 @@
 
 Use fictional data and keep the demos on loopback.
 
-- [MCP agent demo (Rauthy)](integrations/rauthy-external-as/README.md): Compose stack for real agents over OAuth 2.1.
-- [Offline preview](demo/README.md#read-only-preview) with sharing examples and a simulated approval of a sensitive note.
-- [Browser demo (Dex)](demo/README.md#browser-demo): Web Console, PDFs, semantic search; no MCP clients.
-- [Database-only runner](demo/README.md#database-only): [stories.sql](demo/stories.sql) RLS stories on temporary PostgreSQL 18.
+- [Agent demo (Rauthy)](integrations/rauthy-external-as/README.md): Compose stack with the web console, for real agents over OAuth 2.1.
+- [Offline page](demo/README.md) with sharing examples and a simulated approval of a sensitive note.
 
 <a name="choose-a-deployment"></a>
 

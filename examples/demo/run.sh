@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Run the stories in a fresh local cluster, independent of any configured server.
+# Print what each person of the stories sees, from a fresh local cluster. preview/build.py makes a page of it.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export LC_ALL=C
 if ! command -v initdb >/dev/null || [[ $(initdb --version) != *" 18."* ]]; then
-  echo 'Put the PostgreSQL 18 bin directory on PATH to run the demo.' >&2
+  echo 'Put the PostgreSQL 18 bin directory on PATH.' >&2
   exit 1
 fi
 bin=$(dirname "$(command -v initdb)")
@@ -38,9 +38,7 @@ demo_sql() {
   "$bin/psql" -X -v ON_ERROR_STOP=1 "$@"
 }
 
-if [[ ${1:-} == --snapshot ]]; then
-  exec 3>&1 1>&2
-fi
+exec 3>&1 1>&2
 echo 'Preparing a temporary myctx database...'
 demo_sql -q -c 'CREATE DATABASE context'
 export PGDATABASE=context
@@ -50,8 +48,4 @@ for migration in database/sql/migrations/*.up.sql; do
 done
 cat database/sql/rules/*.sql | demo_sql -q -1 -U context
 cd examples/demo
-# The regular story run rolls back. A subsequent snapshot must start clean.
-demo_sql -f records.sql
-if [[ ${1:-} == --snapshot ]]; then
-  demo_sql -qAt -f preview/snapshot.sql >&3
-fi
+demo_sql -qAt -f preview/snapshot.sql >&3

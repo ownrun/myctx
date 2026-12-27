@@ -91,7 +91,7 @@ Owners cannot remove or demote each other. An owner can step down only if anothe
 With `auto_co_own` enabled, giving a circle write access can make its current owners direct co-owners of the document.
 
 <details>
-<summary>Example from the browser demo</summary>
+<summary>Example with a family</summary>
 
 ![Household circle and direct per-document sharing.](assets/family.svg)
 
