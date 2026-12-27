@@ -187,7 +187,7 @@ BEGIN
   END IF;
 
   INSERT INTO context.audit_log (
-    table_name, action, document_id, document_version, space,
+    table_name, action, record_id, revision, space,
     changed_by, actor_app, change_reason, changed_fields, old_data, new_data
   )
   VALUES (
@@ -442,7 +442,7 @@ BEGIN
 
     -- Non-secret audit row for identity binding (NEVER logs email)
     INSERT INTO context.audit_log (
-      table_name, action, document_id, document_version, space,
+      table_name, action, record_id, revision, space,
       changed_by, actor_app, change_reason, changed_fields, old_data, new_data
     )
     VALUES (
@@ -631,7 +631,7 @@ BEGIN
 
   -- Non-secret audit rows (NEVER logs token_hash, raw token, or email)
   INSERT INTO context.audit_log (
-    table_name, action, document_id, document_version, space,
+    table_name, action, record_id, revision, space,
     changed_by, actor_app, change_reason, changed_fields, old_data, new_data
   )
   VALUES (
@@ -650,7 +650,7 @@ BEGIN
 
   IF v_inserted THEN
     INSERT INTO context.audit_log (
-      table_name, action, document_id, document_version, space,
+      table_name, action, record_id, revision, space,
       changed_by, actor_app, change_reason, changed_fields, old_data, new_data
     )
     VALUES (
@@ -807,7 +807,7 @@ BEGIN
     AND revoked_at IS NULL;
 
   INSERT INTO context.audit_log (
-    table_name, action, document_id, document_version, space,
+    table_name, action, record_id, revision, space,
     changed_by, actor_app, change_reason, changed_fields, old_data, new_data
   )
   VALUES (
@@ -881,20 +881,20 @@ BEGIN
   END IF;
 
   -- Lock affected personal documents in canonical ORDER BY id ASC before renaming space.
-  -- Runs at pg_trigger_depth() = 2 inside context.documents triggers, so trg_guard_vault_space_move
-  -- and trg_documents_before_write owner checks are cleanly bypassed for legitimate username renames.
+  -- Runs at pg_trigger_depth() = 2 inside context.records triggers, so the owner checks
+  -- of trg_records_before_write are cleanly bypassed for legitimate username renames.
   PERFORM 1
-  FROM context.documents i
+  FROM context.records i
   WHERE i.space = OLD.username
   ORDER BY i.id ASC
   FOR UPDATE;
 
-  -- Move the keys before the documents, or trg_documents_end_keys would end them. Rows already under
+  -- Move the keys before the documents, or trg_records_after_space_change would end them. Rows already under
   -- the new name are leftovers: no document can be in that space yet.
-  DELETE FROM context.document_keys WHERE space = NEW.username;
-  UPDATE context.document_keys SET space = NEW.username WHERE space = OLD.username;
+  DELETE FROM context.record_keys WHERE space = NEW.username;
+  UPDATE context.record_keys SET space = NEW.username WHERE space = OLD.username;
 
-  UPDATE context.documents
+  UPDATE context.records
   SET space = NEW.username
   WHERE space = OLD.username;
 

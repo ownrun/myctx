@@ -3,6 +3,7 @@
 -- vocabulary maintenance, and vocabulary isolation between users.
 
 BEGIN;
+\ir ../../helpers/records.sql
 
 -- A fixed language list, whatever this database's default text search configuration is.
 SELECT context.search_set_languages(ARRAY['english']::REGCONFIG[]);
@@ -25,18 +26,14 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
-  INSERT INTO context.documents (space, title, body, tags) VALUES
-    ('r_family', 'Clinic visit notes',
-     E'Booked through https://portal.northside-clinic.example/visits and confirmed by reception@northside-clinic.example.',
-     ARRAY['medical']),
-    ('r_family', 'Immigration timeline', 'Biometrics, medical exam and landing.', ARRAY['immigration']),
-    ('r_family', 'Dental plan', 'Coverage for kids orthodontics and annual cleaning.', ARRAY['insurance']),
-    ('r_family', 'Dental reminders',
-     repeat('dental dental dental checkup reminder. ', 30), ARRAY['reminder']),
-    ('r_family', 'Car insurance policy', 'Collision and liability insurance for the family car.', ARRAY['insurance', 'car']),
-    ('r_family', 'Home insurance policy', 'Fire and flood insurance for the house.', ARRAY['insurance', 'home']),
-    ('r_family', 'Residency paperwork', 'The green card arrived by mail.', ARRAY['immigration']),
-    ('r_family', 'Garden shopping', 'A green watering can and a gift card for the nursery.', ARRAY['garden']);
+  PERFORM context.add_record('document', 'r_family', 'Clinic visit notes', E'Booked through https://portal.northside-clinic.example/visits and confirmed by reception@northside-clinic.example.', p_tags => ARRAY['medical']),
+    context.add_record('document', 'r_family', 'Immigration timeline', 'Biometrics, medical exam and landing.', p_tags => ARRAY['immigration']),
+    context.add_record('document', 'r_family', 'Dental plan', 'Coverage for kids orthodontics and annual cleaning.', p_tags => ARRAY['insurance']),
+    context.add_record('document', 'r_family', 'Dental reminders', repeat('dental dental dental checkup reminder. ', 30), p_tags => ARRAY['reminder']),
+    context.add_record('document', 'r_family', 'Car insurance policy', 'Collision and liability insurance for the family car.', p_tags => ARRAY['insurance', 'car']),
+    context.add_record('document', 'r_family', 'Home insurance policy', 'Fire and flood insurance for the house.', p_tags => ARRAY['insurance', 'home']),
+    context.add_record('document', 'r_family', 'Residency paperwork', 'The green card arrived by mail.', p_tags => ARRAY['immigration']),
+    context.add_record('document', 'r_family', 'Garden shopping', 'A green watering can and a gift card for the nursery.', p_tags => ARRAY['garden']);
 
   -- 1. URLs and email addresses are searchable by their words.
   SELECT count(*) INTO v_cnt FROM context.search('northside', p_space => 'r_family');
@@ -90,8 +87,8 @@ BEGIN
   PERFORM * FROM context.search(repeat('word ', 400), p_space => 'r_family', p_limit => -5);
 
   -- 8. The vocabulary follows document edits.
-  SELECT i.id INTO v_id FROM context.documents i WHERE i.title = 'Garden shopping';
-  UPDATE context.documents SET body = body || ' Also buy a wheelbarrow.' WHERE id = v_id;
+  SELECT i.id INTO v_id FROM context.records i WHERE i.title = 'Garden shopping';
+  PERFORM pg_temp.save(v_id, p_body => (SELECT body FROM context.record_texts WHERE record_id = v_id) || ' Also buy a wheelbarrow.');
   SELECT s.title INTO v_title FROM context.search('wheelbarow', p_space => 'r_family') s LIMIT 1;
   IF v_title IS DISTINCT FROM 'Garden shopping' THEN
     RAISE EXCEPTION 'FAIL: typo for a word added by UPDATE got %', v_title;
@@ -129,7 +126,7 @@ BEGIN
   SELECT count(*) INTO v_cnt
   FROM unnest(ARRAY[
     'context.search_norm(text)', 'context.search_vector(text, text[], text)',
-    'context.trg_documents_search_vocab()',
+    'context.trg_records_search_vocab()',
     'context.search_set_languages(regconfig[])'
   ]) AS f(sig)
   CROSS JOIN unnest(ARRAY['public', 'myctx_mcp']) AS r(rolname)
@@ -138,8 +135,7 @@ BEGIN
 
   -- 10. Words of documents a user cannot read never reach that user's results.
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
-  INSERT INTO context.documents (space, title, body)
-  VALUES ('r_bob', 'Bob private note', 'Codename zyxwvutsrq for the surprise party.');
+  PERFORM context.add_record('document', 'r_bob', 'Bob private note', 'Codename zyxwvutsrq for the surprise party.');
 
   SELECT count(*) INTO v_cnt FROM context.search('zyxwvutsr');
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: owner typo search expected 1 hit, got %', v_cnt; END IF;
@@ -160,8 +156,7 @@ BEGIN
   -- for, a word the caller can read.
   SELECT s.title INTO v_title FROM context.search('wheelbarow', p_space => 'r_family') s LIMIT 1;
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
-  INSERT INTO context.documents (space, title, body)
-  VALUES ('r_bob', 'Bob second note', 'wheelbarow wheelbarows wheelbarowa wheelbarowb wheelbarowc wheelbarowd wheelbarowe wheelbarowf wheelbarowg');
+  PERFORM context.add_record('document', 'r_bob', 'Bob second note', 'wheelbarow wheelbarows wheelbarowa wheelbarowb wheelbarowc wheelbarowd wheelbarowe wheelbarowf wheelbarowg');
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   IF v_title IS DISTINCT FROM (SELECT s.title FROM context.search('wheelbarow', p_space => 'r_family') s LIMIT 1) THEN
     RAISE EXCEPTION 'FAIL: hidden vocabulary words changed another user''s result';
@@ -204,8 +199,7 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
   SET LOCAL ROLE myctx_user;
-  INSERT INTO context.documents (space, title, body)
-  VALUES ('r_family', 'Hausrat', 'Unterlagen zu den Versicherungen der Wohnung.');
+  PERFORM context.add_record('document', 'r_family', 'Hausrat', 'Unterlagen zu den Versicherungen der Wohnung.');
 
   -- With the first language only, an inflected word of that language is an exact match ...
   SELECT s.match_type INTO v_type FROM context.search('policies', p_space => 'r_family') s LIMIT 1;
@@ -215,9 +209,9 @@ BEGIN
   IF v_type IS DISTINCT FROM 'fuzzy' THEN RAISE EXCEPTION 'FAIL: unconfigured language expected fuzzy, got %', v_type; END IF;
   RESET ROLE;
 
-  SELECT count(*), string_agg(i.version || ':' || i.updated_at, ',' ORDER BY i.id)
+  SELECT count(*), string_agg(i.revision || ':' || i.updated_at, ',' ORDER BY i.id)
     INTO v_audit_before, v_stamp_before
-  FROM context.documents i;
+  FROM context.records i;
   SELECT count(*) INTO v_audit_before FROM context.audit_log;
 
   -- Adding a second configuration makes its inflections exact matches, with no code change.
@@ -239,7 +233,7 @@ BEGIN
   RESET ROLE;
 
   IF v_audit_before <> (SELECT count(*) FROM context.audit_log)
-     OR v_stamp_before <> (SELECT string_agg(i.version || ':' || i.updated_at, ',' ORDER BY i.id) FROM context.documents i) THEN
+     OR v_stamp_before <> (SELECT string_agg(i.revision || ':' || i.updated_at, ',' ORDER BY i.id) FROM context.records i) THEN
     RAISE EXCEPTION 'FAIL: changing search languages touched versions, timestamps or the audit log';
   END IF;
 

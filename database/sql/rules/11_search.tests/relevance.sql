@@ -2,6 +2,7 @@
 -- for each query. Run it before and after changing the ranking. The point is
 -- the overall order, so all misses are reported together with what won.
 BEGIN;
+\ir ../../helpers/records.sql
 \ir ../../helpers/files.sql
 \ir ../../helpers/blob.sql
 SELECT context.search_set_languages(ARRAY['english', 'german']::regconfig[]);
@@ -10,7 +11,7 @@ SELECT set_config('myctx.user_id', context.resolve_user_id('relevance')::text, t
 SET LOCAL ROLE myctx_user;
 SELECT set_config('myctx.scopes', 'console:full', true);
 
-INSERT INTO context.documents (space, title, body, tags, search_aliases) SELECT
+INSERT INTO context.records (space, title, body, tags, search_aliases) SELECT
   'relevance',
   *
 FROM (
@@ -78,13 +79,16 @@ FROM (
     ('Weekend ideas', 'Try the Café near the station and walk back along the river.', ARRAY['weekend'], '{}')
 ) v (title, body, tags, search_aliases);
 SELECT
-  vault.save_file(
-    id, 'washing-machine-warranty.pdf', 'application/pdf', pg_temp.blob('sample'),
+  pg_temp.file(
+    id,
+    'washing-machine-warranty.pdf',
+    'application/pdf',
+    pg_temp.blob('sample'),
     p_description => 'Receipt for the kitchen appliance'
   )
-FROM context.documents
+FROM context.records
 WHERE title = 'Paper archive';
-INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
+INSERT INTO context.record_pages (version_id, checksum, extractor, page_no, body)
 SELECT
   id,
   checksum,

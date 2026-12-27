@@ -5,8 +5,8 @@
 -- Self-Service Session Revocation, and mcp.provision_oidc_user JIT Provisioning.
 
 BEGIN;
+\ir ../../helpers/records.sql
 \ir ../../helpers/files.sql
-\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 
 -- Seed initial test users as owner/superuser (offline operator model; zero runtime admin)
@@ -26,14 +26,14 @@ DECLARE
   v_newbie_uid       UUID;
   v_disabled_c_uid   UUID;
   v_rename_uid       UUID;
-  v_rename_document_id   UUID;
+  v_rename_record_id   UUID;
   v_rename_src_id    UUID;
   v_rename_triage    TEXT;
   v_key_src32        TEXT;
   v_key_thread       TEXT;
-  v_key_document         UUID;
-  v_key_email_document   UUID;
-  v_document_id          UUID;
+  v_key_record         UUID;
+  v_key_email_record   UUID;
+  v_record_id          UUID;
   v_tok_1            BYTEA := sha256('u7-invite-token-1'::bytea);
   v_tok_conflict     BYTEA := sha256('u7-invite-conflict'::bytea);
   v_tok_expired      BYTEA := sha256('u7-invite-expired'::bytea);
@@ -68,7 +68,7 @@ DECLARE
   v_user_cnt_pre     INTEGER;
   v_user_cnt_post    INTEGER;
   v_code UUID;
-  v_vault_document_c     UUID;
+  v_vault_record_c     UUID;
 BEGIN
   -- Verify context.users.tokens_valid_after defaults to '-infinity' (NOT NULL)
   SELECT tokens_valid_after INTO v_tva FROM context.users WHERE id = v_owner1_uid;
@@ -88,17 +88,15 @@ BEGIN
          ('u7_archived', 'Archived circle', FALSE);
   UPDATE context.circles SET archived_at = now() WHERE name = 'u7_archived';
 
-  INSERT INTO context.documents (space, title, body, tags)
-  VALUES ('u7_owner1', 'Owner1 Vaulted Doc', 'Sensitive doc', ARRAY['owner'])
-  RETURNING id INTO v_document_id;
+  v_record_id := context.add_record('document', 'u7_owner1', 'Owner1 Vaulted Doc', 'Sensitive doc', p_tags => ARRAY['owner']);
 
-  v_code := pg_temp.field(v_document_id, 'code', 'SECRET-777');
+  v_code := pg_temp.field(v_record_id, 'code', 'SECRET-777');
 
-  PERFORM vault.save_file(v_document_id, 'secret.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
+  PERFORM pg_temp.file(v_record_id, 'secret.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
 
   -- Share document with u7_member so we can test scoped vault RLS
-  INSERT INTO context.document_members (document_id, user_id, role)
-  VALUES (v_document_id, v_member_uid, 'owner');
+  INSERT INTO context.record_members (record_id, user_id, role)
+  VALUES (v_record_id, v_member_uid, 'owner');
 
   -- Have u7_member create a private circle u7_member_circle
   RESET ROLE;
@@ -146,8 +144,8 @@ BEGIN
         v_text, v_who_uid, v_who_user, v_who_spaces, v_who_scopes;
     END IF;
 
-    SELECT count(*) INTO v_cnt FROM context.documents;
-    IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) saw % context.documents', v_text, v_cnt; END IF;
+    SELECT count(*) INTO v_cnt FROM context.records;
+    IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) saw % context.records', v_text, v_cnt; END IF;
     SELECT count(*) INTO v_cnt FROM context.circles;
     IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) saw % context.circles', v_text, v_cnt; END IF;
     SELECT count(*) INTO v_cnt FROM context.audit_log;
@@ -166,16 +164,16 @@ BEGIN
 
     v_blocked := FALSE;
     BEGIN
-      INSERT INTO context.documents (space, title) VALUES ('u7_owner1', 'Sneaky invalid GUC');
+      PERFORM context.add_record('document', 'u7_owner1', 'Sneaky invalid GUC');
     EXCEPTION WHEN insufficient_privilege THEN
       v_blocked := TRUE;
     END;
-    IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) INSERT into context.documents succeeded', v_text; END IF;
+    IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) INSERT into context.records succeeded', v_text; END IF;
 
-    SELECT count(*) INTO v_cnt FROM vault.entries;
-    IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) saw % vault.entries', v_text, v_cnt; END IF;
+    SELECT count(*) INTO v_cnt FROM context.entries;
+    IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) saw % context.entries', v_text, v_cnt; END IF;
     SELECT count(*) INTO v_cnt FROM pg_temp.files;
-    IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) saw % vault.file_versions', v_text, v_cnt; END IF;
+    IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) saw % context.record_versions', v_text, v_cnt; END IF;
   END LOOP;
 
   -- Non-existent valid UUID GUC fails closed across reads & writes (42501/user_disabled)
@@ -194,7 +192,7 @@ BEGIN
 
   v_sqlstate := NULL; v_detail := NULL;
   BEGIN
-    INSERT INTO context.documents (space, title) VALUES ('u7_ghost_nonexistent', 'Orphan attempt');
+    PERFORM context.add_record('document', 'u7_ghost_nonexistent', 'Orphan attempt');
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
@@ -253,7 +251,7 @@ BEGIN
   -- Vault space move guard blocks non-vault co-owner from moving document with vault attachments (42501/vault_access_denied)
   v_sqlstate := NULL; v_detail := NULL;
   BEGIN
-    UPDATE context.documents SET space = 'u7_member' WHERE id = v_document_id;
+    UPDATE context.records SET space = 'u7_member' WHERE id = v_record_id;
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
@@ -270,10 +268,8 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_vaulted_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
-  INSERT INTO context.documents (space, title, body)
-  VALUES ('u7_member_circle', 'Vaulted Circle Doc', 'Owned by vaulted user')
-  RETURNING id INTO v_vault_document_c;
-  PERFORM pg_temp.field(v_vault_document_c, 'pin', '9999');
+  v_vault_record_c := context.add_record('document', 'u7_member_circle', 'Vaulted Circle Doc', 'Owned by vaulted user');
+  PERFORM pg_temp.field(v_vault_record_c, 'pin', '9999');
 
   RESET ROLE;
   SET LOCAL ROLE myctx_user;
@@ -283,7 +279,7 @@ BEGIN
   WHERE circle = 'u7_member_circle' AND user_id = v_vaulted_uid;
 
   RESET ROLE;
-  SELECT space INTO v_text FROM context.documents WHERE id = v_vault_document_c;
+  SELECT space INTO v_text FROM context.records WHERE id = v_vault_record_c;
   IF v_text <> 'u7_vaulted' THEN
     RAISE EXCEPTION 'FAIL: detached vaulted circle document expected space=u7_vaulted, got %', v_text;
   END IF;
@@ -293,19 +289,19 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
-  SELECT count(*) INTO v_cnt FROM vault.entries WHERE document_id = v_document_id;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: scope RLS leaked vault.entries without vault:read'; END IF;
-  SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE document_id = v_document_id;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: scope RLS leaked vault.file_versions without vault:read'; END IF;
+  SELECT count(*) INTO v_cnt FROM context.entries WHERE record_id = v_record_id;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: scope RLS leaked context.entries without vault:read'; END IF;
+  SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE document_id = v_record_id;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: scope RLS leaked context.record_versions without vault:read'; END IF;
 
   v_blocked := FALSE;
   BEGIN
-    PERFORM vault.log_secret_read(ARRAY[v_code]);
+    PERFORM context.log_secret_read(ARRAY[v_code]);
   EXCEPTION WHEN insufficient_privilege THEN
     GET STACKED DIAGNOSTICS v_detail = PG_EXCEPTION_DETAIL;
     v_blocked := v_detail = 'vault_access_denied';
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: vault.log_secret_read succeeded without vault:read'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: context.log_secret_read succeeded without vault:read'; END IF;
 
   -- ==========================================================================
   -- 4. User Lifecycle, Audit Privacy, Collision Guard, Immutable user_id & Rename
@@ -422,11 +418,9 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_rename_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
-  INSERT INTO context.documents (space, title, body, tags)
-  VALUES ('u7_rename_src', 'Rename Vaulted Note', 'Original body before rename', ARRAY['rename'])
-  RETURNING id INTO v_rename_document_id;
-  PERFORM pg_temp.field(v_rename_document_id, 'token', 'RENAME-SECRET');
-  PERFORM vault.save_file(v_rename_document_id, 'doc.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
+  v_rename_record_id := context.add_record('document', 'u7_rename_src', 'Rename Vaulted Note', 'Original body before rename', p_tags => ARRAY['rename']);
+  PERFORM pg_temp.field(v_rename_record_id, 'token', 'RENAME-SECRET');
+  PERFORM pg_temp.file(v_rename_record_id, 'doc.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
 
   RESET ROLE;
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
@@ -470,14 +464,14 @@ BEGIN
     RAISE EXCEPTION 'FAIL: post-rename whoami unexpected: uid=% user=% spaces=%', v_who_uid, v_who_user, v_who_spaces;
   END IF;
 
-  SELECT count(*) INTO v_cnt FROM context.documents WHERE id = v_rename_document_id AND space = 'u7_rename_dst';
+  SELECT count(*) INTO v_cnt FROM context.records WHERE id = v_rename_record_id AND space = 'u7_rename_dst';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: personal document space did not update to u7_rename_dst'; END IF;
-  SELECT count(*) INTO v_cnt FROM context.document_versions WHERE document_id = v_rename_document_id AND space = 'u7_rename_dst' AND body = 'Original body before rename';
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: post-rename document_versions missing or redacted'; END IF;
-  SELECT count(*) INTO v_cnt FROM vault.entries WHERE document_id = v_rename_document_id AND kind = 'field';
+  SELECT count(*) INTO v_cnt FROM context.record_versions WHERE record_id = v_rename_record_id AND space = 'u7_rename_dst' AND body = 'Original body before rename';
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: post-rename record_versions missing or redacted'; END IF;
+  SELECT count(*) INTO v_cnt FROM context.entries WHERE record_id = v_rename_record_id AND kind = 'field';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: renamed user lost access to the secret field'; END IF;
-  SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE document_id = v_rename_document_id;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: renamed user lost vault.file_versions access'; END IF;
+  SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE document_id = v_rename_record_id;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: renamed user lost context.record_versions access'; END IF;
   SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name = 'context.users';
   IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: renamed user expected 2 own context.users audit rows, got %', v_cnt; END IF;
 
@@ -488,7 +482,7 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM ingest.email_triage WHERE owner_user_id = v_rename_uid AND source_id = v_rename_src_id;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: ingest.email_triage row lost after rename'; END IF;
 
-  -- 4e. Importer-format external_key is reserved for the source owner (trg_documents_source_key_guard).
+  -- 4e. Importer-format external_key is reserved for the source owner (trg_records_source_key_guard).
   --     Placed after the rename because the guard follows the user id, not the username.
   v_key_src32 := replace(v_rename_src_id::text, '-', '');
   v_key_thread := 'thread:' || v_key_src32 || ':0123456789abcdef01234567';
@@ -500,36 +494,33 @@ BEGIN
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('u7_key_circle', v_member_uid, 'owner');
 
   -- The source owner sets each key form
-  INSERT INTO context.documents (space, title, external_key)
-  VALUES ('u7_key_circle', 'Imported thread', v_key_thread) RETURNING id INTO v_key_document;
-  INSERT INTO context.documents (space, title, external_key)
-  VALUES ('u7_key_circle', 'Imported email', v_rename_triage) RETURNING id INTO v_key_email_document;
-  INSERT INTO context.documents (space, title, external_key)
-  VALUES ('u7_rename_dst', 'Imported paperless', 'paperless:' || v_key_src32 || ':1');
+  v_key_record := context.add_record('document', 'u7_key_circle', 'Imported thread', p_key => v_key_thread);
+  v_key_email_record := context.add_record('document', 'u7_key_circle', 'Imported email', p_key => v_rename_triage);
+  PERFORM context.add_record('document', 'u7_rename_dst', 'Imported paperless', p_key => 'paperless:' || v_key_src32 || ':1');
 
-  -- Another writer can still edit a keyed record (save_document writes the key back unchanged) and clear the key
+  -- Another writer can still edit a keyed record (save_record writes the key back unchanged) and clear the key
   PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
-  UPDATE context.documents SET title = 'Edited by member', external_key = COALESCE(v_key_thread, external_key) WHERE id = v_key_document;
+  UPDATE context.records SET title = 'Edited by member', external_key = COALESCE(v_key_thread, external_key) WHERE id = v_key_record;
   IF NOT FOUND THEN RAISE EXCEPTION 'FAIL: co-owner could not edit a keyed record with its key unchanged'; END IF;
-  UPDATE context.documents SET external_key = NULL WHERE id = v_key_email_document;
+  UPDATE context.records SET external_key = NULL WHERE id = v_key_email_record;
   IF NOT FOUND THEN RAISE EXCEPTION 'FAIL: co-owner could not clear an importer key'; END IF;
 
   -- ...but cannot set one. The first statement is the reported attack: a planted record that the
   -- owner's next thread import would match and fill.
   FOREACH v_text IN ARRAY ARRAY[
-    format('INSERT INTO context.documents (space, title, body, external_key) VALUES (''u7_member'', ''Planted'', %L, %L)',
+    format('INSERT INTO context.records (space, title, body, external_key) VALUES (''u7_member'', ''Planted'', %L, %L)',
            '- **Message-Keys:** email:' || v_key_src32 || ':000000000000000000000000', v_key_thread),
-    format('INSERT INTO context.documents (space, title, external_key) VALUES (''u7_member'', ''Planted'', %L)', v_rename_triage),
-    format('INSERT INTO context.documents (space, title, external_key) VALUES (''u7_member'', ''Planted'', %L)',
+    format('INSERT INTO context.records (space, title, external_key) VALUES (''u7_member'', ''Planted'', %L)', v_rename_triage),
+    format('INSERT INTO context.records (space, title, external_key) VALUES (''u7_member'', ''Planted'', %L)',
            'paperless:' || v_key_src32 || ':2'),
     -- no such source
-    format('INSERT INTO context.documents (space, title, external_key) VALUES (''u7_member'', ''Planted'', %L)',
+    format('INSERT INTO context.records (space, title, external_key) VALUES (''u7_member'', ''Planted'', %L)',
            'thread:' || md5('u7-no-such-source') || ':0123456789abcdef01234567'),
     -- upsert onto the owner's record: the guard fires before the conflict is resolved
-    format('INSERT INTO context.documents (space, title, external_key) VALUES (''u7_key_circle'', ''Upserted'', %L)
+    format('INSERT INTO context.records (space, title, external_key) VALUES (''u7_key_circle'', ''Upserted'', %L)
             ON CONFLICT (space, external_key) WHERE external_key IS NOT NULL AND archived_at IS NULL
             DO UPDATE SET title = EXCLUDED.title', v_key_thread),
-    format('UPDATE context.documents SET external_key = %L WHERE id = %L', v_rename_triage, v_key_email_document)
+    format('UPDATE context.records SET external_key = %L WHERE id = %L', v_rename_triage, v_key_email_record)
   ] LOOP
     v_sqlstate := NULL; v_detail := NULL;
     BEGIN
@@ -545,15 +536,15 @@ BEGIN
   -- Unlink by a circle owner who is not the source owner, while the fallback space already holds
   -- the same key: the ':detached:' rename is a nested trigger write and must not be refused.
   PERFORM pg_catalog.set_config('myctx.user_id', v_rename_uid::text, true);
-  INSERT INTO context.documents (space, title, external_key) VALUES ('u7_rename_dst', 'Personal twin', v_key_thread);
+  PERFORM context.add_record('document', 'u7_rename_dst', 'Personal twin', p_key => v_key_thread);
   PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
-  DELETE FROM context.document_circles WHERE document_id = v_key_document AND circle = 'u7_key_circle';
+  DELETE FROM context.record_circles WHERE record_id = v_key_record AND circle = 'u7_key_circle';
   IF NOT FOUND THEN RAISE EXCEPTION 'FAIL: circle owner could not unlink a keyed record'; END IF;
 
   RESET ROLE;
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
-  SELECT count(*) INTO v_cnt FROM context.documents
-  WHERE id = v_key_document AND space = 'u7_rename_dst' AND external_key LIKE v_key_thread || ':detached:%';
+  SELECT count(*) INTO v_cnt FROM context.records
+  WHERE id = v_key_record AND space = 'u7_rename_dst' AND external_key LIKE v_key_thread || ':detached:%';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: unlinked keyed record was not moved and renamed with :detached:'; END IF;
 
   -- ==========================================================================

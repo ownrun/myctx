@@ -1,6 +1,7 @@
 -- Reuse the same statement plan across requests. Account and scope checks
 -- must be fresh on every execution, including after a console request.
 BEGIN;
+\ir ../../helpers/records.sql
 \ir ../../helpers/files.sql
 \ir ../../helpers/blob.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
@@ -24,23 +25,22 @@ BEGIN
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   PERFORM set_config('myctx.actor','embedding-worker',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  INSERT INTO context.documents(space,title,body)
-    VALUES('scope_owner','Review notes','sample') RETURNING id INTO doc;
-  PERFORM vault.save_file(doc, 'notes.txt', 'text/plain', pg_temp.blob('notes'), false),
-    vault.save_file(doc, 'private.txt', 'text/plain', pg_temp.blob('private'), true);
-  INSERT INTO context.document_embeddings(document_id,model,chunk_no,start_char,end_char,embedding)
+  doc := context.add_record('document', 'scope_owner', 'Review notes', 'sample');
+  PERFORM pg_temp.file(doc, 'notes.txt', 'text/plain', pg_temp.blob('notes'), false),
+    pg_temp.file(doc, 'private.txt', 'text/plain', pg_temp.blob('private'), true);
+  INSERT INTO context.record_embeddings(record_id,model,chunk_no,start_char,end_char,embedding)
     VALUES(doc,'compatible/v1/3/test',0,0,6,ARRAY[1,0,0]::real[]);
   INSERT INTO context.target_embeddings
-    (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+    (record_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
     SELECT doc,'compatible/v1/3/test',id,filename,0,0,0,0,0,ARRAY[1,0,0]::real[]
     FROM pg_temp.files WHERE document_id=doc;
-  INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+  INSERT INTO context.record_pages(version_id,checksum,extractor,page_no,body)
     SELECT id,checksum,1,p,'sample' FROM pg_temp.files CROSS JOIN generate_series(1,2) p
     WHERE document_id=doc;
   INSERT INTO context.target_embeddings
-    (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+    (record_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
     SELECT doc,'compatible/v1/3/test',f.id,f.filename,p.page_no,1,n,n*3,n*3+3,ARRAY[1,0,0]::real[]
-    FROM pg_temp.files f JOIN vault.file_pages p ON p.file_id=f.id CROSS JOIN generate_series(0,1) n
+    FROM pg_temp.files f JOIN context.record_pages p ON p.version_id=f.id CROSS JOIN generate_series(0,1) n
     WHERE f.document_id=doc;
 
   -- Each file has a name and four chunks. The helper must return one
@@ -61,13 +61,13 @@ BEGIN
     PERFORM set_config('myctx.user_id',request.uid::text,true);
     PERFORM set_config('myctx.scopes',request.scopes,true);
     SELECT ARRAY[
-      (SELECT count(*) FROM context.documents WHERE id=doc),
+      (SELECT count(*) FROM context.records WHERE id=doc),
       (SELECT count(*) FROM pg_temp.files WHERE document_id=doc),
-      (SELECT count(*) FROM context.document_embeddings WHERE document_id=doc),
-      (SELECT count(*) FROM context.target_embeddings WHERE document_id=doc),
+      (SELECT count(*) FROM context.record_embeddings WHERE record_id=doc),
+      (SELECT count(*) FROM context.target_embeddings WHERE record_id=doc),
       (SELECT count(*) FROM context.visible_embedding_targets()),
-      (SELECT count(*) FROM vault.file_pages),
-      (SELECT count(*) FROM context.search_readable_documents())
+      (SELECT count(*) FROM context.record_pages),
+      (SELECT count(*) FROM context.search_readable_records())
     ] INTO counts;
     IF counts IS DISTINCT FROM request.expected THEN
       RAISE EXCEPTION 'wrong % visibility for % with %: % instead of %',
@@ -78,8 +78,8 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   PERFORM set_config('myctx.embedding_search',(filters || '{"tags":["absent"]}')::text,true);
   IF EXISTS (SELECT FROM context.visible_embedding_targets())
-     OR EXISTS (SELECT FROM context.document_embeddings WHERE document_id=doc)
-     OR EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc) THEN
+     OR EXISTS (SELECT FROM context.record_embeddings WHERE record_id=doc)
+     OR EXISTS (SELECT FROM context.target_embeddings WHERE record_id=doc) THEN
     RAISE EXCEPTION 'empty search filter expanded to the whole collection';
   END IF;
   PERFORM set_config('myctx.embedding_search',(filters || '{"model":"different"}')::text,true);
@@ -92,7 +92,7 @@ BEGIN
   END IF;
   PERFORM set_config('myctx.embedding_search',(filters || '{"protected":false}')::text,true);
   IF EXISTS (SELECT FROM context.visible_embedding_targets() WHERE name='private.txt')
-     OR (SELECT count(*) FROM context.target_embeddings WHERE document_id=doc)<>5 THEN
+     OR (SELECT count(*) FROM context.target_embeddings WHERE record_id=doc)<>5 THEN
     RAISE EXCEPTION 'unprotected search included protected vectors';
   END IF;
   PERFORM set_config('myctx.embedding_search',filters::text,true);
@@ -100,7 +100,7 @@ BEGIN
   UPDATE context.embedding_users SET include_files=false WHERE user_id=owner_id;
   SET LOCAL ROLE myctx_user;
   IF EXISTS (SELECT FROM context.visible_embedding_targets())
-     OR EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc) THEN
+     OR EXISTS (SELECT FROM context.target_embeddings WHERE record_id=doc) THEN
     RAISE EXCEPTION 'withdrawn file enrollment retained indexed sources';
   END IF;
 END;

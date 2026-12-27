@@ -1,4 +1,4 @@
--- Typed Directional Document Links (`context.document_links`),
+-- Typed Directional Document Links (`context.record_links`),
 -- Two-Sided Privacy-Safe RLS, Leak-Free Audit Log & Read-Only Enforcement.
 
 BEGIN;
@@ -37,33 +37,25 @@ BEGIN
   INSERT INTO context.circle_members (circle, user_id, role)
   VALUES ('l_home', v_bob_uid, 'owner');
 
-  INSERT INTO context.documents (space, title, body, tags)
-  VALUES ('l_home', 'Relocation Dossier', 'Master relocation dossier', ARRAY['relocation'])
-  RETURNING id INTO v_home_doc;
+  v_home_doc := context.add_record('document', 'l_home', 'Relocation Dossier', 'Master relocation dossier', p_tags => ARRAY['relocation']);
 
-  INSERT INTO context.documents (space, title, body, tags)
-  VALUES ('l_home', 'Joint Lease 2026', 'Proof of residence', ARRAY['housing'])
-  RETURNING id INTO v_home_doc2;
+  v_home_doc2 := context.add_record('document', 'l_home', 'Joint Lease 2026', 'Proof of residence', p_tags => ARRAY['housing']);
 
-  INSERT INTO context.documents (space, title, body, tags)
-  VALUES ('l_alice', 'Private Legal Notes', 'Confidential private memo', ARRAY['legal'])
-  RETURNING id INTO v_priv_doc;
+  v_priv_doc := context.add_record('document', 'l_alice', 'Private Legal Notes', 'Confidential private memo', p_tags => ARRAY['legal']);
 
-  INSERT INTO context.documents (space, title, body, tags)
-  VALUES ('l_home', 'Passport 2026', 'Shared read-only with carol', ARRAY['passport'])
-  RETURNING id INTO v_shared_ro;
+  v_shared_ro := context.add_record('document', 'l_home', 'Passport 2026', 'Shared read-only with carol', p_tags => ARRAY['passport']);
 
-  INSERT INTO context.document_members (document_id, user_id, role)
+  INSERT INTO context.record_members (record_id, user_id, role)
   VALUES (v_shared_ro, v_carol_uid, 'read');
 
   -- ==========================================================================
   -- 2. Link / Note Update / No-Op Audit Skip / Validation Guards
   -- ==========================================================================
-  INSERT INTO context.document_links (from_id, to_id, relation, note)
+  INSERT INTO context.record_links (from_id, to_id, relation, note)
   VALUES (v_home_doc2, v_home_doc, 'evidence_for', 'Joint lease exhibit A');
 
   SELECT relation, note INTO v_rel, v_note
-  FROM context.document_links
+  FROM context.record_links
   WHERE from_id = v_home_doc2 AND to_id = v_home_doc;
 
   IF v_rel <> 'evidence_for' OR v_note <> 'Joint lease exhibit A' THEN
@@ -72,30 +64,30 @@ BEGIN
 
   SELECT COUNT(*) INTO v_audit_before
   FROM context.audit_log
-  WHERE table_name = 'context.document_links' AND document_id = v_home_doc2;
+  WHERE table_name = 'context.record_links' AND record_id = v_home_doc2;
   IF v_audit_before <> 1 THEN
     RAISE EXCEPTION 'FAIL: expected 1 audit row on INSERT, got %', v_audit_before;
   END IF;
 
   -- No-op UPDATE (same note) must NOT emit an audit row
-  UPDATE context.document_links
+  UPDATE context.record_links
   SET note = 'Joint lease exhibit A'
   WHERE from_id = v_home_doc2 AND to_id = v_home_doc AND relation = 'evidence_for';
 
   SELECT COUNT(*) INTO v_audit_after
   FROM context.audit_log
-  WHERE table_name = 'context.document_links' AND document_id = v_home_doc2;
+  WHERE table_name = 'context.record_links' AND record_id = v_home_doc2;
   IF v_audit_after <> v_audit_before THEN
     RAISE EXCEPTION 'FAIL: no-op note update unexpectedly emitted audit row';
   END IF;
 
   -- Meaningful note update emits an UPDATE audit row (and keeps key columns immutable)
-  UPDATE context.document_links
+  UPDATE context.record_links
   SET note = 'Joint lease exhibit B', relation = 'supersedes'
   WHERE from_id = v_home_doc2 AND to_id = v_home_doc AND relation = 'evidence_for';
 
   SELECT relation, note INTO v_rel, v_note
-  FROM context.document_links
+  FROM context.record_links
   WHERE from_id = v_home_doc2 AND to_id = v_home_doc;
   IF v_rel <> 'evidence_for' OR v_note <> 'Joint lease exhibit B' THEN
     RAISE EXCEPTION 'FAIL: relation should remain immutable and note updated; got % / %', v_rel, v_note;
@@ -103,7 +95,7 @@ BEGIN
 
   SELECT COUNT(*) INTO v_audit_after
   FROM context.audit_log
-  WHERE table_name = 'context.document_links' AND document_id = v_home_doc2 AND action = 'UPDATE';
+  WHERE table_name = 'context.record_links' AND record_id = v_home_doc2 AND action = 'UPDATE';
   IF v_audit_after <> 1 THEN
     RAISE EXCEPTION 'FAIL: expected 1 UPDATE audit row, got %', v_audit_after;
   END IF;
@@ -111,7 +103,7 @@ BEGIN
   -- Self-link MUST be rejected
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO context.document_links (from_id, to_id, relation)
+    INSERT INTO context.record_links (from_id, to_id, relation)
     VALUES (v_home_doc, v_home_doc, 'related_to');
   EXCEPTION WHEN check_violation THEN
     v_blocked := TRUE;
@@ -122,7 +114,7 @@ BEGIN
   FOREACH v_rel IN ARRAY ARRAY['', 'bad-dash', '1starts_digit', repeat('a', 33), 'has space'] LOOP
     v_blocked := FALSE;
     BEGIN
-      INSERT INTO context.document_links (from_id, to_id, relation)
+      INSERT INTO context.record_links (from_id, to_id, relation)
       VALUES (v_home_doc, v_home_doc2, v_rel);
     EXCEPTION WHEN check_violation THEN
       v_blocked := TRUE;
@@ -133,7 +125,7 @@ BEGIN
   -- Overlong note (> 500 chars) MUST be rejected
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO context.document_links (from_id, to_id, relation, note)
+    INSERT INTO context.record_links (from_id, to_id, relation, note)
     VALUES (v_home_doc, v_home_doc2, 'related_to', repeat('x', 501));
   EXCEPTION WHEN check_violation THEN
     v_blocked := TRUE;
@@ -141,16 +133,16 @@ BEGIN
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: 501-char note was allowed'; END IF;
 
   -- ==========================================================================
-  -- 3. Two-Sided Privacy-Safe RLS (document_links AND audit_log)
+  -- 3. Two-Sided Privacy-Safe RLS (record_links AND audit_log)
   -- ==========================================================================
   -- Alice links shared home doc -> private alice doc AND private alice doc -> shared home doc
-  INSERT INTO context.document_links (from_id, to_id, relation, note)
+  INSERT INTO context.record_links (from_id, to_id, relation, note)
   VALUES
     (v_home_doc, v_priv_doc, 'related_to', 'SECRET PRIVATE NOTE 1'),
     (v_priv_doc, v_home_doc, 'part_of',    'SECRET PRIVATE NOTE 2');
 
   -- Alice sees all 3 links and their audit rows
-  SELECT COUNT(*) INTO v_cnt FROM context.document_links;
+  SELECT COUNT(*) INTO v_cnt FROM context.record_links;
   IF v_cnt <> 3 THEN
     RAISE EXCEPTION 'FAIL: alice expected 3 links, got %', v_cnt;
   END IF;
@@ -158,7 +150,7 @@ BEGIN
   -- Bob (co-owner of l_home, NO access to v_priv_doc) MUST see ONLY the shared-to-shared link
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
 
-  SELECT COUNT(*) INTO v_cnt FROM context.document_links;
+  SELECT COUNT(*) INTO v_cnt FROM context.record_links;
   IF v_cnt <> 1 THEN
     RAISE EXCEPTION 'FAIL: bob expected 1 link (shared-to-shared only), got %', v_cnt;
   END IF;
@@ -166,9 +158,9 @@ BEGIN
   -- CRITICAL: Bob MUST see ZERO audit_log rows referencing v_priv_doc (no to_id or note leak!)
   SELECT COUNT(*) INTO v_cnt
   FROM context.audit_log
-  WHERE table_name = 'context.document_links'
+  WHERE table_name = 'context.record_links'
     AND (
-      document_id = v_priv_doc
+      record_id = v_priv_doc
       OR (new_data->>'to_id')::UUID = v_priv_doc
       OR (old_data->>'to_id')::UUID = v_priv_doc
       OR COALESCE(new_data->>'note', '') LIKE '%SECRET PRIVATE NOTE%'
@@ -180,7 +172,7 @@ BEGIN
   -- Bob DOES see the shared-to-shared link's audit rows (INSERT + UPDATE = 2)
   SELECT COUNT(*) INTO v_cnt
   FROM context.audit_log
-  WHERE table_name = 'context.document_links' AND document_id = v_home_doc2;
+  WHERE table_name = 'context.record_links' AND record_id = v_home_doc2;
   IF v_cnt <> 2 THEN
     RAISE EXCEPTION 'FAIL: bob expected 2 audit rows for shared-to-shared link, got %', v_cnt;
   END IF;
@@ -192,16 +184,14 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.actor', 'document-links-test', true);
   PERFORM pg_catalog.set_config('myctx.reason', 'carol link checks', true);
 
-  INSERT INTO context.documents (space, title, body, tags)
-  VALUES ('l_carol', 'Carol Renewed Passport', 'New passport record', ARRAY['passport'])
-  RETURNING id INTO v_carol_doc;
+  v_carol_doc := context.add_record('document', 'l_carol', 'Carol Renewed Passport', 'New passport record', p_tags => ARRAY['passport']);
 
   -- Carol CAN link her own writable doc -> read-only shared doc (from >= 2, to >= 1)
-  INSERT INTO context.document_links (from_id, to_id, relation, note)
+  INSERT INTO context.record_links (from_id, to_id, relation, note)
   VALUES (v_carol_doc, v_shared_ro, 'supersedes', 'Renewed in 2026');
 
   -- Carol CAN update note & delete her own outgoing link
-  UPDATE context.document_links
+  UPDATE context.record_links
   SET note = 'Renewed in May 2026'
   WHERE from_id = v_carol_doc AND to_id = v_shared_ro AND relation = 'supersedes';
   GET DIAGNOSTICS v_rows = ROW_COUNT;
@@ -209,7 +199,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: carol could not update own outgoing link';
   END IF;
 
-  DELETE FROM context.document_links
+  DELETE FROM context.record_links
   WHERE from_id = v_carol_doc AND to_id = v_shared_ro AND relation = 'supersedes';
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   IF v_rows <> 1 THEN
@@ -219,7 +209,7 @@ BEGIN
   -- Carol CANNOT create an outgoing link from read-only v_shared_ro
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO context.document_links (from_id, to_id, relation)
+    INSERT INTO context.record_links (from_id, to_id, relation)
     VALUES (v_shared_ro, v_carol_doc, 'related_to');
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
@@ -231,7 +221,7 @@ BEGIN
   -- Carol CANNOT create an outgoing link to an inaccessible private doc (existence/ACL protection)
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO context.document_links (from_id, to_id, relation)
+    INSERT INTO context.record_links (from_id, to_id, relation)
     VALUES (v_carol_doc, v_priv_doc, 'related_to');
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
@@ -243,21 +233,21 @@ BEGIN
   -- Alice attaches an outgoing link from v_shared_ro -> v_home_doc
   -- Share v_home_doc read-only with carol so carol can SEE the link, then verify carol CANNOT update/delete it!
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
-  INSERT INTO context.document_members (document_id, user_id, role)
+  INSERT INTO context.record_members (record_id, user_id, role)
   VALUES (v_home_doc, v_carol_uid, 'read');
-  INSERT INTO context.document_links (from_id, to_id, relation, note)
+  INSERT INTO context.record_links (from_id, to_id, relation, note)
   VALUES (v_shared_ro, v_home_doc, 'part_of', 'Included in dossier');
 
   PERFORM pg_catalog.set_config('myctx.user_id', v_carol_uid::text, true);
   SELECT COUNT(*) INTO v_cnt
-  FROM context.document_links
+  FROM context.record_links
   WHERE from_id = v_shared_ro AND to_id = v_home_doc;
   IF v_cnt <> 1 THEN
     RAISE EXCEPTION 'FAIL: carol should be able to SELECT link when both sides are readable, got %', v_cnt;
   END IF;
 
   -- Carol CANNOT update or delete outgoing link on read-only v_shared_ro (RLS USING filters to 0 rows)
-  UPDATE context.document_links
+  UPDATE context.record_links
   SET note = 'tampered'
   WHERE from_id = v_shared_ro AND to_id = v_home_doc;
   GET DIAGNOSTICS v_rows = ROW_COUNT;
@@ -265,7 +255,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: read-only user updated outgoing link on v_shared_ro';
   END IF;
 
-  DELETE FROM context.document_links
+  DELETE FROM context.record_links
   WHERE from_id = v_shared_ro AND to_id = v_home_doc;
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   IF v_rows <> 0 THEN
@@ -277,11 +267,11 @@ BEGIN
   -- ==========================================================================
   RESET ROLE;
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'myctx_mcp') THEN
-    IF pg_catalog.has_table_privilege('myctx_mcp', 'context.document_links', 'SELECT')
-       OR pg_catalog.has_table_privilege('myctx_mcp', 'context.document_links', 'INSERT')
-       OR pg_catalog.has_table_privilege('myctx_mcp', 'context.document_links', 'UPDATE')
-       OR pg_catalog.has_table_privilege('myctx_mcp', 'context.document_links', 'DELETE') THEN
-      RAISE EXCEPTION 'FAIL: myctx_mcp unexpectedly has privilege on context.document_links';
+    IF pg_catalog.has_table_privilege('myctx_mcp', 'context.record_links', 'SELECT')
+       OR pg_catalog.has_table_privilege('myctx_mcp', 'context.record_links', 'INSERT')
+       OR pg_catalog.has_table_privilege('myctx_mcp', 'context.record_links', 'UPDATE')
+       OR pg_catalog.has_table_privilege('myctx_mcp', 'context.record_links', 'DELETE') THEN
+      RAISE EXCEPTION 'FAIL: myctx_mcp unexpectedly has privilege on context.record_links';
     END IF;
   END IF;
 

@@ -1,6 +1,7 @@
 -- Pin the order and match types of the keyword ranking. No title or
 -- attachment in this fixture matches the query.
 BEGIN;
+\ir ../../helpers/records.sql
 \ir ../../helpers/files.sql
 \ir ../../helpers/blob.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
@@ -9,7 +10,7 @@ INSERT INTO context.users (username) VALUES ('rank_owner');
 SELECT set_config('myctx.user_id', context.resolve_user_id('rank_owner')::text, true);
 SET LOCAL ROLE myctx_user;
 SELECT set_config('myctx.scopes', 'console:full', true);
-INSERT INTO context.documents (space, title, body, tags)
+INSERT INTO context.records (space, title, body, tags)
 SELECT
   'rank_owner',
   'Memo ' || n,
@@ -20,7 +21,7 @@ FROM unnest(ARRAY[
   'repo only', 'review', 'repo review', 'outside the query', 'zircon'
 ]) WITH ORDINALITY f (body, n
 );
-INSERT INTO context.documents (space, title, body)
+INSERT INTO context.records (space, title, body)
 SELECT
   'rank_owner',
   'Extra ' || n,
@@ -37,7 +38,7 @@ DECLARE
     selected uuid;
     before_checks bigint;
     before_batches bigint;
-    scalar_check regprocedure := 'context.my_document_access(uuid)'::regprocedure;
+    scalar_check regprocedure := 'context.my_record_access(uuid)'::regprocedure;
     batch_check regprocedure := 'context._search_access()'::regprocedure;
 BEGIN
     IF has_function_privilege('context._expand_readable(text,uuid[])','EXECUTE')
@@ -59,7 +60,7 @@ BEGIN
             SELECT array_agg(substr(title,6)||' '||match_kind ORDER BY ordinality) INTO actual
             FROM context.keyword_window(q,NULL,ARRAY['selected'],false,n,NULL,false,false,
                 NULL,NULL,true,1,false,'relevance') WITH ORDINALITY
-            JOIN context.documents ON id=doc_id;
+            JOIN context.records ON id=doc_id;
             IF actual IS DISTINCT FROM expected[:n] THEN
                 RAISE EXCEPTION 'Rank mismatch for % at %: % vs %',q,n,actual,expected;
             END IF;
@@ -71,13 +72,13 @@ BEGIN
         NULL,false,false,NULL,NULL,true,1,true,'relevance'))
     THEN RAISE EXCEPTION 'Tag filter changed the visible vocabulary'; END IF;
 
-    SELECT id INTO STRICT selected FROM context.documents WHERE body='zircon';
+    SELECT id INTO STRICT selected FROM context.records WHERE body='zircon';
     SET LOCAL myctx.scopes='context:read';
     SELECT id INTO STRICT aid FROM context.observe_agent(
         '{"client_id":"rank","issuer":"https://example.test","subject":"reader"}',
         extract(epoch FROM now())::bigint+600);
     SET LOCAL myctx.scopes='console:full';
-    IF NOT vault.set_agent_access(aid,0,true,false,ARRAY[selected],'{}')
+    IF NOT context.set_agent_access(aid,0,true,false,ARRAY[selected],'{}')
         THEN RAISE EXCEPTION 'Selection failed'; END IF;
     PERFORM set_config('myctx.agent_id',aid,true);
     SET LOCAL myctx.scopes='context:read';
@@ -103,16 +104,16 @@ RESET ROLE;
 SELECT set_config('myctx.agent_id', '', true);
 SELECT set_config('myctx.scopes', 'console:full', true);
 SET LOCAL ROLE myctx_user;
-INSERT INTO context.documents (space, title, body) VALUES ('rank_owner', 'Index fixture', 'zx');
+SELECT context.add_record('document', 'rank_owner', 'Index fixture', 'zx');
 RESET ROLE;
-ANALYZE context.documents;
+ANALYZE context.records;
 SET LOCAL ROLE myctx_user;
 SET LOCAL plan_cache_mode = force_custom_plan;
 SET LOCAL enable_seqscan = off;
 SET LOCAL jit = off;
 DO $$
 DECLARE
-    idx regclass := 'context.idx_documents_search_tsv'::regclass;
+    idx regclass := 'context.idx_records_search_tsv'::regclass;
     initial bigint := pg_stat_get_xact_tuples_returned(idx);
 BEGIN
     IF (SELECT count(*) FROM context.keyword_window('zx',NULL,NULL,false,10,NULL,false,false,
@@ -132,15 +133,14 @@ DECLARE
 BEGIN
     SET LOCAL ROLE myctx_user;
     SET LOCAL myctx.scopes='console:full';
-    INSERT INTO context.documents(space,title) VALUES ('rank_owner','Attachment') RETURNING id INTO parent;
-    fid := vault.save_file(parent, 'Résumé.pdf', 'application/pdf', pg_temp.blob('sample'));
-    INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-        SELECT id,checksum,1,1,'resume text' FROM pg_temp.files WHERE id=fid;
+    parent := context.add_record('document', 'rank_owner', 'Attachment');
+    fid := pg_temp.file(parent, 'Résumé.pdf', 'application/pdf', pg_temp.blob('sample'));
+    PERFORM pg_temp.page(fid, 1, 'resume text');
     SELECT w.evidence INTO STRICT hints FROM context.keyword_window('"resume"',NULL,NULL,false,
         10,NULL,false,false,NULL,NULL,true,1,false,'relevance') w WHERE w.doc_id=parent;
     IF hints->0->>'page' IS DISTINCT FROM '1' THEN RAISE EXCEPTION 'Missing initial page'; END IF;
     RESET ROLE;
-    UPDATE vault.file_pages SET body='different text' WHERE file_id=fid;
+    UPDATE context.record_pages SET body='different text' WHERE version_id=fid;
     SET LOCAL ROLE myctx_user;
     evidence := context.keyword_evidence(parent,hints,'"resume"',1);
     IF evidence->0->>'filename' IS DISTINCT FROM 'Résumé.pdf' OR evidence->0 ?| ARRAY['page','excerpt']
@@ -148,7 +148,7 @@ BEGIN
 
     SELECT w.evidence INTO STRICT hints FROM context.keyword_window('resume',NULL,NULL,false,
         10,NULL,false,false,NULL,NULL,true,1,true,'relevance') w WHERE w.doc_id=parent;
-    PERFORM vault.save_file(parent,'other.pdf','application/pdf',pg_temp.blob('sample'),p_replaces=>fid);
+    PERFORM pg_temp.replace_file(fid, 'application/pdf', pg_temp.blob('sample'));
     IF context.keyword_evidence(parent,hints,'resume',1) IS NOT NULL
         THEN RAISE EXCEPTION 'A replaced version still matched'; END IF;
 END;

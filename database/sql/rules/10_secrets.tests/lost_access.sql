@@ -1,6 +1,6 @@
 -- An approval ends with the access or the secret it was given for, and only then.
 BEGIN;
-\ir ../../helpers/field.sql
+\ir ../../helpers/records.sql
 \ir ../../helpers/blob.sql
 INSERT INTO context.users (username) VALUES ('la_owner'), ('la_reader');
 
@@ -26,14 +26,14 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   INSERT INTO context.circles (name) VALUES ('la_circle');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('la_circle', reader_id, 'read');
-  INSERT INTO context.documents (space, title) VALUES ('la_owner', 'direct') RETURNING id INTO direct;
-  INSERT INTO context.documents (space, title) VALUES ('la_owner', 'linked') RETURNING id INTO linked;
-  INSERT INTO context.documents (space, title) VALUES ('la_owner', 'both') RETURNING id INTO both_ways;
-  PERFORM pg_temp.field(id, 'pin', 'a'), pg_temp.field(id, 'note', 'b') FROM context.documents WHERE space = 'la_owner';
-  secret_file := vault.save_file(direct, 'scan', 'text/plain', pg_temp.blob('x'), true);
-  INSERT INTO context.document_members (document_id, user_id, role)
+  direct := context.add_record('document', 'la_owner', 'direct');
+  linked := context.add_record('document', 'la_owner', 'linked');
+  both_ways := context.add_record('document', 'la_owner', 'both');
+  PERFORM pg_temp.field(id, 'pin', 'a'), pg_temp.field(id, 'note', 'b') FROM context.records WHERE space = 'la_owner';
+  secret_file := pg_temp.file(direct, 'scan', 'text/plain', pg_temp.blob('x'), true);
+  INSERT INTO context.record_members (record_id, user_id, role)
     VALUES (direct, reader_id, 'read'), (both_ways, reader_id, 'read');
-  INSERT INTO context.document_circles (document_id, circle, access)
+  INSERT INTO context.record_circles (record_id, circle, access)
     VALUES (linked, 'la_circle', 'read'), (both_ways, 'la_circle', 'read');
 
   -- The reader lets their agent read the field "pin" of each document, and the file.
@@ -41,11 +41,11 @@ BEGIN
   FOREACH doc IN ARRAY ARRAY[direct, linked, both_ways, NULL] LOOP
     PERFORM set_config('myctx.scopes', 'context:read', true);
     PERFORM set_config('myctx.secret_client', agent, true);
-    review := CASE WHEN doc IS NULL THEN vault.request_secret_target(direct, NULL, NULL, secret_file)
-      ELSE vault.request_secret_key(doc, 'pin', NULL) END;
+    review := CASE WHEN doc IS NULL THEN context.request_secret_target(direct, NULL, NULL, secret_file)
+      ELSE context.request_secret_key(doc, 'pin', NULL) END;
     PERFORM set_config('myctx.secret_client', '', true);
     PERFORM set_config('myctx.scopes', 'console:full', true);
-    IF NOT vault.decide_secret_request((review->>'review_id')::uuid, 'always') THEN
+    IF NOT context.decide_secret_request((review->>'review_id')::uuid, 'always') THEN
       RAISE EXCEPTION 'FAIL: the reader could not approve';
     END IF;
   END LOOP;
@@ -56,11 +56,11 @@ BEGIN
   FOR change IN SELECT * FROM (VALUES
     ('nothing', everything, $q$SELECT$q$),
     ('remove from a document', 'both, linked',
-      $q$DELETE FROM context.document_members WHERE document_id = $1 AND user_id = $5$q$),
+      $q$DELETE FROM context.record_members WHERE record_id = $1 AND user_id = $5$q$),
     ('remove one of two ways to a document', everything,
-      $q$DELETE FROM context.document_members WHERE document_id = $3 AND user_id = $5$q$),
+      $q$DELETE FROM context.record_members WHERE record_id = $3 AND user_id = $5$q$),
     ('unlink a document', 'both, direct, file',
-      $q$DELETE FROM context.document_circles WHERE document_id = $2$q$),
+      $q$DELETE FROM context.record_circles WHERE record_id = $2$q$),
     ('remove from a circle', 'both, direct, file',
       $q$DELETE FROM context.circle_members WHERE circle = 'la_circle' AND user_id = $5$q$),
     ('archive a circle', 'both, direct, file',
@@ -70,16 +70,16 @@ BEGIN
     ('change another field', everything,
       $q$SELECT pg_temp.field($1, 'note', 'c')$q$),
     ('remove the field', 'both, file, linked',
-      $q$UPDATE vault.entries SET archived_at = now() WHERE document_id = $1 AND name = 'pin'$q$),
+      $q$UPDATE context.entries SET archived_at = now() WHERE record_id = $1 AND name = 'pin'$q$),
     ('delete the fields', 'both, file, linked', 
-      $q$DELETE FROM vault.field_versions WHERE entry_id IN (SELECT id FROM vault.entries WHERE document_id = $1)$q$),
-    ('delete the file', 'both, direct, linked', $q$DELETE FROM vault.file_versions WHERE id = $4$q$)
+      $q$DELETE FROM context.field_versions WHERE record_id IN (SELECT id FROM context.entries WHERE record_id = $1)$q$),
+    ('delete the file', 'both, direct, linked', $q$DELETE FROM context.record_versions WHERE id = $4$q$)
   ) t(name, expected, query) LOOP
     BEGIN
       EXECUTE change.query USING direct, linked, both_ways, secret_file, reader_id;
       SELECT string_agg(label, ', ' ORDER BY label) INTO remaining FROM (
         SELECT CASE WHEN a.key_name IS NOT NULL THEN d.title ELSE 'file' END AS label
-        FROM vault.secret_approvals AS a JOIN context.documents AS d ON d.id = a.document_id
+        FROM context.record_grants AS a JOIN context.records AS d ON d.id = a.record_id
         WHERE a.user_id = reader_id AND a.decision = 'always') AS approvals;
       -- Undo it, so that every change starts from the same state.
       RAISE EXCEPTION USING ERRCODE = 'UNDO0';

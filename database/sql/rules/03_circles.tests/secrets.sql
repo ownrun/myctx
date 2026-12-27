@@ -1,6 +1,5 @@
 -- A circle owner learns whether the circle holds a secret, even in a document they cannot open.
 BEGIN;
-\ir ../../helpers/field.sql
 
 INSERT INTO context.users (username) VALUES ('s_mom'), ('s_dad'), ('s_lee');
 
@@ -17,8 +16,8 @@ BEGIN
   INSERT INTO context.circles (name) VALUES ('s_home');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('s_home', v_dad, 'write'), ('s_home', v_lee, 'read');
   PERFORM set_config('myctx.user_id', v_dad::text, true);
-  INSERT INTO context.documents (space, title, body) VALUES ('s_dad', 'Locker', 'Code') RETURNING id INTO v_doc;
-  INSERT INTO context.document_circles (document_id, circle, access) VALUES (v_doc, 's_home', 'read');
+  v_doc := context.add_record('document', 's_dad', 'Locker', 'Code');
+  INSERT INTO context.record_circles (record_id, circle, access) VALUES (v_doc, 's_home', 'read');
 
   PERFORM set_config('myctx.user_id', v_mom::text, true);
   IF context.circle_has_secret('s_home') THEN RAISE EXCEPTION 'FAIL: reported a secret that does not exist'; END IF;
@@ -33,7 +32,7 @@ BEGIN
   IF context.secret_field_names(v_doc) <> '{code}' THEN RAISE EXCEPTION 'FAIL: a circle reader cannot list field names'; END IF;
   PERFORM set_config('myctx.user_id', v_mom::text, true);
   UPDATE context.circles SET archived_at = now() WHERE name = 's_home';
-  IF context.my_document_access(v_doc) <> 0 THEN RAISE EXCEPTION 'FAIL: the owner can still open the document'; END IF;
+  IF context.my_record_access(v_doc) <> 0 THEN RAISE EXCEPTION 'FAIL: the owner can still open the document'; END IF;
   IF NOT context.circle_has_secret('s_home') THEN RAISE EXCEPTION 'FAIL: missed a secret in an archived circle'; END IF;
 
   PERFORM set_config('myctx.user_id', v_lee::text, true);
@@ -46,9 +45,9 @@ BEGIN
   -- A removed field stays in the history, but the document no longer has a secret.
   PERFORM set_config('myctx.scopes', 'console:full,context:read,context:write,vault:read,vault:write,sharing:write', true);
   PERFORM set_config('myctx.user_id', v_dad::text, true);
-  IF NOT context.document_has_secret(v_doc) THEN RAISE EXCEPTION 'FAIL: missed a secret in a document'; END IF;
-  UPDATE vault.entries SET archived_at = now() WHERE document_id = v_doc;
-  IF context.document_has_secret(v_doc) THEN RAISE EXCEPTION 'FAIL: a removed field counts for its document'; END IF;
+  IF NOT context.record_has_secret(v_doc) THEN RAISE EXCEPTION 'FAIL: missed a secret in a document'; END IF;
+  UPDATE context.entries SET archived_at = now() WHERE record_id = v_doc;
+  IF context.record_has_secret(v_doc) THEN RAISE EXCEPTION 'FAIL: a removed field counts for its document'; END IF;
   -- The members of the archived circle never saw it removed. After the restore they can open it.
   PERFORM set_config('myctx.user_id', v_mom::text, true);
   IF NOT context.circle_has_secret('s_home') THEN

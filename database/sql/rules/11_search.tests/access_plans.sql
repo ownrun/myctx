@@ -15,19 +15,19 @@ CREATE FUNCTION pg_temp.check_access(expected integer, narrow boolean DEFAULT NU
 DECLARE
     actual jsonb;
     reference jsonb;
-    direct_rows bigint := pg_temp.grant_rows('context.document_members');
-    circle_rows bigint := pg_temp.grant_rows('context.document_circles');
+    direct_rows bigint := pg_temp.grant_rows('context.record_members');
+    circle_rows bigint := pg_temp.grant_rows('context.record_circles');
 BEGIN
     -- Exercise the result-level lookup as the restricted search role.
     SET LOCAL ROLE myctx_user;
     SELECT jsonb_agg(jsonb_build_array(doc,access_level) ORDER BY doc)
-    INTO actual FROM context.search_document_levels();
+    INTO actual FROM context.search_record_levels();
     RESET ROLE;
     -- Measure only the batch, before the independent per-document checks.
     -- Each probe touches a handful of tuples. The bulk plan reads grants
     -- for at least 509 documents on each side of this fixture.
-    direct_rows := pg_temp.grant_rows('context.document_members')-direct_rows;
-    circle_rows := pg_temp.grant_rows('context.document_circles')-circle_rows;
+    direct_rows := pg_temp.grant_rows('context.record_members')-direct_rows;
+    circle_rows := pg_temp.grant_rows('context.record_circles')-circle_rows;
     IF narrow AND (direct_rows>3*expected OR circle_rows>3*expected) THEN
         RAISE EXCEPTION 'Expected probes for % documents, read % direct and % circle links',
             expected,direct_rows,circle_rows;
@@ -37,7 +37,7 @@ BEGIN
     END IF;
     SELECT jsonb_agg(jsonb_build_array(id,level) ORDER BY id)
     INTO reference FROM (
-        SELECT id,context.my_document_access(id) AS level FROM context.documents OFFSET 0
+        SELECT id,context.my_record_access(id) AS level FROM context.records OFFSET 0
     ) d WHERE level>0;
     IF coalesce(jsonb_array_length(actual),0)<>expected OR actual IS DISTINCT FROM reference THEN
         RAISE EXCEPTION 'Wrong grant set, expected % documents, got %',expected,jsonb_array_length(actual);
@@ -60,21 +60,21 @@ BEGIN
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',owner_id::text,true);
     INSERT INTO context.circles(name) VALUES ('batch_small'),('batch_large');
-    INSERT INTO context.documents(space,title)
+    INSERT INTO context.records(space,title)
         SELECT 'batch_owner','Note '||i FROM generate_series(1,512) i;
-    SELECT id INTO STRICT direct FROM context.documents WHERE title='Note 1';
-    SELECT id INTO STRICT shared FROM context.documents WHERE title='Note 2';
-    SELECT id INTO STRICT combined FROM context.documents WHERE title='Note 3';
-    INSERT INTO context.document_circles(document_id,circle,access)
+    SELECT id INTO STRICT direct FROM context.records WHERE title='Note 1';
+    SELECT id INTO STRICT shared FROM context.records WHERE title='Note 2';
+    SELECT id INTO STRICT combined FROM context.records WHERE title='Note 3';
+    INSERT INTO context.record_circles(record_id,circle,access)
         VALUES (shared,'batch_small','read'),(combined,'batch_small','write');
-    INSERT INTO context.document_circles(document_id,circle,access)
-        SELECT id,'batch_large','read' FROM context.documents WHERE id NOT IN (direct,shared,combined);
+    INSERT INTO context.record_circles(record_id,circle,access)
+        SELECT id,'batch_large','read' FROM context.records WHERE id NOT IN (direct,shared,combined);
     INSERT INTO context.circle_members(circle,user_id,role)
         VALUES ('batch_small',reader,'write'),('batch_large',reader,'read');
-    INSERT INTO context.document_members(document_id,user_id,role)
-        SELECT id,reader,'read' FROM context.documents WHERE id<>shared;
+    INSERT INTO context.record_members(record_id,user_id,role)
+        SELECT id,reader,'read' FROM context.records WHERE id<>shared;
     RESET ROLE;
-    ANALYZE context.document_members,context.document_circles;
+    ANALYZE context.record_members,context.record_circles;
     SET LOCAL ROLE myctx_user;
     PERFORM set_config('myctx.user_id',reader::text,true);
     SET LOCAL myctx.scopes='context:read';
@@ -82,7 +82,7 @@ BEGIN
         '{"client_id":"batch","issuer":"https://example.test","subject":"reader"}',
         extract(epoch FROM now())::bigint+600);
     SET LOCAL myctx.scopes='console:full';
-    IF NOT vault.set_agent_access(aid,0,true,false,ARRAY[direct,combined],ARRAY['batch_small'])
+    IF NOT context.set_agent_access(aid,0,true,false,ARRAY[direct,combined],ARRAY['batch_small'])
         THEN RAISE EXCEPTION 'Small selection failed'; END IF;
     SET LOCAL myctx.scopes='context:read';
     PERFORM set_config('myctx.agent_id',aid,true);
@@ -96,13 +96,13 @@ BEGIN
     UPDATE context.circles SET archived_at=NULL WHERE name='batch_small';
     DELETE FROM context.circle_members WHERE user_id=reader AND circle='batch_small';
     PERFORM pg_temp.check_access(2);
-    DELETE FROM context.document_members WHERE user_id=reader AND document_id=direct;
+    DELETE FROM context.record_members WHERE user_id=reader AND record_id=direct;
     PERFORM pg_temp.check_access(1);
 
     SET LOCAL myctx.agent_id='';
     SET LOCAL myctx.scopes='console:full';
     SET LOCAL ROLE myctx_user;
-    IF NOT vault.set_agent_access(aid,1,true,false,'{}',ARRAY['batch_large'])
+    IF NOT context.set_agent_access(aid,1,true,false,'{}',ARRAY['batch_large'])
         THEN RAISE EXCEPTION 'Large circle selection failed'; END IF;
     RESET ROLE;
     PERFORM set_config('myctx.agent_id',aid,true);
@@ -113,8 +113,8 @@ BEGIN
         SET LOCAL myctx.agent_id='';
         SET LOCAL myctx.scopes='console:full';
         SET LOCAL ROLE myctx_user;
-        IF NOT vault.set_agent_access(aid,revision,true,false,
-            ARRAY(SELECT id FROM context.documents ORDER BY id LIMIT n),'{}')
+        IF NOT context.set_agent_access(aid,revision,true,false,
+            ARRAY(SELECT id FROM context.records ORDER BY id LIMIT n),'{}')
             THEN RAISE EXCEPTION 'Selection failed at %',n; END IF;
         RESET ROLE;
         PERFORM set_config('myctx.agent_id',aid,true);
@@ -124,7 +124,7 @@ BEGIN
     END LOOP;
     SET LOCAL myctx.scopes='vault:read';
     IF EXISTS (SELECT FROM context._search_access())
-       OR EXISTS (SELECT FROM context.search_document_levels()) THEN RAISE EXCEPTION 'Missing read scope'; END IF;
+       OR EXISTS (SELECT FROM context.search_record_levels()) THEN RAISE EXCEPTION 'Missing read scope'; END IF;
     SET LOCAL myctx.scopes='context:read';
     SET LOCAL myctx.agent_id='unknown';
     PERFORM pg_temp.check_access(0);
@@ -132,7 +132,7 @@ BEGIN
     PERFORM pg_temp.check_access(510);
     UPDATE context.users SET enabled=false WHERE id=reader;
     IF EXISTS (SELECT FROM context._search_access())
-       OR EXISTS (SELECT FROM context.search_document_levels()) THEN RAISE EXCEPTION 'Disabled user'; END IF;
+       OR EXISTS (SELECT FROM context.search_record_levels()) THEN RAISE EXCEPTION 'Disabled user'; END IF;
 END;
 $$;
 ROLLBACK;

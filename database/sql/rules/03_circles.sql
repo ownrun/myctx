@@ -11,9 +11,9 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, context AS $$
     c.description,
     (SELECT COUNT(*)::BIGINT FROM context.circle_members m WHERE m.circle = c.name) AS member_count,
     (SELECT COUNT(*)::BIGINT
-     FROM context.document_circles ic
-     JOIN context.documents i ON i.id = ic.document_id
-     WHERE ic.circle = c.name AND i.archived_at IS NULL) AS document_count
+     FROM context.record_circles ic
+     JOIN context.records i ON i.id = ic.record_id
+     WHERE ic.circle = c.name AND i.kind = 'document' AND i.archived_at IS NULL AND i.deleted_at IS NULL) AS document_count
   FROM context.circles c
   JOIN context.circle_members cm
     ON cm.circle = c.name
@@ -25,14 +25,15 @@ $$;
 GRANT EXECUTE ON FUNCTION context.my_circles() TO myctx_user;
 
 -- Inviting to a circle or restoring it opens its documents to more people. Its owner may not be able
--- to open all of them, so answer only whether one has a secret.
+-- to open all of them, so answer only whether one is sensitive.
 CREATE FUNCTION context.circle_has_secret(p_circle text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('sharing:write') AND context.my_circle_access_any(p_circle) = 3 AND EXISTS (
-    SELECT FROM context.circles c JOIN context.document_circles dc ON dc.circle = c.name
-    JOIN vault.entries e ON e.document_id = dc.document_id
-    -- Restoring the circle also opens what was removed while it was archived.
-    WHERE c.name = p_circle AND e.is_secret AND (e.archived_at IS NULL OR e.archived_at >= c.archived_at));
+    SELECT FROM context.circles c JOIN context.record_circles dc ON dc.circle = c.name
+    JOIN context.records r ON r.id = dc.record_id
+    -- Restoring the circle also opens what was archived while the circle was.
+    WHERE c.name = p_circle AND r.sensitive AND r.deleted_at IS NULL
+      AND (r.archived_at IS NULL OR r.kind = 'document' OR r.archived_at >= c.archived_at));
 $$;
 GRANT EXECUTE ON FUNCTION context.circle_has_secret(text) TO myctx_user;
 
@@ -92,29 +93,29 @@ USING (context.agent_allows_circle(circle));
 CREATE FUNCTION context.trg_circle_members_after_delete_detach() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
-  v_document_ids UUID[];
+  v_record_ids UUID[];
 BEGIN
   -- Parent circle row is already locked FOR UPDATE by trg_circle_members_before_write.
-  -- Lock all candidate documents in canonical ORDER BY id ASC before deleting document_circles links.
+  -- Lock all candidate documents in canonical ORDER BY id ASC before deleting record_circles links.
   SELECT COALESCE(ARRAY_AGG(locked.id ORDER BY locked.id), '{}'::UUID[])
-  INTO v_document_ids
+  INTO v_record_ids
   FROM (
     SELECT i.id
-    FROM context.documents i
-    JOIN context.document_circles ic ON ic.document_id = i.id AND ic.circle = OLD.circle
+    FROM context.records i
+    JOIN context.record_circles ic ON ic.record_id = i.id AND ic.circle = OLD.circle
     WHERE NOT EXISTS (
       SELECT 1
-      FROM context.document_members im
+      FROM context.record_members im
       JOIN context.circle_members cm ON cm.circle = OLD.circle AND cm.user_id = im.user_id
-      WHERE im.document_id = i.id AND im.role = 'owner'
+      WHERE im.record_id = i.id AND im.role = 'owner'
     )
     ORDER BY i.id ASC
     FOR UPDATE OF i
   ) locked;
 
-  IF cardinality(v_document_ids) > 0 THEN
-    DELETE FROM context.document_circles
-    WHERE circle = OLD.circle AND document_id = ANY(v_document_ids);
+  IF cardinality(v_record_ids) > 0 THEN
+    DELETE FROM context.record_circles
+    WHERE circle = OLD.circle AND record_id = ANY(v_record_ids);
   END IF;
 
   RETURN OLD;

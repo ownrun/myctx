@@ -13,11 +13,11 @@ BEGIN
     SET LOCAL ROLE myctx_user;
     SET LOCAL myctx.scopes='context:read,context:write';
     PERFORM set_config('myctx.user_id',uid::text,true);
-    INSERT INTO context.documents(space,title) VALUES ('lease_writer','Queued') RETURNING id INTO doc;
+    doc := context.add_record('document', 'lease_writer', 'Queued');
     RESET ROLE;
     INSERT INTO context.embedding_queue_state(profile,model,protected,extractors)
         VALUES ('default','fixture',false,ARRAY[1]);
-    UPDATE context.embedding_work SET lease=ticket,writer=uid,ready_at='infinity' WHERE document_id=doc;
+    UPDATE context.embedding_work SET lease=ticket,writer=uid,ready_at='infinity' WHERE record_id=doc;
 
     SET LOCAL ROLE myctx_user;
     SET LOCAL myctx.actor='console';

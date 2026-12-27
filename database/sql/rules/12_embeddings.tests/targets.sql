@@ -1,7 +1,7 @@
 -- A filename, a field name and an extracted passage have independent visibility.
 BEGIN;
+\ir ../../helpers/records.sql
 \ir ../../helpers/files.sql
-\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 \ir ../../helpers/search_targets.sql
 INSERT INTO context.users (username) VALUES ('target_owner');
@@ -22,13 +22,12 @@ BEGIN
   PERFORM set_config('myctx.actor','embedding-worker',true);
   PERFORM set_config('myctx.reason','test passage visibility',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  INSERT INTO context.documents(space,title) VALUES('target_owner','Travel') RETURNING id INTO doc;
+  doc := context.add_record('document', 'target_owner', 'Travel');
   PERFORM pg_temp.field(doc,'pin','never-index-this');
-  attachment := vault.save_file(doc, 'travel.txt', 'text/plain', pg_temp.blob('boarding'));
-  INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-    SELECT id,checksum,1,1,'boarding' FROM pg_temp.files WHERE id=attachment;
+  attachment := pg_temp.file(doc, 'travel.txt', 'text/plain', pg_temp.blob('boarding'));
+  PERFORM pg_temp.page(attachment, 1, 'boarding');
   INSERT INTO context.target_embeddings
-    (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+    (record_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
     SELECT doc,'compatible/v1/3/test',fid,label,page,page,0,0,page,ARRAY[1,0,0]::real[]
     FROM (VALUES (NULL::uuid,'pin',0),(attachment,'travel.txt',0),(attachment,'travel.txt',1))
       AS inputs(fid,label,page);
@@ -51,7 +50,7 @@ BEGIN
   END IF;
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  IF NOT vault.set_agent_access(agent,0,true,false,ARRAY[doc],'{}') THEN
+  IF NOT context.set_agent_access(agent,0,true,false,ARRAY[doc],'{}') THEN
     RAISE EXCEPTION 'file restriction setup failed';
   END IF;
   PERFORM set_config('myctx.agent_id',agent,true);
@@ -61,7 +60,7 @@ BEGIN
   END IF;
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  UPDATE vault.entries SET is_secret=true WHERE id = (SELECT entry_id FROM vault.file_versions WHERE id = attachment);
+  PERFORM pg_temp.sensitive(attachment, true);
   IF NOT EXISTS (SELECT FROM pg_temp.search_targets('boarding',true,1) WHERE page=1 AND excerpt IS NULL)
      OR EXISTS (SELECT FROM pg_temp.search_targets('boarding',false,1)) THEN
     RAISE EXCEPTION 'incorrect protected console result';
@@ -69,14 +68,14 @@ BEGIN
   PERFORM set_config('myctx.scopes','context:read',true);
   PERFORM set_config('myctx.agent_id',agent,true);
   PERFORM set_config('myctx.secret_client',ident::text,true);
-  review := (vault.request_secret_target(doc,NULL,NULL,attachment)->>'review_id')::uuid;
+  review := (context.request_secret_target(doc,NULL,NULL,attachment)->>'review_id')::uuid;
   IF (SELECT count(*) FROM context.target_embeddings) <> 2 OR
      EXISTS (SELECT FROM context.target_embeddings WHERE page_no>0) THEN
     RAISE EXCEPTION 'pending request affected ranking';
   END IF;
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  IF NOT vault.decide_secret_request(review,'always') THEN RAISE EXCEPTION 'grant failed'; END IF;
+  IF NOT context.decide_secret_request(review,'always') THEN RAISE EXCEPTION 'grant failed'; END IF;
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.scopes','context:read',true);
   PERFORM set_config('myctx.agent_id',agent,true);
@@ -92,7 +91,7 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  IF NOT vault.decide_secret_request(review,'revoke') THEN RAISE EXCEPTION 'revoke failed'; END IF;
+  IF NOT context.decide_secret_request(review,'revoke') THEN RAISE EXCEPTION 'revoke failed'; END IF;
   PERFORM set_config('myctx.agent_id',agent,true);
   PERFORM set_config('myctx.scopes','context:read',true);
   IF EXISTS (SELECT FROM context.target_embeddings WHERE page_no>0) OR
@@ -101,7 +100,7 @@ BEGIN
   END IF;
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  IF NOT vault.set_agent_access(agent,1,true,false,'{}','{}') THEN
+  IF NOT context.set_agent_access(agent,1,true,false,'{}','{}') THEN
     RAISE EXCEPTION 'document restriction setup failed';
   END IF;
   PERFORM set_config('myctx.agent_id',agent,true);
@@ -113,25 +112,24 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   PERFORM pg_temp.field(doc,'pin','changed'), pg_temp.field(doc,'other','value');
   RESET ROLE;
-  IF NOT EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc AND file_id IS NULL AND label='pin') THEN
+  IF NOT EXISTS (SELECT FROM context.target_embeddings WHERE record_id=doc AND file_id IS NULL AND label='pin') THEN
     RAISE EXCEPTION 'a new value removed the name from the index';
   END IF;
   SET LOCAL ROLE myctx_user;
-  UPDATE vault.entries SET archived_at=now() WHERE document_id=doc AND name='pin' AND archived_at IS NULL;
+  UPDATE context.entries SET archived_at=now() WHERE record_id=doc AND name='pin' AND archived_at IS NULL;
   RESET ROLE;
-  IF EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc AND file_id IS NULL) THEN
+  IF EXISTS (SELECT FROM context.target_embeddings WHERE record_id=doc AND file_id IS NULL) THEN
     RAISE EXCEPTION 'removed key still indexed';
   END IF;
   SET LOCAL ROLE myctx_user;
-  attachment := vault.save_file(doc,(SELECT string_agg(chr(19968+n*7919%20000),'') FROM generate_series(1,1024) n),
-    'text/plain',pg_temp.blob('long name'),p_replaces=>attachment);
+  attachment := pg_temp.replace_file(attachment, 'text/plain', pg_temp.blob('long name'));
   INSERT INTO context.target_embeddings
-    (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+    (record_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
     SELECT doc,'compatible/v1/3/test',id,filename,0,0,0,0,0,ARRAY[1,0,0]::real[]
     FROM pg_temp.files WHERE id=attachment;
-  UPDATE context.documents SET tags=ARRAY['no-embed'] WHERE id=doc;
+  PERFORM pg_temp.save(doc, p_tags => ARRAY['no-embed']);
   RESET ROLE;
-  IF EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc) THEN
+  IF EXISTS (SELECT FROM context.target_embeddings WHERE record_id=doc) THEN
     RAISE EXCEPTION 'stale vectors after exclusion';
   END IF;
 END;

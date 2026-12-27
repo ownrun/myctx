@@ -16,7 +16,7 @@ BEGIN
     (E'https://app\t.example/', 'Registered app'),
     ('https://' || repeat('a', 65) || '/', 'Registered app')
   ) AS cases (client_id, name) LOOP
-    label := vault.agent_label(uuidv7(), repeat('a', 64), t.client_id, NULL)::context.agent_name;
+    label := context.agent_label(uuidv7(), repeat('a', 64), t.client_id, NULL)::context.agent_name;
     ASSERT label = t.name, format('client %L is called %L', t.client_id, label);
   END LOOP;
 END;

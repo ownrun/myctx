@@ -1,7 +1,7 @@
 -- Search is discovery only, including for agents with document-only access.
 BEGIN;
+\ir ../../helpers/records.sql
 \ir ../../helpers/files.sql
-\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 SET LOCAL track_functions = 'all';
 \ir ../../helpers/search_targets.sql
@@ -23,15 +23,14 @@ BEGIN
   PERFORM set_config('myctx.actor','search-test',true);
   PERFORM set_config('myctx.reason','check search visibility',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  INSERT INTO context.documents(space,title) VALUES('search_author','Home') RETURNING id INTO doc;
-  INSERT INTO context.documents(space,title) VALUES('search_author','Other') RETURNING id INTO restricted;
+  doc := context.add_record('document', 'search_author', 'Home');
+  restricted := context.add_record('document', 'search_author', 'Other');
   PERFORM pg_temp.field(doc,'wifi_password','hiddenvalue'), pg_temp.field(doc,'router','privatekey'),
     pg_temp.field(restricted,'wifi_code','hiddenvalue');
-  pdf := vault.save_file(doc, 'wifi.pdf', 'application/pdf', pg_temp.blob('ordinary'), false);
-  PERFORM vault.save_file(doc, 'wifi.pdf', 'application/pdf', pg_temp.blob('protected'), true),
-    vault.save_file(restricted, 'wifi.pdf', 'application/pdf', pg_temp.blob('protected'), true);
-  INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-    SELECT id,checksum,1,2,'indexword' FROM pg_temp.files WHERE id=pdf;
+  pdf := pg_temp.file(doc, 'wifi.pdf', 'application/pdf', pg_temp.blob('ordinary'), false);
+  PERFORM pg_temp.file(doc, 'wifi.pdf', 'application/pdf', pg_temp.blob('protected'), true),
+    pg_temp.file(restricted, 'wifi.pdf', 'application/pdf', pg_temp.blob('protected'), true);
+  PERFORM pg_temp.page(pdf, 2, 'indexword');
   IF (SELECT count(*) FROM pg_temp.search_targets('wifi',true,1)) <> 5
      OR (SELECT count(*) FROM pg_temp.search_targets('wifi',false,1)) <> 1
      OR EXISTS (SELECT FROM pg_temp.search_targets('hiddenvalue',true,1))
@@ -53,13 +52,13 @@ BEGIN
   ) c(q,label) WHERE label IS DISTINCT FROM
     (SELECT string_agg(t.label,',') FROM pg_temp.search_targets(q,true,1) t WHERE kind='secret_field');
   IF wrong IS NOT NULL THEN RAISE EXCEPTION 'wrong field matches for: %',wrong; END IF;
-  INSERT INTO context.documents(space,title,body) VALUES('search_author','Moving','Change the home wifi password');
+  PERFORM context.add_record('document', 'search_author', 'Moving', 'Change the home wifi password');
   IF (SELECT array_agg(i.title ORDER BY w.ordinality) FROM context.keyword_window('home wifi password',
         NULL,NULL,false,10,NULL,false,false,NULL,NULL,true,1,true,'relevance') WITH ORDINALITY w
-      JOIN context.documents i ON i.id=w.doc_id) IS DISTINCT FROM '{Home,Moving}' THEN
+      JOIN context.records i ON i.id=w.doc_id) IS DISTINCT FROM '{Home,Moving}' THEN
     RAISE EXCEPTION 'a note that mentions the words came before the field';
   END IF;
-  INSERT INTO context.documents(space,title) VALUES('search_author','Garden shed') RETURNING id INTO shed;
+  shed := context.add_record('document', 'search_author', 'Garden shed');
   PERFORM pg_temp.field(shed,'code_for_the_door','hiddenvalue'), pg_temp.field(shed,'is_active','true');
   SELECT string_agg(q,', ') INTO wrong FROM (VALUES
     ('"garden shed" door','code_for_the_door'),('"shed code" door',NULL),('"shed garden" door',NULL),
@@ -67,19 +66,19 @@ BEGIN
   ) c(q,label) WHERE label IS DISTINCT FROM
     (SELECT string_agg(t.label,',') FROM pg_temp.search_targets(q,true,1) t WHERE kind='secret_field');
   IF wrong IS NOT NULL THEN RAISE EXCEPTION 'a filler word matched a field name for: %',wrong; END IF;
-  INSERT INTO context.documents(space,title) SELECT 'search_author','Lock '||n FROM generate_series(1,20) n;
-  PERFORM pg_temp.field(id,'pin','hiddenvalue') FROM context.documents WHERE title LIKE 'Lock %';
+  INSERT INTO context.records(space,title) SELECT 'search_author','Lock '||n FROM generate_series(1,20) n;
+  PERFORM pg_temp.field(id,'pin','hiddenvalue') FROM context.records WHERE title LIKE 'Lock %';
   splits := coalesce(pg_stat_get_xact_function_calls('context.page_vector(text)'::regprocedure),0);
   IF (SELECT count(*) FROM pg_temp.search_targets('pin for lock',true,1)) <> 20 THEN RAISE EXCEPTION 'missing shared field name'; END IF;
   splits := coalesce(pg_stat_get_xact_function_calls('context.page_vector(text)'::regprocedure),0)-splits;
   IF splits<>0 THEN RAISE EXCEPTION 'a search split % stored names or titles into words',splits; END IF;
-  UPDATE vault.entries SET is_secret=true WHERE id = (SELECT entry_id FROM vault.file_versions WHERE id = pdf);
+  PERFORM pg_temp.sensitive(pdf, true);
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   IF EXISTS (SELECT FROM pg_temp.search_targets('indexword',true,1)) THEN
     RAISE EXCEPTION 'protected page still searchable';
   END IF;
   PERFORM set_config('myctx.scopes','console:full',true);
-  PERFORM vault.save_file(doc, 'plain.txt', 'text/plain', pg_temp.blob('ordinary'));
+  PERFORM pg_temp.file(doc, 'plain.txt', 'text/plain', pg_temp.blob('ordinary'));
   PERFORM set_config('myctx.user_id',other_uid::text,true);
   IF EXISTS (SELECT FROM pg_temp.search_targets('wifi',true,1))
      OR EXISTS (SELECT FROM pg_temp.search_targets('home password',true,1))
@@ -93,7 +92,7 @@ BEGIN
     '{"client_id":"app","issuer":"https://example.test","subject":"user"}',
     extract(epoch FROM now())::bigint+600);
   PERFORM set_config('myctx.scopes','console:full',true);
-  IF NOT vault.set_agent_access(agent,0,true,false,ARRAY[doc],'{}') THEN
+  IF NOT context.set_agent_access(agent,0,true,false,ARRAY[doc],'{}') THEN
     RAISE EXCEPTION 'agent setup failed';
   END IF;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
@@ -127,7 +126,7 @@ BEGIN
   IF context.secret_field_names(doc) <> '{}' THEN RAISE EXCEPTION 'field names for a disabled user'; END IF;
   UPDATE context.users SET enabled=true WHERE id=uid;
   IF context.secret_field_names(doc) = '{}' THEN RAISE EXCEPTION 'field names lost'; END IF;
-  UPDATE context.documents SET archived_at=now() WHERE id=doc;
+  UPDATE context.records SET archived_at=now() WHERE id=doc;
   IF context.secret_field_names(doc) <> '{}'
      OR (SELECT array_agg(evidence) FROM context.keyword_window('home',NULL,NULL,true,10,NULL,false,false,
            NULL,NULL,true,1,true,'relevance') WHERE doc_id=doc) IS DISTINCT FROM ARRAY[NULL::jsonb]

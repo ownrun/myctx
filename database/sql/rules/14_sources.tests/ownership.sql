@@ -119,7 +119,7 @@ BEGIN
   GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 1, 'sources:write';
 
   RESET ROLE;
-  UPDATE vault.agents SET selected_only = true WHERE user_id = owner AND agent_id = aid;
+  UPDATE context.agents SET selected_only = true WHERE user_id = owner AND agent_id = aid;
   SET LOCAL ROLE myctx_user;
   ASSERT NOT EXISTS (SELECT FROM ingest.sources), 'read with a selection';
 

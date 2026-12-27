@@ -2,6 +2,7 @@
 -- Views (catalog, expiring_soon), and Idempotent ON CONFLICT Upserts
 
 BEGIN;
+\ir ../../helpers/records.sql
 
 -- This suite searches English and Russian text: configure both, whatever the database default is.
 SELECT context.search_set_languages(ARRAY['english', 'russian']::REGCONFIG[]);
@@ -25,61 +26,25 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
   -- Dedicated short doc whose title matches "Widget Benchmarking"
-  INSERT INTO context.documents (space, title, body, tags)
-  VALUES (
-    's_family',
-    'Widget Benchmarking Platform',
-    'Internal on-device benchmarking harness for latency and throughput testing.',
-    ARRAY['widget', 'benchmark', 'perf']
-  );
+  PERFORM context.add_record('document', 's_family', 'Widget Benchmarking Platform', 'Internal on-device benchmarking harness for latency and throughput testing.', p_tags => ARRAY['widget', 'benchmark', 'perf']);
 
   -- Much longer doc that casually mentions widget/benchmark/perf once
-  INSERT INTO context.documents (space, title, body, tags)
-  VALUES (
-    's_family',
-    'General Annual Summary 2026',
-    repeat('Quarterly planning meetings, budget reviews, and team updates across the organization. ', 80)
-      || 'Also ran one benchmark on Widget with perf profiling.',
-    ARRAY['summary', '2026']
-  );
+  PERFORM context.add_record('document', 's_family', 'General Annual Summary 2026', repeat('Quarterly planning meetings, budget reviews, and team updates across the organization. ', 80)
+      || 'Also ran one benchmark on Widget with perf profiling.', p_tags => ARRAY['summary', '2026']);
 
   -- Bilingual Russian + accented Latin + passport metadata
-  INSERT INTO context.documents (space, title, body, tags, starts_on, ends_on)
-  VALUES (
-    's_family',
-    'Alice US Passport - José',
-    E'- Country: US\n- Last 4: 4821\n\nБиометрический загранпаспорт. Ёлка и паром.',
-    ARRAY['alice', 'passport'],
-    now() - interval '2 years',
-    now() + interval '120 days'
-  );
+  PERFORM context.add_record('document', 's_family', 'Alice US Passport - José', E'- Country: US\n- Last 4: 4821\n\nБиометрический загранпаспорт. Ёлка и паром.', p_tags => ARRAY['alice', 'passport'], p_starts => now() - interval '2 years', p_ends => now() + interval '120 days');
 
   -- Completed past travel trip (must NOT appear in expiring_soon)
-  INSERT INTO context.documents (space, title, body, tags, starts_on, ends_on)
-  VALUES (
-    's_family',
-    'Summer Trip 2025',
-    'Mountain cabins and coastal hiking.',
-    ARRAY['travel', 'summer'],
-    now() - interval '200 days',
-    now() - interval '190 days'
-  );
+  PERFORM context.add_record('document', 's_family', 'Summer Trip 2025', 'Mountain cabins and coastal hiking.', p_tags => ARRAY['travel', 'summer'], p_starts => now() - interval '200 days', p_ends => now() - interval '190 days');
 
   -- Overdue non-travel document (MUST appear in expiring_soon with negative days_left)
-  INSERT INTO context.documents (space, title, body, tags, ends_on)
-  VALUES (
-    's_family',
-    'Expired Car Insurance',
-    'Needs immediate renewal.',
-    ARRAY['insurance', 'car'],
-    now() - interval '5 days'
-  );
+  PERFORM context.add_record('document', 's_family', 'Expired Car Insurance', 'Needs immediate renewal.', p_tags => ARRAY['insurance', 'car'], p_ends => now() - interval '5 days');
 
   -- Untagged document + archived document
-  INSERT INTO context.documents (space, title, body)
-  VALUES ('s_family', 'Quick Scratchpad', 'Unlabeled reminder');
+  PERFORM context.add_record('document', 's_family', 'Quick Scratchpad', 'Unlabeled reminder');
 
-  INSERT INTO context.documents (space, title, body, archived_at)
+  INSERT INTO context.records (space, title, body, archived_at)
   VALUES ('s_family', 'Archived Secret Keyword XYZ987', 'Old archived text XYZ987', now());
 
   -- 1. Title + FTS relevance: dedicated Widget doc must rank #1
@@ -139,20 +104,17 @@ BEGIN
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: overdue insurance missing negative days_left'; END IF;
 
   -- 8. Reordering tags is a no-op
-  INSERT INTO context.documents (space, tags, title, body)
-  VALUES ('s_family', ARRAY['google_doc', 'travel'], 'Doc A', 'Body 1')
-  RETURNING id INTO v_doc_id;
+  v_doc_id := context.add_record('document', 's_family', 'Doc A', 'Body 1', p_tags => ARRAY['google_doc', 'travel']);
 
-  SELECT count(*) INTO v_audit_before FROM context.audit_log WHERE document_id = v_doc_id;
-  UPDATE context.documents SET tags = ARRAY['travel', 'google_doc'], title = 'Doc A', body = 'Body 1'
-  WHERE id = v_doc_id;
-  SELECT count(*) INTO v_audit_after FROM context.audit_log WHERE document_id = v_doc_id;
+  SELECT count(*) INTO v_audit_before FROM context.audit_log WHERE record_id = v_doc_id;
+  PERFORM pg_temp.save(v_doc_id, p_tags => ARRAY['travel', 'google_doc'], p_title => 'Doc A', p_body => 'Body 1');
+  SELECT count(*) INTO v_audit_after FROM context.audit_log WHERE record_id = v_doc_id;
   IF v_audit_after <> v_audit_before THEN
     RAISE EXCEPTION 'FAIL: reordering tags wrote spurious audit row';
   END IF;
 
-  UPDATE context.documents SET body = 'Body 2' WHERE id = v_doc_id;
-  SELECT count(*) INTO v_cnt FROM context.documents WHERE id = v_doc_id AND version = 2 AND body = 'Body 2';
+  PERFORM pg_temp.save(v_doc_id, p_body => 'Body 2');
+  SELECT count(*) INTO v_cnt FROM context.records WHERE id = v_doc_id AND version = 2 AND body = 'Body 2';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: a changed body did not bump to v2'; END IF;
 
 END $$;

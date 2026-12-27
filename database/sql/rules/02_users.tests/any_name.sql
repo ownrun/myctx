@@ -7,7 +7,7 @@ VALUES ('postgres'), ('context'), ('public'), ('myctx_mcp'), ('pgadmin'), ('spac
 -- Made by the administrator, who is logged in as a role with such a name.
 INSERT INTO context.circles (name) VALUES ('pg_circle');
 INSERT INTO context.circles (name, created_by) VALUES ('myctx_user', context.resolve_user_id('n_alice'));
-INSERT INTO context.documents (space, title) VALUES ('pg_circle', 'Plan');
+SELECT context.add_record('document', 'pg_circle', 'Plan');
 INSERT INTO mcp.user_invites (token_hash, user_id, expires_at)
 VALUES (sha256('n'), context.resolve_user_id('n_alice'), now() + interval '1 hour');
 
@@ -17,7 +17,7 @@ DECLARE
   doc uuid;
 BEGIN
   IF EXISTS (SELECT FROM context.circles WHERE name = 'pg_circle' AND created_by IS NOT NULL)
-    OR EXISTS (SELECT FROM context.documents WHERE created_by IS NOT NULL OR updated_by IS NOT NULL)
+    OR EXISTS (SELECT FROM context.records WHERE created_by IS NOT NULL OR updated_by IS NOT NULL)
     OR EXISTS (SELECT FROM mcp.user_invites WHERE created_by IS NOT NULL)
     OR EXISTS (SELECT FROM context.audit_log WHERE changed_by IS NOT NULL) THEN
     RAISE EXCEPTION 'the administrator was recorded as a person';
@@ -25,7 +25,7 @@ BEGIN
   IF (SELECT array_agg(circle::text) FROM context.circle_members) IS DISTINCT FROM ARRAY['myctx_user'] THEN
     RAISE EXCEPTION 'a name made someone a member of a circle';
   END IF;
-  IF EXISTS (SELECT FROM context.document_members) THEN
+  IF EXISTS (SELECT FROM context.record_members) THEN
     RAISE EXCEPTION 'a name made someone the owner of a document';
   END IF;
 
@@ -33,14 +33,14 @@ BEGIN
     PERFORM set_config('myctx.user_id', person.id::text, true);
     PERFORM set_config('myctx.scopes', 'console:full', true);
     SET LOCAL ROLE myctx_user;
-    IF EXISTS (SELECT FROM context.documents WHERE title = 'Plan') THEN
+    IF EXISTS (SELECT FROM context.records WHERE title = 'Plan') THEN
       RAISE EXCEPTION '% reads a document of the administrator', person.username;
     END IF;
-    INSERT INTO context.documents (space, title) VALUES (person.username, 'Mine') RETURNING id INTO doc;
-    IF NOT EXISTS (SELECT FROM context.documents WHERE id = doc AND created_by = person.id) THEN
+    doc := context.add_record('document', person.username, 'Mine');
+    IF NOT EXISTS (SELECT FROM context.records WHERE id = doc AND created_by = person.id) THEN
       RAISE EXCEPTION '% did not get their own document', person.username;
     END IF;
-    IF (SELECT count(*) FROM context.documents) <> 1 THEN
+    IF (SELECT count(*) FROM context.records) <> 1 THEN
       RAISE EXCEPTION '% reads documents of others', person.username;
     END IF;
     RESET ROLE;
@@ -57,12 +57,12 @@ BEGIN
   PERFORM set_config('myctx.user_id', '', true);
   UPDATE context.users SET username = 'n_alicia' WHERE id = first;
   INSERT INTO context.users (username) VALUES ('n_alice') RETURNING id INTO second;
-  IF NOT EXISTS (SELECT FROM context.document_versions v JOIN context.documents d ON d.id = v.document_id
+  IF NOT EXISTS (SELECT FROM context.record_versions v JOIN context.records d ON d.id = v.record_id
                  WHERE d.created_by = first AND v.changed_by = 'n_alicia') THEN
     RAISE EXCEPTION 'a renamed person lost their history';
   END IF;
   IF EXISTS (SELECT FROM context.audit_log WHERE changed_by = second)
-    OR EXISTS (SELECT FROM context.documents WHERE created_by = second) THEN
+    OR EXISTS (SELECT FROM context.records WHERE created_by = second) THEN
     RAISE EXCEPTION 'a new person got the history of an old name';
   END IF;
 END;
