@@ -7,7 +7,7 @@ use myctx_store::documents::{
     DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_search_previews,
     query_lexical_in_tx,
 };
-use myctx_store::{FileSearch, browse_files};
+use myctx_store::files::{FileSearch, browse_files};
 use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber};
 use serde_json::Value;
 use sqlx::{Connection as _, Executor as _};

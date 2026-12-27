@@ -1,9 +1,8 @@
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_files::ApprovedDownload;
-use myctx_store::secrets::{
-    ApprovedSecret, SecretCipher, SecretReply, SecretTarget, request_target,
-};
+use myctx_store::approvals::{ApprovedSecret, SecretReply, SecretTarget, request_target};
+use myctx_store::secrets::SecretCipher;
 use myctx_types::{AuditReason, AuthScope};
 use rmcp::model::CallToolResult;
 use serde_json::json;

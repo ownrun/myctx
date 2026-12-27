@@ -13,7 +13,7 @@ use serde_json::json;
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
 
-use super::refused_edit;
+use super::archive::refused_edit;
 use crate::{MemberOrder, VersionedMutationError, load_document_acl_rows};
 
 /// Fields a save may leave out. An omitted field keeps its stored value.
@@ -440,4 +440,39 @@ pub async fn upsert_document(
         .await?;
 
     finish_save(pools, out)
+}
+
+/// Apply a partial edit, preserving omitted fields and checking the caller's version.
+pub async fn patch_document_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    document_id: DocumentUuid,
+    expected_version: i32,
+    title: Option<&str>,
+    body: Option<&str>,
+    tags: Option<&[String]>,
+) -> Result<(), AppError> {
+    let updated = sqlx::query(
+        "UPDATE context.documents
+         SET
+           title = COALESCE($3::text, title),
+           body  = COALESCE($4::text, body),
+           tags  = COALESCE($5::text[], tags)
+         WHERE id = $1::uuid
+           AND version = $2::integer
+           AND archived_at IS NULL",
+    )
+    .bind(document_id.as_uuid())
+    .bind(expected_version)
+    .bind(title)
+    .bind(body)
+    .bind(tags)
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    if updated.rows_affected() == 1 {
+        return Ok(());
+    }
+    let conflict = refused_edit(tx, document_id, expected_version).await?;
+    Err(conflict.into_app_error(Some("Reload and try again.")))
 }

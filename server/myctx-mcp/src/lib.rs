@@ -530,7 +530,7 @@ impl ServerHandler for MyctxMcpServer {
         {
             let mut tx = tools::rw_ctx(&self.deps, auth, "MCP client display name".into());
             tx.secret_client = auth.secret_client.clone();
-            if myctx_store::secrets::remember_client_name(
+            if myctx_store::approvals::remember_client_name(
                 &self.deps.pools,
                 &tx,
                 &request.client_info.name,

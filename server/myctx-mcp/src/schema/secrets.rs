@@ -1,5 +1,5 @@
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_store::secrets::SecretTarget;
+use myctx_store::approvals::SecretTarget;
 use myctx_types::SecretFieldKey;
 use schemars::JsonSchema;
 use serde::Deserialize;

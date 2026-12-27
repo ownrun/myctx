@@ -1,3 +1,5 @@
+mod agents;
+mod approvals;
 mod document;
 mod dto;
 mod files;
@@ -9,7 +11,7 @@ mod upload;
 use std::sync::Arc;
 
 use axum::routing::get;
-use myctx_store::RawFileRow;
+use myctx_store::files::RawFileRow;
 use myctx_types::FileStorageKind;
 
 use self::dto::ContentFileView;
@@ -23,6 +25,8 @@ pub fn router(body_limit: usize) -> ConsoleRouter {
     document::router(body_limit)
         .merge(read::router())
         .merge(mutations::router())
+        .merge(agents::router())
+        .merge(approvals::router())
 }
 
 /// Pages that handle a missing sign-in themselves instead of answering `401`.

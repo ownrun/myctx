@@ -10,7 +10,7 @@ use myctx_types::{
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
-use super::load_document_links_by_dir;
+use super::links::load_document_links_by_dir;
 use crate::{DocumentCircleRow, DocumentMemberRow, MemberOrder, load_document_acl_rows};
 
 #[derive(Debug)]

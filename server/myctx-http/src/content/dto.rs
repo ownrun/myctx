@@ -1,5 +1,5 @@
 use myctx_store::documents::{catalog, history, relations};
-use myctx_store::{DocumentCircleRow, DocumentMemberRow, MyCircleRow, agents, secrets};
+use myctx_store::{DocumentCircleRow, DocumentMemberRow, MyCircleRow, agents, approvals};
 use myctx_wire::agents::{
     AgentDocumentView, AgentDocumentsView, AgentTokenView, AgentView, InactiveAgentView,
     SecretApprovalView,
@@ -191,14 +191,14 @@ fn agent_document_view(row: agents::AgentDocumentEntry) -> AgentDocumentView {
     }
 }
 
-pub fn inactive_agent_view(row: secrets::InactiveAgent) -> InactiveAgentView {
+pub fn inactive_agent_view(row: approvals::InactiveAgent) -> InactiveAgentView {
     InactiveAgentView {
         agent_id: row.agent_id,
         name: row.name,
     }
 }
 
-pub fn approval_view(row: secrets::SecretApprovalEntry) -> SecretApprovalView {
+pub fn approval_view(row: approvals::SecretApprovalEntry) -> SecretApprovalView {
     SecretApprovalView {
         id: row.id,
         document_id: row.document_id,

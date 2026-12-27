@@ -9,7 +9,8 @@ use myctx_store::documents::{
     DocumentListRow, DocumentsVaultCounts, catalog, history, load_document_version_detail,
     relations,
 };
-use myctx_store::{FILE_HISTORY_PAGE_SIZE, FileSearch, browse_files, compute_body_pagination};
+use myctx_store::compute_body_pagination;
+use myctx_store::files::{FILE_HISTORY_PAGE_SIZE, FileSearch, browse_files, file_history};
 use myctx_types::{AclRole, FileUuid, SpaceName};
 
 use super::dto::{
@@ -156,7 +157,7 @@ async fn get_file_history(
     let mut rows = state
         .pools
         .with_user_tx(&ctx, move |tx| {
-            Box::pin(myctx_store::file_history(tx, current, None, query.before))
+            Box::pin(file_history(tx, current, None, query.before))
         })
         .await?;
     let more = rows.len() > FILE_HISTORY_PAGE_SIZE;

@@ -5,7 +5,7 @@ use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
     InviteCircleMemberParams, LinkDocumentCircleParams,
 };
-use myctx_store::documents as documents_domain;
+use myctx_store::documents::links::{delete_document_link, upsert_document_link};
 use myctx_types::{AclRole, AuditReason, AuthScope, CircleName, LinkRelation, ShortDescription};
 use rmcp::model::CallToolResult;
 
@@ -535,16 +535,9 @@ pub async fn manage_document_links(
 
     let output = match action {
         ManageDocumentLinksAction::Link => {
-            let saved = documents_domain::upsert_document_link(
-                &deps.pools,
-                &ctx,
-                from_id,
-                to_id,
-                relation,
-                note,
-                false,
-            )
-            .await?;
+            let saved =
+                upsert_document_link(&deps.pools, &ctx, from_id, to_id, relation, note, false)
+                    .await?;
             ManageDocumentLinksOutput {
                 action: action.as_str(),
                 from_id: saved.from_id,
@@ -555,7 +548,7 @@ pub async fn manage_document_links(
             }
         }
         ManageDocumentLinksAction::Unlink => {
-            documents_domain::delete_document_link(
+            delete_document_link(
                 &deps.pools,
                 &ctx,
                 from_id,

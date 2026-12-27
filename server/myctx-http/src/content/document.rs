@@ -7,6 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_store::documents::save::patch_document_in_tx;
 use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams,
 };
@@ -286,7 +287,7 @@ async fn patch_api_content_document(
         .pools
         .with_user_tx(&tx_ctx, move |tx| {
             Box::pin(async move {
-                documents_domain::patch_document_in_tx(
+                patch_document_in_tx(
                     tx,
                     document_id,
                     validated.expected_version,

@@ -1,4 +1,4 @@
-use myctx_store::secrets::SecretTarget;
+use myctx_store::approvals::SecretTarget;
 use myctx_types::{
     AuditReason, DocumentBody, DocumentUuid, ExternalKey, FileUuid, ImapFolder, LinkRelation,
     SourceUuid, SpaceName, Tag, UploadFilename,

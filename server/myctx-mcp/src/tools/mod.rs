@@ -1,10 +1,12 @@
 mod documents;
 mod files;
+mod manage;
 mod secrets;
 mod sharing;
 mod sources;
 #[cfg(test)]
 mod tests;
+mod uploads;
 
 use std::sync::Arc;
 
@@ -17,13 +19,15 @@ use myctx_sources::SourcesHandle;
 use myctx_types::AuthScope;
 use rmcp::model::{CallToolResult, ContentBlock};
 
-pub use self::documents::{get_document, manage_document, orient, save_document, search_documents};
-pub use self::files::{create_upload_link, get_file, search_files, upload_file};
+pub use self::documents::{get_document, orient, save_document, search_documents};
+pub use self::files::{get_file, search_files};
+pub use self::manage::manage_document;
 pub use self::secrets::get_secret;
 pub use self::sharing::{manage_circle, manage_document_access, manage_document_links};
 pub use self::sources::{
     get_source_document, import_source_document, manage_source, search_sources,
 };
+pub use self::uploads::{create_upload_link, upload_file};
 
 #[derive(Clone)]
 pub struct ToolDeps {

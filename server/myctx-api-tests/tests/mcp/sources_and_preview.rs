@@ -14,6 +14,7 @@ use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_core::db::TxContext;
 use myctx_files::FilesState;
 use myctx_sources::store::{get_user_source, list_sources_to_sync};
+use myctx_store::files::{FileSearch, browse_files};
 use myctx_test_support::fixtures::{
     TestServer, WebClient, assert_no_store_headers, build_multipart_body, extract_location_url,
     extract_query_params, extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
@@ -1092,11 +1093,11 @@ async fn verify_content_preview_api(
     sqlx::query("SELECT set_config('myctx.scopes','vault:read',true)")
         .execute(&mut *tx)
         .await?;
-    let filter = |q: &str| myctx_store::FileSearch::new(Some(q.into()), None, None, None, 10);
-    let visible = myctx_store::browse_files(&mut tx, filter("family-dossier.pdf")?).await?;
+    let filter = |q: &str| FileSearch::new(Some(q.into()), None, None, None, 10);
+    let visible = browse_files(&mut tx, filter("family-dossier.pdf")?).await?;
     assert_eq!(visible.files.len(), 1);
     assert!(visible.files[0].title.is_none());
-    let hidden = myctx_store::browse_files(&mut tx, filter("Expiring Dossier")?).await?;
+    let hidden = browse_files(&mut tx, filter("Expiring Dossier")?).await?;
     assert!(hidden.files.is_empty());
     tx.rollback().await?;
 

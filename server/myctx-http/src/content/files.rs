@@ -12,7 +12,7 @@ use myctx_files::download::find_contents;
 use myctx_files::security::{is_inline_preview_allowed, sniff_mime};
 use myctx_oauth::ConsoleSessionError;
 use myctx_store::secrets::record_file_read;
-use myctx_store::{file_history, load_active_file_meta};
+use myctx_store::files::{file_history, load_active_file_meta};
 use myctx_types::{FileUuid, UserId, is_valid_sha256_hex};
 use myctx_wire::auth::ConsoleFlashError;
 
