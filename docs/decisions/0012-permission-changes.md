@@ -1,6 +1,8 @@
 # Ask before access to secrets grows
 
-**Accepted.** All changes are built
+**Accepted.** All changes are built. Since [decision 0019](0019-standalone-files.md) they protect
+[sensitive records](../permissions.md#files-and-secrets) instead of secrets, and an assistant needs an
+approval to rename one.
 
 ## 1. Context
 

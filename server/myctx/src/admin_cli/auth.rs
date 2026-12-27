@@ -284,7 +284,7 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
 
     sqlx::query(
         "INSERT INTO context.audit_log (
-           table_name, action, document_id, document_version, space,
+           table_name, action, record_id, revision, space,
            actor_app, change_reason, changed_fields, old_data, new_data
          )
          VALUES (
@@ -428,7 +428,7 @@ pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<(
 
     sqlx::query(
         "INSERT INTO context.audit_log (
-           table_name, action, document_id, document_version, space,
+           table_name, action, record_id, revision, space,
            actor_app, change_reason, changed_fields, old_data, new_data
          )
          VALUES (
@@ -505,7 +505,7 @@ pub async fn unlink_user_identity(pool: &PgPool, args: &UsersUnlinkArgs) -> Resu
 
     sqlx::query(
         "INSERT INTO context.audit_log (
-           table_name, action, document_id, document_version, space,
+           table_name, action, record_id, revision, space,
            actor_app, change_reason, changed_fields, old_data, new_data
          )
          VALUES (

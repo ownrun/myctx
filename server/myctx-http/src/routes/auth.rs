@@ -13,7 +13,8 @@ use myctx_oauth::db::{
     OidcIdentityRecord, WebSessionRecord, list_user_identities, list_user_web_sessions,
 };
 use myctx_oauth::{ConsoleSessionError, WebSessionUser, encode_identity_id};
-use myctx_types::{SessionUuid, SpaceName};
+use myctx_store::approvals::activity_names;
+use myctx_types::{AgentId, RecordUuid, SessionUuid, SpaceName};
 use myctx_wire::auth::{
     AuthActivityResponse, AuthAuditEntryView, AuthIdentitiesResponse, AuthInfoResponse,
     AuthProviderView, AuthProvidersResponse, AuthSessionsResponse, ConsoleFlashError,
@@ -91,16 +92,17 @@ fn user_identity_view(rec: OidcIdentityRecord, config: &Config) -> UserIdentityV
 
 fn auth_audit_entry_view(mut r: AuthAuditRow) -> AuthAuditEntryView {
     // Present older events with today's keys without rewriting audit history.
-    let rename = match r.action.as_str() {
-        "agent.access" => Some(("items", "documents")),
-        action if action.starts_with("secret.") => Some(("item_id", "document_id")),
-        _ => None,
+    let (old, new): (&[_], _) = match r.action.as_str() {
+        "agent.access" => (&["items", "documents"], "records"),
+        action if action.starts_with("secret.") => (&["item_id", "document_id"], "record_id"),
+        _ => (&[], ""),
     };
-    if let Some((old, new)) = rename
-        && let Some(details) = r.details.as_object_mut()
-        && let Some(value) = details.remove(old)
-    {
-        details.entry(new).or_insert(value);
+    if let Some(details) = r.details.as_object_mut() {
+        old.iter().rev().for_each(|key| {
+            if let Some(value) = details.remove(*key) {
+                details.entry(new).or_insert(value);
+            }
+        });
     }
     AuthAuditEntryView {
         id: r.id,
@@ -111,6 +113,54 @@ fn auth_audit_entry_view(mut r: AuthAuditRow) -> AuthAuditEntryView {
         session_id: r.session_id,
         details: r.details,
     }
+}
+
+/// The last events of the person. The log has only IDs, so `details` gets `title` for `record_id` and `agent_name` for
+/// `agent_id`, as far as the person can still see them.
+async fn load_activity(
+    state: &ConsoleState,
+    session: &WebSessionUser,
+) -> Result<Vec<AuthAuditEntryView>, AppError> {
+    let mut entries: Vec<_> = list_user_auth_audit_log(&state.pools, session.user_id, 50)
+        .await?
+        .into_iter()
+        .map(auth_audit_entry_view)
+        .collect();
+    let ids = |key: &str| {
+        entries
+            .iter()
+            .filter_map(|entry| entry.details[key].as_str())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let records: Vec<RecordUuid> = ids("record_id")
+        .iter()
+        .filter_map(|id| id.parse().ok())
+        .collect();
+    let agents: Vec<AgentId> = ids("agent_id")
+        .into_iter()
+        .filter_map(|id| AgentId::try_new(id).ok())
+        .collect();
+    let names = state
+        .pools
+        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
+            Box::pin(async move { activity_names(tx, &records, &agents).await })
+        })
+        .await?;
+    entries
+        .iter_mut()
+        .filter_map(|entry| entry.details.as_object_mut())
+        .for_each(|details| {
+            [("record_id", "title"), ("agent_id", "agent_name")]
+                .into_iter()
+                .for_each(|(id, name)| {
+                    let found = details.get(id).and_then(|id| names.get(id.as_str()?));
+                    if let Some(found) = found.cloned() {
+                        details.insert(name.to_owned(), found.into());
+                    }
+                });
+        });
+    Ok(entries)
 }
 
 fn build_upload_capabilities(state: &ConsoleState) -> UploadCapabilitiesView {
@@ -255,7 +305,7 @@ async fn get_api_auth(
             )
         })?;
 
-    let audit_rows = list_user_auth_audit_log(&state.pools, session.user_id, 50)
+    let audit_log = load_activity(&state, &session)
         .await
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user auth audit log");
@@ -273,8 +323,6 @@ async fn get_api_auth(
         .into_iter()
         .map(|rec| user_identity_view(rec, &state.config))
         .collect();
-    let audit_log: Vec<AuthAuditEntryView> =
-        audit_rows.into_iter().map(auth_audit_entry_view).collect();
     let fresh_auth_until = session.fresh_auth_until(state.config.auth.sessions.fresh_auth_ttl);
     let target_space = SpaceName::try_new(session.db_role.as_str())
         .map_err(|err| AppError::Internal(err.into()))?;

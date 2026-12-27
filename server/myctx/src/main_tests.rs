@@ -2,6 +2,39 @@ use myctx::admin_cli::users::{MergePersonalDocumentsPolicy, OwnershipCommand, Us
 
 use super::*;
 
+/// A signal in the middle of a pass must not cut it off.
+#[tokio::test]
+async fn gc_finishes_its_pass_before_it_stops() -> anyhow::Result<()> {
+    let started = Arc::new(Notify::new());
+    let finished = std::sync::atomic::AtomicU8::new(0);
+    let pass = async || {
+        started.notify_one();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    };
+    repeat_daily(pass, started.clone().notified_owned()).await?;
+    assert_eq!(finished.into_inner(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_job_that_stops_ends_the_server() -> anyhow::Result<()> {
+    let mut jobs = JoinSet::new();
+    let quiet = until_stopped(std::future::pending(), &mut jobs);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), quiet)
+            .await
+            .is_err(),
+        "a server without jobs must keep running"
+    );
+    until_stopped(std::future::ready(()), &mut jobs).await?;
+    jobs.spawn(async {});
+    let stopped = until_stopped(std::future::pending(), &mut jobs).await;
+    assert!(stopped.is_err());
+    Ok(())
+}
+
 #[test]
 fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Result<()> {
     [
@@ -15,6 +48,17 @@ fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Re
             "migrate",
             "--database-url",
             "postgres://context@localhost/context",
+            "--secrets-key-file",
+            "/run/secrets/secrets_key",
+        ],
+        vec![
+            "myctx",
+            "db",
+            "bootstrap",
+            "--host",
+            "db",
+            "--secrets-key-file",
+            "/run/secrets/secrets_key",
         ],
         vec![
             "myctx",
@@ -572,6 +616,12 @@ fn phase3_s3_ops_cli_subcommands_parse_and_enforce_mutual_exclusion() -> anyhow:
             "--database-url",
             "postgres://context@localhost/context",
         ],
+        // gc
+        vec!["myctx", "gc"],
+        vec!["myctx", "gc", "--daily"],
+        vec!["myctx", "gc", "--daily", "--only", "trash"],
+        vec!["myctx", "gc", "--only", "contents", "--store", "myb2"],
+        vec!["myctx", "gc", "--dry-run", "--grace-hours", "48"],
         // gc-blobs
         vec!["myctx", "gc-blobs"],
         vec![
@@ -717,6 +767,15 @@ fn phase3_s3_ops_cli_subcommands_parse_and_enforce_mutual_exclusion() -> anyhow:
             "--gen",
             "1",
             "--all-gens",
+        ],
+        vec!["myctx", "gc", "--daily", "--dry-run"],
+        vec![
+            "myctx",
+            "gc",
+            "--daily",
+            "--grace-hours",
+            "0",
+            "--allow-short-grace",
         ],
         // gc-blobs rejects --store + --all-stores together
         vec!["myctx", "gc-blobs", "--store", "myb2", "--all-stores"],

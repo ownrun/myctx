@@ -1,0 +1,278 @@
+//! Mail and Paperless documents become records, and their attachments become files in the same place.
+use anyhow::{Context, Result};
+use http::StatusCode;
+use myctx_test_support::fixtures::{TestServer, WebClient, count_disk_blobs, json_arr, json_str};
+use myctx_types::ApprovalTime;
+use serde_json::{Value, json};
+
+async fn mail_source(web: &WebClient<'_>, sync_mode: &str) -> Result<String> {
+    let source = json!({
+        "name": format!("Mail {sync_mode}"), "host": "imap.gmail.com", "username": "alice@gmail.com",
+        "password": "super-secret-app-pw", "folders": ["INBOX"], "sync_mode": sync_mode
+    });
+    let created = web
+        .post_json("/api/sources", source, StatusCode::CREATED)
+        .await?;
+    Ok(json_str(&created["source"], "id")?.to_owned())
+}
+
+/// Messages of one conversation. Only number 202 has an attachment.
+fn messages(numbers: &[u32]) -> Value {
+    numbers
+        .iter()
+        .map(|uid| json!({ "folder": "INBOX", "uid": uid, "uidvalidity": 9001 }))
+        .collect()
+}
+
+async fn record(web: &WebClient<'_>, id: &Value) -> Result<Value> {
+    let id = id.as_str().context("id")?;
+    web.get_json(&format!("/api/content/records/{id}?include_archived=true"))
+        .await
+}
+
+/// The only file on a document.
+async fn attached(web: &WebClient<'_>, document: &Value) -> Result<Value> {
+    let document = record(web, document).await?;
+    let files = json_arr(&document, "files")?;
+    assert_eq!(files.len(), 1, "{document}");
+    record(web, &files[0]["id"]).await
+}
+
+fn same_place(file: &Value, document: &Value) {
+    ["space", "prefix", "sensitive"]
+        .into_iter()
+        .for_each(|field| {
+            assert_eq!(file[field], document[field], "{field}: {file}");
+        });
+}
+
+async fn delete(web: &WebClient<'_>, record: &Value) -> Result<()> {
+    let path = format!("/api/content/records/{}/delete", json_str(record, "id")?);
+    let seen = json!({ "expected_revision": record["revision"] });
+    web.post_json(&path, seen, StatusCode::OK).await?;
+    Ok(())
+}
+
+/// The background sync reads a mailbox again from the start when the mail server renumbers it. It must not import
+/// what is there already, and not bring back what the person deleted.
+pub async fn sync_after_deleting(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let source = mail_source(&alice, "auto").await?;
+    let sync = async || {
+        sqlx::query("DELETE FROM ingest.imap_cursors")
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
+        sqlx::query("UPDATE ingest.sources SET next_sync_at = NULL")
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
+        let done = env.sync_engine.sync_due_sources().await?;
+        let [outcome] = done.as_slice() else {
+            anyhow::bail!("expected one mailbox: {done:?}");
+        };
+        assert_eq!(outcome.source_id.to_string(), source);
+        assert_eq!(outcome.fetched_messages, 1);
+        Ok((outcome.imported_documents, outcome.attached_files))
+    };
+    assert_eq!(sync().await?, (1, 1));
+    let overview = alice.get_json("/api/content/documents").await?;
+    let id = &json_arr(&overview, "documents")?[0]["id"];
+    let document = record(&alice, id).await?;
+    let file = attached(&alice, id).await?;
+    assert_eq!(document["space"], env.alice_space);
+    same_place(&file, &document);
+    assert_eq!(sync().await?, (0, 0));
+
+    let path = format!("/api/content/records/{}", json_str(&document, "id")?);
+    let moved = json!({ "space": "family", "expected_revision": document["revision"] });
+    alice
+        .put_json(&format!("{path}/space"), moved, StatusCode::OK)
+        .await?;
+    assert_eq!(sync().await?, (0, 0));
+    delete(&alice, &record(&alice, id).await?).await?;
+    delete(&alice, &file).await?;
+    assert_eq!(sync().await?, (0, 0));
+    // Without the days in the trash too, until myctx gc has removed it.
+    let trash = alice.get_json("/api/trash").await?;
+    let deleted = json_arr(&trash, "entries")?
+        .iter()
+        .find(|entry| entry["id"] == document["id"])
+        .context("the document in the trash")?;
+    alice
+        .post_json(
+            &format!("/api/trash/{}/delete-now", json_str(&document, "id")?),
+            json!({ "purge_at": deleted["purge_at"] }),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(sync().await?, (0, 0));
+    Ok(())
+}
+
+/// New messages of a known conversation go to its document, wherever that is now.
+pub async fn known_conversations(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let source = mail_source(&alice, "manual").await?;
+    let import = json!({ "messages": messages(&[203]), "prefix": "Visa/2026" });
+    let console = format!("/api/sources/{source}/emails/import-thread");
+    let first = alice.post_json(&console, import, StatusCode::OK).await?;
+    assert_eq!(first["outcome"], "created");
+    assert_eq!(first["file_ids"], json!([]));
+    let id = &first["document_id"];
+    let path = format!("/api/content/records/{}", json_str(&first, "document_id")?);
+    alice
+        .put_json(
+            &format!("{path}/space"),
+            json!({ "space": "family", "expected_revision": 1 }),
+            StatusCode::OK,
+        )
+        .await?;
+    alice
+        .set_sensitive(json_str(&first, "document_id")?, true)
+        .await?;
+
+    // An assistant cannot read which messages are in it, so it asks.
+    let more = |numbers: &[u32]| {
+        json!({
+            "source_id": source, "thread_messages": messages(numbers), "space": "family", "reason": "new reply"
+        })
+    };
+    let stored = count_disk_blobs(&env.blob_dir);
+    let refused = env
+        .tool_err(
+            &jwt,
+            "import_source_document",
+            more(&[202, 203]),
+            "APPROVAL_REQUIRED",
+        )
+        .await?;
+    assert!(
+        refused
+            .to_string()
+            .contains(json_str(&first, "document_id")?)
+    );
+    assert_eq!(count_disk_blobs(&env.blob_dir), stored);
+    let ask = json!({ "edit_ids": [id], "reason": "add the reply" });
+    let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
+    alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+    let second = env
+        .tool_ok(&jwt, "import_source_document", more(&[202, 203]))
+        .await?;
+    assert_eq!(second["document_id"], *id);
+    assert_eq!(second["messages_imported"], 2);
+    let document = record(&alice, id).await?;
+    assert!(json_str(&document, "body")?.contains("receipt notice is attached"));
+    assert_eq!(document["space"], "family");
+    assert_eq!(document["prefix"], "Visa/2026");
+    assert_eq!(document["sensitive"], true);
+    let file = attached(&alice, id).await?;
+    assert_eq!(second["file_ids"], json!([file["id"]]));
+    same_place(&file, &document);
+    // The assistant may edit the conversation, not read its attachment.
+    let open = json!({ "file_id": file["id"] });
+    assert_eq!(
+        env.tool_ok(&jwt, "get_file", open).await?["needs_approval"],
+        true
+    );
+
+    // The attachment was deleted. The next reply does not bring it back.
+    delete(&alice, &file).await?;
+    let third = env
+        .tool_ok(&jwt, "import_source_document", more(&[202, 203, 204]))
+        .await?;
+    assert_eq!(third["document_id"], *id);
+    assert_eq!(third["messages_imported"], 3);
+    assert_eq!(third["file_ids"], json!([]));
+    assert_eq!(third["attachments_not_allowed"], json!([]));
+
+    // A person who asks for a deleted conversation gets a new document.
+    delete(&alice, &record(&alice, id).await?).await?;
+    let again = json!({ "messages": messages(&[202, 203]) });
+    let again = alice.post_json(&console, again, StatusCode::OK).await?;
+    assert_eq!(again["outcome"], "created");
+    assert_ne!(again["document_id"], *id);
+    assert_eq!(again["attachments_saved"], 1);
+    let document = record(&alice, &again["document_id"]).await?;
+    assert_eq!(document["space"], env.alice_space);
+    same_place(&attached(&alice, &again["document_id"]).await?, &document);
+    Ok(())
+}
+
+/// The level of an assistant also limits what it imports, and nothing is left out without a word.
+pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let mail = mail_source(&alice, "manual").await?;
+    let paperless = json!({
+        "kind": "paperless", "name": "Scans", "base_url": "https://paperless.example.com",
+        "api_token": "pl-test-token-secret", "save_pdf": true, "sync_mode": "manual"
+    });
+    let paperless = alice
+        .post_json("/api/sources", paperless, StatusCode::CREATED)
+        .await?;
+    let paperless = json_str(&paperless["source"], "id")?;
+    let email = json!({
+        "source_id": mail, "folder": "INBOX", "uid": 202, "uidvalidity": 9001, "reason": "receipt"
+    });
+    let lease = json!({ "source_id": paperless, "paperless_document_id": 418, "reason": "lease" });
+    env.tool_ok(&jwt, "orient", json!({})).await?;
+    let agents = alice.get_json("/api/agents").await?;
+    let agent = format!("/api/agents/{}", json_str(&agents[0], "id")?);
+    let limit = async |revision: i32, documents: &str, files: &str| {
+        let limits = json!({
+            "revision": revision, "selected": false, "documents": documents, "files": files,
+            "records": [], "circles": []
+        });
+        alice.put_status(&agent, limits, StatusCode::OK).await
+    };
+
+    let auto = mail_source(&alice, "auto").await?;
+    let sync = json!({ "action": "sync", "source_id": auto });
+    let update = json!({ "action": "update", "source_id": auto, "enabled": true });
+    let on = json!({ "action": "update", "source_id": mail, "sync_mode": "auto" });
+
+    limit(0, "read", "edit").await?;
+    // A sync runs with the rights of the person, so it must not add what the assistant may not add itself.
+    let no_sync = async || {
+        for args in [&sync, &update, &on] {
+            env.tool_err(&jwt, "manage_source", args.clone(), "WRITE_ACCESS_DENIED")
+                .await?;
+        }
+        anyhow::Ok(())
+    };
+    no_sync().await?;
+    let stored = count_disk_blobs(&env.blob_dir);
+    for import in [&email, &lease] {
+        env.tool_err(
+            &jwt,
+            "import_source_document",
+            import.clone(),
+            "WRITE_ACCESS_DENIED",
+        )
+        .await?;
+    }
+    limit(1, "edit", "read").await?;
+    no_sync().await?;
+    let mut left_out = Vec::new();
+    for import in [&email, &lease] {
+        let done = env
+            .tool_ok(&jwt, "import_source_document", import.clone())
+            .await?;
+        assert_eq!(done["outcome"], "created");
+        assert_eq!(done["file_ids"], json!([]));
+        left_out.push(done["attachments_not_allowed"].clone());
+        delete(&alice, &record(&alice, &done["document_id"]).await?).await?;
+    }
+    assert_eq!(count_disk_blobs(&env.blob_dir), stored);
+
+    limit(2, "edit", "edit").await?;
+    env.tool_ok(&jwt, "manage_source", update).await?;
+    for (import, left_out) in [email, lease].into_iter().zip(left_out) {
+        let done = env.tool_ok(&jwt, "import_source_document", import).await?;
+        assert_eq!(done["attachments_not_allowed"], json!([]));
+        let document = record(&alice, &done["document_id"]).await?;
+        let file = attached(&alice, &done["document_id"]).await?;
+        assert_eq!(done["file_ids"], json!([file["id"]]));
+        assert_eq!(left_out, json!([file["title"]]));
+        same_place(&file, &document);
+    }
+    Ok(())
+}

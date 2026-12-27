@@ -1,7 +1,8 @@
 -- Who can see, change and join a circle.
 
 CREATE FUNCTION context.my_circles() RETURNS TABLE (
-  circle text, role text, auto_co_own boolean, description text, member_count bigint, document_count bigint
+  circle text, role text, auto_co_own boolean, description text, member_count bigint, document_count bigint,
+  file_count bigint
 )
 LANGUAGE sql STABLE SET search_path = pg_catalog, context AS $$
   SELECT
@@ -10,45 +11,64 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, context AS $$
     c.auto_co_own,
     c.description,
     (SELECT COUNT(*)::BIGINT FROM context.circle_members m WHERE m.circle = c.name) AS member_count,
-    (SELECT COUNT(*)::BIGINT
-     FROM context.document_circles ic
-     JOIN context.documents i ON i.id = ic.document_id
-     WHERE ic.circle = c.name AND i.archived_at IS NULL) AS document_count
+    COALESCE(n.documents, 0) AS document_count,
+    COALESCE(n.files, 0) AS file_count
   FROM context.circles c
   JOIN context.circle_members cm
     ON cm.circle = c.name
    AND cm.user_id = context.acting_user_id()
+  LEFT JOIN (
+    SELECT ic.circle, COUNT(*) FILTER (WHERE i.kind = 'document') AS documents, COUNT(*) FILTER (WHERE i.kind = 'file') AS files
+    FROM context.record_circles ic
+    JOIN context.records i ON i.id = ic.record_id
+    WHERE i.archived_at IS NULL AND i.deleted_at IS NULL
+    GROUP BY ic.circle
+  ) n ON n.circle = c.name
   WHERE c.archived_at IS NULL
     AND context.my_is_enabled()
   ORDER BY c.name;
 $$;
 GRANT EXECUTE ON FUNCTION context.my_circles() TO myctx_user;
 
--- Inviting to a circle or restoring it opens its documents to more people. Its owner may not be able
--- to open all of them, so answer only whether one has a secret.
-CREATE FUNCTION context.circle_has_secret(p_circle text) RETURNS boolean
+-- Inviting to a circle or restoring it opens its records to more people. Its owner may not be able
+-- to open all of them, so answer only whether one is sensitive.
+CREATE FUNCTION context.circle_has_sensitive(p_circle text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('sharing:write') AND context.my_circle_access_any(p_circle) = 3 AND EXISTS (
-    SELECT FROM context.circles c JOIN context.document_circles dc ON dc.circle = c.name
-    JOIN vault.entries e ON e.document_id = dc.document_id
-    -- Restoring the circle also opens what was removed while it was archived.
-    WHERE c.name = p_circle AND e.is_secret AND (e.archived_at IS NULL OR e.archived_at >= c.archived_at));
+    SELECT FROM context.circles c JOIN context.record_circles dc ON dc.circle = c.name
+    JOIN context.records r ON r.id = dc.record_id
+    -- Who joins cannot open a file that is archived already. Restoring the circle opens it again for the members
+    -- who had it before that.
+    WHERE c.name = p_circle AND r.sensitive AND r.deleted_at IS NULL
+      AND (r.archived_at IS NULL OR r.kind = 'document' OR c.archived_at IS NOT NULL AND EXISTS (
+        SELECT FROM context.circle_members m
+        WHERE m.circle = c.name AND r.archived_at >= greatest(dc.added_at, m.joined_at))));
 $$;
-GRANT EXECUTE ON FUNCTION context.circle_has_secret(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.circle_has_sensitive(text) TO myctx_user;
+
+-- Who joins a circle can open all its documents and files, so an assistant needs the level Edit for both, and
+-- the scopes for it. The triggers below also refuse an assistant that invites to a circle with a sensitive record,
+-- gives a member more rights in it, or restores it.
+CREATE FUNCTION context.may_open_circles() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT context.has_scope('sharing:write') AND (NOT context.is_assistant()
+    OR context.my_level('document') >= 3 AND context.my_level('file') >= 3)
+$$;
+GRANT EXECUTE ON FUNCTION context.may_open_circles() TO myctx_user;
 
 -- context.circles
 GRANT SELECT, INSERT, UPDATE ON context.circles TO myctx_user;
 CREATE POLICY rls_circles_insert ON context.circles FOR INSERT
 WITH CHECK (created_by = context.acting_user_id());
 CREATE POLICY rls_circles_scope_insert ON context.circles AS RESTRICTIVE FOR INSERT
-WITH CHECK (context.has_scope('context:write'));
+WITH CHECK (context.has_scope('context:write') AND (NOT context.is_assistant() OR context.my_level('document') >= 3));
 CREATE POLICY rls_circles_scope_select ON context.circles AS RESTRICTIVE FOR SELECT
 USING (context.has_scope('context:read'));
--- Archiving, restoring and auto_co_own change who can open the linked documents,
--- so updating a circle needs sharing:write. A limited agent never has that scope.
+-- Archiving, restoring and auto_co_own change who can open the records of the circle,
+-- so updating a circle needs the same right as an invitation. A limited agent never has sharing:write.
 CREATE POLICY rls_circles_scope_update ON context.circles AS RESTRICTIVE FOR UPDATE
-USING (context.has_scope('sharing:write'))
-WITH CHECK (context.has_scope('sharing:write'));
+USING (context.may_open_circles())
+WITH CHECK (context.may_open_circles());
 CREATE POLICY rls_circles_select ON context.circles FOR SELECT
 USING (context.my_circle_member_exists(name) OR NOT acl_ready AND created_by = context.acting_user_id());
 CREATE POLICY rls_circles_update ON context.circles FOR UPDATE
@@ -66,15 +86,16 @@ USING (
 );
 CREATE POLICY rls_circle_members_insert ON context.circle_members FOR INSERT
 WITH CHECK (context.my_circle_access(circle) = 3);
+-- Leaving opens nothing, so it does not need the level Edit.
 CREATE POLICY rls_circle_members_scope_delete ON context.circle_members AS RESTRICTIVE FOR DELETE
-USING (context.has_scope('sharing:write'));
+USING (context.may_open_circles() OR user_id = context.acting_user_id() AND context.has_scope('sharing:write'));
 CREATE POLICY rls_circle_members_scope_insert ON context.circle_members AS RESTRICTIVE FOR INSERT
-WITH CHECK (context.has_scope('sharing:write'));
+WITH CHECK (context.may_open_circles());
 CREATE POLICY rls_circle_members_scope_select ON context.circle_members AS RESTRICTIVE FOR SELECT
 USING (context.has_scope('context:read'));
 CREATE POLICY rls_circle_members_scope_update ON context.circle_members AS RESTRICTIVE FOR UPDATE
-USING (context.has_scope('sharing:write'))
-WITH CHECK (context.has_scope('sharing:write'));
+USING (context.may_open_circles())
+WITH CHECK (context.may_open_circles());
 CREATE POLICY rls_circle_members_select ON context.circle_members FOR SELECT
 USING (context.my_circle_member_exists(circle));
 CREATE POLICY rls_circle_members_update ON context.circle_members FOR UPDATE
@@ -89,32 +110,33 @@ WITH CHECK (role IN ('owner', 'write', 'read'));
 CREATE POLICY agent_members ON context.circle_members AS RESTRICTIVE
 USING (context.agent_allows_circle(circle));
 
+-- Take the records out of the circle that no owner is left for. They go home with the person who left.
 CREATE FUNCTION context.trg_circle_members_after_delete_detach() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
-  v_document_ids UUID[];
+  v_record_ids UUID[];
 BEGIN
-  -- Parent circle row is already locked FOR UPDATE by trg_circle_members_before_write.
-  -- Lock all candidate documents in canonical ORDER BY id ASC before deleting document_circles links.
+  -- trg_circle_members_before_write already locked the circle. Lock only the records that go home, by ID.
+  -- Everybody can go on working with the others. An approval waits for the circle, so it needs no lock here.
   SELECT COALESCE(ARRAY_AGG(locked.id ORDER BY locked.id), '{}'::UUID[])
-  INTO v_document_ids
+  INTO v_record_ids
   FROM (
     SELECT i.id
-    FROM context.documents i
-    JOIN context.document_circles ic ON ic.document_id = i.id AND ic.circle = OLD.circle
+    FROM context.records i
+    JOIN context.record_circles ic ON ic.record_id = i.id AND ic.circle = OLD.circle
     WHERE NOT EXISTS (
       SELECT 1
-      FROM context.document_members im
+      FROM context.record_members im
       JOIN context.circle_members cm ON cm.circle = OLD.circle AND cm.user_id = im.user_id
-      WHERE im.document_id = i.id AND im.role = 'owner'
+      WHERE im.record_id = i.id AND im.role = 'owner'
     )
     ORDER BY i.id ASC
     FOR UPDATE OF i
   ) locked;
 
-  IF cardinality(v_document_ids) > 0 THEN
-    DELETE FROM context.document_circles
-    WHERE circle = OLD.circle AND document_id = ANY(v_document_ids);
+  IF cardinality(v_record_ids) > 0 THEN
+    DELETE FROM context.record_circles
+    WHERE circle = OLD.circle AND record_id = ANY(v_record_ids);
   END IF;
 
   RETURN OLD;
@@ -146,6 +168,10 @@ BEGIN
       RAISE EXCEPTION 'Cannot add members to archived circle %', NEW.circle
         USING ERRCODE = '23514', DETAIL = 'circle_archived';
     END IF;
+    IF context.is_assistant() AND context.circle_has_sensitive(NEW.circle) THEN
+      RAISE EXCEPTION 'Only a person can invite to circle %, because it holds a sensitive record', NEW.circle
+        USING ERRCODE = '42501', DETAIL = 'person_required';
+    END IF;
 
     IF NEW.user_id IS NULL OR NOT EXISTS (SELECT 1 FROM context.users WHERE id = NEW.user_id) THEN
       RAISE EXCEPTION 'User % does not exist', NEW.user_id
@@ -163,6 +189,13 @@ BEGIN
     NEW.user_id    := OLD.user_id;
     NEW.joined_at  := OLD.joined_at;
     NEW.invited_by := OLD.invited_by;
+
+    -- Whoever becomes an owner can invite others.
+    IF context.role_rank(NEW.role) > context.role_rank(OLD.role)
+      AND context.is_assistant() AND context.circle_has_sensitive(OLD.circle) THEN
+      RAISE EXCEPTION 'Only a person can raise a role in circle %, because it holds a sensitive record', OLD.circle
+        USING ERRCODE = '42501', DETAIL = 'person_required';
+    END IF;
 
     IF OLD.role = 'owner' AND NEW.role <> 'owner' THEN
       IF OLD.user_id IS DISTINCT FROM v_caller_id AND pg_trigger_depth() = 1 THEN
@@ -252,6 +285,11 @@ BEGIN
     NEW.name       := OLD.name;
     NEW.created_by := OLD.created_by;
     NEW.created_at := OLD.created_at;
+    IF OLD.archived_at IS NOT NULL AND NEW.archived_at IS NULL
+      AND context.is_assistant() AND context.circle_has_sensitive(OLD.name) THEN
+      RAISE EXCEPTION 'Only a person can restore circle %, because it holds a sensitive record', OLD.name
+        USING ERRCODE = '42501', DETAIL = 'person_required';
+    END IF;
     IF pg_trigger_depth() = 1 THEN
       NEW.acl_ready := OLD.acl_ready;
     END IF;

@@ -9,7 +9,8 @@ use myctx_config::{
 };
 use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
 use myctx_types::{
-    AgeRecipient, EffectiveScopes, S3Bucket, S3Prefix, S3Region, StoreId, UserId, Username,
+    AgeRecipient, EffectiveScopes, RecordLevel, RecordUuid, S3Bucket, S3Prefix, S3Region, StoreId,
+    UserId, Username,
 };
 use uuid::Uuid;
 
@@ -173,20 +174,24 @@ async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Resul
         username: Username::parse("alice")?,
         actor: "console-ui".to_string(),
         scopes: EffectiveScopes::console_full(),
+        client: None,
         capability_token_hash: None,
     };
     let err = svc
         .init_upload(
             &caller,
             MultipartInitInput {
-                is_secret: false,
-                document_id: myctx_types::DocumentUuid::now_v7(),
+                place: crate::UploadPlace::New {
+                    space: None,
+                    prefix: myctx_types::RecordPrefix::default(),
+                    sensitive: false,
+                    attach_to: None,
+                },
                 filename: "video.mp4".to_string(),
                 description: String::new(),
                 declared_mime_type: None,
                 total_size_bytes: 20 * 1_048_576,
                 expected_sha256: None,
-                replace_file_id: None,
                 reason: String::new(),
             },
         )
@@ -227,6 +232,10 @@ fn definite_business_rejection_never_treats_transient_db_errors_as_abortable() {
         ErrorCode::LockTimeout,
         "lock"
     )));
+    // The person can give another approval while the contents wait.
+    assert!(!is_definite_business_rejection(
+        &AppError::approval_required(&[RecordUuid::now_v7()], RecordLevel::Edit)
+    ));
     assert!(!is_definite_business_rejection(&AppError::Internal(
         anyhow::anyhow!("boom")
     )));

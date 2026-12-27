@@ -1,6 +1,6 @@
 use std::fmt;
 
-use myctx_types::DocumentUuid;
+use myctx_types::RecordUuid;
 use myctx_wire::ApiErrorEnvelope;
 use myctx_wire::content::UploadedFileView;
 
@@ -172,6 +172,11 @@ impl ApiClientError {
         self.status == 401
     }
 
+    /// The record changed, or the person lost it. What the page shows is out of date.
+    pub fn is_out_of_date(&self) -> bool {
+        matches!(self.status, 404 | 409)
+    }
+
     /// Returns `true` when this error requires transitioning to sign-in or fresh reauthentication:
     /// HTTP 401 Unauthorized, or HTTP 403 `fresh_auth_required` with a reauthentication URL.
     pub fn requires_auth_redirect(&self) -> bool {
@@ -181,8 +186,8 @@ impl ApiClientError {
                 && self.reauth_url.is_some())
     }
 
-    pub fn requires_secret_share_confirm(&self) -> bool {
-        self.status == 409 && self.code.as_deref() == Some("secret_share_confirmation_required")
+    pub fn requires_sensitive_share_confirm(&self) -> bool {
+        self.status == 409 && self.code.as_deref() == Some("sensitive_share_confirmation_required")
     }
 
     pub fn next_part_number(&self) -> Option<u32> {
@@ -272,7 +277,7 @@ pub(crate) fn parse_and_validate_uploaded_file(
     status: u16,
     body: &str,
     allowed_statuses: &[u16],
-    expected_document_id: Option<DocumentUuid>,
+    expected_document_id: Option<RecordUuid>,
     retry_after: Option<String>,
 ) -> Result<UploadedFileView, ApiClientError> {
     parse_and_validate_uploaded_file_for_effect(
@@ -290,7 +295,7 @@ pub fn parse_and_validate_uploaded_file_for_effect(
     status: u16,
     body: &str,
     allowed_statuses: &[u16],
-    expected_document_id: Option<DocumentUuid>,
+    expected_document_id: Option<RecordUuid>,
     retry_after: Option<String>,
 ) -> Result<UploadedFileView, ApiClientError> {
     if !allowed_statuses.contains(&status) {
@@ -414,13 +419,13 @@ mod tests {
 
     #[test]
     fn parses_structured_api_error_envelope() {
-        let raw = r#"{"error":{"message":"Version conflict","code":"version_conflict","details":{"current_version":7}},"code":"version_conflict"}"#;
+        let raw = r#"{"error":{"message":"Version conflict","code":"version_conflict","details":{"current_revision":7}},"code":"version_conflict"}"#;
         let err = parse_api_error(409, raw);
         assert_eq!(err.status, 409);
         assert_eq!(err.code.as_deref(), Some("version_conflict"));
         assert_eq!(err.message, "Version conflict");
         assert!(err.is_version_conflict());
-        assert!(!err.requires_secret_share_confirm());
+        assert!(!err.requires_sensitive_share_confirm());
         assert!(!err.ambiguous);
         assert!(!err.timed_out);
         assert!(err.details.is_some());
@@ -439,11 +444,11 @@ mod tests {
 
     #[test]
     fn validates_uploaded_file_status_storage_checksum_and_document_id() -> anyhow::Result<()> {
-        let doc_id = DocumentUuid::from_non_nil(uuid::Uuid::from_u128(77))?;
-        let file_id = myctx_types::FileUuid::from_non_nil(uuid::Uuid::from_u128(88))?;
+        let doc_id = RecordUuid::from_non_nil(uuid::Uuid::from_u128(77))?;
+        let file_id = myctx_types::RecordUuid::from_non_nil(uuid::Uuid::from_u128(88))?;
         let checksum = "a".repeat(64);
         let valid_body = format!(
-            r#"{{"file_id":"{file_id}","document_id":"{doc_id}","space":"personal","filename":"doc.pdf","description":"","mime_type":"application/pdf","size_bytes":100,"checksum":"{checksum}","storage":"blob","created_by":"alice","created_at":"2026-12-20T00:00:00Z"}}"#
+            r#"{{"file_id":"{file_id}","version_id":"{file_id}","version":1,"revision":1,"document_id":"{doc_id}","space":"personal","prefix":"/","filename":"doc.pdf","description":"","mime_type":"application/pdf","size_bytes":100,"checksum":"{checksum}","storage":"blob","created_by":"alice","created_at":"2026-12-20T00:00:00Z"}}"#
         );
 
         assert!(
@@ -462,7 +467,7 @@ mod tests {
                 201,
                 &valid_body,
                 &[201],
-                Some(DocumentUuid::from_non_nil(uuid::Uuid::from_u128(99))?),
+                Some(RecordUuid::from_non_nil(uuid::Uuid::from_u128(99))?),
                 None,
             ),
             Err(err) if err.ambiguous
@@ -485,9 +490,9 @@ mod tests {
                 .is_err()
         );
 
-        let share_raw = r#"{"error":{"message":"Confirm sharing secret","code":"secret_share_confirmation_required"},"code":"secret_share_confirmation_required"}"#;
+        let share_raw = r#"{"error":{"message":"Confirm sharing","code":"sensitive_share_confirmation_required"},"code":"sensitive_share_confirmation_required"}"#;
         let share_err = parse_api_error(409, share_raw);
-        assert!(share_err.requires_secret_share_confirm());
+        assert!(share_err.requires_sensitive_share_confirm());
         Ok(())
     }
 

@@ -7,9 +7,8 @@ use myctx_wire::sources::SourceKindWire;
 
 use super::state::{AppState, SignedInSession};
 use crate::api::ConsoleApi;
-use crate::routes::{
-    ConsoleRoute, FeedStatusFilter, FileKindFilter, FlashKind, SettingsRoute, SettingsTab,
-};
+use crate::components::{KnownPrefixes, PrefixNode, holds_prefix, same_prefix};
+use crate::routes::{ConsoleRoute, FeedStatusFilter, FlashKind, SettingsRoute, SettingsTab};
 use crate::ui::{Icon, IconName, IconSize, consume_spa_click};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -85,6 +84,29 @@ pub(super) fn PrimaryRail(
         ConsoleRoute::Documents { space, .. } => space,
         _ => None,
     };
+    let active_prefix = move || match state.route.get() {
+        ConsoleRoute::Documents { prefix, .. } => prefix,
+        _ => None,
+    };
+    // A link with a prefix opens the tree at this place.
+    Effect::new(move || {
+        if let ConsoleRoute::Documents {
+            space: Some(space),
+            prefix: Some(_),
+            ..
+        }
+        | ConsoleRoute::Files {
+            space: Some(space),
+            prefix: Some(_),
+            ..
+        } = state.route.get()
+            && !state
+                .expanded_spaces
+                .with_untracked(|set| set.contains(&space))
+        {
+            toggle_space_expand.run(space);
+        }
+    });
     let active_doc_tags = move || match state.route.get() {
         ConsoleRoute::Documents { tags, .. } => tags,
         _ => Vec::new(),
@@ -94,8 +116,11 @@ pub(super) fn PrimaryRail(
         Some(Ok(ov)) => {
             let circle_names: BTreeSet<CircleName> =
                 ov.circles.into_iter().map(|c| c.circle).collect();
+            // A single record from the space of somebody else is under "Shared with me".
+            let mine = ov.allowed_spaces;
             ov.spaces
                 .into_iter()
+                .filter(|s| mine.contains(&s.space))
                 .map(|s| {
                     let is_circle = circle_names.iter().any(|c| c.as_str() == s.space.as_str());
                     let label = s.space.as_str().to_string();
@@ -204,23 +229,42 @@ pub(super) fn PrimaryRail(
                             <span class="rail-nav-label">"All documents"</span>
                         </span>
                     </button>
-                    <Show when=move || state.overview.get().and_then(Result::ok).is_none_or(|o| o.can_access_vault)>
-                        <button
-                            type="button"
-                            class="rail-nav-item"
-                            class:rail-nav-item-active=move || matches!(state.route.get(), ConsoleRoute::Files { .. })
-                            on:click=move |_| state.navigate(ConsoleRoute::Files {
-                                kind: FileKindFilter::ALL,
-                                space: None,
-                                query: None,
-                            })
-                        >
-                            <span class="rail-nav-left">
-                                <Icon name=IconName::Paperclip size=IconSize::Sm />
-                                <span class="rail-nav-label">"Files"</span>
-                            </span>
-                        </button>
-                    </Show>
+                    <button
+                        type="button"
+                        class="rail-nav-item"
+                        class:rail-nav-item-active=move || matches!(
+                            state.route.get(),
+                            ConsoleRoute::File { .. } | ConsoleRoute::Files { .. }
+                        )
+                        on:click=move |_| state.navigate(ConsoleRoute::files_all())
+                    >
+                        <span class="rail-nav-left">
+                            <Icon name=IconName::Paperclip size=IconSize::Sm />
+                            <span class="rail-nav-label">"Files"</span>
+                        </span>
+                    </button>
+                    <button
+                        type="button"
+                        class="rail-nav-item"
+                        class:rail-nav-item-active=move || matches!(state.route.get(), ConsoleRoute::Shared { .. })
+                        on:click=move |_| state.navigate(ConsoleRoute::Shared { with: None })
+                    >
+                        <span class="rail-nav-left">
+                            <Icon name=IconName::Users size=IconSize::Sm />
+                            <span class="rail-nav-label">"Shared with me"</span>
+                        </span>
+                    </button>
+                    <button
+                        type="button"
+                        class="rail-nav-item"
+                        class:rail-nav-item-active=move || state.route.get() == ConsoleRoute::Trash
+                        on:click=move |_| state.navigate(ConsoleRoute::Trash)
+                    >
+                        <span class="rail-nav-left">
+                            <Icon name=IconName::Trash size=IconSize::Sm />
+                            <span class="rail-nav-label">"Trash"</span>
+                        </span>
+                    </button>
                 </div>
 
                 <div class="rail-group">
@@ -260,6 +304,7 @@ pub(super) fn PrimaryRail(
                                     let sp_click = sp.clone();
                                     let sp_exp = sp.clone();
                                     let sp_btn = sp.clone();
+                                    let sp_tree = sp.clone();
                                     let sp_for_tag = sp;
                                     let label_aria = label.clone();
                                     let kind_hint = if is_circle { "Circle" } else { "Personal" };
@@ -268,6 +313,7 @@ pub(super) fn PrimaryRail(
                                     });
                                     let space_row_active = move || {
                                         active_space().as_ref() == Some(&sp_active)
+                                            && active_prefix().is_none()
                                             && active_doc_tags().is_empty()
                                     };
                                     view! {
@@ -283,9 +329,9 @@ pub(super) fn PrimaryRail(
                                                     aria-expanded=move || if is_exp.get() { "true" } else { "false" }
                                                     aria-label=move || {
                                                         if is_exp.get() {
-                                                            format!("Collapse {label_aria} topics")
+                                                            format!("Collapse {label_aria}")
                                                         } else {
-                                                            format!("Expand {label_aria} topics")
+                                                            format!("Expand {label_aria}")
                                                         }
                                                     }
                                                     on:click=move |_| toggle_space_expand.run(sp_btn.clone())
@@ -296,16 +342,7 @@ pub(super) fn PrimaryRail(
                                                     type="button"
                                                     class="rail-space-trigger"
                                                     title=format!("{kind_hint} space")
-                                                    on:click=move |_| state.navigate(ConsoleRoute::Documents {
-                                                        space: Some(sp_click.clone()),
-                                                        query: None,
-                                                        tags: Vec::new(),
-                                                        origin: None,
-                                                        source_prefix: None,
-                                                        sort: None,
-                                                        expiring: false,
-                                                        archived: false,
-                                                    })
+                                                    on:click=move |_| state.navigate(ConsoleRoute::documents_in(Some(sp_click.clone()), None))
                                                 >
                                                     <span class="rail-nav-left">
                                                         <Icon name=if is_circle { IconName::Users } else { IconName::User } size=IconSize::Sm />
@@ -315,6 +352,7 @@ pub(super) fn PrimaryRail(
                                                 </button>
                                             </div>
                                             <Show when=move || is_exp.get()>
+                                                <PrefixTree state space=sp_tree.clone() />
                                                 {
                                                     let sp_t = sp_for_tag.clone();
                                                     move || {
@@ -331,12 +369,18 @@ pub(super) fn PrimaryRail(
                                                             .take(6)
                                                             .map(|t| t.tag)
                                                             .collect();
+                                                        let has_prefixes = state
+                                                            .prefixes
+                                                            .with(|list| list.iter().any(|p| p.space == sp_t));
+                                                        if tags.is_empty() && has_prefixes {
+                                                            return ().into_any();
+                                                        }
                                                         view! {
-                                                            <div class="rail-space-children" role="group">
+                                                            <div class="rail-space-children" role="group" aria-label="Topics">
                                                                 {if is_loading && tags.is_empty() {
                                                                     view! { <div class="rail-child-empty">"Loading..."</div> }.into_any()
                                                                 } else if tags.is_empty() {
-                                                                    view! { <div class="rail-child-empty">"No topics"</div> }.into_any()
+                                                                    view! { <div class="rail-child-empty">"No prefixes or topics"</div> }.into_any()
                                                                 } else {
                                                                     tags
                                                                         .into_iter()
@@ -357,6 +401,7 @@ pub(super) fn PrimaryRail(
                                                                                     }
                                                                                     on:click=move |_| state.navigate(ConsoleRoute::Documents {
                                                                                         space: Some(sp_tag_click.clone()),
+                                                                                        prefix: None,
                                                                                         query: None,
                                                                                         tags: vec![t_click.clone()],
                                                                                         origin: None,
@@ -375,6 +420,7 @@ pub(super) fn PrimaryRail(
                                                                 }}
                                                             </div>
                                                         }
+                                                        .into_any()
                                                     }
                                                 }
                                             </Show>
@@ -495,7 +541,7 @@ pub(super) fn PrimaryRail(
                             state.route.get(),
                             ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::Agents, .. })
                         ).then_some("page")
-                        title="Connected AI assistants and their document and file limits"
+                        title="Connected AI assistants, what they may do and what they ask for"
                         on:click=move |ev: web_sys::MouseEvent| {
                             if !consume_spa_click(&ev) {
                                 return;
@@ -505,38 +551,14 @@ pub(super) fn PrimaryRail(
                     >
                         <span class="rail-nav-left">
                             <Icon name=IconName::Shield size=IconSize::Sm />
-                            <span class="rail-nav-label">"Agents"</span>
+                            <span class="rail-nav-label">"Assistants"</span>
                         </span>
-                    </a>
-                    <a
-                        href="/?tab=secrets"
-                        class="rail-nav-item"
-                        class:rail-nav-item-active=move || matches!(
-                            state.route.get(),
-                            ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::Secrets, .. })
-                        )
-                        aria-current=move || matches!(
-                            state.route.get(),
-                            ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::Secrets, .. })
-                        ).then_some("page")
-                        title="Pending requests and approved agent access to secret fields and secret files"
-                        on:click=move |ev: web_sys::MouseEvent| {
-                            if !consume_spa_click(&ev) {
-                                return;
-                            }
-                            state.navigate(ConsoleRoute::Settings(SettingsRoute::secrets(None, None)));
-                        }
-                    >
-                        <span class="rail-nav-left">
-                            <Icon name=IconName::Key size=IconSize::Sm />
-                            <span class="rail-nav-label">"Secret access"</span>
-                        </span>
-                        <Show when=move || state.secret_pending_count.get() != 0>
+                        <Show when=move || state.open_question_count.get() != 0>
                             <span
                                 class="rail-badge tabular"
-                                aria-label=move || format!("{} pending", state.secret_pending_count.get())
+                                aria-label=move || format!("{} open questions", state.open_question_count.get())
                             >
-                                {move || state.secret_pending_count.get()}
+                                {move || state.open_question_count.get()}
                             </span>
                         </Show>
                     </a>
@@ -573,6 +595,97 @@ pub(super) fn PrimaryRail(
                 </button>
             </div>
         </aside>
+    }
+}
+
+/// The prefixes of one space. What is below a prefix shows once this one is chosen.
+#[component]
+fn PrefixTree(state: AppState, space: SpaceName) -> impl IntoView {
+    let known = use_context::<KnownPrefixes>();
+    let space = StoredValue::new(space);
+    let active = Memo::new(move |_| match state.route.get() {
+        ConsoleRoute::Documents {
+            space: Some(at),
+            prefix,
+            ..
+        }
+        | ConsoleRoute::Files {
+            space: Some(at),
+            prefix,
+            ..
+        } if at == space.get_value() => prefix,
+        _ => None,
+    });
+    let nodes = Memo::new(move |_| {
+        let open = active.get();
+        known
+            .map(|k| space.with_value(|s| k.tree(Some(s))))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|node| {
+                node.parent().is_none_or(|above| {
+                    open.as_ref().is_some_and(|open| holds_prefix(&above, open))
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    let open_node = move |node: &PrefixNode| {
+        let (space, prefix) = (Some(space.get_value()), Some(node.prefix.clone()));
+        let on_files = matches!(state.route.get_untracked(), ConsoleRoute::Files { .. });
+        // Stay with files or documents, unless there are only others here.
+        state.navigate(if node.documents == 0 || on_files && node.files > 0 {
+            ConsoleRoute::files_in(space, prefix)
+        } else {
+            ConsoleRoute::documents_in(space, prefix)
+        });
+    };
+    view! {
+        <Show when=move || nodes.with(|n| !n.is_empty())>
+            <div class="rail-space-children" role="group" aria-label="Prefixes">
+                <For
+                    each=move || nodes.get()
+                    key=|node| (node.prefix.clone(), node.has_children, node.documents, node.files)
+                    children=move |node| {
+                        let node = StoredValue::new(node);
+                        let PrefixNode { prefix, has_children, documents, files } = node.get_value();
+                        let label = prefix.rsplit('/').next().unwrap_or_default().to_string();
+                        let is_open = move || {
+                            active.get().is_some_and(|open| node.with_value(|n| holds_prefix(&n.prefix, &open)))
+                        };
+                        let is_active = move || {
+                            active.get().is_some_and(|open| node.with_value(|n| same_prefix(&n.prefix, &open)))
+                        };
+                        view! {
+                            <button
+                                type="button"
+                                class="rail-child-item rail-prefix-item"
+                                class:rail-nav-item-active=is_active
+                                style=("--depth", prefix.matches('/').count().to_string())
+                                title=format!("{prefix}: documents {documents}, files {files}")
+                                aria-current=move || is_active().then_some("page")
+                                aria-expanded=move || {
+                                    has_children.then(|| if is_open() { "true" } else { "false" })
+                                }
+                                on:click=move |_| node.with_value(open_node)
+                            >
+                                <span class="rail-child-left">
+                                    <span
+                                        class="rail-prefix-chevron"
+                                        class:rail-space-chevron-open=is_open
+                                        aria-hidden="true"
+                                    >
+                                        {has_children.then(|| view! {
+                                            <Icon name=IconName::Chevron size=IconSize::Sm />
+                                        })}
+                                    </span>
+                                    <span class="rail-child-label">{label}</span>
+                                </span>
+                            </button>
+                        }
+                    }
+                />
+            </div>
+        </Show>
     }
 }
 

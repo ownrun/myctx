@@ -21,13 +21,14 @@ use myctx_wire::circles::{
     MoveDocumentSpaceResponse, OptionalReasonRequest, RemoveCircleMemberResponse,
     RestoreCircleRequest, SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
 };
+use myctx_wire::content::AttachedRecordChange;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::ConsoleState;
-use crate::content::{document_circle_view, document_member_view};
+use crate::content::{document_circle_view, document_member_view, record_ref, seen_by_caller};
 use crate::http::{ApiErr, ApiResult, ConsoleRouter, parse_document_id, parse_json, parse_query};
-use crate::http::{api_error, api_json};
+use crate::http::{api_error, api_json, many_ids};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
@@ -48,23 +49,23 @@ pub fn router() -> ConsoleRouter {
             put(put_api_set_circle_member_role).delete(delete_api_remove_circle_member),
         )
         .route(
-            "/api/content/documents/{id}/space",
-            put(put_api_move_document_space),
+            "/api/content/records/{id}/space",
+            put(put_api_move_document_space).layer(many_ids()),
         )
         .route(
-            "/api/content/documents/{id}/members",
+            "/api/content/records/{id}/members",
             post(post_api_add_document_member),
         )
         .route(
-            "/api/content/documents/{id}/members/{member}",
+            "/api/content/records/{id}/members/{member}",
             put(put_api_set_document_member_role).delete(delete_api_remove_document_member),
         )
         .route(
-            "/api/content/documents/{id}/circles",
+            "/api/content/records/{id}/circles",
             post(post_api_link_document_circle),
         )
         .route(
-            "/api/content/documents/{id}/circles/{circle}",
+            "/api/content/records/{id}/circles/{circle}",
             put(put_api_set_document_circle_access).delete(delete_api_unlink_document_circle),
         )
 }
@@ -73,12 +74,14 @@ const CONSOLE_CIRCLE_DETAIL: CircleDetailOptions =
     CircleDetailOptions::new(MemberOrder::RoleThenUsername, true);
 
 fn circle_view(c: CircleDetail) -> CircleView {
+    let counts = c.counts.unwrap_or_default();
     CircleView {
         name: c.name,
         description: c.description,
         auto_co_own: c.auto_co_own,
         my_role: c.my_role.unwrap_or(AclRole::Read),
-        document_count: c.document_count.unwrap_or(0),
+        document_count: counts.documents,
+        file_count: counts.files,
         members: c
             .members
             .into_iter()
@@ -94,17 +97,14 @@ fn circle_view(c: CircleDetail) -> CircleView {
 }
 
 fn acl_mutation_response(r: DocumentAclResult) -> DocumentAclMutationResponse {
-    let has_secret = if r.my_access.is_some() {
-        r.has_attached_secret.unwrap_or(false)
-    } else {
-        false
-    };
     DocumentAclMutationResponse {
-        document_id: r.document_id,
+        record_id: r.document_id,
+        revision: r.revision,
         my_access: r.my_access,
         members: r.members.into_iter().map(document_member_view).collect(),
         circles: r.circles.into_iter().map(document_circle_view).collect(),
-        has_secret,
+        sensitive: r.sensitive,
+        files_not_shared: r.files_not_shared.into_iter().map(record_ref).collect(),
     }
 }
 
@@ -170,7 +170,7 @@ struct RawLinkDocumentCircleInput {
     #[serde(default)]
     access: Option<String>,
     #[serde(default)]
-    confirm_share_secret: Option<bool>,
+    confirm_share_sensitive: Option<bool>,
     #[serde(default)]
     reason: Option<String>,
 }
@@ -188,7 +188,7 @@ impl TryFrom<RawLinkDocumentCircleInput> for LinkDocumentCircleRequest {
         Ok(Self {
             circle,
             access,
-            confirm_share_secret: raw.confirm_share_secret,
+            confirm_share_sensitive: raw.confirm_share_sensitive,
             reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
@@ -200,7 +200,7 @@ struct RawInviteCircleMemberInput {
     member: String,
     role: String,
     #[serde(default)]
-    confirm_share_secret: Option<bool>,
+    confirm_share_sensitive: Option<bool>,
     #[serde(default)]
     reason: Option<String>,
 }
@@ -212,7 +212,7 @@ impl TryFrom<RawInviteCircleMemberInput> for InviteCircleMemberRequest {
         Ok(Self {
             member: Username::parse_normalized(&raw.member)?,
             role: parse_acl_role_enum(&raw.role)?,
-            confirm_share_secret: raw.confirm_share_secret,
+            confirm_share_sensitive: raw.confirm_share_sensitive,
             reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
@@ -243,7 +243,7 @@ struct RawAddDocumentMemberInput {
     member: String,
     role: String,
     #[serde(default)]
-    confirm_share_secret: Option<bool>,
+    confirm_share_sensitive: Option<bool>,
     #[serde(default)]
     reason: Option<String>,
 }
@@ -255,7 +255,7 @@ impl TryFrom<RawAddDocumentMemberInput> for AddDocumentMemberRequest {
         Ok(Self {
             member: Username::parse_normalized(&raw.member)?,
             role: parse_acl_role_enum(&raw.role)?,
-            confirm_share_secret: raw.confirm_share_secret,
+            confirm_share_sensitive: raw.confirm_share_sensitive,
             reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
@@ -284,8 +284,11 @@ impl TryFrom<RawSetCircleAccessInput> for SetCircleAccessRequest {
 #[serde(deny_unknown_fields)]
 struct RawMoveDocumentSpaceInput {
     space: String,
+    expected_revision: i32,
     #[serde(default)]
-    confirm_share_secret: Option<bool>,
+    also: Vec<AttachedRecordChange>,
+    #[serde(default)]
+    confirm_share_sensitive: Option<bool>,
     #[serde(default)]
     reason: Option<String>,
 }
@@ -296,7 +299,9 @@ impl TryFrom<RawMoveDocumentSpaceInput> for MoveDocumentSpaceRequest {
     fn try_from(raw: RawMoveDocumentSpaceInput) -> Result<Self, Self::Error> {
         Ok(Self {
             space: SpaceName::try_new(raw.space)?,
-            confirm_share_secret: raw.confirm_share_secret,
+            expected_revision: raw.expected_revision,
+            also: raw.also,
+            confirm_share_sensitive: raw.confirm_share_sensitive,
             reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
@@ -468,7 +473,7 @@ async fn post_api_restore_circle(
 ) -> ApiResult {
     let req: RestoreCircleRequest = parse_optional_body(&body)?;
     let reason = reason_or_default(req.reason, "Restored circle from web console");
-    let confirmed = req.confirm_share_secret.unwrap_or(false);
+    let confirmed = req.confirm_share_sensitive.unwrap_or(false);
     mutate_circle_archive_state(state, raw_name, session, reason, false, confirmed).await
 }
 
@@ -478,7 +483,7 @@ async fn mutate_circle_archive_state(
     session: WebSessionUser,
     reason: String,
     archive: bool,
-    confirm_share_secret: bool,
+    confirm_share_sensitive: bool,
 ) -> ApiResult {
     let name = normalize_circle_name(&raw_name)?;
     let tx_ctx = state.write_tx(session.user_id, reason);
@@ -487,7 +492,7 @@ async fn mutate_circle_archive_state(
         &tx_ctx,
         name,
         archive,
-        confirm_share_secret,
+        confirm_share_sensitive,
         CONSOLE_CIRCLE_DETAIL,
     )
     .await?;
@@ -518,7 +523,7 @@ async fn post_api_invite_circle_member(
             circle: name,
             member: req.member,
             role,
-            confirm_share_secret: req.confirm_share_secret.unwrap_or(false),
+            confirm_share_sensitive: req.confirm_share_sensitive.unwrap_or(false),
             archived_circle_code: ErrorCode::DocumentArchived,
         },
         CONSOLE_CIRCLE_DETAIL,
@@ -584,7 +589,8 @@ async fn delete_api_remove_circle_member(
         let left = circles_domain::leave_circle(&state.pools, &tx_ctx, name).await?;
         RemoveCircleMemberResponse {
             removed: true,
-            detached_document_count: left.detached_document_count,
+            detached_document_count: left.detached.documents,
+            detached_file_count: left.detached.files,
             circle: None,
         }
     } else {
@@ -599,7 +605,8 @@ async fn delete_api_remove_circle_member(
         .await?;
         RemoveCircleMemberResponse {
             removed: true,
-            detached_document_count: removed.detached_document_count,
+            detached_document_count: removed.detached.documents,
+            detached_file_count: removed.detached.files,
             circle: Some(circle_view(removed.circle)),
         }
     };
@@ -628,8 +635,7 @@ async fn post_api_add_document_member(
             document_id,
             member: req.member,
             role,
-            confirm_share_secret: req.confirm_share_secret.unwrap_or(false),
-            confirm_action: None,
+            confirm_share_sensitive: req.confirm_share_sensitive.unwrap_or(false),
             member_order: MemberOrder::RoleThenUsername,
         },
     )
@@ -717,8 +723,7 @@ async fn post_api_link_document_circle(
             document_id,
             circle: req.circle,
             access,
-            confirm_share_secret: req.confirm_share_secret.unwrap_or(false),
-            confirm_action: None,
+            confirm_share_sensitive: req.confirm_share_sensitive.unwrap_or(false),
             archived_circle_code: ErrorCode::DocumentArchived,
             member_order: MemberOrder::RoleThenUsername,
         },
@@ -795,29 +800,24 @@ async fn put_api_move_document_space(
         &tx_ctx,
         MoveDocumentSpaceParams {
             document_id,
+            also: seen_by_caller(req.also),
             target_space: req.space,
-            expected_version: None,
-            confirm_share_secret: req.confirm_share_secret.unwrap_or(false),
-            skip_secret_confirm_space: Some(personal_space),
+            expected_revision: Some(req.expected_revision),
+            confirm_share_sensitive: req.confirm_share_sensitive.unwrap_or(false),
+            skip_confirm_space: Some(personal_space),
             include_acl: true,
-            include_move_summary: false,
             member_order: MemberOrder::RoleThenUsername,
         },
     )
     .await
     .map_err(|e| e.into_app_error("Reload and try again."))?;
 
-    let has_secret = if moved.my_access.is_some() {
-        moved.has_attached_secret.unwrap_or(false)
-    } else {
-        false
-    };
     Ok(api_json(
         StatusCode::OK,
         &MoveDocumentSpaceResponse {
-            document_id: moved.document_id,
+            record_id: moved.document_id,
             space: moved.to_space,
-            version: moved.version,
+            revision: moved.revision,
             updated_at: moved.updated_at,
             my_access: moved.my_access,
             members: moved
@@ -830,7 +830,8 @@ async fn put_api_move_document_space(
                 .into_iter()
                 .map(document_circle_view)
                 .collect(),
-            has_secret,
+            sensitive: moved.sensitive,
+            files_not_shared: moved.files_not_shared.into_iter().map(record_ref).collect(),
         },
     ))
 }
@@ -938,7 +939,7 @@ mod tests {
         );
         assert!(
             serde_json::from_str::<AddDocumentMemberRequest>(
-                r#"{"member":"bob","role":"read","confirm_share_secret":true}"#
+                r#"{"member":"bob","role":"read","confirm_share_sensitive":true}"#
             )
             .is_ok()
         );
@@ -956,10 +957,10 @@ mod tests {
         let parsed = MoveDocumentSpaceRequest::try_from(serde_json::from_str::<
             RawMoveDocumentSpaceInput,
         >(
-            r#"{"space":"  Family-2026 ","confirm_share_secret":true,"reason":"Promote to family"}"#,
+            r#"{"space":"  Family-2026 ","expected_revision":1,"confirm_share_sensitive":true,"reason":"Promote to family"}"#,
         )?)?;
         assert_eq!(parsed.space.as_str(), "family-2026");
-        assert_eq!(parsed.confirm_share_secret, Some(true));
+        assert_eq!(parsed.confirm_share_sensitive, Some(true));
         assert_eq!(
             parsed.reason.as_ref().map(AuditReason::as_str),
             Some("Promote to family")
@@ -967,14 +968,16 @@ mod tests {
 
         let max_len =
             MoveDocumentSpaceRequest::try_from(serde_json::from_str::<RawMoveDocumentSpaceInput>(
-                &format!(r#"{{"space":"{}"}}"#, "a".repeat(63)),
+                &format!(r#"{{"space":"{}","expected_revision":1}}"#, "a".repeat(63)),
             )?)?;
         assert_eq!(max_len.space.as_str().len(), 63);
 
         for bad_space in ["", "1space", "bad space", "bad/slash", &"a".repeat(64)] {
             let raw = RawMoveDocumentSpaceInput {
                 space: bad_space.to_string(),
-                confirm_share_secret: None,
+                expected_revision: 1,
+                also: Vec::new(),
+                confirm_share_sensitive: None,
                 reason: None,
             };
             let err = MoveDocumentSpaceRequest::try_from(raw)
@@ -988,16 +991,19 @@ mod tests {
             assert_eq!(json["error"]["code"], "invalid_input");
         }
 
-        let minimal = MoveDocumentSpaceRequest::try_from(serde_json::from_str::<
-            RawMoveDocumentSpaceInput,
-        >(r#"{"space":"alice"}"#)?)?;
+        let minimal =
+            MoveDocumentSpaceRequest::try_from(serde_json::from_str::<RawMoveDocumentSpaceInput>(
+                r#"{"space":"alice","expected_revision":1}"#,
+            )?)?;
         assert_eq!(minimal.space.as_str(), "alice");
-        assert_eq!(minimal.confirm_share_secret, None);
+        assert_eq!(minimal.confirm_share_sensitive, None);
         assert_eq!(minimal.reason, None);
 
         assert!(
-            serde_json::from_str::<RawMoveDocumentSpaceInput>(r#"{"space":"family","extra":1}"#)
-                .is_err()
+            serde_json::from_str::<RawMoveDocumentSpaceInput>(
+                r#"{"space":"family","expected_revision":1,"extra":1}"#
+            )
+            .is_err()
         );
         Ok(())
     }
@@ -1021,11 +1027,11 @@ mod tests {
 
         let add_member =
             AddDocumentMemberRequest::try_from(serde_json::from_str::<RawAddDocumentMemberInput>(
-                r#"{"member":"Bob","role":"WRITE","confirm_share_secret":true}"#,
+                r#"{"member":"Bob","role":"WRITE","confirm_share_sensitive":true}"#,
             )?)?;
         assert_eq!(add_member.member.as_str(), "bob");
         assert_eq!(add_member.role, AclRole::Write);
-        assert_eq!(add_member.confirm_share_secret, Some(true));
+        assert_eq!(add_member.confirm_share_sensitive, Some(true));
 
         let link_circle = LinkDocumentCircleRequest::try_from(serde_json::from_str::<
             RawLinkDocumentCircleInput,

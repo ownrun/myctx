@@ -5,48 +5,55 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use myctx_core::error::AppError;
+use myctx_oauth::WebSessionUser;
+use myctx_store::documents::catalog::ListingParams;
 use myctx_store::documents::{
-    DocumentListRow, DocumentsVaultCounts, catalog, history, load_document_version_detail,
-    relations,
+    DocumentListRow, catalog, history, load_document_version_detail, relations,
 };
-use myctx_store::{FILE_HISTORY_PAGE_SIZE, FileSearch, browse_files, compute_body_pagination};
-use myctx_types::{AclRole, FileUuid, SpaceName};
+use myctx_store::files::{FileFilter, FileSearch, browse_files};
+use myctx_store::{approvals, compute_body_pagination};
+use myctx_types::{AclRole, SpaceName};
 
 use super::dto::{
     ContentDocumentSummary, ContentDocumentsResponse, ContentVersionDetailResponse, FileListEntry,
-    FileVersionsResponse, FilesQuery, FilesResponse, OverviewQuery, VersionDetailQuery,
-    history_view, overview_view, relations_view, tag_summary,
+    FilesQuery, FilesResponse, OverviewQuery, PrefixesQuery, PrefixesResponse, RecordReadView,
+    VersionDetailQuery, history_view, overview_view, prefix_summary, read_view, relations_view,
+    tag_summary, version_contents,
 };
-use super::file_view;
+use super::mutations::parse_version;
 use super::parsing::{
     DEFAULT_PAGE_SIZE, MAX_DOCUMENTS_OFFSET, RawDocumentsQuery, clean_browse_snippet,
-    parse_documents_params, parse_search_snippet, parse_tags_filter, parse_version_detail_params,
+    parse_documents_params, parse_search_params, parse_search_snippet, parse_tags_filter,
+    parse_version_detail_params,
 };
+use super::{file_view, record_ref};
 use crate::ConsoleState;
 use crate::http::{
-    ApiErr, ApiResult, ConsoleRouter, api_error, api_json, bad_request, parse_document_id,
-    parse_query,
+    ApiErr, ApiResult, ConsoleRouter, api_error, api_json, bad_request, no_cache_json,
+    parse_document_id, parse_query,
 };
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
-        .route("/api/content/files/{id}/versions", get(get_file_history))
         .route("/api/content/overview", get(get_api_content_overview))
         .route("/api/content/files", get(get_api_content_files))
+        .route("/api/content/prefixes", get(get_prefixes))
         .route("/api/content/documents", get(get_api_content_documents))
+        .route("/api/content/search", get(search_records))
         .route(
-            "/api/content/documents/{id}/versions",
+            "/api/content/records/{id}/versions",
             get(get_api_content_document_versions),
         )
         .route(
-            "/api/content/documents/{id}/versions/{version}",
+            "/api/content/records/{id}/versions/{version}",
             get(get_api_content_document_version),
         )
         .route(
-            "/api/content/documents/{id}/relations",
+            "/api/content/records/{id}/relations",
             get(get_api_content_document_relations),
         )
+        .route("/api/content/records/{id}/reads", get(get_record_reads))
 }
 
 async fn get_api_content_overview(
@@ -56,6 +63,7 @@ async fn get_api_content_overview(
 ) -> ApiResult {
     let query = parse_query(query)?;
     let space_filter = query.space.map(SpaceName::into_inner);
+    let prefix_filter = query.prefix;
     let tags_filter = parse_tags_filter(query.tags.as_deref(), None).map_err(bad_request)?;
 
     let tx_ctx = state.read_tx(session.user_id);
@@ -63,16 +71,43 @@ async fn get_api_content_overview(
     let overview = state
         .pools
         .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(catalog::overview(tx, space_filter, tags_filter))
+            Box::pin(catalog::overview(
+                tx,
+                space_filter,
+                prefix_filter,
+                tags_filter,
+            ))
         })
         .await?;
     Ok(api_json(StatusCode::OK, &overview_view(overview)))
 }
 
-fn document_list_row_to_summary(
+async fn get_prefixes(
+    State(state): State<Arc<ConsoleState>>,
+    query: Result<Query<PrefixesQuery>, QueryRejection>,
+    Session(session): Session,
+) -> ApiResult {
+    let space = parse_query(query)?.space;
+    let prefixes = state
+        .pools
+        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
+            Box::pin(async move {
+                catalog::load_prefixes(tx, space.as_ref().map(SpaceName::as_str)).await
+            })
+        })
+        .await?;
+    Ok(api_json(
+        StatusCode::OK,
+        &PrefixesResponse {
+            prefixes: prefixes.into_iter().map(prefix_summary).collect(),
+        },
+    ))
+}
+
+pub(super) fn document_list_row_to_summary(
     row: DocumentListRow,
     is_search: bool,
-    counts: &DocumentsVaultCounts,
+    file_count: i64,
 ) -> ContentDocumentSummary {
     let raw_snippet = row.snippet.as_deref().unwrap_or_default();
     let (snippet, snippet_segments) = if is_search {
@@ -83,7 +118,9 @@ fn document_list_row_to_summary(
     };
     ContentDocumentSummary {
         id: row.id,
+        kind: row.kind,
         space: row.space,
+        prefix: row.prefix,
         title: row.title,
         snippet,
         snippet_segments,
@@ -92,15 +129,16 @@ fn document_list_row_to_summary(
         starts_on: row.starts_on,
         ends_on: row.ends_on,
         days_left: row.days_left,
-        version: row.version,
+        revision: row.revision,
         updated_at: row.updated_at,
         archived_at: row.archived_at,
-        file_count: counts.file_counts.get(&row.id).copied().unwrap_or(0),
-        has_secret: counts.secret_ids.contains(&row.id),
+        file_count,
+        sensitive: row.sensitive,
         my_access: row.my_access.unwrap_or(AclRole::Read),
         score: row.score,
         match_type: row.match_type,
-        matches: row.matches,
+        page: row.page,
+        excerpt: row.excerpt,
     }
 }
 
@@ -111,6 +149,25 @@ async fn get_api_content_documents(
 ) -> ApiResult {
     let query = parse_query(query)?;
     let params = parse_documents_params(&query).map_err(bad_request)?;
+    Box::pin(list_records(&state, &session, params)).await
+}
+
+/// Search documents and files by words and by meaning, as `search_documents` does for assistants.
+async fn search_records(
+    State(state): State<Arc<ConsoleState>>,
+    query: Result<Query<RawDocumentsQuery>, QueryRejection>,
+    Session(session): Session,
+) -> ApiResult {
+    let query = parse_query(query)?;
+    let params = parse_search_params(&query).map_err(bad_request)?;
+    Box::pin(list_records(&state, &session, params)).await
+}
+
+async fn list_records(
+    state: &ConsoleState,
+    session: &WebSessionUser,
+    params: ListingParams,
+) -> ApiResult {
     let tx_ctx = state.read_tx(session.user_id);
 
     let next_offset = params.offset.saturating_add(params.limit);
@@ -119,11 +176,8 @@ async fn get_api_content_documents(
         .rows
         .into_iter()
         .map(|row| {
-            document_list_row_to_summary(
-                row,
-                page.mode == catalog::ListingMode::Search,
-                &page.counts,
-            )
+            let files = page.file_counts.get(&row.id).copied().unwrap_or(0);
+            document_list_row_to_summary(row, page.mode == catalog::ListingMode::Search, files)
         })
         .collect();
     let has_more = page.has_more && next_offset <= MAX_DOCUMENTS_OFFSET;
@@ -141,33 +195,6 @@ async fn get_api_content_documents(
     ))
 }
 
-#[derive(serde::Deserialize)]
-struct FileHistoryQuery {
-    before: Option<i32>,
-}
-
-async fn get_file_history(
-    State(state): State<Arc<ConsoleState>>,
-    Path(current): Path<FileUuid>,
-    Query(query): Query<FileHistoryQuery>,
-    Session(session): Session,
-) -> ApiResult {
-    let ctx = state.read_tx(session.user_id);
-    let mut rows = state
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(myctx_store::file_history(tx, current, None, query.before))
-        })
-        .await?;
-    let more = rows.len() > FILE_HISTORY_PAGE_SIZE;
-    rows.truncate(FILE_HISTORY_PAGE_SIZE);
-    let versions: Vec<_> = rows.into_iter().map(file_view).collect();
-    Ok(crate::http::no_cache_json(&FileVersionsResponse {
-        versions,
-        more,
-    }))
-}
-
 async fn get_api_content_files(
     State(state): State<Arc<ConsoleState>>,
     query: Result<Query<FilesQuery>, QueryRejection>,
@@ -177,8 +204,15 @@ async fn get_api_content_files(
     let limit = query.limit.unwrap_or(DEFAULT_PAGE_SIZE);
     let search = FileSearch::new(
         query.q,
-        query.kind,
-        query.space.map(SpaceName::into_inner),
+        FileFilter {
+            kind: query.kind,
+            space: query.space.map(SpaceName::into_inner),
+            prefix: query.prefix,
+            attached: query.attached,
+            document: query.document,
+            sensitive: query.sensitive,
+            archived: query.archived.unwrap_or(false),
+        },
         query.before,
         limit,
     )
@@ -192,16 +226,21 @@ async fn get_api_content_files(
     let files = page
         .files
         .into_iter()
-        .map(|hit| {
-            let f = hit.file;
-            FileListEntry {
-                document_id: f.document_id,
-                title: hit.title.unwrap_or_default(),
-                space: hit.space,
+        .filter_map(|hit| {
+            Some(FileListEntry {
                 page: hit.page,
                 excerpt: hit.excerpt,
-                file: file_view(f),
-            }
+                space: hit.file.space.clone(),
+                prefix: hit.file.prefix.clone(),
+                attached_to: hit
+                    .file
+                    .attached_to
+                    .iter()
+                    .cloned()
+                    .map(record_ref)
+                    .collect(),
+                file: file_view(hit.file)?,
+            })
         })
         .collect();
     Ok(api_json(
@@ -239,25 +278,28 @@ async fn get_api_content_document_version(
     Session(session): Session,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
-    let version = raw_version
-        .parse::<i32>()
-        .ok()
-        .filter(|&v| v >= 1)
-        .ok_or_else(|| bad_request("Invalid version number."))?;
+    let version = parse_version(&raw_version)?;
     let query = parse_query(query)?;
     let params = parse_version_detail_params(&query);
-    let tx_ctx = state.read_tx(session.user_id);
+    let tx_ctx = state.write_tx(session.user_id, "Opened version in web console".to_string());
 
     let res = state
         .pools
         .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(load_document_version_detail(
-                tx,
-                document_id,
-                version,
-                params.body_offset,
-                params.max_body_chars,
-            ))
+            Box::pin(async move {
+                let found = load_document_version_detail(
+                    tx,
+                    document_id,
+                    version,
+                    params.body_offset,
+                    params.max_body_chars,
+                )
+                .await?;
+                if let Some(found) = &found {
+                    approvals::log_opened(tx, found.version_id).await?;
+                }
+                Ok(found)
+            })
         })
         .await;
     let ver = match res {
@@ -277,14 +319,14 @@ async fn get_api_content_document_version(
     Ok(api_json(
         StatusCode::OK,
         &ContentVersionDetailResponse {
-            document_id,
+            record_id: document_id,
+            version_id: ver.version_id,
             version: ver.version,
             changed_at: ver.changed_at,
             changed_by: ver.changed_by,
             actor_app: ver.actor_app,
             change_reason: ver.change_reason,
             changed_fields: ver.changed_fields,
-            space: ver.space,
             title: ver.title,
             body: ver.body,
             body_total_chars,
@@ -294,7 +336,7 @@ async fn get_api_content_document_version(
             tags: ver.tags,
             starts_on: ver.starts_on,
             ends_on: ver.ends_on,
-            archived_at: ver.archived_at,
+            contents: ver.contents.map(version_contents),
         },
     ))
 }
@@ -321,4 +363,23 @@ async fn get_api_content_document_relations(
         ))),
         Err(err) => Err(ApiErr::from(err)),
     }
+}
+
+/// Who opened a sensitive record. Only its owners get entries.
+async fn get_record_reads(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let id = parse_document_id(&raw_id)?;
+    let reads: Vec<RecordReadView> = state
+        .pools
+        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
+            Box::pin(approvals::record_reads(tx, id))
+        })
+        .await?
+        .into_iter()
+        .map(read_view)
+        .collect();
+    Ok(no_cache_json(&reads))
 }

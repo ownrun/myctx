@@ -202,3 +202,60 @@ fn filters_linkable_providers_and_audit_entries() -> anyhow::Result<()> {
     assert!(is_audit_error(&provisioned_entry));
     Ok(())
 }
+
+#[test]
+fn activity_says_what_happened_to_a_record_and_hides_what_is_gone() -> anyhow::Result<()> {
+    let sentence = |action: &str, details: serde_json::Value| {
+        anyhow::Ok(format_activity_sentence(&AuthAuditEntryView {
+            id: 1,
+            occurred_at: "2026-12-20T00:00:00Z".parse()?,
+            action: action.to_string(),
+            actor: "console".to_string(),
+            provider_id: None,
+            session_id: None,
+            details,
+        }))
+    };
+    let named = serde_json::json!({
+        "agent_name": "Research Bot", "title": "Alarm code", "level": "edit", "record_id": "1",
+    });
+    let unnamed = serde_json::json!({"agent_id": "abc", "record_id": "1", "level": "read"});
+    [
+        ("approval.ask", "Research Bot asked to edit \"Alarm code\""),
+        (
+            "approval.allow",
+            "Allowed Research Bot to edit \"Alarm code\"",
+        ),
+        (
+            "approval.deny",
+            "Did not allow Research Bot to edit \"Alarm code\"",
+        ),
+        (
+            "approval.end",
+            "Access of Research Bot to \"Alarm code\" ended",
+        ),
+        (
+            "approval.ask_again",
+            "Let Research Bot ask again for \"Alarm code\"",
+        ),
+        ("agent.access", "Changed the access of Research Bot"),
+    ]
+    .into_iter()
+    .try_for_each(|(action, expected)| {
+        assert_eq!(sentence(action, named.clone())?, expected);
+        anyhow::Ok(())
+    })?;
+    assert_eq!(
+        sentence("approval.ask", unnamed.clone())?,
+        "An assistant asked to read a record"
+    );
+    assert_eq!(
+        sentence("secret.always", unnamed)?,
+        "Allowed an assistant to read a record"
+    );
+    assert_eq!(
+        sentence("agent.default", serde_json::json!({"selected_only": true}))?,
+        "New assistants now start without access"
+    );
+    Ok(())
+}

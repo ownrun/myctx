@@ -4,9 +4,9 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_types::{
-    AuditReason, DocumentTitle, DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity,
-    LinkRelation, PaperlessDocId, ShortDescription, SourceName, SourceUuid, SpaceName, Tag,
-    Username,
+    AuditReason, DocumentTitle, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
+    PaperlessDocId, RecordPrefix, RecordUuid, ShortDescription, SourceName, SourceUuid, SpaceName,
+    Tag, Username,
 };
 pub use myctx_types::{
     EmailImportStatus as EmailImportStatusWire, ImapTlsMode as ImapTlsModeWire,
@@ -331,6 +331,8 @@ pub struct EmailImportPayload {
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub space: Option<SpaceName>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub prefix: Option<RecordPrefix>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub title: Option<DocumentTitle>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tags: Vec<String>,
@@ -339,7 +341,7 @@ pub struct EmailImportPayload {
     #[serde(default)]
     pub attachment_indices: Option<Vec<usize>>,
     #[serde(default)]
-    pub link_to_id: Option<DocumentUuid>,
+    pub link_to_id: Option<RecordUuid>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub link_relation: Option<LinkRelation>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
@@ -355,13 +357,15 @@ pub struct EmailThreadImportPayload {
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub space: Option<SpaceName>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub prefix: Option<RecordPrefix>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub title: Option<DocumentTitle>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tags: Vec<String>,
     #[serde(default)]
     pub save_attachments: Option<bool>,
     #[serde(default)]
-    pub link_to_id: Option<DocumentUuid>,
+    pub link_to_id: Option<RecordUuid>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub link_relation: Option<LinkRelation>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
@@ -418,13 +422,15 @@ pub struct PaperlessImportPayload {
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub space: Option<SpaceName>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub prefix: Option<RecordPrefix>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub title: Option<DocumentTitle>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tags: Vec<String>,
     #[serde(default)]
     pub save_pdf: Option<bool>,
     #[serde(default)]
-    pub link_to_id: Option<DocumentUuid>,
+    pub link_to_id: Option<RecordUuid>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub link_relation: Option<LinkRelation>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
@@ -670,7 +676,7 @@ pub struct EmailThreadMemberView {
     pub external_key: Option<ExternalKey>,
     pub import_status: EmailImportStatusWire,
     #[serde(default)]
-    pub existing_document_id: Option<DocumentUuid>,
+    pub existing_document_id: Option<RecordUuid>,
     #[serde(default)]
     pub existing_space: Option<SpaceName>,
     #[serde(default)]
@@ -709,7 +715,7 @@ pub struct EmailFeedHitView {
     pub external_key: Option<ExternalKey>,
     pub import_status: EmailImportStatusWire,
     #[serde(default)]
-    pub existing_document_id: Option<DocumentUuid>,
+    pub existing_document_id: Option<RecordUuid>,
     #[serde(default)]
     pub existing_space: Option<SpaceName>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -779,7 +785,7 @@ pub struct GetEmailOutcomeView {
     pub external_key: ExternalKey,
     pub import_status: EmailImportStatusWire,
     #[serde(default)]
-    pub existing_document_id: Option<DocumentUuid>,
+    pub existing_document_id: Option<RecordUuid>,
     #[serde(default)]
     pub existing_space: Option<SpaceName>,
     pub body: String,
@@ -813,7 +819,7 @@ pub struct PaperlessPreviewOutcomeView {
     pub default_save_pdf: bool,
     pub import_status: EmailImportStatusWire,
     #[serde(default)]
-    pub existing_document_id: Option<DocumentUuid>,
+    pub existing_document_id: Option<RecordUuid>,
     #[serde(default)]
     pub existing_space: Option<SpaceName>,
     pub content: String,
@@ -825,12 +831,18 @@ pub struct PaperlessPreviewOutcomeView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportEmailOutcomeView {
     pub outcome: ImportEmailStatusWire,
-    pub document_id: DocumentUuid,
+    pub document_id: RecordUuid,
     pub space: SpaceName,
     pub title: String,
     pub external_key: ExternalKey,
     #[serde(default)]
     pub attachments_saved: u32,
+    /// The files that this import saved.
+    #[serde(default)]
+    pub file_ids: Vec<RecordUuid>,
+    /// Names of the attachments left out, because the person may not add files where the document is.
+    #[serde(default)]
+    pub attachments_not_allowed: Vec<String>,
     #[serde(default)]
     pub link_added: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

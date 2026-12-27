@@ -51,7 +51,7 @@ document and vault permissions inside the existing user transaction.
 | State held by the issuing process | Durable replacement |
 | --- | --- |
 | [Download links](../../server/myctx-files/src/capability.rs) | Store the token digest, file, caller, agent, original scopes, issue time and expiry. Check the token header and access on every read, including ranges. |
-| [Approved file links](../../server/myctx-mcp/src/tools/secrets.rs) | Store the approval ID and the verified agent identity and connection binding captured when MCP issued the link. |
+| Approved file links | Store the approval ID and the verified agent identity and connection binding captured when MCP issued the link. |
 | [Upload reservations](../../server/myctx-files/src/capability.rs) | Persist the caller, target document and replacement, description, audit reason, retry count, claim and expiry. Apply the same rules to forms, raw uploads and multipart initialization. |
 | [Issuance windows and capacity](../../server/myctx-files/src/capability.rs) | Serialize issuance per owner in a short transaction. Keep timestamped issuance records through the rate window even after redemption, eviction or expiry. Count active links across replicas. |
 | [Connector setup drafts](../../server/myctx-sources/src/draft.rs) | Store non-secret fields, owner, digest and expiry. Delete and return the draft in one owner-checked statement. A wrong account cannot consume it. |

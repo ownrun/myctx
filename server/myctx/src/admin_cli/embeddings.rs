@@ -23,12 +23,12 @@ enum Action {
     Models(ModelAction),
     /// Send fixed test sentences to each configured provider. Changes nothing.
     Check,
-    /// Enroll new targets for notes, ordinary files and eligible queries.
-    /// A designated local encoder may also process protected files and field names.
+    /// Enroll new targets for documents, files and eligible queries.
+    /// Only a designated local encoder gets sensitive records.
     Enable(Target),
     /// Stop processing without deleting cached vectors.
     Disable(Target),
-    /// Extend existing notes-only enrollments to include files and field names.
+    /// Extend existing enrollments of documents only to include files.
     Upgrade(Target),
 }
 

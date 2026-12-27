@@ -201,8 +201,7 @@
 .diff-collapse-btn:hover { color: var(--fg); background: var(--surface-hover); }
 
 .relations-panel,
-.shortcuts-list,
-.vault-kv-list {
+.shortcuts-list {
   display: flex; flex-direction: column;
 }
 

@@ -1,4 +1,13 @@
+use myctx_types::{RecordLevel, RecordPrefix, SpaceName};
 use myctx_wire::Timestamp;
+
+pub const fn record_level_label(level: RecordLevel) -> &'static str {
+    match level {
+        RecordLevel::Find => "Find",
+        RecordLevel::Read => "Read",
+        RecordLevel::Edit => "Edit",
+    }
+}
 
 pub fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
@@ -38,6 +47,14 @@ pub fn start_of_today_ms() -> f64 {
         now.get_date() as i32,
     )
     .get_time()
+}
+
+/// Where a record is, such as `alice / Travel/2026`.
+pub fn format_place(space: &SpaceName, prefix: &RecordPrefix) -> String {
+    if prefix.is_empty() {
+        return space.to_string();
+    }
+    format!("{space} / {prefix}")
 }
 
 /// Format an ISO-8601 date prefix (`YYYY-MM-DD...`) as `"Jan 5"` or `"Jan 5, 2025"` when in a different year.
@@ -151,6 +168,46 @@ pub fn format_relative_future_ts(ts: Timestamp) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn format_relative_future_ts(ts: Timestamp) -> String {
     format_ts_iso(ts)
+}
+
+/// `today, 14:18`, `tomorrow, 14:18` or `Dec 29, 14:18`, in the time zone of the browser.
+pub fn format_day_time(ts_ms: f64) -> String {
+    let (date, now) = (js_sys::Date::new(&ts_ms.into()), js_sys::Date::new_0());
+    let midnight = |day: &js_sys::Date| {
+        let (month, date) = (day.get_month() as i32, day.get_date() as i32);
+        js_sys::Date::new_with_year_month_day(day.get_full_year(), month, date).get_time()
+    };
+    let opts = js_sys::Object::new();
+    [("hour", "numeric"), ("minute", "2-digit")]
+        .into_iter()
+        .for_each(|(key, val)| {
+            crate::ui::report_browser_error(
+                js_sys::Reflect::set(&opts, &key.into(), &val.into()),
+                "format time option",
+            );
+        });
+    let time = String::from(date.to_locale_string("default", &opts));
+    // A day with a clock change has 23 or 25 hours.
+    let days = ((midnight(&date) - midnight(&now)) / 86_400_000.0).round() as i64;
+    let day = match days {
+        -1 => "yesterday".to_string(),
+        0 => "today".to_string(),
+        1 => "tomorrow".to_string(),
+        _ => {
+            let month = SHORT_MONTHS.get(date.get_month() as usize).unwrap_or(&"");
+            let (day, year) = (date.get_date(), date.get_full_year());
+            if year == now.get_full_year() {
+                format!("{month} {day}")
+            } else {
+                format!("{month} {day}, {year}")
+            }
+        }
+    };
+    format!("{day}, {time}")
+}
+
+pub fn format_day_time_ts(ts: Timestamp) -> String {
+    format_day_time(ts.as_millisecond() as f64)
 }
 
 pub fn format_email_date_ts(ts: Timestamp) -> String {

@@ -12,8 +12,7 @@ use myctx_sources::sync::{
     ImportPaperlessRequest, ThreadMessages,
 };
 use myctx_types::{
-    AuditReason, DocumentTitle, DocumentUuid, LinkRelation, PaperlessDocId, ShortDescription,
-    SourceUuid, SpaceName, Tag,
+    AuditReason, DocumentTitle, PaperlessDocId, RecordPrefix, SourceUuid, SpaceName, Tag,
 };
 #[cfg(test)]
 pub use myctx_wire::sources::ThreadMessageInput;
@@ -141,18 +140,18 @@ fn resolve_import_reason(
 
 fn parse_import_options(
     space: Option<SpaceName>,
+    prefix: Option<RecordPrefix>,
     title: Option<DocumentTitle>,
     tags: &[String],
-    link_to_id: Option<DocumentUuid>,
-    link_relation: Option<&LinkRelation>,
-    link_note: Option<&ShortDescription>,
+    link: Option<ImportLink>,
     reason: AuditReason,
 ) -> Result<ImportOptions, AppError> {
     Ok(ImportOptions {
         space,
+        prefix: prefix.unwrap_or_default(),
         title,
         tags: Tag::normalize_document_tags(tags)?,
-        link: ImportLink::from_parts(link_to_id, link_relation.cloned(), link_note.cloned())?,
+        link,
         reason,
     })
 }
@@ -186,11 +185,14 @@ pub fn parse_email_import_payload(
 
     let options = parse_import_options(
         payload.space.clone(),
+        payload.prefix.clone(),
         payload.title.clone(),
         &payload.tags,
-        payload.link_to_id,
-        payload.link_relation.as_ref(),
-        payload.link_note.as_ref(),
+        ImportLink::from_parts(
+            payload.link_to_id,
+            payload.link_relation.clone(),
+            payload.link_note.clone(),
+        )?,
         resolve_import_reason(payload.reason.as_ref(), DEFAULT_EMAIL_IMPORT_REASON)?,
     )?;
 
@@ -216,11 +218,14 @@ pub fn parse_email_thread_import_payload(
 
     let options = parse_import_options(
         payload.space.clone(),
+        payload.prefix.clone(),
         payload.title.clone(),
         &payload.tags,
-        payload.link_to_id,
-        payload.link_relation.as_ref(),
-        payload.link_note.as_ref(),
+        ImportLink::from_parts(
+            payload.link_to_id,
+            payload.link_relation.clone(),
+            payload.link_note.clone(),
+        )?,
         resolve_import_reason(payload.reason.as_ref(), DEFAULT_EMAIL_THREAD_IMPORT_REASON)?,
     )?;
 
@@ -238,11 +243,14 @@ pub fn parse_paperless_import_payload(
 ) -> Result<ImportPaperlessRequest, AppError> {
     let options = parse_import_options(
         payload.space.clone(),
+        payload.prefix.clone(),
         payload.title.clone(),
         &payload.tags,
-        payload.link_to_id,
-        payload.link_relation.as_ref(),
-        payload.link_note.as_ref(),
+        ImportLink::from_parts(
+            payload.link_to_id,
+            payload.link_relation.clone(),
+            payload.link_note.clone(),
+        )?,
         resolve_import_reason(
             payload.reason.as_ref(),
             "Selective Paperless import via web console",

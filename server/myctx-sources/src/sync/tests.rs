@@ -7,8 +7,8 @@ use jiff::Timestamp;
 use jiff::civil::date;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_types::{
-    DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, MAX_THREAD_IMPORT_MESSAGES,
-    PaperlessDocId, SourceName, SourceUuid, SpaceName, UserId,
+    ExternalKey, ImapFolder, ImapUid, ImapUidValidity, MAX_THREAD_IMPORT_MESSAGES, PaperlessDocId,
+    RecordUuid, SourceName, SourceUuid, SpaceName, UserId,
 };
 use uuid::Uuid;
 
@@ -100,7 +100,7 @@ fn advisory_lock_key_is_deterministic_and_distinct_for_close_uuidv7s() {
 #[test]
 fn import_links_validate_the_target_relation_and_note_together() -> anyhow::Result<()> {
     assert!(super::ImportLink::parse(None, None, None)?.is_none());
-    let target = Some(DocumentUuid::now_v7());
+    let target = Some(RecordUuid::now_v7());
     let link = super::ImportLink::parse(target, Some("Evidence_For"), Some("  note "))?
         .context("missing link")?;
     assert_eq!(link.relation.as_str(), "evidence_for");
@@ -332,7 +332,7 @@ fn compute_feed_pagination_advances_strictly_and_prevents_loops() -> Result<()> 
 
 #[test]
 fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() -> Result<()> {
-    let document_id = DocumentUuid::now_v7();
+    let document_id = RecordUuid::now_v7();
     let mut existing = HashMap::new();
     existing.insert(
         "k_imp".to_string(),
@@ -370,7 +370,7 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() -
     assert_eq!(id, Some(document_id));
     assert_eq!(sp.as_ref().map(SpaceName::as_str), Some("family"));
 
-    // Dismissed when not in context.documents
+    // Dismissed when not in context.records
     let (st, id, sp) = classify_email_status(Some("k_dis"), &existing, &dismissed);
     assert_eq!(st, EmailImportStatus::Dismissed);
     assert!(id.is_none());
@@ -515,7 +515,7 @@ fn fair_per_source_quota_preserves_quiet_mailbox_and_computes_accurate_new_count
     existing.insert(
         "noisy-30".to_string(),
         ExistingDocumentInfo {
-            id: DocumentUuid::now_v7(),
+            id: RecordUuid::now_v7(),
             space: SpaceName::try_new("alice")?,
             archived: false,
             covered_keys: HashSet::new(),
@@ -1318,7 +1318,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
         RawFeedHitPayload::ImapThread { thread_id, .. } => thread_id.clone(),
         _ => anyhow::bail!("expected grouped ImapThread"),
     };
-    let document_id = DocumentUuid::now_v7();
+    let document_id = RecordUuid::now_v7();
 
     // 1. M1 individually imported, M2 is New -> thread bubbles back to New!
     let mut existing = HashMap::new();

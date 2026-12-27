@@ -1,6 +1,4 @@
-use axum::body::Bytes;
 use myctx_store::access_role;
-use myctx_store::secrets::MAX_SECRET_DATA_BYTES;
 use myctx_types::AclRole;
 use rstest::rstest;
 
@@ -36,139 +34,29 @@ fn content_mutation_validation_and_access_level_mapping() -> anyhow::Result<()> 
 
     // Bulk archive IDs validation: 1..=100, deduplicates preserving order
     assert!(validate_bulk_archive_ids(&[]).is_err());
-    let a = DocumentUuid::now_v7();
-    let b = DocumentUuid::now_v7();
-    let c = DocumentUuid::now_v7();
+    let a = RecordUuid::now_v7();
+    let b = RecordUuid::now_v7();
+    let c = RecordUuid::now_v7();
     assert_eq!(validate_bulk_archive_ids(&[a, b, a, c, b])?, vec![a, b, c]);
-    let over_limit: Vec<DocumentUuid> = (0..101).map(|_| DocumentUuid::now_v7()).collect();
+    let over_limit: Vec<RecordUuid> = (0..101).map(|_| RecordUuid::now_v7()).collect();
     assert!(validate_bulk_archive_ids(&over_limit).is_err());
-    let at_limit: Vec<DocumentUuid> = (0..100).map(|_| DocumentUuid::now_v7()).collect();
+    let at_limit: Vec<RecordUuid> = (0..100).map(|_| RecordUuid::now_v7()).collect();
     assert_eq!(validate_bulk_archive_ids(&at_limit)?.len(), 100);
 
     // Request payloads reject unknown fields
     let ok_mut: ContentDocumentMutationRequest =
-        serde_json::from_str(r#"{"expected_version": 3}"#)?;
-    assert_eq!(ok_mut.expected_version, 3);
+        serde_json::from_str(r#"{"expected_revision": 3}"#)?;
+    assert_eq!(ok_mut.expected_revision, 3);
     assert!(ok_mut.reason.is_none());
     assert!(
         serde_json::from_str::<ContentDocumentMutationRequest>(
-            r#"{"expected_version": 3, "extra": true}"#
+            r#"{"expected_revision": 3, "extra": true}"#
         )
         .is_err()
     );
     assert!(
         serde_json::from_str::<ContentBulkArchiveRequest>(r#"{"ids": [], "unknown": 1}"#).is_err()
     );
-    Ok(())
-}
-
-#[test]
-fn secret_reveal_validation_and_debug_redaction() -> Result<(), Box<dyn std::error::Error>> {
-    let (entry, reason) = parse_secret_reveal_body(&Bytes::new())?;
-    assert_eq!(entry, None);
-    assert_eq!(reason, "Revealed secret in web console");
-
-    let (entry, reason) = parse_secret_reveal_body(&Bytes::from_static(b"{}"))?;
-    assert_eq!(entry, None);
-    assert_eq!(reason, "Revealed secret in web console");
-
-    let id = FieldVersionUuid::now_v7();
-    let body = serde_json::json!({ "version_id": id, "reason": "Check passport number" });
-    let (entry, reason) = parse_secret_reveal_body(&body.to_string().into())?;
-    assert_eq!(entry, Some(id));
-    assert_eq!(reason, "Check passport number");
-
-    [
-        r#"{"version_id": 0}"#,
-        r#"{"version_id": "00000000-0000-0000-0000-000000000000"}"#,
-        r#"{"extra": true}"#,
-        r#"{"reason": "bad\nline"}"#,
-    ]
-    .into_iter()
-    .for_each(|bad| {
-        assert!(parse_secret_reveal_body(&Bytes::from_static(bad.as_bytes())).is_err())
-    });
-    Ok(())
-}
-
-fn put_request(fields: serde_json::Value) -> serde_json::Result<PutSecretRequest> {
-    serde_json::from_value(serde_json::json!({ "fields": fields }))
-}
-
-fn accepted(fields: serde_json::Value) -> bool {
-    put_request(fields).is_ok_and(|req| validate_put_secret_payload(req).is_ok())
-}
-
-#[test]
-fn put_secret_request_validation_and_debug_redaction() -> anyhow::Result<()> {
-    let (old, gone) = (FieldVersionUuid::now_v7(), FieldVersionUuid::now_v7());
-    let req: PutSecretRequest = serde_json::from_value(serde_json::json!({
-        "fields": [
-            { "name": "passport_number", "value": "AB1234567", "replaces": old },
-            { "name": "pin", "value": 9876 },
-        ],
-        "remove": [gone],
-    }))?;
-
-    // Custom Debug must NEVER leak secret names or values.
-    let dbg = format!("{req:?}");
-    ["AB1234567", "passport_number", "9876"]
-        .into_iter()
-        .for_each(|secret| assert!(!dbg.contains(secret)));
-    assert!(dbg.contains("[REDACTED]"));
-
-    let (changes, remove, reason) = validate_put_secret_payload(req)?;
-    assert_eq!(reason, "Updated secret in web console");
-    assert_eq!(remove, [gone]);
-    assert_eq!(changes[0].name.as_str(), "passport_number");
-    assert_eq!(changes[0].replaces, Some(old));
-    assert_eq!(
-        (&changes[1].value, changes[1].replaces),
-        (&9876.into(), None)
-    );
-
-    // A field can also be only removed, but a request must change something.
-    let only_remove = serde_json::json!({ "remove": [gone] });
-    assert!(validate_put_secret_payload(serde_json::from_value(only_remove)?).is_ok());
-    assert!(!accepted(serde_json::json!([])));
-
-    [
-        serde_json::json!({ "fields": [], "extra": true }),
-        serde_json::json!({ "remove": [gone], "reason": "bad\nreason" }),
-        serde_json::json!({ "data": { "pin": "1" } }),
-    ]
-    .into_iter()
-    .for_each(|bad| assert!(serde_json::from_value::<PutSecretRequest>(bad).is_err()));
-
-    // Names.
-    assert!(accepted(
-        serde_json::json!([{ "name": "a".repeat(128), "value": "v" }])
-    ));
-    ["   ", &"a".repeat(129), "bad\nkey", "bad\0key", "bad\tkey"]
-        .into_iter()
-        .for_each(|name| {
-            assert!(!accepted(
-                serde_json::json!([{ "name": name, "value": "v" }])
-            ));
-        });
-
-    // The same field twice, by its name or by its version.
-    assert!(!accepted(serde_json::json!([
-        { "name": "pin", "value": "1" }, { "name": "pin", "value": "2" },
-    ])));
-    let twice = serde_json::json!({
-        "fields": [{ "name": "pin", "value": "1", "replaces": old }], "remove": [old],
-    });
-    assert!(validate_put_secret_payload(serde_json::from_value(twice)?).is_err());
-
-    // Values.
-    assert!(!accepted(
-        serde_json::json!([{ "name": "pin", "value": "1\u{0}2" }])
-    ));
-    let overhead = r#"k"""#.len();
-    let sized = |bytes: usize| serde_json::json!([{ "name": "k", "value": "x".repeat(bytes) }]);
-    assert!(accepted(sized(MAX_SECRET_DATA_BYTES - overhead)));
-    assert!(!accepted(sized(MAX_SECRET_DATA_BYTES - overhead + 1)));
     Ok(())
 }
 
@@ -186,7 +74,7 @@ fn put_secret_request_validation_and_debug_redaction() -> anyhow::Result<()> {
 #[case::space_inside("part of", None)]
 #[case::non_ascii("связь", None)]
 fn document_link_relation_validation_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
-    let target = DocumentUuid::now_v7();
+    let target = RecordUuid::now_v7();
     let parsed = serde_json::from_value::<CreateDocumentLinkRequest>(serde_json::json!({
         "to_id": target,
         "relation": raw
@@ -201,8 +89,8 @@ fn document_link_relation_validation_cases(#[case] raw: &str, #[case] expected: 
 fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
     use myctx_types::{LinkRelation, ShortDescription};
 
-    let a = DocumentUuid::now_v7();
-    let b = DocumentUuid::now_v7();
+    let a = RecordUuid::now_v7();
+    let b = RecordUuid::now_v7();
 
     // Relation max length boundary via production JSON deserialization: 32 accepted, 33 rejected.
     assert!(
@@ -380,58 +268,5 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
         .is_err()
     );
 
-    Ok(())
-}
-
-#[tokio::test]
-async fn raw_approval_decision_rejects_enum_object_and_preserves_unknown_action_error()
--> anyhow::Result<()> {
-    // Reject Serde's externally tagged enum object form at JSON extraction.
-    assert!(
-        serde_json::from_str::<RawApprovalDecisionInput>(r#"{"action":{"always":null}}"#).is_err()
-    );
-    assert!(
-        serde_json::from_str::<RawApprovalDecisionInput>(r#"{"action":"once","extra":1}"#).is_err()
-    );
-
-    [
-        ("once", ApprovalAction::Once),
-        ("always", ApprovalAction::Always),
-        ("deny", ApprovalAction::Deny),
-        ("revoke", ApprovalAction::Revoke),
-        ("revoke_agent", ApprovalAction::RevokeAgent),
-        ("revoke_connection", ApprovalAction::RevokeConnection),
-        ("revoke_field", ApprovalAction::RevokeField),
-    ]
-    .into_iter()
-    .try_for_each(|(raw_str, expected)| {
-        let raw: RawApprovalDecisionInput =
-            serde_json::from_str(&format!(r#"{{"action":"{raw_str}"}}"#))?;
-        let parsed = parse_approval_decision(raw)
-            .map_err(|_invalid| anyhow::anyhow!("expected `{raw_str}` to parse"))?;
-        assert_eq!(parsed.action, expected);
-        anyhow::Ok(())
-    })?;
-
-    let raw: RawApprovalDecisionInput = serde_json::from_str(r#"{"action":"allow"}"#)?;
-    let Err(err) = parse_approval_decision(raw) else {
-        anyhow::bail!("unknown action must be rejected");
-    };
-    let resp = axum::response::IntoResponse::into_response(err);
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let body = axum::body::to_bytes(resp.into_body(), 4096).await?;
-    let json: serde_json::Value = serde_json::from_slice(&body)?;
-    assert_eq!(
-        json["error"]["message"],
-        "This request is unavailable or the decision is not allowed."
-    );
-    Ok(())
-}
-
-#[test]
-fn agent_ids_are_checked() -> anyhow::Result<()> {
-    let id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    assert_eq!(parse_agent_id(id.into()).ok(), Some(AgentId::try_new(id)?));
-    assert!(parse_agent_id("not-an-agent-id".into()).is_err());
     Ok(())
 }

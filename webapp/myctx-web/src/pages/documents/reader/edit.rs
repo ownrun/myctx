@@ -4,15 +4,17 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentTitle, DocumentUuid, Tag, UserId};
-use myctx_wire::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
+use myctx_types::{RecordTitle, RecordUuid, Tag, UserId};
+use myctx_wire::content::{
+    ContentDocumentDetailResponse, DocumentDetailQuery, UpdateContentDocumentRequest,
+};
 
 use super::model::{
     DocPanel, clear_local_draft, format_save_conflict_message, load_local_draft, save_local_draft,
 };
-use super::secret_bar::InlineSecretController;
 use crate::api::{ApiClientError, ConsoleApi};
-use crate::editor::{EditorState, LocalDraftBackup, SaveBanner};
+use crate::components::{KnownPrefixes, PrefixField};
+use crate::editor::{EditorState, LocalDraftBackup, PlaceAndDates, SaveBanner};
 use crate::pages::documents::history::HistoryMode;
 use crate::routes::FlashMessage;
 use crate::ui::{
@@ -22,7 +24,7 @@ use crate::ui::{
 
 #[derive(Clone, Copy)]
 pub(super) struct EditorController {
-    pub id: DocumentUuid,
+    pub id: RecordUuid,
     pub user_id: UserId,
     pub api_store: StoredValue<ConsoleApi>,
     pub alive: AliveGuard,
@@ -47,13 +49,12 @@ pub(super) struct EditorController {
     pub tag_error: ReadSignal<Option<String>>,
     pub set_tag_error: WriteSignal<Option<String>>,
     debounce_timer: TimerSlot,
+    known_prefixes: Option<KnownPrefixes>,
     backup_failed: StoredValue<bool>,
     pub active_panel: ReadSignal<DocPanel>,
     pub set_active_panel: WriteSignal<DocPanel>,
     pub lifecycle_busy: ReadSignal<bool>,
-    pub secret_dirty: ReadSignal<bool>,
     pub upload_busy: ReadSignal<bool>,
-    pub inline_secret: InlineSecretController,
     pub on_sync_url: Callback<(DocPanel, HistoryMode, Option<i32>, Option<i32>)>,
     pub on_flash: Callback<FlashMessage>,
     pub on_auth_err: Callback<ApiClientError>,
@@ -62,10 +63,10 @@ pub(super) struct EditorController {
 impl EditorController {
     #[allow(
         clippy::too_many_arguments,
-        reason = "coordinates document edit state with reader panel lifecycle, vault secret state, and URL sync"
+        reason = "coordinates document edit state with reader panel lifecycle and URL sync"
     )]
     pub(super) fn new(
-        id: DocumentUuid,
+        id: RecordUuid,
         user_id: UserId,
         api_store: StoredValue<ConsoleApi>,
         alive: AliveGuard,
@@ -75,9 +76,7 @@ impl EditorController {
         active_panel: ReadSignal<DocPanel>,
         set_active_panel: WriteSignal<DocPanel>,
         lifecycle_busy: ReadSignal<bool>,
-        secret_dirty: ReadSignal<bool>,
         upload_busy: ReadSignal<bool>,
-        inline_secret: InlineSecretController,
         on_sync_url: Callback<(DocPanel, HistoryMode, Option<i32>, Option<i32>)>,
         on_flash: Callback<FlashMessage>,
         on_auth_err: Callback<ApiClientError>,
@@ -123,17 +122,24 @@ impl EditorController {
             tag_error,
             set_tag_error,
             debounce_timer,
+            known_prefixes: use_context(),
             backup_failed,
             active_panel,
             set_active_panel,
             lifecycle_busy,
-            secret_dirty,
             upload_busy,
-            inline_secret,
             on_sync_url,
             on_flash,
             on_auth_err,
         };
+
+        // Remove the draft of a document that became sensitive after it was stored.
+        Effect::new(move || {
+            if doc_state.with(|state| matches!(state, Some(Ok(doc)) if doc.sensitive)) {
+                ctrl.clear_draft();
+                set_recovered_draft.set(None);
+            }
+        });
 
         // Flush unsaved edits to server/sessionStorage when tab hides or unloads.
         let vis_listener = window_event_listener(ev::visibilitychange, move |_| {
@@ -160,6 +166,16 @@ impl EditorController {
         ctrl
     }
 
+    /// The document was deleted, or the person lost it. Nothing of it may stay in this tab.
+    pub(super) fn forget(self, err: ApiClientError) {
+        self.cancel_timer();
+        self.load_gen.bump();
+        self.clear_draft();
+        let _ = self.set_recovered_draft.try_set(None);
+        let _ = self.set_editor.try_set(None);
+        let _ = self.set_doc_state.try_set(Some(Err(err)));
+    }
+
     pub(super) fn cancel_timer(self) {
         self.debounce_timer.clear();
     }
@@ -168,8 +184,12 @@ impl EditorController {
         clear_local_draft(self.user_id, self.id);
     }
 
-    fn back_up_draft(self, backup: &LocalDraftBackup) {
-        let failed = !save_local_draft(self.user_id, self.id, backup);
+    fn back_up_draft(self, editor: &EditorState) {
+        let Some(backup) = editor.to_backup(js_sys::Date::now()) else {
+            self.clear_draft();
+            return;
+        };
+        let failed = !save_local_draft(self.user_id, self.id, &backup);
         if failed && !self.backup_failed.get_value() {
             let _ = self.on_flash.try_run(FlashMessage::err(
                 "Could not back up the draft in this tab. Check that your edits save before leaving.",
@@ -183,7 +203,7 @@ impl EditorController {
             && ed.editing
             && ed.is_dirty()
         {
-            self.back_up_draft(&ed.to_backup(js_sys::Date::now()));
+            self.back_up_draft(&ed);
         }
     }
 
@@ -203,6 +223,9 @@ impl EditorController {
                 }
                 match res {
                     Ok(updated) => {
+                        if let (Some(known), Some(_)) = (self.known_prefixes, &req.prefix) {
+                            let _ = known.reload.try_run(());
+                        }
                         let _ = self.set_doc_state.try_set(Some(Ok(updated.clone())));
                         let mut follow_up = None;
                         let mut still_dirty = false;
@@ -223,7 +246,32 @@ impl EditorController {
                             let _ = self.on_auth_err.try_run(err);
                             break;
                         }
-                        let is_conflict = err.status == 409 || err.is_version_conflict();
+                        if err.status == 404 {
+                            self.forget(err);
+                            break;
+                        }
+                        // Without the right to write, a second try cannot work either.
+                        let is_conflict = matches!(err.status, 403 | 409);
+                        // Whoever changed it may have marked it as sensitive. Unknown counts as sensitive.
+                        let sensitive = if is_conflict {
+                            let query = DocumentDetailQuery {
+                                include_archived: Some(true),
+                                ..DocumentDetailQuery::default()
+                            };
+                            let now = client.document(self.id, &query).await;
+                            if !alive_tok.load(Ordering::Acquire) {
+                                return;
+                            }
+                            match now {
+                                Err(gone) if gone.status == 404 => {
+                                    self.forget(gone);
+                                    break;
+                                }
+                                now => Some(now.map_or(true, |doc| doc.sensitive)),
+                            }
+                        } else {
+                            None
+                        };
                         let ambiguous = err.ambiguous;
                         let msg = if is_conflict {
                             format_save_conflict_message(&err)
@@ -232,8 +280,9 @@ impl EditorController {
                         };
                         let _ = self.set_editor.try_update(|slot| {
                             if let Some(ed) = slot.as_mut() {
+                                ed.sensitive = sensitive.unwrap_or(ed.sensitive);
                                 ed.on_save_err(is_conflict, msg, ambiguous);
-                                self.back_up_draft(&ed.to_backup(js_sys::Date::now()));
+                                self.back_up_draft(ed);
                             }
                         });
                         break;
@@ -308,7 +357,6 @@ impl EditorController {
     pub(super) fn start_edit_with_backup(self, pending_backup: Option<LocalDraftBackup>) {
         if self.lifecycle_busy.get_untracked()
             || self.loading_full.get_untracked()
-            || self.secret_dirty.get_untracked()
             || self.upload_busy.get_untracked()
             || self.editor.get_untracked().is_some_and(|ed| ed.editing)
         {
@@ -320,7 +368,6 @@ impl EditorController {
         if !doc.my_access.can_write() || doc.archived_at.is_some() {
             return;
         }
-        self.inline_secret.clear();
         if !doc.body_truncated {
             self.load_gen.bump();
             self.edit_load_gen.bump();
@@ -366,7 +413,6 @@ impl EditorController {
                         .try_get_untracked()
                         .flatten()
                         .is_some_and(|ed| ed.editing)
-                        || self.secret_dirty.try_get_untracked().unwrap_or(false)
                         || self.lifecycle_busy.try_get_untracked().unwrap_or(false)
                         || self.active_panel.try_get_untracked() != Some(DocPanel::Reader);
                     if !blocked {
@@ -496,7 +542,7 @@ pub(super) fn EditorBanners(edit: EditorController, on_copy_body: Callback<()>) 
             let backup = edit.recovered_draft.get()?;
             let cur_doc = edit.doc_state.get().and_then(Result::ok)?;
             let can_edit = cur_doc.my_access.can_write() && cur_doc.archived_at.is_none();
-            if !can_edit || backup.version != cur_doc.version {
+            if !can_edit || backup.revision != cur_doc.revision {
                 return None;
             }
             let backup_restore = backup;
@@ -631,7 +677,7 @@ pub(super) fn DocumentInlineEditor(edit: EditorController) -> impl IntoView {
             <input
                 class="reader-edit-title-input"
                 type="text"
-                maxlength=DocumentTitle::MAX_CHARS.to_string()
+                maxlength=RecordTitle::MAX_CHARS.to_string()
                 placeholder="Document title"
                 aria-label="Document title"
                 prop:value=move || edit.editor.get().map(|ed| ed.draft_title).unwrap_or_default()
@@ -648,7 +694,7 @@ pub(super) fn DocumentInlineEditor(edit: EditorController) -> impl IntoView {
             />
             {move || {
                 let raw = edit.editor.get().map(|ed| ed.draft_title).unwrap_or_default();
-                DocumentTitle::try_new(&raw).err().map(|err| view! {
+                RecordTitle::try_new(&raw).err().map(|err| view! {
                     <div class="field-error">{err.to_string()}</div>
                 })
             }}
@@ -732,6 +778,7 @@ pub(super) fn DocumentInlineEditor(edit: EditorController) -> impl IntoView {
                 />
             </div>
             {move || edit.tag_error.get().map(|e| view! { <div class="field-error">{e}</div> })}
+            <PlaceAndDatesFields edit=edit />
         </header>
 
         <div
@@ -759,6 +806,86 @@ pub(super) fn DocumentInlineEditor(edit: EditorController) -> impl IntoView {
                     edit.schedule_autosave();
                 }
             />
+        </div>
+    }
+}
+
+/// Saves when the person leaves the fields, so that no half-typed prefix or year is stored.
+#[component]
+fn PlaceAndDatesFields(edit: EditorController) -> impl IntoView {
+    let typed = Memo::new(move |_| {
+        edit.editor
+            .with(|slot| slot.as_ref().map(|ed| ed.draft_place_and_dates.clone()))
+            .unwrap_or_default()
+    });
+    let space = Signal::derive(move || {
+        edit.doc_state.with(|doc| match doc {
+            Some(Ok(doc)) => Some(doc.space.clone()),
+            _ => None,
+        })
+    });
+    let change = move |update: &dyn Fn(&mut PlaceAndDates)| {
+        let mut next = typed.get_untracked();
+        update(&mut next);
+        if next != typed.get_untracked() {
+            edit.load_gen.bump();
+            edit.set_editor.update(|slot| {
+                if let Some(ed) = slot.as_mut() {
+                    ed.set_place_and_dates(next);
+                }
+            });
+        }
+    };
+    let prefix = RwSignal::new(typed.get_untracked().prefix);
+    Effect::new(move || {
+        let value = prefix.get();
+        change(&|next| next.prefix.clone_from(&value));
+    });
+    // The server can answer with another spelling.
+    Effect::new(move || {
+        let value = typed.get().prefix;
+        if prefix.get_untracked() != value {
+            prefix.set(value);
+        }
+    });
+    // A half-typed date reads as empty, and must not remove the date that is there.
+    let complete_date = |ev: &ev::Event| {
+        event_target::<web_sys::HtmlInputElement>(ev)
+            .check_validity()
+            .then(|| event_target_value(ev))
+    };
+
+    view! {
+        <div
+            class="reader-edit-properties"
+            on:focusin=move |_| edit.cancel_timer()
+            on:focusout=move |_| {
+                if edit.editor.with_untracked(|slot| slot.as_ref().is_some_and(EditorState::is_dirty)) {
+                    edit.schedule_autosave();
+                }
+            }
+        >
+            <PrefixField space=space value=prefix />
+            <label class="field">
+                <span>"Starts on"</span>
+                <input
+                    type="date"
+                    prop:value=move || typed.get().starts_on
+                    on:change=move |ev| if let Some(day) = complete_date(&ev) {
+                        change(&|next| next.starts_on.clone_from(&day));
+                    }
+                />
+            </label>
+            <label class="field">
+                <span>"Ends on"</span>
+                <input
+                    type="date"
+                    prop:value=move || typed.get().ends_on
+                    on:change=move |ev| if let Some(day) = complete_date(&ev) {
+                        change(&|next| next.ends_on.clone_from(&day));
+                    }
+                />
+            </label>
         </div>
     }
 }

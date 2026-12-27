@@ -5,8 +5,10 @@ use myctx_core::db::add_blob;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_types::{
-    BlobPutResult, ExternalKey, IMPORTED_OCR_VERSION, PaperlessDocId, SourceUuid, SpaceName,
+    BlobPutResult, ExternalKey, IMPORTED_OCR_VERSION, PaperlessDocId, RecordPrefix, RecordUuid,
+    SourceUuid, SpaceName, VersionUuid,
 };
+use sqlx::types::Uuid;
 
 use super::feed::{classify_email_status, resolve_email_statuses, truncate_preview_body};
 use super::import::{
@@ -108,9 +110,9 @@ impl SourceSyncEngine {
         })
     }
 
-    /// Import a single Paperless-ngx document into `context.documents` under `SET LOCAL ROLE <auth.db_role>`,
-    /// attaching a `vault.file_versions` row (`external_uri = "paperless:doc/<id>"`, plus optional inline PDF
-    /// bytes when `save_pdf == true`), optional `context.document_links` link, and auto-clearing any
+    /// Import a single Paperless-ngx document into `context.records` under `SET LOCAL ROLE <auth.db_role>`,
+    /// attaching a `context.record_versions` row (`external_uri = "paperless:doc/<id>"`, plus optional inline PDF
+    /// bytes when `save_pdf == true`), optional `context.record_links` link, and auto-clearing any
     /// dismissed triage row in `ingest.email_triage`.
     pub async fn import_paperless_document(
         &self,
@@ -120,12 +122,13 @@ impl SourceSyncEngine {
     ) -> Result<ImportPaperlessOutcome, AppError> {
         let ImportOptions {
             space,
+            prefix,
             title,
             tags,
             link,
             reason,
         } = req.options;
-        let common = CommonImportParams::new(auth, space, link, reason)?;
+        let common = CommonImportParams::new(auth, space, prefix, link, reason)?;
 
         let (source, pl_cfg, creds) = self
             .load_enabled_paperless_source(auth, req.source_id)
@@ -155,7 +158,6 @@ impl SourceSyncEngine {
             auth,
             &prepared.external_key,
             &common,
-            true,
             "document",
             None,
         )
@@ -170,7 +172,8 @@ impl SourceSyncEngine {
                 external_key: prepared.external_key,
                 external_uri: prepared.external_uri,
                 pdf_saved: false,
-                attachments_saved: 0,
+                file_ids: Vec::new(),
+                attachments_not_allowed: Vec::new(),
                 link_added: false,
             }),
             ImportPreflight::Existing { id, space, title } => {
@@ -197,15 +200,14 @@ impl SourceSyncEngine {
                     external_key: prepared.external_key,
                     external_uri: prepared.external_uri,
                     pdf_saved: false,
-                    attachments_saved: 0,
+                    file_ids: Vec::new(),
+                    attachments_not_allowed: Vec::new(),
                     link_added,
                 })
             }
-            ImportPreflight::ReadyToCreate { can_access_vault }
-            | ImportPreflight::ReadyToUpdate {
-                can_access_vault, ..
-            } => {
-                let (pdf, filename) = if can_access_vault && effective_save_pdf {
+            ImportPreflight::ReadyToCreate { can_add_files }
+            | ImportPreflight::ReadyToUpdate { can_add_files, .. } => {
+                let (pdf, filename) = if can_add_files && effective_save_pdf {
                     let downloaded = self
                         .paperless
                         .download_document_pdf(
@@ -229,6 +231,7 @@ impl SourceSyncEngine {
 
                 let payload = OnDemandPaperlessInsert {
                     target_space: common.target_space,
+                    prefix: common.prefix,
                     title: prepared.title,
                     body: prepared.body,
                     ocr: prepared.ocr,
@@ -237,7 +240,7 @@ impl SourceSyncEngine {
                     external_key: prepared.external_key,
                     external_uri: prepared.external_uri,
                     filename,
-                    can_access_vault,
+                    can_add_files,
                     pdf,
                     link: common.link_spec,
                 };
@@ -264,7 +267,7 @@ impl SourceSyncEngine {
                 }
 
                 if outcome.outcome == ImportEmailStatus::Created {
-                    self.wake_after_import(outcome.attachments_saved > 0);
+                    self.wake_after_import(!outcome.file_ids.is_empty());
                     self.record_audit(
                         &self.write_ctx(auth),
                         auth.db_role.as_str(),
@@ -277,7 +280,7 @@ impl SourceSyncEngine {
                             "space": outcome.space,
                             "doc_id": req.doc_id,
                             "pdf_saved": outcome.pdf_saved,
-                            "attachments_saved": outcome.attachments_saved,
+                            "attachments_saved": outcome.file_ids.len(),
                             "link_added": outcome.link_added,
                         }),
                     )
@@ -293,6 +296,7 @@ impl SourceSyncEngine {
 struct OnDemandPaperlessInsert {
     ocr: String,
     target_space: SpaceName,
+    prefix: RecordPrefix,
     title: String,
     body: String,
     tags: Vec<String>,
@@ -300,7 +304,7 @@ struct OnDemandPaperlessInsert {
     external_key: ExternalKey,
     external_uri: String,
     filename: String,
-    can_access_vault: bool,
+    can_add_files: bool,
     pdf: Option<BlobPutResult>,
     link: Option<ImportLink>,
 }
@@ -309,8 +313,13 @@ async fn insert_on_demand_paperless_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     payload: OnDemandPaperlessInsert,
 ) -> Result<ImportPaperlessOutcome, AppError> {
+    // Before the document, as in an upload. See `add_attachment_blobs`.
+    if let Some(pdf) = payload.pdf.as_ref().filter(|_| payload.can_add_files) {
+        add_blob(tx, pdf).await?;
+    }
     let meta = OnDemandDocumentMeta {
         target_space: &payload.target_space,
+        prefix: &payload.prefix,
         title: &payload.title,
         body: &payload.body,
         tags: &payload.tags,
@@ -330,7 +339,8 @@ async fn insert_on_demand_paperless_in_tx(
                 external_key: payload.external_key,
                 external_uri: payload.external_uri,
                 pdf_saved: false,
-                attachments_saved: 0,
+                file_ids: Vec::new(),
+                attachments_not_allowed: Vec::new(),
                 link_added: false,
             });
         }
@@ -348,53 +358,53 @@ async fn insert_on_demand_paperless_in_tx(
                 external_key: payload.external_key,
                 external_uri: payload.external_uri,
                 pdf_saved: false,
-                attachments_saved: 0,
+                file_ids: Vec::new(),
+                attachments_not_allowed: Vec::new(),
                 link_added,
             });
         }
         OnDemandDocumentUpsert::Created { id, space, title } => (id, space, title),
     };
 
-    let mut attachments_saved = 0u32;
+    let mut file_ids = Vec::new();
     let mut pdf_saved = false;
-    if payload.can_access_vault {
-        if let Some(pdf) = &payload.pdf {
-            add_blob(tx, pdf).await?;
-        }
+    if payload.can_add_files {
         let description = if payload.pdf.is_some() {
             "Paperless-ngx PDF copy"
         } else {
             "Paperless-ngx document reference"
         };
         let checksum = payload.pdf.as_ref().map(|pdf| pdf.sha256_hex.as_str());
-        let file: sqlx::types::Uuid = sqlx::query_scalar(
-            "SELECT vault.save_file($1, $2, 'application/pdf', $3, p_description => $4, p_external_uri => $5)",
+        let version = VersionUuid::now_v7();
+        let file: Uuid = sqlx::query_scalar(
+            "SELECT context.add_record('file', d.space, $2, $4, p_prefix => d.prefix, p_mime => 'application/pdf',
+                      p_checksum => $3, p_uri => $5, p_version => $6, p_attach_to => d.id)
+             FROM context.records d WHERE d.id = $1",
         )
         .bind(document_id.as_uuid())
         .bind(&payload.filename)
         .bind(checksum)
         .bind(description)
         .bind(&payload.external_uri)
+        .bind(version.as_uuid())
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
         // Page text belongs to stored contents, and a reference has none.
-        if let Some(checksum) = checksum
-            && !payload.ocr.is_empty()
-        {
+        if checksum.is_some() && !payload.ocr.is_empty() {
             sqlx::query(
-                "INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+                "INSERT INTO context.record_pages(version_id,record_id,extractor,page_no,body)
                  VALUES ($1,$2,$3,1,$4)",
             )
+            .bind(version.as_uuid())
             .bind(file)
-            .bind(checksum)
             .bind(IMPORTED_OCR_VERSION)
             .bind(payload.ocr)
             .execute(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?;
         }
-        attachments_saved = 1;
+        file_ids.push(RecordUuid::try_from(file).map_err(|err| AppError::Internal(err.into()))?);
         pdf_saved = payload.pdf.is_some();
     }
 
@@ -412,7 +422,12 @@ async fn insert_on_demand_paperless_in_tx(
         external_key: payload.external_key,
         external_uri: payload.external_uri,
         pdf_saved,
-        attachments_saved,
+        file_ids,
+        attachments_not_allowed: if payload.can_add_files {
+            Vec::new()
+        } else {
+            vec![payload.filename]
+        },
         link_added,
     })
 }

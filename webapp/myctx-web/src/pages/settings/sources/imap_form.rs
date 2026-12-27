@@ -503,7 +503,7 @@ pub(super) fn ImapSourceEditor(
                     <div class="flash" role="status">
                         <span class="flash-content">
                             <span class="flash-icon"><Icon name=IconName::Key size=IconSize::Sm /></span>
-                            <span>"Pre-filled by your AI agent. Enter your password to save."</span>
+                            <span>"Pre-filled by your assistant. Enter your password to save."</span>
                         </span>
                         <button
                             type="button"
@@ -729,7 +729,7 @@ pub(super) fn ImapSourceEditor(
                         <p class="security-note">
                             <span class="security-note-icon"><Icon name=IconName::Lock size=IconSize::Sm /></span>
                             <span>
-                                "Encrypted; hidden from AI agents. Read-only sync into "
+                                "Encrypted; hidden from assistants. Read-only sync into "
                                 <code>{target_space.into_inner()}</code>"."
                             </span>
                         </p>
@@ -1005,13 +1005,13 @@ pub(super) fn ImapSourceEditor(
                                         } else if only_matching.get() {
                                             view! {
                                                 <span class="hint">
-                                                    {format!("Imports matching emails every {}s.", poll_interval_raw.get())}
+                                                    {format!("Imports matching emails into your personal space every {}s.", poll_interval_raw.get())}
                                                 </span>
                                             }.into_any()
                                         } else {
                                             view! {
                                                 <span class="hint">
-                                                    {format!("Imports all new emails every {}s.", poll_interval_raw.get())}
+                                                    {format!("Imports all new emails into your personal space every {}s.", poll_interval_raw.get())}
                                                 </span>
                                             }.into_any()
                                         }

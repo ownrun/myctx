@@ -8,7 +8,12 @@ Dump PostgreSQL first, then copy files. Uploads can continue because myctx store
 
 ## 1. Back up
 
-Never run `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a backup. For hosts, [`backup.sh`](../../examples/integrations/restic/backup.sh) provides a shared `flock`.
+Never run `gc`, `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a backup. Otherwise the dump can name files that are gone before you copy them.
+
+- **Compose:** run `docker compose stop gc` before the backup and `docker compose start gc` after it. The clean-up then runs at once.
+- **Host:** [`backup.sh`](../../examples/integrations/restic/backup.sh) and [`myctx-gc.service`](../../examples/integrations/systemd/myctx-gc.service) wait for the same lock file. By default `backup.sh` stops if the clean-up is running. Set `LOCK_WAIT_SECS` to let it wait.
+
+A backup holds sensitive notes in [readable form](secrets.md#what-is-encrypted), so encrypt it.
 
 1. Create a private backup directory outside the checkout. Use the command for your deployment and wait for it to finish successfully before copying files.
 
@@ -47,7 +52,7 @@ Never run `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a b
    ```
 
 3. Mirror S3 prefixes append-only (never deletions) with dated `keys/` snapshots, or use a versioned repository.
-4. Store separately: private `age` identities (offline recovery key included), the [key for secrets](secrets.md#back-up-the-key), `MYCTX_SOURCES_KEY_FILE`, IdP/S3 credentials, and each encrypted store's highest issued generation ID.
+4. Store separately: private `age` identities (offline recovery key included), `MYCTX_SOURCES_KEY_FILE`, the [key for secret fields](secrets.md#back-up-the-key) while you keep a backup from before their removal, IdP/S3 credentials, and each encrypted store's highest issued generation ID.
 
    Also save the files there that hold passwords or tell myctx which keys to use:
 
@@ -68,7 +73,9 @@ Always restore as `context`, never as `postgres`. A backup can contain code that
 
 ### 2.1 Docker Compose
 
-Use a clean checkout of the same release, without `pgdata` or `myctx_state` volumes. In `examples/integrations/docker/`, restore `config.toml`, `.env`, `secrets/`, your edited `docker-compose.yml` and the overlays. User `65532` must own the key files that you use, such as `secrets/secrets_key`, with mode `0400` or `0600`.
+A restore brings back what was deleted after the backup. What was in the trash then goes for good again when its days are over.
+
+Use a clean checkout of the same release, without `pgdata` or `myctx_state` volumes. In `examples/integrations/docker/`, restore `config.toml`, `.env`, `secrets/`, your edited `docker-compose.yml` and the overlays. User `65532` must own the key files that you use, such as `secrets/sources_key`, with mode `0400` or `0600`.
 
 1. Start only PostgreSQL; do not migrate:
 
@@ -106,7 +113,7 @@ Use a clean checkout of the same release, without `pgdata` or `myctx_state` volu
    #   -e DATABASE_URL_FILE=/run/secrets/owner_url \
    #   myctx verify-blobs --all-stores
    docker compose run --rm myctx doctor
-   docker compose up -d --wait myctx worker
+   docker compose up -d --wait myctx worker gc
    ```
 
 5. Once myctx is running, [test access](#test-access).
@@ -131,8 +138,8 @@ Use a clean checkout of the same release, without `pgdata` or `myctx_state` volu
    )
    ```
 
-3. Restore local stores, `/etc/myctx/config.toml`, `/etc/myctx/env`, the systemd units, `secrets_key`, `sources_key`, and private `age` identities (`0400` or `0600`). Recreate `.tmp` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`. Run `sudo systemctl daemon-reload`.
-4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` (and `myctx verify-blobs --all-stores` for encrypted stores) as `context` and `myctx doctor` as `myctx_mcp`. After they pass, start `myctx.service` and `myctx-worker.service` and [test access](#test-access).
+3. Restore local stores, `/etc/myctx/config.toml`, `/etc/myctx/env`, the systemd units, `sources_key`, and private `age` identities (`0400` or `0600`). Recreate `.tmp` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`. Run `sudo systemctl daemon-reload`.
+4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` (and `myctx verify-blobs --all-stores` for encrypted stores) as `context` and `myctx doctor` as `myctx_mcp`. After they pass, start `myctx.service`, `myctx-worker.service` and `myctx-gc.timer` and [test access](#test-access).
 
 <a name="23-post-restore-checks"></a>
 <a name="post-restore-checks"></a>
@@ -146,7 +153,7 @@ Use a clean checkout of the same release, without `pgdata` or `myctx_state` volu
 
 ### 2.4 After starting myctx
 
-Sign in, download a known attachment and check that a shared note is visible to the intended recipient. Confirm that an unrelated account cannot read it.
+Sign in, download a known file and check that a shared note is visible to the intended recipient. Confirm that an unrelated account cannot read it.
 
 <a name="go-back-to-a-backup"></a>
 
@@ -154,7 +161,7 @@ Sign in, download a known attachment and check that a shared note is visible to 
 
 Use this when [undoing an upgrade](../operations.md#undo-an-upgrade) needs the backup from before it. **Everything saved since that backup is lost.** The steps keep the current database under another name until you drop it. Do not delete the Docker volumes, because `myctx_state` holds the uploaded files.
 
-1. Stop myctx and take a new backup.
+1. Stop myctx with its worker and `gc`, and take a new backup.
 2. Rename the database and create an empty one.
 
    ```sh
@@ -164,7 +171,7 @@ Use this when [undoing an upgrade](../operations.md#undo-an-upgrade) needs the b
      -c 'CREATE DATABASE context'
    ```
 
-3. Install the old version, or set `MYCTX_IMAGE` to it, and restore the `config.toml` that it used.
+3. Install the old version, or set `MYCTX_IMAGE` to it, and restore the `config.toml` and the other setup files that it used. For v0.1.10 that includes the [key for secret fields](secrets.md#back-up-the-key), and there is no `worker` and no `gc`.
 4. Prepare the empty database. `db roles-sql` of v0.1.10 and earlier creates only the roles, so the other commands are needed too. For semantic search, also run [`enable-vector.sql`](../../examples/integrations/docker/enable-vector.sql) as `postgres`.
 
    ```sh
@@ -182,5 +189,8 @@ Use this when [undoing an upgrade](../operations.md#undo-an-upgrade) needs the b
      -c 'ALTER DATABASE context OWNER TO context'
    ```
 
-5. Continue at step 2 of the restore for [Compose](#restore-docker-compose) or a [host](#restore-host-postgresql). Skip step 3, because the uploaded files are still in place.
+5. Continue at step 2 of the restore for [Compose](#restore-docker-compose) or a [host](#restore-host-postgresql). In step 3, the setup files are done already. The file stores depend on the clean-up:
+
+   - Neither `myctx gc` nor `myctx gc-blobs` has run since the backup: leave the stores alone. The uploaded files are still in place.
+   - One of them has run, for example the daily service `gc`: it may have deleted files that the backup needs. Copy those that are missing from the backup of the stores, and delete nothing there. For S3, restore the deleted objects from the mirror or the versions of the bucket.
 6. When everything works, run `DROP DATABASE context_undone` as `postgres`. It still holds the newer data.

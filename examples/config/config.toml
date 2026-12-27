@@ -5,7 +5,6 @@
 # External MCP-capable OAuth 2.1 Authorization Server + OIDC IdP mode (RFC 9728).
 # Secrets NEVER live in TOML. Pass runtime env vars (inline or `*_FILE`):
 #   MYCTX_DB_URL=postgresql:///context?host=/run/postgresql   # or MYCTX_DB_URL_FILE=...
-#   MYCTX_SECRETS_KEY_FILE=/etc/myctx/secrets_key       # only for secret fields, see docs/operations/secrets.md
 #   MYCTX_SOURCES_KEY_FILE=/etc/myctx/sources_key       # only when [sources] enabled = true
 #   RUST_LOG=info,myctx=info,sqlx=warn
 
@@ -13,6 +12,7 @@
 bind_addr = "127.0.0.1:8090"         # use "0.0.0.0:8090" inside Docker / Podman
 public_base_url = "https://ctx.example.com"
 public_tool_list = false             # list tools without sign-in (public demos and directories)
+trash_days = 30                      # how long deleted documents and files can be restored
 
 [server.origins]
 base = "bundled"                     # "bundled" | "none"

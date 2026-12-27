@@ -1,0 +1,185 @@
+//! Deleted records and versions, which only their owners reach in the console.
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
+use myctx_core::db::{DbPools, TxContext};
+use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
+use sqlx::{Postgres, Row, Transaction};
+use uuid::Uuid;
+
+use crate::circles::require_document_owner;
+use crate::sharing::with_attached;
+
+#[derive(Debug, Clone)]
+pub struct TrashEntry {
+    pub record_id: RecordUuid,
+    /// Missing if the whole record was deleted.
+    pub version_id: Option<VersionUuid>,
+    pub version: Option<i32>,
+    pub kind: RecordKind,
+    pub title: String,
+    pub space: SpaceName,
+    pub prefix: RecordPrefix,
+    pub deleted_at: Option<Timestamp>,
+    pub deleted_by: String,
+    pub purge_at: Timestamp,
+}
+
+/// What should be gone for good but is not, for example because the maintenance job does not run.
+#[derive(Debug, Clone)]
+pub struct OverdueTrash {
+    pub records: i64,
+    pub versions: i64,
+    pub since: Option<Timestamp>,
+}
+
+pub async fn list(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<(Vec<TrashEntry>, OverdueTrash), AppError> {
+    let entries = sqlx::query("SELECT * FROM context.my_trash()")
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?
+        .into_iter()
+        .map(|row| {
+            Ok(TrashEntry {
+                record_id: row.entity_uuid("record_id")?,
+                version_id: row.opt_entity_uuid("version_id")?,
+                version: row.get("version"),
+                kind: row.validated("kind")?,
+                title: row.get("title"),
+                space: row.validated("space")?,
+                prefix: row.validated("prefix")?,
+                deleted_at: row.opt_timestamp("deleted_at"),
+                deleted_by: row.get("deleted_by"),
+                purge_at: row.timestamp("purge_at"),
+            })
+        })
+        .collect::<Result<_, AppError>>()?;
+    let overdue = sqlx::query("SELECT * FROM context.my_overdue_trash()")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    let overdue = OverdueTrash {
+        records: overdue.get("records"),
+        versions: overdue.get("versions"),
+        since: overdue.opt_timestamp("since"),
+    };
+    Ok((entries, overdue))
+}
+
+/// Delete a record and the attached files that the caller names. Returns when they will be gone for good.
+pub async fn delete(
+    tx: &mut Transaction<'_, Postgres>,
+    id: RecordUuid,
+    expected_revision: i32,
+    days: u16,
+    also: &[(RecordUuid, i32)],
+) -> Result<Timestamp, AppError> {
+    require_document_owner(tx, id, "Only an owner can delete it.", None).await?;
+    let records = with_attached(tx, id, expected_revision, also).await?;
+    let mut purge_at = Timestamp::now();
+    for (id, revision) in records {
+        purge_at = move_to_trash(tx, id, revision, days, None).await?;
+    }
+    Ok(purge_at)
+}
+
+/// Delete one earlier version of a record. Returns when it will be gone for good.
+pub async fn delete_version(
+    tx: &mut Transaction<'_, Postgres>,
+    id: RecordUuid,
+    expected_revision: i32,
+    days: u16,
+    version: i32,
+) -> Result<Timestamp, AppError> {
+    require_document_owner(tx, id, "Only an owner can delete it.", None).await?;
+    let version: Uuid = sqlx::query_scalar(
+        "SELECT version_id FROM context.record_history WHERE record_id = $1 AND version = $2",
+    )
+    .bind(id.as_uuid())
+    .bind(version)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Version not found."))?;
+    move_to_trash(tx, id, expected_revision, days, Some(version)).await
+}
+
+async fn move_to_trash(
+    tx: &mut Transaction<'_, Postgres>,
+    id: RecordUuid,
+    expected_revision: i32,
+    days: u16,
+    version: Option<Uuid>,
+) -> Result<Timestamp, AppError> {
+    let row = sqlx::query("SELECT context.move_to_trash($1, $2, $3, $4) AS purge_at")
+        .bind(id.as_uuid())
+        .bind(expected_revision)
+        .bind(i32::from(days))
+        .bind(version)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|err| not_there(err, "There is no such earlier version."))?;
+    Ok(row.timestamp("purge_at"))
+}
+
+/// PostgreSQL refuses in the same way what is not there and what belongs to someone else.
+fn not_there(err: sqlx::Error, message: &'static str) -> AppError {
+    match AppError::from_sqlx(err) {
+        AppError::Tool {
+            code: ErrorCode::SpaceAccessDenied,
+            ..
+        } => AppError::tool(ErrorCode::NotFound, message),
+        other => other,
+    }
+}
+
+/// Restore a record, or one version, from the trash. Returns the revision of the record.
+pub async fn restore(
+    pools: &DbPools,
+    ctx: &TxContext,
+    id: RecordUuid,
+    version: Option<VersionUuid>,
+) -> Result<i32, AppError> {
+    let revision = pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar("SELECT context.restore_from_trash($1, $2)")
+                    .bind(id.as_uuid())
+                    .bind(version.map(VersionUuid::into_uuid))
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(|err| not_there(err, "It is not in your trash."))
+            })
+        })
+        .await?;
+    pools.wake_file_indexing();
+    Ok(revision)
+}
+
+/// Delete a record or version in the trash for good, if it has been there since the caller saw it with this
+/// `purge_at`. The contents go with the next `myctx gc`.
+pub async fn delete_now(
+    pools: &DbPools,
+    ctx: &TxContext,
+    id: RecordUuid,
+    version: Option<VersionUuid>,
+    purge_at: Timestamp,
+) -> Result<(), AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query("SELECT context.delete_now($1, $2, $3)")
+                    .bind(id.as_uuid())
+                    .bind(purge_at.to_sqlx())
+                    .bind(version.map(VersionUuid::into_uuid))
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(|err| not_there(err, "It is not in your trash."))?;
+                Ok(())
+            })
+        })
+        .await
+}

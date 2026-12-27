@@ -16,7 +16,11 @@ BEGIN
   CREATE TEMP TABLE cases (name text, good text[], bad text[]) ON COMMIT DROP;
   INSERT INTO cases VALUES
   ('line', ARRAY['', 'a', 'a b', 'Büro 東京'], same_text),
-  ('document_title', ARRAY['a', repeat('é', 300)], same_text || ARRAY['', repeat('é', 301)]),
+  ('record_title', ARRAY['a', repeat('é', 1024)], same_text || ARRAY['', repeat('é', 1025)]),
+  (
+    'record_prefix', ARRAY['', 'a', 'a/b c/é', repeat('é', 500)],
+    same_text || ARRAY['/', '/a', 'a/', 'a//b', 'a /b', 'a/ b', repeat('é', 501)]
+  ),
   ('display_name', ARRAY['', repeat('é', 120)], same_text || repeat('é', 121)),
   ('short_description', ARRAY['', repeat('é', 500)], same_text || repeat('é', 501)),
   ('audit_reason', ARRAY['a', repeat('é', 500)], same_text || ARRAY['', repeat('é', 501)]),
@@ -53,10 +57,6 @@ BEGIN
   ('agent_id', ARRAY[digest], bad_digest),
   ('generation_commitment', ARRAY[digest], bad_digest),
   (
-    'secret_field_key', ARRAY['a', ' a ', repeat('é', 128)],
-    ARRAY['', '  ', chr(160), E'a\nb', 'a' || chr(127), repeat('é', 129)]
-  ),
-  (
     'oidc_email',
     ARRAY[
       'a@example.com', 'A.b+c@Mail.Example.com', 'é@example.com', 'a@localhost', 'a@' || repeat('a', 63) || '.com',
@@ -71,14 +71,10 @@ BEGIN
     'mime_type', ARRAY['a/b', 'application/pdf', 'image/svg+xml', repeat('a', 126) || '/b'],
     ARRAY['', 'a', 'a/', '/b', 'a/b/c', 'A/b', 'a/b; c=d', ' a/b', 'a/b ', '.a/b', repeat('a', 127) || '/b']
   ),
-  (
-    'encrypted_value', ARRAY['v1:00000000000000aa:x-_9'],
-    ARRAY['', 'a', 'v1:00aa:x', 'v1:00000000000000aa:', 'v1:a password with spaces']
-  ),
-  ('entry_kind', ARRAY['file', 'field'], ARRAY[]::text[]),
+  ('record_kind', ARRAY['document', 'file'], ARRAY['', 'File', 'field']),
+  ('record_level', ARRAY['find', 'read', 'edit'], ARRAY['', 'Read', 'write']),
   ('acl_role', ARRAY['read', 'write', 'owner'], ARRAY['', 'Read', 'admin']),
   ('circle_access', ARRAY['read', 'write'], ARRAY['', 'Read', 'owner']),
-  ('approval_decision', ARRAY['pending', 'once', 'always'], ARRAY['', 'Once', 'never']),
   ('source_kind', ARRAY['imap', 'paperless'], ARRAY['', 'IMAP', 'webdav']),
   (
     'multipart_upload_status',
@@ -88,7 +84,7 @@ BEGIN
   ('auth_transaction_purpose', ARRAY['login', 'invite', 'link', 'reauth'], ARRAY['', 'Login', 'logout']),
   ('embedding_model_state', ARRAY['indexing', 'active', 'standby', 'retired'], ARRAY['', 'Active', 'purged']),
   ('quota_resource', ARRAY['documents', 'content_bytes', 'file_bytes', 'embedding_bytes'], ARRAY['', 'Documents', 'bytes']),
-  ('file_link_kind', ARRAY['download', 'secret', 'upload'], ARRAY['', 'Upload', 'draft']),
+  ('file_link_kind', ARRAY['download', 'upload'], ARRAY['', 'Upload', 'secret']),
   ('upload_outcome', ARRAY['published', 'multipart', 'exhausted'], ARRAY['', 'Published', 'open']),
   (
     'token_hash', ARRAY['\x' || repeat('00', 32)],

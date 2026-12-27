@@ -4,9 +4,8 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::{
-    AuditReason, DocumentUuid, ImapFolder, MAX_THREAD_IMPORT_MESSAGES, SourceUuid, SpaceName,
+    AuditReason, ImapFolder, MAX_THREAD_IMPORT_MESSAGES, RecordUuid, SourceUuid, SpaceName,
 };
-use myctx_wire::content::DocumentsQuery;
 use myctx_wire::sources::{
     EmailFeedHitView, EmailFeedPayload, EmailImportPayload, EmailImportStatusWire,
     EmailPreviewPayload, EmailThreadImportPayload, EmailThreadMemberView, EmailTriagePayload,
@@ -18,8 +17,8 @@ use super::model::{
     CustomImportInput, DEFAULT_PREVIEW_BODY_CHARS, FeedItemKey, FeedToast, FeedUndoEntry,
     apply_thread_import_result, build_custom_import_fields, chain_count,
     default_attachment_selection, dismiss_hit_on_server, email_preview_key, hit_doc_id, hit_key,
-    is_email_chain, member_preview_key, next_triage_candidate, paperless_preview_key,
-    recompute_thread_aggregate, resolve_cached_external_key,
+    is_email_chain, left_out_note, member_preview_key, next_triage_candidate,
+    paperless_preview_key, recompute_thread_aggregate, resolve_cached_external_key,
 };
 use super::state::FeedState;
 use crate::api::ApiClientError;
@@ -384,7 +383,7 @@ impl FeedState {
         self,
         key: &FeedItemKey,
         next_status: EmailImportStatusWire,
-        existing_doc: Option<DocumentUuid>,
+        existing_doc: Option<RecordUuid>,
         existing_space: Option<SpaceName>,
     ) {
         let key_owned = key.clone();
@@ -408,7 +407,7 @@ impl FeedState {
         key: &FeedItemKey,
         covered: &HashSet<FeedItemKey>,
         next_status: EmailImportStatusWire,
-        doc_id: DocumentUuid,
+        doc_id: RecordUuid,
         space: &SpaceName,
     ) {
         let key_owned = key.clone();
@@ -426,7 +425,7 @@ impl FeedState {
         parent_key: &FeedItemKey,
         m_key: &FeedItemKey,
         next_status: EmailImportStatusWire,
-        existing_doc: Option<DocumentUuid>,
+        existing_doc: Option<RecordUuid>,
         existing_space: Option<SpaceName>,
     ) {
         let parent_owned = parent_key.clone();
@@ -490,6 +489,7 @@ impl FeedState {
         let custom_tags_val = self.import_tags.get_untracked();
         let link_relation = self.link_relation.get_untracked();
         let link_note_val = self.link_note.get_untracked();
+        let prefix_val = self.import_prefix.get_untracked();
         let custom = match build_custom_import_fields(&CustomImportInput {
             target_space,
             base_title: &base_title,
@@ -499,6 +499,7 @@ impl FeedState {
             link_to_id: self.link_target_id.get_untracked(),
             link_relation,
             link_note_raw: &link_note_val,
+            prefix_raw: &prefix_val,
         }) {
             Ok(c) => c,
             Err(err) => {
@@ -561,6 +562,7 @@ impl FeedState {
                         let req = PaperlessImportPayload {
                             doc_id,
                             space: custom.space,
+                            prefix: custom.prefix,
                             title: custom.title,
                             tags: custom.tags,
                             save_pdf: pl_save_pdf,
@@ -592,6 +594,7 @@ impl FeedState {
                 let req = EmailThreadImportPayload {
                     messages,
                     space: custom.space,
+                    prefix: custom.prefix,
                     title: custom.title,
                     tags: custom.tags,
                     save_attachments: Some(true),
@@ -613,6 +616,7 @@ impl FeedState {
                             uid,
                             uidvalidity,
                             space: custom.space,
+                            prefix: custom.prefix,
                             title: custom.title,
                             tags: custom.tags,
                             save_attachments,
@@ -674,7 +678,7 @@ impl FeedState {
                         ImportEmailStatusWire::ArchivedSkip => {
                             format!("Previously archived in {}", out.space)
                         }
-                    };
+                    } + &left_out_note(&out.attachments_not_allowed);
                     self.set_toast(Some(FeedToast {
                         text: label,
                         undo_items: Vec::new(),
@@ -728,6 +732,7 @@ impl FeedState {
             uid: member.uid,
             uidvalidity: member.uidvalidity,
             space,
+            prefix: None,
             title: None,
             tags: Vec::new(),
             save_attachments: Some(true),
@@ -771,7 +776,7 @@ impl FeedState {
                         ImportEmailStatusWire::ArchivedSkip => {
                             format!("Previously archived in {}", out.space)
                         }
-                    };
+                    } + &left_out_note(&out.attachments_not_allowed);
                     self.set_toast(Some(FeedToast {
                         text: single_label,
                         undo_items: Vec::new(),
@@ -1216,6 +1221,7 @@ impl FeedState {
         spawn_local(async move {
             let mut done = 0usize;
             let mut failed = 0usize;
+            let mut left_out = Vec::new();
             let mut all_undo = Vec::new();
             for (idx, hit) in hits.into_iter().enumerate() {
                 let _ = self.set_batch_progress.try_set(format!(
@@ -1252,6 +1258,7 @@ impl FeedState {
                                 &PaperlessImportPayload {
                                     doc_id,
                                     space: target_sp.clone(),
+                                    prefix: None,
                                     title: None,
                                     tags: Vec::new(),
                                     save_pdf: None,
@@ -1282,6 +1289,7 @@ impl FeedState {
                                 &EmailThreadImportPayload {
                                     messages,
                                     space: target_sp.clone(),
+                                    prefix: None,
                                     title: None,
                                     tags: Vec::new(),
                                     save_attachments: Some(true),
@@ -1310,6 +1318,7 @@ impl FeedState {
                                     uid,
                                     uidvalidity,
                                     space: target_sp.clone(),
+                                    prefix: None,
                                     title: None,
                                     tags: Vec::new(),
                                     save_attachments: Some(true),
@@ -1331,6 +1340,7 @@ impl FeedState {
                     match res {
                         Ok(out) => {
                             done += 1;
+                            left_out.extend(out.attachments_not_allowed);
                             let st = if out.outcome == ImportEmailStatusWire::ArchivedSkip {
                                 EmailImportStatusWire::Archived
                             } else {
@@ -1411,7 +1421,7 @@ impl FeedState {
                 format!("{verb} {done} item(s); {failed} failed.")
             } else {
                 format!("{verb} {done} item(s).")
-            };
+            } + &left_out_note(&left_out);
             if !import_action && !all_undo.is_empty() {
                 self.set_toast(Some(FeedToast {
                     text: msg,
@@ -1425,54 +1435,6 @@ impl FeedState {
                     FlashMessage::ok(msg)
                 };
                 let _ = self.on_flash.try_run(flash);
-            }
-        });
-    }
-
-    pub(super) fn run_doc_search(self, q: String) {
-        let trimmed = q.trim().to_string();
-        if trimmed.is_empty() {
-            self.doc_search_gen.bump();
-            self.set_doc_search_results.set(Vec::new());
-            self.set_doc_search_loading.set(false);
-            self.set_doc_search_error.set(None);
-            return;
-        }
-        let Some(client) = self.api_store.try_get_value() else {
-            return;
-        };
-        let Some(alive_tok) = self.alive.token() else {
-            return;
-        };
-        let Some((seq, doc_gen_arc)) = self.doc_search_gen.next_token() else {
-            return;
-        };
-        self.set_doc_search_loading.set(true);
-        self.set_doc_search_error.set(None);
-        spawn_local(async move {
-            let query = DocumentsQuery {
-                q: Some(trimmed),
-                limit: Some(8),
-                ..DocumentsQuery::default()
-            };
-            let res = client.documents(&query).await;
-            if !alive_tok.load(Ordering::Acquire) || doc_gen_arc.load(Ordering::Acquire) != seq {
-                return;
-            }
-            let _ = self.set_doc_search_loading.try_set(false);
-            match res {
-                Ok(page) => {
-                    let _ = self.set_doc_search_error.try_set(None);
-                    let _ = self.set_doc_search_results.try_set(page.documents);
-                }
-                Err(err) => {
-                    if is_auth_redirect_error(&err) {
-                        let _ = self.on_auth_err.try_run(err);
-                    } else {
-                        let _ = self.set_doc_search_results.try_set(Vec::new());
-                        let _ = self.set_doc_search_error.try_set(Some(err.message));
-                    }
-                }
             }
         });
     }

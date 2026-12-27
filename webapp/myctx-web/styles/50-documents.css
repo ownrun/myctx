@@ -173,7 +173,6 @@
 
 /* Sortable Structured Document Table */
 .doc-table,
-.vault-kv-row + .vault-kv-row,
 .flush-list {
   border-top: 1px solid var(--border);
 }
@@ -194,14 +193,14 @@
 .doc-table-head,
 .doc-table-row {
   display: grid;
-  grid-template-columns: minmax(200px, 1fr) 84px 168px 44px 72px 76px;
+  grid-template-columns: minmax(200px, 1fr) 84px 168px 72px 76px;
   gap: 12px;
   align-items: center;
 }
 
 .doc-table-selecting .doc-table-head,
 .doc-table-selecting .doc-table-row {
-  grid-template-columns: 22px minmax(180px, 1fr) 84px 168px 44px 72px 76px;
+  grid-template-columns: 22px minmax(180px, 1fr) 84px 168px 72px 76px;
 }
 
 .doc-col-select {
@@ -339,7 +338,6 @@
 .doc-col-title,
 .doc-col-space,
 .doc-col-tags,
-.doc-col-ver,
 .doc-col-expiry,
 .doc-col-updated {
   min-width: 0;
@@ -359,23 +357,6 @@
   text-align: left;
   cursor: pointer;
 }
-
-.doc-match {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 4px 0 0;
-  border: none;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 12.5px;
-  cursor: pointer;
-}
-.doc-match span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.doc-match:hover { color: var(--fg); text-decoration: underline; }
 
 .doc-row-open-btn::after {
   content: '';
@@ -409,6 +390,9 @@
   white-space: nowrap;
 }
 
+/* On a phone the line below the title has it, with the space. */
+.doc-row-prefix { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+
 .doc-space-code {
   font-size: 11.5px;
   color: var(--muted);
@@ -436,7 +420,7 @@
 
 .doc-tag-token:hover, .doc-tag-token-active { background: var(--rail-active); color: var(--fg); }
 
-.doc-ver-text, .doc-updated-text, .feed-thread-date {
+.doc-updated-text, .feed-thread-date {
   font-size: 12px;
   color: var(--subtle);
   white-space: nowrap;
@@ -458,11 +442,11 @@
   .collection-canvas { padding: 20px 24px 72px; }
   .doc-table-head,
   .doc-table-row {
-    grid-template-columns: minmax(170px, 1fr) 74px minmax(110px, 148px) 38px 64px 70px; gap: 10px;
+    grid-template-columns: minmax(170px, 1fr) 74px minmax(110px, 148px) 64px 70px; gap: 10px;
   }
   .doc-table-selecting .doc-table-head,
   .doc-table-selecting .doc-table-row {
-    grid-template-columns: 22px minmax(150px, 1fr) 74px minmax(110px, 148px) 38px 64px 70px;
+    grid-template-columns: 22px minmax(150px, 1fr) 74px minmax(110px, 148px) 64px 70px;
   }
 }
 
@@ -471,7 +455,6 @@
   .doc-table-head,
   .doc-col-space,
   .doc-col-tags,
-  .doc-col-ver,
   .doc-col-expiry,
   .doc-col-updated {
     display: none;
@@ -497,6 +480,7 @@
   }
   .doc-table-selecting .doc-col-title, .doc-table-selecting .doc-mobile-meta { grid-column: 2; }
 
+  .doc-row-prefix { display: none; }
   .doc-row-title { white-space: normal; overflow-wrap: anywhere; }
   .doc-row-title-line { flex-wrap: wrap; gap: 5px 7px; }
   .doc-row-snippet {
@@ -567,6 +551,9 @@
   flex-direction: column;
   gap: 8px;
 }
+
+.reader-confirm-files { flex: 1 0 100%; }
+.reader-confirm-files .tick-list { margin: 4px 0 6px; }
 
 .reader-confirm-label {
   font-size: 13px;
@@ -1258,6 +1245,8 @@ input[type="text"].link-note-input {
 }
 
 .history-rev-quick {
+  display: flex;
+  gap: 12px;
   padding: 0 10px 8px;
 }
 
@@ -1302,6 +1291,7 @@ input[type="text"].link-note-input {
 }
 
 .reader-inline-flash { margin: 16px 28px 0; }
+.reader-inline-flash + .btn { margin: 12px 28px; }
 .reader-subview-measure .reader-inline-flash { margin: 0 0 16px; }
 
 .reader-archived-banner {
@@ -1463,6 +1453,11 @@ input[type="text"].reader-edit-title-input::placeholder {
   min-width: 0;
 }
 
+.reader-edit-properties { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 12px; }
+.reader-edit-properties > .field { flex: 0 0 150px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.reader-edit-properties > .field:first-child { flex: 1 1 260px; }
+.reader-edit-properties .hint { font-weight: 400; }
+
 .reader-edit-tag-chip {
   display: inline-flex;
   align-items: center;
@@ -1586,6 +1581,13 @@ textarea.reader-edit-textarea::placeholder {
   background: var(--danger-soft);
   border: 1px solid var(--danger-border);
   color: var(--danger);
+}
+
+.reader-status-pill-sensitive {
+  gap: 4px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-input);
+  color: var(--muted);
 }
 
 .reader-email-byline {

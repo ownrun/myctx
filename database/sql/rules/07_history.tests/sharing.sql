@@ -16,9 +16,9 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   INSERT INTO context.circles (name) VALUES ('au_circle'), ('au_other');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('au_circle', (ids->>'au_reader')::uuid, 'read');
-  INSERT INTO context.documents (space, title) VALUES ('au_owner', 'Shared') RETURNING id INTO doc;
-  INSERT INTO context.document_members (document_id, user_id, role) VALUES (doc, (ids->>'au_reader')::uuid, 'read');
-  INSERT INTO context.document_circles (document_id, circle, access) VALUES (doc, 'au_circle', 'read');
+  doc := context.add_record('document', 'au_owner', 'Shared');
+  INSERT INTO context.record_members (record_id, user_id, role) VALUES (doc, (ids->>'au_reader')::uuid, 'read');
+  INSERT INTO context.record_circles (record_id, circle, access) VALUES (doc, 'au_circle', 'read');
   RESET ROLE;
   SELECT max(id) INTO last_entry FROM context.audit_log;
 
@@ -33,18 +33,18 @@ BEGIN
       $q$UPDATE context.circle_members SET role = 'write' WHERE circle = 'au_circle' AND user_id = ($2->>'au_reader')::uuid$q$),
     ('remove from a circle', 'DELETE context.circle_members au_circle',
       $q$DELETE FROM context.circle_members WHERE circle = 'au_circle' AND user_id = ($2->>'au_reader')::uuid$q$),
-    ('share a document', 'INSERT context.document_members au_owner',
-      $q$INSERT INTO context.document_members (document_id, user_id, role) VALUES ($1, ($2->>'au_new')::uuid, 'read')$q$),
-    ('change a role on a document', 'UPDATE context.document_members au_owner',
-      $q$UPDATE context.document_members SET role = 'write' WHERE document_id = $1 AND user_id = ($2->>'au_reader')::uuid$q$),
-    ('remove from a document', 'DELETE context.document_members au_owner',
-      $q$DELETE FROM context.document_members WHERE document_id = $1 AND user_id = ($2->>'au_reader')::uuid$q$),
-    ('link a document', 'INSERT context.document_circles au_other',
-      $q$INSERT INTO context.document_circles (document_id, circle, access) VALUES ($1, 'au_other', 'read')$q$),
-    ('change a link', 'UPDATE context.document_circles au_circle',
-      $q$UPDATE context.document_circles SET access = 'write' WHERE document_id = $1 AND circle = 'au_circle'$q$),
-    ('unlink a document', 'DELETE context.document_circles au_circle',
-      $q$DELETE FROM context.document_circles WHERE document_id = $1 AND circle = 'au_circle'$q$)
+    ('share a document', 'INSERT context.record_members au_owner',
+      $q$INSERT INTO context.record_members (record_id, user_id, role) VALUES ($1, ($2->>'au_new')::uuid, 'read')$q$),
+    ('change a role on a document', 'UPDATE context.record_members au_owner',
+      $q$UPDATE context.record_members SET role = 'write' WHERE record_id = $1 AND user_id = ($2->>'au_reader')::uuid$q$),
+    ('remove from a document', 'DELETE context.record_members au_owner',
+      $q$DELETE FROM context.record_members WHERE record_id = $1 AND user_id = ($2->>'au_reader')::uuid$q$),
+    ('link a document', 'INSERT context.record_circles au_other',
+      $q$INSERT INTO context.record_circles (record_id, circle, access) VALUES ($1, 'au_other', 'read')$q$),
+    ('change a link', 'UPDATE context.record_circles au_circle',
+      $q$UPDATE context.record_circles SET access = 'write' WHERE record_id = $1 AND circle = 'au_circle'$q$),
+    ('unlink a document', 'DELETE context.record_circles au_circle',
+      $q$DELETE FROM context.record_circles WHERE record_id = $1 AND circle = 'au_circle'$q$)
   ) t(name, expected, query) LOOP
     BEGIN
       SET LOCAL ROLE myctx_user;
@@ -61,5 +61,23 @@ BEGIN
     END IF;
   END LOOP;
   IF problems <> '' THEN RAISE EXCEPTION 'FAIL: audit entries:%', problems; END IF;
+
+  -- The log gives a reason of its own only when the last owner leaves a circle, not when a record moves away.
+  SET LOCAL ROLE myctx_user;
+  UPDATE context.records SET space = 'au_other' WHERE id = doc;
+  UPDATE context.records SET space = 'au_owner' WHERE id = doc;
+  DELETE FROM context.record_circles WHERE record_id = doc;
+  INSERT INTO context.circle_members (circle, user_id, role) VALUES ('au_circle', (ids->>'au_new')::uuid, 'owner');
+  INSERT INTO context.record_circles (record_id, circle, access) VALUES (doc, 'au_circle', 'read');
+  RESET ROLE;
+  SELECT max(id) INTO last_entry FROM context.audit_log;
+  IF EXISTS (SELECT FROM context.audit_log WHERE change_reason IS NOT NULL) THEN RAISE EXCEPTION 'FAIL: an invented reason'; END IF;
+  SET LOCAL ROLE myctx_user;
+  DELETE FROM context.circle_members WHERE circle = 'au_circle' AND user_id = (ids->>'au_owner')::uuid;
+  RESET ROLE;
+  IF (SELECT array_agg(change_reason::text) FROM context.audit_log WHERE id > last_entry AND table_name = 'context.record_circles')
+    IS DISTINCT FROM ARRAY['Auto-detached after sole owner left circle'] THEN
+    RAISE EXCEPTION 'FAIL: no reason when the last owner left';
+  END IF;
 END $$;
 ROLLBACK;

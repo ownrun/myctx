@@ -1,35 +1,53 @@
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
-use myctx_files::download::find_contents;
-use myctx_files::{DirectUploadRequest, MintUploadRequest, UploadLinkTarget, store_direct_upload};
-use myctx_store::files::{UploadDocument, check_upload_document};
-use myctx_store::{FileSearch, browse_files, load_active_file_meta};
-use myctx_types::{
-    AuditReason, AuthScope, DocumentUuid, FileStorageKind, FileUuid, ShortDescription,
-    UploadFilename,
-};
+use myctx_store::approvals::read_approved;
+use myctx_store::files::{FileFilter, FileRow, FileSearch, RecordName, browse_files, load_file};
+use myctx_types::{AuthScope, RecordOrVersionUuid, RecordPrefix, SpaceName};
 use rmcp::model::{CallToolResult, ContentBlock};
 
-use super::{ToolDeps, json_success, require_scopes, ro_ctx};
+use super::downloads::download;
+use super::{ToolDeps, json_success, require_scopes, ro_ctx, rw_ctx};
 use crate::schema::files::{
-    ACCEPTED_UPLOAD_MIME_TYPES, CreateUploadLinkInput, CreateUploadLinkOutput, FileLinkInfo,
-    GetFileInput, GetFileOutput, INLINE_IMAGE_MIME_TYPES, ReplacingFileInfo, SearchFilesInput,
-    UploadFileInput, UploadFileOutput, decode_upload_content,
+    AttachedDocument, FileHit, GetFileInput, GetFileOutput, SearchFilesInput, SearchFilesOutput,
 };
-use crate::schema::{parse_opt_uuid, parse_uuid};
+use crate::schema::parse_uuid;
+
+/// A file can be found with either scope. PostgreSQL decides what the assistant sees of it.
+fn require_find_files(auth: &AuthUser) -> Result<(), AppError> {
+    if auth.scopes.has(AuthScope::VaultRead) {
+        return Ok(());
+    }
+    require_scopes(auth, &[AuthScope::ContextRead])
+}
+
+fn not_found() -> AppError {
+    AppError::tool(ErrorCode::NotFound, "File not found.")
+}
+
+fn attached_to(file: &mut FileRow) -> Vec<AttachedDocument> {
+    std::mem::take(&mut file.attached_to)
+        .into_iter()
+        .map(|RecordName { id, title, .. }| AttachedDocument {
+            document_id: id,
+            title,
+        })
+        .collect()
+}
 
 pub async fn search_files(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: SearchFilesInput,
 ) -> Result<CallToolResult, AppError> {
-    require_scopes(auth, &[AuthScope::VaultRead])?;
+    require_find_files(auth)?;
     let search = FileSearch::new(
         input.query,
-        input.kind,
-        input.space,
+        FileFilter {
+            kind: input.kind,
+            space: SpaceName::try_optional(input.space.as_deref())?.map(SpaceName::into_inner),
+            prefix: input.prefix.map(RecordPrefix::try_new).transpose()?,
+            ..FileFilter::default()
+        },
         input.cursor,
         input.limit.unwrap_or(10),
     )
@@ -40,21 +58,20 @@ pub async fn search_files(
             Box::pin(browse_files(tx, search))
         })
         .await?;
-    let files: Vec<_> = page
-        .files
-        .into_iter()
-        .map(|hit| {
-            let f = hit.file;
-            serde_json::json!({
-                "file_id": f.id, "document_id": f.document_id, "space": hit.space, "title": hit.title,
-                "filename": f.filename, "mime_type": f.mime_type, "description": f.description,
-                "size_bytes": f.size_bytes(), "created_at": f.created_at,
-                "storage": f.storage(),
-                "page": hit.page, "excerpt": hit.excerpt,
+    json_success(&SearchFilesOutput {
+        files: page
+            .files
+            .into_iter()
+            .map(|mut hit| FileHit {
+                file_id: hit.file.id,
+                attached_to: attached_to(&mut hit.file),
+                file: hit.file.into(),
+                page: hit.page,
+                excerpt: hit.excerpt,
             })
-        })
-        .collect();
-    json_success(&serde_json::json!({"files": files, "next_cursor": page.next_cursor}))
+            .collect(),
+        next_cursor: page.next_cursor,
+    })
 }
 
 pub async fn get_file(
@@ -62,244 +79,60 @@ pub async fn get_file(
     auth: &AuthUser,
     input: GetFileInput,
 ) -> Result<CallToolResult, AppError> {
-    require_scopes(auth, &[AuthScope::VaultRead])?;
-    let file_id = parse_uuid(&input.file_id, "file_id")?;
-    let want_inline = input.inline_image.unwrap_or(false);
-
+    require_find_files(auth)?;
+    let id: RecordOrVersionUuid = parse_uuid(&input.file_id, "file_id")?;
+    let version = input.version;
     let ctx = ro_ctx(deps, auth);
-
-    let meta = deps
+    let found = deps
         .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move {
-                load_active_file_meta(
-                    tx,
-                    file_id,
-                    Some("Your account does not have vault access to read files."),
-                )
-                .await?
-                .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "File not found."))
+        .with_user_tx(&ctx, move |tx| Box::pin(load_file(tx, id, version)))
+        .await?;
+    let found = if found.as_ref().is_some_and(|file| file.contents.is_some()) {
+        found
+    } else {
+        let ctx = rw_ctx(deps, auth, "Read an approved file".to_string());
+        deps.pools
+            .with_user_tx(&ctx, move |tx| {
+                Box::pin(async move {
+                    // An assistant that can only find a file does not see which file an earlier version is of.
+                    let Some(approved) = read_approved(tx, id, version).await? else {
+                        return Ok(found);
+                    };
+                    // For a document this ends in an error, so that the log does not say that somebody read it.
+                    let file = load_file(tx, approved.record_id.into(), None)
+                        .await?
+                        .ok_or_else(not_found)?;
+                    Ok(Some(FileRow {
+                        filename: approved.title.clone(),
+                        contents: Some(approved.into()),
+                        ..file
+                    }))
+                })
             })
-        })
-        .await?;
-
-    let storage = meta.raw.storage();
-    let size_bytes = meta.raw.size_bytes();
-
-    let base = deps.config.server.public_base_url_trimmed();
-    let (token, download_expires_at) = match storage {
-        FileStorageKind::Blob => {
-            let (tok, exp) = myctx_files::FileLinks::new(&deps.pools, &deps.config.files)
-                .mint_download(
-                    file_id,
-                    auth.user_id,
-                    auth.db_role.clone(),
-                    auth.actor.clone(),
-                    auth.scopes.clone(),
-                    None,
-                )
-                .await?;
-            (Some(tok), Some(exp))
-        }
-        FileStorageKind::External => (None, None),
+            .await?
     };
+    let mut file = found.ok_or_else(not_found)?;
 
-    let mut inline_block: Option<ContentBlock> = None;
-    let mut skipped_reason: Option<&'static str> = None;
-
-    if want_inline {
-        let max_bytes = deps.config.files.max_inline_image_bytes;
-        if !deps.config.files.allow_inline_images {
-            skipped_reason = Some("disabled_by_config");
-        } else if !INLINE_IMAGE_MIME_TYPES.contains(&meta.raw.mime_type.as_str()) {
-            skipped_reason = Some("mime_not_inlineable");
-        } else if size_bytes.is_some_and(|sz| sz > max_bytes as u64) {
-            skipped_reason = Some("exceeds_inline_image_limit");
-        } else {
-            let bytes_opt = match find_contents(&deps.pools, &deps.blobs, &ctx, file_id).await? {
-                Some(contents) => {
-                    let bytes = contents.read_all(max_bytes as u64).await?;
-                    if bytes.is_none() {
-                        skipped_reason = Some("exceeds_inline_image_limit");
-                    }
-                    bytes
-                }
-                None => {
-                    skipped_reason = Some("external_uri_only");
-                    None
-                }
-            };
-
-            if let Some(bytes) = bytes_opt {
-                let encoded = BASE64_STANDARD.encode(&bytes);
-                inline_block = Some(ContentBlock::image(encoded, meta.raw.mime_type.clone()));
-            }
+    let (download, image) = match &file.contents {
+        Some(contents) => {
+            let inline_image = input.inline_image.unwrap_or(false);
+            let (download, image) =
+                download(deps, auth, &ctx, file.id, contents, inline_image).await?;
+            (Some(download), image)
         }
-    }
-
+        None => (None, None),
+    };
     let output = GetFileOutput {
-        file: FileLinkInfo {
-            id: meta.raw.id,
-            document_id: meta.raw.document_id,
-            filename: meta.raw.filename,
-            description: meta.raw.description,
-            mime_type: meta.raw.mime_type,
-            storage,
-            size_bytes,
-            checksum: meta.raw.checksum,
-            external_uri: meta.raw.external_uri,
-            created_by: meta.raw.created_by,
-            created_at: meta.raw.created_at,
-        },
-        space: meta.space.into_inner(),
-        document_title: meta.document_title,
-        document_archived: meta.document_archived,
-        download_url: token.as_ref().map(|_| format!("{base}/f/{file_id}")),
-        raw_download_url: token.as_ref().map(|_| format!("{base}/f/raw")),
-        raw_download_header: token.map(|tok| format!("Authorization: Bearer {tok}")),
-        download_expires_at,
-        inline_image_included: inline_block.is_some(),
-        inline_image_skipped_reason: skipped_reason,
-    };
-
-    let json_text = serde_json::to_string(&output).map_err(|e| AppError::Internal(e.into()))?;
-    let mut blocks = vec![ContentBlock::text(json_text)];
-    if let Some(img) = inline_block {
-        blocks.push(img);
-    }
-    Ok(CallToolResult::success(blocks))
-}
-
-pub async fn create_upload_link(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    input: CreateUploadLinkInput,
-) -> Result<CallToolResult, AppError> {
-    require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
-    let description = ShortDescription::try_new(input.description.unwrap_or_default())?;
-    let reason = match AuditReason::try_optional(input.reason.as_deref())? {
-        Some(reason) => AuditReason::try_new(reason.as_str())?,
-        None => AuditReason::try_new("mobile file upload")?,
-    };
-    let document_id: DocumentUuid = parse_uuid(&input.document_id, "document_id")?;
-    let replace_file_id: Option<FileUuid> =
-        parse_opt_uuid(input.replace_file_id.as_deref(), "replace_file_id")?;
-
-    let ctx = ro_ctx(deps, auth);
-
-    let UploadDocument {
-        space,
-        title: document_title,
-        replacing,
-    } = check_upload_document(&deps.pools, &ctx, document_id, replace_file_id).await?;
-    let replacing_file = replacing.map(|file| ReplacingFileInfo {
         id: file.id,
-        filename: file.filename,
-        mime_type: file.mime_type,
-    });
-
-    let (token, expires_at) = myctx_files::FileLinks::new(&deps.pools, &deps.config.files)
-        .mint_upload(MintUploadRequest {
-            document_id,
-            document_title: document_title.clone().unwrap_or_default(),
-            space: space.clone(),
-            user_id: auth.user_id,
-            db_role: auth.db_role.clone(),
-            actor: auth.actor.clone(),
-            scopes: auth.scopes.clone(),
-            description,
-            target: match replace_file_id {
-                Some(file_id) => UploadLinkTarget::ReplaceExisting { file_id },
-                None => UploadLinkTarget::AttachNew,
-            },
-            reason: Some(reason),
-        })
-        .await?;
-
-    let output = CreateUploadLinkOutput {
-        upload_url: format!("{}/u/{token}", deps.config.server.public_base_url_trimmed()),
-        raw_upload_url: format!(
-            "{}/u/{token}/raw",
-            deps.config.server.public_base_url_trimmed()
-        ),
-        expires_at,
-        ttl_secs: deps.config.files.upload_ttl.as_secs(),
-        document_id,
-        document_title,
-        space: space.into_inner(),
-        replacing_file,
-        max_bytes: deps.config.files.max_blob_bytes,
-        accepted_types: ACCEPTED_UPLOAD_MIME_TYPES,
+        attached_to: attached_to(&mut file),
+        file: file.into(),
+        download,
     };
-
-    json_success(&output)
-}
-
-pub async fn upload_file(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    input: UploadFileInput,
-) -> Result<CallToolResult, AppError> {
-    require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
-    let document_id: DocumentUuid = parse_uuid(&input.document_id, "document_id")?;
-    let replace_file_id: Option<FileUuid> =
-        parse_opt_uuid(input.replace_file_id.as_deref(), "replace_file_id")?;
-    let filename = UploadFilename::try_new(&input.filename)?.into_inner();
-    let reason = AuditReason::try_new(&input.reason)?.into_inner();
-
-    let description =
-        ShortDescription::try_new(input.description.unwrap_or_default())?.into_inner();
-
-    let mime_type = input
-        .mime_type
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-
-    let max_blob_usize = usize::try_from(deps.config.files.max_blob_bytes).unwrap_or(usize::MAX);
-    let max_direct_bytes = deps
-        .config
-        .files
-        .max_direct_upload_bytes
-        .min(max_blob_usize);
-
-    let (bytes, is_text) = decode_upload_content(
-        input.content_text.as_deref(),
-        input.content_base64.as_deref(),
-        max_direct_bytes,
-    )?;
-
-    let req = DirectUploadRequest {
-        document_id,
-        filename,
-        bytes,
-        mime_type,
-        is_text,
-        description,
-        replace_file_id,
-        reason,
-    };
-    let uploaded =
-        store_direct_upload(&deps.pools, &deps.blobs, &deps.config.files, auth, req).await?;
-
-    let output = UploadFileOutput {
-        file: FileLinkInfo {
-            id: uploaded.file_id,
-            document_id: uploaded.document_id,
-            filename: uploaded.filename,
-            description: uploaded.description,
-            mime_type: uploaded.mime_type,
-            storage: uploaded.storage,
-            size_bytes: Some(uploaded.size_bytes),
-            checksum: uploaded.checksum.into_inner(),
-            external_uri: None,
-            created_by: uploaded.created_by,
-            created_at: uploaded.created_at,
-        },
-        space: uploaded.space.into_inner(),
-        replaced_file_id: uploaded.replaced_file_id,
-    };
-
-    json_success(&output)
+    let json_text = serde_json::to_string(&output).map_err(|e| AppError::Internal(e.into()))?;
+    Ok(CallToolResult::success(
+        [Some(ContentBlock::text(json_text)), image]
+            .into_iter()
+            .flatten()
+            .collect(),
+    ))
 }

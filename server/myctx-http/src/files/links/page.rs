@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use jiff::{SignedDuration, Timestamp};
 use myctx_core::error::AppError;
-use myctx_files::{UploadLinkTarget, UploadState, format_bytes};
+use myctx_files::{UploadPlace, UploadState, format_bytes};
 use myctx_oauth::generate_random_token;
 use myctx_types::ShortDescription;
 
@@ -20,6 +20,7 @@ pub struct UploadPageRenderParams<'a> {
     pub max_label: &'a str,
     pub format_hint: &'a str,
     pub replace_notice: &'a str,
+    pub description_attr: &'a str,
     pub escaped_tok: &'a str,
     pub accept_attr: &'a str,
     pub script_nonce: &'a str,
@@ -36,6 +37,7 @@ pub fn render_upload_page(params: &UploadPageRenderParams<'_>) -> String {
         .replace("{{MAX_LABEL}}", params.max_label)
         .replace("{{FORMAT_HINT}}", params.format_hint)
         .replace("{{REPLACE_NOTICE}}", params.replace_notice)
+        .replace("{{DESCRIPTION_ATTR}}", params.description_attr)
         .replace("{{ESCAPED_TOK}}", params.escaped_tok)
         .replace("{{ACCEPT_ATTR}}", params.accept_attr)
         .replace(
@@ -75,7 +77,7 @@ pub async fn get_upload_page(
             return html_error_page(
                 StatusCode::GONE,
                 "Already uploaded",
-                "This upload is complete. Ask your assistant for a new link to attach another file.",
+                "This upload is complete. Ask your assistant for a new link to add another file.",
             );
         }
         UploadState::Multipart => {
@@ -95,14 +97,14 @@ pub async fn get_upload_page(
         UploadState::Idle { .. } | UploadState::InFlight { .. } => {}
     }
 
-    // Check access again before rendering, without including document metadata in the page.
+    // Check access again before rendering, without naming the document or file in the page.
     match state.preflight_upload_link(&cap).await {
         Ok(_) => {}
         Err(AppError::NotFound(_)) => {
             return html_error_page(
                 StatusCode::NOT_FOUND,
-                "Document unavailable",
-                "The target document is archived or no longer accessible.",
+                "Upload no longer possible",
+                "The document or file for this upload is archived or no longer accessible.",
             );
         }
         Err(err) => return upload_error_response(err),
@@ -118,11 +120,13 @@ pub async fn get_upload_page(
 
     let escaped_tok = escape_html(&tok);
 
-    let replace_notice = match cap.target {
-        UploadLinkTarget::ReplaceExisting { .. } => {
-            r#"<div class="notice">Replacing an existing attachment (the previous file stays archived).</div>"#
-        }
-        UploadLinkTarget::AttachNew => "",
+    // A new version keeps the description of the file.
+    let (replace_notice, description_attr) = match cap.place {
+        UploadPlace::Replace { .. } => (
+            r#"<div class="notice">This adds a new version of an existing file. The previous one stays in its history.</div>"#,
+            " hidden",
+        ),
+        UploadPlace::New { .. } => ("", ""),
     };
 
     let (accept_attr, format_hint) = if multipart_enabled && !strict_mime {
@@ -139,6 +143,7 @@ pub async fn get_upload_page(
         max_label: &max_label,
         format_hint,
         replace_notice,
+        description_attr,
         escaped_tok: &escaped_tok,
         accept_attr,
         script_nonce: &script_nonce,

@@ -1,7 +1,5 @@
-use std::time::Duration;
-
 use leptos::prelude::*;
-use myctx_types::DocumentUuid;
+use myctx_types::RecordKind;
 use myctx_wire::Timestamp;
 use myctx_wire::sources::{
     EmailFeedHitView, EmailImportStatusWire, GetEmailOutcomeView, PaperlessPreviewOutcomeView,
@@ -9,12 +7,12 @@ use myctx_wire::sources::{
 
 use super::model::{extract_sender_display, format_thread_member_date, member_preview_key};
 use super::state::FeedState;
+use crate::components::{PickedRecord, PrefixField, RecordPicker, parse_prefix};
 use crate::routes::{ConsoleRoute, FlashMessage, LinkRelationPreset};
 use crate::ui::{
-    DocPickerOption, DocumentSearchPicker, DropdownAlign, DropdownMenu, DropdownOption,
-    DropdownSize, DropdownVariant, FlashError, FlushRadioRow, Icon, IconName, IconSize,
-    MarkdownBodyView, QuietCheckbox, SectionHead, format_bytes, format_email_date_ts,
-    format_relative_past_ts, format_ts_iso,
+    DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError,
+    FlushRadioRow, Icon, IconName, IconSize, MarkdownBodyView, QuietCheckbox, SectionHead,
+    format_bytes, format_email_date_ts, format_place, format_relative_past_ts, format_ts_iso,
 };
 
 #[component]
@@ -31,22 +29,6 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
             })
             .collect::<Vec<_>>()
     });
-    let picker_options = Signal::derive(move || {
-        state
-            .doc_search_results
-            .get()
-            .into_iter()
-            .map(|d| DocPickerOption {
-                id: d.id,
-                title: d.title,
-                meta: d.space.into_inner(),
-                badge: None,
-                disabled: false,
-            })
-            .collect::<Vec<_>>()
-    });
-    let show_picker_dropdown = Signal::derive(move || !state.doc_search_q.get().trim().is_empty());
-
     view! {
         <form
             class="flush-form feed-customize-form"
@@ -90,6 +72,11 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                         on:input=move |ev| state.set_import_tags.set(event_target_value(&ev))
                     />
                 </div>
+                <PrefixField
+                    space=Signal::derive(move || Some(state.import_space.get()))
+                    value=state.import_prefix
+                    disabled=state.mutating
+                />
             </div>
             <div class="field">
                 <label>"Link to document"</label>
@@ -110,12 +97,6 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                         on:click=move |_| {
                                             state.set_link_target_id.set(None);
                                             state.set_link_target_label.set(None);
-                                            state.doc_search_timer.clear();
-                                            state.doc_search_gen.bump();
-                                            state.set_doc_search_q.set(String::new());
-                                            state.set_doc_search_results.set(Vec::new());
-                                            state.set_doc_search_loading.set(false);
-                                            state.set_doc_search_error.set(None);
                                         }
                                     >
                                         "Clear"
@@ -152,48 +133,19 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                         .into_any()
                     }
                     None => view! {
-                        <DocumentSearchPicker
-                            query=state.doc_search_q
-                            options=picker_options
-                            loading=state.doc_search_loading
-                            error=state.doc_search_error
+                        <RecordPicker
+                            api=state.api_store.get_value()
+                            kind=RecordKind::Document
                             disabled=state.mutating
-                            show_dropdown=show_picker_dropdown
                             placeholder="Search documents to link..."
                             aria_label="Search documents to link"
-                            listbox_label="Document link results"
-                            on_input=Callback::new(move |next_q: String| {
-                                state.set_doc_search_q.set(next_q.clone());
-                                state.doc_search_timer.clear();
-                                if next_q.trim().is_empty() {
-                                    state.doc_search_gen.bump();
-                                    state.set_doc_search_results.set(Vec::new());
-                                    state.set_doc_search_loading.set(false);
-                                    state.set_doc_search_error.set(None);
-                                    return;
-                                }
-                                state.doc_search_timer.schedule(Duration::from_millis(200), move || {
-                                    state.run_doc_search(next_q);
-                                });
+                            on_pick=Callback::new(move |picked: PickedRecord| {
+                                state.set_link_target_id.set(Some(picked.id));
+                                state
+                                    .set_link_target_label
+                                    .set(Some(format!("{} ({})", picked.title, picked.place)));
                             })
-                            on_select=Callback::new(move |id: DocumentUuid| {
-                                let label = state
-                                    .doc_search_results
-                                    .with_untracked(|docs| {
-                                        docs.iter()
-                                            .find(|d| d.id == id)
-                                            .map(|d| format!("{} ({})", d.title, d.space))
-                                    })
-                                    .unwrap_or_else(|| id.to_string());
-                                state.set_link_target_id.set(Some(id));
-                                state.set_link_target_label.set(Some(label));
-                                state.doc_search_timer.clear();
-                                state.doc_search_gen.bump();
-                                state.set_doc_search_q.set(String::new());
-                                state.set_doc_search_results.set(Vec::new());
-                                state.set_doc_search_loading.set(false);
-                                state.set_doc_search_error.set(None);
-                            })
+                            on_auth_err=state.on_auth_err
                         />
                     }
                     .into_any(),
@@ -213,7 +165,10 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                     class="btn btn-primary btn-sm"
                     disabled=move || state.mutating.get()
                 >
-                    {move || format!("Import to {}", state.import_space.get())}
+                    {move || {
+                        let prefix = parse_prefix(&state.import_prefix.get()).unwrap_or_default();
+                        format!("Import to {}", format_place(&state.import_space.get(), &prefix))
+                    }}
                 </button>
             </div>
         </form>
@@ -318,7 +273,7 @@ pub(super) fn PaperlessPreviewBody(
                         disabled=state.mutating
                         on_select=Callback::new(move |()| state.set_paperless_save_pdf.set(true))
                     >
-                        "Also save PDF copy to vault"
+                        "Also save the PDF as a file"
                     </FlushRadioRow>
                 </div>
             </section>

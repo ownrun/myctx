@@ -7,19 +7,19 @@ use super::model::{
 
 fn ver_row(version: i32) -> anyhow::Result<ContentVersionSummary> {
     Ok(ContentVersionSummary {
+        version_id: myctx_types::VersionUuid::now_v7(),
         version,
         changed_at: Timestamp::UNIX_EPOCH,
         changed_by: "alice".to_string(),
         actor_app: None,
         change_reason: None,
         changed_fields: Vec::new(),
-        space: myctx_types::SpaceName::try_new("alice")?,
         title: "Policy".to_string(),
         tags: Vec::new(),
         starts_on: None,
         ends_on: None,
-        archived_at: None,
         body_chars: 120,
+        contents: None,
     })
 }
 

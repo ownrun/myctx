@@ -22,6 +22,16 @@ $$;
 GRANT EXECUTE ON FUNCTION context.lock_sync_source(uuid, timestamp with time zone, text, bigint, bigint)
 TO myctx_user;
 
+-- Whether a mail was imported before. The background sync asks this, also about the trash, so that it does not
+-- bring back what a person deleted. An import that a person asks for may do that.
+CREATE FUNCTION context.mail_is_known(p_key text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT NOT context.is_assistant() AND context.has_scope('sources:write') AND EXISTS (
+    SELECT FROM context.records r WHERE r.external_key = p_key
+      AND context._account_record_access(r.id, context._acting_enabled_user_id()) >= 1)
+$$;
+GRANT EXECUTE ON FUNCTION context.mail_is_known(text) TO myctx_user;
+
 -- The scheduler has to find work before it knows the person. It gets no names, settings or
 -- passwords. The revision shows it whether a source changed before it was loaded.
 CREATE FUNCTION ingest.sources_to_sync() RETURNS TABLE (

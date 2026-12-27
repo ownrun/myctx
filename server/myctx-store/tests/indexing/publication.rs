@@ -5,13 +5,13 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
 use myctx_config::EmbeddingBackend;
-use myctx_database_tests::enroll_embeddings;
+use myctx_database_tests::{begin_role_tx, enroll_embeddings};
 use myctx_store::embeddings::{model_identity, run_indexer};
-use myctx_types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
+use myctx_types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, UserId};
 use serde_json::{Value, json};
-use sqlx::Executor as _;
+use sqlx::{Executor as _, PgPool};
 use tokio::net::TcpListener;
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 
 use super::StoreFixture;
@@ -52,7 +52,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
         }),
     );
 
-    let original = insert_document(env, "Original").await?;
+    let original = env.add_document("Original", "").await?;
     let (_shutdown, stop) = watch::channel(false);
     let worker = run_indexer(
         [("default".parse()?, backend)].into(),
@@ -65,7 +65,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
         // unchanged so only the lease distinguishes these two attempts.
         let db = &env.ephemeral_admin_pool;
         let old: Uuid = sqlx::query_scalar(
-            "UPDATE context.embedding_work SET ready_at='-infinity' WHERE document_id=$1 RETURNING lease",
+            "UPDATE context.embedding_work SET ready_at='-infinity' WHERE record_id=$1 RETURNING lease",
         )
         .bind(original)
         .fetch_one(db)
@@ -82,19 +82,18 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
         let mut link_tx = env.begin_vault_tx().await?;
         // The same worker must finish its first pass before it can publish
         // a second document. This prevents a premature negative assertion.
-        let marker = insert_document(env, "Marker").await?;
+        let marker = env.add_document("Marker", "").await?;
         // A link to another system has no contents, only a name.
         let link: Uuid = sqlx::query_scalar(
-            "SELECT vault.save_file($1,'lease.pdf','application/pdf',NULL,p_external_uri=>'paperless:doc/1')",
+            "SELECT context.add_record('file',context.acting_user(),'lease.pdf',p_mime=>'application/pdf',p_uri=>'paperless:doc/1')",
         )
-        .bind(marker)
         .fetch_one(&mut *link_tx)
         .await?;
         link_tx.commit().await?;
         resume.notify_one();
         while !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT FROM context.document_embeddings WHERE document_id=$1)
-                AND EXISTS (SELECT FROM context.target_embeddings WHERE file_id=$2)",
+            "SELECT EXISTS (SELECT FROM context.record_chunks WHERE record_id=$1)
+                AND EXISTS (SELECT FROM context.record_chunks WHERE record_id=$2)",
         )
         .bind(marker)
         .bind(link)
@@ -104,8 +103,8 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         let (lease, published): (Uuid, bool) = sqlx::query_as(
-            "SELECT lease, EXISTS (SELECT FROM context.document_embeddings WHERE document_id=$1)
-             FROM context.embedding_work WHERE document_id=$1",
+            "SELECT lease, EXISTS (SELECT FROM context.record_chunks WHERE record_id=$1)
+             FROM context.embedding_work WHERE record_id=$1",
         )
         .bind(original)
         .fetch_one(db)
@@ -126,16 +125,113 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
     }
 }
 
-pub async fn insert_document(env: &StoreFixture, title: &str) -> Result<Uuid> {
-    let mut tx = env.begin_vault_tx().await?;
-    let doc = sqlx::query_scalar(
-        "INSERT INTO context.documents(space,title) VALUES (context.acting_user(),$1) RETURNING id",
+/// Sensitive texts go only to a model on the same server, also if a record becomes sensitive while the model works.
+pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
+    let db = &env.ephemeral_admin_pool;
+    enroll_embeddings(db, env.alice_id.as_uuid()).await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let backend = EmbeddingBackend::OpenAiCompatible {
+        endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
+        trusted_local: local,
+        model: "fixture".into(),
+        dimensions: 3,
+        token_file: None,
+    };
+    let secret = env.add_document("Diary", "hidden").await?;
+    let secret_file = env.add_file("diary.pdf", &["hidden page"]).await?;
+    set_sensitive(db, env.alice_id, "Diary").await?;
+    set_sensitive(db, env.alice_id, "diary.pdf").await?;
+    let late = env.add_document("Late", "text").await?;
+    let late_file = env.add_file("Late.pdf", &["late page"]).await?;
+    let plain = env.add_document("Plain", "text").await?;
+    let plain_file = env.add_file("plain.pdf", &["plain page"]).await?;
+
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new().route(
+        "/embeddings",
+        post({
+            let (sent, db, alice) = (sent.clone(), db.clone(), env.alice_id);
+            move |Json(body): Json<Value>| async move {
+                let text = body["input"][0].as_str().unwrap_or_default().to_owned();
+                if let Some(title) = text.lines().next().filter(|t| t.starts_with("Late")) {
+                    set_sensitive(&db, alice, title)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                sent.lock().await.push(text);
+                Ok::<_, String>(Json(json!({"data":[{"index":0,"embedding":[1,0,0]}]})))
+            }
+        }),
+    );
+    let (_shutdown, stop) = watch::channel(false);
+    let worker = run_indexer(
+        [("default".parse()?, backend)].into(),
+        env.pools.clone(),
+        stop,
+    );
+    let finished = async {
+        // The queue is empty before the worker starts too, but then nothing is indexed yet.
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM context.record_chunks) AND NOT EXISTS (SELECT FROM context.embedding_work)",
+        )
+        .fetch_one(db)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        result = tokio::time::timeout(Duration::from_secs(60), finished) => {
+            result.context("the queue did not become empty")??;
+        }
+        () = worker => anyhow::bail!("indexer stopped early"),
+        result = axum::serve(listener, app).into_future() => {
+            result?;
+            anyhow::bail!("fixture encoder stopped")
+        }
+    }
+
+    let indexed: Vec<(Uuid, i32)> = sqlx::query_as(
+        "SELECT record_id, page_no FROM context.record_chunks ORDER BY record_id, page_no",
+    )
+    .fetch_all(db)
+    .await?;
+    let expected = if local {
+        vec![
+            (secret, 0),
+            (secret_file, 0),
+            (secret_file, 1),
+            (late, 0),
+            (late_file, 0),
+            (late_file, 1),
+            (plain, 0),
+            (plain_file, 0),
+            (plain_file, 1),
+        ]
+    } else {
+        vec![(plain, 0), (plain_file, 0), (plain_file, 1)]
+    };
+    assert_eq!(indexed, expected);
+    let sent = sent.lock().await;
+    assert_eq!(
+        sent.iter()
+            .any(|text| text.contains("hidden") || text.contains("iary")),
+        local
+    );
+    assert_eq!(sent.iter().any(|text| text.contains("late page")), local);
+    Ok(())
+}
+
+async fn set_sensitive(db: &PgPool, user: UserId, title: &str) -> Result<()> {
+    let mut tx = begin_role_tx(db, "myctx_user", user).await?;
+    sqlx::query(
+        "SELECT context.set_sensitive(id, revision, true) FROM context.records WHERE title = $1 AND NOT sensitive",
     )
     .bind(title)
-    .fetch_one(&mut *tx)
+    .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
-    Ok(doc)
+    Ok(tx.commit().await?)
 }
 
 // Hold the replacement's publication transaction open. A competing poll
@@ -161,7 +257,7 @@ async fn check_publication_lock(
     assert!(locked);
     let poll = || {
         sqlx::query_scalar::<_, Uuid>(
-            "SELECT lease FROM context.embedding_work WHERE document_id=$1 FOR UPDATE SKIP LOCKED",
+            "SELECT lease FROM context.embedding_work WHERE record_id=$1 FOR UPDATE SKIP LOCKED",
         )
         .bind(doc)
     };

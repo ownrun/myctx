@@ -1,7 +1,7 @@
 -- Pin the order and match types of the keyword ranking. No title or
 -- attachment in this fixture matches the query.
 BEGIN;
-\ir ../../helpers/files.sql
+\ir ../../helpers/records.sql
 \ir ../../helpers/blob.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
 SET LOCAL track_functions = 'all';
@@ -9,22 +9,13 @@ INSERT INTO context.users (username) VALUES ('rank_owner');
 SELECT set_config('myctx.user_id', context.resolve_user_id('rank_owner')::text, true);
 SET LOCAL ROLE myctx_user;
 SELECT set_config('myctx.scopes', 'console:full', true);
-INSERT INTO context.documents (space, title, body, tags)
-SELECT
-  'rank_owner',
-  'Memo ' || n,
-  body,
-  ARRAY['selected']
+SELECT context.add_record('document', 'rank_owner', 'Memo ' || n, body, p_tags => ARRAY['selected'])
 FROM unnest(ARRAY[
   'repo review', 'review of the repo', 'repo review draft',
   'repo only', 'review', 'repo review', 'outside the query', 'zircon'
 ]) WITH ORDINALITY f (body, n
 );
-INSERT INTO context.documents (space, title, body)
-SELECT
-  'rank_owner',
-  'Extra ' || n,
-  'zirconn recording'
+SELECT context.add_record('document', 'rank_owner', 'Extra ' || n, 'zirconn recording')
 FROM generate_series(1, 128) n;
 
 DO $$
@@ -37,11 +28,11 @@ DECLARE
     selected uuid;
     before_checks bigint;
     before_batches bigint;
-    scalar_check regprocedure := 'context.my_document_access(uuid)'::regprocedure;
-    batch_check regprocedure := 'context._search_access()'::regprocedure;
+    scalar_check regprocedure := 'context.my_record_access(uuid)'::regprocedure;
+    batch_check regprocedure := 'context.my_records()'::regprocedure;
 BEGIN
     IF has_function_privilege('context._expand_readable(text,uuid[])','EXECUTE')
-       OR has_function_privilege('context._rank_keywords(text,integer,uuid[],uuid[])','EXECUTE')
+       OR has_function_privilege('context._rank_keywords(text,integer,uuid[],uuid[],uuid[])','EXECUTE')
        THEN RAISE EXCEPTION 'Untrusted callers can provide a readable set'; END IF;
 
     FOR q,expected IN VALUES
@@ -56,10 +47,9 @@ BEGIN
         ('noresults',NULL)
     LOOP
         FOREACH n IN ARRAY ARRAY[1,10] LOOP
-            SELECT array_agg(substr(title,6)||' '||match_kind ORDER BY ordinality) INTO actual
-            FROM context.keyword_window(q,NULL,ARRAY['selected'],false,n,NULL,false,false,
-                NULL,NULL,true,1,false,'relevance') WITH ORDINALITY
-            JOIN context.documents ON id=doc_id;
+            SELECT array_agg(substr(title,6)||' '||match_type ORDER BY ordinality) INTO actual
+            FROM context.search_records(q,p_tags=>ARRAY['selected'],p_limit=>n) WITH ORDINALITY
+            JOIN context.records ON id=record_id;
             IF actual IS DISTINCT FROM expected[:n] THEN
                 RAISE EXCEPTION 'Rank mismatch for % at %: % vs %',q,n,actual,expected;
             END IF;
@@ -67,17 +57,16 @@ BEGIN
     END LOOP;
 
     -- Exact spelling outside the tag filter suppresses typo expansion.
-    IF EXISTS (SELECT FROM context.keyword_window('zirconn',NULL,ARRAY['selected'],false,10,
-        NULL,false,false,NULL,NULL,true,1,true,'relevance'))
+    IF EXISTS (SELECT FROM context.search_records('zirconn',p_tags=>ARRAY['selected']))
     THEN RAISE EXCEPTION 'Tag filter changed the visible vocabulary'; END IF;
 
-    SELECT id INTO STRICT selected FROM context.documents WHERE body='zircon';
+    SELECT record_id INTO STRICT selected FROM context.record_texts WHERE body='zircon';
     SET LOCAL myctx.scopes='context:read';
     SELECT id INTO STRICT aid FROM context.observe_agent(
         '{"client_id":"rank","issuer":"https://example.test","subject":"reader"}',
         extract(epoch FROM now())::bigint+600);
     SET LOCAL myctx.scopes='console:full';
-    IF NOT vault.set_agent_access(aid,0,true,false,ARRAY[selected],'{}')
+    IF NOT context.set_agent_access(aid,0,true,'read','find',ARRAY[selected],'{}')
         THEN RAISE EXCEPTION 'Selection failed'; END IF;
     PERFORM set_config('myctx.agent_id',aid,true);
     SET LOCAL myctx.scopes='context:read';
@@ -85,8 +74,7 @@ BEGIN
     before_batches := coalesce(pg_stat_get_xact_function_calls(batch_check),0);
     -- The same spelling in unselected documents cannot suppress a visible
     -- typo correction. Neither word may cause a per-document grant check.
-    IF ARRAY(SELECT doc_id FROM context.keyword_window('zirconn recording',NULL,NULL,false,10,
-        NULL,false,false,NULL,NULL,true,1,true,'relevance') WHERE match_kind='fuzzy')
+    IF ARRAY(SELECT record_id FROM context.search_records('zirconn recording') WHERE match_type='fuzzy')
         IS DISTINCT FROM ARRAY[selected] THEN RAISE EXCEPTION 'Wrong agent vocabulary'; END IF;
     IF coalesce(pg_stat_get_xact_function_calls(scalar_check),0) <> before_checks
        OR coalesce(pg_stat_get_xact_function_calls(batch_check),0) <> before_batches+1
@@ -103,54 +91,43 @@ RESET ROLE;
 SELECT set_config('myctx.agent_id', '', true);
 SELECT set_config('myctx.scopes', 'console:full', true);
 SET LOCAL ROLE myctx_user;
-INSERT INTO context.documents (space, title, body) VALUES ('rank_owner', 'Index fixture', 'zx');
+SELECT context.add_record('document', 'rank_owner', 'Index fixture', 'zx');
 RESET ROLE;
-ANALYZE context.documents;
+ANALYZE context.records, context.record_texts;
 SET LOCAL ROLE myctx_user;
 SET LOCAL plan_cache_mode = force_custom_plan;
 SET LOCAL enable_seqscan = off;
 SET LOCAL jit = off;
 DO $$
 DECLARE
-    idx regclass := 'context.idx_documents_search_tsv'::regclass;
+    idx regclass := 'context.record_texts_search'::regclass;
     initial bigint := pg_stat_get_xact_tuples_returned(idx);
 BEGIN
-    IF (SELECT count(*) FROM context.keyword_window('zx',NULL,NULL,false,10,NULL,false,false,
-            NULL,NULL,false,1,true,'relevance'))<>1 OR pg_stat_get_xact_tuples_returned(idx)<=initial
+    IF (SELECT count(*) FROM context.search_records('zx'))<>1 OR pg_stat_get_xact_tuples_returned(idx)<=initial
         THEN RAISE EXCEPTION 'Ranking failed to probe the full-text index'; END IF;
 END;
 $$;
 
--- Ordinary name and description matches do not depend on a page hit.
--- Neither a page edit nor a rename has to change the document version.
+-- A match on a name does not depend on a page hit. The excerpt is read after the search, so a page that changed
+-- meanwhile gives none.
 DO $$
 DECLARE
-    parent uuid;
     fid uuid;
-    hints jsonb;
-    evidence jsonb;
+    hit record;
 BEGIN
-    SET LOCAL ROLE myctx_user;
-    SET LOCAL myctx.scopes='console:full';
-    INSERT INTO context.documents(space,title) VALUES ('rank_owner','Attachment') RETURNING id INTO parent;
-    fid := vault.save_file(parent, 'Résumé.pdf', 'application/pdf', pg_temp.blob('sample'));
-    INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-        SELECT id,checksum,1,1,'resume text' FROM pg_temp.files WHERE id=fid;
-    SELECT w.evidence INTO STRICT hints FROM context.keyword_window('"resume"',NULL,NULL,false,
-        10,NULL,false,false,NULL,NULL,true,1,false,'relevance') w WHERE w.doc_id=parent;
-    IF hints->0->>'page' IS DISTINCT FROM '1' THEN RAISE EXCEPTION 'Missing initial page'; END IF;
+    fid := context.add_record('file', 'rank_owner', 'Résumé.pdf', p_mime=>'application/pdf', p_checksum=>pg_temp.blob('sample'));
+    PERFORM pg_temp.page(fid, 1, 'resume text');
+    SELECT * INTO STRICT hit FROM context.search_records('"resume"');
+    IF (hit.record_id,hit.page,hit.can_read) IS DISTINCT FROM (fid,1,true) THEN RAISE EXCEPTION 'Missing initial page: %',hit; END IF;
+    IF context.page_match(fid,hit.extractor,hit.page,'"resume"') IS DISTINCT FROM 'resume text' THEN RAISE EXCEPTION 'Missing excerpt'; END IF;
     RESET ROLE;
-    UPDATE vault.file_pages SET body='different text' WHERE file_id=fid;
+    UPDATE context.record_pages SET body='different text' WHERE record_id=fid;
     SET LOCAL ROLE myctx_user;
-    evidence := context.keyword_evidence(parent,hints,'"resume"',1);
-    IF evidence->0->>'filename' IS DISTINCT FROM 'Résumé.pdf' OR evidence->0 ?| ARRAY['page','excerpt']
-        THEN RAISE EXCEPTION 'Stale passage obscured the filename match'; END IF;
-
-    SELECT w.evidence INTO STRICT hints FROM context.keyword_window('resume',NULL,NULL,false,
-        10,NULL,false,false,NULL,NULL,true,1,true,'relevance') w WHERE w.doc_id=parent;
-    PERFORM vault.save_file(parent,'other.pdf','application/pdf',pg_temp.blob('sample'),p_replaces=>fid);
-    IF context.keyword_evidence(parent,hints,'resume',1) IS NOT NULL
-        THEN RAISE EXCEPTION 'A replaced version still matched'; END IF;
+    IF context.page_match(fid,hit.extractor,hit.page,'"resume"') IS NOT NULL THEN RAISE EXCEPTION 'Stale excerpt'; END IF;
+    SELECT * INTO STRICT hit FROM context.search_records('"resume"');
+    IF hit.record_id IS DISTINCT FROM fid OR hit.page IS NOT NULL THEN RAISE EXCEPTION 'Page obscured the name match: %',hit; END IF;
+    PERFORM pg_temp.replace_file(fid, 'application/pdf', pg_temp.blob('other'));
+    IF EXISTS (SELECT FROM context.search_records('different')) THEN RAISE EXCEPTION 'A replaced version still matched'; END IF;
 END;
 $$;
 ROLLBACK;

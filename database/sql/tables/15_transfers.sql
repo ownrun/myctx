@@ -5,8 +5,12 @@ CREATE TABLE mcp.blob_uploads (
   file_id uuid DEFAULT uuidv7() NOT NULL UNIQUE,
   user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
   actor text NOT NULL CHECK (btrim(actor) <> ''),
-  document_id uuid NOT NULL,
+  -- The document to attach the file to, and the version it replaces. Both can be empty.
+  document_id uuid,
   replace_file_id uuid,
+  -- Empty for the personal space, whose name can change before the upload ends.
+  space context.space_name,
+  prefix context.record_prefix DEFAULT '' NOT NULL,
   capability_token_hash context.token_hash,
   store_name context.store_name NOT NULL,
   store_id uuid NOT NULL,
@@ -39,7 +43,7 @@ CREATE TABLE mcp.blob_uploads (
   updated_at timestamptz DEFAULT now() NOT NULL,
   expires_at timestamptz NOT NULL,
   agent_id context.agent_id,
-  is_secret boolean DEFAULT FALSE NOT NULL,
+  sensitive boolean DEFAULT FALSE NOT NULL,
   declaration_digest bytea,
   CONSTRAINT blob_uploads_check CHECK (part_size_bytes = (chunks_per_part::bigint * 1048576)),
   CONSTRAINT blob_uploads_check1 CHECK (total_parts = ((total_size_bytes - 1) / part_size_bytes + 1)::integer),
@@ -109,20 +113,20 @@ CREATE TABLE mcp.file_links (
   digest context.token_hash PRIMARY KEY,
   owner_id uuid NOT NULL REFERENCES context.users (id) ON DELETE CASCADE,
   kind context.file_link_kind NOT NULL,
-  target_id uuid NOT NULL,
+  -- A version to download or to replace, or a document to attach a new file to. Empty for a file on its own.
+  target_id uuid,
   payload jsonb NOT NULL,
   issued_at timestamptz NOT NULL,
   expires_at timestamptz NOT NULL,
-  activation bytea,
   failures smallint DEFAULT 0 NOT NULL CHECK (failures >= 0),
   outcome context.upload_outcome,
   attempt uuid UNIQUE,
   lease_until timestamptz,
   CONSTRAINT file_links_check CHECK (expires_at > issued_at),
-  CONSTRAINT file_links_check1 CHECK (kind = 'download' AND octet_length(activation) = 32 OR activation IS NULL),
   CONSTRAINT file_links_check2 CHECK (outcome IS NULL OR kind = 'upload' AND attempt IS NULL),
   CONSTRAINT file_links_check3 CHECK ((attempt IS NULL) = (lease_until IS NULL)),
-  CONSTRAINT file_links_check4 CHECK (attempt IS NULL OR kind = 'upload')
+  CONSTRAINT file_links_check4 CHECK (attempt IS NULL OR kind = 'upload'),
+  CONSTRAINT file_links_target CHECK (target_id IS NOT NULL OR kind = 'upload')
 );
 CREATE INDEX file_links_owner ON mcp.file_links (owner_id, issued_at);
 CREATE INDEX file_links_expiry ON mcp.file_links (expires_at);

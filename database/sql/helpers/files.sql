@@ -1,18 +1,19 @@
 -- All versions of all files that the caller can see, as one list. Only tests need it.
 CREATE TEMP VIEW files WITH (security_invoker = true) AS
 SELECT
-  f.id,
-  f.entry_id,
-  e.document_id,
-  f.revision,
-  f.filename,
-  f.description,
-  f.mime_type,
-  f.external_uri,
-  f.size_bytes,
-  f.checksum,
-  f.created_by,
-  e.is_secret,
-  coalesce(f.replaced_at, e.archived_at) AS archived_at
-FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id;
+  v.id,
+  v.record_id,
+  l.from_id AS document_id,
+  v.version,
+  v.title AS filename,
+  v.mime_type,
+  v.external_uri,
+  v.size_bytes,
+  v.checksum,
+  v.created_by,
+  r.sensitive,
+  coalesce(v.replaced_at, r.archived_at) AS archived_at
+FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
+LEFT JOIN context.record_links l ON l.to_id = r.id AND l.relation = 'attachment'
+WHERE r.kind = 'file';
 GRANT SELECT ON files TO myctx_user;

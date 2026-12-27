@@ -7,9 +7,9 @@ use myctx_config::{FilesConfig, S3StoreConfig};
 use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    BlobId, DocumentUuid, EffectiveScopes, FileUuid, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES,
-    LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES, LCB2_RECORD_OVERHEAD_BYTES,
-    MultipartUploadStatus, Sha256Hex, StoreId, StoreName, TokenHash, UploadUuid, UserId, Username,
+    BlobId, EffectiveScopes, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
+    LCB2_MAX_PLAINTEXT_BYTES, LCB2_RECORD_OVERHEAD_BYTES, MultipartUploadStatus, RecordUuid,
+    Sha256Hex, StoreId, StoreName, TokenHash, UploadUuid, UserId, Username, VersionUuid,
     lcb2_ciphertext_len,
 };
 use sqlx::Row as _;
@@ -17,6 +17,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::security::format_bytes;
+use crate::upload::UploadPlace;
 
 /// Maximum number of candidate rows processed per sweeper category in a single pass.
 pub const SWEEPER_BATCH_LIMIT: i64 = 100;
@@ -150,13 +151,15 @@ pub async fn extend_fenced_lease_on_pool(
 /// Authenticated caller identity for resumable multipart upload operations.
 ///
 /// Reused by both `/u/{tok}/multipart/*` (`myctx-files`) and
-/// `/api/content/documents/{id}/files/multipart/*` (`myctx-http`).
+/// `/api/content/files/multipart/*` (`myctx-http`).
 #[derive(Debug, Clone)]
 pub struct MultipartCaller {
     pub user_id: UserId,
     pub username: Username,
     pub actor: String,
     pub scopes: EffectiveScopes,
+    /// The app that asked. An approval can hold for this sign-in only.
+    pub client: Option<secrecy::SecretString>,
     pub capability_token_hash: Option<TokenHash>,
 }
 
@@ -170,14 +173,12 @@ impl MultipartCaller {
 /// Input parameters for initiating a resumable S3 multipart upload session (`POST .../multipart/init`).
 #[derive(Debug, Clone)]
 pub struct MultipartInitInput {
-    pub document_id: DocumentUuid,
+    pub place: UploadPlace,
     pub filename: String,
     pub description: String,
     pub declared_mime_type: Option<String>,
     pub total_size_bytes: u64,
     pub expected_sha256: Option<Sha256Hex>,
-    pub is_secret: bool,
-    pub replace_file_id: Option<FileUuid>,
     pub reason: String,
 }
 
@@ -185,8 +186,9 @@ pub struct MultipartInitInput {
 #[derive(Debug, Clone)]
 pub struct MultipartInitResponse {
     pub upload_id: UploadUuid,
-    pub file_id: FileUuid,
-    pub document_id: DocumentUuid,
+    /// The version that the upload will become.
+    pub version_id: VersionUuid,
+    pub document_id: Option<RecordUuid>,
     pub store_name: StoreName,
     pub filename: String,
     pub total_size_bytes: u64,
@@ -216,8 +218,9 @@ pub struct MultipartPartResponse {
 #[derive(Debug, Clone)]
 pub struct MultipartStatusResponse {
     pub upload_id: UploadUuid,
-    pub file_id: FileUuid,
-    pub document_id: DocumentUuid,
+    /// The version that the upload will become.
+    pub version_id: VersionUuid,
+    pub document_id: Option<RecordUuid>,
     pub store_name: StoreName,
     pub filename: String,
     pub status: MultipartUploadStatus,
@@ -376,10 +379,12 @@ pub fn compute_multipart_framing(
 /// Lightweight ownership & routing projection loaded before taking row locks.
 pub struct SessionAccessRow {
     pub user_id: UserId,
-    pub document_id: DocumentUuid,
+    pub place: UploadPlace,
     pub capability_token_hash: Option<TokenHash>,
     pub status: MultipartUploadStatus,
     pub is_expired: bool,
+    /// Its version exists, also if the server stopped before it noted that in `status`.
+    pub is_published: bool,
 }
 
 /// Verified S3 store runtime tuple returned by `resolve_verified_session_store`.
@@ -393,12 +398,10 @@ pub struct VerifiedSessionStore {
 /// Full `mcp.blob_uploads` row loaded for state transitions & part processing.
 pub struct UploadSessionRow {
     pub id: UploadUuid,
-    pub file_id: FileUuid,
+    pub file_id: VersionUuid,
     pub user_id: UserId,
     pub actor: String,
-    pub document_id: DocumentUuid,
-    pub is_secret: bool,
-    pub replace_file_id: Option<FileUuid>,
+    pub place: UploadPlace,
     pub capability_token_hash: Option<TokenHash>,
     pub store_name: StoreName,
     pub store_id: StoreId,
@@ -490,10 +493,6 @@ pub enum ProducerError {
 }
 
 pub enum CompletePhaseAction {
-    AlreadyPublished {
-        file_id: FileUuid,
-        replace_file_id: Option<FileUuid>,
-    },
     RunS3Complete {
         session: Box<UploadSessionRow>,
         s3_store: Arc<S3EncryptedBlobStore>,
@@ -519,9 +518,7 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
         file_id: row.entity_uuid("file_id")?,
         user_id: row.entity_uuid("user_id")?,
         actor: row.get("actor"),
-        document_id: row.entity_uuid("document_id")?,
-        is_secret: row.get("is_secret"),
-        replace_file_id: row.opt_entity_uuid("replace_file_id")?,
+        place: parse_place(row)?,
         capability_token_hash: row
             .try_get::<Option<[u8; 32]>, _>("capability_token_hash")?
             .map(TokenHash::from),
@@ -558,9 +555,22 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
     })
 }
 
+/// Where an upload in parts goes, from its row.
+pub fn parse_place(row: &sqlx::postgres::PgRow) -> Result<UploadPlace, AppError> {
+    Ok(match row.opt_entity_uuid("replace_file_id")? {
+        Some(version) => UploadPlace::Replace { version },
+        None => UploadPlace::New {
+            space: row.opt_validated("space")?,
+            prefix: row.validated("prefix")?,
+            sensitive: row.get("sensitive"),
+            attach_to: row.opt_entity_uuid("document_id")?,
+        },
+    })
+}
+
 pub async fn acquire_upload_advisory_lock(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    file_id: FileUuid,
+    file_id: VersionUuid,
 ) -> Result<(), AppError> {
     sqlx::query(
         "SELECT pg_advisory_xact_lock(
@@ -623,10 +633,11 @@ pub fn map_s3_upload_part_error(err: S3Error) -> AppError {
     }
 }
 
-/// Classify whether a `commit_staged_upload_with_file_id` error is a definite business rejection
+/// Classify whether a `commit_staged_upload` error is a definite business rejection
 /// (safe to transition `object_committed -> abort_requested` under advisory lock after verifying
 /// `mcp.check_file_published == false`) vs an uncertain/transient DB error (MUST preserve
-/// `object_committed` and NEVER delete the S3 object!).
+/// `object_committed` and NEVER delete the S3 object!). An approval that ended is not definite: the person can give
+/// another one before the session expires.
 pub fn is_definite_business_rejection(err: &AppError) -> bool {
     match err {
         AppError::Validation(_)
@@ -642,7 +653,10 @@ pub fn is_definite_business_rejection(err: &AppError) -> bool {
         | AppError::Upload { .. } => true,
         AppError::Tool { code, .. } => !matches!(
             code,
-            ErrorCode::QueryTimeout | ErrorCode::LockTimeout | ErrorCode::InternalError
+            ErrorCode::QueryTimeout
+                | ErrorCode::LockTimeout
+                | ErrorCode::InternalError
+                | ErrorCode::ApprovalRequired
         ),
         AppError::TooManyRequests(_)
         | AppError::BadGateway(_)

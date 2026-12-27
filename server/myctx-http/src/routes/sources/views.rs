@@ -2,6 +2,7 @@ use myctx_sources::sync::{
     EmailFeedHit, EmailFeedOutcome, EmailFeedSourceStatus, EmailThreadMember, GetEmailOutcome,
     ImportEmailOutcome, ImportEmailThreadOutcome, ImportPaperlessOutcome, PaperlessPreviewOutcome,
 };
+use myctx_types::RecordUuid;
 use myctx_wire::sources::{
     EmailAttachmentMetaView, EmailFeedCountsView, EmailFeedHitView, EmailFeedResponse,
     EmailFeedSourceStatusView, EmailThreadMemberView, GetEmailOutcomeView, ImportEmailOutcomeView,
@@ -153,6 +154,10 @@ pub fn paperless_view(row: PaperlessPreviewOutcome) -> PaperlessPreviewOutcomeVi
     }
 }
 
+fn saved_count(files: &[RecordUuid]) -> u32 {
+    u32::try_from(files.len()).unwrap_or(u32::MAX)
+}
+
 pub fn imported_email_view(row: ImportEmailOutcome) -> ImportEmailOutcomeView {
     ImportEmailOutcomeView {
         outcome: row.outcome,
@@ -160,7 +165,9 @@ pub fn imported_email_view(row: ImportEmailOutcome) -> ImportEmailOutcomeView {
         space: row.space,
         title: row.title,
         external_key: row.external_key,
-        attachments_saved: row.attachments_saved,
+        attachments_saved: saved_count(&row.file_ids),
+        file_ids: row.file_ids,
+        attachments_not_allowed: row.attachments_not_allowed,
         link_added: row.link_added,
         messages_imported: None,
         pdf_saved: None,
@@ -175,7 +182,9 @@ pub fn imported_thread_view(row: ImportEmailThreadOutcome) -> ImportEmailOutcome
         space: row.space,
         title: row.title,
         external_key: row.external_key,
-        attachments_saved: row.attachments_saved,
+        attachments_saved: saved_count(&row.file_ids),
+        file_ids: row.file_ids,
+        attachments_not_allowed: row.attachments_not_allowed,
         link_added: row.link_added,
         messages_imported: Some(row.messages_imported),
         pdf_saved: None,
@@ -190,7 +199,9 @@ pub fn imported_paperless_view(row: ImportPaperlessOutcome) -> ImportEmailOutcom
         space: row.space,
         title: row.title,
         external_key: row.external_key,
-        attachments_saved: row.attachments_saved,
+        attachments_saved: saved_count(&row.file_ids),
+        file_ids: row.file_ids,
+        attachments_not_allowed: row.attachments_not_allowed,
         link_added: row.link_added,
         messages_imported: None,
         pdf_saved: Some(row.pdf_saved),

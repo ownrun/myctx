@@ -1,16 +1,17 @@
 use myctx_types::blob::BlobError;
 use myctx_types::{
-    AgeRecipientError, AgentNameError, AllowedEmailError, ApprovalUuidError, AuditReasonError,
-    AuthScope, AuthTxUuidError, BlobIdError, CircleNameError, DisplayNameError, DocumentBodyError,
-    DocumentTitleError, DocumentUuidError, EmailDomainError, EmbeddingProfileError,
-    ExternalKeyError, FileUuidError, GenerationCommitmentError, ImapFolderError, ImapUidError,
-    ImapUidValidityError, InvalidScopeCombination, InviteTtlHoursError, LinkRelationError,
-    MimeTypeError, OidcIssuerError, OidcProviderIdError, OidcSubjectError, PaperlessDocIdError,
-    QuotaResource, S3BucketError, S3PrefixError, S3RegionError, SecretFieldKeyError,
-    SecretRequestUuidError, SessionUuidError, Sha256HexError, ShortDescriptionError,
-    SourceNameError, SourcePrefixError, SourceUuidError, SpaceNameError, StoreBlobUriError,
-    StoreIdError, StoreNameError, StoredOidcIssuerError, TagError, UploadFilenameError,
-    UploadUuidError, UserIdError, UsernameError, ValidationError,
+    AgeRecipientError, AgentNameError, AllowedEmailError, AuditReasonError, AuthScope,
+    AuthTxUuidError, BlobIdError, CircleNameError, DisplayNameError, DocumentBodyError,
+    DocumentTitleError, EmailDomainError, EmbeddingProfileError, ExternalKeyError,
+    GenerationCommitmentError, ImapFolderError, ImapUidError, ImapUidValidityError,
+    InvalidScopeCombination, InviteTtlHoursError, LinkRelationError, MimeTypeError,
+    OidcIssuerError, OidcProviderIdError, OidcSubjectError, PaperlessDocIdError, QuestionUuidError,
+    QuotaResource, RecordLevel, RecordOrVersionUuidError, RecordPrefixError, RecordTitleError,
+    RecordUuid, RecordUuidError, S3BucketError, S3PrefixError, S3RegionError, SessionUuidError,
+    Sha256HexError, ShortDescriptionError, SourceNameError, SourcePrefixError, SourceUuidError,
+    SpaceNameError, StoreBlobUriError, StoreIdError, StoreNameError, StoredOidcIssuerError,
+    TagError, UploadFilenameError, UploadUuidError, UserIdError, UsernameError, ValidationError,
+    VersionUuidError,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -44,7 +45,9 @@ pub enum ErrorCode {
     VersionConflict,
     DocumentArchived,
     ExternalKeyConflict,
-    SecretShareConfirmationRequired,
+    SensitiveShareConfirmationRequired,
+    /// The person must allow it first. An assistant asks with `create_approval_link`.
+    ApprovalRequired,
     InvalidInput,
     QueryTimeout,
     LockTimeout,
@@ -193,8 +196,7 @@ pub enum AppError {
 }
 
 /// Two people saved the same thing, and this one was second.
-const REPLACED: &str =
-    "The file or field was changed or removed in the meantime. Reload it and try again.";
+const REPLACED: &str = "It was changed or removed in the meantime. Reload it and try again.";
 
 impl AppError {
     pub fn tool(code: ErrorCode, message: impl Into<String>) -> Self {
@@ -241,6 +243,24 @@ impl AppError {
             ErrorCode::InsufficientScope,
             format!("Token lacks required scope(s): {joined}."),
             serde_json::json!({ "required_scopes": names }),
+        )
+    }
+
+    /// A write to records that the person has not approved for this assistant. A read answers `needs_approval`
+    /// instead.
+    pub fn approval_required(ids: &[RecordUuid], level: RecordLevel) -> Self {
+        Self::tool_with_details(
+            ErrorCode::ApprovalRequired,
+            "The person must allow this first. Ask with `create_approval_link`.",
+            serde_json::json!({ "ids": ids, "level": level }),
+        )
+    }
+
+    /// Assistants never open sensitive records to more people. An approval does not change that.
+    pub fn person_required() -> Self {
+        Self::tool(
+            ErrorCode::WriteAccessDenied,
+            "This would open or change something sensitive, so only the person can do it, in the console.",
         )
     }
 
@@ -297,24 +317,23 @@ impl AppError {
                         } else if detail == "owner_access_required" {
                             Self::tool(
                                 ErrorCode::OwnerAccessRequired,
-                                "This action requires owner access on the document or circle.",
+                                "This action requires owner access on the document, file or circle.",
                             )
                         } else if detail == "source_key_reserved" {
                             Self::tool(
                                 ErrorCode::InvalidInput,
                                 "`external_key` values in the `email:`, `thread:` and `paperless:` source formats are reserved for records imported by the owner of that source. Use a different key, or update the record by `id` without changing `external_key`.",
                             )
-                        } else if detail == "vault_access_denied"
-                            // shortcut: PostgreSQL names the table of a row rule only in the
-                            // message. Another server language gives the general error below.
-                            || ["table \"entries\"", "table \"file_versions\"", "table \"field_versions\""]
-                                .iter()
-                                .any(|table| db_err.message().contains(table))
-                        {
+                        } else if detail == "person_required" {
+                            Self::person_required()
+                        } else if detail == "assistant_cannot_add" {
+                            // There is no record yet that it could ask for.
                             Self::tool(
-                                ErrorCode::VaultAccessDenied,
-                                "Token lacks required vault scope or write permission on this document.",
+                                ErrorCode::WriteAccessDenied,
+                                "The person does not let this assistant add records here, and an approval cannot allow it. They can change this in the console, on the page of the assistant.",
                             )
+                        } else if detail == "sharing_scope_required" {
+                            Self::insufficient_scope(&[AuthScope::SharingWrite])
                         } else {
                             Self::tool(
                                 ErrorCode::SpaceAccessDenied,
@@ -346,13 +365,13 @@ impl AppError {
                                 ErrorCode::ExternalKeyConflict,
                                 "A user with this username already exists.",
                             )
-                        } else if constraint == "idx_documents_external_key" {
+                        } else if constraint == "records_external_key" {
                             Self::tool(
                                 ErrorCode::ExternalKeyConflict,
                                 "An active document with this external_key already exists in the target space.",
                             )
                         } else if detail == "document_key_in_use"
-                            || constraint == "idx_document_keys_current"
+                            || constraint == "record_keys_current"
                         {
                             Self::tool(
                                 ErrorCode::ExternalKeyConflict,
@@ -368,24 +387,21 @@ impl AppError {
                                 ErrorCode::ExternalKeyConflict,
                                 "Member is already in this circle.",
                             )
-                        } else if constraint == "document_members_pkey" {
+                        } else if constraint == "record_members_pkey" {
                             Self::tool(
                                 ErrorCode::ExternalKeyConflict,
                                 "Member already has direct access on this document.",
                             )
-                        } else if constraint == "document_circles_pkey" {
+                        } else if constraint == "record_circles_pkey" {
                             Self::tool(
                                 ErrorCode::ExternalKeyConflict,
                                 "Document is already linked to this circle.",
                             )
                         } else if matches!(
                             constraint,
-                            "file_versions_revision"
-                                | "file_versions_current"
-                                | "field_versions_revision"
-                                | "field_versions_current"
+                            "record_versions_number" | "record_versions_current"
                         ) {
-                            Self::Conflict(REPLACED.to_string())
+                            Self::tool(ErrorCode::VersionConflict, REPLACED)
                         } else if constraint == "uq_mcp_blob_uploads_cap_hash" {
                             Self::Conflict(
                                 "An active upload session already exists for this upload link."
@@ -433,10 +449,14 @@ impl AppError {
                             ErrorCode::InvalidInput,
                             "Circle name conflicts with an existing user.",
                         ),
-                        "version_replaced" => Self::Conflict(REPLACED.to_string()),
-                        "secret_too_large" => Self::tool(
+                        "version_replaced" => Self::tool(ErrorCode::VersionConflict, REPLACED),
+                        "record_archived" => Self::tool(
+                            ErrorCode::DocumentArchived,
+                            "It is archived. Restore it first.",
+                        ),
+                        "attachment_kind" => Self::tool(
                             ErrorCode::InvalidInput,
-                            "The secret is too large to store. Use fewer fields or shorter values.",
+                            "Only the relation `attachment` puts a file on a document. It goes from the document to the file.",
                         ),
                         "member_not_found" => {
                             Self::tool(ErrorCode::InvalidInput, "Target member does not exist.")
@@ -583,13 +603,13 @@ macro_rules! impl_from_validation_error {
 
 impl_from_validation_error!(
     UserIdError,
-    DocumentUuidError,
-    FileUuidError,
+    RecordUuidError,
+    VersionUuidError,
     UploadUuidError,
     SourceUuidError,
     SessionUuidError,
-    ApprovalUuidError,
-    SecretRequestUuidError,
+    RecordOrVersionUuidError,
+    QuestionUuidError,
     AuthTxUuidError,
     UsernameError,
     DisplayNameError,
@@ -603,7 +623,8 @@ impl_from_validation_error!(
     DocumentTitleError,
     DocumentBodyError,
     AgentNameError,
-    SecretFieldKeyError,
+    RecordPrefixError,
+    RecordTitleError,
     ExternalKeyError,
     AuditReasonError,
     LinkRelationError,
@@ -739,9 +760,14 @@ mod tests {
                 "EXTERNAL_KEY_CONFLICT",
             ),
             (
-                ErrorCode::SecretShareConfirmationRequired,
-                "secret_share_confirmation_required",
-                "SECRET_SHARE_CONFIRMATION_REQUIRED",
+                ErrorCode::SensitiveShareConfirmationRequired,
+                "sensitive_share_confirmation_required",
+                "SENSITIVE_SHARE_CONFIRMATION_REQUIRED",
+            ),
+            (
+                ErrorCode::ApprovalRequired,
+                "approval_required",
+                "APPROVAL_REQUIRED",
             ),
             (ErrorCode::InvalidInput, "invalid_input", "INVALID_INPUT"),
             (ErrorCode::QueryTimeout, "query_timeout", "QUERY_TIMEOUT"),

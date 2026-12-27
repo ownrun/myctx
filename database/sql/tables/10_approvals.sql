@@ -1,0 +1,55 @@
+-- What assistants asked for, and what the person allowed or denied.
+
+-- A row is a question about one record, and later its answer. Rows with one question_id were asked together.
+-- An assistant learns question_id for the link to the question, and never the ID of a row.
+-- reported_name is only a hint to show. Nothing is decided by it, and it is not in the log.
+CREATE TABLE context.record_grants (
+  id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
+  question_id uuid DEFAULT gen_random_uuid() NOT NULL,
+  user_id uuid NOT NULL,
+  agent_id context.agent_id NOT NULL,
+  record_id uuid NOT NULL REFERENCES context.records (id) ON DELETE CASCADE,
+  -- What the assistant asked for, and what the person chose. Without an approval, level is empty.
+  asked context.record_level NOT NULL,
+  level context.record_level,
+  denied_at timestamptz,
+  why context.audit_reason,
+  reported_name context.agent_name,
+  asked_at timestamptz DEFAULT clock_timestamp() NOT NULL,
+  -- How long the question waits. After a denial, how long the assistant cannot ask again.
+  answer_until timestamptz DEFAULT clock_timestamp() + '1 day'::interval NOT NULL,
+  granted_at timestamptz,
+  -- Empty in an approval: until the person ends it.
+  ends_at timestamptz,
+  last_read_at timestamptz,
+  -- Only for an app that cannot be identified: the token that asked.
+  binding text CHECK (binding <> ''),
+  CONSTRAINT record_grants_agent FOREIGN KEY (user_id, agent_id)
+  REFERENCES context.agents (user_id, agent_id) ON UPDATE CASCADE ON DELETE CASCADE,
+  CONSTRAINT record_grants_level CHECK (asked <> 'find' AND level <> 'find'),
+  CONSTRAINT record_grants_answer CHECK (
+    num_nonnulls(level, granted_at) <> 1 AND num_nonnulls(level, denied_at) < 2
+    AND (level IS NOT NULL OR ends_at IS NULL)
+  )
+);
+-- An assistant that may read a record can still ask to edit it, so a question or denial is beside the approval.
+CREATE UNIQUE INDEX record_grants_one ON context.record_grants (
+  user_id, agent_id, record_id, coalesce(binding, ''), (level IS NULL)
+);
+CREATE INDEX record_grants_record ON context.record_grants (record_id, user_id);
+CREATE INDEX record_grants_question ON context.record_grants (question_id);
+ALTER TABLE context.record_grants ENABLE ROW LEVEL SECURITY;
+
+-- All replicas use the same MAC key. Only the auth service can read it.
+CREATE TABLE mcp.approval_binding_key (
+  singleton boolean DEFAULT TRUE PRIMARY KEY CHECK (singleton),
+  key_bytes bytea NOT NULL CHECK (octet_length(key_bytes) = 32)
+);
+
+-- Events that an old migration logged as Console actions. The original events stay as they were.
+CREATE TABLE mcp.approval_audit_corrections (
+  event_id bigint PRIMARY KEY REFERENCES mcp.auth_audit_log (id) ON DELETE CASCADE
+);
+
+INSERT INTO mcp.approval_binding_key (key_bytes)
+VALUES (uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()));

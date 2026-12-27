@@ -1,11 +1,14 @@
 use std::collections::BTreeSet;
 
 use leptos::prelude::*;
-use myctx_types::{DocumentSortOrder, OriginFilter, SourcePrefix, SpaceName, Tag};
+use myctx_types::{DocumentSortOrder, OriginFilter, RecordPrefix, SourcePrefix, SpaceName, Tag};
 use myctx_wire::content::{ContentOverviewResponse, TagSummary};
 
 use super::bulk::BulkSelectState;
-use crate::components::{SidebarExpandButton, TopbarSearchButton, space_menu_options};
+use crate::components::{
+    KnownPrefixes, RouteLink, SidebarExpandButton, TopbarSearchButton, parse_prefix,
+    prefix_menu_options, space_menu_options,
+};
 use crate::routes::ConsoleRoute;
 use crate::ui::{
     ActiveFilterChip, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, Icon, IconName,
@@ -15,6 +18,7 @@ use crate::ui::{
 #[derive(Clone, Copy)]
 pub(super) struct ListRouteSignals {
     pub space: Signal<Option<SpaceName>>,
+    pub prefix: Signal<Option<RecordPrefix>>,
     pub query: Signal<Option<String>>,
     pub tags: Signal<Vec<String>>,
     pub origin: Signal<Option<OriginFilter>>,
@@ -27,6 +31,7 @@ pub(super) struct ListRouteSignals {
 }
 
 impl ListRouteSignals {
+    /// Keeps the prefix as long as the space stays the same.
     #[allow(
         clippy::too_many_arguments,
         reason = "constructs all Documents route query parameters"
@@ -43,6 +48,10 @@ impl ListRouteSignals {
         next_archived: bool,
     ) -> ConsoleRoute {
         ConsoleRoute::Documents {
+            prefix: self
+                .prefix
+                .get_untracked()
+                .filter(|_| next_space == self.space.get_untracked()),
             space: next_space,
             query: next_query,
             tags: next_tags,
@@ -52,6 +61,24 @@ impl ListRouteSignals {
             expiring: next_expiring,
             archived: next_archived,
         }
+    }
+
+    /// The same list with another prefix.
+    fn with_prefix(&self, next: Option<RecordPrefix>) -> ConsoleRoute {
+        let mut route = self.build_route(
+            self.space.get_untracked(),
+            self.query.get_untracked(),
+            self.tags.get_untracked(),
+            self.origin.get_untracked(),
+            self.source_prefix.get_untracked(),
+            self.sort.get_untracked(),
+            self.expiring.get_untracked(),
+            self.archived.get_untracked(),
+        );
+        if let ConsoleRoute::Documents { prefix, .. } = &mut route {
+            *prefix = next;
+        }
+        route
     }
 }
 
@@ -84,6 +111,7 @@ pub(super) fn build_toolbar_menus(
     on_toggle_tag: Callback<String>,
     on_reset_inline_for_expiring: Callback<()>,
 ) -> ListToolbarMenus {
+    let known_prefixes = use_context::<KnownPrefixes>();
     let scope_label = Signal::derive(move || {
         route
             .space
@@ -112,6 +140,9 @@ pub(super) fn build_toolbar_menus(
             n += 1;
         }
         if route.source_prefix.get().is_some() {
+            n += 1;
+        }
+        if route.prefix.get().is_some() {
             n += 1;
         }
         n + route.tags.get().len()
@@ -162,6 +193,11 @@ pub(super) fn build_toolbar_menus(
                     .checked(cur_origin == Some(OriginFilter::Email)),
             );
         }
+        opts.extend(prefix_menu_options(
+            known_prefixes,
+            route.space.get().as_ref(),
+            route.prefix.get().as_ref(),
+        ));
         if selected_tags.len() < Tag::MAX_PER_DOCUMENT {
             let facet_source = {
                 let rel = related_tags.get();
@@ -232,16 +268,17 @@ pub(super) fn build_toolbar_menus(
             .flatten();
         if next_space == route.space.get_untracked() {
             let _ = on_emit_route.try_run((
-                route.build_route(
-                    next_space,
-                    route.query.get_untracked(),
-                    Vec::new(),
-                    None,
-                    None,
-                    route.sort.get_untracked(),
-                    false,
-                    false,
-                ),
+                ConsoleRoute::Documents {
+                    space: next_space,
+                    prefix: None,
+                    query: route.query.get_untracked(),
+                    tags: Vec::new(),
+                    origin: None,
+                    source_prefix: None,
+                    sort: route.sort.get_untracked(),
+                    expiring: false,
+                    archived: false,
+                },
                 false,
             ));
         } else {
@@ -328,6 +365,9 @@ pub(super) fn build_toolbar_menus(
                 ),
                 true,
             ));
+        } else if let Some(prefix) = val.strip_prefix("prefix:") {
+            let next = parse_prefix(prefix);
+            let _ = on_emit_route.try_run((route.with_prefix(next), false));
         } else if let Some(tag_name) = val.strip_prefix("tag:") {
             let _ = on_toggle_tag.try_run(tag_name.to_string());
         }
@@ -335,6 +375,7 @@ pub(super) fn build_toolbar_menus(
 
     let has_removable_chips = Signal::derive(move || {
         !route.tags.get().is_empty()
+            || route.prefix.get().is_some()
             || route.origin.get().is_some()
             || route.source_prefix.get().is_some()
             || route.expiring.get()
@@ -498,7 +539,7 @@ pub(super) fn ListDesktopTopbar(
                             <DropdownMenu
                                 label="Filter"
                                 icon=IconName::Filter
-                                aria_label="Filter documents by keyword, status, origin, or tag"
+                                aria_label="Filter documents by keyword, status, origin, prefix, or tag"
                                 sheet_title="Filter"
                                 options=menus.filter_menu_options
                                 variant=DropdownVariant::Secondary
@@ -535,7 +576,7 @@ pub(super) fn ListMobileFilterbar(
                     <DropdownMenu
                         label="Filter"
                         icon=IconName::Filter
-                        aria_label="Filter documents by keyword, status, origin, or tag"
+                        aria_label="Filter documents by keyword, status, origin, prefix, or tag"
                         sheet_title="Filter"
                         options=menus.filter_menu_options
                         variant=DropdownVariant::Secondary
@@ -605,6 +646,23 @@ pub(super) fn ActiveFilterChips(
     view! {
         <Show when=move || has_removable_chips.get()>
             <div class="collection-active-chips" aria-label="Active filters">
+                {move || route.prefix.get().map(|prefix| view! {
+                    <ActiveFilterChip
+                        label=format!("Prefix: {prefix}")
+                        on_remove=Callback::new(move |()| {
+                            let _ = on_emit_route.try_run((route.with_prefix(None), false));
+                        })
+                    />
+                    <RouteLink
+                        route=ConsoleRoute::files_in(route.space.get(), Some(prefix))
+                        on_navigate=Callback::new(move |next| {
+                            let _ = on_emit_route.try_run((next, false));
+                        })
+                        class="inline-link"
+                    >
+                        "Files with this prefix"
+                    </RouteLink>
+                })}
                 {move || route.origin.get().map(|orig| {
                     let label = match orig {
                         OriginFilter::Email => "From connectors",

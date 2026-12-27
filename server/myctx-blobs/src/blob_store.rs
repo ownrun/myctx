@@ -64,7 +64,7 @@ pub trait BlobStore: Send + Sync {
     /// Open a managed blob for full or HTTP `Range` streaming.
     ///
     /// `expected_external_size` (plaintext `L_p` that the caller recorded) and
-    /// `expected_sha256` (`vault.file_versions.checksum`) allow encrypted S3 stores to target the exact
+    /// `expected_sha256` (`context.record_versions.checksum`) allow encrypted S3 stores to target the exact
     /// 160-byte EOF footer offset and authenticate plaintext length and SHA-256 digest.
     fn open_range(
         &self,
@@ -228,6 +228,12 @@ impl LocalPlaintextBlobStore {
             ));
         }
         let path = self.blob_path(Self::extract_local_sha256(&blob.blob_ref)?)?;
+        // Leave a new copy where it is. If the process ends after the move, a file in `.tmp` is lost.
+        if let Ok(meta) = tokio::fs::symlink_metadata(&path).await
+            && meta.modified().map_err(BlobError::Io)? > blob.modified_at
+        {
+            return Ok(false);
+        }
         let moved = self.tmp_dir().join(format!("{}.part", Uuid::now_v7()));
         match tokio::fs::rename(&path, &moved).await {
             Ok(()) => {}
@@ -906,6 +912,34 @@ mod tests {
 
     fn temp_root(label: &str) -> TestTempDir {
         TestTempDir::uncreated(&format!("blob-test-{label}"))
+    }
+
+    /// The program can end at any moment, and a copy in `.tmp` would then be lost. So a new one is never moved.
+    #[tokio::test]
+    async fn a_new_copy_stays_in_its_place() -> anyhow::Result<()> {
+        let root = temp_root("new-copy");
+        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
+        let put = async || {
+            store
+                .put(Box::pin(Cursor::new(b"scan".to_vec())), 1024)
+                .await
+        };
+        let blob_ref = put().await?.blob_ref;
+        let listed = store.list_page(None, 10).await?.entries;
+        let file = store.blob_path(LocalPlaintextBlobStore::extract_local_sha256(&blob_ref)?)?;
+        fs::File::options()
+            .write(true)
+            .open(&file)?
+            .set_modified(SystemTime::now() + Duration::from_secs(60))?;
+        // Without this folder every move fails.
+        fs::remove_dir_all(root.join(".tmp"))?;
+        let done = store.delete_batch(&listed).await?;
+        assert!(
+            done.deleted.is_empty() && done.failed.is_empty(),
+            "{done:?}"
+        );
+        assert!(file.exists());
+        Ok(())
     }
 
     #[tokio::test]

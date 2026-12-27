@@ -7,7 +7,7 @@ use myctx_wire::agents::NewAgentDefaults;
 use crate::api::{ApiCall, ApiClientError, ConsoleApi};
 use crate::ui::{AliveGuard, FlashError, ToggleSwitch};
 
-/// Lets a person start every new agent without access to any document.
+/// Lets a person start every new agent without access to any record.
 #[component]
 pub(super) fn NewAgentLimit(
     api: ConsoleApi,
@@ -52,20 +52,20 @@ pub(super) fn NewAgentLimit(
     view! {
         {move || error.get().map(|message| view! {
             <FlashError
-                message=format!("Could not load or save the setting for new agents: {message}")
+                message=format!("Could not load or save the setting for new assistants: {message}")
                 on_retry=Callback::new(move |()| load())
             />
         })}
         <div class="toggle-row">
             <div class="row-main">
-                <div class="row-title">"Limit new agents"</div>
+                <div class="row-title">"Limit new assistants"</div>
                 <div class="row-sub">
-                    "An agent that connects for the first time finds nothing until you select documents for it. Agents that already connected keep their access."
+                    "An assistant that connects for the first time finds nothing until you select documents, files or circles for it. Assistants that already connected keep their access."
                 </div>
             </div>
             <ToggleSwitch
                 checked=Signal::derive(move || limited.get().unwrap_or(false))
-                aria_label="Limit new agents"
+                aria_label="Limit new assistants"
                 disabled=Signal::derive(move || busy.get() || limited.get().is_none())
                 on_toggle=Callback::new(move |()| {
                     if let (Some(now), Some(client)) = (limited.get_untracked(), api_store.try_get_value()) {

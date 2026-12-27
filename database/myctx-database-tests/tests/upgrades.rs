@@ -3,7 +3,7 @@ use myctx::admin_cli::database::{
     RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages, connect,
 };
 use myctx_database::check_version;
-use myctx_database_tests::{describe, exclusive, isolated};
+use myctx_database_tests::{TestDatabase, describe, exclusive, isolated};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 
 #[tokio::test]
@@ -132,7 +132,7 @@ async fn setup_sql_checks_before_it_changes_anything() -> Result<()> {
 async fn migrator_and_revert() -> Result<()> {
     exclusive(async |db| {
         let ctx_pool = connect(&db.owner_url).await?;
-        let error = cmd_migrate(&ctx_pool)
+        let error = cmd_migrate(&ctx_pool, &Default::default())
             .await
             .err()
             .context("loaded the rules without the roles")?;
@@ -146,7 +146,7 @@ async fn migrator_and_revert() -> Result<()> {
                 db.name
             )))
             .await?;
-        cmd_migrate(&ctx_pool).await?;
+        cmd_migrate(&ctx_pool, &Default::default()).await?;
         let languages: Vec<String> =
             sqlx::query_scalar("SELECT unnest(languages)::text FROM context.search_settings")
                 .fetch_all(&ctx_pool)
@@ -163,13 +163,13 @@ async fn migrator_and_revert() -> Result<()> {
         db.admin
             .execute(
                 "CREATE ROLE myctx_vault;
-                 GRANT USAGE ON SCHEMA vault TO myctx_vault;
-                 GRANT SELECT, INSERT ON vault.entries TO myctx_vault;
-                 GRANT EXECUTE ON FUNCTION vault.forget_agent(text) TO myctx_vault;
+                 GRANT USAGE ON SCHEMA context TO myctx_vault;
+                 GRANT SELECT, INSERT ON context.records TO myctx_vault;
+                 GRANT EXECUTE ON FUNCTION context.forget_agent(text) TO myctx_vault;
                  COMMENT ON SCHEMA context IS 'other rules'",
             )
             .await?;
-        cmd_migrate(&ctx_pool).await?;
+        cmd_migrate(&ctx_pool, &Default::default()).await?;
         db.admin.execute("DROP ROLE myctx_vault").await?;
 
         // Search languages are an owner-set deployment setting; `--set` reindexes.
@@ -260,8 +260,8 @@ async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
             .execute(
                 "CREATE FUNCTION context.obsolete() RETURNS int LANGUAGE sql AS 'SELECT 1';
                  GRANT EXECUTE ON FUNCTION context.obsolete() TO myctx_user;
-                 CREATE POLICY obsolete ON context.documents USING (true);
-                 GRANT DELETE ON context.documents TO myctx_user",
+                 CREATE POLICY obsolete ON context.records USING (true);
+                 GRANT DELETE ON context.records TO myctx_user",
             )
             .await?;
         owner.execute(OTHER_RULES).await?;
@@ -270,7 +270,7 @@ async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
         owner
             .execute("CREATE VIEW public.report AS SELECT * FROM context.catalog")
             .await?;
-        let error = cmd_migrate(&owner)
+        let error = cmd_migrate(&owner, &Default::default())
             .await
             .err()
             .context("removed a view that something else uses")?;
@@ -281,12 +281,12 @@ async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
         assert_eq!(policies(&owner).await?, expected + 1);
         owner.execute("DROP VIEW public.report").await?;
 
-        cmd_migrate(&owner).await?;
+        cmd_migrate(&owner, &Default::default()).await?;
         check_version(&owner).await?;
         assert_eq!(policies(&owner).await?, expected);
         let left: bool = sqlx::query_scalar(
             "SELECT to_regproc('context.obsolete') IS NOT NULL
-               OR has_table_privilege('myctx_user', 'context.documents', 'DELETE')",
+               OR has_table_privilege('myctx_user', 'context.records', 'DELETE')",
         )
         .fetch_one(&owner)
         .await?;
@@ -299,15 +299,22 @@ async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
 
 const EMBEDDINGS: &str = "
     INSERT INTO context.users(username) VALUES ('ana');
-    INSERT INTO context.documents(space,title) VALUES ('ana','Plan');
-    INSERT INTO vault.blobs(sha256,size_bytes,data) VALUES (encode(sha256('text'),'hex'),4,'text');
-    SELECT vault.save_file(id,'plan.txt','text/plain',encode(sha256('text'),'hex')) FROM context.documents;
-    INSERT INTO context.document_embeddings(document_id,model,chunk_no,start_char,end_char,embedding)
-      SELECT id,'compatible/v1/3/upgrade',0,0,5,ARRAY[0.25,-1,2]::real[] FROM context.documents;
-    INSERT INTO context.target_embeddings
-      (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
-      SELECT e.document_id,'compatible/v1/2/upgrade',f.id,f.filename,0,0,0,0,0,ARRAY[-0.5,3]::real[]
-      FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id";
+    SELECT set_config('myctx.user_id',id::text,false), set_config('myctx.scopes','console:full',false) FROM context.users;
+    SELECT context.add_record('document','ana','Plan'), context.add_record('document','ana','Trip');
+    INSERT INTO context.record_chunks(version_id,record_id,model,extractor,page_no,chunk_no,start_char,end_char,embedding)
+      SELECT id,record_id,'compatible/v1/3/upgrade',0,0,0,0,5,ARRAY[0.25,-1,2]::real[] FROM context.record_versions WHERE title='Plan'
+      UNION ALL
+      SELECT id,record_id,'compatible/v1/2/upgrade',0,0,0,0,5,ARRAY[-0.5,3]::real[] FROM context.record_versions WHERE title='Trip'";
+
+/// Change something without the triggers that log it.
+async fn silently(db: &TestDatabase, sql: &'static str) -> Result<()> {
+    let mut tx = db.admin.begin().await?;
+    tx.execute("SET LOCAL session_replication_role = replica")
+        .await?;
+    tx.execute(sql).await?;
+    tx.commit().await?;
+    Ok(())
+}
 
 // Before, every file had its own copy: in the database, in a local folder or in an encrypted store.
 #[tokio::test]
@@ -341,14 +348,15 @@ async fn files_with_the_same_contents_share_them_after_an_upgrade() -> Result<()
                  FROM old JOIN context.documents d USING (title)",
             )
             .await?;
-        cmd_migrate(&owner).await?;
+        cmd_migrate(&owner, &Default::default()).await?;
 
         type File = (String, String, Option<String>, Option<i64>, Option<String>, Option<Vec<u8>>);
         let files: Vec<File> = sqlx::query_as(
-            "SELECT d.title, f.filename, f.external_uri, f.size_bytes, b.uri, b.data
-             FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
-             JOIN context.documents d ON d.id = e.document_id LEFT JOIN vault.blobs b ON b.sha256 = f.checksum
-             ORDER BY d.title, f.filename",
+            "SELECT d.title, f.title, v.external_uri, v.size_bytes, b.uri, b.data
+             FROM context.records f JOIN context.record_versions v ON v.record_id = f.id
+             JOIN context.record_links l ON l.to_id = f.id AND l.relation = 'attachment'
+             JOIN context.records d ON d.id = l.from_id LEFT JOIN context.blobs b ON b.sha256 = v.checksum
+             ORDER BY d.title, f.title",
         )
         .fetch_all(&owner)
         .await?;
@@ -378,10 +386,8 @@ async fn files_with_the_same_contents_share_them_after_an_upgrade() -> Result<()
             .err()
             .context("reverted shared contents")?;
         assert!(format!("{error:#}").contains("same contents twice"), "{error:#}");
-        owner
-            .execute("UPDATE vault.entries SET archived_at = now()
-                 WHERE id = (SELECT entry_id FROM vault.file_versions WHERE filename = 'old.pdf')")
-            .await?;
+        // Without an entry in the log, because the old tables cannot hold what people change after the upgrade.
+        silently(db, "UPDATE context.records SET archived_at = now() WHERE title = 'old.pdf'").await?;
         cmd_revert(&owner, &to_separate_copies).await?;
         let kept: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM vault.files
@@ -427,7 +433,7 @@ async fn missing_emails_and_mail_positions_have_no_value_after_an_upgrade() -> R
                              (SELECT string_agg(coalesce(uidvalidity::text, 'none') || '/'
                                 || coalesce(last_uid::text, 'none'), ',' ORDER BY folder)
                               FROM ingest.imap_cursors)";
-        cmd_migrate(&owner).await?;
+        cmd_migrate(&owner, &Default::default()).await?;
         let after: String = sqlx::query_scalar(values).fetch_one(&owner).await?;
         assert_eq!(after, "none,Alice@example.com 5/12,none/none");
         cmd_revert(&owner, &to_text).await?;
@@ -527,7 +533,9 @@ async fn each_version_of_a_secret_field_becomes_a_row() -> Result<()> {
             deleted.rollback().await?;
         }
 
-        cmd_migrate(&owner).await?;
+        // The next migration turns fields into documents, so stop before it.
+        let one_row_each = 20261231000006;
+        myctx_database::MIGRATOR.run_to(one_row_each, &owner).await?;
         let rows = "SELECT concat_ws(' ', e.name, v.revision, split_part(v.value,':',3),
                       CASE WHEN v.replaced_at IS NOT NULL THEN 'replaced' WHEN e.archived_at IS NULL THEN 'current'
                         ELSE 'removed' END,
@@ -548,18 +556,6 @@ async fn each_version_of_a_secret_field_becomes_a_row() -> Result<()> {
                         JOIN vault.entries e ON e.id = v.entry_id AND e.archived_at IS NULL";
         let approvals: Vec<String> = sqlx::query_scalar(approved).fetch_all(&owner).await?;
         assert_eq!(approvals, ["always code"]);
-
-        // ben got access on the 3rd. He sees what was current then and everything after that.
-        let mut ben = db.admin.begin().await?;
-        ben.execute(
-            "SELECT set_config('myctx.user_id', id::text, true), set_config('myctx.scopes', 'console:full', true)
-               FROM context.users WHERE username = 'ben';
-             SET LOCAL ROLE myctx_user",
-        )
-        .await?;
-        let seen: Vec<String> = sqlx::query_scalar(rows).fetch_all(&mut *ben).await?;
-        assert_eq!(seen, [expected[0], expected[1], expected[3], expected[4]]);
-        ben.rollback().await?;
 
         cmd_revert(&owner, &to_old_tables).await?;
         let versions: Vec<String> = sqlx::query_scalar(
@@ -589,20 +585,20 @@ async fn each_version_of_a_secret_field_becomes_a_row() -> Result<()> {
         .await?;
         assert!(kept, "the revert lost an approval or the start of access");
 
-        cmd_migrate(&owner).await?;
+        myctx_database::MIGRATOR.run_to(one_row_each, &owner).await?;
         let again: Vec<String> = sqlx::query_scalar(rows).fetch_all(&owner).await?;
         assert_eq!(again, expected);
 
         // One save can remove a field and add another with its name.
-        let mut ana = db.admin.begin().await?;
-        ana.execute(
-            "SELECT set_config('myctx.user_id', id::text, true), set_config('myctx.scopes', 'console:full', true)
-               FROM context.users WHERE username = 'ana';
-             UPDATE vault.entries SET archived_at = now() WHERE name = 'code' AND archived_at IS NULL;
-             SELECT vault.save_field(id, 'code', 'v1:0123456789abcdef:new') FROM context.documents",
-        )
-        .await?;
-        ana.commit().await?;
+        owner
+            .execute(
+                "UPDATE vault.entries SET archived_at = now() WHERE name = 'code' AND archived_at IS NULL;
+                 WITH added AS (
+                   INSERT INTO vault.entries(document_id,kind,name,is_secret) SELECT id,'field','code',true FROM context.documents
+                   RETURNING id)
+                 INSERT INTO vault.field_versions(entry_id,revision,value) SELECT id,1,'v1:0123456789abcdef:new' FROM added",
+            )
+            .await?;
         cmd_revert(&owner, &to_old_tables).await?;
         let codes: Vec<String> = sqlx::query_scalar(
             "SELECT concat_ws(' ', version, split_part(data->>'code', ':', 3))
@@ -654,6 +650,9 @@ async fn files_keep_their_ids_and_versions_after_an_upgrade() -> Result<()> {
              ) f(n,name,contents,secret,link,first,revision,old,ended);
              INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
                SELECT id,checksum,1,1,'page' FROM vault.files WHERE filename = 'plain.txt';
+             INSERT INTO mcp.file_links(digest,owner_id,kind,target_id,payload,issued_at,expires_at)
+               SELECT sha256(k::bytea),u.id,k,d.id,'{}',now(),now()+interval '5 minutes'
+               FROM context.users u, context.documents d, unnest(ARRAY['download','upload']) k;
              INSERT INTO vault.agents(user_id,agent_id,default_name)
                SELECT id,repeat('a',64),'Helper' FROM context.users;
              INSERT INTO vault.secret_approvals(user_id,document_id,agent_id,binding,file_id,decision,reported_name)
@@ -665,38 +664,50 @@ async fn files_keep_their_ids_and_versions_after_an_upgrade() -> Result<()> {
         let before = "SELECT string_agg(to_jsonb(f)::text, E'\\n' ORDER BY f.id) FROM vault.files f";
         let old: String = sqlx::query_scalar(before).fetch_one(&owner).await?;
 
-        cmd_migrate(&owner).await?;
+        cmd_migrate(&owner, &Default::default()).await?;
         let files: Vec<String> = sqlx::query_scalar(
-            "SELECT concat_ws(' ', right(f.id::text,1), right(e.id::text,1), f.revision, f.filename,
-                      CASE WHEN e.is_secret THEN 'secret' END, coalesce(f.external_uri, f.size_bytes::text),
-                      'replaced ' || to_char(f.replaced_at,'DD'), 'removed ' || to_char(e.archived_at,'DD'))
-             FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id ORDER BY f.id",
+            "SELECT concat_ws(' ', right(v.id::text,1), right(r.id::text,1), v.version, v.title,
+                      CASE WHEN r.sensitive THEN 'sensitive' END, coalesce(v.external_uri, v.size_bytes::text),
+                      'replaced ' || to_char(v.replaced_at,'DD'), 'archived ' || to_char(r.archived_at,'DD'))
+             FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
+             WHERE r.kind = 'file' ORDER BY v.id",
         )
         .fetch_all(&owner)
         .await?;
         assert_eq!(
             files,
             [
-                "1 1 1 a.txt secret 3 replaced 02",
-                "2 1 2 b.txt secret 3 replaced 03",
-                "3 1 3 a.txt secret 3",
-                "4 4 1 gone-1.txt 3 replaced 04 removed 05",
-                "5 4 2 gone-2.txt 3 removed 05",
+                "1 1 1 a.txt sensitive 3 replaced 02",
+                "2 1 2 b.txt sensitive 3 replaced 03",
+                "3 1 3 a.txt sensitive 3",
+                "4 4 1 gone-1.txt 3 replaced 04 archived 05",
+                "5 4 2 gone-2.txt 3 archived 05",
                 "6 6 1 plain.txt 3",
                 "7 7 1 link.txt paperless:doc/7",
             ]
         );
         let linked: bool = sqlx::query_scalar(
-            "SELECT right(a.file_id::text,1) = '3' AND right(p.file_id::text,1) = '6'
-             FROM vault.secret_approvals a, vault.file_pages p",
+            "SELECT right(g.record_id::text,1) = '1' AND g.level = 'read' AND right(p.version_id::text,1) = '6'
+             FROM context.record_grants g, context.record_pages p",
         )
         .fetch_one(&owner)
         .await?;
         assert!(linked, "an approval or page text lost its file");
+        let links: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp.file_links")
+            .fetch_one(&owner)
+            .await?;
+        assert_eq!(links, 0, "the new program cannot read the links of the old one");
 
         cmd_revert(&owner, &to_one_table).await?;
         let back: String = sqlx::query_scalar(before).fetch_one(&owner).await?;
         assert_eq!(back, old);
+        let linked: bool = sqlx::query_scalar(
+            "SELECT right(a.file_id::text,1) = '3' AND a.decision = 'always' AND right(p.file_id::text,1) = '6'
+             FROM vault.secret_approvals a, vault.file_pages p",
+        )
+        .fetch_one(&owner)
+        .await?;
+        assert!(linked, "the revert lost an approval or page text");
         owner.close().await;
         Ok(())
     })
@@ -712,12 +723,9 @@ async fn embeddings_move_to_pgvector() -> Result<()> {
         owner.execute(EMBEDDINGS).await?;
         let check = async |storage: &str| -> Result<()> {
             let preserved: bool = sqlx::query_scalar(
-                "SELECT EXISTS (
-                   SELECT FROM context.document_embeddings d JOIN context.target_embeddings t USING (document_id)
-                   WHERE pg_typeof(d.embedding)=to_regtype($1) AND pg_typeof(t.embedding)=to_regtype($1)
-                     AND d.embedding::real[]=ARRAY[0.25,-1,2]::real[]
-                     AND t.embedding::real[]=ARRAY[-0.5,3]::real[]
-                 )",
+                "SELECT array_agg(embedding::real[]::text ORDER BY model) = ARRAY[ARRAY[-0.5,3]::real[]::text, ARRAY[0.25,-1,2]::real[]::text]
+                   AND bool_and(pg_typeof(embedding)=to_regtype($1))
+                 FROM context.record_chunks",
             )
             .bind(storage)
             .fetch_one(&owner)
@@ -727,11 +735,11 @@ async fn embeddings_move_to_pgvector() -> Result<()> {
         };
         check("real[]").await?;
         db.admin.execute("CREATE EXTENSION vector").await?;
-        cmd_migrate(&owner).await?;
+        cmd_migrate(&owner, &Default::default()).await?;
         check("public.vector").await?;
         // The next version loads its rules on the converted tables.
         owner.execute(OTHER_RULES).await?;
-        cmd_migrate(&owner).await?;
+        cmd_migrate(&owner, &Default::default()).await?;
         check("public.vector").await?;
         owner.close().await;
         Ok(())
@@ -767,7 +775,7 @@ async fn an_installation_from_before_the_baseline_keeps_its_data() -> Result<()>
                 .bind(version)
                 .execute(&owner)
                 .await?;
-            let upgraded = cmd_migrate(&owner).await;
+            let upgraded = cmd_migrate(&owner, &Default::default()).await;
             if supported {
                 upgraded?;
                 check_version(&owner).await?;
@@ -844,7 +852,7 @@ async fn migrations_build_the_tables_that_the_files_show() -> Result<()> {
                         "SET search_path = pg_catalog;
                          DO $$ DECLARE f regprocedure; BEGIN
                            FOR f IN SELECT oid FROM pg_proc WHERE pronamespace::regnamespace::text
-                             IN ('context', 'vault', 'mcp', 'ingest') LOOP
+                             IN ('context', 'mcp', 'ingest') LOOP
                              EXECUTE pg_get_functiondef(f);
                            END LOOP;
                          END $$",

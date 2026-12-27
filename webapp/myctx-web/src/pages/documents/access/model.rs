@@ -9,7 +9,6 @@ pub(super) struct EffectivePerson {
     pub(super) username: Username,
     pub(super) effective_role: AclRole,
     pub(super) direct_role: Option<AclRole>,
-    pub(super) direct_from_version: Option<i32>,
     pub(super) via_circles: Vec<(CircleName, AclRole)>,
 }
 
@@ -26,7 +25,6 @@ pub(super) fn merge_effective_people(
                 username: m.member.clone(),
                 effective_role: m.role,
                 direct_role: Some(m.role),
-                direct_from_version: Some(m.from_version),
                 via_circles: Vec::new(),
             },
         );
@@ -52,7 +50,6 @@ pub(super) fn merge_effective_people(
                     username: cm.member.clone(),
                     effective_role: inherited,
                     direct_role: None,
-                    direct_from_version: None,
                     via_circles: Vec::new(),
                 });
             if inherited > entry.effective_role {
@@ -80,11 +77,14 @@ pub(super) fn merge_effective_people(
 pub(super) enum PendingAccessAction {
     ConfirmMoveSpace {
         space: SpaceName,
+        /// As the question shows it.
+        revision: i32,
+        sensitive: bool,
     },
     ConfirmAddMember {
         member: Username,
         role: AclRole,
-        has_secret: bool,
+        sensitive: bool,
     },
     ConfirmLinkCircle {
         circle: CircleName,

@@ -1,111 +1,132 @@
 -- A version of a file never changes. A new one takes its place, and only if it replaces the current one.
 BEGIN;
-\ir ../../helpers/blob.sql
-\ir ../../helpers/field.sql
+\ir ../../helpers/records.sql
 \ir ../../helpers/files.sql
-INSERT INTO context.users (username) VALUES ('v_owner'), ('v_reader'), ('v_stranger');
+INSERT INTO context.users (username) VALUES ('v_owner'), ('v_writer'), ('v_reader'), ('v_stranger');
 
 DO $$
 DECLARE
   doc uuid;
-  other uuid;
   file uuid;
-  latest uuid;
-  field uuid;
+  earlier uuid;
+  latest uuid := uuidv7();
+  person text;
   attempt record;
   state text;
+  detail text;
   problems text := '';
 BEGIN
   PERFORM set_config('myctx.user_id', context.resolve_user_id('v_owner')::text, true),
     set_config('myctx.scopes', 'console:full', true);
   SET LOCAL ROLE myctx_user;
-  INSERT INTO context.documents (space, title) VALUES ('v_owner', 'Trip') RETURNING id INTO doc;
-  INSERT INTO context.documents (space, title) VALUES ('v_owner', 'Other') RETURNING id INTO other;
-  INSERT INTO context.document_members (document_id, user_id, role)
-    VALUES (doc, context.resolve_user_id('v_reader'), 'read');
+  doc := context.add_record('document', 'v_owner', 'Trip');
 
   -- The size comes from the contents. More than 4 GiB, and nothing at all.
-  PERFORM vault.add_blob(repeat('a', 64), 5368709120, 'store:s/v1/a'), vault.add_blob(repeat('b', 64), 0, 'store:s/v1/b');
-  file := vault.save_file(doc, 'plan.mp4', 'video/mp4', repeat('a', 64));
-  latest := vault.save_file(doc, 'plan-2.mp4', 'video/mp4', repeat('b', 64), p_replaces => file);
-  field := pg_temp.field(doc, 'pin', '1');
-  IF (SELECT array_agg((revision, filename, size_bytes, archived_at IS NULL)::text ORDER BY revision) FROM pg_temp.files)
-    IS DISTINCT FROM ARRAY['(1,plan.mp4,5368709120,f)', '(2,plan-2.mp4,0,t)'] THEN
+  PERFORM context.add_blob(repeat('a', 64), 5368709120, 'store:s/v1/a'), context.add_blob(repeat('b', 64), 0, 'store:s/v1/b');
+  file := pg_temp.file(doc, 'plan.mp4', 'video/mp4', repeat('a', 64), p_description => 'The way');
+  INSERT INTO context.record_members (record_id, user_id, role) VALUES
+    (file, context.resolve_user_id('v_writer'), 'write'), (file, context.resolve_user_id('v_reader'), 'read');
+  earlier := (SELECT id FROM context.record_versions WHERE record_id = file);
+  -- The name follows only if the caller gives a new one, and the description stays.
+  IF context.replace_file(file, 1, 'text/plain', repeat('b', 64), NULL, 'plan.txt', latest) <> 2 THEN
+    RAISE EXCEPTION 'FAIL: a replaced file must count one revision';
+  END IF;
+  IF (SELECT array_agg((version, filename, mime_type, size_bytes, archived_at IS NULL)::text ORDER BY version) FROM pg_temp.files)
+    IS DISTINCT FROM ARRAY['(1,plan.mp4,video/mp4,5368709120,f)', '(2,plan.txt,text/plain,0,t)']
+    OR (SELECT (r.title, t.body)::text FROM context.records r JOIN context.record_texts t ON t.record_id = r.id WHERE r.id = file)
+      IS DISTINCT FROM '(plan.txt,"The way")' THEN
     RAISE EXCEPTION 'FAIL: wrong versions';
   END IF;
+  -- A name or description of its own makes no version.
+  IF context.save_record(file, 2, NULL, NULL, 'notes.txt', 'Better') <> 3
+    OR (SELECT count(*) FROM context.record_versions WHERE record_id = file) <> 2 THEN
+    RAISE EXCEPTION 'FAIL: a new name made a version';
+  END IF;
+
+  -- Who can see a file can name it by its own ID or by a version, and learns which one is current.
+  FOREACH person IN ARRAY ARRAY['v_owner', 'v_writer', 'v_reader', 'v_stranger'] LOOP
+    PERFORM set_config('myctx.user_id', context.resolve_user_id(person)::text, true);
+    IF (SELECT array_agg(n.name || (f.record_id = file AND f.version_id = latest AND f.revision = 3)::text ORDER BY n.name)
+        FROM (VALUES ('record ', file), ('current ', latest), ('document ', doc), ('earlier ', earlier)) n(name, id),
+          context.file_to_replace(n.id) f)
+      IS DISTINCT FROM (CASE WHEN person <> 'v_stranger' THEN ARRAY['current true', 'earlier true', 'record true'] END) THEN
+      RAISE EXCEPTION 'FAIL: wrong file to replace for %', person;
+    END IF;
+  END LOOP;
 
   FOR attempt IN SELECT * FROM (VALUES
-    ('replace an old version', 'v_owner', 'console:full', '23514',
-      $q$SELECT vault.save_file($1, 'x', 'text/plain', repeat('b', 64), p_replaces => $3)$q$),
-    ('repeat a number', 'v_owner', 'console:full', '23505',
-      $q$INSERT INTO vault.file_versions (entry_id, revision, filename, mime_type, checksum)
-         SELECT entry_id, 2, 'x', 'text/plain', checksum FROM vault.file_versions WHERE id = $4$q$),
-    ('skip a number', 'v_owner', 'console:full', '23505',
-      $q$INSERT INTO vault.file_versions (entry_id, revision, filename, mime_type, checksum)
-         SELECT entry_id, 4, 'x', 'text/plain', checksum FROM vault.file_versions WHERE id = $4$q$),
-    ('replace a file of another document', 'v_owner', 'console:full', '23514',
-      $q$SELECT vault.save_file($2, 'x', 'text/plain', repeat('b', 64), p_replaces => $4)$q$),
-    ('give a field a file', 'v_owner', 'console:full', '23503',
-      $q$INSERT INTO vault.file_versions (entry_id, revision, filename, mime_type, checksum)
-         SELECT entry_id, 2, 'x', 'text/plain', repeat('b', 64) FROM vault.field_versions WHERE id = $5$q$),
+    ('replace an old state', 'v_owner', 'console:full', '23514 version_replaced',
+      $q$SELECT context.replace_file($2, 2, 'text/plain', repeat('b', 64))$q$),
+    ('replace a document', 'v_owner', 'console:full', '23514',
+      $q$SELECT context.replace_file($1, 1, 'text/plain', repeat('b', 64))$q$),
     ('use missing contents', 'v_owner', 'console:full', '23503',
-      $q$SELECT vault.save_file($1, 'x', 'text/plain', repeat('c', 64))$q$),
-    ('change a name', 'v_owner', 'console:full', '42501', $q$UPDATE vault.file_versions SET filename = 'x'$q$),
-    ('change the contents', 'v_owner', 'console:full', '42501',
-      $q$UPDATE vault.file_versions SET checksum = repeat('b', 64)$q$),
-    ('bring an old version back', 'v_owner', 'console:full', '42501',
-      $q$UPDATE vault.file_versions SET replaced_at = NULL$q$),
-    ('move a version', 'v_owner', 'console:full', '42501', $q$UPDATE vault.file_versions SET entry_id = uuidv7()$q$),
-    ('delete a version', 'v_owner', 'console:full', '42501', $q$DELETE FROM vault.file_versions$q$),
+      $q$SELECT context.replace_file($2, 3, 'text/plain', repeat('c', 64))$q$),
+    ('replace with nothing', 'v_owner', 'console:full', '23514',
+      $q$SELECT context.replace_file($2, 3, 'text/plain', NULL)$q$),
+    ('use an ID twice', 'v_owner', 'console:full', '23505',
+      $q$SELECT context.replace_file($2, 3, 'text/plain', repeat('b', 64), NULL, NULL, $3)$q$),
+    ('go back to the current version', 'v_owner', 'console:full', '42501',
+      $q$SELECT context.restore_version($2, 3, $3)$q$),
+    ('go back to a version of another record', 'v_owner', 'console:full', '42501',
+      $q$SELECT context.restore_version($1, 1, (SELECT id FROM context.record_versions WHERE record_id = $2 AND version = 1))$q$),
+    ('go back', 'v_owner', 'console:full', 'none',
+      $q$SELECT context.restore_version($2, 3, (SELECT id FROM context.record_versions WHERE record_id = $2 AND version = 1))$q$),
+    ('go back outside the console', 'v_owner', 'vault:read,vault:write', '42501',
+      $q$SELECT context.restore_version($2, 3, (SELECT id FROM context.record_versions WHERE record_id = $2 AND version = 1))$q$),
     ('replace as a reader', 'v_reader', 'console:full', '42501',
-      $q$SELECT vault.save_file($1, 'x', 'text/plain', repeat('b', 64), p_replaces => $4)$q$),
-    ('add as a reader', 'v_reader', 'console:full', '42501',
-      $q$SELECT vault.save_file($1, 'x', 'text/plain', repeat('b', 64))$q$),
-    ('replace as a stranger', 'v_stranger', 'console:full', '23514',
-      $q$SELECT vault.save_file($1, 'x', 'text/plain', repeat('b', 64), p_replaces => $4)$q$),
-    ('replace without the scope', 'v_owner', 'vault:read', '42501',
-      $q$SELECT vault.save_file($1, 'x', 'text/plain', repeat('b', 64), p_replaces => $4)$q$),
-    ('replace the current version', 'v_owner', 'vault:read,vault:write', 'none',
-      $q$SELECT vault.save_file($1, 'x', 'text/plain', repeat('b', 64), p_replaces => $4)$q$),
-    ('replace a removed file', 'v_owner', 'console:full', '23514',
-      $q$WITH gone AS (UPDATE vault.entries SET archived_at = now() WHERE kind = 'file' RETURNING id) SELECT FROM gone$q$)
+      $q$SELECT context.replace_file($2, 3, 'text/plain', repeat('b', 64))$q$),
+    ('replace as a stranger', 'v_stranger', 'console:full', '42501',
+      $q$SELECT context.replace_file($2, 3, 'text/plain', repeat('b', 64))$q$),
+    ('attach as a reader', 'v_reader', 'console:full', '42501',
+      $q$SELECT context.add_record('file', 'v_reader', 'x', p_mime => 'text/plain', p_checksum => repeat('b', 64), p_attach_to => $1)$q$),
+    ('attach to a file', 'v_owner', 'console:full', '42501',
+      $q$SELECT context.add_record('file', 'v_owner', 'x', p_mime => 'text/plain', p_checksum => repeat('b', 64), p_attach_to => $2)$q$),
+    ('replace without the scope', 'v_owner', 'vault:read,context:read,context:write', '42501',
+      $q$SELECT context.replace_file($2, 3, 'text/plain', repeat('b', 64))$q$),
+    ('replace as a writer', 'v_writer', 'vault:read,vault:write', 'none',
+      $q$SELECT context.replace_file($2, 3, 'text/plain', repeat('b', 64))$q$),
+    ('replace a removed file', 'v_owner', 'console:full', '23514 record_archived',
+      $q$WITH gone AS (UPDATE context.records SET archived_at = now() WHERE id = $2 RETURNING id, revision)
+         SELECT context.replace_file(id, revision, 'text/plain', repeat('b', 64)) FROM gone$q$)
   ) t(name, person, scopes, expected, query) LOOP
     state := 'none';
     BEGIN
       PERFORM set_config('myctx.user_id', context.resolve_user_id(attempt.person)::text, true),
         set_config('myctx.scopes', attempt.scopes, true);
-      EXECUTE attempt.query USING doc, other, file, latest, field;
-      IF attempt.name = 'replace a removed file' THEN
-        PERFORM vault.save_file(doc, 'x', 'text/plain', repeat('b', 64), p_replaces => latest);
-      END IF;
+      EXECUTE attempt.query USING doc, file, latest;
       -- Undo it, so that every attempt starts from the same state.
       RAISE EXCEPTION USING ERRCODE = 'UNDO0';
     EXCEPTION
       WHEN SQLSTATE 'UNDO0' THEN NULL;
-      WHEN OTHERS THEN state := SQLSTATE;
+      WHEN OTHERS THEN
+        GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
+        state := SQLSTATE || CASE WHEN detail IN ('version_replaced', 'record_archived') THEN ' ' || detail ELSE '' END;
     END;
     IF state <> attempt.expected THEN
       problems := problems || format(E'\n%s: %s, expected %s', attempt.name, state, attempt.expected);
     END IF;
   END LOOP;
-  IF problems <> '' THEN RAISE EXCEPTION 'FAIL: versions:%', problems; END IF;
 
-  -- A reader sees the current version and not what was replaced before they got access.
+  -- The tables refuse it too, for code with owner rights.
   RESET ROLE;
-  SET LOCAL session_replication_role = replica;
-  UPDATE context.document_members SET added_at = clock_timestamp()
-    WHERE user_id = context.resolve_user_id('v_reader');
-  SET LOCAL session_replication_role = origin;
-  SET LOCAL ROLE myctx_user;
   FOR attempt IN SELECT * FROM (VALUES
-    ('v_owner', 'console:full', 2), ('v_reader', 'vault:read', 1), ('v_stranger', 'console:full', 0),
-    ('v_owner', 'context:read', 0)
-  ) t(person, scopes, expected) LOOP
-    PERFORM set_config('myctx.user_id', context.resolve_user_id(attempt.person)::text, true),
-      set_config('myctx.scopes', attempt.scopes, true);
-    IF (SELECT count(*) FROM vault.file_versions) <> attempt.expected THEN
-      RAISE EXCEPTION 'FAIL: % with % does not see % versions', attempt.person, attempt.scopes, attempt.expected;
-    END IF;
+    ('a second current version', 'INSERT INTO context.record_versions (record_id, kind, version, title, body, mime_type, checksum)
+      VALUES ($2, ''file'', 3, ''x'', '''', ''text/plain'', repeat(''b'', 64))'),
+    ('a file version of a document', 'INSERT INTO context.record_versions (record_id, kind, version, title, body, mime_type, checksum, replaced_at)
+      VALUES ($1, ''file'', 3, ''x'', '''', ''text/plain'', repeat(''b'', 64), now())'),
+    ('contents in a document version', 'UPDATE context.record_versions SET checksum = repeat(''b'', 64) WHERE record_id = $1'),
+    ('the current version in the trash', 'UPDATE context.record_versions SET purge_at = now() WHERE id = $3')
+  ) t(name, query) LOOP
+    state := 'none';
+    BEGIN
+      EXECUTE attempt.query USING doc, file, latest;
+      RAISE EXCEPTION USING ERRCODE = 'UNDO0';
+    EXCEPTION
+      WHEN SQLSTATE 'UNDO0' THEN NULL;
+      WHEN integrity_constraint_violation OR unique_violation OR foreign_key_violation OR check_violation THEN state := SQLSTATE;
+    END;
+    IF state = 'none' THEN problems := problems || format(E'\nthe table allowed %s', attempt.name); END IF;
   END LOOP;
+  IF problems <> '' THEN RAISE EXCEPTION 'FAIL: versions:%', problems; END IF;
 END $$;
 ROLLBACK;

@@ -1,18 +1,16 @@
 use jiff::Timestamp;
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_store::documents::RecordChange;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use myctx_types::{
-    AclRole, DocumentBody, DocumentUuid, FileUuid, SearchMatch, SecretFileRef, SourceKind,
-    SourceUuid, SyncMode,
+    AclRole, DocumentBody, PageNumber, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
+    SourceKind, SourceUuid, SyncMode,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::files::FileLinkInfo;
-use super::sharing::{CircleLinkAccess, CircleSummary};
-
-pub const MAX_CREATE_CIRCLES: usize = 10;
-pub const MAX_CREATE_CO_OWNERS: usize = 20;
+use super::sharing::CircleSummary;
 
 pub const DEFAULT_GET_BODY_CHARS: u32 = 12_000;
 pub const MIN_GET_BODY_CHARS: u32 = 200;
@@ -33,9 +31,11 @@ pub struct OrientInput {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchDocumentsInput {
-    /// Document text, filename, indexed page text or secret field words. Omit to browse.
+    /// Words from titles, names, tags or readable text. Omit to browse.
     pub query: Option<String>,
     pub space: Option<String>,
+    /// This prefix and below.
+    pub prefix: Option<String>,
     /// All required lowercase tags.
     pub tags: Option<Vec<String>>,
     /// Expiring within N days (1..=3650).
@@ -64,117 +64,27 @@ pub struct GetDocumentInput {
     pub version: Option<i32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(inline)]
-pub enum ClearableField {
-    StartsOn,
-    EndsOn,
-    ExternalKey,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(inline)]
-pub struct SaveDocumentCircleLink {
-    pub circle: String,
-    pub access: Option<CircleLinkAccess>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SaveDocumentInput {
-    /// Omit to create/upsert; pass with `expected_version` to update.
-    pub id: Option<String>,
-    pub expected_version: Option<i32>,
-    /// Create only (default personal).
-    pub space: Option<String>,
-    pub title: Option<String>,
-    /// Markdown (no raw secrets).
-    pub body: Option<String>,
-    /// Lowercase tags.
-    pub tags: Option<Vec<String>>,
-    /// Synonyms, translations and name variants in document and chat languages. No secrets. [] clears.
-    pub search_aliases: Option<Vec<String>>,
-    /// `YYYY-MM-DD` or RFC 3339.
-    pub starts_on: Option<String>,
-    /// `YYYY-MM-DD` or RFC 3339.
-    pub ends_on: Option<String>,
-    /// Your own upsert slug in `space`. Omitted fields keep their values.
-    pub external_key: Option<String>,
-    /// Create-only circle links.
-    pub circles: Option<Vec<SaveDocumentCircleLink>>,
-    /// Create-only co-owner roles.
-    pub co_owners: Option<Vec<String>>,
-    /// Fields to set NULL on update.
-    pub clear_fields: Option<Vec<ClearableField>>,
-    pub reason: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(inline)]
-pub enum ManageDocumentAction {
-    Archive,
-    Restore,
-    MoveSpace,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ManageDocumentInput {
-    pub action: ManageDocumentAction,
-    pub id: Option<String>,
-    /// Bulk `archive` (1..=100 UUIDs).
-    pub ids: Option<Vec<String>>,
-    /// File `archive`/`restore`.
-    pub file_id: Option<String>,
-    pub expected_version: Option<i32>,
-    /// For `move_space`.
-    pub target_space: Option<String>,
-    /// Confirm secret share (`move_space`).
-    pub confirm_share_secret: Option<bool>,
-    pub reason: String,
-}
-
-#[derive(Debug)]
-pub struct MoveDocumentSpaceInput {
-    pub id: String,
-    pub expected_version: i32,
-    pub target_space: String,
-    pub confirm_share_secret: Option<bool>,
-    pub reason: String,
-}
-
-#[derive(Debug)]
-pub struct ArchiveDocumentInput {
-    pub id: Option<String>,
-    pub expected_version: Option<i32>,
-    pub file_id: Option<String>,
-    pub ids: Option<Vec<String>>,
-    pub reason: String,
-}
-
-#[derive(Debug)]
-pub struct RestoreDocumentInput {
-    pub id: Option<String>,
-    pub expected_version: Option<i32>,
-    pub file_id: Option<String>,
-    pub reason: String,
-}
-
 #[derive(Debug, Serialize)]
 pub struct CatalogEntry {
     pub space: String,
     pub tag: String,
     pub document_count: i64,
+    pub file_count: i64,
     pub latest_update: Option<Timestamp>,
     pub next_expiry: Option<Timestamp>,
 }
 
 #[derive(Debug, Serialize)]
+pub struct PrefixEntry {
+    pub space: String,
+    pub prefix: RecordPrefix,
+    pub document_count: i64,
+    pub file_count: i64,
+}
+
+#[derive(Debug, Serialize)]
 pub struct RecentDocumentSummary {
-    pub id: DocumentUuid,
+    pub id: RecordUuid,
     pub space: String,
     pub title: String,
     pub tags: Vec<String>,
@@ -182,13 +92,14 @@ pub struct RecentDocumentSummary {
     pub external_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ends_on: Option<Timestamp>,
-    pub version: i32,
+    pub revision: i32,
     pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Serialize)]
 pub struct ExpiringDocumentSummary {
-    pub id: DocumentUuid,
+    pub id: RecordUuid,
+    pub kind: RecordKind,
     pub space: String,
     pub title: String,
     pub tags: Vec<String>,
@@ -219,8 +130,11 @@ pub struct OrientOutput {
     pub allowed_spaces: Vec<String>,
     pub circles: Vec<CircleSummary>,
     pub effective_scopes: Vec<String>,
-    pub can_read_vault: bool,
-    pub can_write_vault: bool,
+    /// What the assistant may do without asking.
+    pub documents: Option<RecordLevel>,
+    pub files: Option<RecordLevel>,
+    pub prefixes: Vec<PrefixEntry>,
+    pub prefixes_truncated: bool,
     pub catalog: Vec<CatalogEntry>,
     pub catalog_truncated: bool,
     pub recent_documents: Vec<RecentDocumentSummary>,
@@ -234,8 +148,10 @@ pub struct OrientOutput {
 
 #[derive(Debug, Serialize)]
 pub struct SearchHit {
-    pub id: DocumentUuid,
+    pub id: RecordUuid,
+    pub kind: RecordKind,
     pub space: String,
+    pub prefix: RecordPrefix,
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
@@ -248,15 +164,19 @@ pub struct SearchHit {
     pub ends_on: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub days_left: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub version: Option<i32>,
+    pub revision: i32,
+    pub sensitive: bool,
+    pub needs_approval: bool,
     pub updated_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
+    /// The page of a file that matches.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub matches: Option<Vec<SearchMatch>>,
+    pub page: Option<PageNumber>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
     pub match_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub my_access: Option<AclRole>,
@@ -271,7 +191,8 @@ pub struct SearchDocumentsOutput {
 
 #[derive(Debug, Serialize)]
 pub struct DocumentLinkEntry {
-    pub document_id: DocumentUuid,
+    pub document_id: RecordUuid,
+    pub kind: RecordKind,
     pub title: String,
     pub space: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -288,18 +209,36 @@ pub struct DocumentLinks {
     pub incoming: Vec<DocumentLinkEntry>,
 }
 
+/// The text of a document. Withheld from an assistant that must ask first.
 #[derive(Debug, Serialize)]
-pub struct GetDocumentOutput {
-    pub id: DocumentUuid,
-    pub space: String,
-    pub my_access: AclRole,
-    pub title: String,
+pub struct DocumentText {
     pub body: String,
     pub body_offset: u32,
     pub body_total_chars: i32,
     pub body_truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_body_offset: Option<u32>,
+    pub version: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_version: Option<i32>,
+    pub is_historical: bool,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub change: Option<RecordChange>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GetDocumentOutput {
+    pub id: RecordUuid,
+    pub kind: RecordKind,
+    pub space: String,
+    pub prefix: RecordPrefix,
+    pub my_access: AclRole,
+    pub title: String,
+    pub sensitive: bool,
+    /// True without `body` and the rest of the text.
+    pub needs_approval: bool,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub text: Option<DocumentText>,
     pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_key: Option<String>,
@@ -307,150 +246,18 @@ pub struct GetDocumentOutput {
     pub starts_on: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ends_on: Option<Timestamp>,
-    pub version: i32,
-    pub latest_version: i32,
-    pub is_historical: bool,
+    pub revision: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<Timestamp>,
     pub created_by: String,
     pub updated_by: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub changed_at: Option<Timestamp>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub changed_by: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub actor_app: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub change_reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub changed_fields: Option<Vec<String>>,
     pub files: Vec<FileLinkInfo>,
-    pub has_secret: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub secret_files: Option<Vec<SecretFileRef>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub secret_fields: Option<Vec<String>>,
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub links: Option<DocumentLinks>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SaveDocumentOutput {
-    pub id: DocumentUuid,
-    pub space: String,
-    pub title: String,
-    pub tags: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub external_key: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub starts_on: Option<Timestamp>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ends_on: Option<Timestamp>,
-    pub version: i32,
-    pub outcome: &'static str,
-    pub changed: bool,
-    pub created_at: Timestamp,
-    pub updated_at: Timestamp,
-    pub updated_by: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct MoveDocumentSpaceOutput {
-    pub id: DocumentUuid,
-    pub title: String,
-    pub from_space: String,
-    pub to_space: String,
-    pub version: i32,
-    pub changed: bool,
-    pub audit_redaction: &'static str,
-    pub attached_file_count: Option<i32>,
-    pub has_attached_secret: Option<bool>,
-    pub updated_at: Timestamp,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
-pub enum ArchiveTargetId {
-    Document(DocumentUuid),
-    File(FileUuid),
-}
-
-#[derive(Debug, Serialize)]
-pub struct ArchiveDocumentOutput {
-    pub target: &'static str,
-    pub id: ArchiveTargetId,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub document_id: Option<DocumentUuid>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub space: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub filename: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub version: Option<i32>,
-    pub archived: bool,
-    pub changed: bool,
-    pub archived_at: Timestamp,
-}
-
-#[derive(Debug, Serialize)]
-pub struct BulkArchiveOutput {
-    pub outcome: &'static str,
-    pub archived_ids: Vec<DocumentUuid>,
-    pub already_archived_ids: Vec<DocumentUuid>,
-    pub skipped_ids: Vec<DocumentUuid>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RestoreDocumentOutput {
-    pub target: &'static str,
-    pub id: ArchiveTargetId,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub document_id: Option<DocumentUuid>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub space: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub filename: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub version: Option<i32>,
-    pub archived: bool,
-    pub changed: bool,
-}
-
-/// Aliases are phrases, independent of the catalog tag syntax.
-pub fn normalize_search_aliases(terms: &[String]) -> Result<Vec<String>, AppError> {
-    if terms.len() > 32 {
-        return Err(AppError::tool(
-            ErrorCode::InvalidInput,
-            "Provide at most 32 search aliases.",
-        ));
-    }
-    let mut result = terms.iter().map(|term| {
-        let term = term.trim().to_lowercase();
-        if !term.chars().any(char::is_alphanumeric)
-            || term.chars().any(char::is_control)
-            || term.chars().count() > 63
-            || term
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|w| w.chars().count() > 40)
-        {
-            return Err(AppError::tool(
-                ErrorCode::InvalidInput,
-                "Use short search aliases with letters or digits (max 63 characters, 40 per word).",
-            ));
-        }
-        Ok(term)
-    }).collect::<Result<Vec<_>, _>>()?;
-    result.sort();
-    result.dedup();
-    Ok(result)
 }
 
 /// Validate `get_document.body_offset` (`0..=DocumentBody::MAX_CHARS`) and convert safely to PostgreSQL `INTEGER`.

@@ -3,7 +3,7 @@ use myctx_blobs::S3Client;
 use myctx_config::S3StoreCliConfig;
 use myctx_core::owner::assert_owner;
 use myctx_core::{RowEntityUuid, RowValidated};
-use myctx_types::{FileUuid, MultipartUploadStatus, StoreId, StoreName, UploadUuid};
+use myctx_types::{MultipartUploadStatus, StoreId, StoreName, UploadUuid, VersionUuid};
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
 
@@ -90,7 +90,7 @@ pub async fn run_keys_drain_uploads(
         let upload_id: UploadUuid = row
             .entity_uuid("id")
             .context("invalid upload id in mcp.blob_uploads")?;
-        let file_id: FileUuid = row
+        let file_id: VersionUuid = row
             .entity_uuid("file_id")
             .context("invalid file_id in mcp.blob_uploads")?;
 
@@ -145,7 +145,7 @@ pub async fn run_keys_drain_uploads(
             | MultipartUploadStatus::ObjectCommitted
             | MultipartUploadStatus::Completing
             | MultipartUploadStatus::AbortRequested => {
-                // Reconcile against `vault.file_versions` under the advisory lock for ALL states that
+                // Reconcile against `context.record_versions` under the advisory lock for ALL states that
                 // could have completed S3 assembly or published a row (matching Phase 2 sweeper).
                 let may_have_assembled = !matches!(
                     status,

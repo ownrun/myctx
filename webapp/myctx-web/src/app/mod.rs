@@ -19,6 +19,7 @@ use self::route_view::{AppOverlays, SignedInRouteView};
 use self::state::{ActivePage, AppState, SignedInSession};
 pub use self::state::{AppOverlayState, ShellContext};
 use crate::api::ConsoleApi;
+use crate::components::KnownPrefixes;
 use crate::routes::{ConsoleRoute, SettingsRoute, SettingsTab};
 use crate::ui::{capture_active_element, has_blocking_dialog, restore_focus_deferred};
 
@@ -184,20 +185,22 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
 
     let active_page = Memo::new(move |_| ActivePage::from_route(&state.route.get()));
     let overview_ok = Signal::derive(move || state.overview.get().and_then(Result::ok));
+    // The person can add records there. Not to a circle that they only read.
     let allowed_spaces: Signal<Vec<SpaceName>> = Signal::derive(move || {
-        state
-            .overview
-            .get()
-            .and_then(Result::ok)
-            .map(|o| o.allowed_spaces)
-            .unwrap_or_default()
-    });
-    let can_access_vault = Signal::derive(move || {
-        state
-            .overview
-            .get()
-            .and_then(Result::ok)
-            .is_none_or(|o| o.can_access_vault)
+        let Some(overview) = overview_ok.get() else {
+            return Vec::new();
+        };
+        let read_only = |space: &SpaceName| {
+            overview
+                .circles
+                .iter()
+                .any(|c| c.circle.as_str() == space.as_str() && !c.role.can_write())
+        };
+        overview
+            .allowed_spaces
+            .into_iter()
+            .filter(|space| !read_only(space))
+            .collect()
     });
     let sources_enabled = session.sources_enabled;
     let can_import = Signal::derive(move || sources_enabled && !state.sources.get().is_empty());
@@ -215,6 +218,11 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
     let is_desktop_rail = Signal::derive(move || !state.is_mobile.get());
     let show_rail_expand =
         Signal::derive(move || !state.is_mobile.get() && state.sidebar_collapsed.get());
+    let prefix_token = session.csrf_token.clone();
+    provide_context(KnownPrefixes {
+        list: state.prefixes.into(),
+        reload: Callback::new(move |()| state.load_prefixes(prefix_token.clone())),
+    });
     provide_context(ShellContext {
         is_desktop_rail,
         show_rail_expand,
@@ -248,14 +256,18 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
             })
             .map_or_else(|| "Email source".to_string(), |s| s.name),
         ConsoleRoute::Documents { .. } => "All spaces".to_string(),
+        ConsoleRoute::File { .. } => "File".to_string(),
         ConsoleRoute::Files { .. } => "Files".to_string(),
+        ConsoleRoute::Trash => "Trash".to_string(),
+        ConsoleRoute::Shared { with: None } => "Shared with me".to_string(),
+        ConsoleRoute::Shared { with: Some(name) } => format!("What {name} can see"),
+        ConsoleRoute::Question { .. } => "Question".to_string(),
         ConsoleRoute::Feed { .. } => "Feed".to_string(),
         ConsoleRoute::Circles { .. } => "Circles".to_string(),
         ConsoleRoute::Settings(s) => match s.tab {
             SettingsTab::Account => "Account".to_string(),
             SettingsTab::Sources => "Connectors".to_string(),
-            SettingsTab::Agents => "Agents".to_string(),
-            SettingsTab::Secrets => "Secret access".to_string(),
+            SettingsTab::Agents => "Assistants".to_string(),
         },
         ConsoleRoute::Document { .. } => "Document".to_string(),
     });
@@ -344,7 +356,6 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
                                     is_settings_rail=is_settings_rail
                                     overview_ok=overview_ok
                                     allowed_spaces=allowed_spaces
-                                    can_access_vault=can_access_vault
                                     can_import=can_import
                                     on_signed_out=on_signed_out
                                 />

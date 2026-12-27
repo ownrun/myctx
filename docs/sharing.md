@@ -4,7 +4,7 @@
 
 ## 1. Share one note
 
-Ask the recipient to sign in to the same server first. Check the note, attachments and any secret before sharing. Put anything that needs a smaller audience on a separate document.
+Ask the recipient to sign in to the same server first. Check the note before sharing. Its files are not shared with it: you decide that for each file.
 
 Ask your agent to share the [CSV export note](using.md#save-a-note). Replace `alex` with the recipient's username.
 
@@ -12,7 +12,7 @@ Ask your agent to share the [CSV export note](using.md#save-a-note). Replace `al
 
 Alex can now ask their own agent about the decision. Changes to the note appear on the next lookup. To try this with two fictional accounts, use the [local sharing demo](../examples/integrations/rauthy-external-as/README.md#share-the-note).
 
-In the web console, open **Document actions and views > Access**. Under **People with access**, select the username, choose **read** and click **Add**. Check **Shared circles** for any other access.
+In the web console, open the document and choose **Access and sharing**. Under **People with access**, select the username, choose **read** and click **Add**. If the document has files, the console then asks whether to share them too. Check **Shared circles** for any other access.
 
 <a name="1-spaces-and-circles"></a>
 <a name="spaces-and-circles"></a>
@@ -21,6 +21,10 @@ In the web console, open **Document actions and views > Access**. Under **People
 
 Use a **circle** to give a group access to several documents. Create one in **Settings > Circles**. A document lives in your personal space or in a circle. New documents in a circle give its writers permission to edit them. You can also share a personal document with a circle.
 
+Files work the same way. Each file has its own space, people and circles. [A file on a document](#files) can have other readers than the document.
+
+To see what someone has through your shares and circles, open **Circles** and choose the person. The page lists every document and file that you and they can both open. **Shared with me** lists what others share with you directly.
+
 <a name="2-two-independent-locks"></a>
 <a name="two-locks"></a>
 
@@ -28,35 +32,39 @@ Use a **circle** to give a group access to several documents. Create one in **Se
 
 ![Different assistants connect to one server. PostgreSQL checks each person's access and the permissions granted to their assistant.](assets/shared-context.svg)
 
-PostgreSQL checks both the person's role on the document and the permissions (OAuth scopes) granted to the agent. See the [permissions reference](permissions.md) for each action and tool.
+PostgreSQL checks both the person's role on the document or file and the permissions (OAuth scopes) granted to the agent. See the [permissions reference](permissions.md) for each action and tool.
 
 | Operation | Person | Client scope |
 | --- | --- | --- |
 | Search and read notes | `read` | `context:read` |
 | Create or edit notes, links, metadata | `write` | `context:read` + `context:write` |
-| Search and open ordinary files | `read` | `vault:read` (plus `context:read` for parent titles) |
-| Read one secret field or download one secret file | `read` | [Approval for this field or file](#vault-access-and-attachments) on a document the assistant can access |
-| Upload files | `write` | `vault:read` + `vault:write` (plus `context:read` + `context:write` to archive or restore files via `manage_document`) |
-| Create a circle | any | `context:read` + `context:write` |
-| Manage shares, circles, move space | `owner` (or circle `owner`) | `context:read` + `sharing:write` (plus `context:write` for `move_space`, and `vault:write` if the document has a file or secret) |
+| See that a file exists | `read` | `context:read` or `vault:read` |
+| Open files and search in their text | `read` | `vault:read` |
+| Upload, replace or describe files | `write` | `vault:read` + `vault:write` (plus `context:read` + `context:write` to attach them to a document) |
+| Archive or restore | `owner` | The write scope of a document or a file |
+| Share, move to another space | `owner` | The same, plus `sharing:write` |
+| Manage circles | Circle `owner` | The write scopes of documents and files, plus `sharing:write` |
+| Open or change something [sensitive](#vault-access-and-attachments) | `read` or `write` | The same as for ordinary records, plus your approval |
 
-The web console uses the full permissions of the signed-in person. For example, Alex can open a floor plan attached to a shared note. An assistant with only `context:read` can read the directions but cannot open the floor plan.
+The web console uses the full permissions of the signed-in person. For example, Alex can open a sensitive note in the console at once. An assistant finds its title and has to ask.
 
 <a name="agent-access"></a>
 
 ### 3.1 Limit one assistant
 
-Open **Agents** and choose an assistant. If it is missing, run `orient` in that assistant and refresh. **Sign-in and permissions** shows the provider, client ID and permissions on tokens seen by myctx that have yet to expire. A token can be revoked sooner. Run `orient` to check the current chat's `effective_scopes`.
+Open **Assistants** and choose an assistant. If it is missing, run `orient` in that assistant and refresh. **Sign-in and permissions** shows the provider, client ID and permissions on tokens seen by myctx that have yet to expire. A token can be revoked sooner. Run `orient` to check the current chat's `effective_scopes`.
 
-1. Choose **Edit access**. Clear **Allow ordinary files** to block file searches, downloads and uploads. An assistant that can read the note can still ask you for one secret field or file.
-2. Choose **Only selected documents and circles** and select the documents or circles to include. The selection is a union. New documents shared with a selected circle are included. An empty selection blocks all documents.
-3. Choose **Save access**. Check the documents, attachments and approved secrets. A narrower selection removes pending requests and grants for excluded documents. Expanding it later requires fresh approval for those secrets.
+1. Choose **Edit access**. Under **What it may do without asking**, pick a level for ordinary documents and one for ordinary files. **Find** shows only that something exists, with its title and tags. **Read** opens it. **Edit** also changes it. A level that its sign-in does not allow cannot be chosen.
+2. To show it only a part of your records, choose **Only selected documents, files and circles** and select them. Everything that is shared with a selected circle is included, also later. The files of a selected document are not, so select them too. An empty selection blocks everything.
+3. Choose **Save access**. A narrower selection ends the approvals and questions for what is no longer included. Expanding it later does not bring them back.
 
-A selection never gives the assistant more access than you have. It can still edit selected documents if permitted. Creating documents, changing sharing and using external sources are disabled while a selection is in effect. Existing copies and earlier chat responses remain available to their recipients.
+[Sensitive records](#vault-access-and-attachments) are not part of the levels. The assistant always has to ask for them.
 
-Turn on **Limit new agents** to start every agent that connects for the first time with an empty selection. It finds nothing until you select documents for it. Agents that already connected keep their access.
+A selection never gives the assistant more access than you have. It can still edit what is selected if its level allows it, and add files to a selected document. Creating documents, changing sharing and using external sources are disabled while a selection is in effect. Copies and earlier answers stay with those who have them.
 
-Limits apply across devices using the same sign-in and client registration. Use **Rename** for a label you recognize. A new registration starts with its own sign-in permissions. **Unidentified apps** share one limit per sign-in and can only receive single-use secret approvals.
+Turn on **Limit new assistants** to start every assistant that connects for the first time with an empty selection. It finds nothing until you select something for it. Assistants that already connected keep their access.
+
+Limits apply across devices using the same sign-in and client registration. Use **Rename** for a label you recognize. A new registration starts with its own sign-in permissions. **Unidentified apps** share one limit per sign-in, and an approval for them lasts 10 minutes at most.
 
 <a name="3-record-roles-and-circle-roles"></a>
 <a name="record-roles-and-circle-roles"></a>
@@ -65,11 +73,11 @@ Limits apply across devices using the same sign-in and client registration. Use 
 
 Each role includes the permissions of the previous role.
 
-- **Read** lets you see a note and its available history. Circle readers can see linked documents.
-- **Write** lets you edit a note. Circle writers can create documents and edit documents shared with the circle for writing.
-- **Owners** can share, move, archive or restore a document. Circle owners manage membership, roles and settings.
+- **Read** lets you see a note or file and its available history. Circle readers can see what is linked to the circle.
+- **Write** lets you edit a note or replace a file. Circle writers can create documents and files in the circle, and edit what is shared with it for writing.
+- **Owners** can share, move, archive, restore and [delete](using.md#delete-and-restore) a document or file, and mark it as sensitive. Circle owners manage membership, roles and settings.
 
-The person who creates a document starts as its owner. Linking a document to a circle requires owning it and holding `write` in the circle.
+The person who creates a document or uploads a file starts as its owner. Linking it to a circle requires owning it and holding `write` in the circle.
 
 Circle owners can unlink documents. A circle link grants at most `write`. [Joint ownership](#joint-ownership) is separate: it makes the circle's owners direct owners of the document.
 
@@ -89,7 +97,7 @@ With `auto_co_own` enabled, giving a circle write access can make its current ow
 
 When Mom gives the Household circle write access to Home insurance, Dad becomes a direct co-owner because he owns the circle too.
 
-![The Access panel for Home insurance lists both joint owners and shows the attached policy PDF.](assets/console.svg)
+![The Access panel for Home insurance lists both joint owners.](assets/console.svg)
 
 </details>
 
@@ -114,67 +122,77 @@ flowchart LR
 
 To revoke fully, check both **People with access** and **Shared circles**.
 
-Archiving a circle suspends access through it only. When a member leaves and no owner of a linked document remains in the circle, the database unlinks and, if needed, rehomes it. An `external_key` is private to the person who set it and stops matching when the document leaves the space. See [document keys](decisions/0008-document-keys.md).
+Archiving a circle suspends access through it only. When a member leaves and no owner of a linked document or file remains in the circle, the database unlinks and, if needed, rehomes it. An owner who leaves a record in their own personal space, or steps down, does not keep it there: it moves to the personal space of an owner who is left. An `external_key` is private to the person who set it and stops matching when the document leaves the space. See [document keys](decisions/0008-document-keys.md).
 
 <a name="6-vault-access-and-attachments"></a>
 <a name="vault-access-and-attachments"></a>
+<a name="4-files-and-secrets"></a>
 
-## 4. Files and secrets
+## 4. Files and sensitive records
 
-Files and secrets follow the parent document's permissions. Anyone who can read the document can reveal its current secret in the web console. Secret fields need [a key on the server](operations/secrets.md#enable-secrets), secret files do not. Use a separate document for a smaller audience. The console handles secret edits, the history of each field and restoring an earlier or removed value.
+<a name="files"></a>
 
-Readers can search top-level field names and protected filenames on documents they can access. Agents also get both lists when they read the current version of a document that is not archived. Keep sensitive information out of names. Ordinary file matches and indexed page excerpts require file access. Search respects the [agent's document limits](#agent-access). Secret field values are never indexed, even after approval. They are [encrypted in the database](operations/secrets.md#what-is-encrypted).
+### 4.1 Files on a document
 
-In the main search, a protected file can match by its indexed text for a console reader or an agent with **Always allow** for that file. The result gives the filename and page without a text excerpt. **Allow once** stays available for one explicit download and leaves search unchanged. Revoking **Always allow** immediately stops content matches for that agent.
+A file on a document is linked to it, not part of it. **Attaching a file gives nobody access to it, and sharing the document does not share the file.** One file can be on several documents, or on none.
 
-You do not need to enable secret access for each assistant at sign-in. An assistant that can read a note can ask for one field or file. Only your approval releases the value. Existing file-only clients can still request a field by document ID.
+When you share, move or archive a document with files, the console asks about its files. Tick the ones that should follow, or choose **Not now**. If you archive several documents at once in the list, their files stay active. If you stop sharing a document with someone, it asks whether to stop sharing its files too. Someone who can read the document but not one of its files does not see that the file is there.
+
+An assistant that shares a document gets back a list of the files that were not shared.
 
 <a name="protect-an-attachment"></a>
+<a name="sensitive"></a>
+<a name="41-protect-an-attachment"></a>
 
-### 4.1 Protect an attachment
+### 4.2 Mark something as sensitive
 
-In a document's **Files** view or the Files library, choose a file and check **Secret file** before uploading. Replacements keep the current protection. To protect an ordinary file before replacing it, choose **Make secret** first. For an existing attachment, the document owner can choose **Make secret** beside the file. This stops ordinary downloads, previews and searches of its contents, including through previously issued links. Readers still see its filename. Choose a name without sensitive information.
+Mark a document or file as sensitive if your assistants should not open it without asking, such as a note with passwords or a passport scan. Only an owner can do this, in the console:
 
-People who can read the document can still open the file in the console. To limit who can open it, use a separate document. Marking an attachment secret cannot remove previously downloaded copies or text already included in the note.
+- **A document:** open **Access and sharing** and choose **Mark as sensitive**. It can also mark its files.
+- **A file:** choose **Mark as sensitive** beside it, or tick **Sensitive** before you upload it.
 
-Ask your assistant to open the file. Check the filename, document and assistant in the approval link. **Allow once** lets it start one download. If the transfer fails after it starts, a new request may be needed. **Always allow** covers only that file for the same agent on all devices using this account. Protection applies to the whole attachment history. [Replacing or restoring a version](using.md#replace-or-restore-a-file) keeps it protected and clears previous approvals. Agents can request only the current version. **Remove protection** makes the file available to assistants with ordinary file access.
+This changes nothing for people. Everyone you shared the record with can open it in the console. To keep it from them, do not share it.
 
-### 4.2 Approve a field
+Assistants still find it by title or filename, tags and prefix, and see with whom it is shared and what it is linked to. They do not see the text or description, and no search result shows that the text matches. **Keep passwords, codes and numbers out of titles, filenames, tags and the notes on links.** Marking a record cannot take back copies or answers that someone has already.
 
-When you ask for a secret field, the agent requests one top-level key with `get_secret`. Follow the approval link or open **Secrets** and choose **Review**. Check that the agent, document and field match your request. If the document was renamed since the secret was saved or shared with you, the request also shows the earlier title. An object or array includes all its nested values. Choose **Deny** to stop the request. After **Allow once**, have the agent retry with the same `id`, `key` and returned `request_id`. Each successful read is audited.
+Files on a sensitive document are separate, so mark them too. A file that an assistant adds to a sensitive document becomes sensitive. Marking a note removes its [search aliases](using.md#find-a-source).
 
-**Always allow** lets the same OAuth client read that field across chats, token renewals and server restarts. This includes every device where you use the same account and client ID. Later reads omit the original `request_id`. Each read still requires a valid token and access to the document. Revoking the grant, changing that field or losing your last route to the document ends access. Editing another field preserves access. Renaming a field, deleting and recreating it, or restoring an earlier value requires a new decision. Sharing the document again requires a fresh approval. Revocation cannot erase an answer already delivered.
+The database does not encrypt sensitive text. The [security policy](../SECURITY.md#what-the-server-protects) says what that means for backups.
 
-Open **Details** to check the client ID, provider and self-reported name. Two registrations with the same reported name get separate defaults, such as **Pi** and **Pi 2**. Linked sign-ins get separate entries even when they use the same client ID. The number cannot tell you which machine sent a request.
+<a name="42-approve-a-field"></a>
 
-Open **Agents**, select an agent and choose **Rename** to give it a name you recognize. Names are private to your account. Renaming does not change access. **Forget** releases an unused name when the agent has no unexpired tokens, limits, requests or grants left. Its audit history stays intact.
+### 4.3 Let an assistant open or change it
 
-If you own a document, open its **Vault secret** panel to see who read its secrets, when, and whether they used the console or an agent. It shows the latest reads since you got access. Opening a secret file in the console counts too. Opening it again within 10 minutes is not listed again. Other owners of the document see your reads too.
+Ask your assistant to use the record. It returns a link with a question, such as **Pi asks for 2 records**. You can also open **Assistants**, where a number shows how many questions wait. Check the assistant and the records, then choose:
 
-You can review your approvals from either direction. Neither view reveals secret values.
+- **It may:** only read, or read and edit. You can allow editing only if you can edit the record yourself.
+- **For:** 10 minutes, one day, or until you end it.
 
-- **Agents** lists your agents. Select one to review document limits, pending requests and approved secrets. Saved approvals still apply when a disconnected agent signs in again.
-- **Secrets** lists pending requests and the fields and files shared with your agents. Search by document, space, field, filename or agent and choose **View access**. You can also follow the agent link on a protected attachment.
+Untick a record to deny it. After a denial the assistant cannot ask for that record again for one day, unless you choose **Let it ask again** on its page. Then tell the assistant to go on. An approval covers the whole record, also after it changes. It never lets the assistant share, move, archive or delete it.
 
-Select **One read** or **Always** to open a grant. Expand **Details** to find other requests made with the same token when available. Agent, field and grant links are bookmarkable and show only your own access.
+An approval ends when its time is over, when you end it, when you lose access to the record or limit the assistant to others, and when the record is deleted. While a record is archived, the approval rests. The [permissions reference](permissions.md#approvals) has every rule.
 
-**Revoke** removes one grant. When available, **Revoke all** removes all grants in the selected agent, field or token view. The confirmation includes grants hidden by search. Revocation stops persistent access across devices. It leaves pending requests and sign-ins unchanged.
+An assistant also asks this way for ordinary records if its [level](#agent-access) is too low.
 
-If the app cannot be identified, only **Allow once** and **Deny** are available. A client may retain values already delivered. See [the approval design](decisions/0005-secret-read-approvals.md).
+**Assistants** lists your assistants and **Recently used approvals**. An assistant's page shows everything you allowed it to open and what you did not allow. **End** stops one approval, **End all** all of them. What the assistant has read already stays in its chat, and open questions stay open.
 
-- MCP tools reject sharing or moving a `has_secret: true` document without `confirm_share_secret`. The same applies to inviting someone to a circle that holds such a document, or restoring it. Removed fields and archived files do not count, except those removed while the circle was archived: its members can open them after the restore.
-- Filenames become titles on new private uploads; avoid sensitive names.
-- `vault:read` without `context:read` reaches permitted attachments, not note bodies or parent titles.
+Two assistants that report the same name get different defaults, such as **Pi** and **Pi 2**. Open **Sign-in and permissions** to check the client ID and provider. Choose **Rename** to give an assistant a name you recognize. Names are private to your account and do not change access. **Forget** removes an assistant that you no longer use, once it has no valid tokens, limits, questions or approvals left. The history stays.
+
+If you own a sensitive record, **Access and sharing** shows under **Who opened it** the latest reads since you got access: who, when, and whether it was the console or an assistant. Other owners see your reads too.
+
+### 4.4 When you share something sensitive
+
+The console asks before you share a sensitive record, move it to a circle, invite someone to a circle that holds one or restore such a circle. An assistant cannot do any of these, and cannot raise a member's role in such a circle. It tells you to do it in the console.
 
 <a name="7-links-and-visibility"></a>
 <a name="links-and-visibility"></a>
 
 ## 5. Links and visibility
 
-Typed links (`supersedes`, `part_of`, `evidence_for`) never widen access.
+Links such as `supersedes`, `part_of`, `evidence_for` and `attachment` never widen access.
 
-- **Reading** a link needs `read` on both documents.
-- **Changing** a link needs `write` on the source and `read` on the target.
+- **Seeing** a link needs `read` on both records. Its note is as visible as the link, also if a record is sensitive.
+- **Changing** a link needs `write` on the document it starts from and `read` on the other record.
 - Changing a link does not create a new version. It is recorded in the audit log, but no screen shows it. Archiving keeps links.
 
 <a name="8-what-new-members-can-see"></a>
@@ -184,9 +202,12 @@ Typed links (`supersedes`, `part_of`, `evidence_for`) never widen access.
 
 How far back a reader can see depends on how they got access.
 
-- **Direct share:** history starts at the share. Earlier drafts stay hidden, and so do files and secret values that were replaced or removed before it.
-- **Circle share:** history starts when both conditions hold. The document is linked and the person is a member. Someone who joins later sees the current content and future changes.
+- **Direct share:** history starts with the version that is current at the share. Earlier drafts and earlier versions of a file stay hidden.
+- **Circle share:** history starts when both conditions hold. The document or file is linked and the person is a member. Someone who joins later sees the current content and future changes.
 - **Multiple grants:** the earliest remaining access date wins.
-- **Files and secret fields:** what was current when access began stays available, also after it is replaced or removed. For example, Bob gets access on Monday and the door code changes on Tuesday. Bob can still see Monday's code in the history, but not the codes before it. To keep the current value from someone, change it before you share the document.
+- **What was current when access began stays available**, also after it is replaced. For example, Bob gets access to a note on Monday and the door code in it changes on Tuesday. Bob can still see Monday's code in the history, but not the codes before it. To keep the current value from someone, change it before you share the note.
+- **Archived files:** someone who gets access after a file was archived does not see it.
+
+An owner can [delete an earlier version](using.md#delete-and-restore) that nobody should see any more.
 
 Removing a direct share blocks future reads only if the person has no other access. Check [overlapping permissions](#when-permissions-overlap) before relying on revocation. Anyone who already downloaded a copy can keep it. See [trust boundaries](architecture.md#trust-boundaries).

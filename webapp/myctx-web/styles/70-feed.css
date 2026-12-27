@@ -828,3 +828,13 @@
 
   .feed-thread-attach-row { flex-wrap: wrap; }
 }
+
+.feed-thread-prose { margin-bottom: 14px; }
+
+.feed-attach-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}

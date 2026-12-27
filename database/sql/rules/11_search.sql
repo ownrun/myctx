@@ -3,44 +3,50 @@
 -- Load pg_trgm. Functions with a similarity threshold cannot be created without it.
 DO $$ BEGIN PERFORM public.similarity('', ''); END $$;
 
--- Direct SQL callers still receive fully rendered snippets in rank order.
+-- Search and show the hits, best first. The caller reads every shown value itself, so a record that it can only
+-- find has no snippet.
 CREATE FUNCTION context.search(
   p_query text DEFAULT NULL::text, p_space text DEFAULT NULL::text, p_tags text[] DEFAULT NULL::text[],
-  p_include_archived boolean DEFAULT FALSE, p_limit integer DEFAULT 10
+  p_include_archived boolean DEFAULT FALSE, p_limit integer DEFAULT 10,
+  p_prefix text DEFAULT NULL::text, p_kind text DEFAULT NULL::text
 ) RETURNS TABLE (
   id uuid,
+  kind text,
   space text,
+  prefix text,
   title text,
   snippet text,
   tags text[],
   external_key text,
   starts_on timestamp with time zone,
   ends_on timestamp with time zone,
-  version integer,
+  revision integer,
   updated_at timestamp with time zone,
   updated_by text,
   score double precision,
   match_type text
 )
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT i.id,i.space,i.title,
-           CASE WHEN w.query_terms IS NULL THEN left(regexp_replace(i.body,'\s+',' ','g'),240)
-                ELSE context.document_headline(i.body,w.query_terms::tsquery,
+    SELECT i.id,i.kind,i.space,i.prefix,i.title,
+           CASE WHEN w.terms IS NOT NULL THEN context.record_headline(t.body,w.terms::tsquery,
                     (SELECT languages FROM context.search_settings),b.passages)
-           END,i.tags,i.external_key,i.starts_on,i.ends_on,i.version,i.updated_at,
-           context.person_name(i.updated_by),w.relevance,w.match_kind
-    FROM context.keyword_window(p_query,nullif(lower(btrim(p_space)),''),
+                WHEN w.match_type='page' THEN context.page_match(i.id,w.extractor,w.page,p_query)
+                ELSE left(regexp_replace(t.body,'\s+',' ','g'),240)
+           END,i.tags,i.external_key,i.starts_on,i.ends_on,i.revision,i.updated_at,
+           context.person_name(i.updated_by),w.score,w.match_type
+    FROM context.search_records(p_query,nullif(lower(btrim(p_space)),''),p_prefix,p_kind,
         (SELECT array_agg(DISTINCT lower(btrim(t))) FROM unnest(p_tags) t WHERE btrim(t)<>''),
-        p_include_archived,coalesce(p_limit,10),NULL,false,false,NULL,NULL,false,1,
-        p_query !~* '"|(^|\s)(-|or(\s|$))','relevance') WITH ORDINALITY w
-    JOIN context.documents i ON i.id=w.doc_id
+        p_include_archived,coalesce(p_limit,10)) WITH ORDINALITY w
+    -- LIMIT 1 keeps a generic plan from checking the access to all records.
+    CROSS JOIN LATERAL (SELECT * FROM context.records r WHERE r.id=w.record_id LIMIT 1) i
+    LEFT JOIN LATERAL (SELECT x.body FROM context.record_texts x WHERE x.record_id=i.id LIMIT 1) t ON true
     LEFT JOIN LATERAL (
         SELECT m AS passages FROM context.preview_passages m
-        WHERE m.document_id=i.id AND w.query_terms IS NOT NULL LIMIT 1
+        WHERE m.record_id=i.id AND w.terms IS NOT NULL LIMIT 1
     ) b ON true
     ORDER BY w.ordinality
 $$;
-GRANT EXECUTE ON FUNCTION context.search(text, text, text[], boolean, integer) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.search(text, text, text[], boolean, integer, text, text) TO myctx_user;
 
 CREATE FUNCTION context.search_norm(p_text text) RETURNS text
 LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, public, pg_temp AS $$
@@ -48,12 +54,14 @@ LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, public, pg_temp 
 $$;
 GRANT EXECUTE ON FUNCTION context.search_norm(text) TO myctx_user;
 COMMENT ON FUNCTION context.search_norm(text) IS
-'Changing normalization requires rebuilding context.documents.search_tsv, context.title_terms and vault.file_terms.';
+'Changing normalization requires rebuilding context.record_texts.search_tsv and context.record_titles.';
 
+-- Set the languages and compute everything that search derives from records again. With the languages that are
+-- already set, it fills what an upgrade left empty.
 CREATE FUNCTION context.search_set_languages(p_languages regconfig[]) RETURNS bigint
 LANGUAGE plpgsql SET search_path = pg_catalog, context, pg_temp AS $$
 DECLARE
-  v_documents BIGINT;
+  v_records BIGINT;
   v_start TIMESTAMPTZ := clock_timestamp();
   v_limit INTERVAL := current_setting('lock_timeout');
 BEGIN
@@ -70,8 +78,8 @@ BEGIN
   -- one while holding another: let go of all and try again. Changed pages also enter the queue.
   LOOP
     BEGIN
-      LOCK TABLE context.documents IN EXCLUSIVE MODE;
-      LOCK TABLE vault.file_pages, vault.entries, vault.file_versions, context.embedding_work IN EXCLUSIVE MODE NOWAIT;
+      LOCK TABLE context.records IN EXCLUSIVE MODE;
+      LOCK TABLE context.record_texts, context.record_versions, context.record_pages, context.embedding_work IN EXCLUSIVE MODE NOWAIT;
       EXIT;
     EXCEPTION WHEN lock_not_available THEN
       IF v_limit > '0' AND clock_timestamp() >= v_start + v_limit THEN RAISE; END IF;
@@ -80,17 +88,16 @@ BEGIN
   END LOOP;
   UPDATE context.search_settings SET languages = p_languages;
 
-  -- Rewrites search_tsv only: trg_documents_before_write sees no meaningful change (version,
-  -- updated_at and the audit log stay untouched) and trg_documents_search_vocab_update refills the
-  -- vocabulary.
-  TRUNCATE context.search_vocab;
-  UPDATE context.documents SET search_tsv = context.search_vector(title, tags || search_aliases, body);
-  GET DIAGNOSTICS v_documents = ROW_COUNT;
-  UPDATE vault.file_pages SET terms = context.page_vector(body);
-  UPDATE vault.field_terms t SET terms = context.page_vector(e.name) FROM vault.entries e WHERE e.id = t.entry_id;
-  UPDATE context.title_terms t SET terms = context.page_vector(d.title) || $t$' ':1$t$
-    FROM context.documents d WHERE d.id = t.document_id;
-  RETURN v_documents;
+  -- This changes no text. No trigger counts a revision or writes to the log for that.
+  INSERT INTO context.record_titles (record_id, normalized, terms)
+  SELECT r.id, context.search_norm(r.title), context.title_terms(r) FROM context.records r
+  ON CONFLICT (record_id) DO UPDATE SET normalized = excluded.normalized, terms = excluded.terms;
+  -- The trigger on the text counts its words.
+  UPDATE context.record_texts SET search_tsv = '';
+  GET DIAGNOSTICS v_records = ROW_COUNT;
+  UPDATE context.record_pages SET terms = context.page_vector(body);
+  PERFORM context.rebuild_vocabulary();
+  RETURN v_records;
 END;
 $$;
 
@@ -168,7 +175,7 @@ BEGIN
           AND (c.cfgnamespace <> 'pg_catalog'::regnamespace
                OR d.dictnamespace <> 'pg_catalog'::regnamespace)
     ) THEN RETURN NULL; END IF;
-    result.document_id := doc;
+    result.record_id := doc;
     result.languages := configs;
     result.starts := ARRAY[1];
     WHILE pos <= n LOOP
@@ -211,7 +218,7 @@ DECLARE
     lo integer;
     hi integer;
 BEGIN
-    IF m.document_id IS NULL OR m.languages IS DISTINCT FROM configs THEN RETURN NULL; END IF;
+    IF m.record_id IS NULL OR m.languages IS DISTINCT FROM configs THEN RETURN NULL; END IF;
     FOR i IN 1..cardinality(m.words) LOOP
         IF m.words[i] @@ terms THEN
             lo := coalesce(lo, i);
@@ -230,7 +237,7 @@ $$;
 GRANT EXECUTE ON FUNCTION context.preview_window(text, tsquery, regconfig[], context.preview_passages)
 TO myctx_user;
 
-CREATE FUNCTION context.document_headline(
+CREATE FUNCTION context.record_headline(
   body text, terms tsquery, configs regconfig[], m context.preview_passages
 ) RETURNS text
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
@@ -248,95 +255,83 @@ BEGIN
     RETURN context.search_headline(body, terms, configs);
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.document_headline(text, tsquery, regconfig[], context.preview_passages)
+GRANT EXECUTE ON FUNCTION context.record_headline(text, tsquery, regconfig[], context.preview_passages)
 TO myctx_user;
 
--- Resolve the caller's live read grants inside one statement. Only the
--- owner can pass a prefiltered set into the internal target probes.
-CREATE FUNCTION context._keyword_targets(
-  q text, include_secrets boolean, ver integer, docs uuid[], ordinary boolean
-) RETURNS TABLE (doc uuid, kind text, file_id uuid, label text, page integer, extractor integer)
-LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-    needle text := context.search_norm(q);
-    literal text := lower(btrim(q));
-    query tsquery := context.page_query(q);
-BEGIN
-    IF needle='' OR coalesce(cardinality(docs),0)=0 THEN RETURN; END IF;
-    IF literal !~ '^"[^"]+"$' AND literal ~ '(^|[[:space:]])(-[^[:space:]]|or([[:space:]]|$))' THEN RETURN;
-    END IF;
-    IF include_secrets THEN
-        RETURN QUERY SELECT t.doc,t.kind,t.file_id,t.label,t.page,NULL::integer
-            FROM context._protected_in_scope(needle,query,ver,docs) t;
-    END IF;
-    IF ordinary IS NOT TRUE THEN RETURN; END IF;
-
-    RETURN QUERY
-    WITH files AS MATERIALIZED (
-        SELECT f.id,e.document_id,f.filename,n.filename AS normalized,n.description,f.checksum
-        FROM vault.entries e JOIN vault.file_versions f ON f.entry_id=e.id JOIN vault.file_terms n ON n.file_id=f.id
-        WHERE e.document_id IN (SELECT unnest(docs)) AND e.archived_at IS NULL AND NOT e.is_secret
-          AND f.replaced_at IS NULL
-    ), hits AS (
-        SELECT DISTINCT ON (p.file_id) p.file_id,p.page_no,p.extractor
-        FROM vault.file_pages p JOIN files f ON f.id=p.file_id AND f.checksum=p.checksum
-        WHERE p.terms @@ query AND p.extractor IN (ver,2)
-          AND context._page_read_cost(p.file_id)
-        ORDER BY p.file_id,p.extractor,p.page_no
-    )
-    SELECT f.document_id,'file'::text,f.id,f.filename::text,hit.page_no::integer,hit.extractor
-    FROM files f LEFT JOIN hits hit ON hit.file_id=f.id
-    WHERE strpos(f.normalized,needle)>0 OR strpos(f.description,needle)>0 OR hit.page_no IS NOT NULL;
-END;
-$$;
-
--- This entry point accepts filters only, never a permission list. It
--- returns rank metadata, discoverable protected names and ordinary file
--- references. Body text, ordinary filenames and excerpts stay behind RLS.
-CREATE FUNCTION context.keyword_window(
-  q text, space_filter text, required_tags text[], archived boolean, requested integer, days integer, overdue
-  boolean, console_window boolean, origin text, source_prefix text, include_secrets boolean, ver integer,
-  plain boolean, sort_order text
+-- Find records, best first. There are two lists. In what the caller can read, every word counts. What it can only
+-- find matches by title, tags and prefix, so neither a hit nor its place tells anything about the text. The
+-- caller gives filters only, never a list of records. It gets no text: page and extractor name the first page
+-- that matches, for page_match, and terms are the words for record_headline. With p_limit NULL it returns every hit,
+-- for a list that filters further, but not what the caller may do with it.
+CREATE FUNCTION context.search_records(
+  q text DEFAULT NULL, p_space text DEFAULT NULL, p_prefix text DEFAULT NULL, p_kind text DEFAULT NULL,
+  p_tags text[] DEFAULT NULL, p_archived boolean DEFAULT FALSE, p_limit integer DEFAULT 10,
+  p_sort text DEFAULT 'relevance', p_days integer DEFAULT NULL, p_overdue boolean DEFAULT FALSE,
+  p_console_window boolean DEFAULT FALSE, p_origin text DEFAULT NULL, p_source_prefix text DEFAULT NULL,
+  p_extractor integer DEFAULT 1
 ) RETURNS TABLE (
-  doc_id uuid,
-  query_terms text,
-  relevance double precision,
-  match_kind text,
-  evidence jsonb,
-  exact boolean,
-  my_level smallint,
+  record_id uuid,
+  terms text,
+  score double precision,
+  match_type text,
+  exact_title boolean,
+  access_level smallint,
+  can_read boolean,
+  page integer,
+  extractor integer,
   access_us bigint
 )
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     started timestamptz := clock_timestamp();
-    readable uuid[];
+    window_size integer := CASE WHEN p_limit IS NOT NULL THEN greatest(1,least(p_limit,1000)) END;
+    below text := lower(btrim(p_prefix,'/'));
+    in_circle boolean := context.agent_allows_circle(p_space);
+    needle text := context.search_norm(q);
+    literal text := lower(btrim(q));
+    -- Only words: no phrase, no word that must be missing and no "or".
+    plain boolean := literal !~ '"|(^|\s)(-|or(\s|$))';
+    -- A page or a name without a word says nothing about the rest of the file, so they allow no operators.
+    whole boolean := needle<>'' AND (literal ~ '^"[^"]+"$' OR literal !~ '(^|\s)(-\S|or(\s|$))');
+    page_words tsquery := context.page_query(q);
+    -- All that the caller finds, with the level and the right to read at the same place.
+    found uuid[];
     levels smallint[];
+    reads boolean[];
+    readable uuid[];
+    -- What the filters leave.
     eligible uuid[];
-    active uuid[];
-    window_size integer := greatest(1,least(requested,100));
-    ordinary boolean := context.has_scope('vault:read');
+    texts uuid[];
+    titles uuid[];
+    files uuid[];
+    scans uuid[];
 BEGIN
-    SELECT array_agg(a.doc),array_agg(a.access_level) INTO readable,levels FROM context._search_access() a;
+    SELECT array_agg(a.id),array_agg(a.level),array_agg(a.reads),array_agg(a.id) FILTER (WHERE a.reads),
+           array_agg(a.id) FILTER (WHERE a.fits),
+           array_agg(a.id) FILTER (WHERE a.fits AND a.reads),
+           array_agg(a.id) FILTER (WHERE a.fits AND NOT a.reads),
+           array_agg(a.id) FILTER (WHERE a.fits AND a.kind='file'),
+           array_agg(a.id) FILTER (WHERE a.fits AND a.reads AND a.kind='file' AND a.archived_at IS NULL)
+    INTO found,levels,reads,readable,eligible,texts,titles,files,scans FROM (
+        SELECT r.id,r.kind,r.archived_at,m.access_level AS level,m.can_read AS reads,
+            (p_kind IS NULL OR r.kind=p_kind)
+            AND (p_space IS NULL OR r.space=p_space OR in_circle AND r.id IN (
+                SELECT c.record_id FROM context.record_circles c WHERE c.circle=p_space))
+            -- "a" is "a" and "a/b", not "ab".
+            AND (coalesce(below,'')='' OR lower(r.prefix)=below OR starts_with(lower(r.prefix),below || '/'))
+            AND (p_tags IS NULL OR r.tags @> p_tags)
+            AND (p_days IS NULL OR (r.ends_on IS NOT NULL AND CASE WHEN p_console_window
+                THEN floor(extract(epoch FROM (r.ends_on-now()))/86400)::integer<=p_days
+                     AND NOT ('travel'=ANY(r.tags) AND r.ends_on<now())
+                ELSE r.ends_on<=now()+make_interval(days=>p_days) AND (p_overdue OR r.ends_on>=now())
+            END))
+            AND (p_origin IS NULL OR (p_origin='email' AND starts_with(r.external_key,'email:'))
+                 OR (p_origin='note' AND (r.external_key IS NULL OR NOT starts_with(r.external_key,'email:'))))
+            AND (p_source_prefix IS NULL OR starts_with(r.external_key,p_source_prefix))
+            AND (p_archived OR r.archived_at IS NULL) AS fits
+        FROM context.my_records() m JOIN context.records r ON r.id=m.record_id
+    ) a;
     access_us := greatest(0,extract(epoch FROM clock_timestamp()-started)*1000000)::bigint;
-    IF readable IS NULL THEN RETURN; END IF;
-
-    SELECT array_agg(i.id), array_agg(i.id) FILTER (WHERE i.archived_at IS NULL)
-    INTO eligible,active FROM context.documents i
-    WHERE i.id IN (SELECT unnest(readable))
-      AND (space_filter IS NULL OR i.space=space_filter OR (context.agent_allows_circle(space_filter)
-           AND EXISTS (SELECT FROM context.document_circles c
-                       WHERE c.document_id=i.id AND c.circle=space_filter)))
-      AND (required_tags IS NULL OR i.tags @> required_tags)
-      AND (days IS NULL OR (i.ends_on IS NOT NULL AND CASE WHEN console_window
-          THEN floor(extract(epoch FROM (i.ends_on-now()))/86400)::integer<=days
-               AND NOT ('travel'=ANY(i.tags) AND i.ends_on<now())
-          ELSE i.ends_on<=now()+make_interval(days=>days) AND (overdue OR i.ends_on>=now())
-      END))
-      AND (origin IS NULL OR (origin='email' AND starts_with(i.external_key,'email:'))
-           OR (origin='note' AND (i.external_key IS NULL OR NOT starts_with(i.external_key,'email:'))))
-      AND (source_prefix IS NULL OR starts_with(i.external_key,source_prefix))
-      AND (archived OR i.archived_at IS NULL);
     IF eligible IS NULL THEN RETURN; END IF;
 
     RETURN QUERY
@@ -344,128 +339,67 @@ BEGIN
         SELECT string_agg(quote_literal(word) ||
                           CASE WHEN length(word)>=4 THEN ':*' ELSE '' END,' & ')::tsquery AS prefixes,
                string_agg(quote_literal(word),' & ')::tsquery AS all_words
-        FROM unnest(string_to_array(context.search_norm(q),' ')) word
+        FROM unnest(string_to_array(needle,' ')) word
         WHERE plain AND word<>''
         HAVING count(*) BETWEEN 1 AND 24 AND max(length(word))<=40
-    ), titles AS (
-        SELECT t.document_id AS id, CASE WHEN t.normalized=(SELECT context.search_norm(q)) THEN 3
+    ), named AS (
+        SELECT t.record_id AS id, CASE WHEN t.normalized=needle THEN 3
                       WHEN t.words @@ x.all_words THEN 2 ELSE 1 END AS title_rank
-        FROM title_query x CROSS JOIN context.title_terms t
-        WHERE t.document_id IN (SELECT unnest(eligible)) AND t.words @@ x.prefixes
+        FROM title_query x CROSS JOIN context.record_titles t
+        WHERE t.record_id IN (SELECT unnest(eligible)) AND t.words @@ x.prefixes
+    ), parts AS (
+        -- Names of files have words that are written together: "scan" finds IMG_scan01.jpg.
+        SELECT t.record_id AS id FROM context.record_titles t
+        WHERE whole AND t.record_id IN (SELECT unnest(files)) AND strpos(t.normalized,needle)>0
+    ), first_pages AS (
+        SELECT DISTINCT ON (p.version_id) p.record_id AS id,p.version_id,p.page_no,p.extractor
+        FROM context.record_pages p
+        WHERE whole AND p.terms @@ page_words AND p.extractor IN (p_extractor,2)
+          AND p.record_id IN (SELECT unnest(scans)) AND context._page_read_cost(p.version_id)
+        ORDER BY p.version_id,p.extractor,p.page_no
+    ), pages AS (
+        -- Imported text stays with an earlier version, but nobody finds it there.
+        SELECT p.* FROM first_pages p JOIN context.record_versions v ON v.id=p.version_id AND v.replaced_at IS NULL
     ), lexical AS (
-        SELECT id,terms,score,match_type,ordinality,title_rank
-        FROM context._rank_keywords(q,
-            CASE WHEN sort_order='relevance' THEN window_size END,eligible,readable) WITH ORDINALITY
-        FULL JOIN titles USING(id)
-    ), targets AS (
-        SELECT t.*,row_number() OVER (
-            PARTITION BY doc ORDER BY lower(label)=lower(q) DESC NULLS LAST,kind,label,file_id
-        ) AS position
-        FROM context._keyword_targets(q,include_secrets,ver,active,ordinary) t
-    ), grouped AS (
-        SELECT doc,min(kind) FILTER (WHERE position=1) AS first_kind,
-        bool_or(lower(label)=lower(q)) IS TRUE AS exact_name
-        FROM targets GROUP BY doc
+        SELECT * FROM context._rank_keywords(q,
+            CASE WHEN p_sort='relevance' THEN window_size END,texts,titles,readable) WITH ORDINALITY
     ), hits AS (
-        SELECT i.id,i.title,i.updated_at,i.created_at,i.version,i.ends_on,l.terms::text AS terms,
-            coalesce(l.score,0::float8) AS score,
-            CASE WHEN l.title_rank IS NOT NULL THEN 'title+fts'
-                 ELSE coalesce(l.match_type,g.first_kind) END AS match_type,
-            l.ordinality,(l.title_rank=3) IS TRUE AS exact_title,
-            greatest(l.title_rank,CASE WHEN g.exact_name THEN 3 ELSE 0 END) AS title_rank,
-            CASE WHEN g.doc IS NOT NULL THEN row_number() OVER (
-                PARTITION BY g.doc IS NOT NULL ORDER BY g.exact_name DESC,i.updated_at DESC,i.id
-            ) END AS target_rank
-        FROM lexical l FULL JOIN grouped g ON g.doc=l.id
-        JOIN context.documents i ON i.id=coalesce(l.id,g.doc)
-    ), winners AS MATERIALIZED (
+        SELECT id,coalesce(n.title_rank,0) AS title_rank,l.terms,coalesce(l.score,0::float8) AS score,
+            CASE WHEN n.id IS NOT NULL THEN 'title+fts'
+                 ELSE coalesce(l.match_type,CASE WHEN p.id IS NULL THEN 'name' ELSE 'page' END) END AS match_type,
+            l.ordinality,p.page_no,p.extractor,f.id IS NOT NULL OR p.id IS NOT NULL AS in_file
+        FROM lexical l FULL JOIN named n USING (id) FULL JOIN parts f USING (id) FULL JOIN pages p USING (id)
+    ), ranked AS (
+        SELECT h.*,r.title,r.updated_at,r.created_at,r.revision,r.ends_on,
+            CASE WHEN h.in_file THEN row_number() OVER (PARTITION BY h.in_file ORDER BY r.updated_at DESC,r.id) END
+                AS file_rank
+        FROM hits h JOIN context.records r ON r.id=h.id
+    ), winners AS (
         SELECT h.*,row_number() OVER (ORDER BY
-            CASE WHEN sort_order='relevance' THEN h.exact_title END DESC,
-            CASE WHEN sort_order='relevance' THEN h.title_rank END DESC,
-            CASE WHEN sort_order='relevance' THEN least(h.ordinality,h.target_rank) END,
-            CASE WHEN sort_order='relevance' THEN h.target_rank END NULLS LAST,
-            CASE WHEN sort_order='created' THEN h.created_at END DESC,
-            CASE WHEN sort_order='title' THEN lower(h.title) END,
-            CASE WHEN sort_order='expiring' THEN h.ends_on END NULLS LAST,
-            CASE WHEN sort_order='version' THEN h.version END DESC,
-            CASE WHEN sort_order IN ('updated','expiring','version','relevance') THEN h.updated_at END DESC,
-            CASE WHEN sort_order IN ('updated','created','version','expiring') THEN h.id END DESC,
+            CASE WHEN p_sort='relevance' THEN h.title_rank END DESC,
+            CASE WHEN p_sort='relevance' THEN least(h.ordinality,h.file_rank) END,
+            CASE WHEN p_sort='relevance' THEN h.file_rank END NULLS LAST,
+            CASE WHEN p_sort='created' THEN h.created_at END DESC,
+            CASE WHEN p_sort='title' THEN lower(h.title) END,
+            CASE WHEN p_sort='expiring' THEN h.ends_on END NULLS LAST,
+            CASE WHEN p_sort='version' THEN h.revision END DESC,
+            CASE WHEN p_sort IN ('updated','expiring','version','relevance') THEN h.updated_at END DESC,
+            CASE WHEN p_sort IN ('updated','created','version','expiring') THEN h.id END DESC,
             h.id
         ) AS pos
-        FROM hits h ORDER BY pos LIMIT window_size
-    ), details AS (
-        -- Build evidence only for winners, even on broad file matches.
-        SELECT t.doc,jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
-            'kind',kind,'file_id',file_id,'page',page,'extractor',extractor,
-            CASE WHEN kind='secret_field' THEN 'key' ELSE 'filename' END,
-            CASE WHEN kind<>'file' THEN label END
-        )) ORDER BY position) AS matches
-        FROM targets t JOIN winners w ON w.id=t.doc
-        GROUP BY t.doc
+        FROM ranked h ORDER BY pos LIMIT window_size
     )
-    SELECT w.id,w.terms,w.score,w.match_type,d.matches,w.exact_title,
-           levels[array_position(readable,w.id)],access_us
-    FROM winners w LEFT JOIN details d ON d.doc=w.id
+    -- Look up the access only for the hits that are left.
+    SELECT w.id,w.terms::text,w.score,w.match_type,w.title_rank=3,levels[a.n],reads[a.n],
+           w.page_no::integer,w.extractor,access_us
+    FROM winners w LEFT JOIN LATERAL (SELECT array_position(found,w.id) AS n WHERE p_limit IS NOT NULL) a ON true
     ORDER BY w.pos;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.keyword_window(
-  text, text, text[], boolean, integer, integer, boolean, boolean, text, text, boolean, integer, boolean, text
+GRANT EXECUTE ON FUNCTION context.search_records(
+  text, text, text, text, text[], boolean, integer, text, integer, boolean, boolean, text, text, integer
 )
 TO myctx_user;
-
--- Fetch ordinary names and excerpts for the result window only. The
--- caller's role, document access, current file and page policies still
--- apply even if somebody passes invented hints to this invoker function.
--- Extraction can change page text without changing the file checksum
--- between ranking and the deferred read. Omit a stale passage.
-CREATE FUNCTION context.keyword_evidence(doc uuid, hints jsonb, q text, ver integer) RETURNS jsonb
-LANGUAGE plpgsql STABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-    query tsquery;
-    needle text := nullif(context.search_norm(q),'');
-    matches jsonb;
-BEGIN
-    IF NOT (hints @> '[{"kind":"file"}]') THEN RETURN hints; END IF;
-    IF NOT (context.has_scope('vault:read') AND context.has_scope('context:read')) THEN RETURN NULL; END IF;
-    query := context.page_query(q);
-    -- Resolve JSON casts before the RLS barriers so the file and page
-    -- primary keys can be probed with typed parameters.
-    WITH refs AS MATERIALIZED (
-        SELECT hint,n,(hint->>'file_id')::uuid AS fid,
-               (hint->>'extractor')::integer AS ext,(hint->>'page')::integer AS pg
-        FROM jsonb_array_elements(hints) WITH ORDINALITY AS h(hint,n)
-    )
-    SELECT jsonb_agg(CASE WHEN hint->>'kind'<>'file' THEN hint ELSE
-        jsonb_strip_nulls(jsonb_build_object('kind','file','file_id',f.id,'filename',f.filename,
-           'page',CASE WHEN p.extractor=ver THEN p.page_no END,
-           'excerpt',context.page_excerpt(p.body,q,p.sections)))
-        END ORDER BY n) INTO matches
-    FROM refs
-    LEFT JOIN LATERAL (
-        -- Probe by unique file ID first. Putting document_id in this
-        -- subquery can repeat the parent's file scan for every hint.
-        SELECT v.id,e.document_id,v.filename,v.description,v.checksum
-        FROM vault.file_versions v JOIN vault.entries e ON e.id=v.entry_id
-        WHERE hint->>'kind'='file' AND v.id=refs.fid
-          AND v.replaced_at IS NULL AND e.archived_at IS NULL AND NOT e.is_secret LIMIT 1
-    ) f ON f.document_id=doc
-    LEFT JOIN LATERAL (
-        SELECT extractor,page_no,body,sections FROM vault.file_pages
-        WHERE file_id=f.id AND checksum=f.checksum AND extractor=refs.ext
-          AND page_no=refs.pg AND terms @@ query LIMIT 1
-    ) p ON true
-    -- A page can change without a new file checksum, and a rename or
-    -- description edit need not change the parent version. Recheck the
-    -- current metadata only when there is no live passage to show.
-    WHERE hint->>'kind'<>'file' OR (f.id IS NOT NULL AND (
-        p.page_no IS NOT NULL OR strpos(context.search_norm(f.filename),needle)>0
-        OR strpos(context.search_norm(f.description),needle)>0
-    ));
-    RETURN matches;
-END;
-$$;
-GRANT EXECUTE ON FUNCTION context.keyword_evidence(uuid, jsonb, text, integer) TO myctx_user;
 
 -- Only the owner can supply the live readable set. A word outside the
 -- requested filters still counts as correctly spelled if it is readable.
@@ -475,7 +409,7 @@ DECLARE
   v_word  TEXT := left(COALESCE(p_word, ''), 40);
   v_forms TEXT;
 BEGIN
-  IF v_word !~ '^[[:alnum:]]{3,}$' OR NOT context.has_scope('context:read') THEN
+  IF v_word !~ '^[[:alnum:]]{3,}$' THEN
     RETURN;
   END IF;
 
@@ -496,9 +430,9 @@ BEGIN
   -- the low row estimate for unnest. A readable word needs no expansion.
   IF EXISTS (
     SELECT 1
-    FROM context.documents i
+    FROM context.record_texts i
     WHERE i.search_tsv @@ v_forms::pg_catalog.tsquery
-      AND (i.id IN (SELECT unnest(readable))) IS TRUE
+      AND (i.record_id IN (SELECT unnest(readable))) IS TRUE
   ) THEN
     RETURN;
   END IF;
@@ -514,18 +448,19 @@ BEGIN
   FROM cand c
   WHERE EXISTS (
     SELECT 1
-    FROM context.documents i
+    FROM context.record_texts i
     WHERE i.search_tsv @@ ('''' || c.cw || '''')::pg_catalog.tsquery
-      AND (i.id IN (SELECT unnest(readable))) IS TRUE
+      AND (i.record_id IN (SELECT unnest(readable))) IS TRUE
   )
   ORDER BY c.wt DESC, c.cw
   LIMIT 8;
 END;
 $$;
 
--- The keyword window has already resolved live grants and filters. Keep these inputs private.
+-- search_records has already resolved live grants and filters. Keep these inputs private. p_texts are searched by
+-- their text, p_titles only by their title, tags and prefix.
 CREATE FUNCTION context._rank_keywords(
-  p_query text, p_limit integer, p_eligible uuid[], p_readable uuid[]
+  p_query text, p_limit integer, p_texts uuid[], p_titles uuid[], p_readable uuid[]
 ) RETURNS TABLE (id uuid, terms tsquery, score double precision, match_type text)
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -547,8 +482,8 @@ BEGIN
     RETURN QUERY
     SELECT
       i.id, NULL::tsquery, 1.0::DOUBLE PRECISION, 'filter'::TEXT
-    FROM context.documents i
-    WHERE i.id IN (SELECT unnest(p_eligible))
+    FROM context.records i
+    WHERE i.id IN (SELECT unnest(p_texts || p_titles))
     ORDER BY i.updated_at DESC
     LIMIT v_limit;
     RETURN;
@@ -595,15 +530,17 @@ BEGIN
     RETURN;
   END IF;
 
-  -- IDF counts all eligible documents, including those without a term
+  -- IDF counts all eligible records, including those without a term
   -- hit. Only phrase and exclusion filters can narrow this set further.
   IF v_req IS NULL AND v_neg IS NULL THEN
-    population := cardinality(p_eligible);
+    population := coalesce(cardinality(p_texts), 0) + coalesce(cardinality(p_titles), 0);
   ELSE
-    SELECT count(*) INTO population FROM context.documents i
-    WHERE i.id IN (SELECT unnest(p_eligible))
-      AND (v_req IS NULL OR i.search_tsv @@ v_req)
-      AND (v_neg IS NULL OR NOT (i.search_tsv @@ v_neg));
+    SELECT count(*) INTO population FROM (
+      SELECT i.search_tsv AS tsv FROM context.record_texts i WHERE i.record_id IN (SELECT unnest(p_texts))
+      UNION ALL
+      SELECT n.terms FROM context.record_titles n WHERE n.record_id IN (SELECT unnest(p_titles))
+    ) x
+    WHERE (v_req IS NULL OR x.tsv @@ v_req) AND (v_neg IS NULL OR NOT (x.tsv @@ v_neg));
   END IF;
 
   RETURN QUERY
@@ -659,12 +596,18 @@ BEGIN
   -- index. Carry the tie breaker through scoring to avoid a second scan
   -- of the materialized hits for each result on generic plans.
   vis AS MATERIALIZED (
-    SELECT i.id,i.updated_at,i.search_tsv AS tsv
-    FROM context.documents i CROSS JOIN hq
-    WHERE i.search_tsv @@ hq.any_q
-      AND (i.id IN (SELECT unnest(p_eligible))) IS TRUE
-      AND (v_req IS NULL OR i.search_tsv @@ v_req)
-      AND (v_neg IS NULL OR NOT (i.search_tsv @@ v_neg))
+    SELECT x.id,d.updated_at,x.tsv
+    FROM (
+      SELECT i.record_id AS id,i.search_tsv AS tsv FROM context.record_texts i CROSS JOIN hq
+      WHERE i.search_tsv @@ hq.any_q AND (i.record_id IN (SELECT unnest(p_texts))) IS TRUE
+      UNION ALL
+      -- Most callers can read all they find. The first condition then skips the scan.
+      SELECT n.record_id,n.terms FROM context.record_titles n CROSS JOIN hq
+      WHERE cardinality(p_titles)>0 AND n.terms @@ hq.any_q
+        AND (n.record_id IN (SELECT unnest(p_titles))) IS TRUE
+    ) x JOIN context.records d ON d.id=x.id
+    WHERE (v_req IS NULL OR x.tsv @@ v_req)
+      AND (v_neg IS NULL OR NOT (x.tsv @@ v_neg))
   ),
   m AS (
     SELECT tq.ord, v.id, max(v.updated_at) AS updated_at,
@@ -699,42 +642,24 @@ BEGIN
   SELECT
     i.id, hq.any_q, t.sc,
     CASE
-      WHEN t.n_direct = hq.n_words AND ts_filter(i.search_tsv, '{a,b}') @@ hq.all_q THEN 'title+fts'
+      WHEN t.n_direct = hq.n_words AND ts_filter(
+        CASE WHEN t.id IN (SELECT unnest(p_titles)) THEN n.terms ELSE x.search_tsv END, '{a,b}') @@ hq.all_q THEN 'title+fts'
       WHEN t.n_direct = hq.n_words THEN 'fts'
       WHEN t.n_any > t.n_direct THEN 'fuzzy'
       ELSE 'partial'
     END
   FROM top_hits t
-  JOIN context.documents i ON i.id = t.id
+  JOIN context.records i ON i.id = t.id JOIN context.record_texts x ON x.record_id = t.id
+  JOIN context.record_titles n ON n.record_id = t.id
   CROSS JOIN hq
   ORDER BY t.sc DESC, i.updated_at DESC, i.id;
 END;
 $$;
 
--- Resolve all ordinary attachment hints on a page in one invoker query.
--- The transaction flag selects the batch parent policy only inside this
--- function. The IDs are lookup keys, never evidence of authorization.
-CREATE FUNCTION context.search_ordinary_files(
-  ids uuid[]
-) RETURNS TABLE (id uuid, document_id uuid, filename text)
-LANGUAGE plpgsql STABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
-DECLARE previous text := current_setting('myctx.keyword_search',true);
-BEGIN
-    IF NOT (context.has_scope('context:read') AND context.has_scope('vault:read')) THEN
-        RETURN;
-    END IF;
-    PERFORM set_config('myctx.keyword_search','on',true);
-    RETURN QUERY SELECT f.id,e.document_id,f.filename::text FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id
-    WHERE f.id=ANY(ids) AND NOT e.is_secret AND e.archived_at IS NULL AND f.replaced_at IS NULL;
-    PERFORM set_config('myctx.keyword_search',coalesce(previous,''),true);
-END;
-$$;
-GRANT EXECUTE ON FUNCTION context.search_ordinary_files(uuid[]) TO myctx_user;
-
 -- Long page text is stored outside the table, so a full scan looks almost
 -- free to the planner. Always true: the declared cost of reading a page
 -- makes the trigram index win. PL/pgSQL keeps the call from being inlined.
-CREATE FUNCTION context._page_read_cost(file_id uuid) RETURNS boolean
+CREATE FUNCTION context._page_read_cost(version_id uuid) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE COST 1000 SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     RETURN true;
@@ -788,54 +713,7 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION context.page_query(text) TO myctx_user;
 
--- The same without prepared sections.
-CREATE FUNCTION context.page_excerpt(body text, q text) RETURNS text
-LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT context.page_excerpt(body,q,NULL)
-$$;
-GRANT EXECUTE ON FUNCTION context.page_excerpt(text, text) TO myctx_user;
-
-CREATE FUNCTION context._protected_in_scope(
-  needle text, query tsquery, ver integer, docs uuid[]
-) RETURNS TABLE (doc uuid, kind text, file_id uuid, label text, page integer, excerpt text)
-LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
-  WITH visible AS MATERIALIZED (
-    SELECT i.id FROM context.documents i WHERE i.archived_at IS NULL
-      AND i.id IN (SELECT unnest(docs))
-  ), protected AS MATERIALIZED (
-    SELECT e.document_id,f.id,f.filename,n.filename AS normalized,f.checksum,
-      context.search_target_kind(e.document_id,f.id,f.filename,1)='secret_file' AS can_search
-    FROM visible d JOIN vault.entries e ON e.document_id=d.id JOIN vault.file_versions f ON f.entry_id=e.id
-    JOIN vault.file_terms n ON n.file_id=f.id
-    WHERE e.is_secret AND e.archived_at IS NULL AND f.replaced_at IS NULL
-  ), configs AS (
-    SELECT 'simple'::regconfig AS cfg UNION SELECT unnest(languages) FROM context.search_settings
-  ), asked AS MATERIALIZED (
-    -- The name must supply a word that no language ignores.
-    SELECT string_agg(DISTINCT quote_literal(l.lexeme),' | ')::tsquery AS any_word
-    FROM unnest(string_to_array(needle,' ')) w CROSS JOIN configs
-    CROSS JOIN LATERAL unnest(to_tsvector(cfg,w)) l
-    WHERE NOT EXISTS (SELECT FROM configs c WHERE to_tsvector(c.cfg,w)=''::tsvector)
-  )
-  SELECT d.id,'secret_field'::text,NULL::uuid,e.name,NULL::integer,NULL::text
-  FROM visible d JOIN vault.entries e ON e.document_id=d.id AND e.kind='field' AND e.archived_at IS NULL
-  JOIN vault.field_terms n ON n.entry_id=e.id
-  JOIN context.title_terms t ON t.document_id=d.id
-  WHERE strpos(n.normalized,needle)>0
-     OR (n.terms @@ (SELECT any_word FROM asked) AND (t.terms||n.terms) @@ query)
-  UNION ALL
-  SELECT f.document_id,'secret_file',f.id,f.filename,hit.page,NULL::text
-  FROM protected f LEFT JOIN LATERAL (
-    SELECT CASE WHEN p.extractor=ver THEN p.page_no END AS page, true AS found
-    FROM vault.file_pages p WHERE f.can_search AND p.file_id=f.id AND p.checksum=f.checksum
-      AND p.extractor IN (ver,2) AND p.terms @@ query
-    ORDER BY p.extractor,p.page_no LIMIT 1
-  ) hit ON true
-  WHERE hit.found OR strpos(f.normalized,needle)>0
-$$;
-
--- Servers from before this migration keep calling the old form.
-CREATE FUNCTION context.page_excerpt(body text, q text, sections tsvector[]) RETURNS text
+CREATE FUNCTION context.page_excerpt(body text, q text, sections tsvector[] DEFAULT NULL) RETURNS text
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp SET client_min_messages = 'warning' AS $$
 DECLARE
     norm text := context.search_norm(q);
@@ -879,6 +757,16 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION context.page_excerpt(text, text, tsvector[]) TO myctx_user;
 
+-- The excerpt of a page that search_records named, read as the caller. NULL if the page no longer matches, for
+-- example because the file was replaced meanwhile.
+CREATE FUNCTION context.page_match(p_record uuid, p_extractor integer, p_page integer, q text) RETURNS text
+LANGUAGE sql STABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
+    SELECT context.page_excerpt(p.body,q,p.sections) FROM context.record_pages p
+    WHERE p.version_id=(SELECT v.id FROM context.record_versions v WHERE v.record_id=p_record AND v.replaced_at IS NULL)
+      AND p.extractor=p_extractor AND p.page_no=p_page AND p.terms @@ context.page_query(q)
+$$;
+GRANT EXECUTE ON FUNCTION context.page_match(uuid, integer, integer, text) TO myctx_user;
+
 -- context.search_settings
 GRANT SELECT ON context.search_settings TO myctx_user;
 CREATE POLICY rls_search_settings_select ON context.search_settings FOR SELECT
@@ -886,121 +774,121 @@ USING (TRUE);
 
 -- context.search_vocab has row security and no policy, so only its owner can use it.
 
--- context.title_terms
-GRANT SELECT ON context.title_terms TO myctx_user;
-CREATE POLICY read_titles ON context.title_terms FOR SELECT
-USING (document_id IN (SELECT context.search_readable_documents()));
-
--- vault.file_terms
-GRANT SELECT ON vault.file_terms TO myctx_user;
-CREATE POLICY read_file_terms ON vault.file_terms FOR SELECT
-USING (file_id IN (
-  SELECT f.id FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
-  WHERE NOT e.is_secret
-));
-
--- vault.field_terms has row security and no policy, so only its owner can use it.
+-- context.record_titles
+GRANT SELECT ON context.record_titles TO myctx_user;
+CREATE POLICY find ON context.record_titles FOR SELECT
+USING (record_id IN (SELECT r.id FROM context.records r));
 
 -- context.preview_passages
 GRANT SELECT ON context.preview_passages TO myctx_user;
 CREATE POLICY maintain_passages ON context.preview_passages TO context
 USING (TRUE);
-CREATE POLICY read_passages ON context.preview_passages FOR SELECT
+CREATE POLICY read ON context.preview_passages FOR SELECT
 USING (EXISTS (
-  SELECT FROM context.documents d
-  WHERE d.id = preview_passages.document_id
+  SELECT FROM context.record_texts t
+  WHERE t.record_id = preview_passages.record_id
 ));
 
-CREATE FUNCTION context.trg_documents_search_vocab() RETURNS trigger
+-- What a record is found by without its text.
+CREATE FUNCTION context.title_terms(r context.records) RETURNS tsvector
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT context.search_vector(r.title, r.tags || replace(r.prefix, '/', ' ')::text, '')
+$$;
+CREATE FUNCTION context.update_record_titles() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    INSERT INTO context.record_titles(record_id,normalized,terms)
+    VALUES (NEW.id,context.search_norm(NEW.title),context.title_terms(NEW))
+    ON CONFLICT (record_id) DO UPDATE SET normalized=excluded.normalized,terms=excluded.terms;
+    -- The words of the text have the title, tags and prefix too. The trigger on the text counts them.
+    UPDATE context.record_texts SET body = body WHERE record_id = NEW.id;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER insert_record_titles AFTER INSERT ON context.records
+FOR EACH ROW EXECUTE FUNCTION context.update_record_titles();
+CREATE TRIGGER change_record_titles AFTER UPDATE ON context.records
+FOR EACH ROW
+WHEN ((old.title, old.tags, old.prefix) IS DISTINCT FROM (new.title, new.tags, new.prefix))
+EXECUTE FUNCTION context.update_record_titles();
+
+CREATE FUNCTION context.set_text_words() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    SELECT context.search_vector(r.title, r.tags || NEW.search_aliases || replace(r.prefix, '/', ' ')::text, NEW.body)
+    INTO NEW.search_tsv
+    FROM context.records r WHERE r.id = NEW.record_id;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER set_text_words BEFORE INSERT OR UPDATE ON context.record_texts
+FOR EACH ROW EXECUTE FUNCTION context.set_text_words();
+
+-- Words of a sensitive text are not suggested for typing errors.
+CREATE FUNCTION context.trg_record_texts_search_vocab() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, pg_temp AS $$
 BEGIN
   INSERT INTO context.search_vocab (word)
   SELECT l.lexeme
   FROM unnest(NEW.search_tsv) AS l
   WHERE length(l.lexeme) BETWEEN 3 AND 40
-    -- search_tsv can be written directly by an UPDATE that leaves title, tags and body alone;
-    -- only plain words may reach the helper's tsquery casts.
+    -- Only plain words may reach the helper's tsquery casts.
     AND l.lexeme ~ '^[[:alnum:]]+$'
-    AND NOT EXISTS (SELECT 1 FROM context.search_vocab v WHERE v.word = l.lexeme);
+    AND NOT EXISTS (SELECT 1 FROM context.search_vocab v WHERE v.word = l.lexeme)
+    AND NOT EXISTS (SELECT FROM context.records r WHERE r.id = NEW.record_id AND r.sensitive);
   RETURN NULL;
 END;
 $$;
-CREATE TRIGGER trg_documents_search_vocab_insert AFTER INSERT ON context.documents
-FOR EACH ROW EXECUTE FUNCTION context.trg_documents_search_vocab();
-CREATE TRIGGER trg_documents_search_vocab_update AFTER UPDATE ON context.documents
+CREATE TRIGGER trg_record_texts_search_vocab_insert AFTER INSERT ON context.record_texts
+FOR EACH ROW EXECUTE FUNCTION context.trg_record_texts_search_vocab();
+CREATE TRIGGER trg_record_texts_search_vocab_update AFTER UPDATE ON context.record_texts
 FOR EACH ROW
 WHEN (new.search_tsv IS DISTINCT FROM old.search_tsv)
-EXECUTE FUNCTION context.trg_documents_search_vocab();
+EXECUTE FUNCTION context.trg_record_texts_search_vocab();
+
+-- Make the list of words exact again: those of all texts that are not sensitive, also of ones in the trash.
+-- shortcut: it reads the words of all texts, and can miss a word that another transaction saves meanwhile. The
+-- next save with this word adds it. Count the texts of each word if that is ever too slow.
+CREATE FUNCTION context.rebuild_vocabulary() RETURNS void
+LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+  WITH words AS MATERIALIZED (
+    SELECT s.word FROM ts_stat('SELECT t.search_tsv FROM context.record_texts t
+      JOIN context.records r ON r.id = t.record_id WHERE NOT r.sensitive') s
+    WHERE length(s.word) BETWEEN 3 AND 40 AND s.word ~ '^[[:alnum:]]+$'
+  ), gone AS (
+    DELETE FROM context.search_vocab v WHERE NOT EXISTS (SELECT FROM words w WHERE w.word = v.word)
+  )
+  INSERT INTO context.search_vocab (word)
+  SELECT w.word FROM words w WHERE NOT EXISTS (SELECT FROM context.search_vocab v WHERE v.word = w.word)
+$$;
 
 -- Body changes and the explicit SET search_tsv in search_set_languages
--- maintain the same derived data. PostgreSQL UPDATE OF ignores assignments
--- made by the before-write trigger for title, alias and tag edits.
+-- maintain the same derived data.
 CREATE FUNCTION context.refresh_preview_passages() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     m context.preview_passages;
 BEGIN
-    m := context.make_preview_passages(NEW.id, NEW.body,
+    m := context.make_preview_passages(NEW.record_id, NEW.body,
         (SELECT languages FROM context.search_settings));
-    IF m.document_id IS NOT NULL THEN
+    IF m.record_id IS NOT NULL THEN
         INSERT INTO context.preview_passages VALUES (m.*)
-        ON CONFLICT (document_id) DO UPDATE SET
+        ON CONFLICT (record_id) DO UPDATE SET
             languages = excluded.languages, starts = excluded.starts, words = excluded.words;
     ELSIF TG_OP = 'UPDATE' THEN
-        DELETE FROM context.preview_passages WHERE document_id = NEW.id;
+        DELETE FROM context.preview_passages WHERE record_id = NEW.record_id;
     END IF;
     RETURN NULL;
 END;
 $$;
-CREATE TRIGGER index_preview_passages AFTER INSERT OR UPDATE OF search_tsv ON context.documents
+CREATE TRIGGER index_preview_passages AFTER INSERT OR UPDATE OF search_tsv ON context.record_texts
 FOR EACH ROW
 WHEN (octet_length(new.body) > 6400)
 EXECUTE FUNCTION context.refresh_preview_passages();
-CREATE TRIGGER update_preview_passages AFTER UPDATE OF body ON context.documents
+CREATE TRIGGER update_preview_passages AFTER UPDATE OF body ON context.record_texts
 FOR EACH ROW
 WHEN (
   greatest(octet_length(old.body), octet_length(new.body)) > 6400
   AND left(old.body, 25000) IS DISTINCT FROM left(new.body, 25000)
 )
 EXECUTE FUNCTION context.refresh_preview_passages();
-
-CREATE FUNCTION context.update_title_terms() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-BEGIN
-    INSERT INTO context.title_terms(document_id,normalized,terms)
-    VALUES (NEW.id,context.search_norm(NEW.title),context.page_vector(NEW.title)||$t$' ':1$t$)
-    ON CONFLICT (document_id) DO UPDATE SET normalized=excluded.normalized,terms=excluded.terms;
-    RETURN NULL;
-END;
-$$;
-CREATE TRIGGER insert_title_terms AFTER INSERT ON context.documents
-FOR EACH ROW EXECUTE FUNCTION context.update_title_terms();
-CREATE TRIGGER change_title_terms AFTER UPDATE ON context.documents
-FOR EACH ROW
-WHEN (new.title IS DISTINCT FROM old.title)
-EXECUTE FUNCTION context.update_title_terms();
-
-CREATE FUNCTION vault.add_file_terms() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-BEGIN
-    INSERT INTO vault.file_terms(file_id,filename,description)
-    VALUES (NEW.id,context.search_norm(NEW.filename),context.search_norm(NEW.description));
-    RETURN NULL;
-END;
-$$;
-CREATE TRIGGER add_file_terms AFTER INSERT ON vault.file_versions
-FOR EACH ROW EXECUTE FUNCTION vault.add_file_terms();
-
--- A field that was removed before an upgrade has no words until it is restored.
-CREATE FUNCTION vault.update_field_terms() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-BEGIN
-    INSERT INTO vault.field_terms(entry_id,normalized,terms)
-    VALUES (NEW.id,context.search_norm(NEW.name),context.page_vector(NEW.name)) ON CONFLICT DO NOTHING;
-    RETURN NULL;
-END;
-$$;
-CREATE TRIGGER update_field_terms AFTER INSERT OR UPDATE OF archived_at ON vault.entries
-FOR EACH ROW
-WHEN (new.kind = 'field' AND new.archived_at IS NULL)
-EXECUTE FUNCTION vault.update_field_terms();

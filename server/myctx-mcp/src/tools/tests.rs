@@ -11,16 +11,16 @@ use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
 use super::*;
-use crate::schema::documents::{
-    GetDocumentInput, ManageDocumentAction, ManageDocumentInput, OrientInput, SaveDocumentInput,
-    SearchDocumentsInput,
-};
-use crate::schema::files::{CreateUploadLinkInput, GetFileInput, UploadFileInput};
-use crate::schema::secrets::GetSecretInput;
+use crate::schema::approvals::CreateApprovalLinkInput;
+use crate::schema::documents::{GetDocumentInput, OrientInput, SearchDocumentsInput};
+use crate::schema::files::{GetFileInput, SearchFilesInput};
+use crate::schema::manage::{ManageDocumentAction, ManageDocumentInput};
+use crate::schema::save::SaveDocumentInput;
 use crate::schema::sharing::{
     AclRole, ManageCircleAction, ManageCircleInput, ManageDocumentAccessAction,
     ManageDocumentAccessInput, ManageDocumentLinksAction, ManageDocumentLinksInput,
 };
+use crate::schema::uploads::{CreateUploadLinkInput, UploadFileInput};
 
 fn test_deps() -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {
     let blob_dir = tempfile::Builder::new()
@@ -135,6 +135,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         SearchDocumentsInput {
             query: None,
             space: None,
+            prefix: None,
             tags: None,
             expiring_within_days: None,
             include_overdue: None,
@@ -171,8 +172,9 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         &ctx_read,
         SaveDocumentInput {
             id: None,
-            expected_version: None,
+            expected_revision: None,
             space: None,
+            prefix: None,
             title: Some("Note".to_string()),
             body: None,
             tags: None,
@@ -196,8 +198,9 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         &ctx_rw,
         SaveDocumentInput {
             id: None,
-            expected_version: None,
+            expected_revision: None,
             space: None,
+            prefix: None,
             title: Some("Shared Note".to_string()),
             body: None,
             tags: None,
@@ -223,11 +226,9 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         ManageDocumentInput {
             action: ManageDocumentAction::Archive,
             id: Some(Uuid::now_v7().to_string()),
-            expected_version: Some(1),
-            file_id: None,
+            expected_revision: Some(1),
             ids: None,
             target_space: None,
-            confirm_share_secret: None,
             reason: "test".to_string(),
         },
     )
@@ -236,27 +237,23 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("manage_document must reject read-only token")?;
     assert_insufficient_scope(err, &["context:read", "context:write"])?;
 
+    // A token with only the scopes for files works with files. To move one it needs `sharing:write` too.
     let err = manage_document(
         &deps,
-        &ctx_rw,
+        &auth_with_scopes(&[AuthScope::VaultRead, AuthScope::VaultWrite])?,
         ManageDocumentInput {
-            action: ManageDocumentAction::Archive,
-            id: None,
-            expected_version: None,
-            file_id: Some(Uuid::now_v7().to_string()),
+            action: ManageDocumentAction::MoveSpace,
+            id: Some(Uuid::now_v7().to_string()),
+            expected_revision: Some(1),
             ids: None,
-            target_space: None,
-            confirm_share_secret: None,
+            target_space: Some("family".to_string()),
             reason: "test".to_string(),
         },
     )
     .await
     .err()
-    .context("manage_document file archive must require vault:write")?;
-    assert_insufficient_scope(
-        err,
-        &["context:read", "context:write", "vault:read", "vault:write"],
-    )?;
+    .context("moving a file must require sharing:write")?;
+    assert_insufficient_scope(err, &["vault:read", "vault:write", "sharing:write"])?;
 
     let err = manage_document(
         &deps,
@@ -264,11 +261,9 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         ManageDocumentInput {
             action: ManageDocumentAction::MoveSpace,
             id: Some(Uuid::now_v7().to_string()),
-            expected_version: Some(1),
-            file_id: None,
+            expected_revision: Some(1),
             ids: None,
             target_space: Some("family".to_string()),
-            confirm_share_secret: None,
             reason: "test".to_string(),
         },
     )
@@ -306,7 +301,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             auto_co_own: None,
             member: None,
             role: None,
-            confirm_share_secret: None,
             reason: None,
         },
     )
@@ -326,7 +320,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             auto_co_own: None,
             member: None,
             role: None,
-            confirm_share_secret: None,
             reason: Some("test".to_string()),
         },
     )
@@ -352,14 +345,22 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
                 auto_co_own: None,
                 member: None,
                 role: None,
-                confirm_share_secret: None,
                 reason: Some("test".to_string()),
             },
         )
         .await
         .err()
         .with_context(|| format!("{} must require sharing:write", action.as_str()))?;
-        assert_insufficient_scope(err, &["context:read", "sharing:write"])?;
+        assert_insufficient_scope(
+            err,
+            &[
+                "context:read",
+                "context:write",
+                "vault:read",
+                "vault:write",
+                "sharing:write",
+            ],
+        )?;
     }
 
     let err = manage_document_access(
@@ -372,7 +373,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             role: Some(AclRole::Read),
             circle: None,
             access: None,
-            confirm_share_secret: None,
             reason: "test".to_string(),
         },
     )
@@ -381,89 +381,122 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("manage_document_access must require sharing:write")?;
     assert_insufficient_scope(err, &["context:read", "sharing:write"])?;
 
-    // 5. Vault file & secret scopes
+    // 5. Files are found with either scope, and stored with the one for files
+    let sources_only = auth_with_scopes(&[AuthScope::SourcesRead])?;
     let err = get_file(
         &deps,
-        &ctx_rw,
+        &sources_only,
         GetFileInput {
             file_id: Uuid::now_v7().to_string(),
             inline_image: None,
+            version: None,
         },
     )
     .await
     .err()
-    .context("get_file must require vault:read")?;
-    assert_insufficient_scope(err, &["vault:read"])?;
+    .context("get_file must reject a source-only token")?;
+    assert_insufficient_scope(err, &["context:read"])?;
 
+    let err = search_files(
+        &deps,
+        &sources_only,
+        SearchFilesInput {
+            query: None,
+            kind: None,
+            space: None,
+            prefix: None,
+            cursor: None,
+            limit: None,
+        },
+    )
+    .await
+    .err()
+    .context("search_files must reject a source-only token")?;
+    assert_insufficient_scope(err, &["context:read"])?;
+
+    let upload_link = |document_id: Option<String>| CreateUploadLinkInput {
+        document_id,
+        space: None,
+        prefix: None,
+        description: None,
+        replace_file_id: None,
+        reason: None,
+    };
+    let err = create_upload_link(&deps, &vault_read, upload_link(None))
+        .await
+        .err()
+        .context("create_upload_link must require vault:write")?;
+    assert_insufficient_scope(err, &["vault:read", "vault:write"])?;
+
+    // Attaching also changes the document.
+    let vault_rw = auth_with_scopes(&[AuthScope::VaultRead, AuthScope::VaultWrite])?;
     let err = create_upload_link(
         &deps,
-        &vault_read,
-        CreateUploadLinkInput {
-            document_id: Uuid::now_v7().to_string(),
-            description: None,
-            replace_file_id: None,
-            reason: None,
-        },
+        &vault_rw,
+        upload_link(Some(Uuid::now_v7().to_string())),
     )
     .await
     .err()
-    .context("create_upload_link must require vault:write")?;
+    .context("attaching must require context:write")?;
+    assert_insufficient_scope(
+        err,
+        &["context:read", "context:write", "vault:read", "vault:write"],
+    )?;
+
+    let upload = |replace_file_id: Option<String>, expected_revision| UploadFileInput {
+        document_id: None,
+        space: None,
+        prefix: None,
+        filename: "note.txt".to_string(),
+        content_text: Some("hi".to_string()),
+        content_base64: None,
+        mime_type: None,
+        description: None,
+        replace_file_id,
+        expected_revision,
+        reason: "test".to_string(),
+    };
+    let err = upload_file(&deps, &vault_read, upload(None, None))
+        .await
+        .err()
+        .context("upload_file must require vault:write")?;
     assert_insufficient_scope(err, &["vault:read", "vault:write"])?;
 
     let err = upload_file(
         &deps,
-        &vault_read,
-        UploadFileInput {
-            document_id: Uuid::now_v7().to_string(),
-            filename: "note.txt".to_string(),
-            content_text: Some("hi".to_string()),
-            content_base64: None,
-            mime_type: None,
-            description: None,
-            replace_file_id: None,
-            reason: "test".to_string(),
-        },
+        &vault_rw,
+        upload(Some(Uuid::now_v7().to_string()), None),
     )
     .await
     .err()
-    .context("upload_file must require vault:write")?;
-    assert_insufficient_scope(err, &["vault:read", "vault:write"])?;
+    .context("replacing must require expected_revision")?;
+    assert_eq!(err.mcp_error_payload().error.code, ErrorCode::InvalidInput);
 
-    // A field needs a key on the server. Another scope would not help.
-    let err = get_secret(
-        &deps,
-        &ctx_rw,
-        GetSecretInput {
-            id: Uuid::now_v7().to_string(),
-            key: Some("pin".into()),
-            file_id: None,
-            request_id: None,
-            reason: None,
-        },
-    )
-    .await
-    .err()
-    .context("a field without a key must fail")?;
-    assert_eq!(
-        err.mcp_error_payload().error.code,
-        ErrorCode::VaultAccessDenied
-    );
-
-    let err = get_secret(
-        &deps,
-        &auth_with_scopes(&[AuthScope::SourcesRead])?,
-        GetSecretInput {
-            id: Uuid::now_v7().to_string(),
-            key: Some("pin".into()),
-            file_id: None,
-            request_id: None,
-            reason: None,
-        },
-    )
-    .await
-    .err()
-    .context("a source-only client cannot request a record field")?;
+    // 6. Asking for records
+    let ask = |count: usize| CreateApprovalLinkInput {
+        read_ids: Some(
+            std::iter::repeat_with(|| Uuid::now_v7().to_string())
+                .take(count)
+                .collect(),
+        ),
+        edit_ids: None,
+        reason: "test".to_string(),
+    };
+    let err = create_approval_link(&deps, &sources_only, ask(1))
+        .await
+        .err()
+        .context("a source-only client cannot ask for a record")?;
     assert_insufficient_scope(err, &["context:read"])?;
+    let err = create_approval_link(&deps, &ctx_read, ask(0))
+        .await
+        .err()
+        .context("asking for nothing must fail")?;
+    assert_eq!(err.mcp_error_payload().error.code, ErrorCode::InvalidInput);
+    let err = create_approval_link(&deps, &ctx_read, ask(21))
+        .await
+        .err()
+        .context("asking for too many must fail")?;
+    assert_eq!(err.mcp_error_payload().error.code, ErrorCode::InvalidInput);
 
     Ok(())
 }

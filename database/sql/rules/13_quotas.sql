@@ -9,6 +9,8 @@ DECLARE
   total BIGINT;
 BEGIN
   IF delta = 0 THEN RETURN; END IF;
+  -- One request can charge the counters in another order than the next one, so take a lock for all of them.
+  IF p_resource <> 'embedding_bytes' THEN PERFORM pg_advisory_xact_lock(509); END IF;
   SELECT * INTO limits FROM context._quota_limits(p_user, p_resource);
   FOREACH account IN ARRAY ARRAY[NULL::uuid, p_user] LOOP
     INSERT INTO context.quota_usage(user_id, resource, used)
@@ -50,7 +52,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION context.reserve_embedding_bytes(p_bytes bigint, p_document uuid) RETURNS void
+CREATE FUNCTION context.reserve_embedding_bytes(p_bytes bigint, p_record uuid) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   account UUID := context._acting_enabled_user_id();
@@ -58,11 +60,13 @@ BEGIN
   IF account IS NULL OR NOT context.has_scope('context:read') OR p_bytes IS NULL OR p_bytes <= 0 THEN
     RAISE insufficient_privilege;
   END IF;
-  IF p_document IS NOT NULL THEN
+  IF p_record IS NOT NULL THEN
+    -- The person who added the document pays, and for a file the one who uploaded its current version.
     SELECT o.user_id INTO account
-    FROM context.documents i JOIN context.quota_objects o ON o.object_id = i.id AND o.kind = 'content_bytes'
-    WHERE i.id = p_document AND context.has_scope('context:write')
-      AND context.embedding_access(i.space) >= 2 AND context.my_document_access(i.id) >= 2
+    FROM context.records i JOIN context.record_versions v ON v.record_id = i.id AND v.replaced_at IS NULL
+    JOIN context.quota_objects o ON (o.kind, o.object_id) IN (('content_bytes', i.id), ('file_bytes', v.id))
+    WHERE i.id = p_record AND context.has_scope('context:write') AND context.my_record_access(i.id) >= 2
+      AND CASE i.kind WHEN 'file' THEN context.file_embedding_access(i.space) ELSE context.embedding_access(i.space) END >= 2
       AND NOT ('no-embed' = ANY(i.tags));
     IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
   END IF;
@@ -88,10 +92,10 @@ BEGIN
     RAISE insufficient_privilege;
   END IF;
   IF edited_document IS NOT NULL THEN
-    SELECT o.user_id, octet_length(i.title)::bigint + octet_length(i.body) INTO creator, prior
-    FROM context.documents i JOIN context.quota_objects o ON o.object_id = i.id AND o.kind = 'content_bytes'
-    WHERE i.id = edited_document AND i.archived_at IS NULL AND context.has_scope('context:write')
-      AND context.my_document_access(i.id) >= 2;
+    SELECT o.user_id, octet_length(i.title)::bigint + octet_length(t.body) INTO creator, prior
+    FROM context.records i JOIN context.record_texts t ON t.record_id = i.id
+    JOIN context.quota_objects o ON o.object_id = i.id AND o.kind = 'content_bytes'
+    WHERE i.id = edited_document AND i.archived_at IS NULL AND context.may_edit(i.id);
     IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
   END IF;
   FOREACH metric IN ARRAY ARRAY['documents','content_bytes','file_bytes'] LOOP
@@ -118,19 +122,29 @@ GRANT EXECUTE ON FUNCTION context.upload_budget(boolean, uuid) TO myctx_user;
 -- context.quota_objects has row security and no policy, so only its owner can use it.
 -- context.quota_usage has row security and no policy, so only its owner can use it.
 
+-- A document costs its title and text, a file its contents. Its description never counted.
 CREATE FUNCTION context.track_storage_quota() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   resource TEXT := TG_ARGV[0];
   account UUID;
   delta BIGINT;
 BEGIN
+  IF TG_TABLE_NAME = 'record_texts' THEN
+    SELECT user_id INTO account FROM context.quota_objects WHERE kind = resource AND object_id = NEW.record_id;
+    IF FOUND THEN
+      PERFORM context._quota_charge(account, resource, octet_length(NEW.body)::bigint - coalesce(octet_length(OLD.body), 0));
+    END IF;
+    RETURN NULL;
+  END IF;
   IF TG_OP = 'INSERT' THEN
     account := context.acting_user_id();
     INSERT INTO context.quota_objects VALUES (resource, NEW.id, account);
   ELSIF TG_OP = 'DELETE' THEN
     DELETE FROM context.quota_objects WHERE kind = resource AND object_id = OLD.id
-    RETURNING user_id INTO STRICT account;
+    RETURNING user_id INTO account;
+    -- Nothing to give back. An error would keep the record forever.
+    IF NOT FOUND THEN RETURN OLD; END IF;
   ELSE
     SELECT user_id INTO STRICT account FROM context.quota_objects WHERE kind = resource AND object_id = OLD.id;
   END IF;
@@ -138,17 +152,35 @@ BEGIN
     IF TG_OP <> 'UPDATE' THEN
       PERFORM context._quota_charge(account, 'documents', CASE WHEN TG_OP = 'INSERT' THEN 1 ELSE -1 END);
     END IF;
-    delta := coalesce(octet_length(NEW.title)::bigint + octet_length(NEW.body), 0)
-           - coalesce(octet_length(OLD.title)::bigint + octet_length(OLD.body), 0);
+    delta := coalesce(octet_length(NEW.title), 0)::bigint - coalesce(octet_length(OLD.title), 0);
+    -- The text goes away with the record, so give both back here.
+    IF TG_OP = 'DELETE' THEN
+      delta := delta - (SELECT octet_length(body) FROM context.record_texts WHERE record_id = OLD.id);
+    END IF;
   ELSE
     -- Everyone pays the full size, also for contents that someone else has.
     delta := coalesce(NEW.size_bytes, 0) - coalesce(OLD.size_bytes, 0);
   END IF;
   PERFORM context._quota_charge(account, resource, delta);
-  RETURN NULL;
+  RETURN coalesce(NEW, OLD);
 END;
 $$;
-CREATE TRIGGER track_document_quota AFTER INSERT OR DELETE OR UPDATE OF title, body ON context.documents
+CREATE TRIGGER track_document_quota AFTER INSERT OR UPDATE OF title ON context.records
+FOR EACH ROW
+WHEN (new.kind = 'document')
+EXECUTE FUNCTION context.track_storage_quota('content_bytes');
+-- Before, because the text must still be there.
+CREATE TRIGGER track_removed_document_quota BEFORE DELETE ON context.records
+FOR EACH ROW
+WHEN (old.kind = 'document')
+EXECUTE FUNCTION context.track_storage_quota('content_bytes');
+CREATE TRIGGER track_text_quota AFTER INSERT OR UPDATE OF body ON context.record_texts
 FOR EACH ROW EXECUTE FUNCTION context.track_storage_quota('content_bytes');
-CREATE TRIGGER track_file_quota AFTER INSERT OR DELETE OR UPDATE OF size_bytes ON vault.file_versions
-FOR EACH ROW EXECUTE FUNCTION context.track_storage_quota('file_bytes');
+CREATE TRIGGER track_file_quota AFTER INSERT OR UPDATE OF size_bytes ON context.record_versions
+FOR EACH ROW
+WHEN (new.kind = 'file')
+EXECUTE FUNCTION context.track_storage_quota('file_bytes');
+CREATE TRIGGER track_removed_file_quota AFTER DELETE ON context.record_versions
+FOR EACH ROW
+WHEN (old.kind = 'file')
+EXECUTE FUNCTION context.track_storage_quota('file_bytes');

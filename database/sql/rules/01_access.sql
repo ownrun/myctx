@@ -8,7 +8,7 @@ DO $$ BEGIN
   EXECUTE format('GRANT CONNECT ON DATABASE %I TO myctx_mcp', current_database());
 END $$;
 
-GRANT USAGE ON SCHEMA context, vault TO myctx_user;
+GRANT USAGE ON SCHEMA context TO myctx_user;
 GRANT USAGE ON SCHEMA mcp TO myctx_mcp;
 GRANT USAGE ON SCHEMA ingest TO myctx_mcp, myctx_user;
 
@@ -91,12 +91,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
     WHERE cm.circle = p_circle AND cm.user_id = p_user_id
   ), 0::SMALLINT);
 $$;
-
-CREATE FUNCTION context.acting_role() RETURNS text
-LANGUAGE sql STABLE SET search_path = pg_catalog, context AS $$
-  SELECT context.acting_user();
-$$;
-GRANT EXECUTE ON FUNCTION context.acting_role() TO myctx_user;
 
 CREATE FUNCTION context.token_scopes() RETURNS text[]
 LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
@@ -269,18 +263,18 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, context AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.whoami() TO myctx_user;
 
--- Record readers may ask for a field. No OAuth permission releases it.
-CREATE FUNCTION context.agent_scope_subset(original text[], limited boolean, files boolean) RETURNS text[]
+-- What a limited assistant cannot do, whatever its sign-in allows. The levels are not here: an approval
+-- to edit must still find the right to write.
+CREATE FUNCTION context.agent_scope_subset(original text[], limited boolean) RETURNS text[]
 LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
   SELECT ARRAY(
     SELECT DISTINCT s FROM unnest(original) s
     WHERE s <> 'secrets:read'
-      AND (files OR s NOT IN ('vault:read','vault:write'))
       AND (NOT limited OR s NOT IN ('sharing:write','sources:read','sources:write'))
     ORDER BY 1
   )
 $$;
-GRANT EXECUTE ON FUNCTION context.agent_scope_subset(text[], boolean, boolean) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.agent_scope_subset(text[], boolean) TO myctx_user;
 
 -- Re-evaluate the ceiling in PostgreSQL for every transaction, including
 -- previously minted file capabilities and resumed multipart uploads.
@@ -294,8 +288,8 @@ DECLARE
   granted text[] := context.token_scopes();
 BEGIN
   IF aid IS NOT NULL THEN
-    RETURN coalesce((SELECT context.agent_scope_subset(granted,selected_only,files_enabled)
-      FROM vault.agents WHERE user_id = context.acting_user_id() AND agent_id = aid),'{}');
+    RETURN coalesce((SELECT context.agent_scope_subset(granted,selected_only)
+      FROM context.agents WHERE user_id = context.acting_user_id() AND agent_id = aid),'{}');
   END IF;
   IF cardinality(granted) > 0 AND NOT 'console:full' = ANY(granted)
      AND current_setting('myctx.caller',true) IS DISTINCT FROM 'background' THEN
@@ -307,15 +301,52 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION context.acting_scopes() TO myctx_user;
 
-CREATE FUNCTION context.agent_allows_document(uid uuid, aid text, doc uuid) RETURNS boolean
+-- acting_scopes gives no rights to a caller that is neither this, the console nor the server.
+CREATE FUNCTION context.is_assistant() RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT nullif(current_setting('myctx.agent_id',true),'') IS NOT NULL
+$$;
+
+-- The person in the console, or the server that works for them with all rights. Never an assistant,
+-- whatever its token says.
+CREATE FUNCTION context.is_console() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT NOT context.is_assistant() AND context.has_scope('console:full') AND context.my_is_enabled()
+$$;
+
+-- What the caller may do with ordinary records of a kind without asking: 0 nothing, 1 find, 2 read, 3 edit.
+-- The sign-in and the person's setting for the assistant must both allow it. A sensitive record is
+-- not ordinary: an assistant can only find it.
+CREATE FUNCTION context.my_level(p_kind text) RETURNS smallint
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT CASE WHEN NOT context.my_is_enabled() THEN 0 WHEN context.is_console() THEN 3 ELSE least(
+    CASE p_kind
+      WHEN 'document' THEN CASE
+        WHEN context.has_scope('context:write') THEN 3 WHEN context.has_scope('context:read') THEN 2 ELSE 0 END
+      WHEN 'file' THEN CASE
+        WHEN context.has_scope('vault:write') THEN 3 WHEN context.has_scope('vault:read') THEN 2
+        WHEN context.has_scope('context:read') THEN 1 ELSE 0 END
+      ELSE 0
+    END,
+    -- Without an assistant it is a worker of the server that has fewer rights.
+    coalesce((
+      SELECT array_position('{find,read,edit}', (CASE p_kind WHEN 'file' THEN g.files_level ELSE g.documents_level END)::text)
+      FROM context.agents g
+      WHERE g.user_id = context.acting_user_id() AND g.agent_id = nullif(current_setting('myctx.agent_id',true),'')
+    ), 3)
+  ) END::smallint
+$$;
+GRANT EXECUTE ON FUNCTION context.is_assistant(), context.is_console(), context.my_level(text) TO myctx_user;
+
+CREATE FUNCTION context.agent_allows_record(uid uuid, aid text, doc uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT aid IS NULL OR EXISTS (
-    SELECT FROM vault.agents g WHERE g.user_id = uid AND g.agent_id = aid AND (
+    SELECT FROM context.agents g WHERE g.user_id = uid AND g.agent_id = aid AND (
       NOT g.selected_only OR EXISTS (
-        SELECT FROM vault.agent_documents a WHERE a.user_id = uid AND a.agent_id = aid AND a.document_id = doc
+        SELECT FROM context.agent_records a WHERE a.user_id = uid AND a.agent_id = aid AND a.record_id = doc
       ) OR EXISTS (
-        SELECT FROM vault.agent_circles a
-        JOIN context.document_circles ic ON ic.circle = a.circle AND ic.document_id = doc
+        SELECT FROM context.agent_circles a
+        JOIN context.record_circles ic ON ic.circle = a.circle AND ic.record_id = doc
         JOIN context.circles c ON c.name = a.circle AND c.archived_at IS NULL
         WHERE a.user_id = uid AND a.agent_id = aid
       )
@@ -326,204 +357,245 @@ $$;
 CREATE FUNCTION context.agent_allows_circle(target text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT nullif(current_setting('myctx.agent_id',true),'') IS NULL OR EXISTS (
-    SELECT FROM vault.agents g WHERE g.user_id = context.acting_user_id()
+    SELECT FROM context.agents g WHERE g.user_id = context.acting_user_id()
       AND g.agent_id = current_setting('myctx.agent_id',true)
       AND (NOT g.selected_only OR EXISTS (
-        SELECT FROM vault.agent_circles a WHERE a.user_id = g.user_id
+        SELECT FROM context.agent_circles a WHERE a.user_id = g.user_id
           AND a.agent_id = g.agent_id AND a.circle = target))
   )
 $$;
 GRANT EXECUTE ON FUNCTION context.agent_allows_circle(text) TO myctx_user;
 
-CREATE FUNCTION context._account_document_access(p_document_id uuid, p_user_id uuid) RETURNS smallint
+-- The role of a person, directly or by a circle: 0 none, 1 read, 2 write, 3 owner. It counts neither the limits of
+-- an assistant nor the trash, so no rule for reading can use it alone.
+CREATE FUNCTION context._account_record_access(p_record_id uuid, p_user_id uuid) RETURNS smallint
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
   SELECT GREATEST(
     COALESCE((
       SELECT context.role_rank(im.role)
-      FROM context.document_members im
-      WHERE im.document_id = p_document_id AND im.user_id = p_user_id
+      FROM context.record_members im
+      WHERE im.record_id = p_record_id AND im.user_id = p_user_id
     ), 0::SMALLINT),
     COALESCE((
       SELECT MAX(LEAST(context.role_rank(cm.role), context.role_rank(ic.access)))
-      FROM context.document_circles ic
+      FROM context.record_circles ic
       JOIN context.circles c ON c.name = ic.circle AND c.archived_at IS NULL
       JOIN context.circle_members cm ON cm.circle = ic.circle AND cm.user_id = p_user_id
-      WHERE ic.document_id = p_document_id
+      WHERE ic.record_id = p_record_id
     ), 0::SMALLINT)
   )::SMALLINT;
 $$;
 
-CREATE FUNCTION context._document_access_for_user(p_document_id uuid, p_user_id uuid) RETURNS smallint
+-- The same for the caller, with the limits of the assistant. Nobody reaches a record in the trash this
+-- way. Someone who got access to a file after it was archived does not see it, but its owners do, because
+-- otherwise nobody could restore it.
+CREATE FUNCTION context._record_access_for_user(p_record_id uuid, p_user_id uuid) RETURNS smallint
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT CASE WHEN context.agent_allows_document(p_user_id,nullif(current_setting('myctx.agent_id',true),''),p_document_id)
-    THEN context._account_document_access(p_document_id,p_user_id) ELSE 0::smallint END
+  SELECT coalesce((
+    SELECT a.level
+    FROM context.records r
+    CROSS JOIN LATERAL (SELECT context._account_record_access(r.id, p_user_id) AS level) a
+    WHERE r.id = p_record_id AND r.deleted_at IS NULL
+      AND context.agent_allows_record(p_user_id, nullif(current_setting('myctx.agent_id',true),''), r.id)
+      AND (r.kind = 'document' OR r.archived_at IS NULL OR a.level = 3
+        OR r.archived_at >= context._record_added_at_for_user(r.id, p_user_id))
+  ), 0)::smallint
 $$;
 
-CREATE FUNCTION context._document_added_at_for_user(
-  p_document_id uuid, p_user_id uuid
+CREATE FUNCTION context._record_added_at_for_user(
+  p_record_id uuid, p_user_id uuid
 ) RETURNS timestamp with time zone
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
   SELECT MIN(ts) FROM (
     SELECT im.added_at AS ts
-    FROM context.document_members im
-    WHERE im.document_id = p_document_id AND im.user_id = p_user_id
+    FROM context.record_members im
+    WHERE im.record_id = p_record_id AND im.user_id = p_user_id
     UNION ALL
     SELECT GREATEST(ic.added_at, cm.joined_at) AS ts
-    FROM context.document_circles ic
+    FROM context.record_circles ic
     JOIN context.circles c ON c.name = ic.circle AND c.archived_at IS NULL
     JOIN context.circle_members cm ON cm.circle = ic.circle AND cm.user_id = p_user_id
-    WHERE ic.document_id = p_document_id
+    WHERE ic.record_id = p_record_id
   ) grants;
 $$;
 
-CREATE FUNCTION context._document_from_version_for_user(p_document_id uuid, p_user_id uuid) RETURNS integer
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
-  SELECT MIN(v) FROM (
-    SELECT im.from_version AS v
-    FROM context.document_members im
-    WHERE im.document_id = p_document_id AND im.user_id = p_user_id
-    UNION ALL
-    SELECT ic.from_version AS v
-    FROM context.document_circles ic
-    JOIN context.circles c ON c.name = ic.circle AND c.archived_at IS NULL
-    JOIN context.circle_members cm ON cm.circle = ic.circle AND cm.user_id = p_user_id
-    WHERE ic.document_id = p_document_id
-  ) grants;
-$$;
-
-CREATE FUNCTION context.document_current_space(p_document_id uuid) RETURNS text
+CREATE FUNCTION context.record_current_space(p_record_id uuid) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
   SELECT CASE
-    WHEN context.has_scope('context:read')
-         AND context._document_access_for_user(p_document_id, context._acting_enabled_user_id()) >= 1
-      THEN (SELECT i.space FROM context.documents i WHERE i.id = p_document_id)
+    WHEN context.my_record_access(p_record_id) >= 1
+      THEN (SELECT i.space FROM context.records i WHERE i.id = p_record_id)
     ELSE NULL
   END;
 $$;
-GRANT EXECUTE ON FUNCTION context.document_current_space(uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.record_current_space(uuid) TO myctx_user;
 
-CREATE FUNCTION context.my_document_access_name(p_document_id uuid) RETURNS text
+CREATE FUNCTION context.my_record_access_name(p_record_id uuid) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
-  SELECT CASE context._document_access_for_user(p_document_id, context._acting_enabled_user_id())
+  SELECT CASE context.my_record_access(p_record_id)
     WHEN 3 THEN 'owner'
     WHEN 2 THEN 'write'
     WHEN 1 THEN 'read'
     ELSE NULL
   END;
 $$;
-GRANT EXECUTE ON FUNCTION context.my_document_access_name(uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.my_record_access_name(uuid) TO myctx_user;
 
-CREATE FUNCTION context.my_document_access(p_document_id uuid) RETURNS smallint
+-- The layer Find for one record: 0 if the caller cannot find it, or the role as above.
+CREATE FUNCTION context.my_record_access(p_record_id uuid) RETURNS smallint
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
-  SELECT context._document_access_for_user(p_document_id, context._acting_enabled_user_id());
+  SELECT coalesce((
+    SELECT CASE WHEN context.my_level(r.kind) >= 1
+      THEN context._record_access_for_user(r.id, context._acting_enabled_user_id()) ELSE 0 END
+    FROM context.records r WHERE r.id = p_record_id
+  ), 0)::smallint;
 $$;
-GRANT EXECUTE ON FUNCTION context.my_document_access(uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.my_record_access(uuid) TO myctx_user;
 
-CREATE FUNCTION context.my_document_added_at(p_document_id uuid) RETURNS timestamp with time zone
+CREATE FUNCTION context.my_record_added_at(p_record_id uuid) RETURNS timestamp with time zone
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
-  SELECT context._document_added_at_for_user(p_document_id, context._acting_enabled_user_id());
+  SELECT context._record_added_at_for_user(p_record_id, context._acting_enabled_user_id());
 $$;
-GRANT EXECUTE ON FUNCTION context.my_document_added_at(uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.my_record_added_at(uuid) TO myctx_user;
 
-CREATE FUNCTION context.my_document_from_version(p_document_id uuid) RETURNS integer
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
-  SELECT context._document_from_version_for_user(p_document_id, context._acting_enabled_user_id());
-$$;
-GRANT EXECUTE ON FUNCTION context.my_document_from_version(uuid) TO myctx_user;
-
-CREATE FUNCTION context.vault_parent_document_meta(
-  p_document_id uuid, p_require_write boolean DEFAULT false
-) RETURNS TABLE (id uuid, space context.space_name, archived_at timestamp with time zone, access_level smallint)
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
-DECLARE
-  v_uid     UUID := context._acting_enabled_user_id();
-  v_req_sc  TEXT := CASE WHEN COALESCE(p_require_write, FALSE) THEN 'vault:write' ELSE 'vault:read' END;
-  v_min_lvl SMALLINT := CASE WHEN COALESCE(p_require_write, FALSE) THEN 2 ELSE 1 END;
-  v_lvl     SMALLINT;
-BEGIN
-  IF p_document_id IS NULL
-     OR v_uid IS NULL
-     OR NOT context.has_scope(v_req_sc) THEN
-    RETURN;
-  END IF;
-
-  v_lvl := context._document_access_for_user(p_document_id, v_uid);
-  IF v_lvl < v_min_lvl THEN
-    RETURN;
-  END IF;
-
-  RETURN QUERY
-  SELECT i.id, i.space, i.archived_at, v_lvl
-  FROM context.documents i
-  WHERE i.id = p_document_id;
-END;
-$$;
-GRANT EXECUTE ON FUNCTION context.vault_parent_document_meta(uuid, boolean) TO myctx_user;
-
-CREATE FUNCTION context.search_readable_documents() RETURNS SETOF uuid
+-- The layer Read for one record: its text, versions, pages and contents without asking.
+CREATE FUNCTION context.may_read(p_record_id uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT doc FROM context._search_access()
+  SELECT context.my_record_access(p_record_id) >= 1 AND EXISTS (
+    SELECT FROM context.records r
+    WHERE r.id = p_record_id AND context.my_level(r.kind) >= 2 AND NOT (r.sensitive AND context.is_assistant()))
 $$;
-GRANT EXECUTE ON FUNCTION context.search_readable_documents() TO myctx_user;
 
--- The read rule of _document_access_for_user for every document at once, for search and embeddings.
--- Never accept a caller-supplied grant list. Enrollment, archive state and query filters are separate.
-CREATE FUNCTION context._search_access() RETURNS TABLE (doc uuid, access_level smallint)
+-- Whether the caller may change the record without asking. An approval does not count here, because it never
+-- allows to archive, move or share.
+CREATE FUNCTION context.may_change(p_record_id uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT context.my_record_access(p_record_id) >= 2 AND EXISTS (
+    SELECT FROM context.records r
+    WHERE r.id = p_record_id AND context.my_level(r.kind) >= 3 AND NOT (r.sensitive AND context.is_assistant()))
+$$;
+
+-- Whether the caller may change who can see the record, so far as the assistant goes. The rules for sharing
+-- and moving also ask for the role.
+CREATE FUNCTION context.may_share(p_record_id uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT context.has_scope('sharing:write') AND context.my_record_access(p_record_id) >= 1 AND EXISTS (
+    SELECT FROM context.records r
+    WHERE r.id = p_record_id AND context.my_level(r.kind) >= 3 AND NOT (r.sensitive AND context.is_assistant()))
+$$;
+
+-- What the person approved for this assistant and record: 'read', 'edit' or NULL. An app that cannot be
+-- identified needs the token that asked, and never has an approval without an end.
+CREATE FUNCTION context.my_grant(p_record_id uuid) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT g.level
+  FROM context.record_grants g JOIN context.agents a USING (user_id, agent_id) JOIN context.records r ON r.id = g.record_id
+  WHERE g.record_id = p_record_id AND g.user_id = context._acting_enabled_user_id()
+    AND g.agent_id = nullif(current_setting('myctx.agent_id',true),'')
+    AND g.level IS NOT NULL AND (g.ends_at IS NULL OR g.ends_at > clock_timestamp())
+    AND (a.client_id <> 'external-as' OR g.ends_at IS NOT NULL
+      AND g.binding = nullif(current_setting('myctx.secret_client',true),'')::jsonb ->> 'binding')
+    AND r.archived_at IS NULL AND context.my_record_access(r.id) >= 1
+    AND context.has_scope(CASE r.kind WHEN 'file' THEN 'vault:read' ELSE 'context:read' END)
+  ORDER BY g.level = 'edit' DESC LIMIT 1
+$$;
+
+-- Whether the caller may change the text, contents, title, tags, dates and prefix, also with an approval.
+CREATE FUNCTION context.may_edit(p_record_id uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT context.may_change(p_record_id)
+    OR context.my_record_access(p_record_id) >= 2 AND coalesce(context.my_grant(p_record_id) = 'edit', false)
+      AND context.has_scope((SELECT CASE r.kind WHEN 'file' THEN 'vault:write' ELSE 'context:write' END
+        FROM context.records r WHERE r.id = p_record_id))
+$$;
+
+-- Only owners in the console reach the trash, and nobody after the last day. Every other rule hides these
+-- records, so only the functions of the trash ask this.
+CREATE FUNCTION context.may_see_trash(p_record_id uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT context.is_console() AND EXISTS (
+    SELECT FROM context.records r WHERE r.id = p_record_id AND r.purge_at > clock_timestamp()
+      AND context._account_record_access(r.id, context._acting_enabled_user_id()) = 3)
+$$;
+GRANT EXECUTE ON FUNCTION context.may_read(uuid),
+context.may_change(uuid),
+context.may_share(uuid),
+context.my_grant(uuid),
+context.may_edit(uuid), context.may_see_trash(uuid) TO myctx_user;
+
+-- Both layers for every record at once, for lists and search: the same answers as my_record_access and
+-- may_read. Never accept a caller-supplied grant list. Archive state and filters are separate.
+CREATE FUNCTION context.my_records() RETURNS TABLE (record_id uuid, access_level smallint, can_read boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WITH request AS MATERIALIZED (
-    SELECT context._acting_enabled_user_id() AS uid,
-           nullif(current_setting('myctx.agent_id',true),'') AS aid
-    WHERE context.has_scope('context:read')
+    SELECT context._acting_enabled_user_id() AS uid, nullif(current_setting('myctx.agent_id',true),'') AS aid,
+           context.is_assistant() AS assistant, context.my_level('document') AS documents, context.my_level('file') AS files
   ), caller AS MATERIALIZED (
-    SELECT r.uid,r.aid,coalesce(g.selected_only,false) AS limited
-    FROM request r LEFT JOIN vault.agents g ON g.user_id=r.uid AND g.agent_id=r.aid
-    WHERE r.uid IS NOT NULL AND (r.aid IS NULL OR g.agent_id IS NOT NULL)
+    SELECT r.*,coalesce(g.selected_only,false) AS limited
+    FROM request r LEFT JOIN context.agents g ON g.user_id=r.uid AND g.agent_id=r.aid
+    WHERE r.uid IS NOT NULL AND (r.aid IS NULL OR g.agent_id IS NOT NULL) AND greatest(r.documents,r.files)>=1
   ), grants AS NOT MATERIALIZED (
-    SELECT m.document_id,context.role_rank(m.role) AS level FROM caller u JOIN context.document_members m ON m.user_id=u.uid
-    WHERE context.role_rank(m.role)>=1
+    SELECT m.record_id,context.role_rank(m.role) AS level,m.added_at
+    FROM caller u JOIN context.record_members m ON m.user_id=u.uid
     UNION ALL
-    SELECT l.document_id,least(context.role_rank(m.role),context.role_rank(l.access))
+    SELECT l.record_id,least(context.role_rank(m.role),context.role_rank(l.access)),greatest(l.added_at,m.joined_at)
     FROM caller u JOIN context.circle_members m ON m.user_id=u.uid
     JOIN context.circles c ON c.name=m.circle AND c.archived_at IS NULL
-    JOIN context.document_circles l ON l.circle=c.name
-    WHERE context.role_rank(m.role)>=1 AND context.role_rank(l.access)>=1
+    JOIN context.record_circles l ON l.circle=c.name
   ), selected AS NOT MATERIALIZED (
-    SELECT a.document_id FROM caller u JOIN vault.agent_documents a ON a.user_id=u.uid AND a.agent_id=u.aid
+    SELECT a.record_id FROM caller u JOIN context.agent_records a ON a.user_id=u.uid AND a.agent_id=u.aid
     UNION ALL
-    SELECT l.document_id FROM caller u JOIN vault.agent_circles a ON a.user_id=u.uid AND a.agent_id=u.aid
+    SELECT l.record_id FROM caller u JOIN context.agent_circles a ON a.user_id=u.uid AND a.agent_id=u.aid
     JOIN context.circles c ON c.name=a.circle AND c.archived_at IS NULL
-    JOIN context.document_circles l ON l.circle=c.name
+    JOIN context.record_circles l ON l.circle=c.name
   ), sample AS MATERIALIZED (
     -- A selected circle can contain the entire library. Inspect at most
     -- one extra link to choose a plan. Overlap can only favor the bulk
     -- plan earlier. Neither branch truncates the selection.
-    SELECT document_id FROM selected LIMIT 129
+    SELECT record_id FROM selected LIMIT 129
   ), strategy AS MATERIALIZED (
     SELECT u.limited AND NOT EXISTS (SELECT FROM sample OFFSET 128) AS narrow
     FROM caller u
+  ), best AS MATERIALIZED (
+    -- Without statistics, the plan would otherwise find the grants again for each record.
+    -- Drive both indexed grant lookups from the distinct selected IDs.
+    -- A selection only restricts access. All current grants still compete
+    -- for the strongest level, including grants from other active circles.
+    SELECT s.record_id,max(p.level) AS level,min(p.added_at) AS added_at
+    FROM (SELECT DISTINCT record_id FROM sample) s
+    CROSS JOIN LATERAL (
+      SELECT g.level,g.added_at FROM grants g WHERE g.record_id=s.record_id OFFSET 0
+    ) p
+    WHERE (SELECT narrow FROM strategy)
+    GROUP BY s.record_id
+    UNION ALL
+    SELECT p.record_id,max(p.level),min(p.added_at) FROM grants p CROSS JOIN caller u
+    WHERE NOT (SELECT narrow FROM strategy)
+      AND (NOT u.limited OR p.record_id IN (SELECT record_id FROM selected))
+    GROUP BY p.record_id
   )
-  -- Drive both indexed grant lookups from the distinct selected IDs.
-  -- A selection only restricts access. All current grants still compete
-  -- for the strongest level, including grants from other active circles.
-  SELECT s.document_id,max(p.level)
-  FROM (SELECT DISTINCT document_id FROM sample) s
-  CROSS JOIN LATERAL (
-    SELECT g.level FROM grants g WHERE g.document_id=s.document_id OFFSET 0
-  ) p
-  WHERE (SELECT narrow FROM strategy)
-  GROUP BY s.document_id
-  UNION ALL
-  SELECT p.document_id,max(p.level) FROM grants p CROSS JOIN caller u
-  WHERE NOT (SELECT narrow FROM strategy)
-    AND (NOT u.limited OR p.document_id IN (SELECT document_id FROM selected))
-  GROUP BY p.document_id
+  SELECT r.id,b.level::smallint,
+    CASE r.kind WHEN 'document' THEN u.documents ELSE u.files END>=2 AND NOT (r.sensitive AND u.assistant)
+  FROM best b JOIN context.records r ON r.id=b.record_id CROSS JOIN caller u
+  WHERE b.level>=1 AND r.deleted_at IS NULL AND CASE r.kind WHEN 'document' THEN u.documents ELSE u.files END>=1
+    AND (r.kind='document' OR r.archived_at IS NULL OR b.level=3 OR r.archived_at>=b.added_at)
 $$;
+GRANT EXECUTE ON FUNCTION context.my_records() TO myctx_user;
 
-CREATE FUNCTION context.search_document_levels() RETURNS TABLE (doc uuid, access_level smallint)
+-- The versions that have pages and chunks and that the caller may read, for lists and search.
+CREATE FUNCTION context.my_current_versions() RETURNS SETOF uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT doc,access_level FROM context._search_access()
+  SELECT v.id
+  FROM context.my_records() m JOIN context.records r ON r.id = m.record_id
+  JOIN context.record_versions v ON v.record_id = m.record_id AND v.replaced_at IS NULL
+  WHERE m.can_read AND r.archived_at IS NULL
 $$;
-GRANT EXECUTE ON FUNCTION context.search_document_levels() TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.my_current_versions() TO myctx_user;
+
+-- The app that the log and the versions name.
+CREATE FUNCTION context.acting_app() RETURNS text
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT coalesce(nullif(btrim(current_setting('myctx.actor', true)), ''), nullif(btrim(current_setting('application_name', true)), ''))
+$$;
 
 -- The server compares the applied migrations with its own before it starts.
 -- The SQL demo applies the files with psql and has no such table.

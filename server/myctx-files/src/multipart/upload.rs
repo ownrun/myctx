@@ -80,7 +80,7 @@ impl FileTransfers {
     {
         // Step 1a: Live ownership + live authz BEFORE reading request body or claiming lease.
         let access = load_session_access(self, caller, upload_id).await?;
-        verify_live_write_authz(self, caller, access.document_id, None).await?;
+        verify_live_write_authz(self, caller, &access.place).await?;
 
         // Step 1b: Fast-path in-process per-upload_id try_lock.
         let Some(_in_proc_guard) = self.try_acquire_in_process_lock(upload_id) else {

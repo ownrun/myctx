@@ -5,12 +5,15 @@
 # See docs/operations.md#back-up-the-instance for ordering and recovery.
 #
 # IMPORTANT:
-#   - NEVER run this script concurrently with `myctx gc-blobs`, `myctx keys ...`
+#   - NEVER run this script concurrently with `myctx gc`, `myctx gc-blobs`, `myctx keys ...`
 #     maintenance, or edits to `config.toml`. This script acquires an exclusive flock on
 #     `BACKUP_LOCK_FILE` from BEFORE `pg_dump` (T0) through `restic backup` completion (T1 >= T0).
+#     ../systemd/myctx-gc.service uses the default lock file. Change both together.
 #     Wrap `gc-blobs`, `keys` maintenance, and config edits with the same lock file, e.g.:
 #       flock -n "${BACKUP_LOCK_FILE}" myctx gc-blobs --all-stores
 #       flock -n "${BACKUP_LOCK_FILE}" myctx keys --store local_enc rewrap --all
+#   - `docker compose` installations have no such lock. Run `docker compose stop gc` before the backup
+#     and `docker compose start gc` after it.
 #   - CRITICAL: NEVER store private `age` identities inside `blob_dir` or back them up in the same
 #     restic snapshot as encrypted blobs. Keep private `age` identities (including your offline
 #     break-glass recovery key), `/etc/myctx/secrets_key` and `/etc/myctx/sources_key` in a separate secret store
@@ -33,10 +36,11 @@
 #                           when unset, `myctx` resolves MYCTX_CONFIG / standard search path
 #   MYCTX_BIN         Default: myctx
 #   BACKUP_LOCK_FILE        Default: ${MAINT_LOCK_FILE:-${BACKUP_STAGING_DIR}/.backup-maintenance.lock}
-#                           Shared flock file coordinating against gc-blobs, keys, and config edits.
-#   LOCK_WAIT_SECS          Default: 0 (non-blocking fail-closed; set >0 to wait up to N seconds)
+#                           Shared flock file coordinating against gc, keys, and config edits.
+#   LOCK_WAIT_SECS          Default: 0 (non-blocking fail-closed; set >0 to wait up to N seconds,
+#                           for example 3600 if myctx-gc.timer runs at about the same time)
 #   ALLOW_UNLOCKED_BACKUP   Default: 0 (set 1 ONLY if `flock` is unavailable and external
-#                           scheduling guarantees mutual exclusion with gc-blobs/keys/config edits)
+#                           scheduling guarantees mutual exclusion with gc/keys/config edits)
 #
 # Optional encrypted S3 store staging (requires `rclone` with credentials passed via env vars,
 # e.g. RCLONE_CONFIG_S3BLOBS_TYPE=s3, _PROVIDER=Other, _ENDPOINT=..., _REGION=...,
@@ -183,25 +187,25 @@ if command -v flock >/dev/null 2>&1; then
   exec 9>"${BACKUP_LOCK_FILE}"
   if (( LOCK_WAIT_SECS > 0 )); then
     if ! flock -w "${LOCK_WAIT_SECS}" 9; then
-      echo "ERROR: timed out waiting for backup lock ${BACKUP_LOCK_FILE}; gc-blobs, keys maintenance, or config edits may be running." >&2
+      echo "ERROR: timed out waiting for backup lock ${BACKUP_LOCK_FILE}; gc, keys maintenance, or config edits may be running." >&2
       exit 1
     fi
   else
     if ! flock -n 9; then
-      echo "ERROR: backup lock ${BACKUP_LOCK_FILE} is held; refusing to run concurrently with gc-blobs, keys maintenance, or config edits." >&2
+      echo "ERROR: backup lock ${BACKUP_LOCK_FILE} is held; refusing to run concurrently with gc, keys maintenance, or config edits." >&2
       exit 1
     fi
   fi
   LOCK_HELD=1
 elif [[ "${ALLOW_UNLOCKED_BACKUP}" != "1" ]]; then
-  echo "ERROR: flock not found; install util-linux flock to serialize backups against gc-blobs, keys maintenance, and config edits (or set ALLOW_UNLOCKED_BACKUP=1 only when external scheduling guarantees mutual exclusion)." >&2
+  echo "ERROR: flock not found; install util-linux flock to serialize backups against gc, keys maintenance, and config edits (or set ALLOW_UNLOCKED_BACKUP=1 only when external scheduling guarantees mutual exclusion)." >&2
   exit 1
 fi
 
 # Fail fast before dumping PostgreSQL if config, local stores, or identity env paths are invalid.
 load_and_validate_manifest
 
-# 1. T0: Atomic single-DB MVCC snapshot (`context.*`, `vault.*`, `mcp.*`, and `ingest.*`)
+# 1. T0: Atomic single-DB MVCC snapshot (`context.*`, `mcp.*`, and `ingest.*`)
 pg_dump -Fc -d "${PGDATABASE}" -f "${DUMP_TMP}"
 mv -f "${DUMP_TMP}" "${DUMP_FILE}"
 

@@ -1,0 +1,672 @@
+//! Who may share, move and archive documents and files, and a document together with its files.
+use anyhow::Result;
+use http::{Method, StatusCode};
+use myctx_test_support::fixtures::{TestServer, WebClient, json_arr, json_str};
+use myctx_types::{ApprovalTime, RecordKind, RecordUuid};
+use serde_json::{Value, json};
+
+use crate::trash::{add, add_scan, seen};
+
+fn path(id: RecordUuid) -> String {
+    format!("/api/content/records/{id}")
+}
+
+/// Also if it is archived.
+async fn record(web: &WebClient<'_>, id: RecordUuid) -> Result<Value> {
+    web.get_json(&format!("{}?include_archived=true", path(id)))
+        .await
+}
+
+/// The calls for one record that need its owner.
+fn owner_calls(env: &TestServer, id: RecordUuid, revision: &Value) -> [(&'static str, Value); 4] {
+    [
+        (
+            "manage_document_access",
+            json!({ "id": id, "action": "add_member", "member": env.kid_role, "role": "read", "reason": "test" }),
+        ),
+        (
+            "manage_document_access",
+            json!({ "id": id, "action": "link_circle", "circle": "family", "reason": "test" }),
+        ),
+        (
+            "manage_document",
+            json!({ "id": id, "action": "move_space", "target_space": "family", "expected_revision": revision, "reason": "test" }),
+        ),
+        (
+            "manage_document",
+            json!({ "id": id, "action": "archive", "expected_revision": revision, "reason": "test" }),
+        ),
+    ]
+}
+
+pub async fn owner_actions(env: &TestServer) -> Result<()> {
+    let (alice, bob) = (env.alice_web().await?, env.bob_web().await?);
+    let (alice_jwt, bob_jwt) = (env.alice_jwt()?, env.bob_jwt()?);
+    let write_scope = |kind| match kind {
+        RecordKind::Document => "context:write",
+        RecordKind::File => "vault:write",
+    };
+    for (kind, other) in [
+        (RecordKind::Document, RecordKind::File),
+        (RecordKind::File, RecordKind::Document),
+    ] {
+        let id = add(env, kind, "Alarm").await?;
+        let revision = async || anyhow::Ok(record(&alice, id).await?["revision"].clone());
+        let shared = json!({ "member": env.bob_role, "role": "write" });
+        alice
+            .post_status(
+                &format!("{}/members", path(id)),
+                shared,
+                StatusCode::CREATED,
+            )
+            .await?;
+
+        // A writer owns nothing, and the right for the other kind does not count.
+        let scopes = format!(
+            "context:read vault:read sharing:write {}",
+            write_scope(other)
+        );
+        let wrong_kind = env.mint_jwt_with_scopes("rauthy-sub-alice", &scopes)?;
+        for (tool, args) in owner_calls(env, id, &json!(1)) {
+            env.tool_err(&bob_jwt, tool, args.clone(), "OWNER_ACCESS_REQUIRED")
+                .await?;
+            let refused = env
+                .tool_err(&wrong_kind, tool, args, "INSUFFICIENT_SCOPE")
+                .await?;
+            let needed = json_arr(&refused["error"]["details"], "required_scopes")?;
+            assert!(needed.contains(&json!(write_scope(kind))), "{refused}");
+        }
+
+        // The person can take away the right to change one kind.
+        let agents = alice.get_json("/api/agents").await?;
+        let agent = format!("/api/agents/{}", json_str(&agents[0], "id")?);
+        let set = async |documents: &str, files: &str| {
+            let now = alice.get_json("/api/agents").await?[0]["revision"].clone();
+            let limits = json!({
+                "revision": now, "selected": false, "documents": documents, "files": files,
+                "records": [], "circles": []
+            });
+            alice.put_status(&agent, limits, StatusCode::OK).await
+        };
+        match kind {
+            RecordKind::Document => set("read", "edit").await?,
+            RecordKind::File => set("edit", "read").await?,
+        };
+        for (tool, args) in owner_calls(env, id, &json!(1)) {
+            env.tool_err(&alice_jwt, tool, args, "WRITE_ACCESS_DENIED")
+                .await?;
+        }
+        set("edit", "edit").await?;
+
+        for (tool, args) in owner_calls(env, id, &json!(1)) {
+            let mut args = args;
+            if tool == "manage_document" {
+                args["expected_revision"] = revision().await?;
+            }
+            // The move adds the link to the circle by itself.
+            if args["action"] == "move_space" {
+                alice
+                    .delete_json(
+                        &format!("{}/circles/family", path(id)),
+                        None,
+                        StatusCode::OK,
+                    )
+                    .await?;
+            }
+            env.tool_ok(&alice_jwt, tool, args).await?;
+        }
+        let args = json!({
+            "id": id, "action": "restore", "expected_revision": revision().await?, "reason": "test"
+        });
+        env.tool_ok(&alice_jwt, "manage_document", args).await?;
+
+        // Only an owner in the console makes it sensitive.
+        let sensitive = format!("{}/sensitive", path(id));
+        let on = json!({ "expected_revision": revision().await?, "sensitive": true });
+        bob.expect_err(
+            Method::PUT,
+            &sensitive,
+            Some(on.clone()),
+            StatusCode::FORBIDDEN,
+            "owner_access_required",
+        )
+        .await?;
+        let assistant = env
+            .http
+            .put(env.url(&sensitive))
+            .bearer_auth(&alice_jwt)
+            .json(&on)
+            .send()
+            .await?;
+        assert_eq!(assistant.status(), StatusCode::UNAUTHORIZED);
+        alice.put_json(&sensitive, on, StatusCode::OK).await?;
+
+        // An assistant can change a sensitive record with an approval, but never who sees it.
+        let args = json!({ "edit_ids": [id], "reason": "test" });
+        let asked = env
+            .tool_ok(&alice_jwt, "create_approval_link", args)
+            .await?;
+        alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+        let seen = revision().await?;
+        let mut calls = owner_calls(env, id, &seen).to_vec();
+        calls[0].1["action"] = json!("remove_member");
+        calls[0].1.as_object_mut().map(|args| args.remove("role"));
+        calls[2].1["target_space"] = json!(env.alice_space);
+        for (tool, args) in calls {
+            env.tool_err(&alice_jwt, tool, args, "WRITE_ACCESS_DENIED")
+                .await?;
+        }
+        let archive = json!({ "expected_revision": seen });
+        let archived = alice
+            .post_json(&format!("{}/archive", path(id)), archive, StatusCode::OK)
+            .await?;
+        let restore = json!({ "expected_revision": archived["revision"] });
+        alice
+            .post_json(&format!("{}/restore", path(id)), restore, StatusCode::OK)
+            .await?;
+        let off = json!({ "expected_revision": revision().await?, "sensitive": false });
+        alice.put_json(&sensitive, off, StatusCode::OK).await?;
+    }
+    Ok(())
+}
+
+pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
+    const ACCESS: &str = "/api/content/records/access";
+    let (alice, bob, kid) = (
+        env.alice_web().await?,
+        env.bob_web().await?,
+        env.kid_web().await?,
+    );
+    let document = add(env, RecordKind::Document, "Insurance").await?;
+    let policy = add_scan(env, "a-policy.txt", Some(document)).await?;
+    let codes = add_scan(env, "b-codes.txt", Some(document)).await?;
+    let shown = add_scan(env, "c-shown.txt", Some(document)).await?;
+    let private = add_scan(env, "private.txt", None).await?;
+    alice.set_sensitive(&codes.to_string(), true).await?;
+    let files = [policy, codes, shown];
+    let unshared = |with: &str| format!("{}/unshared-files?{with}", path(document));
+    let member = |id| json!({ "ids": [id], "member": env.bob_role, "role": "read" });
+    alice
+        .post_json(ACCESS, member(shown), StatusCode::OK)
+        .await?;
+
+    // Sharing the document leaves the files alone, and says which ones.
+    let answer = alice
+        .post_json(
+            &format!("{}/members", path(document)),
+            json!({ "member": env.bob_role, "role": "read" }),
+            StatusCode::CREATED,
+        )
+        .await?;
+    let left = json!([
+        { "id": policy, "title": "a-policy.txt", "sensitive": false },
+        { "id": codes, "title": "b-codes.txt", "sensitive": true }
+    ]);
+    assert_eq!(answer["files_not_shared"], left);
+    let offer = alice
+        .get_json(&unshared(&format!("member={}", env.bob_role)))
+        .await?;
+    assert_eq!(
+        json_arr(&offer, "files")?
+            .iter()
+            .map(|file| (&file["id"], &file["shared"], &file["can_stop"]))
+            .collect::<Vec<_>>(),
+        [
+            (&json!(policy), &json!(false), &json!(false)),
+            (&json!(codes), &json!(false), &json!(false)),
+            (&json!(shown), &json!(true), &json!(true))
+        ]
+    );
+    alice
+        .get_status(&unshared(""), StatusCode::BAD_REQUEST)
+        .await?;
+    // Bob cannot share them, so nothing is offered to him.
+    let offer = bob.get_json(&unshared("circle=family")).await?;
+    assert_eq!(offer["files"], json!([]));
+
+    // What can change with the document says where else it is and who else sees it, also only to its owner.
+    let other = add(env, RecordKind::Document, "Claims").await?;
+    let link = json!({ "to_id": shown, "relation": "attachment" });
+    alice
+        .post_json(&format!("{}/links", path(other)), link, StatusCode::OK)
+        .await?;
+    let attached = format!("{}/attached", path(document));
+    let own = alice.get_json(&attached).await?;
+    assert_eq!(own.as_array().map(Vec::len), Some(3), "{own}");
+    assert_eq!(
+        own[2],
+        json!({
+            "id": shown, "title": "c-shown.txt", "sensitive": false, "revision": 1,
+            "archived": false, "also_on": ["Claims"], "shared_with": [env.bob_role]
+        })
+    );
+    assert_eq!(bob.get_json(&attached).await?, json!([]));
+
+    // All or none.
+    let mut share = json!({ "ids": files, "member": env.bob_role, "role": "read" });
+    alice
+        .expect_err(
+            Method::POST,
+            ACCESS,
+            Some(share.clone()),
+            StatusCode::CONFLICT,
+            "sensitive_share_confirmation_required",
+        )
+        .await?;
+    bob.get_status(&path(policy), StatusCode::NOT_FOUND).await?;
+    share["confirm_share_sensitive"] = json!(true);
+    alice.post_json(ACCESS, share, StatusCode::OK).await?;
+    let detail = bob.get_json(&path(document)).await?;
+    assert_eq!(json_arr(&detail, "files")?.len(), 3);
+    let not_his = json!({ "ids": files, "member": env.kid_role, "role": "read" });
+    bob.expect_err(
+        Method::POST,
+        ACCESS,
+        Some(not_his),
+        StatusCode::FORBIDDEN,
+        "owner_access_required",
+    )
+    .await?;
+    for bad in [
+        json!({ "ids": [], "member": env.bob_role, "role": "read" }),
+        json!({ "ids": [policy], "member": env.bob_role }),
+        json!({ "ids": [policy], "member": env.bob_role, "role": "read", "circle": "family" }),
+    ] {
+        alice
+            .post_status(ACCESS, bad, StatusCode::BAD_REQUEST)
+            .await?;
+    }
+
+    // What Bob has of Alice, page by page, and never what only one of them can see.
+    let list = format!("/api/content/records?with={}", env.bob_role);
+    let all = alice.get_json(&list).await?;
+    assert_eq!(json_arr(&all, "records")?.len(), 4);
+    assert!(!all.to_string().contains(&private.to_string()));
+    let page = alice.get_json(&format!("{list}&limit=3")).await?;
+    assert_eq!(page["next_offset"], 3);
+    let page = alice.get_json(&format!("{list}&limit=3&offset=3")).await?;
+    assert_eq!(json_arr(&page, "records")?.len(), 1);
+    assert!(page["next_offset"].is_null());
+    let of_alice = format!("/api/content/records?with={}", env.alice_role);
+    let seen = bob.get_json(&of_alice).await?;
+    assert_eq!(json_arr(&seen, "records")?.len(), 4);
+    assert_eq!(kid.get_json(&of_alice).await?["records"], json!([]));
+
+    // Without a name it lists what others share with the person, never their own records.
+    let everything = [document, policy, codes, shown];
+    let shared_with = async |web: &WebClient| -> Result<usize> {
+        let list = web.get_json("/api/content/records").await?.to_string();
+        Ok(everything
+            .iter()
+            .filter(|id| list.contains(&id.to_string()))
+            .count())
+    };
+    assert_eq!(shared_with(&bob).await?, 4);
+    assert_eq!(shared_with(&alice).await?, 0);
+    assert_eq!(shared_with(&kid).await?, 0);
+
+    // An assistant that stops sharing the document learns which files stay visible.
+    let jwt = env.alice_jwt()?;
+    let mut access = json!({
+        "id": document, "action": "remove_member", "member": env.bob_role, "reason": "test"
+    });
+    let stopped = env
+        .tool_ok(&jwt, "manage_document_access", access.clone())
+        .await?;
+    assert_eq!(stopped["files_still_shared"]["count"], 2, "{stopped}");
+    access["action"] = json!("add_member");
+    access["role"] = json!("read");
+    let shared = env.tool_ok(&jwt, "manage_document_access", access).await?;
+    assert!(shared.get("files_still_shared").is_none(), "{shared}");
+
+    // Bob is not in this circle, but sees that the document is.
+    let club = json!({ "action": "create", "circle": "club", "reason": "test" });
+    env.tool_ok(&jwt, "manage_circle", club).await?;
+    let to_club = json!({ "ids": [document], "circle": "club" });
+    alice
+        .post_json(ACCESS, to_club.clone(), StatusCode::OK)
+        .await?;
+    let of_club = bob.get_json("/api/content/records?with=club").await?;
+    assert_eq!(json_arr(&of_club, "records")?.len(), 1, "{of_club}");
+    alice
+        .delete_json(ACCESS, Some(to_club), StatusCode::OK)
+        .await?;
+
+    let stop = json!({ "ids": everything, "member": env.bob_role });
+    bob.req_status(
+        Method::DELETE,
+        ACCESS,
+        Some(json!({ "ids": everything, "member": env.alice_role })),
+        StatusCode::FORBIDDEN,
+    )
+    .await?;
+    alice
+        .delete_json(ACCESS, Some(stop), StatusCode::OK)
+        .await?;
+    for id in everything {
+        bob.get_status(&path(id), StatusCode::NOT_FOUND).await?;
+    }
+    alice
+        .post_json(
+            ACCESS,
+            json!({ "ids": [document, policy], "circle": "family" }),
+            StatusCode::OK,
+        )
+        .await?;
+    kid.get_status(&path(policy), StatusCode::OK).await?;
+    let of_family = alice.get_json("/api/content/records?with=family").await?;
+    assert_eq!(json_arr(&of_family, "records")?.len(), 2);
+    alice
+        .delete_json(
+            ACCESS,
+            Some(json!({ "ids": [document, policy], "circle": "family" })),
+            StatusCode::OK,
+        )
+        .await?;
+    kid.get_status(&path(policy), StatusCode::NOT_FOUND).await?;
+    Ok(())
+}
+
+/// Files change with their document only if the request names them.
+pub async fn changes_with_files(env: &TestServer) -> Result<()> {
+    let (alice, bob) = (env.alice_web().await?, env.bob_web().await?);
+    let document = add(env, RecordKind::Document, "Car").await?;
+    let title = add_scan(env, "title.txt", Some(document)).await?;
+    let photo = add_scan(env, "photo.txt", Some(document)).await?;
+    let other = add_scan(env, "other.txt", None).await?;
+    let get = async |id: RecordUuid| record(&alice, id).await;
+
+    let space = format!("{}/space", path(document));
+    let wrong = json!({ "space": "family", "expected_revision": 1, "also": [seen(other, 1)] });
+    alice
+        .put_status(&space, wrong, StatusCode::BAD_REQUEST)
+        .await?;
+    assert_eq!(get(document).await?["space"], env.alice_space);
+
+    // What the person saw must still be there, for the document and for each file.
+    let shown = alice
+        .get_json(&format!("{}/attached", path(document)))
+        .await?;
+    let shown: Vec<_> = shown
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|file| (file["title"].clone(), file["revision"].clone()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (json!("photo.txt"), json!(1)),
+            (json!("title.txt"), json!(1))
+        ]
+    );
+    let newer = json!({
+        "replace_file_id": title, "expected_revision": 1, "filename": "title.txt",
+        "content_text": "The new owner", "reason": "test"
+    });
+    env.tool_ok(&env.alice_jwt()?, "upload_file", newer).await?;
+    let old = |file: Value| json!({ "expected_revision": 1, "also": [file] });
+    let with = |mut body: Value, key: &str, value: Value| {
+        body[key] = value;
+        body
+    };
+    for (method, action, body) in [
+        (Method::POST, "archive", old(seen(title, 1))),
+        (Method::POST, "delete", old(seen(title, 1))),
+        (
+            Method::PUT,
+            "sensitive",
+            with(old(seen(title, 1)), "sensitive", json!(true)),
+        ),
+        (
+            Method::PUT,
+            "space",
+            with(old(seen(title, 1)), "space", json!("family")),
+        ),
+        (
+            Method::PUT,
+            "space",
+            json!({ "expected_revision": 7, "space": "family" }),
+        ),
+    ] {
+        let path = format!("{}/{action}", path(document));
+        alice
+            .expect_err(
+                method,
+                &path,
+                Some(body),
+                StatusCode::CONFLICT,
+                "version_conflict",
+            )
+            .await?;
+    }
+    let kept = get(document).await?;
+    assert_eq!(kept["revision"], 1, "{kept}");
+    assert!(kept["archived_at"].is_null(), "{kept}");
+    let moved = alice
+        .put_json(
+            &space,
+            json!({ "space": "family", "expected_revision": 1, "also": [seen(title, 2)] }),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(moved["files_not_shared"][0]["id"], json!(photo));
+    assert_eq!(json_arr(&moved, "files_not_shared")?.len(), 1);
+    assert_eq!(get(title).await?["space"], "family");
+    assert_eq!(get(photo).await?["space"], env.alice_space);
+    // Bob can write in the circle now, but he owns neither of them.
+    let revision = moved["revision"].clone();
+    let now = get(title).await?["revision"].clone();
+    let also = json!({ "expected_revision": revision, "also": [seen(title, now)] });
+    bob.post_status(
+        &format!("{}/archive", path(document)),
+        also.clone(),
+        StatusCode::BAD_REQUEST,
+    )
+    .await?;
+
+    let archived = alice
+        .post_json(&format!("{}/archive", path(document)), also, StatusCode::OK)
+        .await?;
+    assert!(get(title).await?["archived_at"].is_string());
+    assert!(get(photo).await?["archived_at"].is_null());
+    let now = get(title).await?["revision"].clone();
+    let restored = alice
+        .post_json(
+            &format!("{}/restore", path(document)),
+            json!({ "expected_revision": archived["revision"], "also": [seen(title, now)] }),
+            StatusCode::OK,
+        )
+        .await?;
+    assert!(get(title).await?["archived_at"].is_null());
+
+    // An archived document still shows the files that went with it. If they stay behind, the assistant hears it.
+    let mut also = Vec::new();
+    for id in [title, photo] {
+        also.push(seen(id, get(id).await?["revision"].clone()));
+    }
+    let change = json!({ "expected_revision": restored["revision"], "also": also });
+    let archived = alice
+        .post_json(
+            &format!("{}/archive", path(document)),
+            change,
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(json_arr(&get(document).await?, "files")?.len(), 2);
+    let jwt = env.alice_jwt()?;
+    let open = json!({ "id": document, "include_archived": true });
+    let opened = env.tool_ok(&jwt, "get_document", open).await?;
+    assert!(opened["files"][0]["archived_at"].is_string(), "{opened}");
+    let restore = json!({
+        "id": document, "action": "restore", "expected_revision": archived["revision"], "reason": "test"
+    });
+    let restored = env.tool_ok(&jwt, "manage_document", restore).await?;
+    assert_eq!(restored["files_archived"]["count"], 2, "{restored}");
+    assert_eq!(get(document).await?["files"], json!([]));
+    for id in [title, photo] {
+        let revision = &get(id).await?["revision"];
+        let restore = json!({ "id": id, "action": "restore", "expected_revision": revision, "reason": "test" });
+        let file = env.tool_ok(&jwt, "manage_document", restore).await?;
+        assert!(file.get("files_archived").is_none(), "{file}");
+    }
+
+    // A document can have thousands of files, and the request names all of them.
+    let many: Vec<_> = std::iter::repeat_with(|| seen(RecordUuid::now_v7(), 1))
+        .take(3000)
+        .collect();
+    for (method, action) in [
+        (Method::POST, "archive"),
+        (Method::POST, "restore"),
+        (Method::POST, "delete"),
+        (Method::PUT, "sensitive"),
+        (Method::PUT, "space"),
+    ] {
+        let body = json!({
+            "expected_revision": restored["revision"], "also": many, "sensitive": true, "space": "family"
+        });
+        let body = body
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| match key.as_str() {
+                "sensitive" | "space" => key.as_str() == action,
+                _ => true,
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        alice
+            .req_status(
+                method,
+                &format!("{}/{action}", path(document)),
+                Some(Value::Object(body)),
+                StatusCode::BAD_REQUEST,
+            )
+            .await?;
+    }
+
+    let photo_seen = seen(photo, get(photo).await?["revision"].clone());
+    alice
+        .put_json(
+            &format!("{}/sensitive", path(document)),
+            json!({ "expected_revision": restored["revision"], "sensitive": true, "also": [photo_seen] }),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(get(document).await?["sensitive"], true);
+    assert_eq!(get(photo).await?["sensitive"], true);
+    assert_eq!(get(title).await?["sensitive"], false);
+    Ok(())
+}
+
+pub async fn attaching(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let (alice_jwt, bob_jwt) = (env.alice_jwt()?, env.bob_jwt()?);
+    let document = add(env, RecordKind::Document, "Bike").await?;
+    let bill = add_scan(env, "bill.txt", None).await?;
+    let hidden = add_scan(env, "hidden.txt", None).await?;
+    for id in [document, bill] {
+        let role = if id == document { "write" } else { "read" };
+        let shared = json!({ "member": env.bob_role, "role": role });
+        alice
+            .post_status(
+                &format!("{}/members", path(id)),
+                shared,
+                StatusCode::CREATED,
+            )
+            .await?;
+    }
+    let call = |action: &str, file: RecordUuid| {
+        json!({
+            "action": action, "from_id": document, "to_id": file, "relation": "attachment", "reason": "test"
+        })
+    };
+    const LINKS: &str = "manage_document_links";
+
+    // Bob writes the document and finds one of the files. That is enough, also for the way back.
+    env.tool_err(&bob_jwt, LINKS, call("link", hidden), "NOT_FOUND")
+        .await?;
+    env.tool_ok(&bob_jwt, LINKS, call("link", bill)).await?;
+    env.tool_ok(&bob_jwt, LINKS, call("unlink", bill)).await?;
+    // Attaching gives nobody access, and the answer to an owner says who misses the file.
+    let attached = env.tool_ok(&alice_jwt, LINKS, call("link", hidden)).await?;
+    assert_eq!(attached["cannot_see"]["members"], json!([env.bob_role]));
+    env.tool_err(
+        &bob_jwt,
+        "get_file",
+        json!({ "file_id": hidden }),
+        "NOT_FOUND",
+    )
+    .await?;
+    // Somebody who may not share it gets no names.
+    let no_sharing = env.mint_jwt_with_scopes(
+        "rauthy-sub-alice",
+        "context:read context:write vault:read vault:write",
+    )?;
+    let attached = env
+        .tool_ok(&no_sharing, LINKS, call("link", hidden))
+        .await?;
+    assert!(attached.get("cannot_see").is_none(), "{attached}");
+
+    // An archived circle shows nobody anything: Bob misses a file that only it has, and it misses nothing itself.
+    let club = json!({ "action": "create", "circle": "club", "reason": "test" });
+    env.tool_ok(&alice_jwt, "manage_circle", club).await?;
+    let invite = json!({
+        "action": "invite", "circle": "club", "member": env.bob_role, "role": "read", "reason": "test"
+    });
+    env.tool_ok(&alice_jwt, "manage_circle", invite).await?;
+    let old = add_scan(env, "old.txt", None).await?;
+    for id in [document, old] {
+        let share =
+            json!({ "id": id, "action": "link_circle", "circle": "club", "reason": "test" });
+        env.tool_ok(&alice_jwt, "manage_document_access", share)
+            .await?;
+    }
+    let attached = env.tool_ok(&alice_jwt, LINKS, call("link", old)).await?;
+    assert!(attached.get("cannot_see").is_none(), "{attached}");
+    let archive = json!({ "action": "archive", "circle": "club", "reason": "test" });
+    env.tool_ok(&alice_jwt, "manage_circle", archive).await?;
+    for file in [old, hidden] {
+        let attached = env.tool_ok(&alice_jwt, LINKS, call("link", file)).await?;
+        assert_eq!(
+            attached["cannot_see"],
+            json!({ "members": [env.bob_role], "circles": [] })
+        );
+    }
+
+    let no_files =
+        env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read context:write vault:read")?;
+    env.tool_err(&no_files, LINKS, call("link", bill), "INSUFFICIENT_SCOPE")
+        .await?;
+    alice.set_sensitive(&document.to_string(), true).await?;
+    for action in ["link", "unlink"] {
+        env.tool_err(&alice_jwt, LINKS, call(action, hidden), "APPROVAL_REQUIRED")
+            .await?;
+    }
+    let args = json!({ "edit_ids": [document], "reason": "test" });
+    let asked = env
+        .tool_ok(&alice_jwt, "create_approval_link", args)
+        .await?;
+    alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+    env.tool_ok(&alice_jwt, LINKS, call("unlink", hidden))
+        .await?;
+
+    // Asking the person helps only where an approval works: not without the scope, and not for an archived document.
+    let from_file = json!({
+        "action": "link", "from_id": bill, "to_id": document, "relation": "related", "reason": "test"
+    });
+    env.tool_err(&no_files, LINKS, from_file, "INSUFFICIENT_SCOPE")
+        .await?;
+    let revision = &record(&alice, document).await?["revision"];
+    let seen = json!({ "expected_revision": revision });
+    let archive = format!("{}/archive", path(document));
+    alice.post_json(&archive, seen, StatusCode::OK).await?;
+    env.tool_err(
+        &alice_jwt,
+        LINKS,
+        call("unlink", hidden),
+        "DOCUMENT_ARCHIVED",
+    )
+    .await?;
+    Ok(())
+}

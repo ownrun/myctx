@@ -3,16 +3,17 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff_sqlx::ToSqlx;
-use myctx_core::RowEntityUuid;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_types::{
-    AuthScope, DocumentUuid, EffectiveScopes, ExternalKey, ImapFolder, SourceUuid, UserId, Username,
+    AuthScope, EffectiveScopes, ExternalKey, ImapFolder, RecordUuid, SourceUuid, SpaceName, UserId,
+    Username,
 };
+use sqlx::types::Uuid;
 use tokio::sync::watch;
 
 use super::import::{
-    StagedAttachment, can_add_files_in_tx, insert_staged_attachments_in_tx,
+    StagedAttachment, add_attachment_blobs, insert_staged_attachments_in_tx, may_add_files,
     stage_attachments_for_import,
 };
 use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
@@ -26,7 +27,7 @@ use crate::store::{
 };
 
 /// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
-/// reads/writes context documents, attaches vault files, and tracks source state
+/// writes documents, attaches files, and tracks source state
 /// (never `sharing:write` or `console:full`).
 fn background_sync_scopes() -> Result<EffectiveScopes> {
     Ok(EffectiveScopes::from_scopes([
@@ -42,7 +43,7 @@ fn background_sync_scopes() -> Result<EffectiveScopes> {
 
 enum EmailPreflight {
     AlreadyExists,
-    ReadyToInsert { can_access_vault: bool },
+    ReadyToInsert { can_add_files: bool },
 }
 
 struct UpsertEmailResult {
@@ -608,10 +609,10 @@ impl SourceSyncEngine {
     /// Idempotently insert one prepared email AND its safe attachments into the owner's userspace
     /// (`space = owner_username`) under `myctx.user_id = source.owner_user_id` in a single atomic DB transaction.
     ///
-    /// - Read-only preflight checks whether `(space, external_key)` already exists (active or
-    ///   soft-archived) and verifies `vault` schema privilege BEFORE writing any blobs to `blob_dir`.
+    /// - Read-only preflight checks whether the person has the mail already and may add files
+    ///   BEFORE writing any blobs to `blob_dir`.
     /// - Blobs are fsynced to `blob_dir` before opening the write transaction.
-    /// - `context.documents` + all `vault.file_versions` rows commit together in ONE transaction (closing both
+    /// - `context.records` + all `context.record_versions` rows commit together in ONE transaction (closing both
     ///   spoofed `Message-ID` attachment poisoning AND mid-sync crash attachment loss).
     async fn upsert_email_document(
         &self,
@@ -622,9 +623,9 @@ impl SourceSyncEngine {
         cursor: Option<&ImapCursor>,
         mut document: PreparedEmailDocument,
     ) -> Result<UpsertEmailResult> {
-        let target_space = owner_username.as_str().to_string();
+        let target_space =
+            SpaceName::try_new(owner_username.as_str()).map_err(|err| anyhow::anyhow!(err))?;
         let reason = format!("Synced email from {} ({folder})", source.name);
-        let has_attachments = !document.attachments.is_empty();
 
         let sync_scopes = background_sync_scopes()?;
         let preflight_ctx = TxContext::read_only(
@@ -639,46 +640,28 @@ impl SourceSyncEngine {
             .pools
             .with_user_tx(&preflight_ctx, move |tx| {
                 Box::pin(async move {
-                    let exists: bool = sqlx::query_scalar(
-                        "SELECT EXISTS (
-                           SELECT 1
-                           FROM context.documents
-                           WHERE space = $1 AND external_key = $2
-                         )",
-                    )
-                    .bind(&preflight_space)
-                    .bind(preflight_key.as_str())
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    if exists {
+                    if is_known(tx, &preflight_key).await? {
                         return Ok(EmailPreflight::AlreadyExists);
                     }
 
-                    let can_access_vault = if has_attachments {
-                        can_add_files_in_tx(tx).await?
-                    } else {
-                        false
-                    };
-
-                    Ok(EmailPreflight::ReadyToInsert { can_access_vault })
+                    let can_add_files = may_add_files(tx, &preflight_space).await?;
+                    Ok(EmailPreflight::ReadyToInsert { can_add_files })
                 })
             })
             .await
             .map_err(|e| anyhow::anyhow!("database email preflight failed: {e}"))?;
 
-        let can_access_vault = match preflight {
+        let can_add_files = match preflight {
             EmailPreflight::AlreadyExists => {
                 return Ok(UpsertEmailResult {
                     inserted: false,
                     attached_files: 0,
                 });
             }
-            EmailPreflight::ReadyToInsert { can_access_vault } => can_access_vault,
+            EmailPreflight::ReadyToInsert { can_add_files } => can_add_files,
         };
 
-        // Stage attachments only AFTER verifying `can_access_vault == true` and confirming
+        // Stage attachments only AFTER verifying `can_add_files == true` and confirming
         // the email is new so restricted roles (e.g. `kid1`) and duplicate messages never create
         // orphan blobs in `blob_dir`.
         let staged = stage_attachments_for_import(
@@ -686,7 +669,7 @@ impl SourceSyncEngine {
             &preflight_ctx,
             &mut document,
             myctx_core::db::UploadTarget::NewDocument,
-            can_access_vault,
+            can_add_files,
         )
         .await
         .map_err(|e| anyhow::anyhow!("failed writing attachment blob: {e}"))?;
@@ -754,7 +737,7 @@ impl SourceSyncEngine {
 }
 
 struct AtomicEmailInsert {
-    target_space: String,
+    target_space: SpaceName,
     title: String,
     body: String,
     tags: Vec<String>,
@@ -763,62 +746,58 @@ struct AtomicEmailInsert {
     attachments: Vec<StagedAttachment>,
 }
 
+/// Whether the person has this mail already, also archived, in another space or in the trash.
+async fn is_known(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key: &ExternalKey,
+) -> Result<bool, AppError> {
+    sqlx::query_scalar("SELECT context.mail_is_known($1)")
+        .bind(key.as_str())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)
+}
+
 async fn insert_email_and_attachments_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     payload: AtomicEmailInsert,
 ) -> Result<UpsertEmailResult, AppError> {
-    // Re-check archived rows inside the write tx in case a document was archived concurrently.
-    let archived_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-           SELECT 1
-           FROM context.documents
-           WHERE space = $1 AND external_key = $2 AND archived_at IS NOT NULL
-         )",
-    )
-    .bind(&payload.target_space)
-    .bind(payload.external_key.as_str())
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
-    if archived_exists {
+    // Ask again, because an import on demand may have been faster.
+    if is_known(tx, &payload.external_key).await? {
         return Ok(UpsertEmailResult {
             inserted: false,
             attached_files: 0,
         });
     }
 
-    let inserted_row = sqlx::query(
-        "INSERT INTO context.documents (space, title, body, tags, starts_on, external_key)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         ON CONFLICT (space, external_key)
-           WHERE external_key IS NOT NULL AND archived_at IS NULL
-         DO NOTHING
-         RETURNING id",
+    add_attachment_blobs(tx, &payload.attachments).await?;
+    let inserted: Option<Uuid> = sqlx::query_scalar(
+        "SELECT context.add_record('document', $1, $2, $3, $4, p_starts => $5, p_key => $6)",
     )
-    .bind(&payload.target_space)
+    .bind(payload.target_space.as_str())
     .bind(&payload.title)
     .bind(&payload.body)
     .bind(&payload.tags)
     .bind(payload.starts_on.map(ToSqlx::to_sqlx))
     .bind(payload.external_key.as_str())
-    .fetch_optional(&mut **tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
 
-    let Some(row) = inserted_row else {
+    let Some(document) = inserted else {
         // Concurrent sync already inserted this `(space, external_key)`; skip attachments.
         return Ok(UpsertEmailResult {
             inserted: false,
             attached_files: 0,
         });
     };
-    let document_id: DocumentUuid = row.entity_uuid("id")?;
-    let attached_files =
-        insert_staged_attachments_in_tx(tx, document_id, payload.attachments).await?;
+    let document_id =
+        RecordUuid::try_from(document).map_err(|err| AppError::Internal(err.into()))?;
+    let files = insert_staged_attachments_in_tx(tx, document_id, payload.attachments).await?;
 
     Ok(UpsertEmailResult {
         inserted: true,
-        attached_files,
+        attached_files: u32::try_from(files.len()).unwrap_or(u32::MAX),
     })
 }
 

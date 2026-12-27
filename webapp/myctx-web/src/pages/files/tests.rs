@@ -1,37 +1,27 @@
-use myctx_wire::auth::UploadCapabilitiesView;
-
-use super::model::{
-    UploadTargetMode, can_upload_any, initial_upload_target_mode, validate_staged_file_size,
-};
-
-fn caps(single_shot: bool, multipart: bool, max_blob_bytes: u64) -> UploadCapabilitiesView {
-    UploadCapabilitiesView {
-        single_shot_enabled: single_shot,
-        multipart_enabled: multipart,
-        upload_cutoff_bytes: 5_000_000,
-        max_blob_bytes,
-    }
-}
+use super::model::{FilesFilter, validate_staged_file_size};
+use crate::routes::{ConsoleRoute, FileShow};
 
 #[test]
-fn upload_capabilities_and_initial_target_mode_gate_correctly() {
-    let both = caps(true, true, 10_000);
-    assert!(can_upload_any(true, &both));
-    assert!(!can_upload_any(false, &both));
-    assert_eq!(
-        initial_upload_target_mode(&both),
-        UploadTargetMode::PrivateDoc
-    );
-
-    let multipart_only = caps(false, true, 10_000);
-    assert!(can_upload_any(true, &multipart_only));
-    assert_eq!(
-        initial_upload_target_mode(&multipart_only),
-        UploadTargetMode::AttachToDoc
-    );
-
-    let none = caps(false, false, 10_000);
-    assert!(!can_upload_any(true, &none));
+fn a_filter_survives_the_address_and_asks_for_one_kind_of_files() {
+    FileShow::VARIANTS.into_iter().for_each(|show| {
+        let filter = FilesFilter {
+            show,
+            ..FilesFilter::default()
+        };
+        let href = filter.clone().into_route().to_href();
+        let back = ConsoleRoute::from_search(href.trim_start_matches('/'));
+        assert_eq!(FilesFilter::from_route(back), filter);
+        let request = filter.into_request(None);
+        assert_eq!(
+            (request.attached, request.sensitive, request.archived),
+            match show {
+                FileShow::All => (None, None, None),
+                FileShow::Unattached => (Some(false), None, None),
+                FileShow::Sensitive => (None, Some(true), None),
+                FileShow::Archived => (None, None, Some(true)),
+            }
+        );
+    });
 }
 
 #[test]

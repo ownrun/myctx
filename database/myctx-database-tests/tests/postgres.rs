@@ -176,20 +176,18 @@ async fn former_owner_cannot_regain_a_moved_document() -> Result<()> {
         tx.commit().await?;
 
         for regain in [
-            "INSERT INTO context.document_members (document_id, user_id, role)
+            "INSERT INTO context.record_members (record_id, user_id, role)
              VALUES ($1, context.acting_user_id(), 'read')",
-            "INSERT INTO context.document_circles (document_id, circle, access)
+            "INSERT INTO context.record_circles (record_id, circle, access)
              VALUES ($1, 'other', 'read')",
         ] {
             let mut tx = begin_role_tx(&db.admin, "myctx_user", ben).await?;
-            let doc: Uuid = sqlx::query_scalar(
-                "INSERT INTO context.documents (space, title)
-                 VALUES ('trip', 'Planted') RETURNING id",
-            )
-            .fetch_one(&mut *tx)
-            .await?;
+            let doc: Uuid =
+                sqlx::query_scalar("SELECT context.add_record('document', 'trip', 'Planted')")
+                    .fetch_one(&mut *tx)
+                    .await?;
             sqlx::query(
-                "INSERT INTO context.document_members (document_id, user_id, role)
+                "INSERT INTO context.record_members (record_id, user_id, role)
                  VALUES ($1, $2, 'owner')",
             )
             .bind(doc)
@@ -200,9 +198,9 @@ async fn former_owner_cannot_regain_a_moved_document() -> Result<()> {
 
             let mut leave = begin_role_tx(&db.admin, "myctx_user", ben).await?;
             for step in [
-                "DELETE FROM context.document_members
-                 WHERE document_id = $1 AND user_id = context.acting_user_id()",
-                "DELETE FROM context.document_circles WHERE document_id = $1",
+                "DELETE FROM context.record_members
+                 WHERE record_id = $1 AND user_id = context.acting_user_id()",
+                "DELETE FROM context.record_circles WHERE record_id = $1",
             ] {
                 sqlx::query(step).bind(doc).execute(&mut *leave).await?;
             }
@@ -225,7 +223,7 @@ async fn former_owner_cannot_regain_a_moved_document() -> Result<()> {
             back.rollback().await?;
 
             let space: String =
-                sqlx::query_scalar("SELECT space FROM context.documents WHERE id = $1")
+                sqlx::query_scalar("SELECT space FROM context.records WHERE id = $1")
                     .bind(doc)
                     .fetch_one(&db.admin)
                     .await?;
@@ -244,13 +242,11 @@ async fn a_rename_waits_for_an_open_key() -> Result<()> {
         let ana = db.create_user("ana").await?;
         let ben = db.create_user("ben").await?;
         let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
-        let doc: Uuid = sqlx::query_scalar(
-            "INSERT INTO context.documents (space, title) VALUES ('ana', 'Plan') RETURNING id",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
+        let doc: Uuid = sqlx::query_scalar("SELECT context.add_record('document', 'ana', 'Plan')")
+            .fetch_one(&mut *tx)
+            .await?;
         sqlx::query(
-            "INSERT INTO context.document_members (document_id, user_id, role)
+            "INSERT INTO context.record_members (record_id, user_id, role)
              VALUES ($1, $2, 'write')",
         )
         .bind(doc)
@@ -260,7 +256,7 @@ async fn a_rename_waits_for_an_open_key() -> Result<()> {
         tx.commit().await?;
 
         let mut key = begin_role_tx(&db.admin, "myctx_user", ben).await?;
-        sqlx::query("SELECT context.set_document_key($1, 'plan')")
+        sqlx::query("SELECT context.set_record_key($1, 'plan')")
             .bind(doc)
             .execute(&mut *key)
             .await?;
@@ -275,12 +271,11 @@ async fn a_rename_waits_for_an_open_key() -> Result<()> {
         .context("the rename never waited for the key")?;
         set?;
         renamed?;
-        let kept: (String, bool) = sqlx::query_as(
-            "SELECT space, current FROM context.document_keys WHERE document_id = $1",
-        )
-        .bind(doc)
-        .fetch_one(&db.admin)
-        .await?;
+        let kept: (String, bool) =
+            sqlx::query_as("SELECT space, current FROM context.record_keys WHERE record_id = $1")
+                .bind(doc)
+                .fetch_one(&db.admin)
+                .await?;
         assert_eq!(kept, ("anna".to_string(), true));
         Ok(())
     })
@@ -296,15 +291,13 @@ async fn a_key_waits_for_an_open_move() -> Result<()> {
         let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
         tx.execute("INSERT INTO context.circles (name) VALUES ('trip')")
             .await?;
-        let doc: Uuid = sqlx::query_scalar(
-            "INSERT INTO context.documents (space, title) VALUES ('ana', 'Plan') RETURNING id",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
+        let doc: Uuid = sqlx::query_scalar("SELECT context.add_record('document', 'ana', 'Plan')")
+            .fetch_one(&mut *tx)
+            .await?;
         tx.commit().await?;
 
         let mut leave = begin_role_tx(&db.admin, "myctx_user", ana).await?;
-        sqlx::query("UPDATE context.documents SET space = 'trip' WHERE id = $1")
+        sqlx::query("UPDATE context.records SET space = 'trip' WHERE id = $1")
             .bind(doc)
             .execute(&mut *leave)
             .await?;
@@ -312,7 +305,7 @@ async fn a_key_waits_for_an_open_move() -> Result<()> {
         let (moved, set) = tokio::time::timeout(Duration::from_secs(10), async {
             tokio::join!(
                 commit_once_blocked(&db.admin, leave),
-                sqlx::query("SELECT context.set_document_key($1, 'plan')")
+                sqlx::query("SELECT context.set_record_key($1, 'plan')")
                     .bind(doc)
                     .execute(&mut *key)
             )
@@ -323,7 +316,7 @@ async fn a_key_waits_for_an_open_move() -> Result<()> {
         set?;
         key.commit().await?;
         let space: String =
-            sqlx::query_scalar("SELECT space FROM context.document_keys WHERE document_id = $1")
+            sqlx::query_scalar("SELECT space FROM context.record_keys WHERE record_id = $1")
                 .bind(doc)
                 .fetch_one(&db.admin)
                 .await?;
@@ -333,13 +326,12 @@ async fn a_key_waits_for_an_open_move() -> Result<()> {
     .await
 }
 
-const NOTE_WITH_SECRET_AND_PAGE: &str = r#"
-    INSERT INTO context.documents (space, title) VALUES ('ana', 'Garage');
-    SELECT vault.save_field(id, 'spare', 'v1:0000000000000000:1') FROM context.documents;
-    SELECT vault.add_blob(repeat('a', 64), 6, 'blob:sha256/' || repeat('a', 64));
-    SELECT vault.save_file(id, 'scan.pdf', 'application/pdf', repeat('a', 64)) FROM context.documents;
-    INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
-        SELECT id, checksum, 1, 1, 'Sheds' FROM vault.file_versions"#;
+const NOTE_AND_FILE_WITH_PAGE: &str = r#"
+    SELECT context.add_record('document', 'ana', 'Garage');
+    SELECT context.add_blob(repeat('a', 64), 6, 'blob:sha256/' || repeat('a', 64));
+    SELECT context.add_record('file', 'ana', 'scan.pdf', p_mime => 'application/pdf', p_checksum => repeat('a', 64));
+    INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
+        SELECT id, record_id, 1, 1, 'Sheds' FROM context.record_versions WHERE kind = 'file'"#;
 
 // Text saved during a language change must be split for the new languages.
 #[tokio::test]
@@ -348,25 +340,24 @@ async fn a_save_waits_for_a_language_change() -> Result<()> {
         db.prepare().await?;
         let ana = db.create_user("ana").await?;
         let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
-        tx.execute(NOTE_WITH_SECRET_AND_PAGE).await?;
+        tx.execute(NOTE_AND_FILE_WITH_PAGE).await?;
         tx.commit().await?;
         for (save, stemmed) in [
             (
-                "INSERT INTO context.documents (space, title) VALUES ('ana', 'Sheds')",
-                "SELECT d.search_tsv @@ 'shed' AND t.terms @@ 'shed'
-                 FROM context.documents d JOIN context.title_terms t ON t.document_id = d.id
-                 WHERE d.title = 'Sheds'",
+                "SELECT context.add_record('document', 'ana', 'Sheds')",
+                "SELECT t.search_tsv @@ 'shed' AND n.terms @@ 'shed'
+                 FROM context.records r JOIN context.record_texts t ON t.record_id = r.id
+                 JOIN context.record_titles n ON n.record_id = r.id WHERE r.title = 'Sheds'",
             ),
             (
-                "SELECT vault.save_field(id, 'door_codes', 'v1:0000000000000000:1')
-                 FROM context.documents WHERE title = 'Garage'",
-                "SELECT t.terms @@ 'code' FROM vault.field_terms t JOIN vault.entries e ON e.id = t.entry_id
-                 WHERE e.name = 'door_codes'",
+                "SELECT context.save_record(id, 1, NULL, NULL, p_body => 'Garages')
+                 FROM context.records WHERE title = 'Garage'",
+                "SELECT search_tsv @@ 'garag' FROM context.record_texts WHERE body = 'Garages'",
             ),
             (
-                "INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
-                 SELECT id, checksum, 1, 2, 'Sheds' FROM vault.file_versions",
-                "SELECT terms @@ 'shed' FROM vault.file_pages WHERE page_no = 2",
+                "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
+                 SELECT id, record_id, 1, 2, 'Sheds' FROM context.record_versions WHERE kind = 'file'",
+                "SELECT terms @@ 'shed' FROM context.record_pages WHERE page_no = 2",
             ),
         ] {
             db.admin
@@ -409,13 +400,13 @@ async fn a_language_change_waits_for_an_open_save() -> Result<()> {
             .execute(&db.admin)
             .await?;
         let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
-        tx.execute(NOTE_WITH_SECRET_AND_PAGE).await?;
+        tx.execute(NOTE_AND_FILE_WITH_PAGE).await?;
         tx.commit().await?;
         for first in [
-            "SELECT FROM context.documents FOR SHARE",
-            "SELECT FROM vault.entries WHERE kind = 'field' FOR UPDATE",
-            "SELECT FROM vault.file_pages FOR UPDATE",
-            "UPDATE context.embedding_work SET ready_at = now()",
+            "SELECT FROM context.records WHERE kind = 'document' FOR NO KEY UPDATE",
+            "SELECT FROM context.record_versions WHERE kind = 'file' FOR SHARE",
+            "SELECT FROM context.record_pages FOR UPDATE",
+            "UPDATE context.embedding_work SET ready_at = now() WHERE record_id = (SELECT min(record_id::text)::uuid FROM context.embedding_work)",
         ] {
             let mut save = db.admin.begin().await?;
             let locked = save.execute(first).await?.rows_affected();
@@ -441,7 +432,7 @@ async fn a_language_change_waits_for_an_open_save() -> Result<()> {
                 tokio::join!(
                     async {
                         until_blocked(&db.admin).await?;
-                        save.execute("SELECT FROM context.documents FOR SHARE")
+                        save.execute("SELECT FROM context.records FOR NO KEY UPDATE")
                             .await?;
                         save.commit().await
                     },
@@ -454,6 +445,997 @@ async fn a_language_change_waits_for_an_open_save() -> Result<()> {
             saved.with_context(|| format!("saving after {first}"))?;
             changed.with_context(|| format!("changing the languages after {first}"))?;
         }
+        Ok(())
+    })
+    .await
+}
+
+// A record can become sensitive while a worker stores vectors of an outside model. Whichever is
+// first, no vector may be left, and the two must take their locks in the same order.
+#[tokio::test]
+async fn no_vector_survives_a_record_that_becomes_sensitive() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        sqlx::query("INSERT INTO context.embedding_users (user_id, include_files) VALUES ($1, true)")
+            .bind(ana)
+            .execute(&db.admin)
+            .await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute(NOTE_AND_FILE_WITH_PAGE).await?;
+        tx.commit().await?;
+        db.admin
+            .execute(
+                "INSERT INTO context.embedding_queue_state (profile, model, protected, extractors)
+                     VALUES ('default', 'compatible/v1/2/m', false, '{1}');
+                 -- The lease of each job is the ID of its record.
+                 UPDATE context.embedding_work SET lease = record_id, ready_at = 'infinity',
+                     writer = (SELECT id FROM context.users)",
+            )
+            .await?;
+        const WORKER: &str = "SET LOCAL myctx.scopes = 'console:full';
+            SET LOCAL myctx.actor = 'embedding-worker'";
+        for (kind, page, lock) in [
+            (
+                "document",
+                0,
+                "context.lock_embedding_claim(r.id, r.id, 'compatible/v1/2/m')",
+            ),
+            (
+                "file",
+                1,
+                "context.lock_embedding_page(r.id, v.id, 1, 1)",
+            ),
+        ] {
+            let find = format!(
+                "FROM context.records r JOIN context.record_versions v ON v.record_id = r.id
+                 WHERE r.kind = '{kind}'"
+            );
+            let lock = format!("SELECT {lock} {find}");
+            let store = format!(
+                "INSERT INTO context.record_chunks
+                     (version_id, record_id, model, extractor, page_no, chunk_no, start_char, end_char, embedding)
+                 SELECT v.id, r.id, 'compatible/v1/2/m', {page}, {page}, 0, 0, 0, '{{1,0}}' {find}"
+            );
+            let set_sensitive = |on: bool| {
+                format!(
+                    "SELECT context.set_sensitive(id, revision, {on}) FROM context.records
+                     WHERE kind = '{kind}'"
+                )
+            };
+
+            // The worker is first.
+            let mut worker = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+            worker.execute(WORKER).await?;
+            let locked: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(lock))
+                .fetch_one(&mut *worker)
+                .await?;
+            anyhow::ensure!(locked, "the worker did not get the {kind}");
+            let mut save = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+            save.execute(WORKER).await?;
+            let (stored, saved) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(
+                    async {
+                        until_blocked(&db.admin).await?;
+                        let stored = worker.execute(sqlx::AssertSqlSafe(store.clone())).await?;
+                        worker.commit().await?;
+                        Ok::<_, sqlx::Error>(stored.rows_affected())
+                    },
+                    save.execute(sqlx::AssertSqlSafe(set_sensitive(true)))
+                )
+            })
+            .await
+            .with_context(|| format!("saving the {kind} never waited for the worker"))?;
+            assert_eq!(stored?, 1, "{kind}");
+            saved?;
+            save.commit().await?;
+            let left: i64 = sqlx::query_scalar("SELECT count(*) FROM context.record_chunks")
+                .fetch_one(&db.admin)
+                .await?;
+            assert_eq!(left, 0, "{kind}");
+
+            // The save is first.
+            let mut reset = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+            reset.execute(WORKER).await?;
+            reset
+                .execute(sqlx::AssertSqlSafe(set_sensitive(false)))
+                .await?;
+            reset.commit().await?;
+            let mut save = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+            save.execute(WORKER).await?;
+            save.execute(sqlx::AssertSqlSafe(set_sensitive(true)))
+                .await?;
+            let mut worker = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+            worker.execute(WORKER).await?;
+            let (saved, stored) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(
+                    commit_once_blocked(&db.admin, save),
+                    worker.execute(sqlx::AssertSqlSafe(store))
+                )
+            })
+            .await
+            .with_context(|| format!("the worker never waited for the save of the {kind}"))?;
+            saved?;
+            assert_eq!(stored?.rows_affected(), 0, "{kind}");
+            worker.commit().await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+// The text of a page belongs to one version. If the file changes meanwhile, the text must not stay.
+#[tokio::test]
+async fn a_page_waits_for_an_open_replacement() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute(NOTE_AND_FILE_WITH_PAGE).await?;
+        tx.commit().await?;
+
+        let mut replace = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        replace
+            .execute(
+                "SELECT context.replace_file(id, 1, 'application/pdf', repeat('a', 64))
+                 FROM context.records WHERE kind = 'file'",
+            )
+            .await?;
+        let mut page = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (replaced, saved) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                commit_once_blocked(&db.admin, replace),
+                page.execute(
+                    "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
+                     SELECT id, record_id, 1, 2, 'Late' FROM context.record_versions WHERE kind = 'file'"
+                )
+            )
+        })
+        .await
+        .context("the page never waited for the replacement")?;
+        replaced?;
+        let error = saved.err().context("saved a page of an old version")?;
+        assert_eq!(
+            error.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("23514"),
+            "{error}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+// Each upload changes the document after it attached its file. The second one must wait before it locks
+// anything that the first one still needs.
+#[tokio::test]
+async fn two_uploads_to_one_document_do_not_deadlock() -> Result<()> {
+    const ATTACH: &str =
+        "SELECT context.add_record('file', 'ana', 'scan.pdf', p_mime => 'application/pdf',
+             p_checksum => repeat('a', 64), p_attach_to => id)
+         FROM context.records WHERE title = 'Garage'";
+    const SAVE: &str = "SELECT context.save_record(id, revision, NULL, NULL, p_body => body || '+')
+         FROM context.records JOIN context.record_texts ON record_id = id WHERE title = 'Garage'";
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute(NOTE_AND_FILE_WITH_PAGE).await?;
+        tx.commit().await?;
+
+        let mut first = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        first.execute(ATTACH).await?;
+        let mut second = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (one, two) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    first.execute(SAVE).await?;
+                    first.commit().await
+                },
+                async {
+                    second.execute(ATTACH).await?;
+                    second.execute(SAVE).await?;
+                    second.commit().await
+                }
+            )
+        })
+        .await
+        .context("the second upload never waited for the first")?;
+        one?;
+        two?;
+        let result: (String, i64) = sqlx::query_as(
+            "SELECT t.body, (SELECT count(*) FROM context.record_links l WHERE l.from_id = r.id)
+             FROM context.records r JOIN context.record_texts t ON t.record_id = r.id WHERE r.title = 'Garage'",
+        )
+        .fetch_one(&db.admin)
+        .await?;
+        assert_eq!(result, ("++".to_string(), 2));
+        Ok(())
+    })
+    .await
+}
+
+// An upload to a document counts the file and then the text. A new document counts them the other way round.
+#[tokio::test]
+async fn two_uploads_do_not_deadlock_on_the_quota() -> Result<()> {
+    const ATTACH: &str = "SELECT context.add_record('file', context.acting_user(), 'scan.pdf',
+             p_mime => 'application/pdf', p_checksum => repeat('b', 64), p_attach_to => id)
+         FROM context.records WHERE title = 'Of ' || context.acting_user()";
+    const SAVE: &str = "SELECT context.save_record(id, revision, NULL, NULL, p_body => 'New')
+         FROM context.records WHERE title = 'Of ana'";
+    const ADD: &str =
+        "SELECT context.add_record('document', 'ben', 'Of ben', p_body => 'Some text')";
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let ben = db.create_user("ben").await?;
+        db.admin
+            .execute(
+                "INSERT INTO context.blobs (sha256, size_bytes, uri) VALUES (repeat('b', 64), 5, 'store:local/v1/b')",
+            )
+            .await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("SELECT context.add_record('document', 'ana', 'Of ana')")
+            .await?;
+        tx.commit().await?;
+
+        let mut first = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        first.execute(ATTACH).await?;
+        let mut second = begin_role_tx(&db.admin, "myctx_user", ben).await?;
+        let (one, two) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    first.execute(SAVE).await?;
+                    first.commit().await
+                },
+                async {
+                    second.execute(ADD).await?;
+                    second.execute(ATTACH).await?;
+                    second.commit().await
+                }
+            )
+        })
+        .await
+        .context("the second upload never waited for the first")?;
+        one?;
+        two?;
+        let used: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT resource::text, used FROM context.quota_usage WHERE user_id IS NULL ORDER BY 1",
+        )
+        .fetch_all(&db.admin)
+        .await?;
+        // "Of ana" and "New", "Of ben" and "Some text".
+        assert_eq!(
+            used,
+            [
+                ("content_bytes".to_string(), 24),
+                ("documents".to_string(), 2),
+                ("file_bytes".to_string(), 10)
+            ]
+        );
+        Ok(())
+    })
+    .await
+}
+
+// A save queues the record for the vectors and counts its size. An upload that has counted before can queue any
+// record without waiting for that save.
+#[tokio::test]
+async fn a_save_does_not_hold_a_job_while_it_waits_for_the_quota() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        db.admin
+            .execute("INSERT INTO context.embedding_users (user_id, include_files) SELECT id, true FROM context.users WHERE username = 'ana'")
+            .await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("SELECT context.add_record('document', 'ana', 'Garage')")
+            .await?;
+        tx.commit().await?;
+
+        let mut upload = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        upload
+            .execute("SELECT context.add_record('document', 'ana', 'Other')")
+            .await?;
+        upload.execute("RESET ROLE").await?;
+        let mut save = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (queued, saved) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    let queued = upload
+                        .execute("UPDATE context.embedding_work SET ready_at = now() WHERE record_id = (SELECT id FROM context.records WHERE title = 'Garage')")
+                        .await?;
+                    upload.commit().await?;
+                    Ok::<_, sqlx::Error>(queued.rows_affected())
+                },
+                save.execute(
+                    "SELECT context.save_record(id, revision, NULL, NULL, 'Garage and car') FROM context.records WHERE title = 'Garage'",
+                )
+            )
+        })
+        .await
+        .context("the save never waited for the upload")?;
+        assert_eq!(queued?, 1);
+        saved?;
+        save.commit().await?;
+        Ok(())
+    })
+    .await
+}
+
+// The policies let a move that waited see the circle as it was before the wait.
+#[tokio::test]
+async fn a_document_cannot_move_to_a_circle_that_was_just_archived() -> Result<()> {
+    const MOVE: &str = "UPDATE context.records SET space = 'trip' WHERE title = 'Plan'";
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("INSERT INTO context.circles (name) VALUES ('trip')")
+            .await?;
+        tx.execute("SELECT context.add_record('document', 'ana', 'Plan')")
+            .await?;
+        tx.commit().await?;
+
+        let mut save = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        save.execute("SELECT context.save_record(id, revision, NULL, NULL, p_body => 'New') FROM context.records")
+            .await?;
+        let mut archive = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        archive
+            .execute("UPDATE context.circles SET archived_at = now() WHERE name = 'trip'")
+            .await?;
+        let mut moved = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (saved, result) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    archive.commit().await?;
+                    save.commit().await
+                },
+                moved.execute(MOVE)
+            )
+        })
+        .await
+        .context("the move never waited")?;
+        saved?;
+        let error = result.err().context("moved to an archived circle")?;
+        anyhow::ensure!(
+            error.as_database_error().and_then(|e| e.code()).as_deref() == Some("23514"),
+            "unexpected refusal: {error}"
+        );
+        moved.rollback().await?;
+
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("UPDATE context.circles SET archived_at = NULL WHERE name = 'trip'")
+            .await?;
+        assert_eq!(tx.execute(MOVE).await?.rows_affected(), 1);
+        tx.commit().await?;
+        let shared: i64 = sqlx::query_scalar("SELECT count(*) FROM context.record_circles")
+            .fetch_one(&db.admin)
+            .await?;
+        assert_eq!(shared, 1);
+        Ok(())
+    })
+    .await
+}
+
+// An upload spends its link and then changes the document. Whoever deletes the document has to wait for both.
+#[tokio::test]
+async fn an_upload_and_the_trash_do_not_deadlock() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("SELECT context.add_record('document', 'ana', 'Garage')")
+            .await?;
+        tx.commit().await?;
+        db.admin
+            .execute(
+                "INSERT INTO mcp.file_links (digest, kind, payload, owner_id, target_id, issued_at, expires_at, attempt, lease_until)
+                 SELECT sha256('a'), 'upload', '{}', created_by, id, now(), now() + interval '1 hour',
+                   '00000000-0000-4000-8000-000000000001', now() + interval '1 minute' FROM context.records",
+            )
+            .await?;
+
+        let mut upload = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let spent: bool = sqlx::query_scalar(
+            "SELECT context.spend_file_link(id, '00000000-0000-4000-8000-000000000001') FROM context.records",
+        )
+        .fetch_one(&mut *upload)
+        .await?;
+        assert!(spent);
+        let mut trash = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (uploaded, deleted) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    upload
+                        .execute(
+                            "SELECT context.add_record('file', 'ana', 'scan.pdf', p_mime => 'application/pdf',
+                                 p_uri => 'https://files.example/1', p_attach_to => id) FROM context.records",
+                        )
+                        .await?;
+                    upload.commit().await
+                },
+                async {
+                    trash
+                        .execute(
+                            "SELECT context.move_to_trash(id, revision, 30) FROM context.records WHERE title = 'Garage'",
+                        )
+                        .await?;
+                    trash.commit().await
+                }
+            )
+        })
+        .await
+        .context("deleting never waited for the upload")?;
+        uploaded?;
+        deleted?;
+        let (files, links): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM context.record_links), (SELECT count(*) FROM mcp.file_links)",
+        )
+        .fetch_one(&db.admin)
+        .await?;
+        assert_eq!((files, links), (1, 0));
+        Ok(())
+    })
+    .await
+}
+
+// An upload locks its contents and then the counters of the quota, so an earlier version with the same contents must
+// come back in this order too.
+#[tokio::test]
+async fn an_upload_and_an_earlier_version_with_the_same_contents_do_not_deadlock() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let ben = db.create_user("ben").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute(
+            "SELECT context.add_blob(repeat(x, 64), 5, 'store:local/v1/' || x) FROM unnest('{a,b}'::text[]) x;
+             SELECT context.add_record('file', 'ana', 'scan.pdf', p_mime => 'application/pdf', p_checksum => repeat('a', 64));
+             SELECT context.replace_file(id, revision, 'application/pdf', repeat('b', 64)) FROM context.records",
+        )
+        .await?;
+        tx.commit().await?;
+
+        let mut upload = begin_role_tx(&db.admin, "myctx_user", ben).await?;
+        upload
+            .execute("SELECT context.add_blob(repeat('a', 64), 5, 'store:local/v1/new')")
+            .await?;
+        let mut restore = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (uploaded, restored) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    upload
+                        .execute(
+                            "SELECT context.add_record('file', 'ben', 'copy.pdf', p_mime => 'application/pdf',
+                                 p_checksum => repeat('a', 64))",
+                        )
+                        .await?;
+                    upload.commit().await
+                },
+                async {
+                    restore
+                        .execute(
+                            "SELECT context.restore_version(r.id, r.revision, v.id)
+                             FROM context.records r JOIN context.record_versions v ON v.record_id = r.id AND v.version = 1",
+                        )
+                        .await?;
+                    restore.commit().await
+                }
+            )
+        })
+        .await
+        .context("going back never waited for the upload")?;
+        uploaded?;
+        restored?;
+        Ok(())
+    })
+    .await
+}
+
+// An assistant shares an ordinary record at the moment when the person makes it sensitive.
+#[tokio::test]
+async fn an_assistant_cannot_share_a_record_that_becomes_sensitive() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        db.create_user("ben").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute(
+            "INSERT INTO context.circles (name) VALUES ('trip');
+             SELECT context.add_record('document', 'ana', 'Locker')",
+        )
+        .await?;
+        tx.commit().await?;
+        db.admin
+            .execute(
+                "INSERT INTO context.agents (user_id, agent_id, default_name)
+                 SELECT id, repeat('a', 64), 'App' FROM context.users WHERE username = 'ana'",
+            )
+            .await?;
+
+        for share in [
+            "INSERT INTO context.record_members (record_id, user_id, role)
+             SELECT id, context.resolve_user_id('ben'), 'read' FROM context.records",
+            "INSERT INTO context.record_circles (record_id, circle, access)
+             SELECT id, 'trip', 'read' FROM context.records",
+        ] {
+            let mut person = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+            person
+                .execute("SELECT context.set_sensitive(id, revision, true) FROM context.records")
+                .await?;
+            let mut assistant = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+            assistant
+                .execute(
+                    "SELECT set_config('myctx.agent_id', repeat('a', 64), true),
+                       set_config('myctx.scopes', 'context:read,context:write,sharing:write', true)",
+                )
+                .await?;
+            let (committed, shared) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(
+                    commit_once_blocked(&db.admin, person),
+                    assistant.execute(share)
+                )
+            })
+            .await
+            .context("sharing never waited for the record")?;
+            committed?;
+            let error = shared
+                .err()
+                .context("the assistant shared a sensitive record")?;
+            anyhow::ensure!(
+                error.as_database_error().and_then(|e| e.code()).as_deref() == Some("42501"),
+                "unexpected refusal: {error}"
+            );
+            assistant.rollback().await?;
+
+            let mut person = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+            person
+                .execute("SELECT context.set_sensitive(id, revision, false) FROM context.records")
+                .await?;
+            person.commit().await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+// An assistant asks for more while the person loses the records. Both lock the open questions in the same order.
+#[tokio::test]
+async fn asking_again_locks_questions_in_order() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("SELECT context.add_record('document', 'ana', 'Code ' || n, p_sensitive => true) FROM generate_series(1, 2) n")
+            .await?;
+        tx.commit().await?;
+        // The IDs of the questions are in the opposite order of the records.
+        db.admin
+            .execute(
+                "INSERT INTO context.agents (user_id, agent_id, issuer, subject, client_id, default_name)
+                 SELECT id, repeat('a', 64), 'https://id.example', 'ana', 'app', 'App' FROM context.users;
+                 INSERT INTO context.record_grants (id, user_id, agent_id, record_id, asked)
+                 SELECT ('00000000-0000-4000-8000-00000000000' || 3 - row_number() OVER (ORDER BY r.id))::uuid,
+                   user_id, agent_id, r.id, 'read' FROM context.agents, context.records r",
+            )
+            .await?;
+
+        let mut other = db.admin.begin().await?;
+        other
+            .execute("SELECT FROM context.record_grants WHERE id = '00000000-0000-4000-8000-000000000001' FOR UPDATE")
+            .await?;
+        let mut ask = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        ask.execute(
+            "SELECT set_config('myctx.agent_id', repeat('a', 64), true),
+               set_config('myctx.scopes', 'context:read,context:write', true)",
+        )
+        .await?;
+        let (rest, asked) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    other
+                        .execute("SELECT FROM context.record_grants ORDER BY id FOR UPDATE NOWAIT")
+                        .await?;
+                    other.commit().await
+                },
+                ask.execute(
+                    "SELECT context.ask_access(NULL, ARRAY(SELECT id FROM context.records))"
+                )
+            )
+        })
+        .await
+        .context("asking never waited")?;
+        rest.context("asking locked the later question first")?;
+        assert_eq!(asked?.rows_affected(), 2);
+        ask.commit().await?;
+
+        // An answer replaces approvals, so ending them waits for it.
+        let mut answer = db.admin.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 507))")
+            .bind(ana)
+            .execute(&mut *answer)
+            .await?;
+        let mut end = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (answered, ended) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                commit_once_blocked(&db.admin, answer),
+                end.execute("SELECT context.end_approvals('{}')")
+            )
+        })
+        .await
+        .context("ending approvals did not wait for an answer")?;
+        answered?;
+        ended?;
+        Ok(())
+    })
+    .await
+}
+
+// Leaving a circle locks the records in the order of their IDs. Choosing records for an assistant locks them too.
+#[tokio::test]
+async fn choosing_records_for_an_assistant_locks_them_in_order() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("SELECT context.add_record('document', 'ana', 'Note ' || n) FROM generate_series(1, 20) n")
+            .await?;
+        tx.commit().await?;
+        db.admin
+            .execute(
+                "INSERT INTO context.agents (user_id, agent_id, default_name, last_seen)
+                 SELECT id, repeat('a', 64), 'App', now() FROM context.users WHERE username = 'ana'",
+            )
+            .await?;
+
+        let mut leave = db.admin.begin().await?;
+        leave
+            .execute("SELECT FROM context.records WHERE id = (SELECT id FROM context.records ORDER BY id LIMIT 1) FOR UPDATE")
+            .await?;
+        let mut choose = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (left, chosen) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    leave
+                        .execute("SELECT FROM context.records ORDER BY id FOR UPDATE")
+                        .await?;
+                    leave.commit().await
+                },
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT context.set_agent_access(repeat('a', 64), 0, true, 'edit', 'edit',
+                         ARRAY(SELECT id FROM context.records ORDER BY id DESC), '{}')",
+                )
+                .fetch_one(&mut *choose)
+            )
+        })
+        .await
+        .context("choosing records never waited")?;
+        left?;
+        assert!(chosen?);
+        choose.commit().await?;
+        let chosen: i64 = sqlx::query_scalar("SELECT count(*) FROM context.agent_records")
+            .fetch_one(&db.admin)
+            .await?;
+        assert_eq!(chosen, 20);
+        Ok(())
+    })
+    .await
+}
+
+// Ben leaves the circle while Ana saves a document of the circle, or uploads to one.
+#[tokio::test]
+async fn leaving_a_circle_and_saving_wait_for_each_other_only_when_needed() -> Result<()> {
+    const LEAVE: &str = "DELETE FROM context.circle_members
+         WHERE circle = 'trip' AND user_id = context.acting_user_id()";
+    const SAVE: &str = "SELECT context.save_record(id, revision, NULL, NULL, p_body => 'New')
+         FROM context.records WHERE title = 'Of Ana'";
+    const ATTACH: &str =
+        "SELECT context.add_record('file', 'trip', 'scan.pdf', p_mime => 'application/pdf',
+             p_checksum => repeat('a', 64), p_attach_to => id)
+         FROM context.records WHERE title = 'Also of Ben'";
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let ben = db.create_user("ben").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("INSERT INTO context.circles (name) VALUES ('trip')")
+            .await?;
+        sqlx::query(
+            "INSERT INTO context.circle_members (circle, user_id, role) VALUES ('trip', $1, 'write')",
+        )
+        .bind(ben)
+        .execute(&mut *tx)
+        .await?;
+        tx.execute("SELECT context.add_record('document', 'trip', 'Of Ana')")
+            .await?;
+        tx.commit().await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ben).await?;
+        tx.execute("SELECT context.add_record('document', 'trip', 'Of Ben')")
+            .await?;
+        tx.execute("SELECT context.add_record('document', 'trip', 'Also of Ben')")
+            .await?;
+        tx.commit().await?;
+
+        // Leaving does not touch the document of Ana, so it does not wait for her open save.
+        let mut save = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        save.execute(SAVE).await?;
+        let mut leave = begin_role_tx(&db.admin, "myctx_user", ben).await?;
+        tokio::time::timeout(Duration::from_secs(10), leave.execute(LEAVE))
+            .await
+            .context("leaving waited for a document that stays")??;
+        leave.rollback().await?;
+        save.rollback().await?;
+
+        // It waits for the first one that goes home. An upload to the second one must not hold that document
+        // while it waits for the circle.
+        let mut save = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        save.execute(
+            "SELECT context.save_record(id, revision, NULL, NULL, p_body => 'New')
+             FROM context.records WHERE title = 'Of Ben'",
+        )
+        .await?;
+        let mut leave = begin_role_tx(&db.admin, "myctx_user", ben).await?;
+        let mut attach = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (saved, left, attached) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    // The upload starts only now, and both wait.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    save.commit().await
+                },
+                async {
+                    leave.execute(LEAVE).await?;
+                    leave.commit().await
+                },
+                async {
+                    until_blocked(&db.admin).await?;
+                    attach.execute(ATTACH).await
+                }
+            )
+        })
+        .await
+        .context("leaving and uploading wait for each other")?;
+        saved?;
+        left?;
+        // Ben took his documents with him, so there is nothing left to attach to.
+        let error = attached.err().context("attached to a document that has left")?;
+        anyhow::ensure!(
+            error.as_database_error().and_then(|e| e.code()).as_deref() == Some("42501"),
+            "unexpected refusal: {error}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+// Someone who gets a file sees the version of that moment. The one that was replaced meanwhile stays hidden.
+#[tokio::test]
+async fn a_share_waits_for_an_open_replacement() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let ben = db.create_user("ben").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("SELECT context.add_blob(repeat(d, 64), 4, 'blob:sha256/' || repeat(d, 64)) FROM unnest(ARRAY['a', 'b']) d")
+            .await?;
+        let file: Uuid = sqlx::query_scalar(
+            "SELECT context.add_record('file', 'ana', 'pin.txt', p_mime => 'text/plain', p_checksum => repeat('a', 64))",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        let mut replace = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        sqlx::query(
+            "SELECT context.replace_file(id, revision, 'text/plain', repeat('b', 64))
+             FROM context.records WHERE id = $1",
+        )
+        .bind(file)
+        .execute(&mut *replace)
+        .await?;
+        let mut share = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (replaced, shared) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                commit_once_blocked(&db.admin, replace),
+                async {
+                    sqlx::query(
+                        "INSERT INTO context.record_members (record_id, user_id, role) VALUES ($1, $2, 'read')",
+                    )
+                    .bind(file)
+                    .bind(ben)
+                    .execute(&mut *share)
+                    .await?;
+                    share.commit().await
+                }
+            )
+        })
+        .await
+        .context("the share never waited for the replacement")?;
+        replaced?;
+        shared?;
+
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ben).await?;
+        let versions: Vec<i32> =
+            sqlx::query_scalar("SELECT version FROM context.record_versions WHERE record_id = $1")
+                .bind(file)
+                .fetch_all(&mut *tx)
+                .await?;
+        assert_eq!(versions, [2]);
+        Ok(())
+    })
+    .await
+}
+
+// Dad's assistant has an approval for one record that Dad reaches in two ways. ASK is its question about two
+// others that he reaches in one way.
+const RECORDS_FOR_AN_ASSISTANT: &str = "
+    INSERT INTO context.circles (name) VALUES ('home');
+    INSERT INTO context.circle_members (circle, user_id, role) VALUES ('home', context.resolve_user_id('dad'), 'read');
+    SELECT context.add_record('document', 'mom', title) FROM unnest('{Circle,Direct,Both}'::text[]) title;
+    INSERT INTO context.record_circles (record_id, circle, access)
+        SELECT id, 'home', 'read' FROM context.records WHERE title IN ('Circle', 'Both');
+    INSERT INTO context.record_members (record_id, user_id, role)
+        SELECT id, context.resolve_user_id('dad'), 'read' FROM context.records WHERE title IN ('Direct', 'Both');
+    RESET ROLE;
+    INSERT INTO context.agents (user_id, agent_id, default_name)
+        VALUES (context.resolve_user_id('dad'), repeat('a', 64), 'Helper');
+    INSERT INTO context.record_grants (user_id, agent_id, record_id, asked, level, granted_at)
+        SELECT user_id, agent_id, id, 'read', 'read', now() FROM context.agents, context.records WHERE title = 'Both'";
+const ASK: &str = "
+    INSERT INTO context.record_grants (question_id, user_id, agent_id, record_id, asked)
+    SELECT '00000000-0000-0000-0000-000000000000', user_id, agent_id, id, 'read'
+    FROM context.agents, context.records WHERE title <> 'Both'";
+const ALLOW: &str = "
+    SELECT context.answer_question('00000000-0000-0000-0000-000000000000', array_agg(id), '{read,read}',
+        '{until_ended,one_day}')
+    FROM context.records WHERE title <> 'Both'";
+
+async fn approvals(db: &TestDatabase) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT count(*) FROM context.record_grants WHERE level IS NOT NULL")
+        .fetch_one(&db.admin)
+        .await
+}
+
+// The first transaction has done its work. Commit it when the second one waits for it.
+async fn finish_in_turn(
+    db: &TestDatabase,
+    first: sqlx::Transaction<'_, sqlx::Postgres>,
+    mut second: sqlx::Transaction<'_, sqlx::Postgres>,
+    query: &'static str,
+) -> Result<()> {
+    let (committed, waited) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(commit_once_blocked(&db.admin, first), second.execute(query))
+    })
+    .await
+    .context("the second transaction never waited for the first")?;
+    committed?;
+    anyhow::ensure!(waited?.rows_affected() > 0, "{query} did nothing");
+    second.commit().await?;
+    Ok(())
+}
+
+const LEAVE: &str =
+    "DELETE FROM context.circle_members WHERE user_id = context.resolve_user_id('dad')";
+const ARCHIVE_CIRCLE: &str = "UPDATE context.circles SET archived_at = now()";
+const MAKE_SENSITIVE: &str =
+    "SELECT context.set_sensitive(id, revision, true) FROM context.records WHERE title = 'Direct'";
+// Nobody may write these columns directly, so this one resets the role before it.
+const TRASH: &str =
+    "UPDATE context.records SET deleted_at = now(), purge_at = now() + interval '30 days'
+     WHERE title = 'Direct'";
+
+enum Order {
+    AskLoseAnswer,
+    LoseAskAnswer,
+    AskAnswerLose,
+}
+
+// Dad allows two records at the moment when he loses one, or when it becomes sensitive. In every order only
+// the approvals of the other records stay.
+#[rstest]
+#[case::leave(LEAVE)]
+#[case::archive(ARCHIVE_CIRCLE)]
+#[case::unlink(
+    "DELETE FROM context.record_circles WHERE record_id = (SELECT id FROM context.records WHERE title = 'Circle')"
+)]
+#[case::remove(
+    "DELETE FROM context.record_members WHERE user_id = context.resolve_user_id('dad')
+     AND record_id = (SELECT id FROM context.records WHERE title = 'Direct')"
+)]
+#[case::sensitive(MAKE_SENSITIVE)]
+#[case::trash(TRASH)]
+#[tokio::test]
+async fn no_approval_stays_for_a_lost_record(
+    #[case] lose: &'static str,
+    #[values(Order::AskLoseAnswer, Order::LoseAskAnswer, Order::AskAnswerLose)] order: Order,
+) -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let mom = db.create_user("mom").await?;
+        let dad = db.create_user("dad").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        tx.execute(RECORDS_FOR_AN_ASSISTANT).await?;
+        tx.commit().await?;
+        if !matches!(order, Order::LoseAskAnswer) {
+            db.admin.execute(ASK).await?;
+        }
+
+        let mut losing = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        if lose == TRASH {
+            losing.execute("RESET ROLE").await?;
+        }
+        let mut answering = begin_role_tx(&db.admin, "myctx_user", dad).await?;
+        if matches!(order, Order::AskAnswerLose) {
+            answering.execute(ALLOW).await?;
+            finish_in_turn(db, answering, losing, lose).await?;
+        } else {
+            losing.execute(lose).await?;
+            if matches!(order, Order::LoseAskAnswer) {
+                // A change of one record locks it, so that nobody can ask in the meantime.
+                let mut ask = db.admin.begin().await?;
+                ask.execute("SET LOCAL lock_timeout = '200ms'").await?;
+                if ask.execute(ASK).await.is_err() {
+                    assert!(
+                        ![LEAVE, ARCHIVE_CIRCLE].contains(&lose),
+                        "{lose} locked a record"
+                    );
+                    return Ok(());
+                }
+                ask.commit().await?;
+            }
+            finish_in_turn(db, losing, answering, ALLOW).await?;
+        }
+        // An assistant may ask for a record that is sensitive already, so this answer counts.
+        let counts = lose == MAKE_SENSITIVE && matches!(order, Order::LoseAskAnswer);
+        assert_eq!(approvals(db).await?, if counts { 3 } else { 2 });
+        Ok(())
+    })
+    .await
+}
+
+// Dad has a record in two ways and loses both at once. Neither session sees what the other one took.
+#[rstest]
+#[case::leave(LEAVE)]
+#[case::archive(ARCHIVE_CIRCLE)]
+#[case::unlink(
+    "DELETE FROM context.record_circles WHERE record_id = (SELECT id FROM context.records WHERE title = 'Both')"
+)]
+#[tokio::test]
+async fn an_approval_ends_when_both_ways_end_at_once(
+    #[case] circle: &'static str,
+    #[values(true, false)] circle_first: bool,
+) -> Result<()> {
+    const DIRECT: &str =
+        "DELETE FROM context.record_members WHERE user_id = context.resolve_user_id('dad')
+         AND record_id = (SELECT id FROM context.records WHERE title = 'Both')";
+    isolated(async |db| {
+        db.prepare().await?;
+        let mom = db.create_user("mom").await?;
+        db.create_user("dad").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        tx.execute(RECORDS_FOR_AN_ASSISTANT).await?;
+        tx.commit().await?;
+        assert_eq!(approvals(db).await?, 1);
+
+        let (one, two) = if circle_first {
+            (circle, DIRECT)
+        } else {
+            (DIRECT, circle)
+        };
+        let mut first = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        first.execute(one).await?;
+        let second = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        finish_in_turn(db, first, second, two).await?;
+        assert_eq!(approvals(db).await?, 0);
         Ok(())
     })
     .await
@@ -504,7 +1486,7 @@ async fn administrator_never_runs_owner_code() -> Result<()> {
     exclusive(async |db| {
         db.admin.execute(myctx_database::SETUP_SQL).await?;
         let owner = myctx::admin_cli::database::connect(&db.owner_url).await?;
-        myctx::admin_cli::database::cmd_migrate(&owner).await?;
+        myctx::admin_cli::database::cmd_migrate(&owner, &Default::default()).await?;
         owner
             .execute(sqlx::AssertSqlSafe(format!(
                 "CREATE FUNCTION public.planted() RETURNS text LANGUAGE plpgsql
@@ -690,6 +1672,53 @@ async fn names_become_the_people_who_had_them() -> Result<()> {
         .await?;
         assert_eq!(open, [Some("harvey".to_owned()), None]);
         conn.close().await?;
+        Ok(())
+    })
+    .await
+}
+
+// The purge finds a record that is due while its owner restores it, a moment before the last day.
+#[tokio::test]
+async fn the_purge_leaves_a_record_that_is_restored_meanwhile() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute(
+            "SELECT context.move_to_trash(context.add_record('document', 'ana', 'Garage'), 1, 1)",
+        )
+        .await?;
+        tx.commit().await?;
+        db.admin
+            .execute(
+                "UPDATE context.records SET purge_at = clock_timestamp() + interval '2 seconds'",
+            )
+            .await?;
+
+        let mut restore = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        restore
+            .execute("SELECT context.restore_from_trash(record_id) FROM context.my_trash()")
+            .await?;
+        // Only the restore has changed the day, and it is not committed.
+        db.admin
+            .execute("SELECT pg_sleep_until(max(purge_at)) FROM context.records")
+            .await?;
+        let (restored, purged) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                commit_once_blocked(&db.admin, restore),
+                sqlx::query_as::<_, (i32, i32)>("SELECT * FROM context.purge_trash()")
+                    .fetch_one(&db.admin)
+            )
+        })
+        .await
+        .context("the purge never waited for the restore")?;
+        restored?;
+        assert_eq!(purged?, (0, 0));
+        let kept: bool =
+            sqlx::query_scalar("SELECT bool_and(deleted_at IS NULL) FROM context.records")
+                .fetch_one(&db.admin)
+                .await?;
+        assert!(kept);
         Ok(())
     })
     .await

@@ -74,12 +74,12 @@ pub async fn run(env: &TestServer) -> Result<()> {
 
     // Keep a document transaction open during the race. A shared lock across
     // resources would time out here. Rollback must free both storage counters.
-    let mut held = env.begin_vault_tx(env.bob_id).await?;
+    let mut held = env.begin_user_tx(env.bob_id).await?;
     sqlx::query("SELECT set_config('myctx.quotas', $1, true)")
         .bind(serde_json::to_string(&env.config.quotas)?)
         .execute(&mut *held)
         .await?;
-    sqlx::query("INSERT INTO context.documents(space,title) VALUES(context.acting_user(),'held')")
+    sqlx::query("SELECT context.add_record('document', context.acting_user(), 'held')")
         .execute(&mut *held)
         .await?;
     let (left, right) = tokio::join!(
@@ -93,8 +93,7 @@ pub async fn run(env: &TestServer) -> Result<()> {
     let third = DbPools::connect(&env.config).await?;
     assert!(third.reserve_embedding_bytes(&a, None, 2).await?);
     assert!(!second.reserve_embedding_bytes(&b, None, 1).await?);
-    // The normalized filename is the title. Reject before staging, even
-    // when there is still a positive text allowance and the file itself fits.
+    // A file counts by its contents only: neither as a document nor by its name. Reject before staging.
     let (bob, _) = env.web_session(env.bob_id, "rauthy-sub-bob").await?;
     let upload = |name: &str, data: &[u8]| {
         env.http
@@ -110,18 +109,14 @@ pub async fn run(env: &TestServer) -> Result<()> {
             ))
     };
     let before = count_disk_blobs(&env.blob_dir);
-    for (name, data) in [("receipt.txt", "data"), ("note.txt", "large")] {
+    for (name, data, status, stored) in [
+        ("note.txt", "large", StatusCode::TOO_MANY_REQUESTS, 0),
+        ("a long name.txt", "abcd", StatusCode::CREATED, 1),
+        ("note.txt", "x", StatusCode::TOO_MANY_REQUESTS, 1),
+    ] {
         let res = upload(name, data.as_bytes()).send().await?;
-        assert_eq!(
-            res.status(),
-            StatusCode::TOO_MANY_REQUESTS,
-            "{}",
-            res.text().await?
-        );
-        assert_eq!(count_disk_blobs(&env.blob_dir), before);
+        assert_eq!(res.status(), status, "{}", res.text().await?);
+        assert_eq!(count_disk_blobs(&env.blob_dir), before + stored);
     }
-    let res = upload("note.txt", b"data").send().await?;
-    assert_eq!(res.status(), StatusCode::CREATED, "{}", res.text().await?);
-    assert_eq!(count_disk_blobs(&env.blob_dir), before + 1);
     Ok(())
 }

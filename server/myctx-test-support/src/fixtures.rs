@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::io::Cursor;
 use std::ops::AsyncFnOnce;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -14,13 +15,14 @@ use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, StoreRegistry, encode_hex_lower};
 use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
 use myctx_core::db::DbPools;
-use myctx_core::owner::begin_owner_tx;
 use myctx_database_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_files::FilesState;
 use myctx_oauth::db::{NewWebSession, create_web_session};
 use myctx_oauth::{OAuthState, generate_random_token};
 use myctx_sources::{SourceCipher, SourceSyncEngine};
-use myctx_types::{BlobPutResult, EmbeddingProfile, StoreId, StoreName, TokenHash, UserId};
+use myctx_types::{
+    BlobPutResult, EmbeddingProfile, RecordUuid, StoreId, StoreName, TokenHash, UserId,
+};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
 use secrecy::SecretString;
@@ -506,8 +508,45 @@ max_initial_messages = 25
         Ok(self.web_session(self.kid_id, "rauthy-sub-kid").await?.0)
     }
 
-    pub async fn begin_vault_tx(&self, user_id: UserId) -> Result<Transaction<'_, Postgres>> {
+    pub async fn begin_user_tx(&self, user_id: UserId) -> Result<Transaction<'_, Postgres>> {
         begin_role_tx(&self.ephemeral_admin_pool, "myctx_user", user_id).await
+    }
+
+    /// Add a document through the function of the database, as the console does.
+    pub async fn add_document(
+        &self,
+        user: UserId,
+        space: &str,
+        title: &str,
+        sensitive: bool,
+    ) -> Result<RecordUuid> {
+        let mut tx = self.begin_user_tx(user).await?;
+        let id: Uuid = sqlx::query_scalar(
+            "SELECT context.add_record('document', $1, $2, p_body => $2, p_sensitive => $3)",
+        )
+        .bind(space)
+        .bind(title)
+        .bind(sensitive)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(RecordUuid::from_non_nil(id)?)
+    }
+
+    /// Store `bytes` and add them as a file.
+    pub async fn add_file(
+        &self,
+        user: UserId,
+        file: NewFile<'_>,
+        bytes: &[u8],
+    ) -> Result<RecordUuid> {
+        let max = u64::try_from(bytes.len())?;
+        let reader = Box::pin(Cursor::new(bytes.to_vec()));
+        let put = self.blobs.put(reader, max).await?;
+        let mut tx = self.begin_user_tx(user).await?;
+        let id = add_file(&mut tx, Uuid::now_v7(), file, StoredBlob::from(&put)).await?;
+        tx.commit().await?;
+        Ok(id)
     }
 
     pub async fn get(&self, path: &str) -> Result<Response> {
@@ -648,7 +687,7 @@ max_initial_messages = 25
     }
 
     pub async fn retry_on_replica(&self, jwt: &str, arguments: Value) -> Result<Value> {
-        self.tool_on_replica(self.config.clone(), jwt, "get_secret", arguments)
+        self.tool_on_replica(self.config.clone(), jwt, "create_approval_link", arguments)
             .await
     }
 
@@ -733,7 +772,6 @@ pub fn default_test_runtime_secrets(
     store_secrets: HashMap<StoreName, StoreSecrets>,
 ) -> RuntimeSecrets {
     let mut secrets = RuntimeSecrets::empty_for_db_url(db_url);
-    secrets.secrets_key = Some(SecretString::from("5e".repeat(32)));
     secrets.store_secrets = store_secrets;
     secrets
 }
@@ -769,13 +807,14 @@ pub fn encryption_toml_block(
     )
 }
 
-pub struct VaultBlob<'a> {
+/// Contents of a file that are in a store already.
+pub struct StoredBlob<'a> {
     pub uri: String,
     pub size_bytes: u64,
     pub checksum: &'a str,
 }
 
-impl<'a> From<&'a BlobPutResult> for VaultBlob<'a> {
+impl<'a> From<&'a BlobPutResult> for StoredBlob<'a> {
     fn from(put: &'a BlobPutResult) -> Self {
         Self {
             uri: put.blob_ref.to_uri(),
@@ -785,49 +824,87 @@ impl<'a> From<&'a BlobPutResult> for VaultBlob<'a> {
     }
 }
 
-pub async fn archive_vault_file_owner(conn: &mut PgConnection, file_id: Uuid) -> Result<()> {
-    sqlx::query(
-        "UPDATE vault.entries SET archived_at = now()
-         WHERE id = (SELECT entry_id FROM vault.file_versions WHERE id = $1)",
-    )
-    .bind(file_id)
-    .execute(conn)
-    .await?;
-    Ok(())
+pub struct NewFile<'a> {
+    pub space: &'a str,
+    pub filename: &'a str,
+    pub mime_type: &'a str,
+    pub sensitive: bool,
+    /// The document that it belongs to, or none for a file alone.
+    pub attach_to: Option<Uuid>,
 }
 
-pub async fn insert_vault_file_owner(
+/// Add a file through the functions of the database. `version` is the ID of its first version.
+pub async fn add_file(
+    conn: &mut PgConnection,
+    version: Uuid,
+    file: NewFile<'_>,
+    blob: StoredBlob<'_>,
+) -> Result<RecordUuid> {
+    sqlx::query("SELECT context.add_blob($1, $2, $3)")
+        .bind(blob.checksum)
+        .bind(i64::try_from(blob.size_bytes)?)
+        .bind(blob.uri)
+        .execute(&mut *conn)
+        .await?;
+    let id: Uuid = sqlx::query_scalar(
+        "SELECT context.add_record('file', $1, $2, p_sensitive => $3, p_mime => $4, p_checksum => $5,
+                                   p_version => $6, p_attach_to => $7)",
+    )
+    .bind(file.space)
+    .bind(file.filename)
+    .bind(file.sensitive)
+    .bind(file.mime_type)
+    .bind(blob.checksum)
+    .bind(version)
+    .bind(file.attach_to)
+    .fetch_one(conn)
+    .await?;
+    Ok(RecordUuid::from_non_nil(id)?)
+}
+
+/// Attach a file to a document as the person who saved it last, and perhaps archive the file.
+pub async fn attach_stored_file(
     pool: &PgPool,
-    file_id: Uuid,
+    version: Uuid,
     document_id: Uuid,
     filename: &str,
     mime_type: &str,
-    blob: VaultBlob<'_>,
+    blob: StoredBlob<'_>,
     archived: bool,
 ) -> Result<()> {
-    let mut tx = begin_owner_tx(pool, "e2e test seed").await?;
+    let (space, user): (String, Uuid) =
+        sqlx::query_as("SELECT space, updated_by FROM context.records WHERE id = $1")
+            .bind(document_id)
+            .fetch_one(pool)
+            .await?;
+    // The pool can belong to the owner of the database, who cannot take another role.
+    let mut tx = pool.begin().await?;
     sqlx::query(
-        "INSERT INTO vault.blobs (sha256, size_bytes, uri) VALUES ($1, $2, $3)
-         ON CONFLICT (sha256) DO UPDATE SET uri = EXCLUDED.uri",
+        "SELECT set_config('myctx.user_id', $1, true), set_config('myctx.scopes', 'console:full', true),
+                set_config('myctx.caller', 'background', true)",
     )
-    .bind(blob.checksum)
-    .bind(i64::try_from(blob.size_bytes)?)
-    .bind(blob.uri)
+    .bind(user.to_string())
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
-        "SELECT vault.save_file($1, $2, $3, $4, p_description => 'e2e seeded file', p_id => $5)",
-    )
-    .bind(document_id)
-    .bind(filename)
-    .bind(mime_type)
-    .bind(blob.checksum)
-    .bind(file_id)
-    .execute(&mut *tx)
-    .await?;
+    let file = NewFile {
+        space: &space,
+        filename,
+        mime_type,
+        sensitive: false,
+        attach_to: Some(document_id),
+    };
+    let id = add_file(&mut tx, version, file, blob).await?;
     if archived {
-        archive_vault_file_owner(&mut tx, file_id).await?;
+        archive_file(&mut tx, id).await?;
     }
     tx.commit().await?;
+    Ok(())
+}
+
+pub async fn archive_file(conn: &mut PgConnection, file: RecordUuid) -> Result<()> {
+    sqlx::query("UPDATE context.records SET archived_at = now() WHERE id = $1")
+        .bind(file.into_uuid())
+        .execute(conn)
+        .await?;
     Ok(())
 }

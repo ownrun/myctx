@@ -1,13 +1,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::Query;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{DefaultBodyLimit, Query};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_types::{BlobError, DocumentUuid};
+use myctx_types::{BlobError, RecordUuid};
 use myctx_wire::auth::ConsoleFlashError;
 use myctx_wire::{ApiErrorBody, ApiErrorEnvelope};
 use serde::Serialize;
@@ -33,6 +33,11 @@ pub fn limited<S: Clone + Send + Sync + 'static>(
             StatusCode::REQUEST_TIMEOUT,
             timeout,
         ))
+}
+
+/// For a request that can name all files of a document.
+pub fn many_ids() -> DefaultBodyLimit {
+    DefaultBodyLimit::max(1024 * 1024)
 }
 
 pub fn browser_headers(routes: ConsoleRouter) -> ConsoleRouter {
@@ -132,7 +137,7 @@ pub fn validate_reason(raw: Option<&str>, default: &'static str) -> Result<Strin
         .map_err(AppError::from)
 }
 
-pub fn parse_document_id(raw: &str) -> Result<DocumentUuid, ApiErr> {
+pub fn parse_document_id(raw: &str) -> Result<RecordUuid, ApiErr> {
     parse_uuid(raw, "document")
 }
 

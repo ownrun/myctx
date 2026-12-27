@@ -85,16 +85,16 @@ pub fn ToggleSwitch(
     }
 }
 
-/// Checkbox + inline explanation for marking an uploaded file as secret.
+/// Checkbox + inline explanation for marking an uploaded file as sensitive.
 #[component]
-pub fn SecretFileOption(
+pub fn SensitiveFileOption(
     #[prop(into)] checked: Signal<bool>,
     #[prop(optional, into)] disabled: Signal<bool>,
     on_change: Callback<bool>,
 ) -> impl IntoView {
     view! {
         <>
-            <label class="secret-file-opt">
+            <label class="sensitive-file-opt">
                 <input
                     type="checkbox"
                     prop:checked=move || checked.get()
@@ -103,11 +103,11 @@ pub fn SecretFileOption(
                         let _ = on_change.try_run(event_target_checked(&ev));
                     }
                 />
-                <span>"Secret file"</span>
+                <span>"Sensitive"</span>
             </label>
             <Show when=move || checked.get()>
                 <small>
-                    "Agents see the filename and need your approval to download. Document readers can still open it."
+                    "Assistants see its name and have to ask you before they read it. People it is shared with can open it."
                 </small>
             </Show>
         </>
@@ -147,5 +147,46 @@ pub fn FlushRadioRow(
                 </span>
             </span>
         </button>
+    }
+}
+
+/// One line of radio buttons after what they decide, such as `For: 10 minutes | One day`.
+#[component]
+pub fn RadioLine<T>(
+    legend: &'static str,
+    /// Ties the buttons together, so no other line of the page may have it.
+    #[prop(into)]
+    name: String,
+    options: Vec<(T, &'static str)>,
+    /// Options that are shown, but that nobody can choose.
+    #[prop(optional)]
+    off: Vec<T>,
+    #[prop(into)] value: Signal<T>,
+    #[prop(into)] disabled: Signal<bool>,
+    on_pick: Callback<T>,
+) -> impl IntoView
+where
+    T: Copy + PartialEq + Send + Sync + 'static,
+{
+    view! {
+        <fieldset class="radio-line" disabled=move || disabled.get()>
+            <legend>{legend}</legend>
+            <div>
+                {options.into_iter().map(|(option, label)| view! {
+                    <label>
+                        <input
+                            type="radio"
+                            name=name.clone()
+                            disabled=off.contains(&option)
+                            prop:checked=move || value.get() == option
+                            on:change=move |_| {
+                                let _ = on_pick.try_run(option);
+                            }
+                        />
+                        <span>{label}</span>
+                    </label>
+                }).collect_view()}
+            </div>
+        </fieldset>
     }
 }

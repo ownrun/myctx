@@ -21,7 +21,7 @@ written so that they need no protection.**
 
 | What | How it is protected |
 | --- | --- |
-| Documents, circles, files, secrets, approvals | A lock in one short database transaction |
+| Circles, documents, files, approvals | A lock in one short database transaction |
 | Slow work: a sync, a large upload, embeddings | A row that says who does it and until when |
 | Stored contents | A new file for each upload, and a clean-up that leaves new files alone |
 | A key file | The temporary file that replaces it |
@@ -30,13 +30,37 @@ written so that they need no protection.**
 
 - **Lock, then check again.** For example, Alice replaces `plan.pdf` while Bob removes
   it. Bob waits, sees that the version he chose is no longer current, and gets a conflict.
-- **Always in the same order:** circle, document, version of a file, entry. In
-  another order, two people can wait for each other, and PostgreSQL stops one of
-  them. Name the tables in this order in `FOR SHARE OF` and `FOR UPDATE OF` too. If
+- **Always in the [same order](#order-of-locks).** In another order, two people can wait for
+  each other, and PostgreSQL stops one of them. Name the tables in this order in `FOR SHARE OF` and `FOR UPDATE OF` too. If
   one statement could lock two tables in either order, use two statements.
 - **A unique index is the safety net.** It also holds if some code forgets a lock.
 - **A lock in memory may only save work**, such as loading the same sign-in keys twice. Another
   server does not see it.
+
+#### Order of locks
+
+A transaction takes only the locks it needs, and skips the rest:
+
+| Order | What | Which one first, if there are several |
+| --- | --- | --- |
+| 1 | The upload link that is being used | |
+| 2 | Stored contents | By checksum |
+| 3 | What one person allows their assistants: questions, answers and settings | |
+| 4 | Circles | By name |
+| 5 | Records | By ID |
+| 6 | Versions of a record | |
+| 7 | Approvals | By ID |
+| 8 | The counter for stored bytes. One lock for the whole server | |
+| 9 | Jobs for search by meaning | By model, then record |
+
+- **After saving a record, a transaction does nothing slow.** From then on it holds the counter, and every
+  other save on the server waits for it. So contents are written to the file store before.
+- To change several records, lock them all in one statement with `ORDER BY id`.
+- A few rare actions still take two of these locks in the other order. PostgreSQL then stops one of
+  them, and nothing is lost: choosing records for an assistant while the daily clean-up removes
+  one of them, deleting a document in the moment its upload link is used, going back to an earlier version
+  of a file while somebody uploads the same contents to it, and moving a record into a circle that has it
+  already while its owner is removed from that circle.
 
 ### 2.2 Slow work
 
@@ -96,8 +120,8 @@ New keys and new stores need no lock. Their files are published only if none exi
 that a clean-up during an upload keeps the new contents, and that only one of several `keys rewrap`
 at once succeeds.
 
-The order of locks for files came with the [entries](0016-vault-entries-and-versions.md). Its tests
-let two people change the same file.
+The [order of locks](#order-of-locks) is the one of [decision 0019](0019-standalone-files.md). Tests
+let two people change the same record, and let the clean-up run at the same time.
 
 **Syncs** still hold a connection for their lock.
 [#295](https://github.com/ownrun/myctx/pull/295) replaces it with a claim.

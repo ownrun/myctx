@@ -1,4 +1,4 @@
-use crate::access::{AgentNameError, CircleNameError, SecretFieldKeyError, SpaceNameError};
+use crate::access::{AgentNameError, CircleNameError, SpaceNameError};
 use crate::auth::{
     AllowedEmailError, DisplayNameError, EmailDomainError, InvalidScopeCombination,
     InviteTtlHoursError, OidcIssuerError, OidcProviderIdError, OidcSubjectError,
@@ -6,12 +6,12 @@ use crate::auth::{
 };
 use crate::content::{
     AuditActionError, AuditReasonError, DocumentBodyError, DocumentTitleError, ExternalKeyError,
-    LinkRelationError, ShortDescriptionError, TagError,
+    LinkRelationError, RecordPrefixError, RecordTitleError, ShortDescriptionError, TagError,
 };
 use crate::embeddings::EmbeddingProfileError;
 use crate::ids::{
-    ApprovalUuidError, AuthTxUuidError, DocumentUuidError, FieldVersionUuidError, FileUuidError,
-    SecretRequestUuidError, SessionUuidError, SourceUuidError, UploadUuidError, UserIdError,
+    AuthTxUuidError, QuestionUuidError, RecordOrVersionUuidError, RecordUuidError,
+    SessionUuidError, SourceUuidError, UploadUuidError, UserIdError, VersionUuidError,
 };
 use crate::mime::MimeTypeError;
 use crate::sources::{
@@ -30,11 +30,11 @@ pub enum ValidationError {
     #[error(transparent)]
     UserId(#[from] UserIdError),
     #[error(transparent)]
-    DocumentUuid(#[from] DocumentUuidError),
+    RecordUuid(#[from] RecordUuidError),
     #[error(transparent)]
-    FileUuid(#[from] FileUuidError),
+    VersionUuid(#[from] VersionUuidError),
     #[error(transparent)]
-    FieldVersionUuid(#[from] FieldVersionUuidError),
+    RecordOrVersionUuid(#[from] RecordOrVersionUuidError),
     #[error(transparent)]
     UploadUuid(#[from] UploadUuidError),
     #[error(transparent)]
@@ -42,9 +42,7 @@ pub enum ValidationError {
     #[error(transparent)]
     SessionUuid(#[from] SessionUuidError),
     #[error(transparent)]
-    ApprovalUuid(#[from] ApprovalUuidError),
-    #[error(transparent)]
-    SecretRequestUuid(#[from] SecretRequestUuidError),
+    QuestionUuid(#[from] QuestionUuidError),
     #[error(transparent)]
     AuthTxUuid(#[from] AuthTxUuidError),
     #[error(transparent)]
@@ -70,11 +68,13 @@ pub enum ValidationError {
     #[error(transparent)]
     DocumentTitle(#[from] DocumentTitleError),
     #[error(transparent)]
+    RecordTitle(#[from] RecordTitleError),
+    #[error(transparent)]
+    RecordPrefix(#[from] RecordPrefixError),
+    #[error(transparent)]
     DocumentBody(#[from] DocumentBodyError),
     #[error(transparent)]
     AgentName(#[from] AgentNameError),
-    #[error(transparent)]
-    SecretFieldKey(#[from] SecretFieldKeyError),
     #[error(transparent)]
     ExternalKey(#[from] ExternalKeyError),
     #[error(transparent)]

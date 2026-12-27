@@ -8,7 +8,14 @@ Railway supplies the public domain and service discovery. The app reads its publ
 
 The services can start in any order on first installation. The private [bootstrap job](../../../docs/setup.md#database-bootstrap) initializes PostgreSQL and migrates the schema as the owner. The app retries database startup checks for a limited time and never receives the owner or administrator password. The app uses Railway's root UID setting for its [root-owned volume](https://docs.railway.com/volumes). Database access still runs as the restricted runtime role.
 
-The setup job should exit successfully. Check its logs if the app times out. For upgrades, [back up first and pause writes](../../../docs/operations.md#upgrade). Update both myctx image references together and run the bootstrap job before starting the new server.
+The setup job should exit successfully. Check its logs if the app times out. For upgrades, [back up first and pause writes](../../../docs/operations.md#upgrade). Update all myctx image references together and run the bootstrap job before starting the new server.
+
+**Deleted records.** The private `gc` service logs in as the owner and empties the trash once a day. A Railway volume belongs to one service, and the app must not have the owner's password. So `gc` cannot delete the files of these records. Nobody can open them in myctx any more, but they stay on the volume.
+
+- **With an [encrypted S3 store](../../../docs/operations/storage.md#operate-encrypted-s3-blob-stores)** there is no such limit. Remove `--only trash` from the start command of `gc`, and give it the app's `MYCTX_CONFIG_TOML` and S3 credentials.
+- **With the volume**, delete them by hand while the app is stopped. Give the app the `DATABASE_URL` of `gc`, change its start command to `/usr/local/bin/myctx gc --only contents` and remove its health check. After it has finished, undo all three. Nobody has tried this on Railway yet.
+
+Do neither during a [backup](../../../docs/operations/backup-and-restore.md#back-up-the-instance).
 
 ## 2. Verify locally
 
@@ -29,7 +36,7 @@ For maintainers only. Wait for a published myctx image with inline configuration
 
 From this directory, run `node composer.mjs` to list the service settings. Open [New Template](https://railway.com/workspace/templates) and [create the services from Docker images](https://docs.railway.com/templates/create#starting-from-scratch) with those exact names. Attach the listed volume paths and enable HTTP networking only on the app.
 
-For each service, run `node composer.mjs SERVICE` with its name and copy the JSON values to the Variables editor. For example, `node composer.mjs bootstrap` shows private host references and password generators. This command reads local files only. Preserve the multiline TOML. Mark the blank OIDC inputs required. Save the template as an unpublished draft.
+For each service, run `node composer.mjs SERVICE` with its name and copy the JSON values to the Variables editor. For example, `node composer.mjs bootstrap` shows private host references and password generators. This command reads local files only. Preserve the multiline TOML. Mark the blank OIDC inputs required and `MYCTX_SECRETS_KEY` optional. Save the template as an unpublished draft.
 
 ### 3.2 Generate a draft from a live project instead
 

@@ -72,21 +72,21 @@ async fn health_and_readiness() -> Result<()> {
 async fn startup_refuses_wrong_rights() -> Result<()> {
     with_server(async |env| {
         env.ephemeral_admin_pool
-            .execute("GRANT DELETE ON context.documents TO myctx_user")
+            .execute("GRANT DELETE ON context.records TO myctx_user")
             .await?;
         let error = boot_self_check(&env.pools)
             .await
             .err()
             .context("started with wrong rights")?;
         assert!(
-            format!("{error:#}").contains("on context.documents instead of"),
+            format!("{error:#}").contains("on context.records instead of"),
             "{error:#}"
         );
 
         // The rights are fine here, but a rule lets everyone in.
         env.ephemeral_admin_pool
             .execute(
-                "REVOKE DELETE ON context.documents FROM myctx_user;
+                "REVOKE DELETE ON context.records FROM myctx_user;
                  CREATE OR REPLACE FUNCTION context.has_scope(p_required text) RETURNS boolean
                  LANGUAGE sql STABLE AS 'SELECT true'",
             )

@@ -4,13 +4,13 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_text::email::ParsedEmailBody;
-use myctx_types::{DocumentUuid, SecretFieldId, SpaceName, Username};
+use myctx_types::{RecordUuid, SpaceName, Username};
 use myctx_wire::content::ContentDocumentDetailResponse;
 
 use super::edit::EditorController;
-use super::model::DocPanel;
-use super::secret_bar::{InlineSecretController, InlineSecretSection};
+use super::model::documents_at;
 use crate::api::{ApiClientError, ConsoleApi};
+use crate::components::RouteLink;
 use crate::editor::SaveBanner;
 use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
@@ -25,10 +25,11 @@ pub(super) fn ReaderDocActionBar(
     username_store: StoredValue<Username>,
     display_body: Signal<String>,
     body_copy: CopyFeedback,
-    previous_doc: Option<Signal<Option<(DocumentUuid, String)>>>,
+    previous_doc: Option<Signal<Option<(RecordUuid, String)>>>,
     on_pop_previous_doc: Option<Callback<()>>,
     on_back: Callback<Option<SpaceName>>,
     on_copy_body: Callback<()>,
+    on_navigate: Callback<ConsoleRoute>,
 ) -> impl IntoView {
     view! {
         <div class="reader-doc-action-bar">
@@ -55,6 +56,11 @@ pub(super) fn ReaderDocActionBar(
                             username_store.with_value(|u| sp.as_str() == u.as_str())
                         });
                         let sp_for_click = cur_space.clone();
+                        let prefix = doc_state
+                            .get()
+                            .and_then(Result::ok)
+                            .filter(|d| !d.prefix.as_str().is_empty())
+                            .map(|d| (d.prefix.to_string(), documents_at(&d)));
                         let cur_space_label = cur_space
                             .map(SpaceName::into_inner)
                             .unwrap_or_default();
@@ -80,6 +86,12 @@ pub(super) fn ReaderDocActionBar(
                                     <Icon name=if is_personal { IconName::User } else { IconName::Users } size=IconSize::Sm />
                                     <span>{cur_space_label}</span>
                                 </button>
+                                {prefix.map(|(prefix, route)| view! {
+                                    <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
+                                    <RouteLink route=route on_navigate=on_navigate class="topbar-crumb-btn topbar-crumb-prefix">
+                                        {prefix}
+                                    </RouteLink>
+                                })}
                             </nav>
                         }
                         .into_any()
@@ -159,7 +171,7 @@ pub(super) fn ReaderDocActionBar(
 
 #[component]
 pub(super) fn ReaderReadContent(
-    id: DocumentUuid,
+    id: RecordUuid,
     api_store: StoredValue<ConsoleApi>,
     alive: AliveGuard,
     load_gen: GenCounter,
@@ -172,11 +184,7 @@ pub(super) fn ReaderReadContent(
     set_collapsed_sections: WriteSignal<BTreeSet<String>>,
     loading_full: ReadSignal<bool>,
     set_loading_full: WriteSignal<bool>,
-    inline_secret: InlineSecretController,
-    inspector_shared_agents: ReadSignal<Vec<(SecretFieldId, String, String)>>,
-    on_open_panel: Callback<DocPanel>,
     on_navigate_href: Callback<String>,
-    on_navigate: Callback<ConsoleRoute>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
@@ -186,6 +194,12 @@ pub(super) fn ReaderReadContent(
                 <h1>
                     {move || doc_state.get().and_then(Result::ok).map(|d| d.title).unwrap_or_default()}
                 </h1>
+                <Show when=move || doc_state.with(|doc| matches!(doc, Some(Ok(doc)) if doc.sensitive))>
+                    <span class="reader-status-pill reader-status-pill-sensitive" title="Assistants have to ask before they read it">
+                        <Icon name=IconName::Lock size=IconSize::Sm />
+                        "Sensitive"
+                    </span>
+                </Show>
                 {move || {
                     let d = doc_state.get().and_then(Result::ok)?.days_left?;
                     if d < 0 {
@@ -233,15 +247,6 @@ pub(super) fn ReaderReadContent(
                 })
             })}
         </header>
-
-        <InlineSecretSection
-            secret=inline_secret
-            doc_state=doc_state
-            inspector_shared_agents=inspector_shared_agents
-            on_open_panel=on_open_panel
-            on_navigate=on_navigate
-            on_flash=on_flash
-        />
 
         <article class="reader-prose">
             {move || if display_body.get().trim().is_empty() {

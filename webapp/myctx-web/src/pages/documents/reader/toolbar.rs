@@ -3,9 +3,13 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentUuid, SpaceName};
-use myctx_wire::content::{ContentDocumentDetailResponse, ContentDocumentMutationRequest};
+use myctx_types::{RecordKind, RecordUuid, SpaceName};
+use myctx_wire::content::{
+    AttachedRecordView, ContentDocumentDetailResponse, ContentDocumentMutationRequest,
+};
 
+use super::super::access::{AlsoFiles, as_shown};
+use super::super::delete::RecordToDelete;
 use super::model::DocPanel;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
@@ -15,7 +19,7 @@ use crate::ui::{AliveGuard, CopyButton, CopyFeedback, GenCounter, Icon, IconName
 
 #[component]
 pub(super) fn ReaderTopbarAndConfirm(
-    id: DocumentUuid,
+    id: RecordUuid,
     api_store: StoredValue<ConsoleApi>,
     alive: AliveGuard,
     edit_load_gen: GenCounter,
@@ -27,9 +31,8 @@ pub(super) fn ReaderTopbarAndConfirm(
     history_ver_state: ReadSignal<Option<i32>>,
     history_cmp_state: ReadSignal<Option<i32>>,
     inspector_open: ReadSignal<bool>,
-    inspector_links: ReadSignal<Vec<(DocumentUuid, String, String)>>,
+    inspector_links: ReadSignal<Vec<(RecordUuid, String, String)>>,
     is_editing: Memo<bool>,
-    secret_dirty: ReadSignal<bool>,
     upload_busy: ReadSignal<bool>,
     confirming_archive: ReadSignal<bool>,
     set_confirming_archive: WriteSignal<bool>,
@@ -37,6 +40,7 @@ pub(super) fn ReaderTopbarAndConfirm(
     set_archive_reason: WriteSignal<String>,
     lifecycle_busy: ReadSignal<bool>,
     set_lifecycle_busy: WriteSignal<bool>,
+    deleting: RwSignal<Option<RecordToDelete>>,
     on_open_panel: Callback<DocPanel>,
     on_toggle_inspector: Callback<()>,
     on_back: Callback<Option<SpaceName>>,
@@ -52,6 +56,8 @@ pub(super) fn ReaderTopbarAndConfirm(
     let on_open_palette = shell.on_open_palette;
 
     let link_copy = CopyFeedback::new();
+    // The files that are archived or restored with the document.
+    let also = RwSignal::new(Vec::<AttachedRecordView>::new());
 
     let copy_permalink = Callback::new(move |()| {
         let Some(window) = web_sys::window() else {
@@ -87,9 +93,14 @@ pub(super) fn ReaderTopbarAndConfirm(
         });
     });
 
+    // The offer sets this again. A document without files has no offer.
+    Effect::new(move || {
+        confirming_archive.track();
+        also.set(Vec::new());
+    });
+
     let execute_archive_toggle = move |reason: Option<myctx_types::AuditReason>| {
         if is_editing.get_untracked()
-            || secret_dirty.get_untracked()
             || upload_busy.get_untracked()
             || lifecycle_busy.get_untracked()
         {
@@ -114,7 +125,8 @@ pub(super) fn ReaderTopbarAndConfirm(
         };
         let is_archived = doc.archived_at.is_some();
         let req = ContentDocumentMutationRequest {
-            expected_version: doc.version,
+            expected_revision: doc.revision,
+            also: as_shown(also),
             reason,
         };
         set_lifecycle_busy.set(true);
@@ -149,10 +161,14 @@ pub(super) fn ReaderTopbarAndConfirm(
                     let _ = on_reload_doc.try_run(());
                 }
                 Err(err) => {
+                    let out_of_date = err.is_out_of_date();
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
                         let _ = on_flash.try_run(FlashMessage::err(err.message));
+                        if out_of_date {
+                            let _ = on_reload_doc.try_run(());
+                        }
                     }
                 }
             }
@@ -230,38 +246,6 @@ pub(super) fn ReaderTopbarAndConfirm(
                                     (count > 0).then(|| view! { <span>{count}</span> })
                                 }}
                             </button>
-
-                            <Show when=move || {
-                                doc_state
-                                    .get()
-                                    .and_then(Result::ok)
-                                    .is_some_and(|d| d.can_manage_secret || d.can_reveal_secret)
-                            }>
-                                <button
-                                    type="button"
-                                    class="topbar-view-btn"
-                                    class:topbar-view-btn-active=move || active_panel.get() == DocPanel::Secret
-                                    aria-label=move || {
-                                        if active_panel.get() == DocPanel::Secret {
-                                            "Back to document"
-                                        } else {
-                                            "Vault secret"
-                                        }
-                                    }
-                                    aria-pressed=move || if active_panel.get() == DocPanel::Secret { "true" } else { "false" }
-                                    title="Vault secret"
-                                    on:click=move |_| {
-                                        let next = if active_panel.get_untracked() == DocPanel::Secret {
-                                            DocPanel::Reader
-                                        } else {
-                                            DocPanel::Secret
-                                        };
-                                        let _ = on_open_panel.try_run(next);
-                                    }
-                                >
-                                    <Icon name=IconName::Lock size=IconSize::Sm />
-                                </button>
-                            </Show>
 
                             <button
                                 type="button"
@@ -390,7 +374,6 @@ pub(super) fn ReaderTopbarAndConfirm(
                                 disabled=move || {
                                     lifecycle_busy.get()
                                         || is_editing.get()
-                                        || secret_dirty.get()
                                         || upload_busy.get()
                                 }
                                 on:click=move |_| set_confirming_archive.update(|v| *v = !*v)
@@ -402,6 +385,29 @@ pub(super) fn ReaderTopbarAndConfirm(
                                         view! { <Icon name=IconName::Archive size=IconSize::Sm /> }.into_any()
                                     }
                                 }}
+                            </button>
+                            <button
+                                type="button"
+                                class="rail-icon-btn"
+                                aria-label="Delete document"
+                                title="Delete document"
+                                disabled=move || {
+                                    lifecycle_busy.get()
+                                        || is_editing.get()
+                                        || upload_busy.get()
+                                }
+                                on:click=move |_| {
+                                    set_confirming_archive.set(false);
+                                    deleting.set(doc_state.get_untracked().and_then(Result::ok).map(|d| RecordToDelete {
+                                        id: d.id,
+                                        kind: RecordKind::Document,
+                                        title: d.title,
+                                        revision: d.revision,
+                                        on_documents: Vec::new(),
+                                    }));
+                                }
+                            >
+                                <Icon name=IconName::Trash size=IconSize::Sm />
                             </button>
                         </Show>
                     </Show>
@@ -461,24 +467,6 @@ pub(super) fn ReaderTopbarAndConfirm(
                         })
                     }}
                 </button>
-                <Show when=move || {
-                    doc_state
-                        .get()
-                        .and_then(Result::ok)
-                        .is_some_and(|d| d.can_manage_secret || d.can_reveal_secret)
-                }>
-                    <button
-                        type="button"
-                        class="reader-mobile-tab"
-                        class:reader-mobile-tab-active=move || active_panel.get() == DocPanel::Secret
-                        on:click=move |_| {
-                            let _ = on_open_panel.try_run(DocPanel::Secret);
-                        }
-                    >
-                        <Icon name=IconName::Lock size=IconSize::Sm />
-                        <span>"Secret"</span>
-                    </button>
-                </Show>
                 <button
                     type="button"
                     class="reader-mobile-tab tabular"
@@ -576,6 +564,22 @@ pub(super) fn ReaderTopbarAndConfirm(
                             prop:value=move || archive_reason.get()
                             on:input=move |ev| set_archive_reason.set(event_target_value(&ev))
                         />
+                        {move || {
+                            let doc = doc_state.get_untracked().and_then(Result::ok)?;
+                            let archived = doc.archived_at.is_some();
+                            (!doc.files.is_empty()).then(|| view! {
+                                <div class="reader-confirm-files">
+                                    <AlsoFiles
+                                        api_store=api_store
+                                        document_id=id
+                                        legend=if archived { "Restore its files too" } else { "Archive its files too" }
+                                        keep=if archived { |found| found.archived } else { |found| !found.archived }
+                                        also=also
+                                        on_auth_err=on_auth_err
+                                    />
+                                </div>
+                            })
+                        }}
                         <div class="reader-confirm-actions">
                             <button
                                 type="button"

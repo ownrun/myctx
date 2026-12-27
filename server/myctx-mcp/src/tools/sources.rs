@@ -12,7 +12,8 @@ use myctx_sources::{
     SourceDraft, SourcesHandle, SyncAuditContext, validate_and_normalize_base_url,
 };
 use myctx_types::{
-    AuditReason, AuthScope, DocumentTitle, ImapFolder, MAX_QUERY_CHARS, SourceName, SpaceName, Tag,
+    AuditReason, AuthScope, DocumentTitle, ImapFolder, MAX_QUERY_CHARS, RecordPrefix, SourceName,
+    SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
@@ -517,6 +518,7 @@ pub async fn import_source_document(
     let reason = AuditReason::try_new(input.reason)?;
     let options = ImportOptions {
         space,
+        prefix: RecordPrefix::default(),
         title,
         tags,
         link,
@@ -582,7 +584,8 @@ pub async fn import_source_document(
                     external_key: outcome.external_key,
                     external_uri: None,
                     pdf_saved: None,
-                    attachments_saved: outcome.attachments_saved,
+                    file_ids: outcome.file_ids,
+                    attachments_not_allowed: outcome.attachments_not_allowed,
                     link_added: outcome.link_added,
                     messages_imported: Some(outcome.messages_imported),
                 })
@@ -631,7 +634,8 @@ pub async fn import_source_document(
                     external_key: outcome.external_key,
                     external_uri: None,
                     pdf_saved: None,
-                    attachments_saved: outcome.attachments_saved,
+                    file_ids: outcome.file_ids,
+                    attachments_not_allowed: outcome.attachments_not_allowed,
                     link_added: outcome.link_added,
                     messages_imported: None,
                 })
@@ -679,7 +683,8 @@ pub async fn import_source_document(
                 external_key: outcome.external_key,
                 external_uri: Some(outcome.external_uri),
                 pdf_saved: Some(outcome.pdf_saved),
-                attachments_saved: outcome.attachments_saved,
+                file_ids: outcome.file_ids,
+                attachments_not_allowed: outcome.attachments_not_allowed,
                 link_added: outcome.link_added,
                 messages_imported: None,
             })
@@ -950,6 +955,7 @@ async fn manage_source_sync(
     }
 
     require_sync_scopes(auth, &src.config)?;
+    enabled.sync.check_may_sync(auth, &src.config).await?;
     let outcome = enabled
         .sync
         .sync_source_record_with_audit(
@@ -1043,6 +1049,7 @@ async fn manage_source_update(
     let starts_sync = parsed_sync_mode == Some(SyncMode::Auto) || input.enabled == Some(true);
     if starts_sync && new_enabled && new_config.sync_mode() == SyncMode::Auto {
         require_sync_scopes(auth, &new_config)?;
+        enabled.sync.check_may_sync(auth, &new_config).await?;
     }
 
     let cred_update = match &src.config {

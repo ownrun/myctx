@@ -69,7 +69,7 @@ pub async fn on_demand_email(
     assert_eq!(manual_src_summary["imported_count"], 0);
 
     let documents_before_search: i64 =
-        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.documents")
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.records")
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
 
@@ -168,7 +168,7 @@ pub async fn on_demand_email(
     assert_eq!(email_atts[0]["importable"], true);
 
     let documents_after_preview: i64 =
-        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.documents")
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.records")
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
     assert_eq!(
@@ -197,7 +197,7 @@ pub async fn on_demand_email(
     assert_eq!(imp1["kind"], "imap");
     assert_eq!(imp1["outcome"], "created");
     assert_eq!(imp1["space"], env.alice_space);
-    assert_eq!(imp1["attachments_saved"], 1);
+    assert_eq!(json_arr(&imp1, "file_ids")?.len(), 1);
     assert_eq!(imp1["link_added"], true);
     let imported_email_document_id = json_str(&imp1, "document_id")?.to_string();
 
@@ -249,16 +249,13 @@ pub async fn on_demand_email(
             .starts_with("thread:")
     );
 
-    // A reply imports the thread again. The attachment that became secret must not come back
+    // A reply imports the thread again. The attachment that became sensitive must not come back
     // as an ordinary file, which any assistant could open.
     let thread_id = json_str(&imp_thread, "document_id")?;
-    let thread_url = format!("/api/content/documents/{thread_id}");
+    let thread_url = format!("/api/content/records/{thread_id}");
     let detail = alice_web.get_json(&thread_url).await?;
     let receipt = json_str(&json_arr(&detail, "files")?[0], "id")?.to_string();
-    let protection = format!("/api/content/files/{receipt}/protection");
-    alice_web
-        .put_status(&protection, json!({"is_secret":true}), StatusCode::OK)
-        .await?;
+    alice_web.set_sensitive(&receipt, true).await?;
     let reply = env
         .tool_ok(
             alice_jwt,
@@ -275,90 +272,14 @@ pub async fn on_demand_email(
         )
         .await?;
     assert_eq!(reply["document_id"], thread_id);
-    assert_eq!(reply["attachments_saved"], 0);
+    assert_eq!(json_arr(&reply, "file_ids")?.len(), 0);
     let detail = alice_web.get_json(&thread_url).await?;
     assert!(json_str(&detail, "body")?.contains("REPLY-204"));
     let files = json_arr(&detail, "files")?;
     assert_eq!(files.len(), 1);
     assert_eq!(files[0]["id"], receipt);
-    assert_eq!(files[0]["is_secret"], true);
-    alice_web
-        .put_status(&protection, json!({"is_secret":false}), StatusCode::OK)
-        .await?;
-
-    // 13.3c Importer-format keys belong to the source owner. The key is unused in both spaces,
-    // so the relabel cannot fail on the unique index and the upsert cannot overwrite the thread.
-    let fresh_thread_key = format!(
-        "thread:{}:0123456789abcdef01234567",
-        Uuid::parse_str(&manual_source_id)?.simple()
-    );
-    let bob_note = env
-        .tool_ok(
-            bob_jwt,
-            "save_document",
-            json!({ "title": "Flow 13 Relabel Target", "body": "plain", "reason": "relabel target" }),
-        )
-        .await?;
-    let relabel_err = env
-        .tool_err(
-            bob_jwt,
-            "save_document",
-            json!({
-                "id": bob_note["id"],
-                "expected_version": 1,
-                "external_key": fresh_thread_key,
-                "reason": "non-owner must not set an importer key"
-            }),
-            "INVALID_INPUT",
-        )
-        .await?;
-    assert!(json_str(&relabel_err["error"], "message")?.contains("reserved"));
-    let owner_keyed = env
-        .tool_ok(
-            alice_jwt,
-            "save_document",
-            json!({
-                "title": "Flow 13 Owner Key",
-                "body": "plain",
-                "external_key": fresh_thread_key,
-                "reason": "source owner may set an importer key"
-            }),
-        )
-        .await?;
-    assert_eq!(owner_keyed["outcome"], "created");
-    // Import keys stay on the document, so an archived one cannot come back beside its replacement.
-    let archived = env
-        .tool_ok(
-            alice_jwt,
-            "manage_document",
-            json!({ "action": "archive", "id": owner_keyed["id"], "expected_version": 1, "reason": "replace" }),
-        )
-        .await?;
-    let mut again = json!({
-        "title": "Flow 13 Replacement",
-        "external_key": fresh_thread_key,
-        "reason": "same importer key"
-    });
-    let replacement = env
-        .tool_ok(alice_jwt, "save_document", again.clone())
-        .await?;
-    assert_eq!(replacement["outcome"], "created");
-    env.tool_err(
-        alice_jwt,
-        "manage_document",
-        json!({
-            "action": "restore",
-            "id": owner_keyed["id"],
-            "expected_version": archived["version"],
-            "reason": "importer key is taken"
-        }),
-        "EXTERNAL_KEY_CONFLICT",
-    )
-    .await?;
-    again["body"] = json!("upserted");
-    let upserted = env.tool_ok(alice_jwt, "save_document", again).await?;
-    assert_eq!(upserted["id"], replacement["id"]);
-    assert_eq!(upserted["outcome"], "updated");
+    assert_eq!(files[0]["sensitive"], true);
+    alice_web.set_sensitive(&receipt, false).await?;
 
     // 13.4 Idempotent re-import
     let searched2 = env
@@ -393,7 +314,7 @@ pub async fn on_demand_email(
         .await?;
     assert_eq!(imp2["outcome"], "existing");
     assert_eq!(imp2["document_id"], imported_email_document_id);
-    assert_eq!(imp2["attachments_saved"], 0);
+    assert_eq!(json_arr(&imp2, "file_ids")?.len(), 0);
     assert_eq!(imp2["link_added"], true);
 
     let imp_got2 = env
@@ -417,7 +338,7 @@ pub async fn on_demand_email(
         json!({
             "action": "archive",
             "id": imported_email_document_id,
-            "expected_version": 1,
+            "expected_revision": 1,
             "reason": "archive imported email"
         }),
     )
@@ -447,7 +368,7 @@ pub async fn on_demand_email(
         .await?;
     assert_eq!(imp_arch["outcome"], "archived_skip");
     assert_eq!(imp_arch["document_id"], imported_email_document_id);
-    assert_eq!(imp_arch["attachments_saved"], 0);
+    assert_eq!(json_arr(&imp_arch, "file_ids")?.len(), 0);
 
     // 13.6 UIDVALIDITY mismatch returns clean conflict error
     let bad_uv_get = env
@@ -695,7 +616,7 @@ pub async fn on_demand_email(
         .await?;
     assert_eq!(reference["outcome"], "created");
     assert_eq!(reference["pdf_saved"], false);
-    assert_eq!(reference["attachments_saved"], 1);
+    assert_eq!(json_arr(&reference, "file_ids")?.len(), 1);
     env.tool_ok(
         alice_jwt,
         "manage_source",
@@ -876,7 +797,7 @@ pub async fn on_demand_email(
 
     // Alice search + preview via Console HTTP -> 200 and ZERO DB writes
     let documents_before_http_preview: i64 =
-        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.documents")
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.records")
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
 
@@ -916,12 +837,12 @@ pub async fn on_demand_email(
     );
 
     let documents_after_http_preview: i64 =
-        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.documents")
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.records")
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
     assert_eq!(
         documents_after_http_preview, documents_before_http_preview,
-        "Console HTTP search + preview must perform ZERO context.documents writes"
+        "Console HTTP search + preview must perform ZERO context.records writes"
     );
 
     // Unified Live Email Feed + TTL Cache + Persistent Hash-Only Dismiss/Undismiss Triage
@@ -1266,7 +1187,7 @@ pub async fn on_demand_email(
             let got = env
                 .tool_ok(&jwt, "get_document", json!({ "id": id }))
                 .await?;
-            Ok::<_, anyhow::Error>((json_str(&got, "body")?.to_string(), got["version"].clone()))
+            Ok::<_, anyhow::Error>((json_str(&got, "body")?.to_string(), got["revision"].clone()))
         }
     };
 
@@ -1303,11 +1224,14 @@ pub async fn on_demand_email(
     assert_eq!(thread_body(alice_jwt).await?, before);
 
     // An import that waits for someone's edit must not overwrite it.
-    let mut edit = env.ephemeral_admin_pool.begin().await?;
-    sqlx::query("UPDATE context.documents SET body = body || ' EDITED' WHERE id = $1::uuid")
-        .bind(&thread_id)
-        .execute(&mut *edit)
-        .await?;
+    let mut edit = env.begin_user_tx(env.alice_id).await?;
+    sqlx::query(
+        "SELECT context.save_record(id, revision, starts_on, ends_on, p_body => body || ' EDITED')
+         FROM context.active_documents WHERE id = $1::uuid",
+    )
+    .bind(&thread_id)
+    .execute(&mut *edit)
+    .await?;
     let commit_once_blocked = async {
         while !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT FROM pg_stat_activity
@@ -1329,7 +1253,7 @@ pub async fn on_demand_email(
                     "thread_messages": thread_msgs(&[202, 203, 204, 205]),
                     "reason": "add a reply while the record is edited"
                 }),
-                "EXTERNAL_KEY_CONFLICT",
+                "VERSION_CONFLICT",
             )
         )
     })
@@ -1350,7 +1274,7 @@ pub async fn on_demand_email(
         }),
     )
     .await?;
-    let (_, version_before) = thread_body(alice_jwt).await?;
+    let (_, revision_before) = thread_body(alice_jwt).await?;
     let refused = env
         .tool_err(
             alice_jwt,
@@ -1364,9 +1288,9 @@ pub async fn on_demand_email(
         )
         .await?;
     assert!(json_str(&refused["error"], "message")?.contains("Confirm with the user"));
-    let (bob_body, version_after) = thread_body(bob_jwt).await?;
+    let (bob_body, revision_after) = thread_body(bob_jwt).await?;
     assert!(!bob_body.contains("PRIVATE-REPLY-205"));
-    assert_eq!(version_after, version_before);
+    assert_eq!(revision_after, revision_before);
 
     env.tool_ok(
         alice_jwt,
@@ -1379,14 +1303,14 @@ pub async fn on_demand_email(
         }),
     )
     .await?;
-    let (_, version_unshared) = thread_body(alice_jwt).await?;
+    let (_, revision_unshared) = thread_body(alice_jwt).await?;
     env.tool_ok(
         alice_jwt,
         "manage_document",
         json!({
             "action": "move_space",
             "id": thread_id,
-            "expected_version": version_unshared,
+            "expected_revision": revision_unshared,
             "target_space": "family",
             "reason": "keep the thread in the family circle"
         }),
@@ -1417,7 +1341,7 @@ pub async fn on_demand_email(
         )
         .await?;
     assert_eq!(merged_family["outcome"], "existing");
-    let (bob_body, version_family) = thread_body(bob_jwt).await?;
+    let (bob_body, revision_family) = thread_body(bob_jwt).await?;
     assert!(bob_body.contains("PRIVATE-REPLY-205"));
 
     // Restore the thread to Alice's space for later flows.
@@ -1427,7 +1351,7 @@ pub async fn on_demand_email(
         json!({
             "action": "move_space",
             "id": thread_id,
-            "expected_version": version_family,
+            "expected_revision": revision_family,
             "target_space": env.alice_space,
             "reason": "restore the thread for later flows"
         }),
@@ -1438,12 +1362,7 @@ pub async fn on_demand_email(
 }
 
 /// Web Content Archive/Restore/Bulk-Archive + MCP Bulk Archive & Restore
-pub async fn archive_restore(
-    env: &TestServer,
-    alice_jwt: &str,
-    bob_jwt: &str,
-    kid_jwt: &str,
-) -> Result<()> {
+pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -> Result<()> {
     let alice = env.alice_web().await?;
     let bob = env.bob_web().await?;
 
@@ -1476,22 +1395,22 @@ pub async fn archive_restore(
     .await?;
 
     // 14.1 Web Content API CSRF & Origin guards -> 403
-    let arch_path = format!("/api/content/documents/{web_document_id}/archive");
-    let restore_path = format!("/api/content/documents/{web_document_id}/restore");
+    let arch_path = format!("/api/content/records/{web_document_id}/archive");
+    let restore_path = format!("/api/content/records/{web_document_id}/restore");
     for (path, csrf, body) in [
         (
             arch_path.as_str(),
             Some("forged-csrf-token"),
-            json!({ "expected_version": 1 }),
+            json!({ "expected_revision": 1 }),
         ),
-        (arch_path.as_str(), None, json!({ "expected_version": 1 })),
+        (arch_path.as_str(), None, json!({ "expected_revision": 1 })),
         (
             restore_path.as_str(),
             Some("forged-csrf-token"),
-            json!({ "expected_version": 1 }),
+            json!({ "expected_revision": 1 }),
         ),
         (
-            "/api/content/documents/bulk-archive",
+            "/api/content/records/bulk-archive",
             Some("forged-csrf-token"),
             json!({ "ids": [web_document_id] }),
         ),
@@ -1505,7 +1424,7 @@ pub async fn archive_restore(
     }
     assert_eq!(
         alice
-            .post_bad_origin(&arch_path, json!({ "expected_version": 1 }))
+            .post_bad_origin(&arch_path, json!({ "expected_revision": 1 }))
             .await?
             .status(),
         StatusCode::FORBIDDEN
@@ -1514,7 +1433,7 @@ pub async fn archive_restore(
     // 14.2 Web Content API archive & restore
     bob.post_status(
         &arch_path,
-        json!({ "expected_version": 1 }),
+        json!({ "expected_revision": 1 }),
         StatusCode::FORBIDDEN,
     )
     .await?;
@@ -1533,7 +1452,7 @@ pub async fn archive_restore(
     .await?;
     bob.post_status(
         &arch_path,
-        json!({ "expected_version": 1 }),
+        json!({ "expected_revision": 1 }),
         StatusCode::FORBIDDEN,
     )
     .await?;
@@ -1541,7 +1460,7 @@ pub async fn archive_restore(
     alice
         .post_status(
             &arch_path,
-            json!({ "expected_version": 99 }),
+            json!({ "expected_revision": 99 }),
             StatusCode::CONFLICT,
         )
         .await?;
@@ -1549,27 +1468,31 @@ pub async fn archive_restore(
     let arch_json = alice
         .post_json(
             &arch_path,
-            json!({ "expected_version": 1, "reason": "web archive test" }),
+            json!({ "expected_revision": 1, "reason": "web archive test" }),
             StatusCode::OK,
         )
         .await?;
     assert_eq!(arch_json["id"], web_document_id);
     assert_eq!(arch_json["changed"], true);
     assert!(arch_json["archived_at"].is_string());
-    let web_archived_ver = arch_json["version"]
+    let web_archived_revision = arch_json["revision"]
         .as_i64()
-        .context("missing version on arch_json")?;
+        .context("missing revision on arch_json")?;
 
     assert_eq!(
         alice
-            .post_json(&arch_path, json!({ "expected_version": 1 }), StatusCode::OK)
+            .post_json(
+                &arch_path,
+                json!({ "expected_revision": 1 }),
+                StatusCode::OK
+            )
             .await?["changed"],
         false
     );
 
     bob.post_status(
         &restore_path,
-        json!({ "expected_version": web_archived_ver }),
+        json!({ "expected_revision": web_archived_revision }),
         StatusCode::FORBIDDEN,
     )
     .await?;
@@ -1587,7 +1510,7 @@ pub async fn archive_restore(
     .await?;
     bob.post_status(
         &restore_path,
-        json!({ "expected_version": web_archived_ver }),
+        json!({ "expected_revision": web_archived_revision }),
         StatusCode::FORBIDDEN,
     )
     .await?;
@@ -1595,7 +1518,7 @@ pub async fn archive_restore(
     alice
         .post_status(
             &restore_path,
-            json!({ "expected_version": 99 }),
+            json!({ "expected_revision": 99 }),
             StatusCode::CONFLICT,
         )
         .await?;
@@ -1618,7 +1541,7 @@ pub async fn archive_restore(
     let res_json = alice
         .post_json(
             &restore_path,
-            json!({ "expected_version": web_archived_ver, "reason": "web restore test" }),
+            json!({ "expected_revision": web_archived_revision, "reason": "web restore test" }),
             StatusCode::OK,
         )
         .await?;
@@ -1637,7 +1560,7 @@ pub async fn archive_restore(
     env.tool_ok(
         alice_jwt,
         "manage_document",
-        json!({ "action": "archive", "id": dup_web_id, "expected_version": 1, "reason": "seed bulk archive" }),
+        json!({ "action": "archive", "id": dup_web_id, "expected_revision": 1, "reason": "seed bulk archive" }),
     )
     .await?;
 
@@ -1645,14 +1568,14 @@ pub async fn archive_restore(
         alice
             .post_json(
                 &restore_path,
-                json!({ "expected_version": web_archived_ver }),
+                json!({ "expected_revision": web_archived_revision }),
                 StatusCode::OK,
             )
             .await?["changed"],
         false
     );
 
-    // 14.3 Web Content API `POST /api/content/documents/bulk-archive` (zero existence oracle)
+    // 14.3 Web Content API `POST /api/content/records/bulk-archive` (zero existence oracle)
     let bulk_a_id = json_str(
         &env.tool_ok(
             alice_jwt,
@@ -1710,7 +1633,7 @@ pub async fn archive_restore(
 
     let wb = alice
         .post_json(
-            "/api/content/documents/bulk-archive",
+            "/api/content/records/bulk-archive",
             json!({
                 "ids": [
                     bulk_a_id,
@@ -1784,6 +1707,7 @@ pub async fn archive_restore(
     assert_eq!(json_arr(&mcp_bulk, "archived_ids")?.len(), 2);
     assert_eq!(mcp_bulk["already_archived_ids"], json!([bulk_a_id]));
     assert_eq!(json_arr(&mcp_bulk, "skipped_ids")?.len(), 2);
+    assert!(json_str(&mcp_bulk, "skipped_reason")?.contains("sensitive"));
 
     // 14.5 MCP `manage_document(restore)` (document mode) + 14.6 (file mode)
     let mcp_res_id = json_str(
@@ -1837,7 +1761,7 @@ pub async fn archive_restore(
                 "document_id": mcp_res_id,
                 "filename": "f14-scan.pdf",
                 "content_base64": B64_STD.encode(f14_pdf),
-                "reason": "attach pdf for restore_document(file_id)"
+                "reason": "attach pdf for the restore of a file"
             }),
         )
         .await?,
@@ -1852,14 +1776,14 @@ pub async fn archive_restore(
             json!({
                 "action": "archive",
                 "id": mcp_res_id,
-                "expected_version": 1,
+                "expected_revision": 1,
                 "reason": "archive for restore test"
             }),
         )
         .await?;
-    let mcp_arch_ver = mcp_arch_res["version"]
+    let mcp_arch_revision = mcp_arch_res["revision"]
         .as_i64()
-        .context("missing version on mcp_arch_res")?;
+        .context("missing revision on mcp_arch_res")?;
 
     env.tool_err(
         bob_jwt,
@@ -1867,7 +1791,7 @@ pub async fn archive_restore(
         json!({
             "action": "restore",
             "id": mcp_res_id,
-            "expected_version": mcp_arch_ver,
+            "expected_revision": mcp_arch_revision,
             "reason": "non-owner cannot restore"
         }),
         "OWNER_ACCESS_REQUIRED",
@@ -1892,7 +1816,7 @@ pub async fn archive_restore(
         json!({
             "action": "restore",
             "id": mcp_res_id,
-            "expected_version": mcp_arch_ver,
+            "expected_revision": mcp_arch_revision,
             "reason": "readonly non-owner cannot restore"
         }),
         "OWNER_ACCESS_REQUIRED",
@@ -1905,7 +1829,7 @@ pub async fn archive_restore(
         json!({
             "action": "restore",
             "id": mcp_res_id,
-            "expected_version": 99,
+            "expected_revision": 99,
             "reason": "stale version"
         }),
         "VERSION_CONFLICT",
@@ -1916,18 +1840,12 @@ pub async fn archive_restore(
     env.tool_ok(
         alice_jwt,
         "manage_document",
-        json!({ "action": "archive", "file_id": f14_file_id, "reason": "archive file before restore checks" }),
-    )
-    .await?;
-    env.tool_err(
-        alice_jwt,
-        "manage_document",
         json!({
-            "action": "restore",
-            "file_id": f14_file_id,
-            "reason": "cannot restore file on archived parent document"
+            "action": "archive",
+            "id": f14_file_id,
+            "expected_revision": 1,
+            "reason": "archive file before restore checks"
         }),
-        "DOCUMENT_ARCHIVED",
     )
     .await?;
 
@@ -1938,12 +1856,11 @@ pub async fn archive_restore(
             json!({
                 "action": "restore",
                 "id": mcp_res_id,
-                "expected_version": mcp_arch_ver,
+                "expected_revision": mcp_arch_revision,
                 "reason": "restore mcp_res_document"
             }),
         )
         .await?;
-    assert_eq!(restored_document["target"], "document");
     assert_eq!(restored_document["archived"], false);
     assert_eq!(restored_document["changed"], true);
 
@@ -1954,7 +1871,7 @@ pub async fn archive_restore(
             json!({
                 "action": "restore",
                 "id": mcp_res_id,
-                "expected_version": mcp_arch_ver,
+                "expected_revision": mcp_arch_revision,
                 "reason": "idempotent restore"
             }),
         )
@@ -1962,28 +1879,36 @@ pub async fn archive_restore(
     assert_eq!(restored_document_idem["archived"], false);
     assert_eq!(restored_document_idem["changed"], false);
 
+    // The file stays archived. Its document was shared with Bob, the file was not.
+    let restore_file = json!({
+        "action": "restore",
+        "id": f14_file_id,
+        "expected_revision": 2,
+        "reason": "restore archived file"
+    });
     env.tool_err(
         bob_jwt,
         "manage_document",
-        json!({
-            "action": "restore",
-            "file_id": f14_file_id,
-            "reason": "readonly cannot restore file"
-        }),
-        "WRITE_ACCESS_DENIED",
+        restore_file.clone(),
+        "NOT_FOUND",
     )
     .await?;
-    env.tool_err(
-        kid_jwt,
-        "manage_document",
-        json!({
-            "action": "restore",
-            "file_id": f14_file_id,
-            "reason": "non-vault scope cannot restore file"
-        }),
-        "INSUFFICIENT_SCOPE",
-    )
-    .await?;
+    let no_vault = env.mint_jwt_with_scopes(
+        "rauthy-sub-alice",
+        "context:read context:write sharing:write",
+    )?;
+    let refused = env
+        .tool_err(
+            &no_vault,
+            "manage_document",
+            restore_file.clone(),
+            "INSUFFICIENT_SCOPE",
+        )
+        .await?;
+    assert_eq!(
+        refused["error"]["details"]["required_scopes"],
+        json!(["vault:write"])
+    );
 
     // A document can have two files with the same contents, in any store.
     env.tool_ok(
@@ -1999,30 +1924,13 @@ pub async fn archive_restore(
     .await?;
 
     let file_restored = env
-        .tool_ok(
-            alice_jwt,
-            "manage_document",
-            json!({
-                "action": "restore",
-                "file_id": f14_file_id,
-                "reason": "restore archived file"
-            }),
-        )
+        .tool_ok(alice_jwt, "manage_document", restore_file.clone())
         .await?;
-    assert_eq!(file_restored["target"], "file");
     assert_eq!(file_restored["archived"], false);
     assert_eq!(file_restored["changed"], true);
 
     let file_restored_idem = env
-        .tool_ok(
-            alice_jwt,
-            "manage_document",
-            json!({
-                "action": "restore",
-                "file_id": f14_file_id,
-                "reason": "idempotent file restore"
-            }),
-        )
+        .tool_ok(alice_jwt, "manage_document", restore_file)
         .await?;
     assert_eq!(file_restored_idem["archived"], false);
     assert_eq!(file_restored_idem["changed"], false);

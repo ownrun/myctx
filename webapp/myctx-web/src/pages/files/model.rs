@@ -1,22 +1,71 @@
-use myctx_wire::auth::UploadCapabilitiesView;
+use myctx_types::{RecordPrefix, SpaceName};
+use myctx_wire::content::FilesQuery;
 
+use crate::routes::{ConsoleRoute, FileKindFilter, FileShow};
 use crate::ui::format_bytes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum UploadTargetMode {
-    PrivateDoc,
-    AttachToDoc,
+    Alone,
+    Attach,
 }
 
-pub(super) fn can_upload_any(can_access_vault: bool, uploads: &UploadCapabilitiesView) -> bool {
-    can_access_vault && (uploads.single_shot_enabled || uploads.multipart_enabled)
+/// What the list of files shows, as in the address.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FilesFilter {
+    pub kind: FileKindFilter,
+    pub space: Option<SpaceName>,
+    pub prefix: Option<RecordPrefix>,
+    pub show: FileShow,
+    pub query: Option<String>,
 }
 
-pub(super) fn initial_upload_target_mode(uploads: &UploadCapabilitiesView) -> UploadTargetMode {
-    if uploads.single_shot_enabled {
-        UploadTargetMode::PrivateDoc
-    } else {
-        UploadTargetMode::AttachToDoc
+impl FilesFilter {
+    pub fn from_route(route: ConsoleRoute) -> Self {
+        match route {
+            ConsoleRoute::Files {
+                kind,
+                space,
+                prefix,
+                show,
+                query,
+            } => Self {
+                kind,
+                space,
+                prefix,
+                show,
+                query,
+            },
+            _ => Self::default(),
+        }
+    }
+
+    pub fn into_route(self) -> ConsoleRoute {
+        ConsoleRoute::Files {
+            kind: self.kind,
+            space: self.space,
+            prefix: self.prefix,
+            show: self.show,
+            query: self.query,
+        }
+    }
+
+    pub fn into_request(self, before: Option<String>) -> FilesQuery {
+        FilesQuery {
+            q: self.query,
+            kind: self.kind.0,
+            space: self.space,
+            prefix: self.prefix,
+            attached: (self.show == FileShow::Unattached).then_some(false),
+            sensitive: (self.show == FileShow::Sensitive).then_some(true),
+            archived: (self.show == FileShow::Archived).then_some(true),
+            before,
+            ..FilesQuery::default()
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
     }
 }
 

@@ -1,60 +1,18 @@
 use std::sync::Arc;
 
-use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_files::DownloadCap;
 use myctx_files::download::find_contents;
-use myctx_types::{BlobRef, FileUuid};
+use myctx_types::VersionUuid;
 
 use super::FilesState;
 use crate::error::HttpError;
 use crate::files::download::{Download, ManagedBlob};
 use crate::files::headers::build_content_disposition;
-
-/// Only explicit POST may consume this URL. Never serve previews or ranges.
-pub async fn post_secret_download(
-    State(state): State<Arc<FilesState>>,
-    Path(tok): Path<String>,
-) -> Response {
-    secret_download(&state, &tok)
-        .await
-        .unwrap_or_else(HttpError::into_response)
-}
-
-async fn secret_download(state: &FilesState, tok: &str) -> Result<Response, AppError> {
-    let file = state.redeem_secret_download(tok).await?;
-    let filename = file.filename.as_str();
-    let mime = file.mime_type.as_str();
-    if let Some(data) = file.data {
-        let len = data.len() as u64;
-        let mut resp = Body::from(data).into_response();
-        apply_file_download_headers(resp.headers_mut(), filename, mime, len, false);
-        return Ok(resp);
-    }
-    let blob = file
-        .uri
-        .as_deref()
-        .and_then(BlobRef::parse_uri)
-        .ok_or_else(|| AppError::NotFound("Secret file unavailable.".into()))?;
-    let blob = ManagedBlob::new(state.blobs.as_ref(), &blob, file.size_bytes, &file.checksum);
-    let headers = HeaderMap::new();
-    let request = Download::reserved(file.slot, &headers, false);
-    let mut resp = gateway_download(
-        blob,
-        request,
-        filename,
-        mime,
-        file.file_id,
-        file.db_role.as_str(),
-    )
-    .await;
-    resp.headers_mut().remove(header::ACCEPT_RANGES);
-    Ok(resp)
-}
 
 /// `GET`/`HEAD /f/raw`: programs send the link token in `Authorization`, so it never
 /// enters a URL. A person opens `/f/{id}` in the console router instead.
@@ -96,29 +54,20 @@ async fn serve_link(
     req_headers: &HeaderMap,
     is_head: bool,
 ) -> Response {
-    // Re-enforce RLS at download time (reads metadata only on main pool)
-    let tx_ctx = TxContext::read_only(
+    // The link gives no right of its own. PostgreSQL decides again, also whether an approval is still in force.
+    let mut tx_ctx = TxContext::read_only(
         cap.user_id,
         cap.scopes.clone(),
         cap.actor.clone(),
         state.pools.default_statement_timeout(),
     );
+    tx_ctx.secret_client.clone_from(&cap.client);
     let file_id = cap.file_id;
-    let meta_res = state.download_metadata(&tx_ctx, file_id).await;
-    let file_meta = match meta_res {
-        Ok(Some(m)) => m,
-        // Never leak cross-space existence or privilege details on download
-        Ok(None) | Err(AppError::Tool { .. }) => {
-            return AppError::NotFound("File not found.".to_string()).into_response();
-        }
-        Err(err) => return err.into_response(),
-    };
-
     let contents = match find_contents(&state.pools, &state.blobs, &tx_ctx, file_id).await {
-        Ok(Some(contents)) => contents,
-        Ok(None) => {
-            return AppError::NotFound("File has no server-stored content.".to_string())
-                .into_response();
+        Ok(Some(contents)) if !contents.archived => contents,
+        // Never leak cross-space existence or privilege details on download
+        Ok(_) | Err(AppError::Tool { .. }) => {
+            return AppError::NotFound("File not found.".to_string()).into_response();
         }
         Err(err) => return err.into_response(),
     };
@@ -133,8 +82,8 @@ async fn serve_link(
     gateway_download(
         blob,
         request,
-        &file_meta.filename,
-        &file_meta.mime_type,
+        &contents.filename,
+        &contents.mime_type,
         file_id,
         cap.db_role.as_str(),
     )
@@ -146,7 +95,7 @@ pub async fn gateway_download(
     request: Download<'_>,
     filename: &str,
     mime_type: &str,
-    file_id: FileUuid,
+    file_id: VersionUuid,
     db_role: &str,
 ) -> Response {
     match blob

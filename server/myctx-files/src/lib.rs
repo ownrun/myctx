@@ -15,10 +15,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-pub use capability::{
-    ApprovedDownload, DownloadCap, FileLinks, MintUploadRequest, UploadCap, UploadLinkTarget,
-    UploadState,
-};
+pub use capability::{DownloadCap, FileLinks, MintUploadRequest, UploadCap, UploadState};
 pub use gc::{
     GC_GRACE_PERIOD, GcBlobsOptions, GcBlobsReport, GcStats, StoreGcReport,
     min_safe_gc_grace_period, run_gc_blobs, run_gc_blobs_with_options, sweep_unreferenced_blobs,
@@ -51,9 +48,8 @@ pub use security::{
 pub use state::{FilesState, LinkMultipartInput, ReservedUpload};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 pub use upload::{
-    CommitUploadParams, DirectUploadRequest, ReplaceMissingBehavior, UploadDestination,
-    UploadedFileResult, commit_staged_upload, commit_staged_upload_with_file_id,
-    store_direct_upload,
+    CommitUploadParams, DirectUploadRequest, PlaceRequest, UploadPlace, UploadedFileResult,
+    commit_staged_upload, store_direct_upload,
 };
 
 /// Holds capacity until the transfer finishes or is cancelled.

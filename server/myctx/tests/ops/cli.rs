@@ -6,10 +6,21 @@ use myctx_database_tests::{TestDatabase, exclusive, irreversible};
 use sqlx::Executor;
 
 fn cli(db: &TestDatabase, args: &[&str], error: Option<&str>) -> Result<String> {
+    cli_with(db, &[], args, error)
+}
+
+/// Run a command with settings in its environment. With `error`, it must fail and say that.
+pub fn cli_with(
+    db: &TestDatabase,
+    settings: &[(&str, &str)],
+    args: &[&str],
+    error: Option<&str>,
+) -> Result<String> {
     let result = Command::new(env!("CARGO_BIN_EXE_myctx"))
         .env_clear()
         .env("PATH", env::var_os("PATH").context("PATH")?)
         .env("DATABASE_URL", &db.owner_url)
+        .envs(settings.iter().copied())
         .args(args)
         .output()?;
     let output = format!(
@@ -69,9 +80,9 @@ async fn cli_lifecycle() -> Result<()> {
 
         // The rules are still the ones of this version, but someone changed a right by hand.
         db.admin
-            .execute("GRANT DELETE ON context.documents TO myctx_user")
+            .execute("GRANT DELETE ON context.records TO myctx_user")
             .await?;
-        check_failure("on context.documents instead of")?;
+        check_failure("on context.records instead of")?;
         run(&["db", "migrate"])?;
         run(&["db", "check"])?;
 
@@ -83,6 +94,7 @@ async fn cli_lifecycle() -> Result<()> {
         check_failure(other_version)?;
         [
             &["gc-blobs", "--all-stores"][..],
+            &["gc"],
             &["users", "list"],
             &["ownership", "orphans"],
             &["embeddings"],

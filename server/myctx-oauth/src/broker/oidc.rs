@@ -576,7 +576,7 @@ pub async fn verify_access_token_detailed(
     // Pending requests, retries and one-time grants always require this exact token.
     // Never turn an approval service outage into a bearer authentication
     // failure. Load the current deployment key, including after a restore.
-    let binding = if effective_scopes.can_request_secrets() {
+    let binding = if effective_scopes.can_ask() {
         match state.repo.approval_binding_key().await {
             Ok(key) => Hmac::<Sha256>::new_from_slice(&key).ok().map(|mut mac| {
                 mac.update(token.as_bytes());

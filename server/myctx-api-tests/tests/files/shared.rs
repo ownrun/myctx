@@ -4,7 +4,7 @@ use anyhow::Result;
 use http::StatusCode;
 use myctx_files::{GcBlobsOptions, run_gc_blobs_with_options};
 use myctx_test_support::fixtures::{TestServer, count_disk_blobs, json_uuid, sha256_hex};
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 const TICKET: &str = "Two seats to the coast";
@@ -69,8 +69,9 @@ pub async fn one_copy_serves_everyone(env: &TestServer) -> Result<()> {
     check_opens(env, &alice, first).await?;
 
     // Alice archives a file. The contents stay for the others and for a later restore.
-    let archive = |action: &str| json!({"action": action, "file_id": first, "reason": "test"});
-    env.tool_ok(&alice, "manage_document", archive("archive"))
+    let archive = |action: &str, revision: &Value| json!({"action": action, "id": first, "expected_revision": revision, "reason": "test"});
+    let archived = env
+        .tool_ok(&alice, "manage_document", archive("archive", &json!(1)))
         .await?;
     run_gc_blobs_with_options(
         &env.config,
@@ -86,7 +87,7 @@ pub async fn one_copy_serves_everyone(env: &TestServer) -> Result<()> {
     .await?;
     check_opens(env, &alice, second).await?;
     check_opens(env, &bob, bobs).await?;
-    env.tool_ok(&alice, "manage_document", archive("restore"))
-        .await?;
+    let restore = archive("restore", &archived["revision"]);
+    env.tool_ok(&alice, "manage_document", restore).await?;
     check_opens(env, &alice, first).await
 }

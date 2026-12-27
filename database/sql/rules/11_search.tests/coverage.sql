@@ -1,57 +1,48 @@
 -- OCR is searchable without inventing a physical page. Extracted PDF
 -- pages replace the import together with any vectors made from it.
 BEGIN;
+\ir ../../helpers/records.sql
 \ir ../../helpers/blob.sql
-\ir ../../helpers/search_targets.sql
+\ir ../../helpers/search_hits.sql
 INSERT INTO context.users (username) VALUES ('coverage_user');
 INSERT INTO context.embedding_users (user_id) VALUES (context.resolve_user_id('coverage_user'));
+CREATE FUNCTION pg_temp.chunk(file uuid, page integer, extractor integer, last integer) RETURNS void
+LANGUAGE sql AS $$
+  INSERT INTO context.record_chunks
+    (version_id,record_id,model,extractor,page_no,chunk_no,start_char,end_char,embedding)
+    VALUES(pg_temp.current_version(file),file,'compatible/v1/3/test',extractor,page,0,0,last,ARRAY[1,0,0]::real[])
+$$;
 DO $$
 DECLARE
   uid uuid := context.resolve_user_id('coverage_user');
-  doc uuid;
   file uuid;
-  digest text;
 BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',uid::text,true);
-  PERFORM set_config('myctx.actor','embedding-worker',true);
-  PERFORM set_config('myctx.reason','test search coverage',true);
   PERFORM set_config('myctx.scopes','console:full',true);
   IF context.embedding_access('coverage_user')<2 OR context.file_embedding_access('coverage_user')<>0 THEN
     RAISE EXCEPTION 'old enrollment changed coverage';
   END IF;
-  INSERT INTO context.documents(space,title) VALUES('coverage_user','Report') RETURNING id INTO doc;
-  digest := pg_temp.blob('sample');
-  file := vault.save_file(doc,'report.pdf','application/pdf',digest);
-  INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-    VALUES(file,digest,2,1,'frompaperless');
-  IF NOT EXISTS (SELECT FROM pg_temp.search_targets('frompaperless',true,1)
-      WHERE file_id=file AND page IS NULL AND excerpt='frompaperless') THEN
-    RAISE EXCEPTION 'incorrect OCR label';
+  file := pg_temp.file(context.add_record('document', 'coverage_user', 'Report'),
+    'report.pdf', 'application/pdf', pg_temp.blob('sample'));
+  PERFORM pg_temp.page(file, 1, 'frompaperless', 2);
+  IF NOT EXISTS (SELECT FROM pg_temp.hits('frompaperless')
+      WHERE id=file AND extractor=2 AND excerpt='frompaperless') THEN
+    RAISE EXCEPTION 'imported text is not marked';
   END IF;
   BEGIN
-    INSERT INTO context.target_embeddings
-      (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
-      VALUES(doc,'compatible/v1/3/test',file,'report.pdf',1,2,0,0,3,ARRAY[1,0,0]::real[]);
+    PERFORM pg_temp.chunk(file, 1, 2, 3);
     RAISE EXCEPTION 'legacy enrollment enabled file indexing';
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
   RESET ROLE;
   UPDATE context.embedding_users SET include_files=true WHERE user_id=uid;
   SET LOCAL ROLE myctx_user;
-  INSERT INTO context.target_embeddings
-    (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
-    VALUES(doc,'compatible/v1/3/test',file,'report.pdf',1,2,0,0,3,ARRAY[1,0,0]::real[]);
-  UPDATE vault.entries SET is_secret=true WHERE id = (SELECT entry_id FROM vault.file_versions WHERE id = file);
-  IF NOT EXISTS (SELECT FROM pg_temp.search_targets('frompaperless',true,1)
-      WHERE kind='secret_file' AND page IS NULL AND excerpt IS NULL) THEN
-    RAISE EXCEPTION 'incorrect protected OCR result';
-  END IF;
-  INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-    VALUES(file,digest,1,1,'first'),(file,digest,1,2,'second');
-  IF EXISTS (SELECT FROM pg_temp.search_targets('frompaperless',true,1))
-     OR EXISTS (SELECT FROM context.target_embeddings WHERE file_id=file)
-     OR NOT EXISTS (SELECT FROM pg_temp.search_targets('second',true,1) WHERE page=2) THEN
+  PERFORM pg_temp.chunk(file, 1, 2, 3);
+  PERFORM pg_temp.page(file, 1, 'first'), pg_temp.page(file, 2, 'second');
+  IF EXISTS (SELECT FROM pg_temp.hits('frompaperless'))
+     OR EXISTS (SELECT FROM context.record_chunks WHERE record_id=file)
+     OR NOT EXISTS (SELECT FROM pg_temp.hits('second') WHERE page=2 AND extractor=1) THEN
     RAISE EXCEPTION 'physical pages did not replace fallback';
   END IF;
 END;
@@ -61,8 +52,9 @@ ROLLBACK;
 -- File embeddings require both sides of a shared enrollment. Losing
 -- enrollment leaves keyword search available while losing membership does not.
 BEGIN;
+\ir ../../helpers/records.sql
 \ir ../../helpers/blob.sql
-\ir ../../helpers/search_targets.sql
+\ir ../../helpers/search_hits.sql
 INSERT INTO context.users (username) VALUES ('coverage_owner'), ('coverage_reader');
 INSERT INTO context.embedding_users (user_id, include_files)
 SELECT
@@ -74,17 +66,15 @@ DO $$
 DECLARE
   owner_id uuid := context.resolve_user_id('coverage_owner');
   reader_id uuid := context.resolve_user_id('coverage_reader');
-  doc uuid;
   file uuid;
 BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
-  PERFORM set_config('myctx.actor','embedding-worker',true);
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.circles(name) VALUES('coverage_group');
   INSERT INTO context.circle_members(circle,user_id,role) VALUES('coverage_group',reader_id,'read');
-  INSERT INTO context.documents(space,title) VALUES('coverage_group','Shared') RETURNING id INTO doc;
-  file := vault.save_file(doc, 'receipts.txt', 'text/plain', pg_temp.blob('sample'));
+  file := pg_temp.file(context.add_record('document', 'coverage_group', 'Shared'),
+    'receipts.txt', 'text/plain', pg_temp.blob('sample'));
   RESET ROLE;
   INSERT INTO context.embedding_circles(circle) VALUES('coverage_group');
   SET LOCAL ROLE myctx_user;
@@ -94,18 +84,18 @@ BEGIN
   RESET ROLE;
   UPDATE context.embedding_circles SET include_files=true WHERE circle='coverage_group';
   SET LOCAL ROLE myctx_user;
-  INSERT INTO context.target_embeddings
-    (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
-    VALUES(doc,'compatible/v1/3/test',file,'receipts.txt',0,0,0,0,0,ARRAY[1,0,0]::real[]);
+  INSERT INTO context.record_chunks
+    (version_id,record_id,model,extractor,page_no,chunk_no,start_char,end_char,embedding)
+    VALUES(pg_temp.current_version(file),file,'compatible/v1/3/test',0,0,0,0,0,ARRAY[1,0,0]::real[]);
   PERFORM set_config('myctx.user_id',reader_id::text,true);
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
-  IF EXISTS (SELECT FROM context.target_embeddings WHERE file_id=file) THEN
+  IF EXISTS (SELECT FROM context.record_chunks WHERE record_id=file) THEN
     RAISE EXCEPTION 'circle enrollment upgraded a notes-only reader';
   END IF;
   RESET ROLE;
   UPDATE context.embedding_users SET include_files=true WHERE user_id=reader_id;
   SET LOCAL ROLE myctx_user;
-  IF NOT EXISTS (SELECT FROM context.target_embeddings WHERE file_id=file) THEN
+  IF NOT EXISTS (SELECT FROM context.record_chunks WHERE record_id=file) THEN
     RAISE EXCEPTION 'enrolled reader lost shared file matches';
   END IF;
   RESET ROLE;
@@ -113,8 +103,8 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   -- Use the same keyword policies before and after membership revocation.
   SET LOCAL myctx.keyword_search = 'on';
-  IF EXISTS (SELECT FROM context.target_embeddings WHERE file_id=file)
-     OR NOT EXISTS (SELECT FROM pg_temp.search_targets('receipts',true,1) WHERE file_id=file) THEN
+  IF EXISTS (SELECT FROM context.record_chunks WHERE record_id=file)
+     OR NOT EXISTS (SELECT FROM pg_temp.hits('receipts') WHERE id=file) THEN
     RAISE EXCEPTION 'circle withdrawal should affect semantic search only';
   END IF;
   RESET ROLE;
@@ -125,8 +115,8 @@ BEGIN
   DELETE FROM context.circle_members WHERE circle='coverage_group' AND user_id=reader_id;
   PERFORM set_config('myctx.user_id',reader_id::text,true);
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
-  IF EXISTS (SELECT FROM context.target_embeddings WHERE file_id=file)
-     OR EXISTS (SELECT FROM pg_temp.search_targets('receipts',true,1) WHERE file_id=file) THEN
+  IF EXISTS (SELECT FROM context.record_chunks WHERE record_id=file)
+     OR EXISTS (SELECT FROM pg_temp.hits('receipts')) THEN
     RAISE EXCEPTION 'former member retained shared file matches';
   END IF;
 END;

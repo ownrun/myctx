@@ -1,20 +1,40 @@
 use std::collections::HashMap;
 use std::fs;
+use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
 use clap::Args;
-use myctx_config::{Config, normalize_database_url};
+use myctx_config::{load_old_secrets_key, normalize_database_url};
 use myctx_core::owner::assert_owner;
-use myctx_database::{MIGRATOR, applied_migrations, check_access, check_version, up_migrations};
-use myctx_store::secrets::{self, SecretCipher};
+use myctx_database::{
+    MIGRATOR, SecretField, applied_migrations, check_access, check_version, up_migrations,
+};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
+
+use super::secret_fields::SecretCipher;
 
 #[derive(Debug, Clone, Args)]
 pub struct DatabaseUrlArg {
     /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
     pub database_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Args)]
+pub struct OldSecretsKeyArg {
+    /// File with the key of the secret fields that older versions had. The upgrade adds them to
+    /// the text of their documents and needs the key once (defaults to MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY)
+    #[arg(long)]
+    pub secrets_key_file: Option<String>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct MigrateArgs {
+    #[command(flatten)]
+    pub database: DatabaseUrlArg,
+    #[command(flatten)]
+    pub old_key: OldSecretsKeyArg,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -107,8 +127,32 @@ pub(super) fn owner_pool_options() -> PgPoolOptions {
         })
 }
 
-pub async fn cmd_migrate(pool: &PgPool) -> Result<()> {
-    myctx_database::migrate(pool.acquire().await?.detach()).await?;
+pub async fn cmd_migrate(pool: &PgPool, old_key: &OldSecretsKeyArg) -> Result<()> {
+    // Read the key only for a field. Later upgrades must not fail because the key is gone.
+    let cipher = LazyLock::new(|| {
+        let key = load_old_secrets_key(old_key.secrets_key_file.as_deref())?;
+        anyhow::Ok(key.map(|key| SecretCipher::new(&key)))
+    });
+    let open_field = |field: &SecretField| {
+        let cipher = match &*cipher {
+            Ok(Some(cipher)) => cipher,
+            Ok(None) => anyhow::bail!(
+                "this version keeps secret fields in the text of their documents, and needs their key once. Run the command again with the key that the server used until now, in MYCTX_SECRETS_KEY_FILE, MYCTX_SECRETS_KEY or --secrets-key-file"
+            ),
+            Err(error) => anyhow::bail!("{error:#}"),
+        };
+        // A text stays as it is, without the quotes of JSON.
+        let text = match cipher.open(field.document, &field.name, &field.value)? {
+            serde_json::Value::String(text) => text,
+            value => value.to_string(),
+        };
+        anyhow::ensure!(
+            !text.contains('\0'),
+            "the value has a NUL character, which a text in PostgreSQL cannot hold. Save the field without it in the version you are upgrading from"
+        );
+        Ok(text)
+    };
+    myctx_database::migrate(pool.acquire().await?.detach(), Some(&open_field)).await?;
     println!("Migrations and access rules are up to date.");
     cmd_status(pool).await
 }
@@ -186,12 +230,6 @@ pub async fn cmd_status(pool: &PgPool) -> Result<()> {
         println!("{:<8} {}  {}", state, m.version, m.description);
     });
     Ok(())
-}
-
-/// Refuse to run with another secrets key than before.
-pub async fn check_secret_key(config: &Config, pool: &PgPool) -> Result<()> {
-    let key = config.secrets.parse_secrets_key()?;
-    secrets::check_encryption(pool, key.map(|key| SecretCipher::new(&key)).as_ref()).await
 }
 
 /// Compute `(target_version, versions_to_revert_desc)` from ascending applied versions.
@@ -336,7 +374,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
 
     let tables = sqlx::query(
         "SELECT table_schema, table_name, table_type FROM information_schema.tables
-         WHERE table_schema IN ('context', 'vault', 'mcp', 'ingest')
+         WHERE table_schema IN ('context', 'mcp', 'ingest')
          ORDER BY table_type, table_schema, table_name",
     )
     .fetch_all(pool)

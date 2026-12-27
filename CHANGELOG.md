@@ -2,54 +2,106 @@
 
 ## Unreleased
 
-### Files
+Documents and files are now managed the same way. A file has its own readers and can be on several documents, anything can be marked as sensitive, assistants ask once for a whole task, and what you delete goes to a trash first. See [decision 0019](docs/decisions/0019-standalone-files.md).
 
-Files with the same contents now share one stored copy. Each file keeps its own name, versions and access, and still counts in full against its owner's quota. Files behave the same in every storage backend. See [decision 0015](docs/decisions/0015-shared-contents.md).
+**The upgrade changes a lot and can rarely be undone without a backup.** Read [the upgrade guide](#upgrade-from-v0110) first.
 
-- Importing an email thread again does not add a secret attachment as an ordinary file ([#294](https://github.com/ownrun/myctx/issues/294)).
-- A document can have several files with the same contents. Before, unencrypted local storage refused the second one.
+### Documents and files
+
+- **A file is no longer part of a document.** It has its own page, name, description, prefix, tags, dates, readers and history. It can be on several documents or on none. See [files on a document](docs/sharing.md#files).
+- **Sharing a document no longer shares its files, and attaching a file shows it to nobody.** The console asks about the files each time. Who could open a file before the upgrade still can.
+- An assistant that shares, stops sharing, moves or restores a document gets a list of the files that did not follow. When it uploads or attaches a file, it hears who cannot see it.
+- **Replace** adds a version to a file and keeps its name and readers. Every other upload is a new file, also with the same name. You can rename a file without uploading it again.
+- **Trash:** owners can delete documents, files and single earlier versions in the console, and restore them for some days. See [delete and restore](docs/using.md#delete-and-restore).
+- **Prefixes** sort the documents and files of a space like folders, such as `Travel/2026`. They give no access.
+- Each file is a search result of its own. A document is no longer found by the text of its files.
+- The history of a document now also shows the text that was current when you got access, after it changed. Files did that already.
+- An owner who leaves a record in their own personal space, or steps down, no longer keeps it there. It moves to the personal space of an owner who is left.
+- Only owners can archive or restore a file. Before, everyone who could edit the document could.
+- New pages: **Trash**, **Shared with me**, and for each person in **Circles** what they can see through you.
+- The console no longer moves, archives, restores, deletes or marks anything that somebody else changed after you opened the question. That also counts for each file that you tick.
+- **Copy link** of a file copies the address of its page. Old links to files still work.
+- File names can have up to 1024 characters. Before, the limit was 200. A download shortens the name to 255 bytes, which common file systems allow, and keeps the extension.
+
+### Sensitive documents, files and approvals
+
+- **You can mark a document or a file as sensitive.** Assistants still find it by its title, tags and prefix, but have to ask before they read or change it. For people nothing changes. Secret files became sensitive files. See [sensitive records](docs/sharing.md#sensitive).
+- **One question can cover all records of a task.** You choose for each one whether the assistant may only read or also edit, and whether for 10 minutes, one day or until you end it. After a denial it cannot ask for that record again for one day.
+- An approval covers the whole record, also after it changes. Before, each change ended it.
+- For each assistant you choose what it may do with ordinary documents and files without asking: find, read or edit. This replaces **Allow ordinary files**. An assistant that could not use files before can now find them by name and ask for them, but not read them.
+- An assistant can never share, move, archive or delete something sensitive, or make it ordinary. In a circle that holds something sensitive it cannot invite anyone or raise a role.
+- **Assistants** (before: **Agents**) shows everything an assistant is allowed to open, what you denied, and what it opened last.
+
+<a name="secrets"></a>
+<a name="secret-fields"></a>
+
+### Secret fields are gone
+
+A password now goes into the text of a [sensitive document](docs/using.md#keep-a-password). The upgrade adds the secret fields of a document to the end of its text and marks the document as sensitive:
+
+- The fields come under the heading **Secret fields**, each with its own heading and value. Title, place, people, circles and links stay.
+- **Assistants now have to ask before they read any of this document**, not only the fields. If you want its other text open, move the values to a document of their own and make this one ordinary. Its history still has the values, and assistants can then read it.
+- A document whose fields were all removed becomes sensitive too, because its history has the old values.
+- Each time somebody saved the text or the fields is one version with its original date, so nobody sees older values than before. The versions of these documents are counted again from 1.
+- A sensitive document has no other spellings and translations for the search. Assistants can no longer save them for it.
+- If you import an email thread again that had secret fields, its text is replaced as before, and the fields are then only in its history.
+- **The values are readable text in the database and in its backups from then on.** Before, they were encrypted. See [what is encrypted](docs/operations/secrets.md#what-is-encrypted).
+- **People who can read a document can now also see values that were current when they got access and were replaced later.** Before, they saw only the current value and those saved after. See [what new members can see](docs/sharing.md#what-new-members-can-see).
+- The server no longer needs a key for secrets. Only the upgrade does, once.
+- `server.allow_secrets` and `myctx db encrypt-secrets` are gone.
+
+### For assistants and API clients
+
+Assistants load the new tools when they reconnect. Prompts, scripts and skills that name these need a change:
+
+| Before | Now |
+| --- | --- |
+| `get_secret` | Gone. Read the sensitive document or file. If the answer says `needs_approval`, call `create_approval_link` |
+| `expected_version` | `expected_revision`, with the `revision` from the last answer. Replacing a file with `upload_file` needs it too |
+| `confirm_share_secret` | Gone. Only a person can share or move something sensitive, in the console |
+| `has_secret`, `secret_fields`, `secret_files` in answers | `sensitive` and `needs_approval` |
+| `file_id` in `manage_document` | The ID of the file as `id` |
+
+- An assistant can start a mail sync or turn on automatic sync only if it may add documents without asking, and files too if the source saves attachments.
+- New: `create_approval_link` asks for several records at once, to read or to edit. `prefix` sorts and filters.
+- `save_document` with an ID also changes the name, description, tags and dates of a file. `manage_document_links` with the relation `attachment` attaches a file, also one that is on another document.
+- Without a `document_id`, `upload_file` and `create_upload_link` make a file of its own. Before, they made a private document for it.
+- `search_documents` finds documents and files. `kind` says which. With only a space, or without any filter, it lists documents. `expiring_soon` and the tags in `orient` include files too.
+- `manage_circle` needs `context:write`, `vault:write` and `sharing:write` to change, archive or restore a circle and its members, because a circle opens documents and files. Leaving still needs only `sharing:write`.
+- If the sign-in misses a scope, `create_approval_link` answers `INSUFFICIENT_SCOPE` and asks the person nothing.
+- `move_space` no longer returns `audit_redaction`, because the log holds no texts.
+- An import names in `attachments_not_allowed` the files that the assistant may not save.
+- New error `APPROVAL_REQUIRED`. The scopes keep their names.
+- In the web API, `/api/content/documents/{id}` is now `/api/content/records/{id}`, for documents and files. The routes for secrets are gone.
+- The API and MCP tools no longer return the internal address of a stored file. Links to other systems are still returned.
+
+<a name="files"></a>
+
+### File storage
+
+Files with the same contents now share one stored copy. Each file still counts in full against its owner's quota. Files behave the same in every storage backend. See [decision 0015](docs/decisions/0015-shared-contents.md).
+
+- **`myctx gc` is new.** Once a day it removes for good what is overdue in the trash, and stored files that nothing uses. It runs as the database owner in a service of its own. See [the daily clean-up](docs/operations.md#daily-clean-up). `myctx gc-blobs` still does only the second part.
+- Importing an email thread again does not add a protected attachment as an ordinary file ([#294](https://github.com/ownrun/myctx/issues/294)).
 - New uploads always go to a file store. `files.inline_threshold_bytes` has no effect.
-- Moving a secret file to another store no longer ends the approvals to open it ([#219](https://github.com/ownrun/myctx/issues/219)).
+- Moving a protected file to another store no longer ends the approvals to open it ([#219](https://github.com/ownrun/myctx/issues/219)).
 - `migrate-blobs` and `keys rotate-gen` record the size of old files that had none. These files then count against the quota.
 - Text imported from Paperless-ngx is still there after a file is archived and restored. Before, it was lost if myctx could not read the text from the file itself.
 - `gc-blobs` cannot delete contents that an upload to an unencrypted local store is about to use ([#227](https://github.com/ownrun/myctx/issues/227)).
 - Reading a whole file from an unencrypted local store fails if its contents were damaged on disk. Uploading the same contents again repairs them. `gc-blobs` no longer scans such a store again for every 1000 files ([#228](https://github.com/ownrun/myctx/issues/228)).
-- The worker always reads the text of `.txt`, `.json` and other text files for search if they are stored unencrypted and not secret. Before, it needed the PDF service or semantic search. After the upgrade, it also reads the files that you already have. See [what it reads](docs/operations/search.md#index-pdf-text-and-scans).
-- The optional PDF service is gone, with `compose.pdf.yaml` and `MYCTX_PDF_EXTRACTOR_URL`. **If you use it, remove both from your setup before you upgrade.** Text that it saved stays searchable. New PDFs are found by their name and description, or by the text that Paperless-ngx supplies. Text files in an encrypted store and secret files are now read only with semantic search for files.
+- The worker always reads the text of `.txt`, `.json` and other text files for search if they are stored unencrypted and not sensitive. Before, it needed the PDF service or semantic search. After the upgrade, it also reads the files that you already have. See [what it reads](docs/operations/search.md#index-pdf-text-and-scans).
+- The optional PDF service is gone, with `compose.pdf.yaml` and `MYCTX_PDF_EXTRACTOR_URL`. Text that it saved stays searchable. New PDFs are found by their name and description, or by the text that Paperless-ngx supplies. Text files in an encrypted store and sensitive files are now read only with semantic search for files.
 - Uploads to an encrypted local store no longer wait or fail while `gc-blobs` or `keys` runs. The file `.maintenance.lock` is gone. In an existing store it does nothing, and you can delete it if you will not go back to an older version.
-- To open a store made with this version, v0.1.10 needs an empty file `.maintenance.lock` with mode `0600` in it.
+- You can cancel your own unfinished upload in several parts, also after you lost access to its place. Before, it counted against your limit of open uploads until it expired.
 - If `keys rewrap` on a local store was stopped halfway, the next run names the leftover file to delete. The old key still works.
-- File names can have up to 1024 characters. Before, the limit was 200. A download shortens the name to 255 bytes, which common file systems allow. A shortened name keeps its extension.
-- The API and MCP tools no longer return the internal address of a stored file. Links to other systems are still returned.
 - `migrate-blobs`, `verify-blobs` and `keys rotate-gen` count stored contents instead of files. In their JSON output, a failure has `sha256` and `uri` instead of the file ID.
-
-### Secrets
-
-The setting `server.allow_secrets` is gone. **Delete it from your configuration before you upgrade.** In the standalone stack, that is in `compose.yaml`. myctx does not start with a setting it does not know.
-
-- Secret files always work. Secret fields work when the server has [a key](docs/operations/secrets.md#enable-secrets).
-- If the setting was off on your server, this is new: people can mark files as secret in the console. Assistants that can read a document see the names of its secret files and secret fields and can ask for them, but get nothing until the person approves. With semantic search for files, the server also reads the text of secret files. A [local provider](docs/operations/search.md#optional-semantic-search) for semantic search also gets that text and the names.
-- `myctx serve` no longer stops if the key is missing. If the database holds secret fields, it logs a warning.
-- `/api/me` no longer returns `allow_secrets`.
-- After you save or restore secret fields, the console says if nothing changed. Before, it always said that it saved a version.
-
-Secret fields now work like files: each has its own versions and history. See [decision 0016](docs/decisions/0016-vault-entries-and-versions.md).
-
-- **People who can read a document now also see the secret values that were current when they got access, after these are replaced.** Before, they saw only values saved later. This also applies to people who have access already. See [what new members can see](docs/sharing.md#what-new-members-can-see).
-- You can remove the last secret field of a document. You can restore a removed field, and restoring one field no longer changes the others.
-- A document counts as having a secret only while it has a current secret field or file. Removed fields and archived files no longer show the lock or ask for `confirm_share_secret`.
-- Two people who change different fields at the same time no longer block each other. If both change the same field, the second save is refused and nothing is overwritten, also when the person presses save again ([#252](https://github.com/ownrun/myctx/issues/252)).
-- The owners of a document also see who opened its secret files in the console.
-- The history in the console lists each field with its name instead of a version number for all fields.
-- Requests to `/api/content/documents/{id}/secret` and the routes below it name the fields they open, change and remove. The MCP tools are the same.
-- `myctx db encrypt-secrets` is gone. Only databases older than v0.1.10 need it, and v0.1.10 still has it.
 
 ### Database setup
 
 - `myctx db bootstrap` can set up a database with any name, and work with an administrator that is not called `postgres`. Use `--database` or `PGDATABASE`, and `--admin-user` or `POSTGRES_USER`. If your setup job already has one of these variables, check that its value is right. Before, the job ignored them.
 - `myctx db roles-sql` is now `myctx db setup-sql`. The old name still works. It prepares the whole database: roles, extensions and the owner. Running it again corrects the settings of the roles.
 - Only the database owner, the server, superusers and the administrator that ran the setup can connect to the myctx database.
-- The server uses one database role for requests, `myctx_user`. Files and secrets are protected by the scopes of the token, as before.
+- The server uses one database role for requests, `myctx_user`, and the schema `vault` is gone. Your own SQL and reports need the new tables, `context.records` and those beside it.
 - The database checks names, titles, roles, email addresses, file types and similar texts with the same rules as the server. `myctx db migrate` stops without changing anything if a stored value breaks one of them, and names the rule.
 - Commands that work on data, such as `myctx gc-blobs` and `myctx users`, stop if the database belongs to another version of myctx. `myctx db check` now fails in that case too.
 - `myctx db check` and the start of the server now do the same check of the roles and rights in the database, and list everything that is wrong. They also find roles with too many rights, a wrong database owner and the right to create objects.
@@ -57,13 +109,12 @@ Secret fields now work like files: each has its own versions and history. See [d
 
 ### Background jobs
 
-`myctx serve` no longer runs background jobs. The new command `myctx worker` indexes files and documents, syncs sources and deletes expired data. To run everything in one process as before, use `myctx serve --with-worker`. The image does this unless you give it another command. See [background jobs](docs/operations.md#background-jobs).
+`myctx serve` no longer runs background jobs. The new command `myctx worker` indexes files and documents, syncs sources and deletes expired data. To run everything in one process as before, use `myctx serve --with-worker`. The image does this unless you give it another command. If a job fails for good, the whole process now ends with an error, so that the service restarts. See [background jobs](docs/operations.md#background-jobs).
 
 A source no longer reports "already in progress in another process" for a while after its sync was cancelled at the wrong moment.
 
 ### Limits
 
-- A secret can have any number of fields. Its total size is still limited.
 - A search can filter by up to 50 tags, as many as a document can have. Before, the limit was 10 in the web console and 20 in the MCP tool.
 - The MCP tool can archive up to 100 documents at once, like the web console. Before, the limit was 50.
 - The database now refuses a document text of more than 250,000 characters. The console and the MCP tools already did. `myctx db migrate` stops without changing anything if a stored text is longer.
@@ -76,49 +127,92 @@ A source no longer reports "already in progress in another process" for a while 
 
 ### Upgrade from v0.1.10
 
-Delete `allow_secrets` from your configuration, or the new version [does not start](#secrets). Back up the database and the file stores first. `myctx db migrate` moves the contents out of the file records. Follow the [upgrade guide](docs/operations.md#upgrade). If the migration stops because a file has no valid checksum, it has changed nothing. Correct that file and run it again. If it stops because secret values are not encrypted, [encrypt them](#encrypt-existing-secrets) with v0.1.10 first.
+These steps go with the [upgrade commands](docs/operations.md#upgrade) for your setup.
 
-People who can read a document will also see the secret values that were current when they got access, even if you replaced them since. If someone should not see such a value, remove their access before the upgrade. See [what new members can see](docs/sharing.md#what-new-members-can-see).
+**1. Tell people.** After the upgrade, someone who can read a document can also see the secret values that were current when they got access, even if you replaced them since. If somebody should not see such a value, remove their access before the upgrade.
 
-Waiting requests of assistants and unused **Allow once** approvals end with the upgrade. **Always allow** stays.
+An assistant without **Allow ordinary files** also finds the names of all files that its person can open. To hide them, limit it to chosen documents or circles before the upgrade.
 
-If you use another login for the database, for example for backups, monitoring or as an administrator without superuser, run `GRANT CONNECT ON DATABASE context TO` that login once.
+**2. Back up.** Stop myctx, then back up the database, the file stores, the configuration and, separately, the key for secrets. [Test that you can restore it](docs/operations/backup-and-restore.md#restore-a-backup). This is usually the only [way back](#go-back-to-v0110).
 
-Decide where the [background jobs](docs/operations.md#background-jobs) run. Without this step, new documents do not reach semantic search and sources no longer sync by themselves:
+**3. Check the free disk space.** The migration copies most of the database in one step. Have about as much free space as the database is large, and the same again for the write-ahead log of PostgreSQL if both are on one disk. This is an estimate. The query shows the size:
 
-- **Compose:** the new `docker-compose.yml` has a `worker` service. Settings that you added to `myctx` in your own override file also have to be there. Start both with `docker compose up -d --wait myctx worker`.
-- **systemd:** [add the second unit](docs/setup.md#systemd-worker), or add `--with-worker` after `serve` in the unit you have.
-- **Railway, and other setups with their own start command:** add `--with-worker` after `serve`.
-- **The one-click Compose stack, Coolify and Dokploy:** nothing to do.
+```sql
+SELECT pg_size_pretty(pg_database_size('context'));
+```
 
-**Never run `myctx gc-blobs` of v0.1.10 or earlier on the upgraded database. It would delete the stored files.** It looks for them where the old version kept them, finds none in use and does not notice the upgrade. If a scheduled job runs it, stop that job before the upgrade and give it the new version before you start it again.
+If the space runs out, the migration fails and nothing is changed. PostgreSQL itself can stop until you free some space.
 
-Then, as the [database owner](docs/operations.md#run-administration-commands):
+**4. Change your setup.**
 
-1. If you have an encrypted store, check it before the next `myctx gc-blobs`. Where the same contents were stored more than once, one copy stays in use, and `gc-blobs` deletes the others.
+- Delete `allow_secrets` from your configuration. In the standalone stack, it is in `compose.yaml`. myctx does not start with a setting it does not know.
+- If you use the PDF service, remove `compose.pdf.yaml` and `MYCTX_PDF_EXTRACTOR_URL`.
+- Get the new Compose or systemd files. There are two new services:
 
-   ```sh
-   myctx verify-blobs --all-stores
-   ```
+  | Setup | [Worker](docs/operations.md#background-jobs) | [Daily clean-up](docs/operations.md#daily-clean-up) |
+  | --- | --- | --- |
+  | Compose | Service `worker` | Service `gc` |
+  | systemd | [Add the unit](docs/setup.md#systemd-worker), or add `--with-worker` after `serve` in the unit you have | [Add the timer](docs/setup.md#systemd-gc) |
+  | One-click Compose, Coolify, Dokploy | Nothing to do | Service `gc` in the new Compose file |
+  | Railway | Add `--with-worker` after `serve` | Service `gc`, [with a limit](docs/operations.md#daily-clean-up) |
+  | Your own | Run `myctx worker`, or add `--with-worker` after `serve` | Run `myctx gc` once a day |
 
-2. If you ever made an imported attachment secret, look for ordinary copies that a later import added. The upgrade does not change them. In the console, choose **Make secret** for each file that this lists.
+  Settings that you added to `myctx` in an override file of your own also belong to `worker`. Settings of file stores also belong to `gc`.
+- If your proxy limits the size of requests, copy the new routes from the [example rules](docs/setup.md#enable-https). Otherwise uploads and long notes can fail.
+- Stop your own scheduled jobs that run `myctx gc-blobs`, and make sure that your backup job and the new daily clean-up [never overlap](docs/operations/backup-and-restore.md#back-up-the-instance).
+- If another login uses the database, for example for backups or monitoring, run `GRANT CONNECT ON DATABASE context TO` that login once after the migration.
 
-   ```sql
-   SELECT e.document_id, f.id, f.filename
-   FROM vault.entries e JOIN vault.file_versions f ON f.entry_id = e.id
-   WHERE NOT e.is_secret AND e.archived_at IS NULL AND f.replaced_at IS NULL AND EXISTS (
-     SELECT FROM vault.entries s JOIN vault.file_versions v ON v.entry_id = s.id
-     WHERE s.is_secret AND s.document_id = e.document_id AND v.checksum = f.checksum
-   );
-   ```
+`myctx gc-blobs` of v0.1.10 or earlier stops with an error on the upgraded database and deletes nothing. Remove old jobs that run it.
 
-3. If you had set `files.inline_threshold_bytes`, remove it from `config.toml`. Small files that are already in the database still open, but are not encrypted there. To move them into a store, run this with the name of your store. They cannot be moved back.
+**5. Migrate.** If your server has secret fields, `myctx db migrate` or the setup job needs their key this one time. See [give the key to the upgrade](docs/operations/secrets.md#give-the-key-to-the-upgrade). If the key is lost, [delete the fields first](docs/operations/secrets.md#if-the-key-is-lost), while the database is still the old one. If the command stops, it has changed nothing:
 
-   ```sh
-   myctx migrate-blobs --from database --to STORE
-   ```
+- A value or its key cannot be read: see [if the upgrade stops](docs/operations/secrets.md#if-the-server-does-not-start).
+- Secret values are not encrypted: [encrypt them](#encrypt-existing-secrets) with v0.1.10.
+- A file has no valid checksum, a text breaks a rule, or a text has no room for its secret fields: correct what the message names and run it again.
 
-`myctx db revert` stops if a document has the same contents or the same link to another system twice, or a file name has more than 200 characters. After it, one save that changed several secret fields can appear as several versions. The current values stay the same. Once you are sure you will not go back to v0.1.10, you can run `DROP ROLE myctx_vault` as `postgres`. Nothing uses this role after the upgrade.
+This is what the migration does to your data:
+
+- [Secret fields](#secret-fields) go into the text of their document, which becomes sensitive. Secret files become sensitive files.
+- Files keep their IDs, versions and readers. Old links to files and documents still work.
+- Files of archived documents become archived too. An archived document still shows them. When you restore it, also tick its files, or they stay in the archive.
+- Links between two documents that you called `attachment` are now called `attached_document`. If the same two documents have a link with that name already, it gets a number, such as `attached_document_2`.
+- **Always allow** for a file stays as reading until you end it. All other approvals, open questions, and links to upload or download that an assistant made end.
+
+**6. Start `myctx`**, and then the worker. Sign in and open a document, a file and a document that had secret fields.
+
+**7. Start the daily clean-up.** Its first run finds an empty trash. But it deletes stored files that nothing uses any more, and where the same contents were stored more than once, all copies but one. So it can take longer and delete more than later runs. If you have an encrypted store, check first, as the [database owner](docs/operations.md#run-administration-commands), that the copies in use are good:
+
+```sh
+myctx verify-blobs --all-stores
+myctx gc --dry-run
+```
+
+Then start the service `gc` or the timer. The service cleans up at once, the timer at its next time.
+
+**8. Tidy up**, when it applies to you:
+
+- If you ever made an imported attachment secret, look for ordinary copies that a later import added. Open each file that this lists, and choose **Mark as sensitive** or delete it.
+
+  ```sql
+  SELECT DISTINCT f.space, f.title, f.id
+  FROM context.records f JOIN context.record_versions v ON v.record_id = f.id AND v.replaced_at IS NULL
+  WHERE f.kind = 'file' AND NOT f.sensitive AND f.deleted_at IS NULL AND EXISTS (
+    SELECT FROM context.records s JOIN context.record_versions w ON w.record_id = s.id
+    WHERE s.kind = 'file' AND s.sensitive AND s.space = f.space AND w.checksum = v.checksum
+  );
+  ```
+
+- If you had set `files.inline_threshold_bytes`, remove it from `config.toml`. Small files that are already in the database still open, but are not encrypted there. To move them into a store, run this with the name of your store. They cannot be moved back.
+
+  ```sh
+  myctx migrate-blobs --from database --to STORE
+  ```
+
+- Once you are sure that you will not go back, run `DROP ROLE myctx_vault` as `postgres`, and [throw the key for secrets away](docs/operations/secrets.md#back-up-the-key). Keep the key as long as you keep a backup from before the upgrade.
+
+<a name="go-back-to-v0110"></a>
+
+**To go back to v0.1.10**, [restore the backup](docs/operations/backup-and-restore.md#go-back-to-a-backup) with the old image or binary, the old configuration and the key. If the daily clean-up or `gc-blobs` has run since, restore the file stores too. What was saved since is lost. `myctx db revert` works only right after the upgrade, and not if there were secret fields. Otherwise it stops and changes nothing. To open an encrypted local store made with this version, v0.1.10 needs an empty file `.maintenance.lock` with mode `0600` in it.
 
 ## v0.1.10
 
@@ -153,7 +247,7 @@ Follow the [upgrade guide](docs/operations.md#upgrade), with these extra steps w
 
 If your server ever stored secrets, do this during the [upgrade](docs/operations.md#upgrade), after `myctx db migrate` and before you start the server. It does not start while readable values remain.
 
-1. Do steps 1 to 3 of [Enable secrets](docs/operations/secrets.md#enable-secrets): create the key, back it up and set its variable. Without the key, the secrets are lost.
+1. Do steps 1 to 3 of [Enable secrets](https://github.com/ownrun/myctx/blob/v0.1.10/docs/operations/secrets.md#enable-secrets): create the key, back it up and set its variable. Without the key, the secrets are lost.
 2. Encrypt the values.
 
    With Docker Compose, from `examples/integrations/docker/`:
@@ -188,7 +282,7 @@ No username or circle name is reserved any more, so `spaceship` and `postgres` a
 
 The access rules are now readable files in [`database/sql/rules/`](database/sql/rules/), one for each topic.
 
-Secret values, including their earlier versions, are now encrypted in the database. A copy of the database no longer reveals them. Servers that use secrets need a [new key](docs/operations/secrets.md) and one extra step during the upgrade.
+Secret values, including their earlier versions, are now encrypted in the database. A copy of the database no longer reveals them. Servers that use secrets need a [new key](https://github.com/ownrun/myctx/blob/v0.1.10/docs/operations/secrets.md) and one extra step during the upgrade.
 
 `auth.external_as.introspection_url` may now be on a private address. Before, the server accepted the setting but then rejected every token.
 

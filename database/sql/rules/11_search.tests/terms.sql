@@ -1,107 +1,71 @@
--- Derived terms must follow edits, grants and file protection in the same transaction.
+-- Derived terms must follow edits, grants and languages in the same transaction.
 BEGIN;
-\ir ../../helpers/field.sql
+\ir ../../helpers/records.sql
 \ir ../../helpers/blob.sql
-\ir ../../helpers/search_targets.sql
+\ir ../../helpers/search_hits.sql
 INSERT INTO context.users (username) VALUES ('term_owner'), ('term_reader');
+SELECT context.search_set_languages('{}');
 DO $$
 DECLARE
     owner_id uuid := context.resolve_user_id('term_owner');
     reader_id uuid := context.resolve_user_id('term_reader');
     doc uuid;
-    attachment uuid;
+    file uuid;
+    wrong text;
 BEGIN
     SET LOCAL ROLE myctx_user;
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',owner_id::text,true);
-    INSERT INTO context.documents(space,title) VALUES ('term_owner','Café notes') RETURNING id INTO doc;
-    attachment := vault.save_file(doc, 'Résumé.txt', 'text/plain', pg_temp.blob('test'), p_description => 'Café notes');
-    IF NOT EXISTS (SELECT FROM context.title_terms WHERE document_id=doc
-                   AND normalized='cafe notes' AND words @@ to_tsquery('simple','cafe & notes'))
-       OR NOT EXISTS (SELECT FROM pg_temp.search_targets('resume',false,1) WHERE file_id=attachment)
-       OR NOT EXISTS (SELECT FROM pg_temp.search_targets('cafe',false,1) WHERE file_id=attachment) THEN
+    doc := context.add_record('document', 'term_owner', 'Café notes');
+    file := context.add_record('file', 'term_owner', 'Résumé_scan01.txt', 'Garage doors', p_mime=>'text/plain',
+        p_checksum=>pg_temp.blob('test'), p_prefix=>'jobs/old');
+    IF NOT EXISTS (SELECT FROM context.record_titles WHERE record_id=doc
+                   AND normalized='cafe notes' AND words @@ to_tsquery('simple','cafe & notes')) THEN
         RAISE EXCEPTION 'missing normalized terms';
     END IF;
-    UPDATE context.documents SET title='Other title' WHERE id=doc;
-    attachment := vault.save_file(doc,'other.txt','text/plain',pg_temp.blob('test'),p_description=>'Revised summary',
-        p_replaces=>attachment);
-    IF NOT EXISTS (SELECT FROM context.title_terms WHERE document_id=doc AND normalized='other title')
-       OR EXISTS (SELECT FROM pg_temp.search_targets('resume',false,1))
-       OR EXISTS (SELECT FROM pg_temp.search_targets('cafe',false,1))
-       OR NOT EXISTS (SELECT FROM pg_temp.search_targets('summary',false,1)) THEN
-        RAISE EXCEPTION 'stale terms after edit';
+    -- A file matches by its name, also by a part of a word, by its description and by its path.
+    SELECT string_agg(q,', ') INTO wrong FROM unnest(ARRAY['resume','scan','can01','garage','jobs','"resume scan01"']) q
+        WHERE NOT EXISTS (SELECT FROM pg_temp.hits(q) WHERE id=file);
+    IF wrong IS NOT NULL THEN RAISE EXCEPTION 'file not found by: %',wrong; END IF;
+    PERFORM pg_temp.save(doc, p_title => 'Other title'), pg_temp.save(file, p_title => 'summary.txt', p_body => '', p_prefix => '');
+    SELECT string_agg(q,', ') INTO wrong FROM unnest(ARRAY['cafe','resume','can01','garage','jobs']) q
+        WHERE EXISTS (SELECT FROM pg_temp.hits(q));
+    IF wrong IS NOT NULL OR NOT EXISTS (SELECT FROM pg_temp.hits('summary') WHERE id=file)
+       OR NOT EXISTS (SELECT FROM context.record_titles WHERE record_id=doc AND normalized='other title') THEN
+        RAISE EXCEPTION 'stale terms after edit: %',wrong;
     END IF;
-    INSERT INTO context.document_members(document_id,user_id,role) VALUES(doc,reader_id,'read');
+    INSERT INTO context.record_members(record_id,user_id,role) VALUES(doc,reader_id,'read');
     PERFORM set_config('myctx.user_id',reader_id::text,true);
-    IF NOT EXISTS (SELECT FROM context.title_terms WHERE document_id=doc)
-       OR NOT EXISTS (SELECT FROM vault.file_terms WHERE file_id=attachment) THEN
-        RAISE EXCEPTION 'grant did not expose ordinary terms';
+    IF ARRAY(SELECT record_id FROM context.record_titles) IS DISTINCT FROM ARRAY[doc] THEN
+        RAISE EXCEPTION 'a grant did not expose the terms of its record alone';
     END IF;
     PERFORM set_config('myctx.user_id',owner_id::text,true);
-    DELETE FROM context.document_members WHERE document_id=doc AND user_id=reader_id;
+    DELETE FROM context.record_members WHERE record_id=doc AND user_id=reader_id;
     PERFORM set_config('myctx.user_id',reader_id::text,true);
-    IF EXISTS (SELECT FROM context.title_terms WHERE document_id=doc)
-       OR EXISTS (SELECT FROM vault.file_terms WHERE file_id=attachment) THEN
+    IF EXISTS (SELECT FROM context.record_titles) THEN
         RAISE EXCEPTION 'terms remained visible after revocation';
     END IF;
     PERFORM set_config('myctx.user_id',owner_id::text,true);
-    UPDATE vault.entries SET is_secret=true WHERE id = (SELECT entry_id FROM vault.file_versions WHERE id = attachment);
-    IF EXISTS (SELECT FROM vault.file_terms WHERE file_id=attachment)
-       OR EXISTS (SELECT FROM pg_temp.search_targets('summary',true,1))
-       OR NOT EXISTS (SELECT FROM pg_temp.search_targets('other',true,1)
-                      WHERE file_id=attachment AND kind='secret_file') THEN
-        RAISE EXCEPTION 'protected file search must use only allowed sources';
-    END IF;
-END;
-$$;
+    IF EXISTS (SELECT FROM pg_temp.hits('others') WHERE match_type<>'fuzzy') THEN RAISE EXCEPTION 'a word form matched without a language'; END IF;
+    RESET ROLE;
 
--- Field names follow the secret, its document's title and the search languages.
-RESET ROLE;
-SELECT context.search_set_languages(ARRAY['english']::regconfig[]);
-DO $$
-DECLARE
-    doc uuid;
-    found text;
-BEGIN
-    SET LOCAL ROLE myctx_user;
-    SET LOCAL myctx.scopes='console:full';
-    PERFORM set_config('myctx.user_id',context.resolve_user_id('term_owner')::text,true);
-    INSERT INTO context.documents(space,title) VALUES ('term_owner','Garage') RETURNING id INTO doc;
-    PERFORM pg_temp.field(doc,'door_codes','1'), pg_temp.field(doc,'spare','2'), pg_temp.field(doc,repeat('x',64),'3');
-    BEGIN
-        PERFORM FROM vault.field_terms;
-        RAISE EXCEPTION 'a server role can read the field terms';
-    EXCEPTION WHEN insufficient_privilege THEN NULL;
-    END;
-    RESET ROLE;
-    SET LOCAL ROLE myctx_user;
-    PERFORM pg_temp.field(doc,'door_codes','changed'), pg_temp.field(doc,'gate_pin','4');
-    UPDATE vault.entries SET archived_at=now() WHERE document_id=doc AND name NOT IN ('door_codes','gate_pin') AND archived_at IS NULL;
-    RESET ROLE;
-    IF (SELECT array_agg(e.name ORDER BY e.name) FROM vault.entries e JOIN vault.field_terms t ON t.entry_id=e.id
-        WHERE e.document_id=doc AND e.archived_at IS NULL) IS DISTINCT FROM '{door_codes,gate_pin}' THEN
-        RAISE EXCEPTION 'field terms do not match the saved names';
+    -- The function that sets the languages also fills what an upgrade left empty, and counts as no change.
+    DELETE FROM context.record_titles;
+    DELETE FROM context.search_vocab;
+    UPDATE context.record_texts SET search_tsv='' WHERE record_id=doc;
+    PERFORM context.search_set_languages(ARRAY['english']::regconfig[]);
+    IF NOT EXISTS (SELECT FROM pg_temp.hits('others') WHERE id=doc AND match_type<>'fuzzy')
+       OR NOT EXISTS (SELECT FROM pg_temp.hits('sumary') WHERE id=file)
+       OR EXISTS (SELECT FROM context.records r LEFT JOIN context.record_titles t ON t.record_id=r.id
+                  WHERE t.terms IS DISTINCT FROM context.title_terms(r))
+       OR (SELECT revision FROM context.records WHERE id=doc)<>2 THEN
+        RAISE EXCEPTION 'a language change did not rebuild the terms';
     END IF;
-    SET LOCAL ROLE myctx_user;
-    UPDATE context.documents SET title='Sheds' WHERE id=doc;
-    SELECT string_agg(q,', ') INTO found FROM unnest(ARRAY['garage door code','spare shed']) q
-        WHERE EXISTS (SELECT FROM pg_temp.search_targets(q,true,1));
-    IF found IS NOT NULL THEN RAISE EXCEPTION 'stale names or title for: %',found; END IF;
-    IF NOT EXISTS (SELECT FROM pg_temp.search_targets('shed door code',true,1) WHERE label='door_codes') THEN
-        RAISE EXCEPTION 'word forms do not match';
+    -- With the same languages too, although no list of words changes.
+    PERFORM context.search_set_languages(ARRAY['english']::regconfig[]);
+    IF NOT EXISTS (SELECT FROM pg_temp.hits('sumary') WHERE id=file) THEN
+        RAISE EXCEPTION 'setting the same languages emptied the list of words';
     END IF;
-    RESET ROLE;
-    PERFORM context.search_set_languages('{}');
-    SET LOCAL ROLE myctx_user;
-    IF EXISTS (SELECT FROM pg_temp.search_targets('sheds door code',true,1))
-       OR EXISTS (SELECT FROM pg_temp.search_targets('shed door codes',true,1))
-       OR NOT EXISTS (SELECT FROM pg_temp.search_targets('sheds codes door',true,1)) THEN
-        RAISE EXCEPTION 'a language change did not rebuild the names and titles';
-    END IF;
-    RESET ROLE;
-    DELETE FROM vault.field_versions;
-    DELETE FROM vault.entries WHERE document_id=doc;
-    IF EXISTS (SELECT FROM vault.field_terms) THEN RAISE EXCEPTION 'terms outlived the secret'; END IF;
 END;
 $$;
 ROLLBACK;

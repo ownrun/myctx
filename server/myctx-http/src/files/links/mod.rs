@@ -31,7 +31,6 @@ const MULTIPART_OVERHEAD_BYTES: usize = 1_048_576;
 /// Mount all server-owned mobile & programmatic file routes:
 /// - `GET` / `HEAD /f/raw`: streaming delivery for programs, with the link token in `Authorization` (no `Origin`;
 ///   `Range`/`206` for stored blobs, `200` no-`Range` for legacy `BYTEA`)
-/// - `POST /f/{tok}/secret`: single-use delivery of an approved protected file
 /// - `GET /u/{tok}`: HTML-escaped 1-file upload page with per-request nonce-CSP JS (progressive multipart for S3)
 /// - `POST /u/{tok}`: 2-phase locked streaming multipart upload (bounded `DefaultBodyLimit::max(max_blob_bytes + 1 MiB)`)
 /// - `PUT /u/{tok}/raw`: programmatic upload capped by the streaming reader (no `Origin`)
@@ -54,7 +53,6 @@ pub fn split_routers(state: Arc<FilesState>) -> (Router, Router) {
     // extractor needs a separate allowance for framing and text fields.
     let standard = Router::new()
         .route("/f/raw", get(download::program_download))
-        .route("/f/{tok}/secret", post(download::post_secret_download))
         .route("/u/{tok}", get(get_upload_page).post(upload_post))
         .route("/u/{tok}/raw", put(put_upload_raw))
         .route("/u/{tok}/multipart/init", post(post_cap_multipart_init))

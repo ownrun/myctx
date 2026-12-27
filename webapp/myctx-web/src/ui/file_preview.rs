@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{FileUuid, PageNumber};
+use myctx_types::{PageNumber, VersionUuid};
 use myctx_wire::content::{ContentFileTextResponse, ContentFileView, PreviewKind};
 
 use crate::api::{ApiClientError, ConsoleApi, build_file_download_url};
@@ -19,17 +19,12 @@ use crate::ui::modal::ModalShell;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewTarget {
     pub file: ContentFileView,
-    pub history_of: Option<FileUuid>,
     pub page: Option<PageNumber>,
 }
 
 impl PreviewTarget {
-    pub const fn new(file: ContentFileView, history_of: Option<FileUuid>) -> Self {
-        Self {
-            file,
-            history_of,
-            page: None,
-        }
+    pub const fn new(file: ContentFileView) -> Self {
+        Self { file, page: None }
     }
 
     #[must_use]
@@ -50,7 +45,7 @@ pub fn FilePreviewModal(
     let alive = AliveGuard::new();
     let text_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
-    let text_cache = StoredValue::new_local(HashMap::<FileUuid, ContentFileTextResponse>::new());
+    let text_cache = StoredValue::new_local(HashMap::<VersionUuid, ContentFileTextResponse>::new());
     let copy_feedback = CopyFeedback::new();
     let dialog_ref = NodeRef::<leptos::html::Div>::new();
     let close_btn_ref = NodeRef::<leptos::html::Button>::new();
@@ -125,9 +120,10 @@ pub fn FilePreviewModal(
             return;
         }
         let fid = cur.file.id;
-        let history_of = cur.history_of;
+        let version = cur.file.version;
+        let version_id = cur.file.version_id;
         if let Some(cached) = text_cache
-            .try_with_value(|m| m.get(&fid).cloned())
+            .try_with_value(|m| m.get(&version_id).cloned())
             .flatten()
         {
             set_text_data.set(Some(Ok(cached)));
@@ -144,14 +140,14 @@ pub fn FilePreviewModal(
         };
         set_text_data.set(None);
         spawn_local(async move {
-            let res = client.file_text_preview(fid, history_of).await;
+            let res = client.file_text_preview(fid, Some(version)).await;
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
             match res {
                 Ok(resp) => {
                     text_cache.update_value(|m| {
-                        m.insert(fid, resp.clone());
+                        m.insert(version_id, resp.clone());
                     });
                     let _ = set_text_data.try_set(Some(Ok(resp)));
                 }
@@ -193,10 +189,10 @@ pub fn FilePreviewModal(
                 {move || {
                     let cur = current_target.get();
                     let file = cur.file;
-                    let history_of = cur.history_of;
+                    let version = Some(file.version);
                     let page = cur.page;
                     let kind = file.preview_kind;
-                    let base_inline_url = build_file_download_url(file.id, true, history_of);
+                    let base_inline_url = build_file_download_url(file.id, true, version);
                     let inline_url = if kind == Some(PreviewKind::Pdf)
                         && let Some(p) = page
                     {
@@ -204,7 +200,7 @@ pub fn FilePreviewModal(
                     } else {
                         base_inline_url
                     };
-                    let download_url = build_file_download_url(file.id, false, history_of);
+                    let download_url = build_file_download_url(file.id, false, version);
                     let size_label = file.size_bytes.map(format_bytes);
                     let filename = file.filename.clone();
                     let desc = file.description.trim().to_string();
@@ -358,7 +354,7 @@ fn resolve_gallery(
 ) -> (Vec<PreviewTarget>, usize) {
     let found = gallery
         .iter()
-        .position(|t| t.file.id == target.file.id && t.history_of == target.history_of);
+        .position(|t| t.file.version_id == target.file.version_id);
     match found {
         Some(idx) if gallery.len() > 1 => (gallery, idx),
         _ => (vec![target], 0),
@@ -380,38 +376,36 @@ fn wrap_gallery_index(current: usize, total: usize, forward: bool) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use myctx_types::FileUuid;
+    use myctx_types::{RecordUuid, VersionUuid};
     use myctx_wire::content::{ContentFileView, PreviewKind};
     use uuid::Uuid;
 
     use super::{PreviewTarget, resolve_gallery, wrap_gallery_index};
 
-    fn sample_target(id: u128, history_of: Option<FileUuid>) -> anyhow::Result<PreviewTarget> {
-        Ok(PreviewTarget::new(
-            ContentFileView {
-                revision: 1,
-                is_secret: false,
-                id: FileUuid::from_non_nil(Uuid::from_u128(id))?,
-                filename: format!("file-{id}.pdf"),
-                description: String::new(),
-                mime_type: "application/pdf".to_string(),
-                external_uri: None,
-                size_bytes: Some(128),
-                downloadable: true,
-                preview_kind: Some(PreviewKind::Pdf),
-                created_at: myctx_wire::Timestamp::from_second(1_797_724_800).unwrap_or_default(),
-            },
-            history_of,
-        ))
+    fn sample_target(id: u128, version: i32) -> anyhow::Result<PreviewTarget> {
+        Ok(PreviewTarget::new(ContentFileView {
+            version_id: VersionUuid::now_v7(),
+            version,
+            revision: version,
+            my_access: myctx_types::AclRole::Owner,
+            sensitive: false,
+            id: RecordUuid::from_non_nil(Uuid::from_u128(id))?,
+            filename: format!("file-{id}.pdf"),
+            description: String::new(),
+            mime_type: "application/pdf".to_string(),
+            external_uri: None,
+            size_bytes: Some(128),
+            downloadable: true,
+            preview_kind: Some(PreviewKind::Pdf),
+            created_at: myctx_wire::Timestamp::from_second(1_797_724_800).unwrap_or_default(),
+        }))
     }
 
     #[test]
-    fn resolves_gallery_index_distinguishing_history_of_and_single_fallback() -> anyhow::Result<()>
-    {
-        let root = FileUuid::from_non_nil(Uuid::from_u128(99))?;
-        let a = sample_target(1, None)?;
-        let b = sample_target(1, Some(root))?;
-        let c = sample_target(2, None)?;
+    fn resolves_gallery_index_by_version_and_single_fallback() -> anyhow::Result<()> {
+        let a = sample_target(1, 2)?;
+        let b = sample_target(1, 1)?;
+        let c = sample_target(2, 1)?;
 
         let (items, idx) = resolve_gallery(b.clone(), vec![a.clone(), b.clone(), c.clone()]);
         assert_eq!(items.len(), 3);

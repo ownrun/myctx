@@ -1,20 +1,16 @@
 # Approve secret reads per client and field or file
 
-**Proposed**
+**Replaced** by [decision 0019](0019-standalone-files.md#29-what-an-assistant-may-do). An approval is now for a
+whole record, with a level and a time. The text below describes v0.1.10 and earlier.
 
 > `home-agent` wants to read `wifi_password` from Home Wi-Fi.
 >
 > **Allow once** | **Always allow** | **Deny**
 
-An approval now points to one exact version of a field or file. See
-[decision 0016](0016-vault-entries-and-versions.md).
-[Decision 0019](0019-standalone-files.md#29-what-an-assistant-may-do) will replace it with an approval
-for a whole record, with a level and a time.
-
 ## 1. Context
 
 Before this change, enabling [secrets](../sharing.md#vault-access-and-attachments) let an existing PDF reader call
-[`get_secret`](../../server/myctx-mcp/src/tools/secrets.rs) for the entire secret on a readable record.
+`get_secret` for the entire secret on a readable record.
 Separate records can distinguish people. They cannot separate two agents acting for the same person.
 
 ## 2. Decision

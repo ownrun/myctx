@@ -8,7 +8,7 @@ use bytes::Bytes;
 use myctx_blobs::BlobStore;
 use myctx_core::error::AppError;
 use myctx_files::test_support::local_files;
-use myctx_types::{FileUuid, UploadFilename};
+use myctx_types::{UploadFilename, VersionUuid};
 
 use super::download::gateway_download;
 use super::multipart::verify_capability_multipart_origin;
@@ -323,7 +323,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         request,
         "doc.pdf",
         "application/pdf",
-        FileUuid::now_v7(),
+        VersionUuid::now_v7(),
         "alice",
     )
     .await;
@@ -350,7 +350,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         Download::get(transfers, &range_headers, false).await?,
         "doc.pdf",
         "application/pdf",
-        FileUuid::now_v7(),
+        VersionUuid::now_v7(),
         "alice",
     )
     .await;
@@ -412,7 +412,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         Download::get(transfers, &suffix_hdrs, false).await?,
         "empty.bin",
         "application/octet-stream",
-        FileUuid::now_v7(),
+        VersionUuid::now_v7(),
         "alice",
     )
     .await;
@@ -434,7 +434,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         Download::get(transfers, &zero_explicit, false).await?,
         "empty.bin",
         "application/octet-stream",
-        FileUuid::now_v7(),
+        VersionUuid::now_v7(),
         "alice",
     )
     .await;
@@ -596,6 +596,7 @@ fn render_upload_page_interpolates_all_placeholders_without_leftovers() {
         max_label: "25 MiB",
         format_hint: "PDF, JPEG, PNG, GIF, WebP, HEIC",
         replace_notice: "",
+        description_attr: "",
         escaped_tok: "tok123",
         accept_attr: r#" accept="application/pdf,image/*""#,
         script_nonce: "nonceXYZ",

@@ -1,15 +1,13 @@
-use std::collections::BTreeSet;
-
 use leptos::prelude::*;
-use myctx_types::{DocumentSortOrder, DocumentUuid, MAX_BULK_ARCHIVE_IDS};
-use myctx_wire::content::{ContentDocumentSummary, SearchMatch};
+use myctx_types::{DocumentSortOrder, MAX_BULK_ARCHIVE_IDS, RecordKind, RecordUuid};
+use myctx_wire::content::ContentDocumentSummary;
 
 use super::bulk::BulkSelectState;
 use super::model::{DocTableEntry, build_doc_table_entries, is_archivable_row};
 use crate::routes::FlashMessage;
 use crate::ui::{
-    Icon, IconName, IconSize, QuietCheckbox, clean_browse_snippet, format_relative_past_ts,
-    format_ts_iso,
+    Icon, IconName, IconSize, QuietCheckbox, clean_browse_snippet, format_place,
+    format_relative_past_ts, format_ts_iso,
 };
 
 #[component]
@@ -20,12 +18,10 @@ pub(super) fn DocumentTable(
     effective_sort: Memo<DocumentSortOrder>,
     tags: Signal<Vec<String>>,
     bulk: BulkSelectState,
-    expanded_hits: ReadSignal<BTreeSet<DocumentUuid>>,
-    set_expanded_hits: WriteSignal<BTreeSet<DocumentUuid>>,
     is_desktop_rail: Signal<bool>,
     on_set_sort: Callback<DocumentSortOrder>,
     on_toggle_tag: Callback<String>,
-    on_open: Callback<(DocumentUuid, Option<SearchMatch>)>,
+    on_open: Callback<(RecordUuid, RecordKind)>,
     on_flash: Callback<FlashMessage>,
 ) -> impl IntoView {
     let table_entries = Signal::derive(move || {
@@ -42,10 +38,12 @@ pub(super) fn DocumentTable(
                 <span class="doc-table-bar-count tabular">
                     {move || {
                         let count = items.get().len();
-                        if count == 1 {
-                            "1 document".to_string()
-                        } else {
-                            format!("{count} documents")
+                        // A search finds files too.
+                        match (searching.get(), count) {
+                            (false, 1) => "1 document".to_string(),
+                            (false, _) => format!("{count} documents"),
+                            (true, 1) => "1 result".to_string(),
+                            (true, _) => format!("{count} results"),
                         }
                     }}
                 </span>
@@ -121,25 +119,6 @@ pub(super) fn DocumentTable(
                     <span class="col-static-label">"Tags"</span>
                 </div>
                 <div
-                    class="doc-col-ver"
-                    role="columnheader"
-                    aria-sort=move || (effective_sort.get() == DocumentSortOrder::Version).then_some("descending")
-                >
-                    <button
-                        type="button"
-                        class="col-sort-btn"
-                        class:col-sort-active=move || effective_sort.get() == DocumentSortOrder::Version
-                        on:click=move |_| {
-                            let _ = on_set_sort.try_run(DocumentSortOrder::Version);
-                        }
-                    >
-                        <span>"Ver"</span>
-                        <Show when=move || effective_sort.get() == DocumentSortOrder::Version>
-                            <span class="col-sort-mark" aria-hidden="true">"\u{2193}"</span>
-                        </Show>
-                    </button>
-                </div>
-                <div
                     class="doc-col-expiry"
                     role="columnheader"
                     aria-sort=move || (effective_sort.get() == DocumentSortOrder::Expiring).then_some("ascending")
@@ -192,8 +171,6 @@ pub(super) fn DocumentTable(
                             is_search=is_search
                             tags=tags
                             bulk=bulk
-                            expanded_hits=expanded_hits
-                            set_expanded_hits=set_expanded_hits
                             on_toggle_tag=on_toggle_tag
                             on_open=on_open
                             on_flash=on_flash
@@ -212,25 +189,25 @@ fn DocumentRow(
     is_search: bool,
     tags: Signal<Vec<String>>,
     bulk: BulkSelectState,
-    expanded_hits: ReadSignal<BTreeSet<DocumentUuid>>,
-    set_expanded_hits: WriteSignal<BTreeSet<DocumentUuid>>,
     on_toggle_tag: Callback<String>,
-    on_open: Callback<(DocumentUuid, Option<SearchMatch>)>,
+    on_open: Callback<(RecordUuid, RecordKind)>,
     on_flash: Callback<FlashMessage>,
 ) -> impl IntoView {
     let id = doc.id;
-    let ver = format!("v{}", doc.version);
+    let kind = doc.kind;
+    let is_file = kind == RecordKind::File;
+    let title = match doc.page {
+        Some(page) => format!("{} \u{00B7} p. {page}", doc.title),
+        None => doc.title.clone(),
+    };
     let is_archived = doc.archived_at.is_some();
     let archivable = is_archivable_row(&doc);
-    let has_secret = doc.has_secret;
+    let sensitive = doc.sensitive;
     let is_email = doc.is_email_document();
     let file_count = doc.file_count;
     let days_left = doc.days_left;
     let updated_rel = format_relative_past_ts(doc.updated_at);
     let updated_iso = format_ts_iso(doc.updated_at);
-    let parsed_hits = doc.matches.unwrap_or_default();
-    let has_parsed_hits = !parsed_hits.is_empty();
-    let hit_total = parsed_hits.len();
     let space_lower = doc.space.to_ascii_lowercase();
     let clean_tags: Vec<String> = doc
         .tags
@@ -245,7 +222,9 @@ fn DocumentRow(
     let mobile_tags: Vec<String> = visible_tags.iter().take(2).cloned().collect();
     let extra_tags = clean_tags.len().saturating_sub(visible_tags.len());
 
-    let snippet_view = if is_search
+    let snippet_view = if let Some(excerpt) = doc.excerpt {
+        Some(view! { <span class="doc-row-snippet">{excerpt}</span> }.into_any())
+    } else if is_search
         && let Some(segs) = doc.snippet_segments
         && !segs.is_empty()
     {
@@ -273,7 +252,6 @@ fn DocumentRow(
         None
     };
 
-    let has_body_snippet = snippet_view.is_some();
     let expiry_info: Option<(String, &'static str)> = match days_left {
         Some(d) if d < 0 => Some(("Expired".to_string(), "exp-cue exp-cue-danger")),
         Some(0) => Some(("Today".to_string(), "exp-cue exp-cue-warn")),
@@ -282,16 +260,10 @@ fn DocumentRow(
         _ => None,
     };
     let expiry_mobile = expiry_info.clone();
-    let first_hit_for_row = if has_body_snippet {
-        None
-    } else {
-        parsed_hits.first().cloned()
-    };
-    let doc_space_for_mobile = doc.space.clone();
-    let ver_for_mobile = ver.clone();
+    let place = format_place(&doc.space, &doc.prefix);
+    let prefix = doc.prefix.to_string();
     let updated_for_mobile = updated_rel.clone();
     let doc_title_aria = StoredValue::new(doc.title.clone());
-    let hits_store = StoredValue::new(parsed_hits);
 
     view! {
         <div
@@ -344,12 +316,17 @@ fn DocumentRow(
                                 });
                             }
                         } else {
-                            let _ = on_open.try_run((id, first_hit_for_row.clone()));
+                            let _ = on_open.try_run((id, kind));
                         }
                     }
                 >
                     <span class="doc-row-title-line">
-                        <span class="doc-row-title">{doc.title}</span>
+                        {is_file.then(|| view! {
+                            <span class="row-cue" title="File" aria-label="File">
+                                <Icon name=IconName::Paperclip size=IconSize::Sm />
+                            </span>
+                        })}
+                        <span class="doc-row-title">{title}</span>
                         {is_archived.then(|| view! {
                             <span class="archived-badge">"Archived"</span>
                         })}
@@ -358,8 +335,8 @@ fn DocumentRow(
                                 <Icon name=IconName::Mail size=IconSize::Sm />
                             </span>
                         })}
-                        {has_secret.then(|| view! {
-                            <span class="row-cue" title="Contains hidden vault secrets" aria-label="Hidden vault secrets">
+                        {sensitive.then(|| view! {
+                            <span class="row-cue" title="Sensitive" aria-label="Sensitive">
                                 <Icon name=IconName::Lock size=IconSize::Sm />
                             </span>
                         })}
@@ -370,67 +347,12 @@ fn DocumentRow(
                         })}
                     </span>
                     {snippet_view}
+                    {(!prefix.is_empty()).then(|| view! { <span class="doc-row-prefix">{prefix}</span> })}
                 </button>
-
-                <Show when=move || !bulk.select_mode.get() && has_parsed_hits>
-                    {move || {
-                        let expanded = expanded_hits.get().contains(&id);
-                        hits_store.with_value(|hits_all| {
-                            let limit = if expanded { hits_all.len() } else { 3 };
-                            hits_all
-                                .iter()
-                                .take(limit)
-                                .map(|hit| {
-                                    let lbl = hit.label();
-                                    let excerpt = hit.excerpt().map(str::to_owned);
-                                    let is_file = matches!(hit, SearchMatch::File { .. });
-                                    let hit_click = hit.clone();
-                                    view! {
-                                        <button
-                                            type="button"
-                                            class="doc-match"
-                                            on:click=move |_| {
-                                                let _ = on_open.try_run((id, Some(hit_click.clone())));
-                                            }
-                                        >
-                                            <Icon name=if is_file { IconName::Paperclip } else { IconName::Lock } size=IconSize::Sm />
-                                            <span>
-                                                {match excerpt {
-                                                    Some(ex) => format!("{lbl} \u{00B7} {ex}"),
-                                                    None => lbl,
-                                                }}
-                                            </span>
-                                        </button>
-                                    }
-                                })
-                                .collect_view()
-                        })
-                    }}
-                    {(hit_total > 3).then(|| view! {
-                        <button
-                            type="button"
-                            class="doc-match"
-                            aria-expanded=move || if expanded_hits.get().contains(&id) { "true" } else { "false" }
-                            on:click=move |_| {
-                                set_expanded_hits.update(|set| {
-                                    if !set.remove(&id) {
-                                        set.insert(id);
-                                    }
-                                });
-                            }
-                        >
-                            {move || if expanded_hits.get().contains(&id) {
-                                "Show fewer matches".to_string()
-                            } else {
-                                format!("Show all {hit_total} matches")
-                            }}
-                        </button>
-                    })}
-                </Show>
             </div>
 
             <div class="doc-col-space" role="cell">
-                <code class="doc-space-code">{doc.space.into_inner()}</code>
+                <code class="doc-space-code" title=place.clone()>{doc.space.into_inner()}</code>
             </div>
 
             <div class="doc-col-tags" role="cell">
@@ -467,10 +389,6 @@ fn DocumentRow(
                 }}
             </div>
 
-            <div class="doc-col-ver tabular" role="cell">
-                <span class="doc-ver-text">{ver}</span>
-            </div>
-
             <div class="doc-col-expiry tabular" role="cell">
                 {match expiry_info {
                     Some((lbl, cls)) => view! { <span class=cls>{lbl}</span> }.into_any(),
@@ -483,9 +401,7 @@ fn DocumentRow(
             </div>
 
             <div class="doc-mobile-meta tabular" aria-hidden="true">
-                <code class="doc-space-code">{doc_space_for_mobile.into_inner()}</code>
-                <span class="meta-sep">"\u{00B7}"</span>
-                <span>{ver_for_mobile}</span>
+                <code class="doc-space-code">{place}</code>
                 {expiry_mobile.map(|(lbl, cls)| view! {
                     <span class="meta-sep">"\u{00B7}"</span>
                     <span class=cls>{lbl}</span>

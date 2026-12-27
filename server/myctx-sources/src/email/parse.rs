@@ -330,7 +330,7 @@ pub fn merge_email_tags<'a>(
     )
 }
 
-/// Evaluate sender/subject rules and build the final Markdown document for `context.documents`.
+/// Evaluate sender/subject rules and build the final Markdown document for `context.records`.
 /// Returns `None` when `config.only_matching_rules` is `true` and no rule matched.
 pub fn prepare_email_document(
     source: EmailSource<'_>,

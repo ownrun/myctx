@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use myctx_types::ApprovalUuid;
+use myctx_types::QuestionUuid;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha384};
 
@@ -236,8 +236,8 @@ fn immutable_asset_response(
 }
 
 async fn get_approval_redirect(Path(id): Path<String>) -> Response {
-    if let Ok(review_id) = id.trim().parse::<ApprovalUuid>() {
-        return redirect_see_other(&format!("/?tab=secrets#approval-{review_id}"));
+    if let Ok(question) = id.trim().parse::<QuestionUuid>() {
+        return redirect_see_other(&format!("/?question={question}"));
     }
     let mut resp = StatusCode::NOT_FOUND.into_response();
     resp.headers_mut()

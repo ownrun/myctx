@@ -294,7 +294,7 @@ impl TestDatabase {
         // setup.sql grants access in each database but also updates cluster-wide settings.
         let mut roles = ROLES.lock().await;
         self.admin.execute(myctx_database::SETUP_SQL).await?;
-        myctx_database::migrate(PgConnection::connect(&self.owner_url).await?).await?;
+        myctx_database::migrate(PgConnection::connect(&self.owner_url).await?, None).await?;
         if roles.proxy.is_none() {
             let password = Uuid::now_v7().simple().to_string();
             self.admin
@@ -338,10 +338,10 @@ pub async fn enroll_embeddings(admin: &PgPool, user_id: Uuid) -> Result<()> {
 }
 
 /// Keep contents in the database, as older versions did, and return their checksum for
-/// `vault.save_file`. Needs the owner or an administrator.
+/// `context.add_record`. Needs the owner or an administrator.
 pub async fn store_blob(admin: &PgPool, contents: impl AsRef<[u8]>) -> Result<String> {
     Ok(sqlx::query_scalar(
-        "INSERT INTO vault.blobs AS b (sha256, size_bytes, data)
+        "INSERT INTO context.blobs AS b (sha256, size_bytes, data)
          VALUES (encode(sha256($1), 'hex'), octet_length($1), $1)
          ON CONFLICT (sha256) DO UPDATE SET size_bytes = b.size_bytes RETURNING sha256",
     )

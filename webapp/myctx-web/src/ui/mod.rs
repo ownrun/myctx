@@ -2,6 +2,7 @@
 
 mod confirm_modal;
 mod copy_button;
+mod date_field;
 mod dest_split_button;
 mod diff_view;
 mod doc_search_picker;
@@ -17,9 +18,11 @@ mod mascot;
 mod modal;
 mod quiet_controls;
 mod section;
+mod tick_list;
 
 pub(crate) use confirm_modal::{ConfirmDialogSpec, ConfirmModal, PendingConfirm};
-pub(crate) use copy_button::{CopyButton, CopyFeedback, KeyedCopyFeedback};
+pub(crate) use copy_button::{CopyButton, CopyFeedback};
+pub(crate) use date_field::{DateField, date_text};
 pub(crate) use dest_split_button::DestSplitButton;
 pub(crate) use diff_view::DiffView;
 pub(crate) use doc_search_picker::{DocPickerOption, DocumentSearchPicker};
@@ -32,10 +35,10 @@ pub(crate) use flash_alert::FlashError;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use format::{SHORT_MONTHS, start_of_today_ms};
 pub(crate) use format::{
-    clean_browse_snippet, format_bytes, format_email_date, format_email_date_ts,
-    format_file_type_label, format_opt_relative_past_ts, format_person, format_relative_future_ts,
-    format_relative_past, format_relative_past_ts, format_short_date_ts, format_ts_iso,
-    middle_truncate_filename,
+    clean_browse_snippet, format_bytes, format_day_time, format_day_time_ts, format_email_date,
+    format_email_date_ts, format_file_type_label, format_opt_relative_past_ts, format_person,
+    format_place, format_relative_future_ts, format_relative_past, format_relative_past_ts,
+    format_short_date_ts, format_ts_iso, middle_truncate_filename, record_level_label,
 };
 pub(crate) use hooks::{
     AliveGuard, FileDropTracker, GenCounter, TimerSlot, capture_active_element, consume_spa_click,
@@ -46,8 +49,11 @@ pub(crate) use icon::{Icon, IconName, IconSize};
 pub(crate) use markdown_view::MarkdownBodyView;
 pub(crate) use mascot::MascotScene;
 pub(crate) use modal::{InspectorDrawerShell, ModalShell};
-pub(crate) use quiet_controls::{FlushRadioRow, QuietCheckbox, SecretFileOption, ToggleSwitch};
+pub(crate) use quiet_controls::{
+    FlushRadioRow, QuietCheckbox, RadioLine, SensitiveFileOption, ToggleSwitch,
+};
 pub(crate) use section::{EmptyState, LoadingBox, SectionHead};
+pub(crate) use tick_list::{TickList, TickRow};
 
 /// Best-effort browser effects must not log user data or JavaScript exceptions.
 pub fn report_browser_error<T, E>(result: Result<T, E>, action: &'static str) {

@@ -24,19 +24,18 @@ use rmcp::transport::streamable_http_server::session::never::NeverSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 
-use crate::schema::documents::{
-    GetDocumentInput, ManageDocumentInput, OrientInput, SaveDocumentInput, SearchDocumentsInput,
-};
-use crate::schema::files::{
-    CreateUploadLinkInput, GetFileInput, SearchFilesInput, UploadFileInput,
-};
-use crate::schema::secrets::GetSecretInput;
+use crate::schema::approvals::CreateApprovalLinkInput;
+use crate::schema::documents::{GetDocumentInput, OrientInput, SearchDocumentsInput};
+use crate::schema::files::{GetFileInput, SearchFilesInput};
+use crate::schema::manage::ManageDocumentInput;
+use crate::schema::save::SaveDocumentInput;
 use crate::schema::sharing::{
     ManageCircleInput, ManageDocumentAccessInput, ManageDocumentLinksInput,
 };
 use crate::schema::sources::{
     GetSourceDocumentInput, ImportSourceDocumentInput, ManageSourceInput, SearchSourcesInput,
 };
+use crate::schema::uploads::{CreateUploadLinkInput, UploadFileInput};
 use crate::tools::ToolDeps;
 
 trait AppErrorMcpExt {
@@ -70,22 +69,22 @@ impl AppErrorMcpExt for AppError {
 
 /// Concise server-level instructions injected into MCP clients via `InitializeResult.instructions`.
 pub const SERVER_INSTRUCTIONS: &str = "\
-myctx stores private and shared documents.
+myctx stores private and shared documents and files.
 
 Workflow:
-1. Start with `orient` for spaces, circles, recent documents, tags and sources.
-2. Use `search_documents` (stemmed FTS, \"phrase\", OR, -exclude, typos, `expiring_within_days`) before `get_document`. See `matches` for files, pages and secret fields. Page bodies with `body_offset=next_body_offset`.
+1. Start with `orient` for spaces, circles, prefixes, recent documents, tags and sources.
+2. Use `search_documents` (stemmed FTS, \"phrase\", OR, -exclude, typos, `expiring_within_days`) before `get_document`. Page bodies with `body_offset=next_body_offset`.
+3. `needs_approval`: use `create_approval_link` once for all records of the task.
 
-Writing & Lifecycle:
-- Lead `body` with a short summary. Reuse tags from `orient` and lowercase `external_key` slugs for `save_document` upserts.
-- On create or title/body edits, derive `search_aliases` only from the document. Use requested languages or infer them from the document and conversation. All readers can search aliases. Exclude secrets and private chat details.
-- NEVER write raw SSNs, passport/visa/policy numbers, or PINs in `title`/`body` (masked metadata only).
-- Pass `expected_version` + `reason` on `save_document` updates and single-document `manage_document` (`archive`, `restore`, `move_space`). Link renewals with `manage_document_links`.
+Writing:
+- Lead `body` with a short summary. Reuse tags and prefixes from `orient` and lowercase `external_key` slugs for `save_document` upserts.
+- Derive `search_aliases` only from the document. Use requested languages or infer them from the document and conversation. All readers can search them. Exclude secrets and private chat details.
+- Write ID, passport and policy numbers, PINs and passwords only into a sensitive document, never into titles, names or tags. Save it without them, ask the person to mark it sensitive, then use `create_approval_link`.
+- Pass `expected_revision` + `reason` on updates and `manage_document` (`archive`, `restore`, `move_space`).
 
 Access, Files & Sources:
-- Use `get_secret` only on explicit request. Confirm the document and field or file. Never ask for the value.
-- Use `manage_circle`/`manage_document_access` only if asked. Confirm before adding an `owner`, `move_space`, or sharing `has_secret: true`.
-- Files: `search_files`, `get_file`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT or mobile `upload_url`).
+- Use `manage_circle`/`manage_document_access` only if asked. Attached files are not shared with their document. Confirm before adding an `owner` or `move_space`.
+- Files: `search_files`, `get_file`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT or mobile `upload_url`). Attach with `manage_document_links`.
 - Sources (IMAP + Paperless): `search_sources`, `get_source_document`, `import_source_document`, `manage_source` (never ask for passwords/tokens in chat).";
 
 /// Stateless `rmcp 3.13` server handler exposing the typed myctx tools.
@@ -163,7 +162,7 @@ impl MyctxMcpServer {
 impl MyctxMcpServer {
     #[tool(
         name = "orient",
-        description = "Call once at start to list spaces, circles, tag catalog, recent documents, expirations, and connected external sources.",
+        description = "Call once at start to list spaces, circles, prefixes, tag catalog, recent documents, expirations, and connected external sources.",
         annotations(
             title = "Orient",
             read_only_hint = true,
@@ -182,7 +181,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "search_documents",
-        description = "Search notes, filenames, indexed text and secret names. Protected text matches require Always allow. No secret values or protected excerpts. Browse by space/tags or expiry.",
+        description = "Search documents and files by title, tags and readable text. Sensitive ones match only by title, prefix and tags. Browse by space/prefix/tags or expiry.",
         annotations(
             title = "Search Documents",
             read_only_hint = true,
@@ -204,7 +203,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "get_document",
-        description = "Read a document's metadata, ACLs, links, chunked Markdown body, files, and secret field names (never values). Optional `version` reads history.",
+        description = "Read a document's metadata, ACLs, links, files and chunked Markdown body. `needs_approval` means the text is withheld. Optional `version` reads history.",
         annotations(
             title = "Get Document",
             read_only_hint = true,
@@ -223,7 +222,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "save_document",
-        description = "Create/upsert a document (omit `id`; optional `external_key`) or update an existing document (`id` + `expected_version`). Never put raw secrets in title/body.",
+        description = "Create/upsert a document (omit `id`; optional `external_key`) or update a document or file (`id` + `expected_revision`).",
         annotations(
             title = "Save Document",
             read_only_hint = false,
@@ -242,7 +241,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_document",
-        description = "Soft-archive (`archive`: single document, bulk `ids`, or `file_id`), restore (`restore`: document or `file_id`), or move a document across spaces (`move_space`; needs `confirm_share_secret` if secret attached).",
+        description = "Archive (`id` or bulk `ids`), restore, or move a document or file across spaces (`move_space`). Attached files do not follow.",
         annotations(
             title = "Manage Document",
             read_only_hint = false,
@@ -264,7 +263,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "search_files",
-        description = "Browse attachments or find names, descriptions, titles and indexed file text. kind: pdf/image/text/other. Use next_cursor to page.",
+        description = "Browse files or find names, descriptions and indexed file text. kind: pdf/image/text/other. Use next_cursor to page.",
         annotations(
             idempotent_hint = true,
             read_only_hint = true,
@@ -301,7 +300,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "create_upload_link",
-        description = "Create a short-lived upload link (`upload_url` browser form + `raw_upload_url` HTTP PUT for files above the direct-upload limit).",
+        description = "Create a short-lived upload link (`upload_url` browser form + `raw_upload_url` HTTP PUT) for files above the direct-upload limit.",
         annotations(
             title = "Create Upload Link",
             read_only_hint = false,
@@ -323,7 +322,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "upload_file",
-        description = "Directly attach a small text or base64 file within the configured direct-upload limit to an active document, optionally replacing `replace_file_id`.",
+        description = "Store a small text or base64 file as a new file, or as a new version with `replace_file_id`. Tell the user who `cannot_see` it.",
         annotations(
             title = "Upload File",
             read_only_hint = false,
@@ -341,22 +340,25 @@ impl MyctxMcpServer {
     }
 
     #[tool(
-        name = "get_secret",
-        description = "Read one secret on explicit request. Use id and either key or file_id from search_documents.matches or get_document. Never ask for the value. If pending, show approval_url and ask the user to review it and reply here. Keep request_id private. Never poll. After approval, retry once with the same target and request_id. For files POST once to download_url privately, never share the link. Stop on denied or rate_limited. Reads are audited.",
+        name = "create_approval_link",
+        description = "Ask the person to let you read or change records marked `needs_approval`. Name all records of a task at once. Show approval_url and ask them to review it and reply here. Never poll. After approval, repeat your call. Stop on denied or rate_limited.",
         annotations(
-            title = "Get Vault Secret",
+            title = "Ask for Access",
             read_only_hint = false,
             destructive_hint = false,
-            idempotent_hint = false,
+            idempotent_hint = true,
             open_world_hint = false
         )
     )]
-    async fn get_secret(
+    async fn create_approval_link(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<GetSecretInput>,
+        Parameters(input): Parameters<CreateApprovalLinkInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::get_secret(&self.deps, auth, input)).await
+        Self::dispatch(&parts, |auth| {
+            tools::create_approval_link(&self.deps, auth, input)
+        })
+        .await
     }
 
     #[tool(
@@ -465,7 +467,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_document_access",
-        description = "Manage direct user ACLs or circle links on a document when asked. Requires `confirm_share_secret: true` if a vault secret is attached.",
+        description = "Manage direct user ACLs or circle links on a document or file when asked. Attached files are shared one by one (see `files_not_shared`). Only the person can share a sensitive one, in the console.",
         annotations(
             title = "Manage Document Access",
             read_only_hint = false,
@@ -487,7 +489,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_document_links",
-        description = "Upsert (`link`) or remove (`unlink`) a typed directional link between two documents (requires write on `from_id`, read on `to_id`).",
+        description = "Upsert (`link`) or remove (`unlink`) a typed link between two documents, or attach a file. Gives nobody access.",
         annotations(
             title = "Manage Document Links",
             read_only_hint = false,
@@ -528,9 +530,8 @@ impl ServerHandler for MyctxMcpServer {
             && let Ok(auth) = Self::extract_auth(parts)
             && (auth.secret_client.is_some() || auth.scopes.agent_id().is_some())
         {
-            let mut tx = tools::rw_ctx(&self.deps, auth, "MCP client display name".into());
-            tx.secret_client = auth.secret_client.clone();
-            if myctx_store::secrets::remember_client_name(
+            let tx = tools::rw_ctx(&self.deps, auth, "MCP client display name".into());
+            if myctx_store::approvals::remember_client_name(
                 &self.deps.pools,
                 &tx,
                 &request.client_info.name,
@@ -609,10 +610,11 @@ mod tests {
         assert!(SERVER_INSTRUCTIONS.contains("search_aliases"));
         assert!(SERVER_INSTRUCTIONS.contains("document and conversation"));
         assert!(!SERVER_INSTRUCTIONS.contains("orient.search_languages"));
-        assert!(SERVER_INSTRUCTIONS.contains("NEVER write raw SSNs"));
-        assert!(SERVER_INSTRUCTIONS.contains("get_secret"));
-        assert!(!SERVER_INSTRUCTIONS.contains("set_secret"));
-        assert!(SERVER_INSTRUCTIONS.contains("expected_version"));
+        assert!(SERVER_INSTRUCTIONS.contains("only into a sensitive document"));
+        assert!(SERVER_INSTRUCTIONS.contains("create_approval_link"));
+        assert!(SERVER_INSTRUCTIONS.contains("needs_approval"));
+        assert!(!SERVER_INSTRUCTIONS.contains("get_secret"));
+        assert!(SERVER_INSTRUCTIONS.contains("expected_revision"));
         assert!(SERVER_INSTRUCTIONS.contains("manage_document"));
         assert!(SERVER_INSTRUCTIONS.contains("move_space"));
         assert!(SERVER_INSTRUCTIONS.contains("create_upload_link"));
@@ -647,7 +649,7 @@ mod tests {
             "search_files",
             "get_file",
             "get_document",
-            "get_secret",
+            "create_approval_link",
             "get_source_document",
             "import_source_document",
             "manage_circle",
@@ -754,7 +756,7 @@ mod tests {
             "save_document",
             "create_upload_link",
             "upload_file",
-            "get_secret",
+            "create_approval_link",
             "manage_document_links",
         ]
         .into_iter()
@@ -829,27 +831,24 @@ mod tests {
         assert_eq!(manage_source_ann.idempotent_hint, Some(false));
         assert_eq!(manage_source_ann.open_world_hint, Some(true));
 
-        let get_secret = by_name("get_secret")?;
-        let guidance = get_secret
+        let create_approval_link = by_name("create_approval_link")?;
+        let guidance = create_approval_link
             .description
             .as_deref()
-            .context("get_secret guidance")?;
-        [
-            "approval_url",
-            "request_id",
-            "Never poll",
-            "denied",
-            "rate_limited",
-        ]
-        .into_iter()
-        .for_each(|term| {
-            assert!(
-                guidance.contains(term),
-                "get_secret guidance missing {term}"
-            );
-        });
-        let get_secret_ann = get_secret.annotations.as_ref().context("annotations")?;
-        assert_eq!(get_secret_ann.idempotent_hint, Some(false));
+            .context("create_approval_link guidance")?;
+        ["approval_url", "Never poll", "denied", "rate_limited"]
+            .into_iter()
+            .for_each(|term| {
+                assert!(
+                    guidance.contains(term),
+                    "create_approval_link guidance missing {term}"
+                );
+            });
+        let create_approval_link_ann = create_approval_link
+            .annotations
+            .as_ref()
+            .context("annotations")?;
+        assert_eq!(create_approval_link_ann.idempotent_hint, Some(true));
 
         let upload_file_ann = by_name("upload_file")?
             .annotations

@@ -1,5 +1,5 @@
 use myctx_text::markdown::HeadingEntry;
-use myctx_types::{DocumentUuid, SourcePrefix, UserId};
+use myctx_types::{RecordUuid, SourcePrefix, UserId};
 use uuid::Uuid;
 
 use super::*;
@@ -20,15 +20,15 @@ fn extracts_hex_source_prefix_from_email_external_key() {
 fn formats_version_conflict_and_archived_conflict_messages() {
     let mut conflict = ApiClientError::version_conflict("stale");
     conflict.details = Some(Box::new(serde_json::json!({
-        "current_version": 7,
+        "current_revision": 7,
         "updated_by": "alice"
     })));
     let msg = format_save_conflict_message(&conflict);
-    assert!(msg.contains("updated to v7 by alice"));
+    assert!(msg.contains("was changed by alice"));
 
     let archived = ApiClientError {
         status: 409,
-        code: Some("item_archived".to_string()),
+        code: Some("document_archived".to_string()),
         message: "Archived".to_string(),
         reauth_url: None,
         details: None,
@@ -72,7 +72,7 @@ fn builds_heading_ancestors_for_nested_h3_headings() {
 
 #[test]
 fn scopes_local_draft_storage_keys_by_user_id() -> anyhow::Result<()> {
-    let doc_id = DocumentUuid::from_non_nil(Uuid::from_u128(42))?;
+    let doc_id = RecordUuid::from_non_nil(Uuid::from_u128(42))?;
     let alice_id = UserId::from_non_nil(Uuid::from_u128(101))?;
     let bob_id = UserId::from_non_nil(Uuid::from_u128(102))?;
     let alice_key = draft_storage_key(alice_id, doc_id);
@@ -111,7 +111,8 @@ fn doc_panel_view_query_parses_aliases_unknowns_and_roundtrips() {
     );
     assert_eq!(DocPanel::from_view_query(Some("files")), DocPanel::Files);
     assert_eq!(DocPanel::from_view_query(Some("access")), DocPanel::Access);
-    assert_eq!(DocPanel::from_view_query(Some("secret")), DocPanel::Secret);
+    // Old links to the secret fields of a document lead to its text, which has them now.
+    assert_eq!(DocPanel::from_view_query(Some("secret")), DocPanel::Reader);
 
     let cases = [
         (DocPanel::Reader, None),
@@ -119,7 +120,6 @@ fn doc_panel_view_query_parses_aliases_unknowns_and_roundtrips() {
         (DocPanel::Relations, Some("links")),
         (DocPanel::Files, Some("files")),
         (DocPanel::Access, Some("access")),
-        (DocPanel::Secret, Some("secret")),
     ];
     cases.into_iter().for_each(|(panel, expected_query)| {
         assert_eq!(panel.as_view_query(), expected_query);

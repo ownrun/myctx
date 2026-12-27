@@ -1,7 +1,6 @@
 -- Exercise the durable queue even on installations without pgvector.
 BEGIN;
-\ir ../../helpers/files.sql
-\ir ../../helpers/field.sql
+\ir ../../helpers/records.sql
 \ir ../../helpers/blob.sql
 INSERT INTO context.users (username) VALUES ('queue_owner'), ('queue_writer');
 INSERT INTO context.embedding_users (user_id, include_files)
@@ -16,7 +15,7 @@ RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
     actual uuid[];
 BEGIN
-    SELECT ARRAY(SELECT document_id FROM context.embedding_work ORDER BY document_id) INTO actual;
+    SELECT ARRAY(SELECT record_id FROM context.embedding_work ORDER BY record_id) INTO actual;
     IF actual IS DISTINCT FROM ARRAY(SELECT id FROM unnest(expected) id,generate_series(1,profiles) ORDER BY id)
         THEN RAISE EXCEPTION 'Wrong queue, expected % in % profiles, got %',expected,profiles,actual;
     END IF;
@@ -41,9 +40,9 @@ BEGIN
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',owner_id::text,true);
     INSERT INTO context.circles(name) VALUES ('queue_team'),('queue_other'),('queue_link');
-    INSERT INTO context.documents(space,title,body) VALUES ('queue_owner','Private','repo review') RETURNING id INTO personal;
-    INSERT INTO context.documents(space,title,body) VALUES ('queue_team','Team','repo review') RETURNING id INTO shared;
-    INSERT INTO context.documents(space,title) VALUES ('queue_other','Other') RETURNING id INTO other_doc;
+    personal := context.add_record('document', 'queue_owner', 'Private', 'repo review');
+    shared := context.add_record('document', 'queue_team', 'Team', 'repo review');
+    other_doc := context.add_record('document', 'queue_other', 'Other');
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[personal,shared,other_doc]);
     INSERT INTO context.embedding_circles(circle,include_files) VALUES ('queue_team',true);
@@ -60,17 +59,17 @@ BEGIN
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[shared]);
     SET LOCAL ROLE myctx_user;
-    INSERT INTO context.document_members(document_id,user_id,role) VALUES (shared,other_id,'write');
+    INSERT INTO context.record_members(record_id,user_id,role) VALUES (shared,other_id,'write');
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[shared]);
     IF context.embedding_writer(shared) IS DISTINCT FROM other_id THEN
         RAISE EXCEPTION 'Expected writer with file enrollment';
     END IF;
     -- A revocation after claim must allow another writer to finish.
-    INSERT INTO context.embedding_work(profile,document_id,lease,writer) VALUES ('default',shared,old_ticket,other_id);
+    INSERT INTO context.embedding_work(profile,record_id,lease,writer) VALUES ('default',shared,old_ticket,other_id);
     UPDATE context.users SET enabled=false WHERE id=other_id;
     PERFORM mcp.finish_embedding_work(old_ticket,NULL);
-    IF NOT EXISTS (SELECT FROM context.embedding_work WHERE document_id=shared AND lease IS NULL)
+    IF NOT EXISTS (SELECT FROM context.embedding_work WHERE record_id=shared AND lease IS NULL)
        OR context.embedding_writer(shared) IS DISTINCT FROM owner_id THEN
         RAISE EXCEPTION 'Writer change lost work';
     END IF;
@@ -78,7 +77,7 @@ BEGIN
     UPDATE context.users SET enabled=true WHERE id=other_id;
     PERFORM pg_temp.take_jobs(ARRAY[shared]);
     SET LOCAL ROLE myctx_user;
-    INSERT INTO context.document_circles(document_id,circle,access) VALUES (shared,'queue_link','write');
+    INSERT INTO context.record_circles(record_id,circle,access) VALUES (shared,'queue_link','write');
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[shared]);
     SET LOCAL ROLE myctx_user;
@@ -90,41 +89,53 @@ BEGIN
         RAISE EXCEPTION 'Membership invalidated global backfill';
     END IF;
 
+    -- Without files in the index of the space, a file and its pages make no work.
     SET LOCAL ROLE myctx_user;
-    PERFORM pg_temp.field(personal,'one','a');
-    RESET ROLE;
-    PERFORM pg_temp.take_jobs(ARRAY[personal]);
-    SET LOCAL ROLE myctx_user;
-    PERFORM pg_temp.field(personal,'one','b');
+    attachment := context.add_record('file','queue_owner','multi.pdf',p_mime=>'application/pdf',p_checksum=>pg_temp.blob('fixture'));
+    PERFORM pg_temp.page(attachment,1,'page');
     RESET ROLE;
     PERFORM pg_temp.take_jobs('{}');
-    SET LOCAL ROLE myctx_user;
-    PERFORM pg_temp.field(personal,'two','c');
+    IF context.embedding_writer(attachment) IS NOT NULL THEN RAISE EXCEPTION 'Writer for a file without file enrollment'; END IF;
+    UPDATE context.embedding_users SET include_files=true WHERE user_id=owner_id;
+    PERFORM pg_temp.take_jobs(ARRAY[personal,shared,other_doc,attachment]);
+    IF context.embedding_writer(attachment) IS DISTINCT FROM owner_id THEN RAISE EXCEPTION 'No writer for a file'; END IF;
+    UPDATE context.records SET deleted_at=now(),purge_at=now() WHERE id=attachment;
+    IF context.embedding_writer(attachment) IS NOT NULL THEN RAISE EXCEPTION 'Writer for the trash'; END IF;
+    -- Neither a change of the space nor a new configuration queues what is in the trash.
+    UPDATE context.embedding_users SET include_files=true WHERE user_id=owner_id;
+    PERFORM pg_temp.take_jobs(ARRAY[personal,shared,other_doc]);
+    DELETE FROM context.embedding_queue_state;
+    SET LOCAL ROLE myctx_mcp;
+    PERFORM mcp.claim_embedding_work('default','v1',true,true,'{1,2}');
     RESET ROLE;
-    PERFORM pg_temp.take_jobs(ARRAY[personal]);
+    IF EXISTS (SELECT FROM context.embedding_work WHERE record_id=attachment) THEN RAISE EXCEPTION 'A backfill queued the trash'; END IF;
+    DELETE FROM context.embedding_work;
+    UPDATE context.records SET deleted_at=NULL,purge_at=NULL WHERE id=attachment;
+    PERFORM pg_temp.take_jobs(ARRAY[attachment]);
 
     INSERT INTO context.embedding_models(name,model,dimensions,trusted_local,state)
         VALUES ('default','v1',1024,true,'active'),('green','v2',1024,false,'indexing');
     IF EXISTS (SELECT FROM context.embedding_queue_state) THEN RAISE EXCEPTION 'Stale model state'; END IF;
+    DELETE FROM context.record_pages;
     SET LOCAL ROLE myctx_user;
-    attachment := vault.save_file(personal, 'multi.pdf', 'application/pdf', pg_temp.blob('fixture'));
+    PERFORM pg_temp.save(attachment, p_body => 'A description');
     RESET ROLE;
-    PERFORM pg_temp.take_jobs(ARRAY[personal],2);
+    PERFORM pg_temp.take_jobs(ARRAY[attachment],2);
     before_count := pg_stat_get_xact_tuples_inserted('context.embedding_work'::regclass)
                   + pg_stat_get_xact_tuples_updated('context.embedding_work'::regclass);
     SET LOCAL ROLE myctx_user;
-    INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-        SELECT id,checksum,1,n,'page '||n FROM pg_temp.files,generate_series(1,100) n WHERE id=attachment;
+    INSERT INTO context.record_pages(version_id,record_id,extractor,page_no,body)
+        SELECT pg_temp.current_version(attachment),attachment,1,n,'page '||n FROM generate_series(1,100) n;
     RESET ROLE;
     IF pg_stat_get_xact_tuples_inserted('context.embedding_work'::regclass)
        + pg_stat_get_xact_tuples_updated('context.embedding_work'::regclass)-before_count<>2 THEN
         RAISE EXCEPTION 'Expected one queue write per profile for the whole PDF';
     END IF;
-    PERFORM pg_temp.take_jobs(ARRAY[personal],2);
-    UPDATE vault.file_pages SET body='replacement' WHERE file_id=attachment;
+    PERFORM pg_temp.take_jobs(ARRAY[attachment],2);
+    UPDATE context.record_pages SET body='replacement' WHERE record_id=attachment;
     UPDATE context.embedding_models SET state='retired' WHERE name='green';
     IF EXISTS (SELECT FROM context.embedding_work WHERE profile='green') THEN RAISE EXCEPTION 'Retired job'; END IF;
-    PERFORM pg_temp.take_jobs(ARRAY[personal]);
+    PERFORM pg_temp.take_jobs(ARRAY[attachment]);
 
     -- Precomputed names cannot expand the requesting agent's selection.
     SET LOCAL ROLE myctx_user;
@@ -133,13 +144,13 @@ BEGIN
         '{"client_id":"queue","issuer":"https://example.test","subject":"reader"}',
         extract(epoch FROM now())::bigint+600);
     SET LOCAL myctx.scopes='console:full';
-    IF NOT vault.set_agent_access(aid,0,true,false,ARRAY[shared],'{}') THEN RAISE EXCEPTION 'Selection failed'; END IF;
+    IF NOT context.set_agent_access(aid,0,true,'read','find',ARRAY[shared],'{}') THEN RAISE EXCEPTION 'Selection failed'; END IF;
     PERFORM set_config('myctx.agent_id',aid,true);
     SET LOCAL myctx.scopes='context:read,vault:read';
     SET LOCAL myctx.keyword_search='on';
     IF ARRAY(SELECT id FROM context.search('repo review'))
-        IS DISTINCT FROM ARRAY[shared] OR EXISTS (SELECT FROM context.title_terms WHERE document_id=personal)
-        OR EXISTS (SELECT FROM vault.file_terms WHERE file_id=attachment) THEN
+        IS DISTINCT FROM ARRAY[shared]
+        OR EXISTS (SELECT FROM context.record_titles WHERE record_id IN (personal,attachment)) THEN
         RAISE EXCEPTION 'Agent selection lost during filtered search';
     END IF;
 END;

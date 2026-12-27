@@ -1,0 +1,226 @@
+use std::fmt;
+
+use base64::Engine as _;
+use jiff::Timestamp;
+use myctx_core::error::{AppError, ErrorCode};
+use myctx_store::files::CannotSee;
+use myctx_types::{
+    CircleName, FileStorageKind, RecordPrefix, RecordUuid, Sha256Hex, Username, VersionUuid,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub const ACCEPTED_UPLOAD_MIME_TYPES: &[&str] = &[
+    "application/pdf",
+    "image/jpeg",
+    "image/png",
+    "image/gif",
+    "image/webp",
+    "image/heic",
+];
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateUploadLinkInput {
+    /// Attach to it.
+    pub document_id: Option<String>,
+    pub space: Option<String>,
+    pub prefix: Option<String>,
+    pub description: Option<String>,
+    /// Add a version to this file.
+    pub replace_file_id: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UploadFileInput {
+    /// Attach to it.
+    pub document_id: Option<String>,
+    pub space: Option<String>,
+    pub prefix: Option<String>,
+    pub filename: String,
+    /// UTF-8 text (or `content_base64`).
+    pub content_text: Option<String>,
+    pub content_base64: Option<String>,
+    pub mime_type: Option<String>,
+    pub description: Option<String>,
+    /// Add a version to this file (needs `expected_revision`).
+    pub replace_file_id: Option<String>,
+    pub expected_revision: Option<i32>,
+    pub reason: String,
+}
+
+impl fmt::Debug for UploadFileInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UploadFileInput")
+            .field("document_id", &self.document_id)
+            .field("space", &self.space)
+            .field("prefix", &self.prefix)
+            .field("filename", &self.filename)
+            .field(
+                "content_text_bytes",
+                &self.content_text.as_ref().map(String::len),
+            )
+            .field(
+                "content_base64_len",
+                &self.content_base64.as_ref().map(String::len),
+            )
+            .field("mime_type", &self.mime_type)
+            .field("description", &self.description)
+            .field("replace_file_id", &self.replace_file_id)
+            .field("expected_revision", &self.expected_revision)
+            .field("reason", &self.reason)
+            .finish()
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct CreateUploadLinkOutput {
+    pub upload_url: String,
+    pub raw_upload_url: String,
+    pub expires_at: Timestamp,
+    pub ttl_secs: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<RecordUuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replace_file_id: Option<RecordUuid>,
+    /// Where a new file goes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<RecordPrefix>,
+    /// The program that uploads does not learn this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cannot_see: Option<CannotSeeOutput>,
+    pub max_bytes: u64,
+    pub accepted_types: &'static [&'static str],
+}
+
+/// People and circles that can see the document but not the file on it.
+#[derive(Debug, Serialize)]
+pub struct CannotSeeOutput {
+    pub members: Vec<Username>,
+    pub circles: Vec<CircleName>,
+}
+
+impl CannotSeeOutput {
+    /// `None` if everybody can see it.
+    pub fn new(row: CannotSee) -> Option<Self> {
+        (!row.members.is_empty() || !row.circles.is_empty()).then_some(Self {
+            members: row.members,
+            circles: row.circles,
+        })
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct UploadFileOutput {
+    pub id: RecordUuid,
+    pub version_id: VersionUuid,
+    /// Missing if the person lets the assistant change the file, but not read it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<i32>,
+    pub revision: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<RecordUuid>,
+    pub space: String,
+    pub prefix: RecordPrefix,
+    /// True without asking if it was attached to a sensitive document.
+    pub sensitive: bool,
+    pub filename: String,
+    pub description: String,
+    pub mime_type: String,
+    pub storage: FileStorageKind,
+    pub size_bytes: u64,
+    pub checksum: Sha256Hex,
+    pub created_by: String,
+    pub created_at: Timestamp,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cannot_see: Option<CannotSeeOutput>,
+}
+
+/// Decode and bound mutually exclusive `content_text` / `content_base64` for direct MCP file uploads.
+/// Returns `(raw_bytes, is_text)` where `is_text` is `true` when `content_text` was supplied.
+pub fn decode_upload_content(
+    content_text: Option<&str>,
+    content_base64: Option<&str>,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, bool), AppError> {
+    match (content_text, content_base64) {
+        (Some(_), Some(_)) => Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            "Provide either `content_text` or `content_base64`, not both.",
+        )),
+        (None, None) => Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            "Provide either `content_text` or `content_base64`.",
+        )),
+        (Some(text), None) => {
+            if text.is_empty() {
+                return Err(AppError::tool(
+                    ErrorCode::InvalidInput,
+                    "`content_text` must not be empty.",
+                ));
+            }
+            if text.len() > max_bytes {
+                return Err(AppError::tool(
+                    ErrorCode::InvalidInput,
+                    format!(
+                        "File content ({} bytes) exceeds direct upload limit of {max_bytes} bytes; call `create_upload_link` and stream to `raw_upload_url` instead.",
+                        text.len()
+                    ),
+                ));
+            }
+            Ok((text.as_bytes().to_vec(), true))
+        }
+        (None, Some(b64)) => {
+            let cleaned: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+            if cleaned.is_empty() {
+                return Err(AppError::tool(
+                    ErrorCode::InvalidInput,
+                    "`content_base64` must not be empty.",
+                ));
+            }
+            let max_b64_len = max_bytes.div_ceil(3).saturating_mul(4).saturating_add(4);
+            if cleaned.len() > max_b64_len {
+                return Err(AppError::tool(
+                    ErrorCode::InvalidInput,
+                    format!(
+                        "Encoded `content_base64` exceeds direct upload limit of {max_bytes} bytes; call `create_upload_link` and stream to `raw_upload_url` instead."
+                    ),
+                ));
+            }
+            let decoded = [
+                &base64::engine::general_purpose::STANDARD,
+                &base64::engine::general_purpose::STANDARD_NO_PAD,
+                &base64::engine::general_purpose::URL_SAFE,
+                &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+            ]
+            .into_iter()
+            .find_map(|engine| engine.decode(&cleaned).ok())
+            .ok_or_else(|| {
+                AppError::tool(
+                    ErrorCode::InvalidInput,
+                    "Invalid `content_base64`: expected valid standard or URL-safe base64.",
+                )
+            })?;
+            if decoded.is_empty() {
+                return Err(AppError::tool(
+                    ErrorCode::InvalidInput,
+                    "Decoded `content_base64` must not be empty.",
+                ));
+            }
+            if decoded.len() > max_bytes {
+                return Err(AppError::tool(
+                    ErrorCode::InvalidInput,
+                    format!(
+                        "Decoded file ({} bytes) exceeds direct upload limit of {max_bytes} bytes; call `create_upload_link` and stream to `raw_upload_url` instead.",
+                        decoded.len()
+                    ),
+                ));
+            }
+            Ok((decoded, false))
+        }
+    }
+}

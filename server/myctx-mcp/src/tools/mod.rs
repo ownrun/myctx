@@ -1,10 +1,14 @@
+mod approvals;
 mod documents;
+mod downloads;
 mod files;
-mod secrets;
+mod manage;
+mod save;
 mod sharing;
 mod sources;
 #[cfg(test)]
 mod tests;
+mod uploads;
 
 use std::sync::Arc;
 
@@ -17,13 +21,16 @@ use myctx_sources::SourcesHandle;
 use myctx_types::AuthScope;
 use rmcp::model::{CallToolResult, ContentBlock};
 
-pub use self::documents::{get_document, manage_document, orient, save_document, search_documents};
-pub use self::files::{create_upload_link, get_file, search_files, upload_file};
-pub use self::secrets::get_secret;
+pub use self::approvals::create_approval_link;
+pub use self::documents::{get_document, orient, search_documents};
+pub use self::files::{get_file, search_files};
+pub use self::manage::manage_document;
+pub use self::save::save_document;
 pub use self::sharing::{manage_circle, manage_document_access, manage_document_links};
 pub use self::sources::{
     get_source_document, import_source_document, manage_source, search_sources,
 };
+pub use self::uploads::{create_upload_link, upload_file};
 
 #[derive(Clone)]
 pub struct ToolDeps {
@@ -47,23 +54,36 @@ fn require_scopes(auth: &AuthUser, required: &[AuthScope]) -> Result<(), AppErro
 }
 
 fn ro_ctx(deps: &ToolDeps, auth: &AuthUser) -> TxContext {
-    TxContext::read_only(
-        auth.user_id,
-        auth.scopes.clone(),
-        auth.actor.clone(),
-        deps.pools.default_statement_timeout(),
+    as_caller(
+        TxContext::read_only(
+            auth.user_id,
+            auth.scopes.clone(),
+            auth.actor.clone(),
+            deps.pools.default_statement_timeout(),
+        ),
+        auth,
     )
-    .with_credential_id(auth.credential_id.clone())
 }
 
 pub fn rw_ctx(deps: &ToolDeps, auth: &AuthUser, reason: String) -> TxContext {
-    TxContext::read_write(
-        auth.user_id,
-        auth.scopes.clone(),
-        auth.actor.clone(),
-        Some(reason),
-        deps.pools.default_statement_timeout(),
+    as_caller(
+        TxContext::read_write(
+            auth.user_id,
+            auth.scopes.clone(),
+            auth.actor.clone(),
+            Some(reason),
+            deps.pools.default_statement_timeout(),
+        ),
+        auth,
     )
+}
+
+/// An approval for an app that cannot be identified holds only for its sign-in.
+fn as_caller(ctx: TxContext, auth: &AuthUser) -> TxContext {
+    TxContext {
+        secret_client: auth.secret_client.clone(),
+        ..ctx
+    }
     .with_credential_id(auth.credential_id.clone())
 }
 

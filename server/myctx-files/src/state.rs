@@ -12,8 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     CommitUploadParams, FileLinks, FileTransfers, MultipartCaller, MultipartInitInput,
-    MultipartInitResponse, ReplaceMissingBehavior, UploadCap, UploadDestination, UploadState,
-    UploadedFileResult,
+    MultipartInitResponse, UploadCap, UploadState, UploadedFileResult,
 };
 
 /// File services shared by link redemption and uploads.
@@ -31,20 +30,14 @@ impl FilesState {
     }
 
     pub async fn preflight_upload_link(&self, cap: &UploadCap) -> Result<TxContext, AppError> {
-        let ctx = TxContext::read_only(
+        let mut ctx = TxContext::read_only(
             cap.user_id,
             cap.scopes.clone(),
             cap.actor.clone(),
             self.pools.default_statement_timeout(),
         );
-        UploadDestination::Existing(cap.document_id)
-            .preflight(
-                &self.pools,
-                &ctx,
-                cap.target.replace_file_id(),
-                ReplaceMissingBehavior::Conflict,
-            )
-            .await?;
+        ctx.secret_client.clone_from(&cap.client);
+        cap.place.preflight(&self.pools, &ctx).await?;
         Ok(ctx)
     }
 
@@ -171,6 +164,7 @@ impl FilesState {
             username: cap.db_role.clone(),
             actor: cap.actor.clone(),
             scopes: cap.scopes.clone(),
+            client: cap.client.clone(),
             capability_token_hash: Some(TokenHash::of(token)),
         };
         let reason = cap.reason_or("Multipart capability upload");
@@ -200,14 +194,12 @@ impl FilesState {
                     .init_claimed_upload(
                         &caller,
                         MultipartInitInput {
-                            is_secret: false,
-                            document_id: cap.document_id,
+                            place: cap.place.clone(),
                             filename: req.filename,
                             description,
                             declared_mime_type: req.mime_type,
                             total_size_bytes: req.total_size_bytes,
                             expected_sha256,
-                            replace_file_id: cap.target.replace_file_id(),
                             reason,
                         },
                         Some((reservation.attempt, declaration)),
@@ -278,7 +270,7 @@ impl ReservedUpload<'_> {
                 .await
             {
                 tracing::warn!(
-                    document_id = %self.cap.document_id,
+                    place = ?self.cap.place,
                     error = %release_err,
                     "failed to release upload link claim; its lease will expire"
                 );
@@ -301,35 +293,36 @@ impl ReservedUpload<'_> {
     ) -> Result<UploadedFileResult, AppError> {
         let state = self.state;
         let cap = &self.cap;
-        let write_ctx = TxContext::read_write(
+        let mut write_ctx = TxContext::read_write(
             cap.user_id,
             cap.scopes.clone(),
             cap.actor.clone(),
             Some(cap.reason_or(default_reason)),
             state.pools.file_statement_timeout(),
         );
+        write_ctx.secret_client.clone_from(&cap.client);
         let result = crate::upload::commit_upload(
             &state.pools,
             &write_ctx,
             CommitUploadParams {
-                is_secret: false,
-                destination: UploadDestination::Existing(cap.document_id),
+                place: cap.place.clone(),
                 filename,
                 description: description.unwrap_or_else(|| cap.description.as_str().to_owned()),
                 mime_type,
-                replace_file_id: cap.target.replace_file_id(),
             },
             staged,
-            crate::upload::UploadOrigin::Link(self.attempt),
+            crate::upload::UploadOrigin::Link {
+                attempt: self.attempt,
+                target: crate::capability::link_target(&cap.place),
+            },
         )
         .await?;
         tracing::info!(
             file_id = %result.file_id,
-            document_id = %result.document_id,
+            document_id = ?result.document_id,
             db_role = %cap.db_role,
             mime_type = %result.mime_type,
             size_bytes = result.size_bytes,
-            storage = ?result.storage,
             "uploaded file"
         );
         Ok(result)

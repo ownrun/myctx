@@ -3,9 +3,9 @@ use std::error::Error;
 use std::fmt;
 
 use myctx_types::{
-    DocumentTitle, DocumentTitleError, DocumentUuid, ExternalKey, ImapFolder, ImapUid,
-    ImapUidValidity, LinkRelation, LinkRelationError, PaperlessDocId, ShortDescription,
-    ShortDescriptionError, SourceUuid, SpaceName,
+    DocumentTitle, DocumentTitleError, ExternalKey, ImapFolder, ImapUid, ImapUidValidity,
+    LinkRelation, LinkRelationError, PaperlessDocId, RecordPrefix, RecordPrefixError, RecordUuid,
+    ShortDescription, ShortDescriptionError, SourceUuid, SpaceName,
 };
 use myctx_wire::Timestamp;
 use myctx_wire::sources::{
@@ -173,6 +173,7 @@ pub enum FeedImportError {
     Title(DocumentTitleError),
     LinkRelation(LinkRelationError),
     LinkNote(ShortDescriptionError),
+    Prefix(RecordPrefixError),
 }
 
 impl fmt::Display for FeedImportError {
@@ -181,6 +182,7 @@ impl fmt::Display for FeedImportError {
             Self::Title(err) => write!(f, "{err}"),
             Self::LinkRelation(err) => write!(f, "{err}"),
             Self::LinkNote(err) => write!(f, "{err}"),
+            Self::Prefix(err) => write!(f, "{err}"),
         }
     }
 }
@@ -191,6 +193,7 @@ impl Error for FeedImportError {
             Self::Title(err) => Some(err),
             Self::LinkRelation(err) => Some(err),
             Self::LinkNote(err) => Some(err),
+            Self::Prefix(err) => Some(err),
         }
     }
 }
@@ -229,7 +232,7 @@ pub enum FeedUndoEntry {
 pub(super) struct FeedToast {
     pub(super) text: String,
     pub(super) undo_items: Vec<FeedUndoEntry>,
-    pub(super) open_document_id: Option<DocumentUuid>,
+    pub(super) open_document_id: Option<RecordUuid>,
 }
 
 pub fn hit_doc_id(hit: &EmailFeedHitView) -> Option<PaperlessDocId> {
@@ -419,7 +422,7 @@ pub fn apply_thread_import_result(
     msg: &mut EmailFeedHitView,
     covered_keys: &HashSet<FeedItemKey>,
     next_status: EmailImportStatusWire,
-    doc_id: DocumentUuid,
+    doc_id: RecordUuid,
     space: &SpaceName,
 ) {
     let src_id = msg.source_id;
@@ -485,7 +488,7 @@ pub struct FeedRouteParams {
     pub source: Option<SourceUuid>,
     pub status: FeedStatusFilter,
     pub query: Option<String>,
-    pub link: Option<DocumentUuid>,
+    pub link: Option<RecordUuid>,
 }
 
 #[derive(Debug, Clone)]
@@ -495,17 +498,19 @@ pub(super) struct CustomImportInput<'a> {
     pub(super) use_custom: bool,
     pub(super) custom_title_raw: &'a str,
     pub(super) custom_tags_csv: &'a str,
-    pub(super) link_to_id: Option<DocumentUuid>,
+    pub(super) link_to_id: Option<RecordUuid>,
     pub(super) link_relation: LinkRelationPreset,
     pub(super) link_note_raw: &'a str,
+    pub(super) prefix_raw: &'a str,
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct CustomImportFields {
     pub(super) space: Option<SpaceName>,
+    pub(super) prefix: Option<RecordPrefix>,
     pub(super) title: Option<DocumentTitle>,
     pub(super) tags: Vec<String>,
-    pub(super) link_to_id: Option<DocumentUuid>,
+    pub(super) link_to_id: Option<RecordUuid>,
     pub(super) link_relation: Option<LinkRelation>,
     pub(super) link_note: Option<ShortDescription>,
 }
@@ -556,14 +561,33 @@ pub(super) fn build_custom_import_fields(
         (None, None)
     };
 
+    let prefix = if input.use_custom {
+        Some(RecordPrefix::try_new(input.prefix_raw).map_err(FeedImportError::Prefix)?)
+            .filter(|p| !p.is_empty())
+    } else {
+        None
+    };
+
     Ok(CustomImportFields {
         space,
+        prefix,
         title,
         tags,
         link_to_id: input.link_to_id,
         link_relation,
         link_note,
     })
+}
+
+/// Where the document is, the person may read it but not add files.
+pub(super) fn left_out_note(names: &[String]) -> String {
+    if names.is_empty() {
+        return String::new();
+    }
+    format!(
+        " \u{00B7} Left out, because you cannot add files there: {}",
+        names.join(", ")
+    )
 }
 
 pub(super) struct DismissOutcome {

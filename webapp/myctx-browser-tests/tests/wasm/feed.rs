@@ -8,9 +8,10 @@ use myctx_browser_tests::fixtures::{
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
-    DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId, SourceUuid,
-    SpaceName,
+    ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId, RecordPrefix, RecordUuid,
+    SourceUuid, SpaceName,
 };
+use myctx_wire::content::{PrefixSummary, PrefixesResponse};
 use myctx_wire::sources::{
     EmailAttachmentMetaView, EmailFeedCountsView, EmailFeedHitView, EmailFeedResponse,
     EmailFeedSourceStatusView, EmailImportPayload, EmailImportStatusWire, EmailPreviewPayload,
@@ -295,7 +296,7 @@ async fn setup_paperless_clinic_routes(
     )
     .await?;
 
-    let imported_doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f699")?;
+    let imported_doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f699")?;
     let imported_payloads_route = Arc::clone(&imported_payloads);
     page.route(
         format!("**/api/sources/{src_pl}/paperless/import*"),
@@ -320,6 +321,8 @@ async fn setup_paperless_clinic_routes(
                         title: "Clinic Lab Summary".to_string(),
                         external_key: ExternalKey::try_new("paperless:doc/99")?,
                         attachments_saved: 0,
+                        file_ids: Vec::new(),
+                        attachments_not_allowed: Vec::new(),
                         link_added: false,
                         messages_imported: None,
                         pdf_saved: Some(false),
@@ -339,7 +342,7 @@ async fn setup_imap_and_paperless_feed_routes(
 ) -> Result<Arc<Mutex<Option<EmailImportPayload>>>> {
     let imap_id = SourceUuid::parse("01950000-0000-7000-8000-00000000c010")?;
     let pl_id = SourceUuid::parse("01950000-0000-7000-8000-00000000c011")?;
-    let imported_doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000d099")?;
+    let imported_doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000d099")?;
     let import_req_body: Arc<Mutex<Option<EmailImportPayload>>> = Arc::new(Mutex::new(None));
 
     let me = signed_in_me_builder()
@@ -453,6 +456,8 @@ async fn setup_imap_and_paperless_feed_routes(
                         title: "Quarterly dental receipt".to_string(),
                         external_key: ExternalKey::try_new("email:42")?,
                         attachments_saved: 1,
+                        file_ids: Vec::new(),
+                        attachments_not_allowed: Vec::new(),
                         link_added: false,
                         messages_imported: None,
                         pdf_saved: None,
@@ -529,6 +534,75 @@ async fn sources_feed_previews_imap_email_and_imports_selected_attachments() -> 
         Some(true)
     );
 
+    page.close().await
+}
+
+#[tokio::test]
+async fn an_import_goes_to_the_chosen_prefix_and_names_the_attachments_left_out() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let _ = setup_imap_and_paperless_feed_routes(&page).await?;
+    page.route_json(
+        "**/api/content/prefixes*",
+        PrefixesResponse {
+            prefixes: vec![PrefixSummary {
+                space: SpaceName::try_new("alice")?,
+                prefix: RecordPrefix::try_new("Health/Dentist")?,
+                document_count: 1,
+                file_count: 0,
+            }],
+        },
+    )
+    .await?;
+    let sent = page
+        .record_json(
+            "**/api/sources/*/emails/import",
+            "POST",
+            ImportEmailOutcomeView {
+                outcome: ImportEmailStatusWire::Created,
+                document_id: RecordUuid::now_v7(),
+                space: SpaceName::try_new("alice")?,
+                title: "Quarterly dental receipt".to_string(),
+                external_key: ExternalKey::try_new("email:42")?,
+                attachments_saved: 0,
+                file_ids: Vec::new(),
+                attachments_not_allowed: vec!["dental-q4.pdf".into(), "x-ray.png".into()],
+                link_added: false,
+                messages_imported: None,
+                pdf_saved: None,
+                external_uri: None,
+            },
+        )
+        .await?;
+
+    page.goto(&env.url("/?tab=feed")).await?;
+    page.get_by_text("dental-q4.pdf").wait_for().await?;
+    page.get_by_role("button", Some(NameMatch::contains("Link...")))
+        .first()
+        .click()
+        .await?;
+    let prefix = page.get_by_label("Prefix");
+    // The prefixes in use are suggested.
+    assert_eq!(
+        page.locator("datalist option[value='Health/Dentist']")
+            .count()
+            .await?,
+        1
+    );
+    prefix.fill(" Health // Dentist/").await?;
+    page.get_by_text("Import to alice / Health/Dentist")
+        .wait_for()
+        .await?;
+    page.screenshots("feed-import").await?;
+    page.locator(".split-btn-main").click().await?;
+    page.get_by_text("Left out, because you cannot add files there: dental-q4.pdf, x-ray.png")
+        .wait_for()
+        .await?;
+    page.screenshots("feed-imported").await?;
+    let sent = sent.lock().await.clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["prefix"], "Health/Dentist");
+    assert_eq!(sent[0]["space"], "alice");
     page.close().await
 }
 
@@ -1536,7 +1610,7 @@ async fn narrow_paperless_feed_reader_uses_single_topbar_2_radio_attachment_mode
     let ref_radio = radio_group.get_by_role("radio", Some(NameMatch::regex("Reference only")));
     let copy_radio = radio_group.get_by_role(
         "radio",
-        Some(NameMatch::regex("Also save PDF copy to vault")),
+        Some(NameMatch::regex("Also save the PDF as a file")),
     );
     assert_eq!(
         copy_radio.get_attribute("aria-checked").await?.as_deref(),

@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use myctx_files::security::is_inline_preview_allowed;
 use myctx_store::documents::catalog::{ListingParams, OriginFilter};
 use myctx_store::documents::{DocumentSortOrder as SortOrder, MAX_EXPIRING_FILTER_DAYS};
-use myctx_types::{FileUuid, MAX_QUERY_CHARS, PreviewKind, SourcePrefix, Tag};
+use myctx_types::{
+    MAX_QUERY_CHARS, PreviewKind, RecordKind, RecordOrVersionUuid, RecordPrefix, SourcePrefix, Tag,
+};
 use serde::Deserialize;
 
 use super::dto::{
@@ -19,8 +21,13 @@ use crate::http::{ApiErr, bad_request, parse_opt_bool};
 pub struct RawDocumentsQuery {
     #[serde(default)]
     pub q: Option<String>,
+    /// Only read by the search.
+    #[serde(default)]
+    pub kind: Option<String>,
     #[serde(default)]
     pub space: Option<String>,
+    #[serde(default)]
+    pub prefix: Option<String>,
     #[serde(default)]
     pub tag: Option<String>,
     #[serde(default)]
@@ -42,7 +49,7 @@ pub struct RawDocumentsQuery {
 }
 
 pub const DEFAULT_PAGE_SIZE: i64 = 30;
-const MAX_DOCUMENTS_PAGE_SIZE: i64 = 50;
+pub const MAX_DOCUMENTS_PAGE_SIZE: i64 = 50;
 pub const MAX_DOCUMENTS_OFFSET: i64 = 5_000;
 
 /// Strict allowlist for bounded JSON text attachment previews (`GET /api/content/files/{id}/text`).
@@ -83,8 +90,14 @@ pub enum QueryError {
     Origin,
     #[error("Invalid `source_prefix`: expected 8 to 32 hexadecimal characters.")]
     SourcePrefix,
+    #[error("Invalid `prefix`.")]
+    Prefix(#[source] <RecordPrefix as std::str::FromStr>::Err),
     #[error("Invalid sort parameter.")]
     Sort,
+    #[error("Invalid value for `kind`. Expected `document` or `file`.")]
+    Kind,
+    #[error("Missing search words in `q`.")]
+    NoWords,
     #[error("Search query exceeds maximum length of {MAX_QUERY_CHARS} characters.")]
     TooLong,
 }
@@ -157,6 +170,14 @@ pub fn parse_documents_params(q: &RawDocumentsQuery) -> Result<ListingParams, Qu
     }
 
     let space = normalize_opt_filter(q.space.as_deref());
+    let prefix = q
+        .prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::parse::<RecordPrefix>)
+        .transpose()
+        .map_err(QueryError::Prefix)?;
     let tags = parse_tags_filter(q.tags.as_deref(), q.tag.as_deref())?;
     let origin = parse_origin_filter(q.origin.as_deref())?;
     let source_prefix = parse_source_prefix(q.source_prefix.as_deref())?;
@@ -175,7 +196,9 @@ pub fn parse_documents_params(q: &RawDocumentsQuery) -> Result<ListingParams, Qu
 
     Ok(ListingParams {
         query,
+        kind: Some(RecordKind::Document),
         space,
+        prefix,
         tags,
         origin,
         source_prefix,
@@ -185,6 +208,26 @@ pub fn parse_documents_params(q: &RawDocumentsQuery) -> Result<ListingParams, Qu
         limit,
         offset,
     })
+}
+
+/// Documents and files together, or only one kind.
+pub fn parse_search_params(q: &RawDocumentsQuery) -> Result<ListingParams, QueryError> {
+    let params = parse_documents_params(q)?;
+    if params.query.is_none() {
+        return Err(QueryError::NoWords);
+    }
+    let kind = q
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::parse)
+        .transpose()
+        .map_err(|_unknown| QueryError::Kind)?
+        // A file comes from no mailbox, so these filters are only about documents.
+        .or((params.origin.is_some() || params.source_prefix.is_some())
+            .then_some(RecordKind::Document));
+    Ok(ListingParams { kind, ..params })
 }
 
 fn clamp_body_page(offset: Option<i64>, size: Option<i64>) -> (i32, i32) {
@@ -288,8 +331,9 @@ pub fn clean_browse_snippet(raw: &str) -> String {
         .join(" ")
 }
 
-pub fn parse_file_id(raw: &str) -> Result<FileUuid, ApiErr> {
-    raw.parse::<FileUuid>()
+/// The ID of a file, or of one of its versions, as in links from before files had an ID of their own.
+pub fn parse_file_id(raw: &str) -> Result<RecordOrVersionUuid, ApiErr> {
+    raw.parse()
         .map_err(|_not_a_uuid| bad_request("Invalid file ID."))
 }
 

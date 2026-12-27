@@ -2830,12 +2830,14 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 name = "myctx"
 version = "0.1.10"
 dependencies = [
+ "aes-gcm",
  "age",
  "anyhow",
  "axum",
  "base64 0.23.1",
  "clap",
  "dotenvy",
+ "hex",
  "hmac",
  "http",
  "jiff",
@@ -3027,6 +3029,7 @@ version = "0.1.10"
 dependencies = [
  "anyhow",
  "hex",
+ "myctx-types",
  "sha2 0.11.3",
  "sqlx",
 ]
@@ -3079,6 +3082,7 @@ dependencies = [
  "myctx-config",
  "myctx-core",
  "myctx-database-tests",
+ "myctx-store",
  "myctx-types",
  "rand 0.10.5",
  "reqwest",
@@ -3241,10 +3245,8 @@ dependencies = [
 name = "myctx-store"
 version = "0.1.10"
 dependencies = [
- "aes-gcm",
  "anyhow",
  "axum",
- "base64 0.23.1",
  "hex",
  "jiff",
  "jiff-sqlx",
@@ -3252,7 +3254,6 @@ dependencies = [
  "myctx-core",
  "myctx-database-tests",
  "myctx-types",
- "rand 0.10.5",
  "reqwest",
  "rstest",
  "serde",
@@ -3265,7 +3266,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
- "zeroize",
 ]
 
 [[package]]

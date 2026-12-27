@@ -7,46 +7,50 @@ CREATE TEMP TABLE allowed (signature text PRIMARY KEY) ON COMMIT DROP;
 
 -- A row policy or view depends on it.
 INSERT INTO allowed VALUES
-  ('context._account_document_access(uuid,uuid)'),
+  ('context._account_record_access(uuid,uuid)'),
   ('context._acting_enabled_user_id()'),
   ('context._circle_access_any_for_user(text,uuid)'),
   ('context._circle_access_for_user(text,uuid)'),
-  ('context._document_access_for_user(uuid,uuid)'),
-  ('context._document_added_at_for_user(uuid,uuid)'),
-  ('context._document_from_version_for_user(uuid,uuid)'),
-  ('context._search_access()'),
+  ('context._record_access_for_user(uuid,uuid)'),
+  ('context._record_added_at_for_user(uuid,uuid)'),
   ('context.acting_scopes()'),
   ('context.acting_user()'),
   ('context.agent_allows_circle(text)'),
-  ('context.agent_allows_document(uuid,text,uuid)'),
-  ('context.document_current_space(uuid)'),
+  ('context.agent_allows_record(uuid,text,uuid)'),
   ('context.embedding_access(text)'),
-  ('context.embedding_search_documents(boolean)'),
-  ('context.embedding_work_document(uuid)'),
+  ('context.embedding_search_records()'),
+  ('context.embedding_work_record(uuid)'),
   ('context.file_embedding_access(text)'),
+  ('context.is_console()'),
+  ('context.may_change(uuid)'),
+  ('context.may_open_circles()'),
+  ('context.may_read(uuid)'),
+  ('context.may_search_chunks(uuid)'),
+  ('context.may_share(uuid)'),
   ('context.my_circle_access(text)'),
   ('context.my_circle_access_any(text)'),
   ('context.my_circle_member_exists(text)'),
-  ('context.my_document_access(uuid)'),
-  ('context.my_document_added_at(uuid)'),
-  ('context.my_document_from_version(uuid)'),
+  ('context.my_current_versions()'),
   ('context.my_is_enabled()'),
-  ('context.search_readable_documents()'),
-  ('context.search_target_kind(uuid,uuid,text,integer)'),
-  ('context.vault_parent_document_meta(uuid,boolean)'),
-  ('context.visible_embedding_targets()');
+  ('context.my_level(text)'),
+  ('context.my_record_access(uuid)'),
+  ('context.my_record_added_at(uuid)'),
+  ('context.my_records()'),
+  ('context.record_current_space(uuid)');
 
 -- It protects ownership or sharing.
 INSERT INTO allowed VALUES
   ('context.trg_circle_members_after_delete_detach()'),
   ('context.trg_circle_members_before_write()'),
   ('context.trg_circles_after_insert_owner()'),
-  ('context.trg_document_circles_after_delete_space_sync()'),
-  ('context.trg_document_circles_after_insert_co_own()'),
-  ('context.trg_document_circles_before_write()'),
-  ('context.trg_document_members_before_write()'),
-  ('context.trg_documents_after_insert_acl()'),
-  ('context.trg_documents_after_space_change()');
+  ('context.trg_record_circles_after_delete_space_sync()'),
+  ('context.trg_record_circles_after_insert_co_own()'),
+  ('context.trg_record_circles_before_write()'),
+  ('context.trg_record_links_before_write()'),
+  ('context.trg_record_members_before_write()'),
+  ('context.trg_record_members_leave_space()'),
+  ('context.trg_records_after_insert_acl()'),
+  ('context.trg_records_after_space_change()');
 
 -- It names a person, or finds who made a change.
 INSERT INTO allowed VALUES
@@ -55,56 +59,72 @@ INSERT INTO allowed VALUES
 
 -- It writes the audit log.
 INSERT INTO allowed VALUES
+  ('context.log_change(uuid,text,text[],uuid,jsonb,jsonb)'),
+  ('context.log_opened(uuid)'),
   ('context.trg_audit_acl()'),
-  ('context.trg_audit_document_links()'),
-  ('context.trg_audit_documents()'),
+  ('context.trg_audit_record_links()'),
+  ('context.trg_audit_records()'),
   ('context.trg_audit_users()'),
-  ('context.trg_audit_vault()'),
   ('mcp.link_oidc_identity(uuid,text,text,text,boolean)'),
   ('mcp.provision_oidc_user(text,text,text,text,text,boolean,text[])'),
   ('mcp.redeem_invite(bytea,text,text,text,boolean)'),
-  ('mcp.unlink_oidc_identity(uuid,text,text)'),
-  ('vault.log_opened(uuid[])'),
-  ('vault.log_secret_read(uuid[])');
+  ('mcp.unlink_oidc_identity(uuid,text,text)');
 
 -- It must see or change something that the caller may not.
 INSERT INTO allowed VALUES
   ('context.active_embedding_model()'),
+  ('context.add_blob(text,bigint,text)'),
+  ('context.answer_question(uuid,uuid[],text[],text[])'),
+  ('context.ask_access(uuid[],uuid[],text)'),
   ('context.assert_upload_publishable(uuid,text)'),
-  ('context.circle_has_secret(text)'),
-  ('context.clear_document_embeddings()'),
-  ('context.clear_target_embeddings()'),
-  ('context.document_has_secret(uuid)'),
+  ('context.circle_has_sensitive(text)'),
+  ('context.clear_archived_pages()'),
+  ('context.clear_record_chunks()'),
   ('context.embedding_cutoff(text)'),
-  ('context.find_document_by_key(text,text)'),
+  ('context.end_approvals(uuid[])'),
+  ('context.file_to_replace(uuid)'),
+  ('context.find_record_by_key(text,text)'),
+  ('context.forget_agent(text)'),
   ('context.guard_embedding_publication()'),
-  (
-    'context.keyword_window(text,text,text[],boolean,integer,integer,boolean,boolean,text,text,boolean,integer,boolean,text)' -- noqa: LT05
-  ),
+  ('context.has_contents(uuid,text)'),
+  ('context.limit_new_agents(boolean)'),
   ('context.lock_embedding_claim(uuid,uuid,text)'),
   ('context.lock_embedding_page(uuid,uuid,integer,integer)'),
+  ('context.lock_page_version()'),
   ('context.lock_sync_source(uuid,timestamp with time zone,text,bigint,bigint)'),
+  ('context.mail_is_known(text)'),
+  ('context.may_edit(uuid)'),
+  ('context.may_see_trash(uuid)'),
+  ('context.my_grant(uuid)'),
+  ('context.my_overdue_trash()'),
+  ('context.my_trash()'),
   ('context.name_agent(text)'),
+  ('context.new_agents_limited()'),
   ('context.observe_agent(jsonb,bigint)'),
   ('context.queue_embedding()'),
+  ('context.read_approved(uuid,integer)'),
+  ('context.record_reads(uuid)'),
   ('context.refresh_preview_passages()'),
+  ('context.remember_agent_name(text)'),
   ('context.reserve_embedding_bytes(bigint,uuid)'),
   ('context.reset_embedding_queue()'),
+  ('context.retire_changed_access()'),
+  ('context.retire_imported_ocr()'),
+  ('context.retire_record_access()'),
   ('context.revoke_my_sessions()'),
-  ('context.secret_field_names(uuid)'),
-  ('context.secret_file_names(uuid)'),
-  ('context.set_document_key(uuid,text)'),
-  ('context.spend_file_link(uuid,uuid,bytea)'),
+  (
+    'context.search_records(text,text,text,text,text[],boolean,integer,text,integer,boolean,boolean,text,text,integer)' -- noqa: LT05
+  ),
+  ('context.set_agent_access(text,bigint,boolean,text,text,uuid[],text[])'),
+  ('context.set_record_key(uuid,text)'),
+  ('context.spend_file_link(uuid,uuid)'),
   ('context.track_storage_quota()'),
   ('context.trg_circles_before_write()'),
-  ('context.trg_documents_end_keys()'),
-  ('context.trg_documents_search_vocab()'),
-  ('context.trg_documents_source_key_guard()'),
-  ('context.trg_guard_vault_space_move()'),
-  ('context.update_title_terms()'),
+  ('context.trg_record_texts_search_vocab()'),
+  ('context.trg_records_source_key_guard()'),
+  ('context.update_record_titles()'),
   ('context.upload_budget(boolean,uuid)'),
   ('ingest.sources_to_sync()'),
-  ('mcp.activate_download(bytea,bytea)'),
   ('mcp.advance_identity_tokens_valid_after(text,text)'),
   ('mcp.check_file_published(uuid)'),
   ('mcp.claim_embedding_work(text,text,boolean,boolean,integer[])'),
@@ -118,43 +138,36 @@ INSERT INTO allowed VALUES
   ('mcp.prune_links()'),
   ('mcp.release_upload(uuid,boolean)'),
   ('mcp.renew_upload(uuid)'),
-  ('mcp.secret_key_ids()'),
   ('mcp.spend_multipart_link(bytea,uuid,uuid)'),
   ('mcp.take_setup_draft(bytea,uuid)'),
-  ('mcp.touch_identity_login(text,text)'),
-  ('vault.add_blob(text,bigint,text)'),
-  ('vault.add_file_terms()'),
-  ('vault.add_version()'),
-  ('vault.check_field_limits()'),
-  ('vault.clear_file_pages()'),
-  ('vault.decide_secret_request(uuid,text)'),
-  ('vault.forget_agent(text)'),
-  ('vault.has_contents(uuid,text)'),
-  ('vault.limit_new_agents(boolean)'),
-  ('vault.new_agents_limited()'),
-  ('vault.redeem_secret_file(uuid,uuid)'),
-  ('vault.remember_agent_name(text)'),
-  ('vault.request_secret_target(uuid,text,uuid,uuid)'),
-  ('vault.retire_entry_access()'),
-  ('vault.retire_imported_ocr()'),
-  ('vault.retire_requests_for_missing_field()'),
-  ('vault.retire_secret_access()'),
-  ('vault.secret_reads(uuid,text)'),
-  ('vault.set_agent_access(text,bigint,boolean,boolean,uuid[],text[])'),
-  ('vault.update_field_terms()');
+  ('mcp.touch_identity_login(text,text)');
+
+-- Nobody can write these tables themselves. A record, its text, its version and its log entry change together.
+INSERT INTO allowed VALUES
+  (
+    'context.add_record(text,text,text,text,text[],text,boolean,timestamp with time zone,timestamp with time zone,text,text[],text,text,text,uuid,uuid)' -- noqa: LT05
+  ),
+  ('context.delete_now(uuid,timestamp with time zone,uuid)'),
+  ('context.move_to_trash(uuid,integer,integer,uuid)'),
+  ('context.replace_file(uuid,integer,text,text,text,text,uuid)'),
+  ('context.restore_from_trash(uuid,uuid)'),
+  ('context.restore_version(uuid,integer,uuid,text)'),
+  (
+    'context.save_record(uuid,integer,timestamp with time zone,timestamp with time zone,text,text,text[],text,text[])' -- noqa: LT05
+  ),
+  ('context.set_sensitive(uuid,integer,boolean,uuid[],integer[])');
 
 -- No reason found. Drop the owner rights or the function when its feature changes.
 INSERT INTO allowed VALUES
-  ('context.my_document_access_name(uuid)'),
+  ('context.agent_includes(text,uuid)'),
+  ('context.my_record_access_name(uuid)'),
   ('context.resolve_user_id(text)'),
-  ('context.search_document_levels()'),
-  ('context.trg_recheck_document_owner()'),
+  ('context.set_page_sections()'),
+  ('context.set_page_terms()'),
+  ('context.set_text_words()'),
+  ('context.trg_recheck_record_owner()'),
   ('context.trg_users_after_rename_space_sync()'),
-  ('context.trg_users_before_write()'),
-  ('vault.agent_includes(text,uuid)'),
-  ('vault.forget_inactive_agent(text)'),
-  ('vault.set_page_sections()'),
-  ('vault.set_page_terms()');
+  ('context.trg_users_before_write()');
 
 DO $$
 DECLARE problems text;
@@ -162,7 +175,7 @@ BEGIN
   WITH actual AS (
     SELECT p.oid, p.oid::regprocedure::text AS signature, p.proconfig
     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-    WHERE p.prosecdef AND n.nspname IN ('context','vault','mcp','ingest','public')
+    WHERE p.prosecdef AND n.nspname IN ('context','mcp','ingest','public')
   ), found AS (
     SELECT 'not listed: ' || signature AS problem FROM actual WHERE signature NOT IN (SELECT signature FROM allowed)
     UNION ALL

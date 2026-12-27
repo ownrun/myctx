@@ -72,6 +72,15 @@ where
         .collect()
 }
 
+/// Tell a key with `null` apart from a missing key: `#[serde(default)]` gives `None`, this `Some(None)`.
+pub(crate) fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 pub(crate) fn deserialize_opt_query_i64<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
 where
     D: Deserializer<'de>,
@@ -226,7 +235,8 @@ pub struct ApiErrorBody {
 pub struct DocumentMemberView {
     pub member: Username,
     pub role: AclRole,
-    pub from_version: i32,
+    /// They see what was current then, and everything after that.
+    pub added_at: Timestamp,
 }
 
 /// Portable linked circle entry on a document serialized across Console responses.
@@ -234,5 +244,6 @@ pub struct DocumentMemberView {
 pub struct DocumentCircleView {
     pub circle: CircleName,
     pub access: CircleAccess,
-    pub from_version: i32,
+    /// They see what was current then, and everything after that.
+    pub added_at: Timestamp,
 }

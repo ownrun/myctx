@@ -71,6 +71,30 @@ impl SourceSyncEngine {
         Ok(updated)
     }
 
+    /// Refuse an assistant that may not add itself what a sync adds. The sync has the rights of the person.
+    pub async fn check_may_sync(
+        &self,
+        auth: &AuthUser,
+        config: &SourceConfig,
+    ) -> Result<(), AppError> {
+        let files = matches!(config, SourceConfig::Imap(imap) if imap.save_attachments);
+        self.pools
+            .with_user_tx(&self.read_ctx(auth), move |tx| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "SELECT context.check_may_add(kind, context.acting_user(), kind = 'file')
+                         FROM unnest('{document,file}'::text[]) kind WHERE kind = 'document' OR $1",
+                    )
+                    .bind(files)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                    Ok(())
+                })
+            })
+            .await
+    }
+
     pub fn source_username(&self, source: &SourceRecord) -> Result<String, AppError> {
         if source.imap_config().is_none() {
             return Ok(String::new());

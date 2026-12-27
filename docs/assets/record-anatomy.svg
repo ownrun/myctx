@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="470" viewBox="0 0 1100 470" role="img" aria-labelledby="title desc">
   <title id="title">Anatomy of a myctx record</title>
-  <desc id="desc">A Home insurance 2026 dossier sheet separates ordinary context (notes, Oct 2026 to Oct 2027 dates, plain tags, and v1 to v3 history) from an opt-in vault pocket holding home-policy.pdf and policy_number. It is shared with the Household circle where Mom and Dad can edit while Lee cannot see it, and has a supersedes link only to Home insurance 2025.</desc>
+  <desc id="desc">A Home insurance 2026 dossier sheet has a note with Oct 2026 to Oct 2027 dates, plain tags and v1 to v3 history, and a pocket with two attached files that are shared on their own: home-policy.pdf, and id-scan.jpg, which is sensitive, so an assistant has to ask first. It is shared with the Household circle where Mom and Dad can edit while Lee cannot see it, and has a supersedes link only to Home insurance 2025.</desc>
   <defs>
     <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse">
       <path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="#193563" stroke-width="1.5"/>
@@ -148,13 +148,13 @@
 
   <text x="472" y="238" text-anchor="middle">Oct 2026 - Oct 2027</text>
 
-  <!-- Vault pocket text -->
-  <text class="label" x="108" y="307">VAULT -- OPT-IN</text>
+  <!-- Text of the pocket with files -->
+  <text class="label" x="108" y="307">ATTACHED FILES -- SHARED ON THEIR OWN</text>
   <text class="sub-title" x="148" y="362">home-policy.pdf</text>
   <text x="148" y="390">Attached scan</text>
 
-  <text class="sub-title" x="414" y="362">policy_number</text>
-  <text x="414" y="390">Audited secret</text>
+  <text class="sub-title" x="414" y="362">id-scan.jpg</text>
+  <text x="414" y="390">Sensitive, ask first</text>
 
   <!-- Arrow labels -->
   <g text-anchor="middle">

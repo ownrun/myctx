@@ -1,11 +1,10 @@
 -- External-AS Scoped RLS (10-Table AS RESTRICTIVE Matrix),
--- Write-Requires-Read Scope Lattice, Cross-Schema Scoped Bridges (`document_has_secret`,
--- `vault_parent_document_meta`), Multi-Provider Identity Link/Unlink RPCs, Durable Console
+-- Write-Requires-Read Scope Lattice, Multi-Provider Identity Link/Unlink RPCs, Durable Console
 -- Session & Auth Tables, and Legacy Object Removal Verification.
 
 BEGIN;
+\ir ../../helpers/records.sql
 \ir ../../helpers/files.sql
-\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 
 INSERT INTO context.users (username) VALUES ('sc_alice'), ('sc_bob'), ('sc_carol');
@@ -15,16 +14,17 @@ DECLARE
   v_alice_uid      UUID := context.resolve_user_id('sc_alice');
   v_bob_uid        UUID := context.resolve_user_id('sc_bob');
   v_carol_uid      UUID := context.resolve_user_id('sc_carol');
-  v_priv_secret_id UUID;
+  v_note_id        UUID;
+  v_file           UUID;
+  v_sha            TEXT;
   v_priv_plain_id  UUID;
   v_shared_ro_id   UUID;
-  v_circle_document_id UUID;
+  v_circle_record_id UUID;
   v_bob_priv_id    UUID;
   v_sess_id_1      UUID := uuidv7();
   v_sess_id_2      UUID := uuidv7();
-  v_meta_id        UUID;
-  v_meta_space     TEXT;
-  v_meta_lvl       SMALLINT;
+  v_scopes         TEXT;
+  v_expected       TEXT;
   v_who_spaces     TEXT[];
   v_who_scopes     TEXT[];
   v_cnt            INTEGER;
@@ -50,36 +50,26 @@ BEGIN
   INSERT INTO context.circle_members (circle, user_id, role)
   VALUES ('sc_home', v_bob_uid, 'write');
 
-  -- Alice private document WITH secret + file
-  INSERT INTO context.documents (space, title, body, tags)
-  VALUES ('sc_alice', 'Alice Vaulted Note', 'Has secret and file', ARRAY['vault'])
-  RETURNING id INTO v_priv_secret_id;
-  PERFORM pg_temp.field(v_priv_secret_id, 'api_key', 'top-secret-1');
-  PERFORM vault.save_file(v_priv_secret_id, 'id.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
+  -- Alice private document WITH file
+  v_sha := pg_temp.blob(decode('255044462d312e34', 'hex'));
+  v_note_id := context.add_record('document', 'sc_alice', 'Alice Note With File', 'Has a file', p_tags => ARRAY['file']);
+  v_file := pg_temp.file(v_note_id, 'id.pdf', 'application/pdf', v_sha);
 
-  -- Alice private document WITHOUT secret
-  INSERT INTO context.documents (space, title, body, tags)
-  VALUES ('sc_alice', 'Alice Plain Note', 'No secret attached', ARRAY['plain'])
-  RETURNING id INTO v_priv_plain_id;
+  -- Alice private document WITHOUT file
+  v_priv_plain_id := context.add_record('document', 'sc_alice', 'Alice Plain Note', 'No file attached', p_tags => ARRAY['plain']);
 
-  -- Link Alice plain note -> Alice vaulted note
-  INSERT INTO context.document_links (from_id, to_id, relation, note)
-  VALUES (v_priv_plain_id, v_priv_secret_id, 'related_to', 'Initial link');
+  -- Link Alice plain note -> Alice note with file
+  INSERT INTO context.record_links (from_id, to_id, relation, note)
+  VALUES (v_priv_plain_id, v_note_id, 'related_to', 'Initial link');
 
-  -- Alice document shared READ-ONLY with Bob (with secret + file)
-  INSERT INTO context.documents (space, title, body)
-  VALUES ('sc_alice', 'Shared RO Doc', 'Bob can read only')
-  RETURNING id INTO v_shared_ro_id;
-  PERFORM pg_temp.field(v_shared_ro_id, 'code', 'RO-SECRET');
-  INSERT INTO context.document_members (document_id, user_id, role)
+  -- Alice document shared READ-ONLY with Bob
+  v_shared_ro_id := context.add_record('document', 'sc_alice', 'Shared RO Doc', 'Bob can read only');
+  INSERT INTO context.record_members (record_id, user_id, role)
   VALUES (v_shared_ro_id, v_bob_uid, 'read');
 
-  -- Bob private document WITH secret (inaccessible to Alice)
+  -- Bob private document (inaccessible to Alice)
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
-  INSERT INTO context.documents (space, title, body)
-  VALUES ('sc_bob', 'Bob Private Secret Doc', 'Alice must never see')
-  RETURNING id INTO v_bob_priv_id;
-  PERFORM pg_temp.field(v_bob_priv_id, 'pin', '9999');
+  v_bob_priv_id := context.add_record('document', 'sc_bob', 'Bob Private Doc', 'Alice must never see');
 
   -- ==========================================================================
   -- 2. acting_scopes() & has_scope(TEXT) Write-Requires-Read Lattice
@@ -148,22 +138,22 @@ BEGIN
   -- ==========================================================================
   -- 3a. Empty scopes -> ZERO rows across ALL 10 RLS tables + user_directory!
   PERFORM pg_catalog.set_config('myctx.scopes', '', true);
-  SELECT count(*) INTO v_cnt FROM context.documents;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.documents', v_cnt; END IF;
+  SELECT count(*) INTO v_cnt FROM context.records;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.records', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM context.circles;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.circles', v_cnt; END IF;
-  SELECT count(*) INTO v_cnt FROM context.document_links;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.document_links', v_cnt; END IF;
+  SELECT count(*) INTO v_cnt FROM context.record_links;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.record_links', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM context.circle_members;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.circle_members', v_cnt; END IF;
-  SELECT count(*) INTO v_cnt FROM context.document_members;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.document_members', v_cnt; END IF;
-  SELECT count(*) INTO v_cnt FROM context.document_circles;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.document_circles', v_cnt; END IF;
-  SELECT count(*) INTO v_cnt FROM vault.entries;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % vault.entries', v_cnt; END IF;
+  SELECT count(*) INTO v_cnt FROM context.record_members;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.record_members', v_cnt; END IF;
+  SELECT count(*) INTO v_cnt FROM context.record_circles;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.record_circles', v_cnt; END IF;
+  SELECT count(*) INTO v_cnt FROM context.record_texts;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.record_texts', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM pg_temp.files;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % vault.file_versions', v_cnt; END IF;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.record_versions', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM context.audit_log;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.audit_log', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM context.user_directory;
@@ -174,32 +164,39 @@ BEGIN
     RAISE EXCEPTION 'FAIL: empty scopes whoami() expected empty spaces/scopes, got % / %', v_who_spaces, v_who_scopes;
   END IF;
 
-  -- 3b. context:read ONLY -> read context tables + context audit_log; ZERO writes; ZERO vault or users audit_log
+  -- 3b. context:read ONLY -> read context tables + context audit_log; ZERO writes; ZERO text of files and ZERO file or users audit_log
   RESET ROLE;
   SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read', true);
 
-  SELECT count(*) INTO v_cnt FROM context.documents;
+  SELECT count(*) INTO v_cnt FROM context.records;
   IF v_cnt < 3 THEN RAISE EXCEPTION 'FAIL: context:read saw only % documents', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM context.user_directory;
   IF v_cnt < 3 THEN RAISE EXCEPTION 'FAIL: context:read could not read user_directory'; END IF;
-  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name = 'context.documents';
-  IF v_cnt < 3 THEN RAISE EXCEPTION 'FAIL: context:read could not read context.documents audit rows'; END IF;
-  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name IN ('vault.entries', 'context.users');
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: context:read saw vault/users audit_log rows (%)', v_cnt; END IF;
+  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name = 'context.records';
+  IF v_cnt < 3 THEN RAISE EXCEPTION 'FAIL: context:read could not read context.records audit rows'; END IF;
+  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE record_id = v_file OR table_name = 'context.users';
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: context:read saw file/users audit_log rows (%)', v_cnt; END IF;
+  IF NOT EXISTS (SELECT FROM context.records WHERE id = v_file) THEN RAISE EXCEPTION 'FAIL: context:read should find files'; END IF;
+  IF EXISTS (SELECT FROM pg_temp.files) OR EXISTS (SELECT FROM context.record_texts WHERE record_id = v_file) THEN
+    RAISE EXCEPTION 'FAIL: context:read read a file';
+  END IF;
 
   -- All writes blocked under context:read alone
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO context.documents (space, title) VALUES ('sc_alice', 'Blocked RO insert');
+    PERFORM context.add_record('document', 'sc_alice', 'Blocked RO insert');
   EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: context:read inserted context.documents'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: context:read inserted context.records'; END IF;
 
-  UPDATE context.documents SET body = 'Blocked RO update' WHERE id = v_priv_plain_id;
-  GET DIAGNOSTICS v_rows = ROW_COUNT;
-  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: context:read updated context.documents'; END IF;
+  v_blocked := FALSE;
+  BEGIN
+    PERFORM pg_temp.save(v_priv_plain_id, p_body => 'Blocked RO update');
+  EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
+  END;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: context:read saved a document'; END IF;
 
   v_blocked := FALSE;
   BEGIN
@@ -208,13 +205,13 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: context:read inserted context.circles'; END IF;
 
-  DELETE FROM context.document_links WHERE from_id = v_priv_plain_id;
+  DELETE FROM context.record_links WHERE from_id = v_priv_plain_id;
   GET DIAGNOSTICS v_rows = ROW_COUNT;
-  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: context:read deleted context.document_links'; END IF;
+  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: context:read deleted context.record_links'; END IF;
 
   -- 3c. context:read,context:write (NO sharing:write!) ->
-  --     CAN write documents, circles (trigger auto-owner!), document_links, AND document_circles narrow initial-space INSERT;
-  --     CANNOT update circles or mutate circle_members, document_members, cross-circle document_circles, or UPDATE/DELETE document_circles!
+  --     CAN write documents, circles (trigger auto-owner!), record_links, AND record_circles narrow initial-space INSERT;
+  --     CANNOT update circles or mutate circle_members, record_members, cross-circle record_circles, or UPDATE/DELETE record_circles!
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
   INSERT INTO context.circles (name, description) VALUES ('sc_cw_circle', 'Created under context:write');
@@ -226,20 +223,18 @@ BEGIN
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: context:write updated context.circles without sharing:write'; END IF;
 
-  INSERT INTO context.documents (space, title, body)
-  VALUES ('sc_home', 'Created under context:write', 'Home document')
-  RETURNING id INTO v_circle_document_id;
+  v_circle_record_id := context.add_record('document', 'sc_home', 'Created under context:write', 'Home document');
 
-  -- Narrow document_circles INSERT exception allows matching document_current_space(document_id) (idempotent ON CONFLICT)
-  INSERT INTO context.document_circles (document_id, circle, access)
-  VALUES (v_circle_document_id, 'sc_home', 'write')
-  ON CONFLICT (document_id, circle) DO NOTHING;
+  -- Narrow record_circles INSERT exception allows matching record_current_space(record_id) (idempotent ON CONFLICT)
+  INSERT INTO context.record_circles (record_id, circle, access)
+  VALUES (v_circle_record_id, 'sc_home', 'write')
+  ON CONFLICT (record_id, circle) DO NOTHING;
 
-  -- Cross-circle document_circles INSERT MUST fail without sharing:write!
+  -- Cross-circle record_circles INSERT MUST fail without sharing:write!
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO context.document_circles (document_id, circle, access)
-    VALUES (v_circle_document_id, 'sc_friends', 'read');
+    INSERT INTO context.record_circles (record_id, circle, access)
+    VALUES (v_circle_record_id, 'sc_friends', 'read');
   EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: context:write linked document to second circle without sharing:write'; END IF;
@@ -247,7 +242,7 @@ BEGIN
   -- A space move changes sharing in either direction, so it needs sharing:write too.
   v_sqlstate := NULL; v_detail := NULL;
   BEGIN
-    UPDATE context.documents SET space = 'sc_home' WHERE id = v_priv_plain_id;
+    UPDATE context.records SET space = 'sc_home' WHERE id = v_priv_plain_id;
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
@@ -256,7 +251,7 @@ BEGIN
   END IF;
   v_sqlstate := NULL; v_detail := NULL;
   BEGIN
-    UPDATE context.documents SET space = 'sc_alice' WHERE id = v_circle_document_id;
+    UPDATE context.records SET space = 'sc_alice' WHERE id = v_circle_record_id;
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
   END;
@@ -264,16 +259,16 @@ BEGIN
     RAISE EXCEPTION 'FAIL: context:write moved document out of a circle without sharing:write (%/%)', v_sqlstate, v_detail;
   END IF;
 
-  -- UPDATE & DELETE on document_circles blocked without sharing:write!
-  UPDATE context.document_circles SET access = 'read' WHERE document_id = v_circle_document_id AND circle = 'sc_home';
+  -- UPDATE & DELETE on record_circles blocked without sharing:write!
+  UPDATE context.record_circles SET access = 'read' WHERE record_id = v_circle_record_id AND circle = 'sc_home';
   GET DIAGNOSTICS v_rows = ROW_COUNT;
-  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: context:write updated document_circles without sharing:write'; END IF;
+  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: context:write updated record_circles without sharing:write'; END IF;
 
-  DELETE FROM context.document_circles WHERE document_id = v_circle_document_id AND circle = 'sc_home';
+  DELETE FROM context.record_circles WHERE record_id = v_circle_record_id AND circle = 'sc_home';
   GET DIAGNOSTICS v_rows = ROW_COUNT;
-  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: context:write deleted document_circles without sharing:write'; END IF;
+  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: context:write deleted record_circles without sharing:write'; END IF;
 
-  -- circle_members & document_members writes blocked without sharing:write!
+  -- circle_members & record_members writes blocked without sharing:write!
   v_blocked := FALSE;
   BEGIN
     INSERT INTO context.circle_members (circle, user_id, role) VALUES ('sc_cw_circle', v_carol_uid, 'read');
@@ -283,13 +278,13 @@ BEGIN
 
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO context.document_members (document_id, user_id, role) VALUES (v_priv_plain_id, v_carol_uid, 'read');
+    INSERT INTO context.record_members (record_id, user_id, role) VALUES (v_priv_plain_id, v_carol_uid, 'read');
   EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: context:write inserted document_members without sharing:write'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: context:write inserted record_members without sharing:write'; END IF;
 
   -- 3d. context:read,sharing:write (NO context:write!) ->
-  --     CAN update circles and mutate circle_members, document_members, document_circles; CANNOT mutate documents/document_links!
+  --     CAN update circles and mutate circle_members; CANNOT mutate records, record_links, record_members, record_circles!
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,sharing:write', true);
 
   UPDATE context.circles SET archived_at = now() WHERE name = 'sc_cw_circle';
@@ -305,173 +300,131 @@ BEGIN
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   IF v_rows <> 1 THEN RAISE EXCEPTION 'FAIL: sharing:write could not delete circle_members'; END IF;
 
-  INSERT INTO context.document_members (document_id, user_id, role) VALUES (v_priv_plain_id, v_carol_uid, 'read');
-  DELETE FROM context.document_members WHERE document_id = v_priv_plain_id AND user_id = v_carol_uid;
-
-  INSERT INTO context.document_circles (document_id, circle, access) VALUES (v_circle_document_id, 'sc_friends', 'read');
-  DELETE FROM context.document_circles WHERE document_id = v_circle_document_id AND circle = 'sc_friends';
-
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO context.documents (space, title) VALUES ('sc_alice', 'Blocked sharing-only document');
+    PERFORM context.add_record('document', 'sc_alice', 'Blocked sharing-only document');
   EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: sharing:write inserted context.documents without context:write'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: sharing:write inserted context.records without context:write'; END IF;
+  v_blocked := FALSE;
+  BEGIN
+    INSERT INTO context.record_members (record_id, user_id, role) VALUES (v_priv_plain_id, v_carol_uid, 'read');
+  EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
+  END;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: sharing:write shared a document without context:write'; END IF;
+
+  -- With the right to change documents it shares them, and still no files.
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,sharing:write', true);
+  INSERT INTO context.record_members (record_id, user_id, role) VALUES (v_priv_plain_id, v_carol_uid, 'read');
+  DELETE FROM context.record_members WHERE record_id = v_priv_plain_id AND user_id = v_carol_uid;
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 1 THEN RAISE EXCEPTION 'FAIL: all rights could not share a document'; END IF;
+  INSERT INTO context.record_circles (record_id, circle, access) VALUES (v_circle_record_id, 'sc_friends', 'read');
+  DELETE FROM context.record_circles WHERE record_id = v_circle_record_id AND circle = 'sc_friends';
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 1 THEN RAISE EXCEPTION 'FAIL: all rights could not share a document with a circle'; END IF;
+  v_blocked := FALSE;
+  BEGIN
+    INSERT INTO context.record_members (record_id, user_id, role) VALUES (v_file, v_carol_uid, 'read');
+  EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
+  END;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: a file was shared without vault:write'; END IF;
 
   -- 3e. vault:read ONLY (NO context:read!) ->
-  --     CAN read files and file audit rows. Direct secret reads require Console access.
-  --     ZERO visibility on context.documents, context.circles, context.user_directory, document_current_space, whoami.allowed_spaces;
-  --     ZERO writes on vault.*!
+  --     CAN find and read files and their audit rows.
+  --     ZERO visibility on documents, circles, user_directory, record_current_space of a document, whoami.allowed_spaces;
+  --     ZERO writes!
   RESET ROLE;
   SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'vault:read', true);
 
-  SELECT count(*) INTO v_cnt FROM vault.entries WHERE document_id = v_priv_secret_id AND kind = 'field';
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read leaked a secret field'; END IF;
-  SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE document_id = v_priv_secret_id;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault:read could not read vault.file_versions'; END IF;
-  SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE archived_at IS NULL AND document_id = v_priv_secret_id;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault:read could not read active files'; END IF;
+  IF (SELECT array_agg(id) FROM context.records) IS DISTINCT FROM ARRAY[v_file] THEN
+    RAISE EXCEPTION 'FAIL: vault:read should find the file and no document';
+  END IF;
+  IF NOT EXISTS (SELECT FROM context.record_versions WHERE record_id = v_file) OR NOT EXISTS (SELECT FROM context.blobs) THEN
+    RAISE EXCEPTION 'FAIL: vault:read could not read the file';
+  END IF;
+  IF EXISTS (SELECT FROM context.record_texts WHERE record_id <> v_file)
+     OR EXISTS (SELECT FROM context.record_versions WHERE record_id <> v_file) THEN
+    RAISE EXCEPTION 'FAIL: vault:read read a document';
+  END IF;
 
-  IF EXISTS (SELECT FROM context.audit_log WHERE table_name = 'vault.entries' AND new_data ->> 'kind' = 'field') THEN RAISE EXCEPTION 'secret audit leaked'; END IF;
-
-  -- Context tables & user_directory MUST return 0 rows!
-  SELECT count(*) INTO v_cnt FROM context.documents;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read-only saw % context.documents', v_cnt; END IF;
+  -- Circles & user_directory MUST return 0 rows!
   SELECT count(*) INTO v_cnt FROM context.circles;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read-only saw % context.circles', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM context.user_directory;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read-only saw % context.user_directory rows', v_cnt; END IF;
-  IF context.document_current_space(v_priv_secret_id) IS NOT NULL THEN
-    RAISE EXCEPTION 'FAIL: vault:read-only leaked space via context.document_current_space';
+  IF context.record_current_space(v_note_id) IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL: vault:read-only leaked space via context.record_current_space';
   END IF;
   SELECT allowed_spaces, active_scopes INTO v_who_spaces, v_who_scopes FROM context.whoami();
   IF v_who_spaces <> '{}'::TEXT[] OR v_who_scopes <> ARRAY['vault:read'] THEN
     RAISE EXCEPTION 'FAIL: vault:read-only whoami() unexpected: spaces=% scopes=%', v_who_spaces, v_who_scopes;
   END IF;
 
-  -- Branch-aware audit_log: vault:read sees file rows ONLY, ZERO context.* rows!
-  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name = 'vault.entries';
+  -- Branch-aware audit_log: vault:read sees file rows ONLY
+  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE record_id = v_file;
   IF v_cnt < 1 THEN RAISE EXCEPTION 'FAIL: vault:read could not see file audit_log rows'; END IF;
-  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name <> 'vault.entries';
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read saw non-vault audit_log rows (%)', v_cnt; END IF;
+  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE record_id IS DISTINCT FROM v_file;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read saw other audit_log rows (%)', v_cnt; END IF;
 
-  -- Vault writes blocked under vault:read alone AND under bare vault:write!
-  UPDATE vault.entries SET archived_at = now() WHERE document_id = v_priv_secret_id AND kind = 'field';
-  GET DIAGNOSTICS v_rows = ROW_COUNT;
-  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read updated a secret field'; END IF;
+  -- File writes blocked under vault:read alone AND under bare vault:write!
+  FOREACH v_email IN ARRAY ARRAY['vault:read', 'vault:write'] LOOP
+    PERFORM pg_catalog.set_config('myctx.scopes', v_email, true);
+    v_blocked := FALSE;
+    BEGIN
+      PERFORM context.replace_file(v_file, 1, 'text/plain', v_sha);
+    EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
+    END;
+    IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: % replaced a file', v_email; END IF;
+    v_blocked := FALSE;
+    BEGIN
+      PERFORM context.add_record('file', 'sc_alice', 'nope.pdf', p_mime => 'application/pdf', p_checksum => v_sha);
+    EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
+    END;
+    IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: % added a file', v_email; END IF;
+    UPDATE context.records SET archived_at = now();
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: % archived a file', v_email; END IF;
+  END LOOP;
 
+  -- 3f. vault:read,vault:write -> CAN write files only, STILL sees 0 documents!
+  PERFORM pg_catalog.set_config('myctx.scopes', 'vault:read,vault:write', true);
+  PERFORM context.replace_file(v_file, 1, 'text/plain', v_sha);
   v_blocked := FALSE;
   BEGIN
-    PERFORM vault.save_file(v_priv_secret_id, 'nope.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
+    PERFORM context.save_record(v_note_id, 1, NULL, NULL, p_body => 'nope');
   EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: vault:read inserted vault.file_versions'; END IF;
-
-  PERFORM pg_catalog.set_config('myctx.scopes', 'vault:write', true);
-  SELECT count(*) INTO v_cnt FROM vault.entries WHERE document_id = v_priv_secret_id AND kind = 'field';
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bare vault:write read a secret field without vault:read'; END IF;
-  UPDATE vault.entries SET archived_at = now() WHERE document_id = v_priv_secret_id AND kind = 'field';
-  GET DIAGNOSTICS v_rows = ROW_COUNT;
-  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: bare vault:write updated a secret field without vault:read'; END IF;
-
-  -- 3f. vault:read,vault:write -> CAN write files only, STILL sees 0 context.documents!
-  PERFORM pg_catalog.set_config('myctx.scopes', 'vault:read,vault:write', true);
-  UPDATE vault.entries SET archived_at = now() WHERE document_id = v_priv_secret_id AND kind = 'field';
-  GET DIAGNOSTICS v_rows = ROW_COUNT;
-  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read,vault:write updated a secret field'; END IF;
-  SELECT count(*) INTO v_cnt FROM context.documents;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read,vault:write saw % context.documents', v_cnt; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: vault:write changed a document'; END IF;
+  SELECT count(*) INTO v_cnt FROM context.records WHERE kind = 'document';
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read,vault:write saw % documents', v_cnt; END IF;
 
   -- ==========================================================================
-  -- 4. Cross-Schema Scoped Bridges (`document_has_secret`, `vault_parent_document_meta`)
-  --    & `trg_guard_vault_space_move`
+  -- 4. Moving a record needs the right to share and to change records of its kind
   -- ==========================================================================
-  -- 4a. context.document_has_secret under myctx_user + context:read
-  RESET ROLE;
-  SET LOCAL ROLE myctx_user;
-  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
-  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read', true);
-
-  IF NOT context.document_has_secret(v_priv_secret_id) THEN
-    RAISE EXCEPTION 'FAIL: document_has_secret returned FALSE for accessible vaulted document';
-  END IF;
-  IF context.document_has_secret(v_priv_plain_id) THEN
-    RAISE EXCEPTION 'FAIL: document_has_secret returned TRUE for plain document without secret';
-  END IF;
-  IF context.document_has_secret(v_bob_priv_id) THEN
-    RAISE EXCEPTION 'FAIL: document_has_secret leaked existence of inaccessible Bob secret!';
-  END IF;
-
-  -- No vault:read, no parent of a file
-  SELECT count(*) INTO v_cnt FROM context.vault_parent_document_meta(v_priv_secret_id, FALSE);
-  IF v_cnt <> 0 THEN
-    RAISE EXCEPTION 'FAIL: vault_parent_document_meta answered without vault:read';
-  END IF;
-
-  -- 4b. context.vault_parent_document_meta with vault:read (no context:read!)
-  RESET ROLE;
-  SET LOCAL ROLE myctx_user;
-  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
-  PERFORM pg_catalog.set_config('myctx.scopes', 'vault:read', true);
-
-  -- Without context:read, document_has_secret returns FALSE
-  IF context.document_has_secret(v_priv_secret_id) THEN
-    RAISE EXCEPTION 'FAIL: document_has_secret returned TRUE without context:read scope';
-  END IF;
-
-  -- Read check succeeds on accessible document, returns 0 rows for inaccessible document or write check
-  SELECT id, space, access_level INTO v_meta_id, v_meta_space, v_meta_lvl
-  FROM context.vault_parent_document_meta(v_priv_secret_id, FALSE);
-  IF v_meta_id <> v_priv_secret_id OR v_meta_space <> 'sc_alice' OR v_meta_lvl <> 3 THEN
-    RAISE EXCEPTION 'FAIL: vault_parent_document_meta read returned unexpected (%, %, %)', v_meta_id, v_meta_space, v_meta_lvl;
-  END IF;
-
-  SELECT count(*) INTO v_cnt FROM context.vault_parent_document_meta(v_bob_priv_id, FALSE);
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault_parent_document_meta leaked inaccessible Bob document'; END IF;
-
-  SELECT count(*) INTO v_cnt FROM context.vault_parent_document_meta(v_priv_secret_id, TRUE);
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault_parent_document_meta(require_write=true) succeeded with vault:read only'; END IF;
-
-  -- Under vault:read,vault:write: Alice (owner) gets row with require_write=true; Bob (read-only on v_shared_ro_id) gets 0 rows!
-  PERFORM pg_catalog.set_config('myctx.scopes', 'vault:read,vault:write', true);
-  SELECT count(*) INTO v_cnt FROM context.vault_parent_document_meta(v_priv_secret_id, TRUE);
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault_parent_document_meta(require_write=true) failed for owner with vault:write'; END IF;
-
-  PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
-  SELECT count(*) INTO v_cnt FROM context.vault_parent_document_meta(v_shared_ro_id, FALSE);
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault_parent_document_meta read failed for RO member Bob'; END IF;
-  SELECT count(*) INTO v_cnt FROM context.vault_parent_document_meta(v_shared_ro_id, TRUE);
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault_parent_document_meta(require_write=true) succeeded for RO member Bob'; END IF;
-
-  -- 4c. trg_guard_vault_space_move: vault:read WITHOUT vault:write MUST block moving vaulted document!
-  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
-  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,sharing:write,vault:read', true);
-
-  v_sqlstate := NULL; v_detail := NULL;
-  BEGIN
-    UPDATE context.documents SET space = 'sc_home' WHERE id = v_priv_secret_id;
-  EXCEPTION WHEN OTHERS THEN
-    GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
-  END;
-  IF v_sqlstate IS DISTINCT FROM '42501' OR v_detail IS DISTINCT FROM 'vault_access_denied' THEN
-    RAISE EXCEPTION 'FAIL: moving vaulted document with vault:read only expected 42501/vault_access_denied, got %/%', v_sqlstate, v_detail;
-  END IF;
-
-  -- Vault scopes alone do not move a record: sharing:write is required as well.
-  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,vault:read,vault:write', true);
-  v_sqlstate := NULL; v_detail := NULL;
-  BEGIN
-    UPDATE context.documents SET space = 'sc_home' WHERE id = v_priv_secret_id;
-  EXCEPTION WHEN OTHERS THEN
-    GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
-  END;
-  IF v_sqlstate IS DISTINCT FROM '42501' OR v_detail IS DISTINCT FROM 'sharing_scope_required' THEN
-    RAISE EXCEPTION 'FAIL: moved vaulted document without sharing:write (%/%)', v_sqlstate, v_detail;
-  END IF;
-  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,sharing:write,vault:read,vault:write', true);
-  UPDATE context.documents SET space = 'sc_home' WHERE id = v_priv_secret_id;
+  FOR v_scopes, v_expected IN VALUES
+    ('context:read,context:write,sharing:write,vault:read', NULL),
+    ('context:read,context:write,vault:read,vault:write', 'sharing_scope_required'),
+    ('vault:read,vault:write', 'sharing_scope_required')
+  LOOP
+    PERFORM pg_catalog.set_config('myctx.scopes', v_scopes, true);
+    v_detail := NULL; v_rows := 0;
+    BEGIN
+      UPDATE context.records SET space = 'sc_home' WHERE id = v_file;
+      GET DIAGNOSTICS v_rows = ROW_COUNT;
+    EXCEPTION WHEN insufficient_privilege THEN
+      GET STACKED DIAGNOSTICS v_detail = PG_EXCEPTION_DETAIL;
+    END;
+    IF v_rows <> 0 OR v_detail IS DISTINCT FROM v_expected THEN
+      RAISE EXCEPTION 'FAIL: moving a file with % changed % rows, detail %', v_scopes, v_rows, v_detail;
+    END IF;
+  END LOOP;
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,sharing:write,vault:read,vault:write', true);
+  UPDATE context.records SET space = 'sc_home' WHERE id = v_file;
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 1 THEN RAISE EXCEPTION 'FAIL: all rights could not move a file'; END IF;
 
   -- ==========================================================================
   -- 5. mcp.link_oidc_identity & mcp.unlink_oidc_identity + Session Revocation

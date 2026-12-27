@@ -20,7 +20,7 @@ use myctx_config::Config;
 use myctx_core::db::{DbPools, TxContext, TxMode};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
-use myctx_types::{BoxFuture, DocumentUuid, EffectiveScopes, SourceUuid, UserId};
+use myctx_types::{BoxFuture, EffectiveScopes, RecordUuid, SourceUuid, UserId};
 use tokio::sync::Notify;
 pub use types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
@@ -200,12 +200,15 @@ impl SourceSyncEngine {
     }
 
     fn read_ctx(&self, auth: &AuthUser) -> TxContext {
-        TxContext::read_only(
-            auth.user_id,
-            auth.scopes.clone(),
-            auth.actor.clone(),
-            self.pools.default_statement_timeout(),
-        )
+        TxContext {
+            secret_client: auth.secret_client.clone(),
+            ..TxContext::read_only(
+                auth.user_id,
+                auth.scopes.clone(),
+                auth.actor.clone(),
+                self.pools.default_statement_timeout(),
+            )
+        }
         .with_credential_id(auth.credential_id.clone())
     }
 
@@ -254,22 +257,17 @@ impl SourceSyncEngine {
             &'c mut sqlx::Transaction<'_, sqlx::Postgres>,
         ) -> BoxFuture<'c, Result<T, AppError>>,
     {
-        let statement_timeout = self.pools.default_statement_timeout();
         let ctx = match actor {
-            SyncActor::User(auth) => TxContext::read_write(
-                auth.user_id,
-                auth.scopes.clone(),
-                auth.actor.clone(),
-                Some(reason),
-                statement_timeout,
-            )
-            .with_credential_id(auth.credential_id.clone()),
+            SyncActor::User(auth) => TxContext {
+                reason: Some(reason),
+                ..self.write_ctx(auth)
+            },
             SyncActor::Scheduler { owner, scopes } => TxContext::read_write(
                 owner,
                 scopes,
                 "email-sync".into(),
                 Some(reason),
-                statement_timeout,
+                self.pools.default_statement_timeout(),
             ),
         };
         self.pools.with_user_tx(&ctx, f).await
@@ -278,7 +276,7 @@ impl SourceSyncEngine {
     async fn upsert_document_link_if_requested(
         &self,
         auth: &AuthUser,
-        document_id: DocumentUuid,
+        document_id: RecordUuid,
         link: Option<ImportLink>,
         reason: String,
     ) -> Result<bool, AppError> {

@@ -1,8 +1,13 @@
 # Keep documents and files in one table
 
-**Accepted.** Nothing is built yet. It changes parts of
-[decision 0016](0016-vault-entries-and-versions.md) and replaces the approvals per version and key of
-[decision 0005](0005-secret-read-approvals.md).
+**Accepted.** Built. It replaces the entries and secret fields of
+[decision 0016](0016-vault-entries-and-versions.md) and the approvals of
+[decision 0005](0005-secret-read-approvals.md). "Today" and "as today" in this text mean v0.1.10, the last
+version before it. For the rules as they are now, see [permissions](../permissions.md). For the upgrade,
+see the [changelog](../../CHANGELOG.md#upgrade-from-v0110).
+
+If an earlier section and [what the prototype settled](#6-what-the-prototype-settled) or
+[what the build settled](#7-what-the-build-settled) differ, the later one is right.
 
 ## 1. Context
 
@@ -99,8 +104,8 @@ Sharing is offered, and never done or preselected:
 - Only an owner of a file can share it. The count in a question covers only files that the person
   who is asked can share.
 - MCP tools say who cannot see the file. Sharing it is a separate call that the person asks for.
-- An import has nobody to ask. Its documents and files both go to the place that the person chose
-  for the source.
+- An import has nobody to ask. Its documents and files both go to the space that the person or the
+  assistant names for the import, and otherwise to the person's own space.
 
 ### 2.2 Versions and names
 
@@ -141,7 +146,8 @@ flowchart LR
   then. The change log leaves out some texts, because the document moved between spaces. The upgrade
   does not guess them, so these versions are missing in the history, as today.
 - Each change of a record, also one that makes no version, counts up its `revision`. A save names the
-  revision it is based on, so two people cannot overwrite each other, as today.
+  revision it is based on, so two people cannot overwrite each other, as today. A question in the console
+  names the revisions of the document and of each ticked file, so it changes only what the person saw.
 
 ### 2.3 Sensitive records
 
@@ -173,19 +179,19 @@ find and when it must ask. It does not change how the record is stored.
 is its end date, the scans are attached, and it is sensitive. An assistant asks once and reads what
 it needs.
 
-The upgrade moves the fields of a document into a new sensitive document, linked to the old one, with
-the same place, people and circles. The text that is open today stays open, and an assistant still
-has to ask for the values.
+The upgrade adds the fields of a document to the end of its text and marks the document as sensitive.
+So there is one document for one thing, as for a new passport. The price is that an assistant has to
+ask for the rest of the text too.
 
-- `myctx db migrate` moves them in the same transaction as everything else. If the database has
+- `myctx db migrate` adds them in the same transaction as everything else. If the database has
   fields, it needs the key. If it cannot read one value, nothing changes.
-- The new document gets one version for each time a field was saved or removed, with the original
-  dates. So a password that was removed before Bob got access stays hidden from him.
+- The history of the text and of the fields becomes one: a version for each time that either of them
+  was saved, with the original dates. So a password that was removed before Bob got access stays hidden from him.
 - A field that was removed is not in the current text, only in the earlier versions.
-- An assistant that is limited to selected documents gets the new one too, if it had the old one.
+  A document with only removed fields is sensitive too, because its history can be read.
 - All approvals for fields end. Otherwise an approval for one field would open the whole document.
   **Always allow** for a file stays, as reading until the person ends it.
-- The values are bound to the ID of the old document and the name of the field. So they are read with
+- The values are bound to the ID of the document and the name of the field. So they are read with
   these, and compared once more before the old tables go away.
 
 ### 2.4 Archive and delete
@@ -220,7 +226,8 @@ stateDiagram-v2
   those of the owner.
 - Approvals and open questions end at once, and a restore does not bring them back.
 - Deleting a document offers to delete its files. They are not preselected.
-- **Delete now** skips the days. From then on nobody can open or restore the record.
+- **Delete now** skips the days. From then on nobody can open or restore the record. It names the day that
+  the person saw, so it does not hit a record that was restored and deleted again in the meantime.
 - The day on which a record goes is saved when it is deleted. A later change of the setting does not
   bring back what was already gone.
 - The current version cannot be deleted alone, only an earlier one or the whole record.
@@ -229,7 +236,7 @@ stateDiagram-v2
   when. The upgrade removes them from old entries, after it copied them to the versions. Otherwise a
   password would stay in the entry of the next change.
 - After the last day, the log still tells the former owners the title, who deleted it and when. The
-  entry keeps their IDs for that.
+  entry keeps their IDs for that. No page shows it yet, only the database.
 
 **One command cleans up.** `myctx gc` does two things:
 
@@ -328,8 +335,9 @@ flowchart LR
 - Long texts are cut like this already today. This stays, and becomes the same for every record. A result shows the page and the chunk that matched.
 - The tag `no-embed` and the choice whether files are read stay in force. In the upgrade a file gets the
   tag from its document.
-- Text that came with an import cannot be read again from the file. It stays with its version, is
-  searched only while this version is current, and is copied when the version is restored.
+- Text that came with an import cannot be read again from the file. So it is the one exception: it stays
+  with an earlier version, is hidden there from search and reading, and is copied when the version is
+  restored.
 - Sensitive records get vectors only from a model that runs on the same server, and assistants do not
   get matches from them.
 
@@ -392,8 +400,9 @@ erDiagram
         uuid record_id FK
         text kind "same as the record"
         integer version "1, 2, 3"
-        text title "document only"
-        text body "document only"
+        text title "as it was then"
+        text body "as it was then"
+        text change_reason "also who and with which app"
         text tags "document only, also dates"
         text checksum FK "file only"
         text external_uri "file only, link instead of contents"
@@ -494,8 +503,8 @@ may be found and what may be read cannot be in one row.
 | Action | Person | An assistant also needs |
 | --- | --- | --- |
 | Create, change, Replace, attach | Write | The level [Edit](#29-what-an-assistant-may-do), and `context:write` for documents, `vault:write` for files, both to attach |
-| Archive and restore | Owner | The same |
-| Share, move to another space | Owner, as today | `sharing:write`, and the right for the kind |
+| Archive and restore | Owner | The level Edit and the same rights. Not possible for a sensitive record |
+| Share, move to another space | Owner, as today | The level Edit, `sharing:write` and the right for the kind. An approval does not count here |
 | Change a sensitive record | Write | An approval to edit. Today only the console can |
 | Make sensitive or ordinary, delete, restore from the trash | Owner | Not possible, only in the console |
 
@@ -671,15 +680,14 @@ What people notice after the upgrade:
   its text with **Always allow**.
 - An approval stays when the record changes, and lasts 10 minutes, one day, or until it is ended.
 - People see the text of a document that was current when they got access, also after it changed.
-- Fields are gone. Their values are in a sensitive document.
+- Fields are gone. Their values are in the text of their document, which is sensitive.
 
 What else follows:
 
 - One large pull request is harder to review. It is built in commits that can be read one by one.
 - The upgrade changes what the access rules work on. The comparison from the prototype runs again on a
   database with real sharing before it is merged.
-- The order of locks in [decision 0018](0018-locking.md) becomes circle, records by ID, version,
-  approval, stored contents. Actions on many records must follow it.
+- The [order of locks](0018-locking.md#order-of-locks) grows. Actions on many records must follow it.
 - Search and previews need a join to get the text. The prototype measures it.
 - Every list, search and tool for documents must leave out files, or show them on purpose. One
   forgotten place fills a list of documents with files.
@@ -700,3 +708,95 @@ What else follows:
   after the upgrade.
 - MCP tools that ask for a field by name stop working after the upgrade.
 - The trash replaces Erase, proposed in [#322](https://github.com/ownrun/myctx/pull/322).
+
+## 6. What the prototype settled
+
+The tables, the two layers and the upgrade work with made-up data. These details were open.
+
+**Records and versions**
+
+- `records.id` of a file is the ID that stayed the same for all its versions until now. The ID in old links
+  is the ID of one version. Opening a file accepts both.
+- A version keeps its author, app and reason, and for a file also the name and description of that day.
+  They belong to the layer Read and go away with the version. The change log keeps no reason for a
+  save, and points to the version with a column of its own.
+- A version is visible if it was replaced **after** the person got access, not at the same moment. Removing
+  a password and sharing the document in one save does not show the password.
+- Owners see their archived files, no matter when they became owner. Otherwise nobody could restore them.
+- Texts, versions, prefix, sensitivity and trash change only through functions, never with a plain `UPDATE`.
+- A save uses the spelling of a prefix that the space already has.
+
+**Assistants**
+
+- Levels are checked apart from the rights of the sign-in, and both must allow it. An approval
+  works for a document with `context:read` and for a file with `vault:read`, to edit with the right to write.
+- An approval does not work while the record is archived, and works again after it is restored.
+- An assistant below **Edit** cannot create, upload or import. There is no record yet that it could ask for.
+- To attach, it needs Edit for the document and Find for the file.
+- It cannot invite people to a circle that holds sensitive records, because they could then open them, or
+  raise a role there, because an owner can invite. A person does that in the console.
+- An assistant limited to selected documents can add a file to one of them. The file joins the selection.
+- One question holds at most 20 records, and an assistant can ask 20 questions in 10 minutes. The page of
+  the assistant also shows what was denied, and can let it ask again.
+- The change log of a record belongs to the layer Read, because a reason can hold something private.
+- Opening a sensitive record in the console is logged too, and owners see who opened it, as for secrets
+  today. The browser does not store a draft of a sensitive text.
+
+**Files that come with something else**
+
+- A new attachment for an imported message that is known already goes to the space where its document is
+  now, and is sensitive if the document is. Other people get it only through that space.
+- Moving, archiving or restoring a document offers the same for its files. It is not preselected.
+
+**Upgrade**
+
+- The fields come under the heading "Secret fields". Author, app, reason and dates of each change stay. The
+  versions of these documents are counted again, and the revision grows, so nobody saves over the fields with a
+  text from before the upgrade.
+- **Always allow** stays for files that are in use. Every other approval and open question ends.
+- Links between two documents that already use the word `attachment` get `attached_document`, with a number if
+  the two have a link with that word too.
+- It needs free disk space of about the size of the database, and again as much for its log.
+
+**Speed and locks**
+
+- Lists take the IDs of one page first, and then read texts for these. Opening one record checks one row.
+  Without this the lists, long histories and documents with thousands of files are much slower than today.
+- Lists, histories and documents with many files are then faster than today. **Search by words is up to
+  about twice as slow** for a person with many records, and a search in one circle can take longer than that.
+  A test counts the work.
+- Leaving a circle locks only the records with approvals of that person. So giving an approval locks the
+  circle and the membership.
+
+**What deleting leaves**
+
+- `myctx gc` runs `VACUUM (ANALYZE)` after it removed records, because PostgreSQL keeps samples of texts
+  for its plans. Free space in the files of the database, its log and backups still hold old bytes for a while.
+- It can repeat daily by itself, because the image has no shell. Where one service cannot reach both the
+  database as owner and the files, as on Railway, the two steps run apart.
+
+## 7. What the build settled
+
+- **Assistants cannot share or move a sensitive record at all**, not even with an approval. The
+  confirmation is for people in the console.
+- Only the console restores an earlier version.
+- An answer allows no more than the person and the assistant can do at that moment. An archived record is
+  denied, also if the question still names it.
+- If the sign-in misses a scope, the assistant gets that as an error, and no question is made.
+- Lists leave out the description of a sensitive file, also for people, because only opening a file is
+  logged.
+- An archived file cannot be attached, and nothing can be attached to an archived document. An archived
+  document still shows its archived files.
+- An assistant that browses by prefix, tag or date finds files too. Without these it lists documents.
+- A link to upload holds no right to share. So the assistant hears who cannot see the file when it makes the
+  link, not when the file arrives.
+- An assistant finds a file without its description, because that is the text of the file.
+- A document is no longer found by the text or the names of its files. Each file is a result of its own.
+- An approval ends when the person or the assistant can no longer find the record. Raising the role of
+  someone who can open a sensitive record already does not ask again.
+- An import leaves out attachments that the assistant may not save, and says which.
+- Contents that a file no longer uses are deleted by the same daily run, not before it.
+- On Railway the clean-up empties only the trash. The files stay on the volume until someone
+  [deletes them by hand](../../one-click-deploy/providers/railway/README.md#1-how-the-native-template-works).
+- If the key for the secret fields is lost, the owner of the database can
+  [delete the fields](../operations/secrets.md#if-the-key-is-lost) before the upgrade.

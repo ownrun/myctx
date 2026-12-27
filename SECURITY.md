@@ -36,7 +36,9 @@ If either check fails, do not install the binary. A checksum alone cannot authen
 
 ## 4. What the server protects
 
-myctx is not end-to-end encrypted. Whoever runs the server can read everything in it, so use only a server whose operator you trust. In the database, [secret values are encrypted](docs/operations/secrets.md#what-is-encrypted). Notes and extracted text are not.
+myctx is not end-to-end encrypted. Whoever runs the server can read everything in it, so use only a server whose operator you trust. The database holds notes and extracted text in readable form, also of [sensitive records](docs/sharing.md#sensitive), so anyone with a copy of it or of a backup can read them. Encrypt the disk and the backups. The [table of what is encrypted](docs/operations/secrets.md#what-is-encrypted) has the details.
+
+A sensitive mark keeps your assistants from opening a record without your approval. It does not hide the record from people you share it with, and it cannot take back what an assistant has read already.
 
 See [trust boundaries](docs/architecture.md#trust-boundaries), [who can do what](docs/permissions.md), [known weaknesses](docs/research/security-review.md), [backups](docs/operations/backup-and-restore.md#back-up-the-instance) and [credential storage](docs/operations/storage.md#protect-store-credentials).
 

@@ -5,12 +5,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use clap::{ArgAction, ArgGroup, Args, Parser, Subcommand};
+use clap::{ArgAction, ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use myctx::admin_cli::database::{
-    self, DatabaseUrlArg, RevertArgs, SearchLanguagesArgs, connect, connect_same_version,
-    resolve_owner_database_url,
+    self, DatabaseUrlArg, MigrateArgs, RevertArgs, SearchLanguagesArgs, connect,
+    connect_same_version, resolve_owner_database_url,
 };
 use myctx::admin_cli::embeddings::{EmbeddingsArgs, cmd_embeddings};
+use myctx::admin_cli::gc::{empty_trash, overdue};
 use myctx::admin_cli::provision::{BootstrapArgs, cmd_bootstrap};
 use myctx::admin_cli::users::{OwnershipArgs, UsersArgs, run_ownership_cmd, run_users_cmd};
 use myctx::blobs_cli::{
@@ -46,7 +47,7 @@ use myctx_sources::{
     SourceSyncEngine, SourcesHandle, SyncMode,
 };
 use myctx_types::{BlobId, EffectiveScopes, S3Prefix, SourceName, StoreId, StoreName, UserId};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
@@ -90,7 +91,13 @@ enum Command {
     Users(UsersArgs),
     /// Inspect and transfer circle/document ownership and locate orphaned resources (must run as `context`)
     Ownership(OwnershipArgs),
+    /// Empty the trash of what is overdue, then delete stored contents that nothing uses (must run as DB owner `context`)
+    ///
+    /// Run it once a day, and never during a backup. Nobody can restore what it removes.
+    Gc(GcArgs),
     /// Reap unreferenced orphan blobs across local and S3 stores (must run as DB owner `context`)
+    ///
+    /// The second step of `myctx gc` alone. The trash stays as it is.
     GcBlobs(GcBlobsArgs),
     /// Copy blobs between configured stores (`local`, `local_enc`, S3) without deleting source blobs (must run as `context`)
     MigrateBlobs(MigrateBlobsArgs),
@@ -143,7 +150,10 @@ enum DbCommand {
     /// Never give the server the administrator or owner credentials.
     Bootstrap(BootstrapArgs),
     /// Apply all pending sqlx migrations (must run as DB owner `context`)
-    Migrate(DatabaseUrlArg),
+    ///
+    /// Take a backup first. The upgrade from a version with secret fields adds them to the text of
+    /// their documents, makes these sensitive and needs the key. Without it, nothing changes.
+    Migrate(MigrateArgs),
     /// Revert applied sqlx migrations (must run as DB owner `context`; requires --yes)
     Revert(RevertArgs),
     /// Print the SQL that an administrator runs to prepare an empty database
@@ -163,8 +173,11 @@ impl DbCommand {
                 print!("{}", myctx_database::SETUP_SQL);
                 Ok(())
             }
-            Self::Migrate(arg) => {
-                with_owner_pool(arg.database_url.as_deref(), database::cmd_migrate).await
+            Self::Migrate(args) => {
+                with_owner_pool(args.database.database_url.as_deref(), async |pool| {
+                    database::cmd_migrate(pool, &args.old_key).await
+                })
+                .await
             }
             Self::Status(arg) => {
                 with_owner_pool(arg.database_url.as_deref(), database::cmd_status).await
@@ -283,6 +296,26 @@ struct KeysDrainUploadsTarget {
     /// Drain/abort all non-terminal uploads for this store regardless of generation ID
     #[arg(long)]
     all_gens: bool,
+}
+
+#[derive(Args)]
+struct GcArgs {
+    /// Run one of the two steps, where no service reaches both the database as owner and the stores
+    #[arg(long, value_enum)]
+    only: Option<GcStep>,
+    /// Keep running and repeat it every day. After a failure, try again in an hour
+    #[arg(long, conflicts_with_all = ["dry_run", "allow_short_grace"])]
+    daily: bool,
+    #[command(flatten)]
+    contents: GcBlobsArgs,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum GcStep {
+    /// Remove overdue records from the database. Needs no store or configuration
+    Trash,
+    /// Delete stored contents that nothing uses, as `gc-blobs` does
+    Contents,
 }
 
 #[derive(Args)]
@@ -492,7 +525,7 @@ struct UpsertSourceArgs {
     /// Sync mode: `manual` (default - on-demand search/read/import only) or `auto`
     #[arg(long, default_value = "manual")]
     sync_mode: String,
-    /// Whether to save safe PDF & image attachments into `vault.file_versions`
+    /// Whether to save safe PDF & image attachments into `context.record_versions`
     #[arg(long, default_value_t = true, action = ArgAction::Set)]
     save_attachments: bool,
     /// Skip the pre-save live IMAP connectivity & login test
@@ -546,7 +579,8 @@ async fn main() -> Result<()> {
         }
         Command::Users(args) => run_users_cmd(args).await,
         Command::Ownership(args) => run_ownership_cmd(args).await,
-        Command::GcBlobs(args) => cmd_gc_blobs(args).await,
+        Command::Gc(args) => cmd_gc(&args).await,
+        Command::GcBlobs(args) => cmd_gc_blobs(&args).await,
         Command::MigrateBlobs(args) => cmd_migrate_blobs(args).await,
         Command::S3Qualify(args) => cmd_s3_qualify(args).await,
         Command::LocalQualify(args) => cmd_local_qualify(args),
@@ -670,19 +704,11 @@ struct Runtime {
 }
 
 impl Runtime {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the check for unencrypted values belongs to no person"
-    )]
     async fn start(startup: &StartupArgs) -> Result<Self> {
         let mut config = Config::load_from_env()?;
         config.verify_runtime_prereqs()?;
         let (pools, enabled_users) = startup
-            .wait_for_database(|| async {
-                let (pools, enabled_users) = connect_database(&config).await?;
-                database::check_secret_key(&config, pools.main_pool()).await?;
-                Ok((pools, enabled_users))
-            })
+            .wait_for_database(|| connect_database(&config))
             .await?;
 
         let store_registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
@@ -757,6 +783,18 @@ impl Runtime {
     }
 }
 
+/// Wait for the signal to stop. The jobs only return after a shutdown. If one stops before, that is an error, so
+/// that the service restarts.
+async fn until_stopped(stop: impl Future<Output = ()>, jobs: &mut JoinSet<()>) -> Result<()> {
+    tokio::select! {
+        () = stop => Ok(()),
+        Some(result) = jobs.join_next() => Err(match result {
+            Err(error) => anyhow::Error::new(error).context("a background job failed"),
+            Ok(()) => anyhow::anyhow!("a background job stopped"),
+        }),
+    }
+}
+
 /// Let the jobs finish what they are doing.
 async fn finish_jobs(mut jobs: JoinSet<()>) {
     while let Some(result) = jobs.join_next().await {
@@ -772,14 +810,7 @@ async fn cmd_worker(startup: StartupArgs) -> Result<()> {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut jobs = runtime.spawn_jobs(&shutdown_rx)?;
     tracing::info!(jobs = jobs.len(), "myctx worker started");
-    // The jobs only return after a shutdown. If one stops, exit so that the service restarts.
-    let outcome = tokio::select! {
-        () = shutdown_signal() => Ok(()),
-        result = jobs.join_next() => Err(match result {
-            Some(Err(error)) => anyhow::Error::new(error).context("a background job failed"),
-            _ => anyhow::anyhow!("a background job stopped"),
-        }),
-    };
+    let outcome = until_stopped(shutdown_signal(), &mut jobs).await;
     shutdown_tx.send_replace(true);
     finish_jobs(jobs).await;
     runtime.pools.close().await;
@@ -805,7 +836,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
             }
         });
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let jobs = if args.with_worker {
+    let mut jobs = if args.with_worker {
         runtime.spawn_jobs(&shutdown_rx)?
     } else {
         tracing::info!(
@@ -850,17 +881,21 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
         "myctx listening"
     );
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("HTTP server exited with error")?;
+    let drain = Arc::new(Notify::new());
+    let server = axum::serve(listener, app).with_graceful_shutdown(drain.clone().notified_owned());
+    let (served, outcome) = tokio::join!(server.into_future(), async {
+        let outcome = until_stopped(shutdown_signal(), &mut jobs).await;
+        drain.notify_one();
+        outcome
+    });
 
     shutdown_tx.send_replace(true);
     finish_jobs(jobs).await;
 
     tracing::info!("draining database pools");
     pools.close().await;
-    Ok(())
+    served.context("HTTP server exited with error")?;
+    outcome
 }
 
 fn gc_blobs_report_has_failures(report: &GcBlobsReport) -> bool {
@@ -915,7 +950,65 @@ async fn run_prune_loop(
     }
 }
 
-async fn cmd_gc_blobs(args: GcBlobsArgs) -> Result<()> {
+async fn cmd_gc(args: &GcArgs) -> Result<()> {
+    if !args.daily {
+        return collect_garbage(args).await;
+    }
+    repeat_daily(async || collect_garbage(args).await, shutdown_signal()).await
+}
+
+/// A pass always ends before the program does. In the middle of one, a file can be away from its place.
+async fn repeat_daily(
+    pass: impl AsyncFn() -> Result<()>,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> Result<()> {
+    // It listens during a pass too, or the signal would end the program at once.
+    let mut stop = tokio::spawn(stop);
+    loop {
+        let hours = match pass().await {
+            Ok(()) => 24,
+            Err(error) => {
+                tracing::error!(error = %format_args!("{error:#}"), "gc failed, trying again in an hour");
+                1
+            }
+        };
+        tokio::select! {
+            stopped = &mut stop => return stopped.context("cannot wait for the signal to stop"),
+            () = tokio::time::sleep(Duration::from_secs(hours * 3600)) => {}
+        }
+    }
+}
+
+/// The trash goes first, because its files still use their contents. If that fails, the contents wait.
+async fn collect_garbage(args: &GcArgs) -> Result<()> {
+    if args.only != Some(GcStep::Contents) {
+        let url = resolve_owner_database_url(args.contents.db.database_url.as_deref())?;
+        let pool = connect_same_version(&url).await?;
+        let report = if args.contents.dry_run {
+            overdue(&pool).await.map(|due| {
+                format!(
+                    "Would remove from the trash: {} records and {} earlier versions of others. Nothing else uses {} of their stored contents ({} bytes).",
+                    due.records, due.versions, due.contents, due.bytes
+                )
+            })
+        } else {
+            empty_trash(&pool).await.map(|removed| {
+                format!(
+                    "Removed from the trash: {} records and {} earlier versions of others.",
+                    removed.records, removed.versions
+                )
+            })
+        };
+        pool.close().await;
+        println!("{}", report?);
+    }
+    if args.only != Some(GcStep::Trash) {
+        cmd_gc_blobs(&args.contents).await?;
+    }
+    Ok(())
+}
+
+async fn cmd_gc_blobs(args: &GcBlobsArgs) -> Result<()> {
     let url = resolve_owner_database_url(args.db.database_url.as_deref())?;
     let store_filter = match args.store {
         Some(ref raw) => Some(

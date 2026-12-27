@@ -124,11 +124,5 @@ CREATE TABLE mcp.auth_audit_log (
   details jsonb DEFAULT '{}' NOT NULL CHECK (jsonb_typeof(details) = 'object')
 );
 CREATE INDEX idx_mcp_auth_audit_log_user_time ON mcp.auth_audit_log (user_id, occurred_at DESC, id DESC);
--- Show a document's owner who read its secrets. Reads through an agent are in the reader's own log,
--- which the owner cannot open. The name that the reader gave the agent stays private.
-CREATE INDEX idx_mcp_auth_audit_log_secret_reads ON mcp.auth_audit_log (
-  coalesce(details ->> 'document_id', details ->> 'item_id'), occurred_at DESC
-)
-WHERE action = 'secret.read';
 COMMENT ON TABLE mcp.auth_audit_log IS
 'Append-only always-on security lifecycle audit log (independent of [sources].enabled). myctx_mcp holds SELECT and INSERT only.';

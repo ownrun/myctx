@@ -52,14 +52,13 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 
 #[rstest]
 #[case::user_id(ValidationError::from(UserIdError::NilUuid))]
-#[case::document_uuid(ValidationError::from(DocumentUuidError::NilUuid))]
-#[case::file_uuid(ValidationError::from(FileUuidError::NilUuid))]
-#[case::field_version_uuid(ValidationError::from(FieldVersionUuidError::NilUuid))]
+#[case::record_uuid(ValidationError::from(RecordUuidError::NilUuid))]
+#[case::version_uuid(ValidationError::from(VersionUuidError::NilUuid))]
+#[case::record_or_version_uuid(ValidationError::from(RecordOrVersionUuidError::NilUuid))]
 #[case::upload_uuid(ValidationError::from(UploadUuidError::NilUuid))]
 #[case::source_uuid(ValidationError::from(SourceUuidError::NilUuid))]
 #[case::session_uuid(ValidationError::from(SessionUuidError::NilUuid))]
-#[case::approval_uuid(ValidationError::from(ApprovalUuidError::NilUuid))]
-#[case::secret_request_uuid(ValidationError::from(SecretRequestUuidError::NilUuid))]
+#[case::question_uuid(ValidationError::from(QuestionUuidError::NilUuid))]
 #[case::auth_tx_uuid(ValidationError::from(AuthTxUuidError::NilUuid))]
 #[case::username(ValidationError::from(UsernameError::Empty))]
 #[case::display_name(ValidationError::from(DisplayNameError::ControlCharacters))]
@@ -71,9 +70,10 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 #[case::space_name(ValidationError::from(SpaceNameError::Empty))]
 #[case::tag(ValidationError::from(TagError::Empty))]
 #[case::document_title(ValidationError::from(DocumentTitleError::Empty))]
+#[case::record_title(ValidationError::from(RecordTitleError::Empty))]
+#[case::record_prefix(ValidationError::from(RecordPrefixError::ControlCharacters))]
 #[case::document_body(ValidationError::from(DocumentBodyError::NulByte))]
 #[case::agent_name(ValidationError::from(AgentNameError::Empty))]
-#[case::secret_field_key(ValidationError::from(SecretFieldKeyError::Empty))]
 #[case::external_key(ValidationError::from(ExternalKeyError::Empty))]
 #[case::audit_reason(ValidationError::from(AuditReasonError::Empty))]
 #[case::link_relation(ValidationError::from(LinkRelationError::Empty))]
@@ -155,7 +155,6 @@ fn validated_string_newtypes_support_direct_str_partial_eq_and_uniform_traits() 
     let member = Username::try_new("bob")?;
     let circle = CircleName::try_new("family")?;
     let title = DocumentTitle::try_new("Passport")?;
-    let secret_key = SecretFieldKey::try_new("api_token")?;
     let oidc_email = OidcEmail::try_new("Alice@example.com")?;
     let tag = Tag::try_new("travel")?;
     let hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -203,9 +202,6 @@ fn validated_string_newtypes_support_direct_str_partial_eq_and_uniform_traits() 
     assert_string_newtype_ergonomics(title, "Passport");
     assert_string_newtype_ergonomics(AgentName::try_new("Assistant")?, "Assistant");
     assert_string_newtype_ergonomics(AgentId::try_new(hex64)?, hex64);
-    assert_string_newtype_ergonomics(SecretFieldId::try_new(hex64)?, hex64);
-    assert_string_newtype_ergonomics(ConnectionId::try_new(hex64)?, hex64);
-    assert_string_newtype_ergonomics(secret_key, "api_token");
     assert_string_newtype_ergonomics(SourcePrefix::try_new("01234567")?, "01234567");
     assert_string_newtype_ergonomics(StoreName::try_new("primary")?, "primary");
     assert_string_newtype_ergonomics(S3Bucket::try_new("my-bucket")?, "my-bucket");

@@ -1,4 +1,4 @@
-use myctx_types::FileUuid;
+use myctx_types::{RecordUuid, VersionUuid};
 use myctx_wire::Timestamp;
 use myctx_wire::content::{ContentFileView, PreviewKind};
 use uuid::Uuid;
@@ -9,8 +9,8 @@ use super::model::{
 };
 use crate::api::upload::{PendingInitAction, UploadPhase};
 
-fn file_id(n: u128) -> anyhow::Result<FileUuid> {
-    Ok(FileUuid::from_non_nil(Uuid::from_u128(n))?)
+fn file_id(n: u128) -> anyhow::Result<RecordUuid> {
+    Ok(RecordUuid::from_non_nil(Uuid::from_u128(n))?)
 }
 
 fn sample_file(
@@ -21,8 +21,11 @@ fn sample_file(
     description: &str,
 ) -> anyhow::Result<ContentFileView> {
     Ok(ContentFileView {
+        version_id: VersionUuid::now_v7(),
+        version: 1,
         revision: 1,
-        is_secret: false,
+        my_access: myctx_types::AclRole::Owner,
+        sensitive: false,
         id: file_id(id)?,
         filename: filename.to_string(),
         description: description.to_string(),

@@ -24,6 +24,7 @@ impl HttpError for AppError {
                 | ErrorCode::OwnerAccessRequired
                 | ErrorCode::CannotModifyCoOwner
                 | ErrorCode::InsufficientScope
+                | ErrorCode::ApprovalRequired
                 | ErrorCode::FreshAuthRequired
                 | ErrorCode::InviteIssuerMismatch
                 | ErrorCode::InviteEmailMismatch
@@ -35,7 +36,7 @@ impl HttpError for AppError {
                 | ErrorCode::InviteLimitExceeded
                 | ErrorCode::IdentityAlreadyLinked
                 | ErrorCode::VerifiedEmailExists
-                | ErrorCode::SecretShareConfirmationRequired => StatusCode::CONFLICT,
+                | ErrorCode::SensitiveShareConfirmationRequired => StatusCode::CONFLICT,
                 ErrorCode::InvalidInput
                 | ErrorCode::InviteInvalidOrExpired
                 | ErrorCode::LastIdentityProtected => StatusCode::BAD_REQUEST,

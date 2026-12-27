@@ -1,6 +1,6 @@
 -- Lists what is wrong with the roles and rights in this database. No rows means all is well.
 -- `myctx db check` runs it as the owner, the server as its own login. That login cannot use the
--- schemas `context` and `vault`, so this only reads the catalog and never casts names to objects.
+-- schema `context`, so this only reads the catalog and never casts names to objects.
 WITH role AS (
   SELECT * FROM pg_roles
   WHERE rolname IN ('context', 'myctx_mcp', 'myctx_user')
@@ -19,7 +19,7 @@ relation AS (
     n.nspname AS schema_name,
     n.nspname || '.' || c.relname AS name
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname IN ('context', 'vault', 'mcp', 'ingest') AND c.relkind IN ('r', 'p', 'v')
+  WHERE n.nspname IN ('context', 'mcp', 'ingest') AND c.relkind IN ('r', 'p', 'v')
 ),
 
 expected_table (role_name, name, rights) AS (
@@ -36,15 +36,14 @@ expected_table (role_name, name, rights) AS (
     ('myctx_user', 'context.audit_log', 'SELECT'),
     ('myctx_user', 'context.circle_members', 'SELECT, INSERT, UPDATE, DELETE'),
     ('myctx_user', 'context.circles', 'SELECT, INSERT, UPDATE'),
-    ('myctx_user', 'context.document_circles', 'SELECT, INSERT, UPDATE, DELETE'),
-    ('myctx_user', 'context.document_links', 'SELECT, INSERT, UPDATE, DELETE'),
-    ('myctx_user', 'context.document_members', 'SELECT, INSERT, UPDATE, DELETE'),
-    ('myctx_user', 'context.documents', 'SELECT, INSERT, UPDATE'),
+    ('myctx_user', 'context.record_circles', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_user', 'context.record_links', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_user', 'context.record_members', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_user', 'context.record_texts', 'SELECT'),
+    ('myctx_user', 'context.record_versions', 'SELECT'),
+    ('myctx_user', 'context.records', 'SELECT, UPDATE'),
     ('myctx_user', 'context.user_directory', 'SELECT'),
-    ('myctx_user', 'ingest.sources', 'SELECT, INSERT, UPDATE, DELETE'),
-    ('myctx_user', 'vault.entries', 'SELECT, INSERT, UPDATE'),
-    ('myctx_user', 'vault.field_versions', 'SELECT, INSERT'),
-    ('myctx_user', 'vault.file_versions', 'SELECT, INSERT, UPDATE')
+    ('myctx_user', 'ingest.sources', 'SELECT, INSERT, UPDATE, DELETE')
 ),
 
 expected_function (role_name, name, allowed) AS (
@@ -87,15 +86,21 @@ schema_usage AS (
     has_schema_privilege(r.oid, n.oid, 'USAGE') AS actual,
     CASE r.rolname
       WHEN 'myctx_mcp' THEN n.nspname IN ('mcp', 'ingest')
-      ELSE n.nspname IN ('context', 'vault', 'ingest')
+      ELSE n.nspname IN ('context', 'ingest')
     END AS expected
   FROM request_role r CROSS JOIN pg_namespace n
-  WHERE n.nspname IN ('context', 'vault', 'mcp', 'ingest')
+  WHERE n.nspname IN ('context', 'mcp', 'ingest')
 )
 
 SELECT 'the role ' || name || ' is missing' AS problem
 FROM unnest(ARRAY['context', 'myctx_mcp', 'myctx_user']) AS name
 WHERE name NOT IN (SELECT rolname FROM role)
+
+-- Its tables moved to `context`. No rule guards a copy that stayed behind.
+UNION ALL
+SELECT 'the schema vault is left over'
+FROM pg_namespace
+WHERE nspname = 'vault'
 
 UNION ALL
 SELECT rolname || ' must not have ' || attributes
@@ -130,12 +135,12 @@ WHERE has_database_privilege(r.oid, current_database(), p)
 UNION ALL
 SELECT r.rolname || ' must not have CREATE on the schema ' || n.nspname
 FROM request_role r CROSS JOIN pg_namespace n
-WHERE n.nspname IN ('public', 'context', 'vault', 'mcp', 'ingest') AND has_schema_privilege(r.oid, n.oid, 'CREATE')
+WHERE n.nspname IN ('public', 'context', 'mcp', 'ingest') AND has_schema_privilege(r.oid, n.oid, 'CREATE')
 
 UNION ALL
 SELECT 'PUBLIC must not have USAGE on the schema ' || nspname
 FROM pg_namespace
-WHERE nspname IN ('context', 'vault', 'mcp', 'ingest') AND has_schema_privilege('public', oid, 'USAGE')
+WHERE nspname IN ('context', 'mcp', 'ingest') AND has_schema_privilege('public', oid, 'USAGE')
 
 UNION ALL
 SELECT rolname || CASE WHEN expected THEN ' lacks' ELSE ' must not have' END || ' USAGE on the schema ' || nspname

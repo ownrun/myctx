@@ -13,9 +13,9 @@ Choose a [release](https://github.com/ownrun/myctx/releases) that includes `myct
 1. In **Shared policy**, preview the PDF as **Dad** and find the renewal date. Switch to **Lee**. The same filter now returns no results.
 2. In **One new reader**, compare **Mom**, **Dad** and **Dad after sharing**. Dad can find the note only after Mom shares it.
 3. In **Project history**, compare the current decision Lee can read with the earlier drafts Harvey can also open.
-4. In **Secrets**, choose **Allow once** and **Retry in chat**. Ask again, choose **Always allow** and try **Read again**. Revoke access, then compare **Unknown app**.
+4. In **Sensitive document**, choose **For one day** and **Retry in chat**. End the approval, then compare **Unknown app**.
 
-The chat simulates a read using a fictional password embedded in the download. Open the file with `#approval` to start there.
+The chat simulates a read of a fictional document embedded in the download. Open the file with `#approval` to start there.
 
 Each view comes from a [query run under that account](preview/snapshot.sql). The download contains all the fictional snapshots. Switching accounts and filtering run in your browser.
 
@@ -68,22 +68,22 @@ If the first search misses, try `insurance` as Dad and retry the question after 
 
 PDFs are found by their name and description, see [searching inside files](../../docs/operations/search.md#index-pdf-text-and-scans).
 
-![Anatomy of a Home insurance 2026 record showing ordinary context, vault boundary, Household access, and a supersedes link to Home insurance 2025](../../docs/assets/record-anatomy.svg)
+![Anatomy of a Home insurance 2026 record showing its text, two attached files with their own access, Household access, and a supersedes link to Home insurance 2025](../../docs/assets/record-anatomy.svg)
 
 <a name="upload-and-retrieve-a-file"></a>
 
 ### 2.3 File upload
 
-1. As **Dad**, save a fictional `receipt.txt` as `shop-receipt.txt` via **Files > Upload file > New private document**. **Mom** cannot see it.
-2. Upload it again with **Attach to an existing document**, picking **Home insurance**.
-3. As **Mom**, search **Files** for `receipt`: she reads **Home insurance**, so the attachment appears. **Document actions and views > Access** lists readers.
+1. As **Dad**, choose **Files > Upload file**, pick a fictional `receipt.txt` and upload it with **Attach to document** to **Home insurance**. Leave the space as it is.
+2. As **Mom**, open **Home insurance**. She does not see the file, because [attaching gives no access](../../docs/sharing.md#files).
+3. As **Dad**, open the file and share it with the circle of the document under **Shared circles**. Now **Mom** finds it in **Files**.
 
 <a name="trace-a-project-decision"></a>
 
 ### 2.4 Decision trace
 
 1. As **Lee**, open **EXP-42**. Lee joined Billing after the final edit and can read the current decision. Earlier drafts are hidden.
-2. As **Harvey**, open **Document actions and views > History** to trace the changes. Compare **Links** across both accounts. Only Harvey sees the customer email linked as `evidence_for`.
+2. As **Harvey**, open **Version history** to trace the changes. Compare **Links** across both accounts. Only Harvey sees the customer email linked as `evidence_for`.
 
 <a name="try-a-multilingual-search"></a>
 
@@ -93,25 +93,16 @@ PDFs are found by their name and description, see [searching inside files](../..
 2. **Dad** finds nothing.
 3. As **Mom**, open **Access**, add `demo_dad` with **read**, and repeat as **Dad**.
 
-### 2.6 Approve a secret read
+### 2.6 Approve a read
 
-From the repository root, ask the [simulated agent](approval.sql) to request a read. The demo uses a stable OAuth client ID for repeat reads.
+**Home Wi-Fi** is a sensitive document, so an agent has to ask before it reads it. The [simulated agent](approval.sql) has asked already. Run it again from the repository root:
 
 ```sh
 ./examples/demo/compose.sh exec -T postgres \
   psql -X -1 -v ON_ERROR_STOP=1 -U postgres -d context -f /demo/approval.sql
 ```
 
-As **Dad**, open [Secrets](http://127.0.0.1:8091/?tab=secrets). Choose **Review** beside the request from `home-agent` for `wifi_password` on **Home Wi-Fi**. Choose **Allow once**.
-
-Run the retry command twice. The first read is approved. It prints the encrypted value, because this script asks PostgreSQL directly. A real agent asks the server and gets the password. The second read is denied.
-
-```sh
-./examples/demo/compose.sh exec -T postgres \
-  psql -X -1 -v ON_ERROR_STOP=1 -U postgres -d context -v retry=1 -f /demo/approval.sql
-```
-
-Run the first command again and reopen **Secrets**. Choose **Review** and **Always allow**. Repeat the first command twice, then open **Secrets**, search for `wifi_password`, choose **View access** and click **Revoke**. Try again.
+It prints `pending` and no text. As **Dad**, open the question of `home-agent` in the console and allow it to read. Run the command again. It prints `approved` and the document. End the approval and it has to ask again.
 
 <a name="stop-and-reset"></a>
 

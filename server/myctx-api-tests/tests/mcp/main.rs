@@ -1,10 +1,16 @@
+mod approvals;
 mod circles_and_links;
 mod console_circles_api;
+mod console_reads;
 mod core_flows;
 mod email_and_archive;
+mod imports;
 mod protocol;
-mod secret_visibility;
+mod reading;
+mod saving;
+mod sharing;
 mod sources_and_preview;
+mod trash;
 
 use anyhow::Result;
 use myctx_api_tests::with_server;
@@ -26,7 +32,7 @@ async fn archived_document(env: &TestServer, token: &str) -> Result<String> {
         token,
         "manage_document",
         json!({
-            "id":id, "action":"archive", "expected_version":1, "reason":"archive fixture"
+            "id":id, "action":"archive", "expected_revision":1, "reason":"archive fixture"
         }),
     )
     .await?;
@@ -34,36 +40,120 @@ async fn archived_document(env: &TestServer, token: &str) -> Result<String> {
 }
 
 #[tokio::test]
-async fn tools_and_row_level_access() -> Result<()> {
+async fn tools_and_orient() -> Result<()> {
+    with_server(async |env| core_flows::tools_and_orient(env, &env.alice_jwt()?).await).await
+}
+
+#[tokio::test]
+async fn saving_a_document() -> Result<()> {
     with_server(async |env| {
-        core_flows::tools_and_rls(env, &env.alice_jwt()?, &env.bob_jwt()?, &env.kid_jwt()?).await
+        core_flows::saving_a_document(env, &env.alice_jwt()?, &env.bob_jwt()?).await
     })
     .await
 }
 
 #[tokio::test]
-async fn secret_requests_and_reads() -> Result<()> {
-    with_server(async |env| secret_visibility::requests_and_reads(env).await).await
+async fn who_may_save() -> Result<()> {
+    with_server(async |env| saving::who_may_save(env).await).await
 }
 
 #[tokio::test]
-async fn opened_secret_files_are_recorded() -> Result<()> {
-    with_server(async |env| secret_visibility::opened_files_are_recorded(env).await).await
+async fn saving_sensitive_records() -> Result<()> {
+    with_server(async |env| saving::sensitive_records_need_an_approval(env).await).await
 }
 
 #[tokio::test]
-async fn secret_values_are_encrypted() -> Result<()> {
-    with_server(async |env| secret_visibility::values_are_encrypted(env).await).await
+async fn import_keys() -> Result<()> {
+    with_server(async |env| saving::import_keys(env).await).await
 }
 
 #[tokio::test]
-async fn secret_requests_skip_old_history() -> Result<()> {
-    with_server(async |env| secret_visibility::requests_skip_old_history(env).await).await
+async fn a_key_removed_during_a_save() -> Result<()> {
+    with_server(async |env| saving::a_key_removed_during_a_save(env).await).await
+}
+
+#[tokio::test]
+async fn console_edits() -> Result<()> {
+    with_server(async |env| saving::console_edits(env).await).await
+}
+
+#[tokio::test]
+async fn versions() -> Result<()> {
+    with_server(async |env| saving::versions(env).await).await
+}
+
+#[tokio::test]
+async fn versions_of_a_file() -> Result<()> {
+    with_server(async |env| saving::versions_of_a_file(env).await).await
+}
+
+#[tokio::test]
+async fn moving_a_sensitive_document() -> Result<()> {
+    with_server(async |env| {
+        core_flows::moving_a_sensitive_document(
+            env,
+            &env.alice_jwt()?,
+            &env.bob_jwt()?,
+            &env.kid_jwt()?,
+        )
+        .await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn questions_and_approvals() -> Result<()> {
+    with_server(async |env| approvals::questions_and_approvals(env).await).await
+}
+
+#[tokio::test]
+async fn an_answer_for_each_record() -> Result<()> {
+    with_server(async |env| approvals::an_answer_for_each_record(env).await).await
+}
+
+#[tokio::test]
+async fn unidentified_apps() -> Result<()> {
+    with_server(async |env| approvals::unidentified_apps(env).await).await
+}
+
+#[tokio::test]
+async fn assistants_of_a_record() -> Result<()> {
+    with_server(async |env| approvals::assistants_of_a_record(env).await).await
+}
+
+#[tokio::test]
+async fn levels_without_asking() -> Result<()> {
+    with_server(async |env| approvals::levels_without_asking(env).await).await
+}
+
+#[tokio::test]
+async fn asking_needs_a_scope() -> Result<()> {
+    with_server(async |env| approvals::asking_needs_a_scope(env).await).await
+}
+
+#[tokio::test]
+async fn approvals_need_access() -> Result<()> {
+    with_server(async |env| approvals::approvals_need_access(env).await).await
+}
+
+#[tokio::test]
+async fn approved_records_open() -> Result<()> {
+    with_server(async |env| approvals::approved_records_open(env).await).await
+}
+
+#[tokio::test]
+async fn agent_names_and_limits() -> Result<()> {
+    with_server(async |env| approvals::agent_names_and_limits(env).await).await
+}
+
+#[tokio::test]
+async fn opened_sensitive_records_are_recorded() -> Result<()> {
+    with_server(async |env| approvals::opened_records_are_recorded(env).await).await
 }
 
 #[tokio::test]
 async fn new_agents_start_limited() -> Result<()> {
-    with_server(async |env| secret_visibility::new_agents_start_limited(env).await).await
+    with_server(async |env| approvals::new_agents_start_limited(env).await).await
 }
 
 #[tokio::test]
@@ -155,10 +245,24 @@ async fn on_demand_imports() -> Result<()> {
 }
 
 #[tokio::test]
+async fn sync_after_deleting() -> Result<()> {
+    with_server(async |env| imports::sync_after_deleting(env).await).await
+}
+
+#[tokio::test]
+async fn known_conversations() -> Result<()> {
+    with_server(async |env| imports::known_conversations(env).await).await
+}
+
+#[tokio::test]
+async fn assistants_that_import() -> Result<()> {
+    with_server(async |env| imports::assistants_that_import(env).await).await
+}
+
+#[tokio::test]
 async fn archive_and_restore() -> Result<()> {
     with_server(async |env| {
-        email_and_archive::archive_restore(env, &env.alice_jwt()?, &env.bob_jwt()?, &env.kid_jwt()?)
-            .await
+        email_and_archive::archive_restore(env, &env.alice_jwt()?, &env.bob_jwt()?).await
     })
     .await
 }
@@ -175,4 +279,89 @@ async fn console_and_mcp_sharing() -> Result<()> {
         .await
     })
     .await
+}
+
+#[tokio::test]
+async fn files_stay_out_of_document_lists() -> Result<()> {
+    with_server(async |env| reading::files_stay_out_of_document_lists(env).await).await
+}
+
+#[tokio::test]
+async fn prefixes_filter_lists() -> Result<()> {
+    with_server(async |env| reading::prefixes_filter_lists(env).await).await
+}
+
+#[tokio::test]
+async fn finding_and_reading() -> Result<()> {
+    with_server(async |env| reading::finding_and_reading(env).await).await
+}
+
+#[tokio::test]
+async fn sign_in_rights_for_files() -> Result<()> {
+    with_server(async |env| reading::sign_in_rights_for_files(env).await).await
+}
+
+#[tokio::test]
+async fn many_files() -> Result<()> {
+    with_server(async |env| reading::many_files(env).await).await
+}
+
+#[tokio::test]
+async fn lists_read_one_page() -> Result<()> {
+    with_server(async |env| reading::lists_read_one_page(env).await).await
+}
+
+#[tokio::test]
+async fn lists_hide_sensitive_descriptions() -> Result<()> {
+    with_server(async |env| reading::lists_hide_sensitive_descriptions(env).await).await
+}
+
+#[tokio::test]
+async fn pages_of_files() -> Result<()> {
+    with_server(async |env| reading::pages_of_files(env).await).await
+}
+
+#[tokio::test]
+async fn console_previews() -> Result<()> {
+    with_server(async |env| Box::pin(console_reads::console_previews(env)).await).await
+}
+
+#[tokio::test]
+async fn owner_actions_by_kind() -> Result<()> {
+    with_server(async |env| sharing::owner_actions(env).await).await
+}
+
+#[tokio::test]
+async fn sharing_a_document_with_its_files() -> Result<()> {
+    with_server(async |env| sharing::a_document_with_its_files(env).await).await
+}
+
+#[tokio::test]
+async fn changing_a_document_with_its_files() -> Result<()> {
+    with_server(async |env| sharing::changes_with_files(env).await).await
+}
+
+#[tokio::test]
+async fn records_in_the_trash() -> Result<()> {
+    with_server(async |env| trash::records_in_the_trash(env).await).await
+}
+
+#[tokio::test]
+async fn a_document_in_the_trash_with_its_files() -> Result<()> {
+    with_server(async |env| trash::a_document_with_its_files(env).await).await
+}
+
+#[tokio::test]
+async fn an_earlier_version_in_the_trash() -> Result<()> {
+    with_server(async |env| trash::an_earlier_version_in_the_trash(env).await).await
+}
+
+#[tokio::test]
+async fn attaching_a_file() -> Result<()> {
+    with_server(async |env| sharing::attaching(env).await).await
+}
+
+#[tokio::test]
+async fn archived_and_deleted() -> Result<()> {
+    with_server(async |env| reading::archived_and_deleted(env).await).await
 }

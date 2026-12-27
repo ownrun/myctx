@@ -3,9 +3,9 @@ use myctx_core::types::AuthUser;
 use myctx_store::MemberOrder;
 use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
-    InviteCircleMemberParams, LinkDocumentCircleParams,
+    InviteCircleMemberParams, LinkDocumentCircleParams, RecordCounts,
 };
-use myctx_store::documents as documents_domain;
+use myctx_store::documents::links::{delete_document_link, upsert_document_link};
 use myctx_types::{AclRole, AuditReason, AuthScope, CircleName, LinkRelation, ShortDescription};
 use rmcp::model::CallToolResult;
 
@@ -13,12 +13,16 @@ use super::{
     ToolDeps, invalid_input, json_success, reject_if, require_field, require_scopes, ro_ctx, rw_ctx,
 };
 use crate::schema::sharing::{
-    CircleLinkAccess, CircleMemberSummary, CircleSummary, ManageCircleAction, ManageCircleInput,
-    ManageCircleListOutput, ManageCircleOutput, ManageDocumentAccessAction,
+    AttachedFilesOutput, CircleLinkAccess, CircleMemberSummary, CircleSummary, ManageCircleAction,
+    ManageCircleInput, ManageCircleListOutput, ManageCircleOutput, ManageDocumentAccessAction,
     ManageDocumentAccessInput, ManageDocumentAccessOutput, ManageDocumentLinksAction,
     ManageDocumentLinksInput, ManageDocumentLinksOutput,
 };
+use crate::schema::uploads::CannotSeeOutput;
 use crate::schema::{normalize_member_role, parse_uuid};
+
+/// Assistants are not asked to confirm, because PostgreSQL never lets them share something sensitive.
+pub(super) const SENSITIVE_IS_REFUSED: bool = true;
 
 const MCP_CIRCLE_DETAIL: CircleDetailOptions =
     CircleDetailOptions::new(MemberOrder::UsernameAsc, false);
@@ -26,7 +30,7 @@ const MCP_CIRCLE_DETAIL: CircleDetailOptions =
 fn circle_detail_to_output(
     c: CircleDetail,
     action: &'static str,
-    detached_document_count: Option<i64>,
+    detached: Option<RecordCounts>,
 ) -> ManageCircleOutput {
     ManageCircleOutput {
         circle: c.name.into_inner(),
@@ -43,7 +47,8 @@ fn circle_detail_to_output(
                 role: m.role,
             })
             .collect(),
-        detached_document_count,
+        detached_document_count: detached.map(|counts| counts.documents),
+        detached_file_count: detached.map(|counts| counts.files),
     }
 }
 
@@ -63,21 +68,24 @@ pub async fn manage_circle(
         | ManageCircleAction::Restore
         | ManageCircleAction::Invite
         | ManageCircleAction::SetRole
-        | ManageCircleAction::Remove
-        | ManageCircleAction::Leave => {
+        | ManageCircleAction::Remove => {
+            // A circle gives access to documents and files.
+            require_scopes(
+                auth,
+                &[
+                    AuthScope::ContextRead,
+                    AuthScope::ContextWrite,
+                    AuthScope::VaultRead,
+                    AuthScope::VaultWrite,
+                    AuthScope::SharingWrite,
+                ],
+            )?;
+        }
+        ManageCircleAction::Leave => {
             require_scopes(auth, &[AuthScope::ContextRead, AuthScope::SharingWrite])?;
         }
     }
     let caller_role = &auth.db_role;
-    reject_if(
-        input.confirm_share_secret.is_some()
-            && !matches!(
-                action,
-                ManageCircleAction::Invite | ManageCircleAction::Restore
-            ),
-        "`confirm_share_secret` is only valid for `invite` and `restore`.",
-    )?;
-    let confirm_share_secret = input.confirm_share_secret.unwrap_or(false);
 
     if action == ManageCircleAction::List {
         reject_if(
@@ -112,7 +120,8 @@ pub async fn manage_circle(
             my_role: c.my_role.unwrap_or(AclRole::Read),
             auto_co_own: c.auto_co_own,
             member_count: c.member_count,
-            document_count: c.document_count.unwrap_or(0),
+            document_count: c.counts.unwrap_or_default().documents,
+            file_count: c.counts.unwrap_or_default().files,
             members: c
                 .members
                 .into_iter()
@@ -218,7 +227,7 @@ pub async fn manage_circle(
                 &ctx,
                 circle,
                 action == ManageCircleAction::Archive,
-                confirm_share_secret,
+                SENSITIVE_IS_REFUSED,
                 MCP_CIRCLE_DETAIL,
             )
             .await?;
@@ -242,7 +251,7 @@ pub async fn manage_circle(
                         circle,
                         member,
                         role: new_role,
-                        confirm_share_secret,
+                        confirm_share_sensitive: SENSITIVE_IS_REFUSED,
                         archived_circle_code: ErrorCode::InvalidInput,
                     },
                     MCP_CIRCLE_DETAIL,
@@ -284,7 +293,7 @@ pub async fn manage_circle(
                 MCP_CIRCLE_DETAIL,
             )
             .await?;
-            circle_detail_to_output(removed.circle, act, Some(removed.detached_document_count))
+            circle_detail_to_output(removed.circle, act, Some(removed.detached))
         }
         ManageCircleAction::Leave => {
             reject_if(
@@ -303,7 +312,8 @@ pub async fn manage_circle(
                 archived_at: left.archived_at,
                 my_role: None,
                 members: Vec::new(),
-                detached_document_count: Some(left.detached_document_count),
+                detached_document_count: Some(left.detached.documents),
+                detached_file_count: Some(left.detached.files),
             }
         }
     };
@@ -322,7 +332,6 @@ pub async fn manage_document_access(
     let action = input.action;
     let act = action.as_str();
     let caller_role = &auth.db_role;
-    let confirm_share_secret = input.confirm_share_secret.unwrap_or(false);
 
     let target_member = input
         .member
@@ -356,8 +365,7 @@ pub async fn manage_document_access(
                     document_id,
                     member,
                     role: new_role,
-                    confirm_share_secret,
-                    confirm_action: Some(act),
+                    confirm_share_sensitive: SENSITIVE_IS_REFUSED,
                     member_order: MemberOrder::UsernameAsc,
                 },
             )
@@ -365,8 +373,8 @@ pub async fn manage_document_access(
         }
         ManageDocumentAccessAction::SetMemberRole => {
             reject_if(
-                target_circle.is_some() || access.is_some() || input.confirm_share_secret.is_some(),
-                "`circle`, `access`, and `confirm_share_secret` are not valid for `action: \"set_member_role\"`.",
+                target_circle.is_some() || access.is_some(),
+                "`circle` and `access` are not valid for `action: \"set_member_role\"`.",
             )?;
             let (Some(member), Some(new_role)) = (target_member, role) else {
                 return Err(invalid_input(
@@ -385,11 +393,8 @@ pub async fn manage_document_access(
         }
         ManageDocumentAccessAction::RemoveMember => {
             reject_if(
-                role.is_some()
-                    || target_circle.is_some()
-                    || access.is_some()
-                    || input.confirm_share_secret.is_some(),
-                "`role`, `circle`, `access`, and `confirm_share_secret` are not valid for `action: \"remove_member\"`.",
+                role.is_some() || target_circle.is_some() || access.is_some(),
+                "`role`, `circle`, and `access` are not valid for `action: \"remove_member\"`.",
             )?;
             let member = require_field(
                 target_member,
@@ -413,9 +418,8 @@ pub async fn manage_document_access(
                 target_member.is_some()
                     || role.is_some()
                     || target_circle.is_some()
-                    || access.is_some()
-                    || input.confirm_share_secret.is_some(),
-                "Omit `member`, `role`, `circle`, `access`, and `confirm_share_secret` for `action: \"leave\"`.",
+                    || access.is_some(),
+                "Omit `member`, `role`, `circle`, and `access` for `action: \"leave\"`.",
             )?;
             circles_domain::leave_document(&deps.pools, &ctx, document_id, MemberOrder::UsernameAsc)
                 .await?
@@ -437,8 +441,7 @@ pub async fn manage_document_access(
                     document_id,
                     circle,
                     access: link_access,
-                    confirm_share_secret,
-                    confirm_action: Some(act),
+                    confirm_share_sensitive: SENSITIVE_IS_REFUSED,
                     archived_circle_code: ErrorCode::InvalidInput,
                     member_order: MemberOrder::UsernameAsc,
                 },
@@ -447,8 +450,8 @@ pub async fn manage_document_access(
         }
         ManageDocumentAccessAction::SetCircleAccess => {
             reject_if(
-                target_member.is_some() || role.is_some() || input.confirm_share_secret.is_some(),
-                "`member`, `role`, and `confirm_share_secret` are not valid for `action: \"set_circle_access\"`.",
+                target_member.is_some() || role.is_some(),
+                "`member` and `role` are not valid for `action: \"set_circle_access\"`.",
             )?;
             let (Some(circle), Some(link_access)) = (target_circle, access) else {
                 return Err(invalid_input(
@@ -467,11 +470,8 @@ pub async fn manage_document_access(
         }
         ManageDocumentAccessAction::UnlinkCircle => {
             reject_if(
-                target_member.is_some()
-                    || role.is_some()
-                    || access.is_some()
-                    || input.confirm_share_secret.is_some(),
-                "`member`, `role`, `access`, and `confirm_share_secret` are not valid for `action: \"unlink_circle\"`.",
+                target_member.is_some() || role.is_some() || access.is_some(),
+                "`member`, `role`, and `access` are not valid for `action: \"unlink_circle\"`.",
             )?;
             let circle = require_field(
                 target_circle,
@@ -494,7 +494,10 @@ pub async fn manage_document_access(
         my_access: acl.my_access,
         members: acl.members,
         circles: acl.circles,
-        has_attached_secret: acl.has_attached_secret,
+        sensitive: acl.sensitive,
+        revision: acl.revision,
+        files_not_shared: AttachedFilesOutput::new(acl.files_not_shared),
+        files_still_shared: AttachedFilesOutput::new(acl.files_still_shared),
     })
 }
 
@@ -509,7 +512,7 @@ pub async fn manage_document_links(
     if from_id == to_id {
         return Err(AppError::tool(
             ErrorCode::InvalidInput,
-            "`from_id` and `to_id` must refer to different documents.",
+            "`from_id` and `to_id` must be different.",
         ));
     }
     let relation = LinkRelation::try_new(&input.relation)?.into_inner();
@@ -535,16 +538,9 @@ pub async fn manage_document_links(
 
     let output = match action {
         ManageDocumentLinksAction::Link => {
-            let saved = documents_domain::upsert_document_link(
-                &deps.pools,
-                &ctx,
-                from_id,
-                to_id,
-                relation,
-                note,
-                false,
-            )
-            .await?;
+            let saved =
+                upsert_document_link(&deps.pools, &ctx, from_id, to_id, relation, note, false)
+                    .await?;
             ManageDocumentLinksOutput {
                 action: action.as_str(),
                 from_id: saved.from_id,
@@ -552,10 +548,11 @@ pub async fn manage_document_links(
                 relation: saved.relation.into_inner(),
                 note: Some(saved.note),
                 changed: saved.changed,
+                cannot_see: CannotSeeOutput::new(saved.cannot_see),
             }
         }
         ManageDocumentLinksAction::Unlink => {
-            documents_domain::delete_document_link(
+            delete_document_link(
                 &deps.pools,
                 &ctx,
                 from_id,
@@ -572,6 +569,7 @@ pub async fn manage_document_links(
                 relation,
                 note: None,
                 changed: true,
+                cannot_see: None,
             }
         }
     };

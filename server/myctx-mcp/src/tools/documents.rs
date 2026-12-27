@@ -1,46 +1,37 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use jiff::Timestamp;
-use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
-use myctx_store::circles::{
-    self as circles_domain, MoveDocumentSpaceParams, load_members_by_circle,
+use myctx_store::approvals::read_approved;
+use myctx_store::circles::load_members_by_circle;
+use myctx_store::documents::catalog::{
+    load_catalog, load_expiring_soon, load_prefixes, load_recent_documents,
 };
-use myctx_store::documents::catalog::{load_catalog, load_expiring_soon, load_recent_documents};
-use myctx_store::documents::save::{
-    DocumentFields, SavedDocument, UpdateDocumentParams, UpsertDocumentParams, update_document,
-    upsert_document,
-};
+use myctx_store::documents::links::DocumentLinkDetailRow;
 use myctx_store::documents::{
     self as documents_domain, DocumentLookup, DocumentSortOrder, ExpiringDocumentsQuery,
     ExpiringSearchFilter, GetDocumentParams, MAX_EXPIRING_FILTER_DAYS, SearchDocumentsQuery,
 };
-use myctx_store::files::{archive_file, restore_file};
-use myctx_store::{MemberOrder, load_my_circles, load_whoami};
+use myctx_store::{MemberOrder, load_my_circles, load_my_levels, load_whoami};
 use myctx_types::{
-    AuditReason, AuthScope, CircleName, DocumentBody, DocumentTitle, DocumentUuid, ExternalKey,
-    FileUuid, MAX_BULK_ARCHIVE_IDS, MAX_QUERY_CHARS, SourceUuid, SpaceName, Tag, Username,
+    AuthScope, ExternalKey, MAX_QUERY_CHARS, RecordKind, RecordOrVersionUuid, RecordPrefix,
+    SourceUuid, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
-use super::{ToolDeps, json_success, reject_if, require_field, require_scopes, ro_ctx, rw_ctx};
+use super::{ToolDeps, json_success, reject_if, require_scopes, ro_ctx, rw_ctx};
 use crate::schema::documents::{
-    ArchiveDocumentInput, ArchiveDocumentOutput, ArchiveTargetId, BulkArchiveOutput, CatalogEntry,
-    ClearableField, DEFAULT_GET_BODY_CHARS, DocumentLinkEntry, DocumentLinks,
-    ExpiringDocumentSummary, GetDocumentInput, GetDocumentOutput, MAX_CREATE_CIRCLES,
-    MAX_CREATE_CO_OWNERS, MAX_GET_BODY_CHARS, MIN_GET_BODY_CHARS, ManageDocumentAction,
-    ManageDocumentInput, MoveDocumentSpaceInput, MoveDocumentSpaceOutput, OrientInput,
-    OrientOutput, OrientSourceSummary, RecentDocumentSummary, RestoreDocumentInput,
-    RestoreDocumentOutput, SaveDocumentCircleLink, SaveDocumentInput, SaveDocumentOutput,
-    SearchDocumentsInput, SearchDocumentsOutput, SearchHit, normalize_search_aliases,
+    CatalogEntry, DEFAULT_GET_BODY_CHARS, DocumentLinkEntry, DocumentLinks, DocumentText,
+    ExpiringDocumentSummary, GetDocumentInput, GetDocumentOutput, MAX_GET_BODY_CHARS,
+    MIN_GET_BODY_CHARS, OrientInput, OrientOutput, OrientSourceSummary, PrefixEntry,
+    RecentDocumentSummary, SearchDocumentsInput, SearchDocumentsOutput, SearchHit,
     validate_body_offset,
 };
 use crate::schema::files::FileLinkInfo;
-use crate::schema::sharing::{CircleLinkAccess, CircleMemberSummary, CircleSummary};
-use crate::schema::{normalize_member_role, parse_opt_timestamp, parse_opt_uuid, parse_uuid};
+use crate::schema::parse_opt_uuid;
+use crate::schema::sharing::{CircleMemberSummary, CircleSummary};
 
 // ============================================================================
 // 1. orient
@@ -72,8 +63,6 @@ pub async fn orient(
     )?;
 
     let effective_scopes = auth.scopes.to_strings();
-    let can_read_vault = auth.scopes.has(AuthScope::VaultRead);
-    let can_write_vault = auth.scopes.has(AuthScope::VaultWrite);
     let ctx = ro_ctx(deps, auth);
 
     let mut output = deps
@@ -88,6 +77,7 @@ pub async fn orient(
                     .map(SpaceName::into_inner)
                     .collect();
 
+                let (documents, files) = load_my_levels(tx).await?;
                 let circle_rows = load_my_circles(tx).await?;
                 let (mut members_by_circle, _) =
                     load_members_by_circle(tx, None, None, MemberOrder::UsernameAsc).await?;
@@ -111,6 +101,7 @@ pub async fn orient(
                             auto_co_own: r.auto_co_own,
                             member_count: r.member_count,
                             document_count: r.document_count,
+                            file_count: r.file_count,
                             members,
                             archived_at: None,
                         }
@@ -125,8 +116,22 @@ pub async fn orient(
                         space: r.space.into_inner(),
                         tag: r.tag,
                         document_count: r.document_count,
+                        file_count: r.file_count,
                         latest_update: r.latest_update,
                         next_expiry: r.next_expiry,
+                    })
+                    .collect();
+
+                let mut prefixes = load_prefixes(tx, space.as_deref()).await?;
+                let prefixes_truncated = prefixes.len() > catalog_limit as usize;
+                prefixes.truncate(catalog_limit as usize);
+                let prefixes = prefixes
+                    .into_iter()
+                    .map(|r| PrefixEntry {
+                        space: r.space.into_inner(),
+                        prefix: r.prefix,
+                        document_count: r.document_count,
+                        file_count: r.file_count,
                     })
                     .collect();
 
@@ -141,7 +146,7 @@ pub async fn orient(
                             tags: r.tags,
                             external_key: r.external_key,
                             ends_on: r.ends_on,
-                            version: r.version,
+                            revision: r.revision,
                             updated_at: r.updated_at,
                         })
                         .collect()
@@ -155,6 +160,7 @@ pub async fn orient(
                     .into_iter()
                     .map(|r| ExpiringDocumentSummary {
                         id: r.id,
+                        kind: r.kind,
                         space: r.space.into_inner(),
                         title: r.title,
                         tags: r.tags,
@@ -170,8 +176,10 @@ pub async fn orient(
                     allowed_spaces,
                     circles,
                     effective_scopes,
-                    can_read_vault,
-                    can_write_vault,
+                    documents,
+                    files,
+                    prefixes,
+                    prefixes_truncated,
                     catalog,
                     catalog_truncated,
                     recent_documents,
@@ -244,6 +252,11 @@ pub async fn search_documents(
     }
 
     let space = SpaceName::try_optional(input.space.as_deref())?.map(SpaceName::into_inner);
+    let prefix = input
+        .prefix
+        .as_deref()
+        .map(RecordPrefix::try_new)
+        .transpose()?;
     let tags = match input.tags.as_deref() {
         None => None,
         Some(raw) => {
@@ -274,8 +287,10 @@ pub async fn search_documents(
     let expiring_within_days = input.expiring_within_days;
     let ctx = ro_ctx(deps, auth);
     let expiring_only = query.is_none() && expiring_within_days.is_some();
+    // `expiring_soon` holds only active records.
     let rows = if let Some(days) = expiring_within_days
         && query.is_none()
+        && !include_archived
     {
         deps.pools
             .with_user_tx(&ctx, move |tx| {
@@ -283,10 +298,12 @@ pub async fn search_documents(
                     documents_domain::query_expiring_documents(
                         tx,
                         &ExpiringDocumentsQuery {
+                            kind: None,
                             days,
                             include_overdue,
                             include_snippet: false,
                             space: space.as_deref(),
+                            prefix: prefix.as_ref(),
                             tags: tags.as_deref(),
                             origin: None,
                             source_prefix: None,
@@ -300,13 +317,17 @@ pub async fn search_documents(
             })
             .await?
     } else {
-        documents_domain::query_search_documents(
+        Box::pin(documents_domain::query_search_documents(
             &deps.pools,
             &ctx,
             &deps.config,
             SearchDocumentsQuery {
+                // Files would fill a list of a whole space.
+                kind: (query.is_none() && prefix.is_none() && tags.is_none() && !expiring_only)
+                    .then_some(RecordKind::Document),
                 query,
                 space,
+                prefix,
                 tags,
                 include_archived,
                 sql_limit: (limit + 1) as i32,
@@ -316,10 +337,14 @@ pub async fn search_documents(
                 }),
                 origin: None,
                 source_prefix: None,
-                sort: DocumentSortOrder::Relevance,
+                sort: if expiring_only {
+                    DocumentSortOrder::Expiring
+                } else {
+                    DocumentSortOrder::Relevance
+                },
             },
             0..limit as usize,
-        )
+        ))
         .await?
     };
     let has_more = rows.len() > limit as usize;
@@ -330,7 +355,9 @@ pub async fn search_documents(
             let my_access = r.my_access;
             SearchHit {
                 id: r.id,
+                kind: r.kind,
                 space: r.space.into_inner(),
+                prefix: r.prefix,
                 title: r.title,
                 snippet: if expiring_only { None } else { r.snippet },
                 tags: r.tags,
@@ -338,7 +365,9 @@ pub async fn search_documents(
                 starts_on: r.starts_on,
                 ends_on: r.ends_on,
                 days_left: if expiring_only { r.days_left } else { None },
-                version: (!expiring_only).then_some(r.version),
+                revision: r.revision,
+                sensitive: r.sensitive,
+                needs_approval: !r.can_read,
                 updated_at: r.updated_at,
                 updated_by: (!expiring_only).then_some(r.updated_by),
                 score: r.score,
@@ -347,7 +376,8 @@ pub async fn search_documents(
                 } else {
                     r.match_type.unwrap_or_default()
                 },
-                matches: r.matches,
+                page: r.page,
+                excerpt: r.excerpt,
                 my_access,
             }
         })
@@ -371,6 +401,8 @@ pub async fn get_document(
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead])?;
     let parsed_id = parse_opt_uuid(input.id.as_deref(), "id")?;
+    let by_id = parsed_id.is_some();
+    let include_archived = input.include_archived.unwrap_or(false);
     let lookup = match (
         parsed_id,
         input.space.as_deref(),
@@ -378,10 +410,10 @@ pub async fn get_document(
     ) {
         (Some(id), None, None) => DocumentLookup::ById {
             id,
-            include_archived: input.include_archived.unwrap_or(false),
+            include_archived,
         },
         (None, Some(sp), Some(ext)) => {
-            if input.include_archived == Some(true) {
+            if include_archived {
                 return Err(AppError::tool(
                     ErrorCode::InvalidInput,
                     "`include_archived` is only supported when looking up by `id`.",
@@ -423,7 +455,7 @@ pub async fn get_document(
 
     let ctx = ro_ctx(deps, auth);
 
-    let rec = documents_domain::get_document_detail(
+    let mut rec = documents_domain::get_document_detail(
         &deps.pools,
         &ctx,
         GetDocumentParams {
@@ -433,38 +465,65 @@ pub async fn get_document(
             requested_version,
             member_order: MemberOrder::UsernameAsc,
             include_links: true,
-            files_newest_first: true,
-            focus_file: None,
-            include_secret_privileges: false,
         },
     )
-    .await?;
+    .await
+    .map_err(|err| match err {
+        // The same for every ID, so that it tells nothing about hidden records.
+        AppError::Tool {
+            code: ErrorCode::NotFound,
+            ..
+        } if by_id && !include_archived => AppError::tool(
+            ErrorCode::NotFound,
+            "Document not found. If it may be archived, repeat with `include_archived: true`.",
+        ),
+        err => err,
+    })?;
+    if rec.text.is_none() {
+        let id = RecordOrVersionUuid::from(rec.id);
+        let ctx = rw_ctx(deps, auth, "Read an approved record".to_string());
+        let approved = deps
+            .pools
+            .with_user_tx(&ctx, move |tx| {
+                Box::pin(read_approved(tx, id, requested_version))
+            })
+            .await?;
+        if let Some(approved) = approved {
+            let start = body_offset as usize;
+            let page = start..start + max_body_chars as usize;
+            rec.show_approved(approved, page, requested_version.is_some());
+        }
+    }
 
     let files = rec
         .files
         .into_iter()
-        .map(|rf| FileLinkInfo {
-            storage: rf.storage(),
-            size_bytes: rf.size_bytes(),
-            id: rf.id,
-            document_id: rf.document_id,
-            filename: rf.filename,
-            description: rf.description,
-            mime_type: rf.mime_type,
-            checksum: rf.checksum,
-            external_uri: rf.external_uri,
-            created_by: rf.created_by,
-            created_at: rf.created_at,
+        .map(|file| FileLinkInfo {
+            id: file.id,
+            file: file.into(),
         })
         .collect();
 
-    let returned_chars = rec.body.chars().count() as u32;
-    let end_pos = body_offset.saturating_add(returned_chars);
-    let body_truncated = i64::from(end_pos) < i64::from(rec.body_total_chars);
-    let next_body_offset = body_truncated.then_some(end_pos);
+    let text = rec.text.map(|text| {
+        let returned_chars = text.body.chars().count() as u32;
+        let end_pos = body_offset.saturating_add(returned_chars);
+        let body_truncated = i64::from(end_pos) < i64::from(text.body_total_chars);
+        DocumentText {
+            body: text.body,
+            body_offset,
+            body_total_chars: text.body_total_chars,
+            body_truncated,
+            next_body_offset: body_truncated.then_some(end_pos),
+            version: text.version,
+            latest_version: text.latest_version,
+            is_historical: text.change.is_some(),
+            change: text.change,
+        }
+    });
 
-    let map_link = |l: myctx_store::documents::DocumentLinkDetailRow| DocumentLinkEntry {
+    let map_link = |l: DocumentLinkDetailRow| DocumentLinkEntry {
         document_id: l.document_id,
+        kind: l.kind,
         title: l.title,
         space: l.space.into_inner(),
         external_key: l.external_key,
@@ -482,651 +541,29 @@ pub async fn get_document(
 
     let document = GetDocumentOutput {
         id: rec.id,
+        kind: rec.kind,
         space: rec.space.into_inner(),
+        prefix: rec.prefix,
         my_access: rec.my_access,
         title: rec.title,
-        body: rec.body,
-        body_offset,
-        body_total_chars: rec.body_total_chars,
-        body_truncated,
-        next_body_offset,
+        sensitive: rec.sensitive,
+        needs_approval: text.is_none(),
+        text,
         tags: rec.tags,
         external_key: rec.external_key,
         starts_on: rec.starts_on,
         ends_on: rec.ends_on,
-        version: rec.version,
-        latest_version: rec.latest_version,
-        is_historical: rec.is_historical,
+        revision: rec.revision,
         archived_at: rec.archived_at,
         created_by: rec.created_by,
         updated_by: rec.updated_by,
         created_at: rec.created_at,
         updated_at: rec.updated_at,
-        changed_at: rec.changed_at,
-        changed_by: rec.changed_by,
-        actor_app: rec.actor_app,
-        change_reason: rec.change_reason,
-        changed_fields: rec.changed_fields,
         files,
-        has_secret: rec.has_secret,
-        secret_files: (!rec.is_historical && !rec.secret_files.is_empty())
-            .then_some(rec.secret_files),
-        secret_fields: (!rec.is_historical && !rec.secret_fields.is_empty())
-            .then_some(rec.secret_fields),
         members: rec.members,
         circles: rec.circles,
         links,
     };
 
     json_success(&document)
-}
-
-// ============================================================================
-// 4. save_document
-// ============================================================================
-
-pub async fn save_document(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    mut input: SaveDocumentInput,
-) -> Result<CallToolResult, AppError> {
-    require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
-    let reason = AuditReason::try_new(&input.reason)?.into_inner();
-
-    let title = input.title.take().map(DocumentTitle::try_new).transpose()?;
-    let fields = DocumentFields {
-        body: input.body.take().map(DocumentBody::try_new).transpose()?,
-        starts_on: parse_opt_timestamp(input.starts_on.as_deref(), "starts_on")?,
-        ends_on: parse_opt_timestamp(input.ends_on.as_deref(), "ends_on")?,
-        external_key: input
-            .external_key
-            .take()
-            .map(ExternalKey::try_new)
-            .transpose()?,
-        tags: match input.tags.as_deref() {
-            None => None,
-            Some(raw) => Some(Tag::normalize_document_tags(raw)?),
-        },
-        aliases: input
-            .search_aliases
-            .as_deref()
-            .map(normalize_search_aliases)
-            .transpose()?,
-    };
-
-    let ctx = rw_ctx(deps, auth, reason);
-
-    if let Some(id) = parse_opt_uuid(input.id.as_deref(), "id")? {
-        return update_existing_document(deps, &ctx, id, input, title, fields).await;
-    }
-
-    create_or_upsert_document(deps, auth, &ctx, input, title, fields).await
-}
-
-fn saved_document(saved: SavedDocument) -> Result<CallToolResult, AppError> {
-    json_success(&SaveDocumentOutput {
-        id: saved.id,
-        space: saved.space.into_inner(),
-        title: saved.title,
-        tags: saved.tags,
-        external_key: saved.external_key,
-        starts_on: saved.starts_on,
-        ends_on: saved.ends_on,
-        version: saved.version,
-        outcome: if saved.created {
-            "created"
-        } else if saved.changed {
-            "updated"
-        } else {
-            "unchanged"
-        },
-        changed: saved.changed,
-        created_at: saved.created_at,
-        updated_at: saved.updated_at,
-        updated_by: saved.updated_by,
-    })
-}
-
-async fn update_existing_document(
-    deps: &ToolDeps,
-    ctx: &TxContext,
-    id: DocumentUuid,
-    input: SaveDocumentInput,
-    title: Option<DocumentTitle>,
-    fields: DocumentFields,
-) -> Result<CallToolResult, AppError> {
-    if input.space.is_some() {
-        return Err(AppError::tool(
-            ErrorCode::InvalidInput,
-            "`space` cannot be changed via `save_document`; call `manage_document` with `action: \"move_space\"` instead.",
-        ));
-    }
-    if input.circles.is_some() || input.co_owners.is_some() {
-        return Err(AppError::tool(
-            ErrorCode::InvalidInput,
-            "`circles` and `co_owners` are only valid when creating a new document; use `manage_document_access` to modify sharing on an existing document.",
-        ));
-    }
-    let expected_version = input.expected_version.ok_or_else(|| {
-        AppError::tool(
-            ErrorCode::InvalidInput,
-            "`expected_version` is required when updating an existing document (call `get_document` first).",
-        )
-    })?;
-    if expected_version < 1 {
-        return Err(AppError::tool(
-            ErrorCode::InvalidInput,
-            "`expected_version` must be >= 1.",
-        ));
-    }
-
-    let clear = input.clear_fields.unwrap_or_default();
-    let clear_starts_on = clear.contains(&ClearableField::StartsOn);
-    let clear_ends_on = clear.contains(&ClearableField::EndsOn);
-    let clear_external_key = clear.contains(&ClearableField::ExternalKey);
-
-    if (clear_starts_on && fields.starts_on.is_some())
-        || (clear_ends_on && fields.ends_on.is_some())
-        || (clear_external_key && fields.external_key.is_some())
-    {
-        return Err(AppError::tool(
-            ErrorCode::InvalidInput,
-            "A field cannot be both set and included in `clear_fields`.",
-        ));
-    }
-
-    let has_mutation = title.is_some()
-        || fields.aliases.is_some()
-        || fields.body.is_some()
-        || fields.tags.is_some()
-        || fields.starts_on.is_some()
-        || fields.ends_on.is_some()
-        || fields.external_key.is_some()
-        || !clear.is_empty();
-    if !has_mutation {
-        return Err(AppError::tool(
-            ErrorCode::InvalidInput,
-            "Provide at least one field to update or include `clear_fields`.",
-        ));
-    }
-
-    let saved = update_document(
-        &deps.pools,
-        ctx,
-        UpdateDocumentParams {
-            document_id: id,
-            expected_version,
-            title,
-            fields,
-            clear_starts_on,
-            clear_ends_on,
-            clear_external_key,
-        },
-    )
-    .await
-    .map_err(|e| e.into_app_error("Call `get_document` to reload before retrying."))?;
-
-    saved_document(saved)
-}
-
-fn parse_create_circles(
-    raw: Option<Vec<SaveDocumentCircleLink>>,
-) -> Result<Vec<(CircleName, CircleLinkAccess)>, AppError> {
-    let Some(raw) = raw else {
-        return Ok(Vec::new());
-    };
-    if raw.len() > MAX_CREATE_CIRCLES {
-        return Err(AppError::tool(
-            ErrorCode::InvalidInput,
-            format!("Too many `circles`: maximum is {MAX_CREATE_CIRCLES}."),
-        ));
-    }
-    let mut seen = HashSet::with_capacity(raw.len());
-    raw.into_iter()
-        .map(|link| {
-            let circle_name = CircleName::try_new(&link.circle)?;
-            if !seen.insert(circle_name.clone()) {
-                return Err(AppError::tool(
-                    ErrorCode::InvalidInput,
-                    format!("Duplicate circle `{circle_name}` in `circles`."),
-                ));
-            }
-            let access = link.access.unwrap_or(CircleLinkAccess::Write);
-            Ok((circle_name, access))
-        })
-        .collect()
-}
-
-fn parse_create_co_owners(
-    raw: Option<Vec<String>>,
-    caller_role: &Username,
-) -> Result<(bool, Vec<Username>), AppError> {
-    let supplied = raw.as_ref().is_some_and(|v| !v.is_empty());
-    let Some(raw) = raw else {
-        return Ok((false, Vec::new()));
-    };
-    if raw.len() > MAX_CREATE_CO_OWNERS {
-        return Err(AppError::tool(
-            ErrorCode::InvalidInput,
-            format!("Too many `co_owners`: maximum is {MAX_CREATE_CO_OWNERS}."),
-        ));
-    }
-    let mut out = raw
-        .iter()
-        .map(|m| normalize_member_role(m, "co_owners"))
-        .filter(|role| !matches!(role, Ok(name) if name == caller_role))
-        .collect::<Result<Vec<_>, _>>()?;
-    out.sort();
-    out.dedup();
-    Ok((supplied, out))
-}
-
-async fn create_or_upsert_document(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    ctx: &TxContext,
-    input: SaveDocumentInput,
-    title: Option<DocumentTitle>,
-    fields: DocumentFields,
-) -> Result<CallToolResult, AppError> {
-    if input.expected_version.is_some() {
-        return Err(AppError::tool(
-            ErrorCode::InvalidInput,
-            "`expected_version` is only valid when updating an existing `id`.",
-        ));
-    }
-    if input.clear_fields.as_ref().is_some_and(|v| !v.is_empty()) {
-        return Err(AppError::tool(
-            ErrorCode::InvalidInput,
-            "`clear_fields` is only valid when updating an existing `id`.",
-        ));
-    }
-
-    let space = match input.space.as_deref() {
-        Some(s) => SpaceName::try_new(s)?,
-        None => SpaceName::try_new(auth.db_role.as_str())
-            .map_err(|err| AppError::Internal(err.into()))?,
-    };
-
-    let create_circles = parse_create_circles(input.circles)?;
-    let (co_owners_supplied, create_co_owners) =
-        parse_create_co_owners(input.co_owners, &auth.db_role)?;
-
-    if co_owners_supplied
-        || create_circles
-            .iter()
-            .any(|(c, _)| c.as_str() != space.as_str())
-    {
-        require_scopes(
-            auth,
-            &[
-                AuthScope::ContextRead,
-                AuthScope::ContextWrite,
-                AuthScope::SharingWrite,
-            ],
-        )?;
-    }
-
-    let Some(title) = title else {
-        return Err(AppError::tool(
-            ErrorCode::InvalidInput,
-            "`title` is required when creating a new document.",
-        ));
-    };
-
-    let saved = upsert_document(
-        &deps.pools,
-        ctx,
-        UpsertDocumentParams {
-            space,
-            title,
-            fields,
-            co_owners: create_co_owners,
-            circles: create_circles,
-        },
-    )
-    .await?;
-
-    saved_document(saved)
-}
-
-// ============================================================================
-// 5. manage_document (unified archive / restore / move_space)
-// ============================================================================
-
-pub async fn manage_document(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    input: ManageDocumentInput,
-) -> Result<CallToolResult, AppError> {
-    require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
-    if matches!(
-        input.action,
-        ManageDocumentAction::Archive | ManageDocumentAction::Restore
-    ) && input.file_id.is_some()
-    {
-        require_scopes(
-            auth,
-            &[
-                AuthScope::ContextRead,
-                AuthScope::ContextWrite,
-                AuthScope::VaultRead,
-                AuthScope::VaultWrite,
-            ],
-        )?;
-    }
-    match input.action {
-        ManageDocumentAction::Archive => {
-            reject_if(
-                input.target_space.is_some() || input.confirm_share_secret.is_some(),
-                "`target_space` and `confirm_share_secret` are only valid for `action: \"move_space\"`.",
-            )?;
-            archive_document(
-                deps,
-                auth,
-                ArchiveDocumentInput {
-                    id: input.id,
-                    expected_version: input.expected_version,
-                    file_id: input.file_id,
-                    ids: input.ids,
-                    reason: input.reason,
-                },
-            )
-            .await
-        }
-        ManageDocumentAction::Restore => {
-            reject_if(
-                input.ids.is_some()
-                    || input.target_space.is_some()
-                    || input.confirm_share_secret.is_some(),
-                "`ids`, `target_space`, and `confirm_share_secret` are not valid for `action: \"restore\"`.",
-            )?;
-            restore_document(
-                deps,
-                auth,
-                RestoreDocumentInput {
-                    id: input.id,
-                    expected_version: input.expected_version,
-                    file_id: input.file_id,
-                    reason: input.reason,
-                },
-            )
-            .await
-        }
-        ManageDocumentAction::MoveSpace => {
-            // Mirrors trg_documents_guard_sharing_space_move: a space change is a sharing change.
-            require_scopes(
-                auth,
-                &[
-                    AuthScope::ContextRead,
-                    AuthScope::ContextWrite,
-                    AuthScope::SharingWrite,
-                ],
-            )?;
-            reject_if(
-                input.ids.is_some() || input.file_id.is_some(),
-                "`ids` and `file_id` are not valid for `action: \"move_space\"`.",
-            )?;
-            let id = require_field(input.id, "`id` is required for `action: \"move_space\"`.")?;
-            let expected_version = require_field(
-                input.expected_version,
-                "`expected_version` is required for `action: \"move_space\"`.",
-            )?;
-            let target_space = require_field(
-                input.target_space,
-                "`target_space` is required for `action: \"move_space\"`.",
-            )?;
-            move_document_space(
-                deps,
-                auth,
-                MoveDocumentSpaceInput {
-                    id,
-                    expected_version,
-                    target_space,
-                    confirm_share_secret: input.confirm_share_secret,
-                    reason: input.reason,
-                },
-            )
-            .await
-        }
-    }
-}
-
-async fn move_document_space(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    input: MoveDocumentSpaceInput,
-) -> Result<CallToolResult, AppError> {
-    if input.expected_version < 1 {
-        return Err(AppError::tool(
-            ErrorCode::InvalidInput,
-            "`expected_version` must be >= 1.",
-        ));
-    }
-    let target_space = SpaceName::try_new(&input.target_space)?;
-    let reason = AuditReason::try_new(&input.reason)?.into_inner();
-    let confirm_share_secret = input.confirm_share_secret.unwrap_or(false);
-    let document_id = parse_uuid(&input.id, "id")?;
-
-    let ctx = rw_ctx(deps, auth, reason);
-
-    let moved = circles_domain::move_document_space(
-        &deps.pools,
-        &ctx,
-        MoveDocumentSpaceParams {
-            document_id,
-            target_space,
-            expected_version: Some(input.expected_version),
-            confirm_share_secret,
-            skip_secret_confirm_space: None,
-            include_acl: false,
-            include_move_summary: true,
-            member_order: MemberOrder::UsernameAsc,
-        },
-    )
-    .await
-    .map_err(|e| e.into_app_error("Call `get_document` to reload before retrying."))?;
-
-    json_success(&MoveDocumentSpaceOutput {
-        id: moved.document_id,
-        title: moved.title,
-        from_space: moved.from_space.into_inner(),
-        to_space: moved.to_space.into_inner(),
-        version: moved.version,
-        changed: moved.changed,
-        audit_redaction: moved.audit_redaction.unwrap_or("none"),
-        attached_file_count: moved.attached_file_count,
-        has_attached_secret: moved.has_attached_secret,
-        updated_at: moved.updated_at,
-    })
-}
-
-async fn archive_document(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    input: ArchiveDocumentInput,
-) -> Result<CallToolResult, AppError> {
-    let reason = AuditReason::try_new(&input.reason)?.into_inner();
-
-    let ctx = rw_ctx(deps, auth, reason);
-
-    // Bulk document archive path (`ids` provided; mutually exclusive with `id`, `file_id`, `expected_version`)
-    if let Some(raw_ids) = input.ids {
-        if input.id.is_some() || input.file_id.is_some() || input.expected_version.is_some() {
-            return Err(AppError::tool(
-                ErrorCode::InvalidInput,
-                "`ids` cannot be combined with `id`, `file_id`, or `expected_version`.",
-            ));
-        }
-        if raw_ids.is_empty() || raw_ids.len() > MAX_BULK_ARCHIVE_IDS {
-            return Err(AppError::tool(
-                ErrorCode::InvalidInput,
-                format!("`ids` must contain between 1 and {MAX_BULK_ARCHIVE_IDS} document UUIDs."),
-            ));
-        }
-        let mut requested_ids = raw_ids
-            .iter()
-            .map(|raw| parse_uuid(raw, "ids"))
-            .collect::<Result<Vec<_>, _>>()?;
-        requested_ids.sort();
-        requested_ids.dedup();
-
-        let res = documents_domain::bulk_archive_documents(&deps.pools, &ctx, requested_ids, true)
-            .await?;
-        return json_success(&BulkArchiveOutput {
-            outcome: "bulk_archived",
-            archived_ids: res.archived_ids,
-            already_archived_ids: res.already_archived_ids,
-            skipped_ids: res.skipped_ids,
-        });
-    }
-
-    // File archive path (`file_id` provided)
-    if let Some(file_id) = parse_opt_uuid::<FileUuid>(input.file_id.as_deref(), "file_id")? {
-        if input.expected_version.is_some() {
-            return Err(AppError::tool(
-                ErrorCode::InvalidInput,
-                "Omit `expected_version` when archiving a file via `file_id`.",
-            ));
-        }
-        let opt_document_id = parse_opt_uuid::<DocumentUuid>(input.id.as_deref(), "id")?;
-
-        let file = archive_file(&deps.pools, &ctx, file_id, opt_document_id).await?;
-        return json_success(&ArchiveDocumentOutput {
-            target: "file",
-            id: ArchiveTargetId::File(file.id),
-            document_id: Some(file.document_id),
-            space: None,
-            title: None,
-            filename: Some(file.filename),
-            version: None,
-            archived: true,
-            changed: file.changed,
-            archived_at: file.archived_at,
-        });
-    }
-
-    // Document archive path (`id` + `expected_version` required)
-    let document_id = parse_opt_uuid(input.id.as_deref(), "id")?.ok_or_else(|| {
-        AppError::tool(
-            ErrorCode::InvalidInput,
-            format!(
-                "Provide (`id` + `expected_version`), `ids` (1..={MAX_BULK_ARCHIVE_IDS} document UUIDs), or `file_id`."
-            ),
-        )
-    })?;
-    let expected_version = input.expected_version.ok_or_else(|| {
-        AppError::tool(
-            ErrorCode::InvalidInput,
-            "`expected_version` is required when archiving a document.",
-        )
-    })?;
-    if expected_version < 1 {
-        return Err(AppError::tool(
-            ErrorCode::InvalidInput,
-            "`expected_version` must be >= 1.",
-        ));
-    }
-
-    let res = documents_domain::set_document_archived(
-        &deps.pools,
-        &ctx,
-        document_id,
-        expected_version,
-        true,
-    )
-    .await
-    .map_err(|e| e.into_app_error("Call `get_document` to reload before retrying."))?;
-    let archived_at = res.archived_at.unwrap_or_else(Timestamp::now);
-    json_success(&ArchiveDocumentOutput {
-        target: "document",
-        id: ArchiveTargetId::Document(res.id),
-        document_id: None,
-        space: Some(res.space.into_inner()),
-        title: Some(res.title),
-        filename: None,
-        version: Some(res.version),
-        archived: true,
-        changed: res.changed,
-        archived_at,
-    })
-}
-
-async fn restore_document(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    input: RestoreDocumentInput,
-) -> Result<CallToolResult, AppError> {
-    let reason = AuditReason::try_new(&input.reason)?.into_inner();
-    let opt_document_id = parse_opt_uuid::<DocumentUuid>(input.id.as_deref(), "id")?;
-    let opt_file_id = parse_opt_uuid::<FileUuid>(input.file_id.as_deref(), "file_id")?;
-
-    let ctx = rw_ctx(deps, auth, reason);
-
-    match (opt_document_id, opt_file_id) {
-        (Some(_), Some(_)) | (None, None) => Err(AppError::tool(
-            ErrorCode::InvalidInput,
-            "Provide either (`id` + `expected_version`) to restore a document, or `file_id` to restore a file (not both).",
-        )),
-        (None, Some(file_id)) => {
-            if input.expected_version.is_some() {
-                return Err(AppError::tool(
-                    ErrorCode::InvalidInput,
-                    "Omit `expected_version` when restoring a file via `file_id`.",
-                ));
-            }
-
-            let file = restore_file(&deps.pools, &ctx, file_id).await?;
-            json_success(&RestoreDocumentOutput {
-                target: "file",
-                id: ArchiveTargetId::File(file.id),
-                document_id: Some(file.document_id),
-                space: None,
-                title: None,
-                filename: Some(file.filename),
-                version: None,
-                archived: false,
-                changed: file.changed,
-            })
-        }
-        (Some(document_id), None) => {
-            let expected_version = input.expected_version.ok_or_else(|| {
-                AppError::tool(
-                    ErrorCode::InvalidInput,
-                    "`expected_version` is required when restoring a document.",
-                )
-            })?;
-            if expected_version < 1 {
-                return Err(AppError::tool(
-                    ErrorCode::InvalidInput,
-                    "`expected_version` must be >= 1.",
-                ));
-            }
-
-            let res = documents_domain::set_document_archived(
-                &deps.pools,
-                &ctx,
-                document_id,
-                expected_version,
-                false,
-            )
-            .await
-            .map_err(|e| {
-                e.into_app_error(
-                    "Call `get_document(include_archived=true)` to reload before retrying.",
-                )
-            })?;
-            json_success(&RestoreDocumentOutput {
-                target: "document",
-                id: ArchiveTargetId::Document(res.id),
-                document_id: None,
-                space: Some(res.space.into_inner()),
-                title: Some(res.title),
-                filename: None,
-                version: Some(res.version),
-                archived: false,
-                changed: res.changed,
-            })
-        }
-    }
 }

@@ -2,12 +2,14 @@
 use myctx_files::{
     MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse, UploadedFileResult,
 };
+use myctx_store::files::CannotSee;
+use myctx_types::FileStorageKind;
 use myctx_wire::content as wire;
 
 pub fn init_view(row: MultipartInitResponse) -> wire::MultipartInitResponse {
     wire::MultipartInitResponse {
         upload_id: row.upload_id,
-        file_id: row.file_id,
+        version_id: row.version_id,
         document_id: row.document_id,
         store_name: row.store_name,
         filename: row.filename,
@@ -38,7 +40,7 @@ pub fn part_view(row: MultipartPartResponse) -> wire::MultipartPartResponse {
 pub fn status_view(row: MultipartStatusResponse) -> wire::MultipartStatusResponse {
     wire::MultipartStatusResponse {
         upload_id: row.upload_id,
-        file_id: row.file_id,
+        version_id: row.version_id,
         document_id: row.document_id,
         store_name: row.store_name,
         filename: row.filename,
@@ -58,19 +60,32 @@ pub fn status_view(row: MultipartStatusResponse) -> wire::MultipartStatusRespons
     }
 }
 
+/// `None` if everybody can see it.
+pub fn cannot_see_view(row: CannotSee) -> Option<wire::CannotSee> {
+    let view = wire::CannotSee {
+        members: row.members,
+        circles: row.circles,
+    };
+    (!view.is_empty()).then_some(view)
+}
+
 pub fn uploaded_file_view(row: UploadedFileResult) -> wire::UploadedFileView {
     wire::UploadedFileView {
         file_id: row.file_id,
+        version_id: row.version_id,
+        version: row.version,
+        revision: row.revision,
         document_id: row.document_id,
         space: row.space,
+        prefix: row.prefix,
         filename: row.filename,
         description: row.description,
         mime_type: row.mime_type,
         size_bytes: row.size_bytes,
         checksum: row.checksum,
-        storage: row.storage,
+        storage: FileStorageKind::Blob,
         external_uri: None,
-        replaced_file_id: row.replaced_file_id,
+        cannot_see: cannot_see_view(row.cannot_see),
         created_by: row.created_by,
         created_at: row.created_at,
     }

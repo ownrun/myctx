@@ -60,7 +60,9 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
     // Empty strings treated cleanly as omitted
     let empties = parse_documents_params(&RawDocumentsQuery {
         q: Some("   ".into()),
+        kind: None,
         space: Some("".into()),
+        prefix: Some(" ".into()),
         tag: Some("  ".into()),
         tags: Some(" , , ".into()),
         origin: Some("  ".into()),
@@ -76,7 +78,9 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
     // Out-of-range values clamp cleanly; multi-tag merges legacy `tag` + `tags` with Unicode folding & dedup
     let clamped_hi = parse_documents_params(&RawDocumentsQuery {
         q: Some("  Passport  ".into()),
+        kind: None,
         space: Some(" Family ".into()),
+        prefix: Some(" Taxes/2026 ".into()),
         tag: Some(" Travel ".into()),
         tags: Some("Школа, travel , Kid1 ".into()),
         origin: Some("EMAIL".into()),
@@ -89,6 +93,10 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
     })?;
     assert_eq!(clamped_hi.query.as_deref(), Some("Passport"));
     assert_eq!(clamped_hi.space.as_deref(), Some("family"));
+    assert_eq!(
+        clamped_hi.prefix.as_ref().map(RecordPrefix::as_str),
+        Some("Taxes/2026")
+    );
     assert_eq!(clamped_hi.tags, vec!["школа", "travel", "kid1"]);
     assert_eq!(clamped_hi.origin, Some(OriginFilter::Email));
     assert_eq!(
@@ -121,6 +129,27 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
     assert_eq!(clamped_lo.limit, 1);
     assert_eq!(clamped_lo.offset, 0);
     Ok(())
+}
+
+#[rstest]
+#[case::both(None, None, Some(None))]
+#[case::files(Some("file"), None, Some(Some(RecordKind::File)))]
+#[case::mail_is_a_document(None, Some("email"), Some(Some(RecordKind::Document)))]
+#[case::unknown(Some("folder"), None, None)]
+fn search_kinds(
+    #[case] kind: Option<&str>,
+    #[case] origin: Option<&str>,
+    #[case] expected: Option<Option<RecordKind>>,
+) {
+    let query = RawDocumentsQuery {
+        q: Some("lease".into()),
+        kind: kind.map(str::to_string),
+        origin: origin.map(str::to_string),
+        ..Default::default()
+    };
+    let found = parse_search_params(&query).ok();
+    assert_eq!(found.map(|params| params.kind), expected);
+    assert!(parse_search_params(&RawDocumentsQuery { q: None, ..query }).is_err());
 }
 
 #[test]
@@ -256,7 +285,7 @@ fn documents_query_rejects_oversized_q_and_malformed_numbers() -> anyhow::Result
 #[case::version(Some("VERSION"), Ok(Some(SortOrder::Version)))]
 #[case::relevance(Some("relevance"), Ok(Some(SortOrder::Relevance)))]
 #[case::rejects_unknown(Some("drop_table"), Err(QueryError::Sort))]
-#[case::rejects_sql_injection(Some("updated; DROP TABLE context.documents"), Err(QueryError::Sort))]
+#[case::rejects_sql_injection(Some("updated; DROP TABLE context.records"), Err(QueryError::Sort))]
 #[case::rejects_desc_suffix(Some("updated_desc"), Err(QueryError::Sort))]
 fn parse_sort_param_cases(
     #[case] raw: Option<&str>,
@@ -273,7 +302,6 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
     assert!(!defaults.include_archived);
 
     let clamped = parse_detail_params(&DocumentDetailQuery {
-        focus_file: None,
         body_offset: Some(-50),
         max_body_chars: Some(500),
         include_archived: Some(true),
@@ -283,7 +311,6 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
     assert!(clamped.include_archived);
 
     let clamped_hi = parse_detail_params(&DocumentDetailQuery {
-        focus_file: None,
         body_offset: Some(1000),
         max_body_chars: Some(999_999),
         include_archived: None,
@@ -292,7 +319,6 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
     assert_eq!(clamped_hi.max_body_chars, 100_000);
 
     let max_offset = parse_detail_params(&DocumentDetailQuery {
-        focus_file: None,
         body_offset: Some(i64::from(i32::MAX)),
         max_body_chars: None,
         include_archived: None,
@@ -420,23 +446,21 @@ fn axum_query_extractors_preserve_empty_string_and_truthy_bool_semantics() -> an
 
     // DocumentDetailQuery, VersionDetailQuery, FileDownloadQuery, CirclesListQuery.
     let Query(det) = Query::<DocumentDetailQuery>::try_from_uri(&uri(
-        "/api/content/documents/x?focus_file=&body_offset=-50&max_body_chars=500&include_archived=yes",
+        "/api/content/documents/x?body_offset=-50&max_body_chars=500&include_archived=yes",
     )?)?;
-    assert_eq!(det.focus_file, None);
     assert_eq!(det.body_offset, Some(-50));
     assert_eq!(det.max_body_chars, Some(500));
     assert_eq!(det.include_archived, Some(true));
 
     let Query(ver) = Query::<VersionDetailQuery>::try_from_uri(&uri(
-        "/api/content/documents/x/versions/1?body_offset=&max_body_chars=2000",
+        "/api/content/records/x/versions/1?body_offset=&max_body_chars=2000",
     )?)?;
     assert_eq!(ver.body_offset, None);
     assert_eq!(ver.max_body_chars, Some(2000));
 
-    let Query(dl) = Query::<FileDownloadQuery>::try_from_uri(&uri(
-        "/api/content/files/x?history_of=&inline=1",
-    )?)?;
-    assert_eq!(dl.history_of, None);
+    let Query(dl) =
+        Query::<FileDownloadQuery>::try_from_uri(&uri("/api/content/files/x?version=&inline=1")?)?;
+    assert_eq!(dl.version, None);
     assert_eq!(dl.inline, Some(true));
     assert!(
         Query::<FileDownloadQuery>::try_from_uri(&uri("/api/content/files/x?inline=maybe")?)

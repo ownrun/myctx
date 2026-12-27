@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 use myctx_types::{
-    DocumentSortOrder, DocumentUuid, OriginFilter, SourcePrefix, SourceUuid, SpaceName,
+    DocumentSortOrder, OriginFilter, RecordPrefix, RecordUuid, SourcePrefix, SourceUuid, SpaceName,
 };
 use myctx_wire::content::ContentOverviewResponse;
 
@@ -10,11 +10,14 @@ use crate::components::{CommandPalette, ShortcutsModal};
 use crate::pages::circles::{CirclesCoordinator, CirclesView};
 use crate::pages::documents::{DocumentReaderView, DocumentsView};
 use crate::pages::feed::{FeedRouteParams, FeedView};
-use crate::pages::files::FilesView;
+use crate::pages::files::{FilePageView, FilesFilter, FilesView};
+use crate::pages::question::QuestionView;
 use crate::pages::settings::SettingsView;
+use crate::pages::shared::SharedView;
+use crate::pages::trash::TrashView;
 use crate::routes::{
-    CircleRouteTarget, ConsoleRoute, DocPanel, FeedStatusFilter, FileKindFilter, FlashMessage,
-    HistoryMode, SettingsRoute,
+    CircleRouteTarget, ConsoleRoute, DocPanel, FeedStatusFilter, FlashMessage, HistoryMode,
+    SettingsRoute,
 };
 use crate::ui::EmptyState;
 
@@ -26,7 +29,6 @@ pub(super) fn SignedInRouteView(
     is_settings_rail: Memo<bool>,
     overview_ok: Signal<Option<ContentOverviewResponse>>,
     allowed_spaces: Signal<Vec<SpaceName>>,
-    can_access_vault: Signal<bool>,
     can_import: Signal<bool>,
     on_signed_out: Callback<Option<String>>,
 ) -> impl IntoView {
@@ -40,9 +42,24 @@ pub(super) fn SignedInRouteView(
         move |()| state.load_overview(token.clone())
     });
 
+    // What a person did on another page can change the counts and prefixes of the list.
+    let token = session.csrf_token.clone();
+    Effect::new(move |previous: Option<ActivePage>| {
+        let page = active_page.get();
+        if page == ActivePage::Documents && previous.is_some_and(|previous| previous != page) {
+            state.load_overview(token.clone());
+        }
+        page
+    });
+
     // Reactive Memo route slices so in-place filter/tab changes never remount views.
     let doc_space: Signal<Option<SpaceName>> = Memo::new(move |_| match state.route.get() {
         ConsoleRoute::Documents { space, .. } => space,
+        _ => None,
+    })
+    .into();
+    let doc_prefix: Signal<Option<RecordPrefix>> = Memo::new(move |_| match state.route.get() {
+        ConsoleRoute::Documents { prefix, .. } => prefix,
         _ => None,
     })
     .into();
@@ -83,21 +100,8 @@ pub(super) fn SignedInRouteView(
     })
     .into();
 
-    let files_kind: Signal<FileKindFilter> = Memo::new(move |_| match state.route.get() {
-        ConsoleRoute::Files { kind, .. } => kind,
-        _ => FileKindFilter::ALL,
-    })
-    .into();
-    let files_space: Signal<Option<SpaceName>> = Memo::new(move |_| match state.route.get() {
-        ConsoleRoute::Files { space, .. } => space,
-        _ => None,
-    })
-    .into();
-    let files_query: Signal<Option<String>> = Memo::new(move |_| match state.route.get() {
-        ConsoleRoute::Files { query, .. } => query,
-        _ => None,
-    })
-    .into();
+    let files_filter: Signal<FilesFilter> =
+        Memo::new(move |_| FilesFilter::from_route(state.route.get())).into();
 
     let feed_source_id: Signal<Option<SourceUuid>> = Memo::new(move |_| match state.route.get() {
         ConsoleRoute::Feed { source, .. } => source,
@@ -114,11 +118,21 @@ pub(super) fn SignedInRouteView(
         _ => None,
     })
     .into();
-    let feed_link_id: Signal<Option<DocumentUuid>> = Memo::new(move |_| match state.route.get() {
+    let feed_link_id: Signal<Option<RecordUuid>> = Memo::new(move |_| match state.route.get() {
         ConsoleRoute::Feed { link, .. } => link,
         _ => None,
     })
     .into();
+
+    let file_view = Signal::derive(move || match state.route.get() {
+        ConsoleRoute::File { view, .. } => view,
+        _ => DocPanel::Reader,
+    });
+    let shared_with = Signal::derive(move || match state.route.get() {
+        ConsoleRoute::Shared { with } => with,
+        _ => None,
+    });
+    let on_navigate = Callback::new(move |next| state.navigate(next));
 
     let on_select_circle_target = Callback::new(move |circle: Option<CircleRouteTarget>| {
         state.navigate(ConsoleRoute::Circles { circle });
@@ -134,11 +148,12 @@ pub(super) fn SignedInRouteView(
         ConsoleRoute::Settings(s) => s,
         _ => SettingsRoute::account(),
     });
+    // Only for filters of a list. They keep the page, so an upload there goes on.
     let update_route_cb = Callback::new(move |(next, replace): (ConsoleRoute, bool)| {
         if replace {
-            state.replace_route(next);
+            state.replace_with(next);
         } else {
-            state.navigate(next);
+            state.go_to(next);
         }
     });
     let app_on_flash = Callback::new(move |msg: FlashMessage| state.show_flash_message(msg));
@@ -155,6 +170,7 @@ pub(super) fn SignedInRouteView(
                         overview=overview_ok
                         sources_enabled=session.sources_enabled
                         space=doc_space
+                        prefix=doc_prefix
                         query=doc_query
                         tags=doc_tags
                         origin=doc_origin
@@ -164,7 +180,7 @@ pub(super) fn SignedInRouteView(
                         archived=doc_archived
                         preview_handoff=state.preview_handoff
                         on_update_route=update_route_cb
-                        on_open=Callback::new(move |pair| state.open_document_with_match(pair))
+                        on_open=Callback::new(move |pair| state.open_record(pair))
                         on_recent_loaded=Callback::new(move |docs| state.set_recent_documents.set(docs))
                         on_flash=app_on_flash
                         on_auth_err=app_on_auth_err
@@ -172,12 +188,6 @@ pub(super) fn SignedInRouteView(
                 }
                 .into_any(),
                 ActivePage::Document { id } => {
-                    let focus_for_doc = Signal::derive(move || {
-                        state
-                            .pending_doc_focus
-                            .get()
-                            .and_then(|(doc_id, target)| (doc_id == id).then_some(target))
-                    });
                     let doc_subview = Signal::derive(move || match state.route.get() {
                         ConsoleRoute::Document {
                             id: route_id,
@@ -206,17 +216,16 @@ pub(super) fn SignedInRouteView(
                             id=id
                             user_id=session.user_id
                             current_username=session.username.clone()
-                            can_access_vault=can_access_vault
                             can_import_email=can_import
                             uploads=session.uploads.clone()
                             allowed_spaces=allowed_spaces
-                            focus_target=focus_for_doc
+                            home=session.target_space.clone()
                             route_subview=doc_subview
                             previous_doc=prev_doc_sig
                             on_open_related_doc=Callback::new(
                                 move |(from_id, to_id, from_title): (
-                                    DocumentUuid,
-                                    DocumentUuid,
+                                    RecordUuid,
+                                    RecordUuid,
                                     String,
                                 )| {
                                     state.set_doc_traversal_stack.update(|stack| {
@@ -237,21 +246,11 @@ pub(super) fn SignedInRouteView(
                                     state.navigate(ConsoleRoute::document(pid));
                                 }
                             })
-                            on_clear_focus=Callback::new(move |()| state.set_pending_doc_focus.set(None))
                             on_navigate=Callback::new(move |r| state.navigate(r))
                             on_replace_route=Callback::new(move |r| state.replace_route(r))
                             on_back=move |space| {
                                 state.set_doc_traversal_stack.set(Vec::new());
-                                state.navigate(ConsoleRoute::Documents {
-                                    space,
-                                    query: None,
-                                    tags: Vec::new(),
-                                    origin: None,
-                                    source_prefix: None,
-                                    sort: None,
-                                    expiring: false,
-                                    archived: false,
-                                });
+                                state.navigate(ConsoleRoute::documents_in(space, None));
                             }
                             on_flash=app_on_flash
                             on_unsaved=move |dirty| app_on_unsaved.run(dirty)
@@ -260,17 +259,59 @@ pub(super) fn SignedInRouteView(
                     }
                     .into_any()
                 }
+                ActivePage::File { id } => view! {
+                    <FilePageView
+                        api
+                        id
+                        view=file_view
+                        user_id=session.user_id
+                        username=session.username.clone()
+                        uploads=session.uploads.clone()
+                        home=session.target_space.clone()
+                        spaces=allowed_spaces
+                        on_navigate
+                        on_replace_route=Callback::new(move |next| state.replace_route(next))
+                        on_unsaved=app_on_unsaved
+                        on_flash=app_on_flash
+                        on_auth_err=app_on_auth_err
+                    />
+                }
+                .into_any(),
+                ActivePage::Trash => view! {
+                    <TrashView
+                        api
+                        on_changed=on_circles_mutated
+                        on_flash=app_on_flash
+                        on_auth_err=app_on_auth_err
+                    />
+                }.into_any(),
+                ActivePage::Shared => view! {
+                    <SharedView api with=shared_with on_navigate on_auth_err=app_on_auth_err />
+                }
+                .into_any(),
+                ActivePage::Question { id } => view! {
+                    <QuestionView
+                        api
+                        id
+                        username=session.username.clone()
+                        on_navigate
+                        on_pending_count=Callback::new(move |count| state.set_open_question_count.set(count))
+                        on_auth_err=app_on_auth_err
+                    />
+                }
+                .into_any(),
                 ActivePage::Files => view! {
                     <FilesView
                         api=api
-                        kind=files_kind
-                        space=files_space
-                        query=files_query
+                        filter=files_filter
                         overview=overview_ok
-                        can_access_vault=can_access_vault
                         uploads=session.uploads.clone()
+                        user_id=session.user_id
+                        home=session.target_space.clone()
+                        spaces=allowed_spaces
                         on_update_route=update_route_cb
-                        on_open_doc=move |id| state.navigate(ConsoleRoute::document(id))
+                        on_navigate
+                        on_unsaved=app_on_unsaved
                         on_flash=app_on_flash
                         on_auth_err=move |err| state.handle_auth_error(err)
                     />
@@ -332,16 +373,7 @@ pub(super) fn SignedInRouteView(
                         coordinator=circles_coordinator
                         target=circle_target
                         on_select_target=on_select_circle_target
-                        on_open_space=move |sp| state.navigate(ConsoleRoute::Documents {
-                            space: Some(sp),
-                            query: None,
-                            tags: Vec::new(),
-                            origin: None,
-                            source_prefix: None,
-                            sort: None,
-                            expiring: false,
-                            archived: false,
-                        })
+                        on_navigate=on_navigate
                         on_mutated=on_circles_mutated
                         on_unsaved=app_on_unsaved
                         on_flash=app_on_flash
@@ -366,7 +398,7 @@ pub(super) fn SignedInRouteView(
                         on_replace_route=Callback::new(move |next: SettingsRoute| {
                             state.replace_route(ConsoleRoute::Settings(next));
                         })
-                        on_open_doc=Callback::new(move |id| state.navigate(ConsoleRoute::document(id)))
+                        on_navigate=on_navigate
                         on_open_feed_source=Callback::new(move |source| {
                             state.navigate(ConsoleRoute::Feed {
                                 source,
@@ -377,7 +409,7 @@ pub(super) fn SignedInRouteView(
                         })
                         on_sources_synced=on_sources_mutated
                         on_signed_out=on_signed_out
-                        on_pending_count=Callback::new(move |count| state.set_secret_pending_count.set(count))
+                        on_pending_count=Callback::new(move |count| state.set_open_question_count.set(count))
                         theme=state.theme
                         set_theme=state.set_theme
                         on_unsaved=app_on_unsaved
@@ -428,10 +460,11 @@ pub(super) fn AppOverlays(
                 can_import=can_import
                 preview_handoff=state.preview_handoff
                 on_close=Callback::new(move |()| state.set_palette_open.set(false))
-                on_open_document=Callback::new(move |pair| state.open_document_with_match(pair))
+                on_open_record=Callback::new(move |pair| state.open_record(pair))
                 on_search_all=Callback::new(move |q: String| {
                     state.navigate_checked(ConsoleRoute::Documents {
                         space: None,
+                        prefix: None,
                         query: Some(q),
                         tags: Vec::new(),
                         origin: None,

@@ -1,5 +1,6 @@
 -- Domain text CHECK constraint parity with domain/myctx-types.
 BEGIN;
+\ir ../../helpers/records.sql
 
 INSERT INTO context.users (username)
 VALUES ('t_dom_alice'), (repeat('s', 63));
@@ -65,9 +66,7 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.user_id', v_max_uid::text, true);
 
-  INSERT INTO context.documents (space, title, tags)
-  VALUES (v_max_space, repeat('t', 300), v_50_tags)
-  RETURNING id INTO v_doc_id;
+  v_doc_id := context.add_record('document', v_max_space, repeat('t', 300), p_tags => v_50_tags);
 
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
 
@@ -77,34 +76,25 @@ BEGIN
   v_src_hex := replace(v_source_id::text, '-', '');
 
   -- Max-length import external_key (6 + 32 + 1 + 161 = 200 chars), Unicode title and tags.
-  INSERT INTO context.documents (space, title, tags, external_key)
-  VALUES (
-    't_dom_alice',
-    'Café Übung 東京',
-    ARRAY['café', 'übung', 'привет', '東京', repeat('z', 64)],
-    'email:' || v_src_hex || ':' || repeat('k', 161)
-  )
-  RETURNING id INTO v_doc_id;
+  v_doc_id := context.add_record('document', 't_dom_alice', 'Café Übung 東京', p_tags => ARRAY['café', 'übung', 'привет', '東京', repeat('z', 64)], p_key => 'email:' || v_src_hex || ':' || repeat('k', 161));
 
   -- Empty tags array + NULL external_key.
-  INSERT INTO context.documents (space, title, tags, external_key)
-  VALUES ('t_dom_alice', 'Plain note', '{}'::text[], NULL)
-  RETURNING id INTO v_doc_id;
+  v_doc_id := context.add_record('document', 't_dom_alice', 'Plain note', p_tags => '{}'::text[], p_key => NULL);
 
-  -- Valid document_keys boundary (200 chars and Unicode).
-  ASSERT context.set_document_key(v_doc_id, repeat('u', 200)), '200-char user key must pass';
-  ASSERT context.set_document_key(v_doc_id, 'café-東京-key'), 'Unicode user key must pass';
+  -- Valid record_keys boundary (200 chars and Unicode).
+  ASSERT context.set_record_key(v_doc_id, repeat('u', 200)), '200-char user key must pass';
+  ASSERT context.set_record_key(v_doc_id, 'café-東京-key'), 'Unicode user key must pass';
 
-  -- Valid vault.file_versions boundary (1024 chars and Unicode).
-  v_file_id := vault.save_file(v_doc_id, repeat('f', 1020) || '.pdf', 'application/pdf', NULL, p_external_uri => 'paperless:doc/1');
-  PERFORM vault.save_file(v_doc_id, 'résumé-東京.pdf', 'application/pdf', NULL, p_external_uri => 'paperless:doc/1');
+  -- Valid context.record_versions boundary (1024 chars and Unicode).
+  v_file_id := pg_temp.file(v_doc_id, repeat('f', 1020) || '.pdf', 'application/pdf', NULL, p_uri => 'paperless:doc/1');
+  PERFORM pg_temp.file(v_doc_id, 'résumé-東京.pdf', 'application/pdf', NULL, p_uri => 'paperless:doc/1');
 
   -- Valid ingest.imap_cursors boundary (200 chars and Unicode).
   INSERT INTO ingest.imap_cursors (source_id, folder, uidvalidity, last_uid)
   VALUES (v_source_id, repeat('m', 200), 1, 10),
          (v_source_id, 'Rechnungen/Büro/東京', 2, 20);
 
-  -- 4. Runtime CHECK rejections on context.documents.
+  -- 4. Runtime CHECK rejections on context.records.
   -- Title > 300 chars and control characters rejected.
   FOREACH v_bad IN ARRAY ARRAY[
     repeat('t', 301),
@@ -119,7 +109,7 @@ BEGIN
   ] LOOP
     v_state := NULL;
     BEGIN
-      INSERT INTO context.documents (space, title) VALUES ('t_dom_alice', v_bad);
+      PERFORM context.add_record('document', 't_dom_alice', v_bad);
     EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
     ASSERT v_state = '23514', format('bad title %L must fail check_violation', v_bad);
   END LOOP;
@@ -136,8 +126,7 @@ BEGIN
   ] LOOP
     v_state := NULL;
     BEGIN
-      INSERT INTO context.documents (space, title, external_key)
-      VALUES ('t_dom_alice', 'Bad key', v_bad);
+      PERFORM context.add_record('document', 't_dom_alice', 'Bad key', p_key => v_bad);
     EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
     ASSERT v_state = '23514', format('bad external_key %L must fail check_violation', v_bad);
   END LOOP;
@@ -145,7 +134,7 @@ BEGIN
   -- Tags > 50, > 64 chars, or containing control chars rejected.
   v_state := NULL;
   BEGIN
-    INSERT INTO context.documents (space, title, tags) VALUES ('t_dom_alice', 'Too many tags', v_51_tags);
+    PERFORM context.add_record('document', 't_dom_alice', 'Too many tags', p_tags => v_51_tags);
   EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
   ASSERT v_state = '23514', '51 tags must fail check_violation';
 
@@ -159,12 +148,12 @@ BEGIN
   ] LOOP
     v_state := NULL;
     BEGIN
-      INSERT INTO context.documents (space, title, tags) VALUES ('t_dom_alice', 'Bad tag', ARRAY[v_bad]);
+      PERFORM context.add_record('document', 't_dom_alice', 'Bad tag', p_tags => ARRAY[v_bad]);
     EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
     ASSERT v_state = '23514', format('bad tag %L must fail check_violation', v_bad);
   END LOOP;
 
-  -- 5. Runtime CHECK rejections on context.document_keys.key.
+  -- 5. Runtime CHECK rejections on context.record_keys.key.
   FOREACH v_bad IN ARRAY ARRAY[
     '',
     ' ',
@@ -180,12 +169,12 @@ BEGIN
   ] LOOP
     v_state := NULL;
     BEGIN
-      PERFORM context.set_document_key(v_doc_id, v_bad);
+      PERFORM context.set_record_key(v_doc_id, v_bad);
     EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
-    ASSERT v_state = '23514', format('bad document_keys.key %L must fail check_violation', v_bad);
+    ASSERT v_state = '23514', format('bad record_keys.key %L must fail check_violation', v_bad);
   END LOOP;
 
-  -- 6. Runtime CHECK rejections on vault.file_versions.filename.
+  -- 6. Runtime CHECK rejections on context.record_versions.filename.
   FOREACH v_bad IN ARRAY ARRAY[
     '',
     '   ',
@@ -198,9 +187,9 @@ BEGIN
   ] LOOP
     v_state := NULL;
     BEGIN
-      PERFORM vault.save_file(v_doc_id, v_bad, 'application/pdf', NULL, p_external_uri => 'paperless:doc/1');
+      PERFORM pg_temp.file(v_doc_id, v_bad, 'application/pdf', NULL, p_uri => 'paperless:doc/1');
     EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
-    ASSERT v_state = '23514', format('bad vault.file_versions.filename %L must fail check_violation', v_bad);
+    ASSERT v_state = '23514', format('bad context.record_versions.filename %L must fail check_violation', v_bad);
   END LOOP;
 
   -- 7. Runtime CHECK rejections on ingest.imap_cursors.folder.
@@ -231,12 +220,12 @@ BEGIN
   SET LOCAL ROLE myctx_mcp;
 
   INSERT INTO mcp.blob_uploads (
-    user_id, actor, document_id, store_name, store_id, blob_id, s3_key,
+    user_id, actor, space, document_id, store_name, store_id, blob_id, s3_key,
     chunks_per_part, gen_id, gen_commitment,
     encrypted_dek, filename, reason, total_size_bytes, part_size_bytes, total_parts, expires_at
   )
   VALUES (
-    v_alice_uid, 'test-client', v_doc_id, 'primary', uuidv7(), uuidv7(), 'blobs/test',
+    v_alice_uid, 'test-client', 't_dom_alice', v_doc_id, 'primary', uuidv7(), uuidv7(), 'blobs/test',
     5, 1, v_hash,
     v_dek, repeat('b', 1020) || '.bin', 'Upload', 1024, 5242880, 1, now() + interval '1 hour'
   )
@@ -269,69 +258,69 @@ BEGIN
 
   v_state := NULL;
   BEGIN
-    INSERT INTO context.documents (space, title) VALUES (repeat('s', 64), 'Too long space');
+    INSERT INTO context.records (kind, space, title) VALUES ('document', repeat('s', 64), 'Too long space');
   EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
-  ASSERT v_state = '23514', '64-char space must fail documents_space_check';
+  ASSERT v_state = '23514', '64-char space must fail records_space_check';
 
-  ALTER TABLE context.documents DISABLE TRIGGER USER;
-  ALTER TABLE vault.file_versions DISABLE TRIGGER USER;
+  ALTER TABLE context.records DISABLE TRIGGER USER;
+  ALTER TABLE context.record_versions DISABLE TRIGGER USER;
 
   v_state := NULL;
   BEGIN
-    UPDATE context.documents SET space = repeat('s', 64) WHERE id = v_doc_id;
+    UPDATE context.records SET space = repeat('s', 64) WHERE id = v_doc_id;
   EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
-  ASSERT v_state = '23514', '64-char space update must fail documents_space_check';
+  ASSERT v_state = '23514', '64-char space update must fail records_space_check';
 
   v_state := NULL;
   BEGIN
-    UPDATE context.documents SET title = ' untrimmed ' WHERE id = v_doc_id;
+    UPDATE context.records SET title = ' untrimmed ' WHERE id = v_doc_id;
   EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
-  ASSERT v_state = '23514', 'untrimmed title must fail documents_title_check';
+  ASSERT v_state = '23514', 'untrimmed title must fail records_title_check';
 
   v_state := NULL;
   BEGIN
-    UPDATE context.documents SET external_key = ' email:' || v_src_hex || ':x' WHERE id = v_doc_id;
+    UPDATE context.records SET external_key = ' email:' || v_src_hex || ':x' WHERE id = v_doc_id;
   EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
-  ASSERT v_state = '23514', 'untrimmed external_key must fail documents_external_key_check';
+  ASSERT v_state = '23514', 'untrimmed external_key must fail records_external_key_check';
 
   v_state := NULL;
   BEGIN
-    UPDATE context.documents SET tags = ARRAY['Upper'] WHERE id = v_doc_id;
+    UPDATE context.records SET tags = ARRAY['Upper'] WHERE id = v_doc_id;
   EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
-  ASSERT v_state = '23514', 'uppercase ASCII tag must fail documents_tags_check';
+  ASSERT v_state = '23514', 'uppercase ASCII tag must fail records_tags_check';
 
   v_state := NULL;
   BEGIN
-    UPDATE context.documents SET tags = ARRAY['Café'] WHERE id = v_doc_id;
+    UPDATE context.records SET tags = ARRAY['Café'] WHERE id = v_doc_id;
   EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
-  ASSERT v_state = '23514', 'uppercase Unicode tag must fail documents_tags_check';
+  ASSERT v_state = '23514', 'uppercase Unicode tag must fail records_tags_check';
 
   v_state := NULL;
   BEGIN
-    UPDATE context.documents SET tags = ARRAY[' padded'] WHERE id = v_doc_id;
+    UPDATE context.records SET tags = ARRAY[' padded'] WHERE id = v_doc_id;
   EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
-  ASSERT v_state = '23514', 'untrimmed tag must fail documents_tags_check';
+  ASSERT v_state = '23514', 'untrimmed tag must fail records_tags_check';
 
   v_state := NULL;
   BEGIN
-    UPDATE context.documents SET tags = ARRAY['ok', NULL] WHERE id = v_doc_id;
+    UPDATE context.records SET tags = ARRAY['ok', NULL] WHERE id = v_doc_id;
   EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
-  ASSERT v_state = '23514', 'NULL tag element must fail documents_tags_check';
+  ASSERT v_state = '23514', 'NULL tag element must fail records_tags_check';
 
   v_state := NULL;
   BEGIN
-    UPDATE context.documents SET tags = ARRAY[['a'], ['b']] WHERE id = v_doc_id;
+    UPDATE context.records SET tags = ARRAY[['a'], ['b']] WHERE id = v_doc_id;
   EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
-  ASSERT v_state = '23514', '2-D tags array must fail documents_tags_check';
+  ASSERT v_state = '23514', '2-D tags array must fail records_tags_check';
 
   v_state := NULL;
   BEGIN
-    UPDATE vault.file_versions SET filename = ' untrimmed.pdf ' WHERE id = v_file_id;
+    UPDATE context.records SET title = ' untrimmed.pdf ' WHERE id = v_file_id;
   EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
   ASSERT v_state = '23514', 'untrimmed filename must fail its type';
 
-  ALTER TABLE vault.file_versions ENABLE TRIGGER USER;
-  ALTER TABLE context.documents ENABLE TRIGGER USER;
+  ALTER TABLE context.record_versions ENABLE TRIGGER USER;
+  ALTER TABLE context.records ENABLE TRIGGER USER;
 
 END $$;
 

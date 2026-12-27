@@ -2,8 +2,12 @@ use leptos::prelude::*;
 use myctx_types::SpaceName;
 use myctx_wire::content::ContentOverviewResponse;
 
-use crate::components::{SidebarExpandButton, TopbarSearchButton, space_menu_options};
-use crate::routes::{ConsoleRoute, FileKindFilter};
+use super::model::FilesFilter;
+use crate::components::{
+    KnownPrefixes, RouteLink, SidebarExpandButton, TopbarSearchButton, parse_prefix,
+    prefix_menu_options, space_menu_options,
+};
+use crate::routes::{ConsoleRoute, FileKindFilter, FileShow};
 use crate::ui::{
     ActiveFilterChip, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, Icon, IconName,
     IconSize, InlineFilterInput,
@@ -19,85 +23,106 @@ pub(super) struct FilesToolbarState {
     pub type_active: Signal<bool>,
     pub type_menu_options: Signal<Vec<DropdownOption>>,
     pub on_select_type: Callback<String>,
+    pub show_label: Signal<String>,
+    pub show_active: Signal<bool>,
+    pub show_menu_options: Signal<Vec<DropdownOption>>,
+    pub on_select_show: Callback<String>,
     pub can_upload: Signal<bool>,
     pub picking_upload: ReadSignal<bool>,
-    pub uploading: ReadSignal<bool>,
+    pub uploading: Signal<bool>,
     pub on_toggle_upload: Callback<()>,
 }
 
 impl FilesToolbarState {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "wires route signals and upload state into toolbar controls"
-    )]
     pub(super) fn new(
-        kind: Signal<FileKindFilter>,
-        space: Signal<Option<SpaceName>>,
-        query: Signal<Option<String>>,
+        filter: Signal<FilesFilter>,
+        on_filter: Callback<FilesFilter>,
         overview: Signal<Option<ContentOverviewResponse>>,
         can_upload: Signal<bool>,
         picking_upload: ReadSignal<bool>,
-        uploading: ReadSignal<bool>,
+        uploading: Signal<bool>,
         on_toggle_upload: Callback<()>,
-        on_update_route: Callback<(ConsoleRoute, bool)>,
     ) -> Self {
         let space_label = Signal::derive(move || {
-            space
+            filter
                 .get()
+                .space
                 .map_or_else(|| "All spaces".to_string(), SpaceName::into_inner)
         });
-        let space_active = Signal::derive(move || space.get().is_some());
+        let space_active = Signal::derive(move || filter.with(|f| f.space.is_some()));
         let space_menu_options = Signal::derive(move || {
-            let cur = space.get().map(SpaceName::into_inner).unwrap_or_default();
-            space_menu_options(overview.get(), &cur)
+            let cur = filter.with(|f| f.space.clone());
+            space_menu_options(overview.get(), cur.as_ref().map_or("", SpaceName::as_str))
         });
         let on_select_space = Callback::new(move |val: String| {
-            let next_sp = (!val.is_empty())
-                .then(|| SpaceName::try_new(val).ok())
-                .flatten();
-            let _ = on_update_route.try_run((
-                ConsoleRoute::Files {
-                    kind: kind.get_untracked(),
-                    space: next_sp,
-                    query: query.get_untracked(),
-                },
-                false,
-            ));
+            let _ = on_filter.try_run(FilesFilter {
+                space: SpaceName::try_new(val).ok(),
+                prefix: None,
+                ..filter.get_untracked()
+            });
         });
 
         let type_label = Signal::derive(move || {
-            let k = kind.get();
+            let k = filter.with(|f| f.kind);
             if k.is_all() {
                 "Type".to_string()
             } else {
                 k.label().to_string()
             }
         });
-        let type_active = Signal::derive(move || !kind.get().is_all());
+        let type_active =
+            Signal::derive(move || filter.with(|f| !f.kind.is_all() || f.prefix.is_some()));
+        let known = use_context::<KnownPrefixes>();
         let type_menu_options = Signal::derive(move || {
-            let cur = kind.get();
+            let FilesFilter {
+                kind: cur,
+                space,
+                prefix,
+                ..
+            } = filter.get();
+            let prefixes = prefix_menu_options(known, space.as_ref(), prefix.as_ref());
             FileKindFilter::all_options()
                 .map(|k| {
                     let val = k.query_value().unwrap_or_default().to_string();
                     let label = if k.is_all() { "All types" } else { k.label() };
-                    DropdownOption::new(val, label).checked(cur == k)
+                    DropdownOption::new(val, label)
+                        .checked(cur == k)
+                        .group("Type")
                 })
+                .chain(prefixes)
                 .collect::<Vec<_>>()
         });
         let on_select_type = Callback::new(move |val: String| {
-            let next_kind = FileKindFilter::from_query(if val.is_empty() {
-                None
-            } else {
-                Some(val.as_str())
-            });
-            let _ = on_update_route.try_run((
-                ConsoleRoute::Files {
-                    kind: next_kind,
-                    space: space.get_untracked(),
-                    query: query.get_untracked(),
+            let now = filter.get_untracked();
+            let _ = on_filter.try_run(match val.strip_prefix("prefix:") {
+                Some(prefix) => FilesFilter {
+                    prefix: parse_prefix(prefix),
+                    ..now
                 },
-                false,
-            ));
+                None => FilesFilter {
+                    kind: FileKindFilter::from_query(Some(&val)),
+                    ..now
+                },
+            });
+        });
+
+        let show_label = Signal::derive(move || filter.with(|f| f.show.label().to_string()));
+        let show_active = Signal::derive(move || filter.with(|f| f.show != FileShow::All));
+        let show_menu_options = Signal::derive(move || {
+            let cur = filter.with(|f| f.show);
+            FileShow::VARIANTS
+                .into_iter()
+                .map(|show| {
+                    DropdownOption::new(show.query_value().unwrap_or_default(), show.label())
+                        .checked(cur == show)
+                })
+                .collect::<Vec<_>>()
+        });
+        let on_select_show = Callback::new(move |val: String| {
+            let _ = on_filter.try_run(FilesFilter {
+                show: FileShow::from_query(Some(&val)),
+                ..filter.get_untracked()
+            });
         });
 
         Self {
@@ -109,6 +134,10 @@ impl FilesToolbarState {
             type_active,
             type_menu_options,
             on_select_type,
+            show_label,
+            show_active,
+            show_menu_options,
+            on_select_show,
             can_upload,
             picking_upload,
             uploading,
@@ -121,7 +150,7 @@ impl FilesToolbarState {
 fn UploadToggleButton(
     can_upload: Signal<bool>,
     picking_upload: ReadSignal<bool>,
-    uploading: ReadSignal<bool>,
+    uploading: Signal<bool>,
     on_toggle_upload: Callback<()>,
 ) -> impl IntoView {
     view! {
@@ -153,7 +182,6 @@ pub(super) fn FilesDesktopTopbar(
     show_rail_expand: Signal<bool>,
     on_expand_rail: Callback<()>,
     on_open_palette: Callback<()>,
-    can_access_vault: Signal<bool>,
     show_space_picker: Signal<bool>,
     show_file_filters: Signal<bool>,
     toolbar: FilesToolbarState,
@@ -186,27 +214,35 @@ pub(super) fn FilesDesktopTopbar(
                     <TopbarSearchButton on_open=on_open_palette />
 
                     <div class="canvas-topbar-right">
-                        <Show when=move || can_access_vault.get()>
-                            <Show when=move || show_file_filters.get()>
-                                <DropdownMenu
-                                    label=toolbar.type_label
-                                    icon=IconName::Filter
-                                    aria_label="Filter files by type"
-                                    sheet_title="File type"
-                                    options=toolbar.type_menu_options
-                                    variant=DropdownVariant::Secondary
-                                    align=DropdownAlign::Right
-                                    active=toolbar.type_active
-                                    on_select=toolbar.on_select_type
-                                />
-                            </Show>
-                            <UploadToggleButton
-                                can_upload=toolbar.can_upload
-                                picking_upload=toolbar.picking_upload
-                                uploading=toolbar.uploading
-                                on_toggle_upload=toolbar.on_toggle_upload
+                        <Show when=move || show_file_filters.get()>
+                            <DropdownMenu
+                                label=toolbar.show_label
+                                aria_label="Choose which files to show"
+                                sheet_title="Show"
+                                options=toolbar.show_menu_options
+                                variant=DropdownVariant::Secondary
+                                align=DropdownAlign::Right
+                                active=toolbar.show_active
+                                on_select=toolbar.on_select_show
+                            />
+                            <DropdownMenu
+                                label=toolbar.type_label
+                                icon=IconName::Filter
+                                aria_label="Filter files by type or prefix"
+                                sheet_title="Filter"
+                                options=toolbar.type_menu_options
+                                variant=DropdownVariant::Secondary
+                                align=DropdownAlign::Right
+                                active=toolbar.type_active
+                                on_select=toolbar.on_select_type
                             />
                         </Show>
+                        <UploadToggleButton
+                            can_upload=toolbar.can_upload
+                            picking_upload=toolbar.picking_upload
+                            uploading=toolbar.uploading
+                            on_toggle_upload=toolbar.on_toggle_upload
+                        />
                     </div>
                 </div>
             </div>
@@ -230,7 +266,7 @@ pub(super) fn FilesMobileFilterbar(
                 && (show_file_filters.get() || show_space_picker.get() || toolbar.can_upload.get())
         }>
             <div class="collection-filterbar">
-                <div class="collection-menus collection-menus-mobile">
+                <div class="collection-menus collection-menus-mobile files-menus">
                     <Show when=move || show_space_picker.get()>
                         <DropdownMenu
                             label=toolbar.space_label
@@ -245,10 +281,20 @@ pub(super) fn FilesMobileFilterbar(
                     </Show>
                     <Show when=move || show_file_filters.get()>
                         <DropdownMenu
+                            label=toolbar.show_label
+                            aria_label="Choose which files to show"
+                            sheet_title="Show"
+                            options=toolbar.show_menu_options
+                            variant=DropdownVariant::Secondary
+                            align=DropdownAlign::Left
+                            active=toolbar.show_active
+                            on_select=toolbar.on_select_show
+                        />
+                        <DropdownMenu
                             label=toolbar.type_label
                             icon=IconName::Filter
-                            aria_label="Filter files by type"
-                            sheet_title="File type"
+                            aria_label="Filter files by type or prefix"
+                            sheet_title="Filter"
                             options=toolbar.type_menu_options
                             variant=DropdownVariant::Secondary
                             align=DropdownAlign::Left
@@ -306,47 +352,72 @@ pub(super) fn FilesIntroRow(
 
 #[component]
 pub(super) fn FilesActiveChips(
-    kind: Signal<FileKindFilter>,
-    space: Signal<Option<SpaceName>>,
-    query: Signal<Option<String>>,
-    on_update_route: Callback<(ConsoleRoute, bool)>,
+    filter: Signal<FilesFilter>,
+    on_filter: Callback<FilesFilter>,
     on_clear_all: Callback<()>,
+    on_navigate: Callback<ConsoleRoute>,
 ) -> impl IntoView {
-    let has_removable_chips = Signal::derive(move || space.get().is_some() || !kind.get().is_all());
+    // What the chip says, and the filter without it.
+    let chips = Signal::derive(move || {
+        let now = filter.get();
+        [
+            now.space.as_ref().map(|space| {
+                let rest = FilesFilter {
+                    space: None,
+                    ..now.clone()
+                };
+                (format!("Space: {}", space.as_str()), rest)
+            }),
+            now.prefix.as_ref().map(|prefix| {
+                let rest = FilesFilter {
+                    prefix: None,
+                    ..now.clone()
+                };
+                (format!("Prefix: {}", prefix.as_str()), rest)
+            }),
+            (now.show != FileShow::All).then(|| {
+                let rest = FilesFilter {
+                    show: FileShow::All,
+                    ..now.clone()
+                };
+                (now.show.label().to_string(), rest)
+            }),
+            (!now.kind.is_all()).then(|| {
+                let rest = FilesFilter {
+                    kind: FileKindFilter::ALL,
+                    ..now.clone()
+                };
+                (now.kind.label().to_string(), rest)
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+    });
 
     view! {
-        <Show when=move || has_removable_chips.get()>
+        <Show when=move || !chips.with(Vec::is_empty)>
             <div class="collection-active-chips" aria-label="Active filters">
-                {move || space.get().map(|sp| view! {
+                {move || chips.get().into_iter().map(|(label, rest)| view! {
                     <ActiveFilterChip
-                        label=format!("Space: {}", sp.as_str())
+                        label=label
                         on_remove=Callback::new(move |()| {
-                            let _ = on_update_route.try_run((
-                                ConsoleRoute::Files {
-                                    kind: kind.get_untracked(),
-                                    space: None,
-                                    query: query.get_untracked(),
-                                },
-                                false,
-                            ));
+                            let _ = on_filter.try_run(rest.clone());
                         })
                     />
-                })}
-                {move || (!kind.get().is_all()).then(|| view! {
-                    <ActiveFilterChip
-                        label=kind.get().label().to_string()
-                        on_remove=Callback::new(move |()| {
-                            let _ = on_update_route.try_run((
-                                ConsoleRoute::Files {
-                                    kind: FileKindFilter::ALL,
-                                    space: space.get_untracked(),
-                                    query: query.get_untracked(),
-                                },
-                                false,
-                            ));
-                        })
-                    />
-                })}
+                }).collect_view()}
+                {move || {
+                    let FilesFilter { space, prefix, .. } = filter.get();
+                    prefix.map(|prefix| view! {
+                        <RouteLink
+                            route=ConsoleRoute::documents_in(space, Some(prefix))
+                            on_navigate
+                            class="inline-link collection-reset-link"
+                        >
+                            "Documents with this prefix"
+                        </RouteLink>
+                    })
+                }}
                 <button
                     type="button"
                     class="inline-link collection-reset-link"

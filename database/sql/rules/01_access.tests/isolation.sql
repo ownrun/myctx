@@ -1,8 +1,8 @@
 -- RLS, Circle & Personal Isolation, and Zero-DDL Circles
 
 BEGIN;
+\ir ../../helpers/records.sql
 \ir ../../helpers/files.sql
-\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 
 INSERT INTO context.users (username) VALUES ('t_alice'), ('t_bob'), ('t_kid_novault');
@@ -50,87 +50,82 @@ BEGIN
   -- Unknown space must be blocked by RLS
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO context.documents (space, title) VALUES ('nonexistent_space', 'Nope');
+    PERFORM context.add_record('document', 'nonexistent_space', 'Nope');
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: insert into unknown space succeeded'; END IF;
 
   -- Alice creates documents in t_alice (personal), t_family, and t_parents (zero-DDL circles!)
-  INSERT INTO context.documents (space, tags, title, body)
-  VALUES ('t_alice', ARRAY['personal'], 'Alice Private', 'Secret diary entry')
-  RETURNING id INTO v_alice_id;
+  v_alice_id := context.add_record('document', 't_alice', 'Alice Private', 'Secret diary entry', p_tags => ARRAY['personal']);
 
-  PERFORM pg_temp.field(v_alice_id, 'pin', '1234');
+  PERFORM pg_temp.file(v_alice_id, 'alice.txt', 'text/plain', pg_temp.blob(convert_to('private bytes', 'UTF8')), true);
 
-  PERFORM vault.save_file(v_alice_id, 'alice.txt', 'text/plain', pg_temp.blob(convert_to('private bytes', 'UTF8')));
+  v_fam_id := context.add_record('document', 't_family', 'Family WiFi', 'Guest network details', p_tags => ARRAY['shared']);
 
-  INSERT INTO context.documents (space, tags, title, body)
-  VALUES ('t_family', ARRAY['shared'], 'Family WiFi', 'Guest network details')
-  RETURNING id INTO v_fam_id;
+  v_wifi := pg_temp.file(v_fam_id, 'wifi_pass', 'text/plain', pg_temp.blob('family-secret'), true);
 
-  v_wifi := pg_temp.field(v_fam_id, 'wifi_pass', 'family-secret');
+  v_parents_id := context.add_record('document', 't_parents', 'Parents 2025 Taxes', 'Joint filing details', p_tags => ARRAY['tax']);
 
-  INSERT INTO context.documents (space, tags, title, body)
-  VALUES ('t_parents', ARRAY['tax'], 'Parents 2025 Taxes', 'Joint filing details')
-  RETURNING id INTO v_parents_id;
-
-  -- 2. Bob (vault-enabled) sees t_family + t_parents + family vault, NOT t_alice (documents, vault, audit, search)
+  -- 2. Bob (vault-enabled) sees t_family + t_parents + the sensitive file, NOT t_alice (records, texts, versions, contents, audit, search)
   RESET ROLE;
   SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
 
-  SELECT count(*) INTO v_cnt FROM context.documents WHERE id = v_alice_id;
+  SELECT count(*) INTO v_cnt FROM context.records WHERE id = v_alice_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice document'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.entries WHERE document_id = v_alice_id;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice vault entries'; END IF;
+  IF EXISTS (SELECT FROM context.record_texts WHERE record_id = v_alice_id)
+     OR EXISTS (SELECT FROM context.record_versions WHERE record_id = v_alice_id)
+     OR EXISTS (SELECT FROM context.blobs WHERE sha256 = encode(sha256('private bytes'), 'hex')) THEN
+    RAISE EXCEPTION 'FAIL: bob read alice text, version or contents';
+  END IF;
 
   SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE document_id = v_alice_id;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice vault file'; END IF;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice file'; END IF;
 
   SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE archived_at IS NULL AND document_id = v_alice_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice active files row'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE document_id = v_alice_id;
+  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE record_id = v_alice_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice audit_log'; END IF;
 
   SELECT count(*) INTO v_cnt FROM context.search('diary', p_space => 't_alice');
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob search leaked alice document'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM context.documents WHERE id IN (v_fam_id, v_parents_id);
+  SELECT count(*) INTO v_cnt FROM context.records WHERE id IN (v_fam_id, v_parents_id);
   IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: bob should see both t_family and t_parents documents'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.entries WHERE document_id = v_fam_id;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob should see shared family vault secret'; END IF;
+  SELECT count(*) INTO v_cnt FROM context.record_versions WHERE record_id = v_wifi;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob should read the sensitive file of the family'; END IF;
 
   -- Bob cannot insert into alice's personal namespace
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO context.documents (space, title) VALUES ('t_alice', 'Unauthorized');
+    PERFORM context.add_record('document', 't_alice', 'Unauthorized');
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: bob inserted into t_alice'; END IF;
 
-  UPDATE context.documents SET body = 'Updated guest network' WHERE id = v_fam_id;
+  PERFORM pg_temp.save(v_fam_id, p_body => 'Updated guest network');
   IF NOT EXISTS (
-    SELECT FROM context.recent_changes
-    WHERE document_id = v_fam_id AND table_name = 'context.documents' AND action = 'UPDATE' AND changed_by = 't_bob'
+    SELECT FROM context.audit_log
+    WHERE record_id = v_fam_id AND table_name = 'context.records' AND action = 'UPDATE' AND changed_by = v_bob_uid
   ) THEN
     RAISE EXCEPTION 'FAIL: shared edit was not attributed to bob';
   END IF;
   IF EXISTS (
-    SELECT FROM context.audit_log WHERE document_id = v_fam_id
+    SELECT FROM context.audit_log WHERE record_id = v_fam_id
       AND (old_data::text LIKE '%family-secret%' OR new_data::text LIKE '%family-secret%')
   ) THEN
-    RAISE EXCEPTION 'FAIL: shared audit history exposed the vault secret';
+    RAISE EXCEPTION 'FAIL: shared audit history exposed what a sensitive file holds';
   END IF;
 
-  INSERT INTO context.documents (space, title) VALUES ('t_bob', 'Bob Private') RETURNING id INTO v_bob_id;
+  v_bob_id := context.add_record('document', 't_bob', 'Bob Private');
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
-  IF EXISTS (SELECT FROM context.documents WHERE id = v_bob_id)
-     OR EXISTS (SELECT FROM context.audit_log WHERE document_id = v_bob_id) THEN
+  IF EXISTS (SELECT FROM context.records WHERE id = v_bob_id)
+     OR EXISTS (SELECT FROM context.audit_log WHERE record_id = v_bob_id) THEN
     RAISE EXCEPTION 'FAIL: alice saw bob personal document or its audit history';
   END IF;
 
@@ -147,25 +142,22 @@ BEGIN
     RAISE EXCEPTION 'FAIL: unexpected whoami for t_kid_novault: uid=% name=% spaces=% scopes=%', v_who_uid, v_who_name, v_spaces, v_scopes;
   END IF;
 
-  SELECT count(*) INTO v_cnt FROM context.documents WHERE id = v_fam_id;
+  SELECT count(*) INTO v_cnt FROM context.records WHERE id = v_fam_id;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: kid should see t_family document'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM context.documents WHERE id IN (v_alice_id, v_parents_id);
+  SELECT count(*) INTO v_cnt FROM context.records WHERE id IN (v_alice_id, v_parents_id);
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: kid saw t_alice or t_parents document'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE document_id = v_fam_id AND table_name LIKE 'vault.%';
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: non-vault user saw vault audit_log entries'; END IF;
+  -- Without the right for files the kid finds the file and reads nothing of it.
+  IF NOT EXISTS (SELECT FROM context.records WHERE id = v_wifi) THEN RAISE EXCEPTION 'FAIL: kid should find the family file'; END IF;
+  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE record_id = v_wifi;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: kid without vault:read saw the audit_log of a file'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.entries;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: non-vault user saw vault.entries'; END IF;
-
-  v_blocked := FALSE;
-  BEGIN
-    PERFORM vault.log_secret_read(ARRAY[v_wifi]);
-  EXCEPTION WHEN insufficient_privilege THEN
-    v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: non-vault user executed vault.log_secret_read'; END IF;
+  IF EXISTS (SELECT FROM context.record_versions WHERE record_id = v_wifi)
+     OR EXISTS (SELECT FROM context.record_texts WHERE record_id = v_wifi)
+     OR EXISTS (SELECT FROM context.blobs) THEN
+    RAISE EXCEPTION 'FAIL: kid without vault:read read a file';
+  END IF;
 
 END $$;
 

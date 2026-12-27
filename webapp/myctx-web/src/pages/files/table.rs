@@ -1,8 +1,10 @@
 use leptos::prelude::*;
-use myctx_types::DocumentUuid;
+use myctx_types::{RecordPrefix, SpaceName};
 use myctx_wire::content::FileListEntry;
 
 use crate::api::build_file_download_url;
+use crate::components::RouteLink;
+use crate::routes::ConsoleRoute;
 use crate::ui::{
     EmptyState, Icon, IconName, IconSize, LoadingBox, MascotScene, PreviewTarget, format_bytes,
     format_file_type_label, format_relative_past_ts, format_ts_iso,
@@ -17,7 +19,8 @@ pub(super) fn FilesTable(
     next_cursor: ReadSignal<Option<String>>,
     has_any_filter: Signal<bool>,
     on_clear_all: Callback<()>,
-    on_open_doc: Callback<DocumentUuid>,
+    on_navigate: Callback<ConsoleRoute>,
+    on_filter_prefix: Callback<(SpaceName, RecordPrefix)>,
     on_preview: Callback<PreviewTarget>,
     on_load_more: Callback<String>,
 ) -> impl IntoView {
@@ -36,7 +39,7 @@ pub(super) fn FilesTable(
                     view! {
                         <EmptyState
                             scene=if filtered { MascotScene::Search } else { MascotScene::Empty }
-                            title=if filtered { "No matching files" } else { "No files attached yet" }
+                            title=if filtered { "No matching files" } else { "No files yet" }
                         >
                             {filtered.then(|| view! {
                                 <button
@@ -75,15 +78,16 @@ pub(super) fn FilesTable(
 
                     <For
                         each=move || items.get()
-                        key=|e| (e.file.id, e.page, e.file.revision, e.file.is_secret)
+                        key=|e| (e.file.id, e.page, e.file.revision, e.file.sensitive, e.attached_to.len())
                         children=move |entry| {
-                            let doc_id = entry.document_id;
                             let fid = entry.file.id;
-                            let is_secret = entry.file.is_secret;
+                            let sensitive = entry.file.sensitive;
                             let can_preview = entry.file.preview_kind.is_some() && entry.file.downloadable;
                             let dl_url = build_file_download_url(fid, false, None);
                             let preview_file = entry.file.clone();
-                            let preview_file_name = entry.file.clone();
+                            let prefix = entry.prefix;
+                            let attached_to = entry.attached_to;
+                            let space_filter = entry.space.clone();
                             let page = entry.page;
                             let excerpt = entry.excerpt;
                             let type_label = format_file_type_label(
@@ -95,7 +99,7 @@ pub(super) fn FilesTable(
                             let size = entry.file.size_bytes.map_or_else(|| "-".to_string(), format_bytes);
                             let added_rel = format_relative_past_ts(entry.file.created_at);
                             let added_iso = format_ts_iso(entry.file.created_at);
-                            let fname_title = entry.file.filename.clone();
+                            let name = entry.file.filename.clone();
                             let fname_aria = entry.file.filename.clone();
                             let fname_dl_aria = entry.file.filename.clone();
                             view! {
@@ -103,43 +107,51 @@ pub(super) fn FilesTable(
                                     <div class="doc-col-title" role="cell">
                                         <div class="files-title-cell">
                                             <div class="doc-row-title-line">
-                                                {if can_preview {
-                                                    view! {
-                                                        <button
-                                                            type="button"
-                                                            class="doc-row-title files-name-btn"
-                                                            title=format!("Preview {fname_title}")
-                                                            on:click=move |_| {
-                                                                let _ = on_preview.try_run(
-                                                                    PreviewTarget::new(preview_file_name.clone(), None)
-                                                                        .with_page(page),
-                                                                );
-                                                            }
-                                                        >
-                                                            {entry.file.filename.clone()}
-                                                        </button>
-                                                    }.into_any()
-                                                } else {
-                                                    view! { <span class="doc-row-title">{entry.file.filename.clone()}</span> }.into_any()
-                                                }}
-                                                {is_secret.then(|| view! {
-                                                    <span class="files-secret-pill" title="Protected secret file">
+                                                <RouteLink
+                                                    route=ConsoleRoute::file(fid)
+                                                    on_navigate=on_navigate
+                                                    class="doc-row-title files-name-link"
+                                                >
+                                                    {name}
+                                                </RouteLink>
+                                                {sensitive.then(|| view! {
+                                                    <span class="files-sensitive-pill" title="Assistants have to ask before they read it">
                                                         <Icon name=IconName::Lock size=IconSize::Sm />
-                                                        <span>"Secret"</span>
+                                                        <span>"Sensitive"</span>
                                                     </span>
                                                 })}
                                             </div>
 
-                                            <button
-                                                type="button"
-                                                class="doc-row-snippet files-parent-btn"
-                                                title=format!("Open {}", entry.title)
-                                                on:click=move |_| {
-                                                    let _ = on_open_doc.try_run(doc_id);
-                                                }
-                                            >
-                                                {entry.title.clone()}
-                                            </button>
+                                            {(!prefix.as_str().is_empty() || !attached_to.is_empty()).then(|| view! {
+                                                <div class="files-row-where">
+                                                    {(!prefix.as_str().is_empty()).then(|| {
+                                                        let name = prefix.as_str().to_string();
+                                                        let title = format!("Show files in {name}");
+                                                        view! {
+                                                            <button
+                                                                type="button"
+                                                                class="files-prefix-btn"
+                                                                title=title
+                                                                on:click=move |_| {
+                                                                    let _ = on_filter_prefix.try_run((space_filter.clone(), prefix.clone()));
+                                                                }
+                                                            >
+                                                                {name}
+                                                            </button>
+                                                        }
+                                                    })}
+                                                    {attached_to.into_iter().map(|doc| view! {
+                                                        <RouteLink
+                                                            route=ConsoleRoute::document(doc.id)
+                                                            on_navigate=on_navigate
+                                                            class="files-parent-link"
+                                                        >
+                                                            <Icon name=IconName::FileText size=IconSize::Sm />
+                                                            <span>{doc.title}</span>
+                                                        </RouteLink>
+                                                    }).collect_view()}
+                                                </div>
+                                            })}
 
                                             {page.map(|p| {
                                                 let text = match excerpt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -176,7 +188,7 @@ pub(super) fn FilesTable(
                                                     aria-label=format!("Preview {fname_aria}")
                                                     on:click=move |_| {
                                                         let _ = on_preview.try_run(
-                                                            PreviewTarget::new(pf.clone(), None).with_page(page),
+                                                            PreviewTarget::new(pf.clone()).with_page(page),
                                                         );
                                                     }
                                                 >

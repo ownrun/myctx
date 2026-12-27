@@ -191,15 +191,6 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
             }
         }
 
-        // 4. Key for secret field values
-        if config.secrets.parse_secrets_key()?.is_some() {
-            let source = match config.secrets.secrets_key_path {
-                Some(ref path) => check_key_file_permissions(path, "secrets encryption key file")?,
-                None => "env var".to_string(),
-            };
-            parts.push(format!("secrets key ok ({source})"));
-        }
-
         if parts.is_empty() {
             Ok("config valid (stateless RS mode; no local OAuth signing key required)".to_string())
         } else {
@@ -257,7 +248,6 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
         let pools = DbPools::connect(config).await?;
         let check_res = async {
             myctx_database::check_version(pools.main_pool()).await?;
-            crate::admin_cli::database::check_secret_key(config, pools.main_pool()).await?;
             boot_self_check(&pools).await
         }
         .await;
@@ -704,8 +694,6 @@ blob_dir = "{}"
             introspection_client_secret_path: None,
             sources_key: None,
             sources_key_path: None,
-            secrets_key: None,
-            secrets_key_path: None,
             embedding_profiles: Default::default(),
             store_secrets: Default::default(),
         };
@@ -975,8 +963,6 @@ enabled = {enabled}
                 introspection_client_secret_path: None,
                 sources_key: sources_key.map(SecretString::from),
                 sources_key_path,
-                secrets_key: None,
-                secrets_key_path: None,
                 embedding_profiles: Default::default(),
                 store_secrets: Default::default(),
             };

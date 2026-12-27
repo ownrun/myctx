@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
 
@@ -54,9 +55,18 @@ class Stack(unittest.TestCase):
         return self.sh("curl", "-fsS", "--retry", "10", "--retry-delay", "1", "--retry-all-errors",
                        "--max-time", "5", f"http://{address}{path}")
 
+    def check_gc_ran(self):
+        """The service cleans up once when it starts, and then prints a report."""
+        for _ in range(30):
+            log = self.compose("logs", "--no-log-prefix", "gc")
+            if b'"totals"' in log:
+                return
+            time.sleep(1)
+        self.fail(f"gc did not finish: {log.decode()}")
 
-class Manual(Stack):
-    """The installation of docs/setup.md, in examples/integrations/docker."""
+
+class Checkout(Stack):
+    """The files of docs/setup.md, prepared in examples/integrations/docker."""
 
     def setUp(self):
         super().setUp()
@@ -69,6 +79,10 @@ class Manual(Stack):
         self.dir /= "examples/integrations/docker"
         self.sh("python3", "prepare.py", "ctx.example.com", "https://id.example.com", "myctx-console")
 
+
+class Manual(Checkout):
+    """The installation of docs/setup.md."""
+
     def test_needs_a_chosen_image(self):
         # Without one, Compose could start a newer release on an existing database.
         result = subprocess.run(["docker", "compose", "config", "-q"], cwd=self.dir,
@@ -76,10 +90,24 @@ class Manual(Stack):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("MYCTX_IMAGE", result.stderr)
 
-    def test_optional_files_are_valid(self):
-        self.compose("-f", "docker-compose.yml", "-f", "compose.embeddings.yaml", "-f", "compose.s3.yaml",
-                     "config", "-q", MYCTX_EMBEDDING_URL="https://encoder.example.com",
-                     MYCTX_EMBEDDING_MODEL="demo", MYCTX_EMBEDDING_DIMENSIONS="384")
+    def test_each_service_gets_only_the_secrets_it_needs(self):
+        config = self.compose("-f", "docker-compose.yml", "-f", "compose.embeddings.yaml", "-f", "compose.s3.yaml",
+                              "--profile", "admin", "config", "--format", "json",
+                              MYCTX_EMBEDDING_URL="https://encoder.example.com",
+                              MYCTX_EMBEDDING_MODEL="demo", MYCTX_EMBEDDING_DIMENSIONS="384")
+        services = json.loads(config)["services"]
+        secrets = {name: {secret["source"] for secret in service.get("secrets", [])}
+                   for name, service in services.items()}
+        s3 = {"s3_access_key_id", "s3_secret_access_key"}
+        self.assertEqual(secrets, {
+            "postgres": set(),
+            "admin": {"owner_url"},
+            "myctx": {"db_url", "s3_identity"} | s3,
+            "worker": {"db_url", "s3_identity"} | s3,
+            "gc": {"owner_url"} | s3,
+        })
+        # The key of former secret fields is optional.
+        self.assertEqual(services["admin"]["environment"]["MYCTX_SECRETS_KEY"], "")
 
     def test_data_survives_a_restart(self):
         (self.dir / "docker-compose.override.yml").write_text(FAST_START)
@@ -100,14 +128,64 @@ class Manual(Stack):
         self.compose("cp", "saved", "myctx:/var/lib/myctx/saved")
 
         self.compose("down")
-        self.up("--pull", "never", "myctx", "worker")
+        self.up("--pull", "never", "myctx", "worker", "gc")
         self.compose(*admin, "check")
         self.get("/healthz")
+        self.check_gc_ran()
         self.compose(*psql, "-v", "seed=false", stdin=FIXTURE)
         # The worker uses the storage folder of the server, and its user can work there.
         self.compose("cp", "worker:/var/lib/myctx/saved", "found")
         self.assertEqual((self.dir / "found").read_text(), "Spare poles")
         self.compose("exec", "-T", "worker", "/usr/local/bin/myctx", "local-qualify", "--store", "local")
+
+
+@unittest.skipUnless(os.environ.get("CI") and shutil.which("systemctl"), "changes the machine that runs it")
+class Host(Checkout):
+    """The daily clean-up of an installation with systemd, in examples/integrations/systemd."""
+
+    def test_gc_deletes_files_of_the_server_but_not_during_a_backup(self):
+        self.addCleanup(self.compose, "down", "-v")
+        self.up("postgres")
+        self.compose("run", "--rm", "--pull", "never", "admin", "db", "migrate")
+        container = self.compose("ps", "-q", "postgres").decode().strip()
+        address = self.sh("docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                          container).decode().strip()
+        owner_url = (self.dir / "secrets/owner_url").read_text().strip().replace("@postgres:", f"@{address}:")
+        program = self.sh("docker", "create", self.env["MYCTX_IMAGE"]).decode().strip()
+        self.addCleanup(self.sh, "docker", "rm", program)
+        self.sh("sudo", "docker", "cp", f"{program}:/usr/local/bin/myctx", "/usr/local/bin/myctx")
+
+        blobs = "/var/lib/myctx/blobs"
+        unused = f"{blobs}/sha256/ab/ab/{'ab' * 32}"
+        self.sh("sudo", "useradd", "--system", "--user-group", "context")
+        self.sh("sudo", "useradd", "--system", "--user-group", "myctx_mcp")
+        self.sh("sudo", "install", "-D", "-m", "0644", "config.toml", "/etc/myctx/config.toml")
+        for folder in ("/var/lib/myctx", blobs, f"{blobs}/.tmp", f"{blobs}/sha256", f"{blobs}/sha256/ab",
+                       f"{blobs}/sha256/ab/ab"):
+            self.sh("sudo", "install", "-d", "-m", "0700", "-o", "myctx_mcp", folder)
+        self.sh("sudo", "install", "-m", "0600", "-o", "myctx_mcp", "/dev/null", unused)
+
+        # Two changes for the test: the database is in a container, and new contents go at once.
+        units = "/etc/systemd/system"
+        self.sh("sudo", "cp", "../systemd/myctx-gc.service", "../systemd/myctx-gc.timer", units)
+        self.sh("sudo", "sed", "-i", "s/myctx gc$/& --grace-hours 0 --allow-short-grace/", f"{units}/myctx-gc.service")
+        self.sh("sudo", "mkdir", f"{units}/myctx-gc.service.d")
+        self.sh("sudo", "tee", f"{units}/myctx-gc.service.d/test.conf",
+                stdin=f"[Service]\nEnvironment=DATABASE_URL={owner_url}\n".encode())
+        self.sh("sudo", "systemctl", "daemon-reload")
+        self.sh("sudo", "systemctl", "enable", "--now", "myctx-gc.timer")
+
+        lock = "/var/backups/myctx/.backup-maintenance.lock"
+        self.sh("sudo", "mkdir", "-p", "/var/backups/myctx")
+        backup = subprocess.Popen(["sudo", "flock", lock, "sleep", "5"])
+        time.sleep(1)
+        try:
+            self.sh("sudo", "systemctl", "start", "myctx-gc.service")
+        except AssertionError:
+            print(self.sh("sudo", "journalctl", "-u", "myctx-gc", "--no-pager").decode())
+            raise
+        self.assertIsNotNone(backup.poll(), "gc did not wait for the backup")
+        self.sh("sudo", "test", "!", "-e", unused)
 
 
 class OneClick(Stack):
@@ -164,6 +242,12 @@ class OneClick(Stack):
         # The server does not get the passwords of the database owner and administrator.
         self.assertEqual(set(app["environment"]), {"MYCTX_DB_URL", "MYCTX_CONFIG_TOML"})
         self.assertTrue(app["environment"]["MYCTX_DB_URL"].startswith("postgresql://myctx_mcp:"))
+        owner = self.settings()["CONTEXT_OWNER_PASSWORD"]
+        self.assertEqual({name for name, service in services.items() if owner in json.dumps(service)},
+                         {"bootstrap", "gc"})
+        self.assertEqual(services["gc"]["environment"]["MYCTX_CONFIG_TOML"], app["environment"]["MYCTX_CONFIG_TOML"])
+        # The key of former secret fields is optional.
+        self.assertEqual(services["bootstrap"]["environment"]["MYCTX_SECRETS_KEY"], "")
         config = tomllib.loads(app["environment"]["MYCTX_CONFIG_TOML"])
         self.assertEqual(config["server"]["public_base_url"], "https://ctx.example.com")
         self.assertEqual(config["auth"]["provider"]["issuer"], "https://auth.example.com/auth/v1")
@@ -184,6 +268,7 @@ class OneClick(Stack):
     def check_running(self):
         self.up()
         self.get("/readyz")
+        self.check_gc_ran()
         edge = self.compose("port", "caddy", "443").decode().strip()
         (self.dir / "root.crt").write_bytes(
             self.compose("exec", "-T", "caddy", "timeout", "30", "sh", "-c",

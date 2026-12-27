@@ -2,7 +2,6 @@ mod body;
 mod edit;
 mod inspector;
 mod model;
-mod secret_bar;
 #[cfg(test)]
 mod tests;
 mod toolbar;
@@ -13,7 +12,7 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_text::email::extract_email_envelope;
-use myctx_types::{DocumentUuid, FileUuid, SpaceName, UserId, Username};
+use myctx_types::{RecordKind, RecordUuid, SpaceName, UserId, Username};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{ContentDocumentDetailResponse, DocumentDetailQuery};
 use wasm_bindgen::JsCast;
@@ -23,18 +22,17 @@ use self::body::{ReaderDocActionBar, ReaderReadContent};
 use self::edit::{DiscardConflictModal, DocumentInlineEditor, EditorBanners, EditorController};
 use self::inspector::{InspectorState, ReaderInspector};
 pub use self::model::*;
-use self::secret_bar::InlineSecretController;
 use self::toolbar::ReaderTopbarAndConfirm;
 use super::access::AccessPanel;
 use super::attachments::AttachmentsPanel;
+use super::delete::{DeleteRecordDialog, RecordToDelete};
 use super::history::{HistoryMode, HistoryPanel};
 use super::relations::RelationsPanel;
-use super::secret::SecretPanel;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::AppOverlayState;
+use crate::components::Place;
 use crate::editor::EditorState;
 use crate::routes::{ConsoleRoute, FeedStatusFilter, FlashMessage};
-use crate::search_preview::DocumentFocusTarget;
 use crate::ui::{
     AliveGuard, CopyFeedback, FileDropTracker, FilePreviewModal, FlashError, GenCounter, Icon,
     IconName, IconSize, PreviewTarget, has_blocking_dialog, is_typing_target,
@@ -43,19 +41,18 @@ use crate::ui::{
 #[component]
 pub fn DocumentReaderView(
     api: ConsoleApi,
-    id: DocumentUuid,
+    id: RecordUuid,
     user_id: UserId,
     current_username: Username,
-    can_access_vault: Signal<bool>,
     can_import_email: Signal<bool>,
     uploads: UploadCapabilitiesView,
     allowed_spaces: Signal<Vec<SpaceName>>,
-    focus_target: Signal<Option<DocumentFocusTarget>>,
+    /// The personal space.
+    home: SpaceName,
     route_subview: Signal<DocSubviewRoute>,
-    #[prop(optional)] previous_doc: Option<Signal<Option<(DocumentUuid, String)>>>,
-    #[prop(optional)] on_open_related_doc: Option<Callback<(DocumentUuid, DocumentUuid, String)>>,
+    #[prop(optional)] previous_doc: Option<Signal<Option<(RecordUuid, String)>>>,
+    #[prop(optional)] on_open_related_doc: Option<Callback<(RecordUuid, RecordUuid, String)>>,
     #[prop(optional)] on_pop_previous_doc: Option<Callback<()>>,
-    on_clear_focus: Callback<()>,
     on_navigate: Callback<ConsoleRoute>,
     on_replace_route: Callback<ConsoleRoute>,
     on_back: impl Fn(Option<SpaceName>) + Copy + Send + Sync + 'static,
@@ -67,6 +64,7 @@ pub fn DocumentReaderView(
     let load_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
     let username_store = StoredValue::new(current_username);
+    let home = StoredValue::new(home);
     let uploads_store = StoredValue::new(uploads);
 
     let initial_subview = route_subview.get_untracked();
@@ -81,10 +79,8 @@ pub fn DocumentReaderView(
     let (lifecycle_busy, set_lifecycle_busy) = signal(false);
     let (confirming_archive, set_confirming_archive) = signal(false);
     let (archive_reason, set_archive_reason) = signal(String::new());
-    let (secret_dirty, set_secret_dirty) = signal(false);
     let (upload_busy, set_upload_busy) = signal(false);
-    let (highlighted_file_id, set_highlighted_file_id) = signal(Option::<FileUuid>::None);
-    let (highlighted_secret_key, set_highlighted_secret_key) = signal(Option::<String>::None);
+    let deleting = RwSignal::new(Option::<RecordToDelete>::None);
     let drop_tracker = FileDropTracker::new();
     let dragging_files = drop_tracker.signal();
     let body_copy = CopyFeedback::new();
@@ -138,7 +134,6 @@ pub fn DocumentReaderView(
         sync_url_for_panel(panel, hmode, ver, cmp);
     });
 
-    let inline_secret = InlineSecretController::new(id, api_store, alive, on_auth_err_cb);
     let edit = EditorController::new(
         id,
         user_id,
@@ -150,9 +145,7 @@ pub fn DocumentReaderView(
         active_panel,
         set_active_panel,
         lifecycle_busy,
-        secret_dirty,
         upload_busy,
-        inline_secret,
         on_sync_url,
         on_flash_cb,
         on_auth_err_cb,
@@ -166,7 +159,6 @@ pub fn DocumentReaderView(
         let next_panel = sub.view;
         let next_hmode = sub.hmode;
         let blocked = (next_panel != DocPanel::Reader && edit.is_editing.get_untracked())
-            || (next_panel != DocPanel::Secret && secret_dirty.get_untracked())
             || (next_panel != DocPanel::Files && upload_busy.get_untracked());
         if blocked {
             return;
@@ -175,9 +167,6 @@ pub fn DocumentReaderView(
             if next_panel != DocPanel::Reader {
                 edit.edit_load_gen.bump();
                 edit.set_loading_full.set(false);
-                if next_panel != DocPanel::Secret {
-                    inline_secret.clear();
-                }
             }
             set_active_panel.set(next_panel);
         }
@@ -201,12 +190,11 @@ pub fn DocumentReaderView(
             .editor
             .get()
             .is_some_and(|ed| ed.editing && (ed.is_dirty() || ed.is_busy()))
-            || secret_dirty.get()
             || upload_busy.get();
         on_unsaved(dirty_or_busy);
     });
 
-    let load_document_with_focus = move |focus_file: Option<FileUuid>| {
+    let load_document = move || {
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -221,7 +209,6 @@ pub fn DocumentReaderView(
                 .document(
                     id,
                     &DocumentDetailQuery {
-                        focus_file,
                         include_archived: Some(true),
                         ..DocumentDetailQuery::default()
                     },
@@ -231,13 +218,16 @@ pub fn DocumentReaderView(
                 return;
             }
             match res {
+                // An old link names a file like a document.
+                Ok(doc) if doc.kind == RecordKind::File => {
+                    let _ = on_replace_route.try_run(ConsoleRoute::file(id));
+                }
                 Ok(doc) => {
                     let editing_now = edit
                         .editor
                         .try_get_untracked()
                         .flatten()
-                        .is_some_and(|ed| ed.editing)
-                        || secret_dirty.try_get_untracked().unwrap_or(false);
+                        .is_some_and(|ed| ed.editing);
                     if !editing_now {
                         let initial_editor = EditorState::from_document(&doc);
                         let _ = edit.set_editor.try_set(Some(initial_editor));
@@ -247,6 +237,8 @@ pub fn DocumentReaderView(
                 Err(err) => {
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err_cb.try_run(err);
+                    } else if err.status == 404 {
+                        edit.forget(err);
                     } else {
                         let _ = set_doc_state.try_set(Some(Err(err)));
                     }
@@ -255,18 +247,9 @@ pub fn DocumentReaderView(
         });
     };
 
-    let load_document = move || {
-        load_document_with_focus(highlighted_file_id.get_untracked());
-    };
     let on_reload_doc = Callback::new(move |()| load_document());
 
-    Effect::new(move || {
-        let initial_focus_file = match focus_target.get_untracked() {
-            Some(DocumentFocusTarget::File(fid)) => Some(fid),
-            _ => None,
-        };
-        load_document_with_focus(initial_focus_file);
-    });
+    Effect::new(load_document);
 
     let copy_body = move || {
         if let Some(ed) = edit.editor.get_untracked()
@@ -337,12 +320,6 @@ pub fn DocumentReaderView(
                 on_flash_cb.try_run(FlashMessage::err("Finish editing before switching panels."));
             return false;
         }
-        if panel != DocPanel::Secret && secret_dirty.get_untracked() {
-            let _ = on_flash_cb.try_run(FlashMessage::err(
-                "Save or discard unsaved secret edits before switching panels.",
-            ));
-            return false;
-        }
         if panel != DocPanel::Files && upload_busy.get_untracked() {
             let _ = on_flash_cb.try_run(FlashMessage::err(
                 "Wait for or cancel the active upload before switching panels.",
@@ -352,9 +329,6 @@ pub fn DocumentReaderView(
         if panel != DocPanel::Reader {
             edit.edit_load_gen.bump();
             edit.set_loading_full.set(false);
-            if panel != DocPanel::Secret {
-                inline_secret.clear();
-            }
         }
         set_active_panel.set(panel);
         sync_url_for_panel(
@@ -367,33 +341,6 @@ pub fn DocumentReaderView(
     };
     let on_open_panel = Callback::new(move |panel| {
         let _ = open_panel(panel);
-    });
-
-    // Jump directly to Files or Secret panel when opened from a search match hit.
-    Effect::new(move || {
-        let Some(target) = focus_target.get() else {
-            return;
-        };
-        let Some(Ok(doc)) = doc_state.get() else {
-            return;
-        };
-        match target {
-            DocumentFocusTarget::File(fid) => {
-                if open_panel(DocPanel::Files) {
-                    set_highlighted_file_id.set(Some(fid));
-                    if !doc.files.iter().any(|f| f.id == fid) {
-                        load_document_with_focus(Some(fid));
-                    }
-                }
-            }
-            DocumentFocusTarget::SecretField(key) => {
-                if (doc.can_manage_secret || doc.can_reveal_secret) && open_panel(DocPanel::Secret)
-                {
-                    set_highlighted_secret_key.set(Some(key));
-                }
-            }
-        }
-        let _ = on_clear_focus.try_run(());
     });
 
     let overlay_state = use_context::<AppOverlayState>();
@@ -468,7 +415,6 @@ pub fn DocumentReaderView(
                 || ev.alt_key()
                 || ev.repeat()
                 || is_typing_target(ev.target())
-                || secret_dirty.get_untracked()
                 || upload_busy.get_untracked()
             {
                 return;
@@ -561,7 +507,6 @@ pub fn DocumentReaderView(
                 inspector_open=inspector.inspector_open
                 inspector_links=inspector.inspector_links
                 is_editing=edit.is_editing
-                secret_dirty=secret_dirty
                 upload_busy=upload_busy
                 confirming_archive=confirming_archive
                 set_confirming_archive=set_confirming_archive
@@ -569,6 +514,7 @@ pub fn DocumentReaderView(
                 set_archive_reason=set_archive_reason
                 lifecycle_busy=lifecycle_busy
                 set_lifecycle_busy=set_lifecycle_busy
+                deleting=deleting
                 on_open_panel=on_open_panel
                 on_toggle_inspector=Callback::new(move |()| inspector.toggle())
                 on_back=on_back_cb
@@ -582,8 +528,7 @@ pub fn DocumentReaderView(
                 role="region"
                 aria-label="Document workspace"
                 on:dragenter=move |ev: web_sys::DragEvent| {
-                    let enabled = can_access_vault.get_untracked()
-                        && !edit.is_editing.get_untracked()
+                    let enabled = !edit.is_editing.get_untracked()
                         && doc_state
                             .get_untracked()
                             .and_then(Result::ok)
@@ -591,8 +536,7 @@ pub fn DocumentReaderView(
                     drop_tracker.on_dragenter(&ev, enabled);
                 }
                 on:dragover=move |ev: web_sys::DragEvent| {
-                    let enabled = can_access_vault.get_untracked()
-                        && !edit.is_editing.get_untracked()
+                    let enabled = !edit.is_editing.get_untracked()
                         && doc_state
                             .get_untracked()
                             .and_then(Result::ok)
@@ -600,8 +544,7 @@ pub fn DocumentReaderView(
                     drop_tracker.on_dragover(&ev, enabled);
                 }
                 on:dragleave=move |ev: web_sys::DragEvent| {
-                    let enabled = can_access_vault.get_untracked()
-                        && !edit.is_editing.get_untracked()
+                    let enabled = !edit.is_editing.get_untracked()
                         && doc_state
                             .get_untracked()
                             .and_then(Result::ok)
@@ -610,7 +553,6 @@ pub fn DocumentReaderView(
                 }
                 on:drop=move |ev: web_sys::DragEvent| {
                     let can_open_files = active_panel.get_untracked() == DocPanel::Reader
-                        && can_access_vault.get_untracked()
                         && !edit.is_editing.get_untracked();
                     drop_tracker.reset();
                     if can_open_files {
@@ -647,16 +589,19 @@ pub fn DocumentReaderView(
                         </div>
                     }.into_any(),
                     (DocLoadPhase::Ready, true) => {
-                        let cur_v = doc_state
-                            .get_untracked()
-                            .and_then(Result::ok)
-                            .map(|d| d.version)
-                            .unwrap_or(1);
+                        let cur = doc_state.get_untracked().and_then(Result::ok);
+                        let cur_v = cur.as_ref().map(|d| d.version).unwrap_or(1);
+                        let can_restore = cur
+                            .as_ref()
+                            .is_some_and(|d| d.my_access.can_write() && d.archived_at.is_none());
+                        let can_delete = cur.is_some_and(|d| d.my_access.is_owner());
                         view! {
                             <HistoryPanel
                                 api=api_store.get_value()
                                 document_id=id
                                 current_version=cur_v
+                                can_restore=can_restore
+                                can_delete=can_delete
                                 initial_mode=history_mode_state.get_untracked()
                                 initial_version=history_ver_state.get_untracked()
                                 initial_compare_from=history_cmp_state.get_untracked()
@@ -675,6 +620,12 @@ pub fn DocumentReaderView(
                                 on_close=Callback::new(move |()| {
                                     let _ = open_panel(DocPanel::Reader);
                                 })
+                                on_restored=Callback::new(move |()| {
+                                    let _ = open_panel(DocPanel::Reader);
+                                    load_document();
+                                })
+                                on_gone=Callback::new(move |err| edit.forget(err))
+                                on_flash=on_flash_cb
                                 on_auth_err=on_auth_err_cb
                             />
                         }.into_any()
@@ -747,6 +698,7 @@ pub fn DocumentReaderView(
                                                 on_pop_previous_doc=on_pop_previous_doc
                                                 on_back=on_back_cb
                                                 on_copy_body=on_copy_body
+                                                on_navigate=on_navigate
                                             />
 
                                             <EditorBanners edit=edit on_copy_body=on_copy_body />
@@ -768,11 +720,7 @@ pub fn DocumentReaderView(
                                                         set_collapsed_sections=set_collapsed_sections
                                                         loading_full=edit.loading_full
                                                         set_loading_full=edit.set_loading_full
-                                                        inline_secret=inline_secret
-                                                        inspector_shared_agents=inspector.inspector_shared_agents
-                                                        on_open_panel=on_open_panel
                                                         on_navigate_href=on_navigate_href
-                                                        on_navigate=on_navigate
                                                         on_flash=on_flash_cb
                                                         on_auth_err=on_auth_err_cb
                                                     />
@@ -800,22 +748,25 @@ pub fn DocumentReaderView(
                                                                 && d.archived_at.is_none()
                                                         })
                                                 });
-                                                let is_owner_sig = Signal::derive(move || {
-                                                    doc_state
-                                                        .get()
-                                                        .and_then(Result::ok)
-                                                        .is_some_and(|d| d.my_access.is_owner() && d.archived_at.is_none())
+                                                let sensitive_sig = Signal::derive(move || {
+                                                    doc_state.get().and_then(Result::ok).is_some_and(|d| d.sensitive)
                                                 });
                                                 view! {
                                                     <AttachmentsPanel
                                                         api=api_store.get_value()
                                                         document_id=id
+                                                        place=Signal::derive(move || {
+                                                            doc_state.get().and_then(Result::ok).map(|d| Place {
+                                                                space: d.space,
+                                                                prefix: d.prefix,
+                                                            })
+                                                        })
+                                                        home=home.get_value()
+                                                        spaces=allowed_spaces
                                                         user_id=user_id
                                                         files=files_sig
-                                                        highlight_file_id=highlighted_file_id.into()
                                                         can_write=can_write_sig
-                                                        is_owner=is_owner_sig
-                                                        can_access_vault=can_access_vault
+                                                        sensitive=sensitive_sig
                                                         uploads=uploads_store.get_value()
                                                         on_upload_busy=Callback::new(move |busy| set_upload_busy.set(busy))
                                                         on_preview=Callback::new(move |t| set_preview_target.set(Some(t)))
@@ -891,39 +842,7 @@ pub fn DocumentReaderView(
                                                         doc=doc_sig
                                                         current_username=username_store.get_value()
                                                         allowed_spaces=allowed_spaces
-                                                        on_reload_doc=on_reload_doc
-                                                        on_flash=on_flash_cb
-                                                        on_auth_err=on_auth_err_cb
-                                                    />
-                                                }.into_any()
-                                            }}
-                                        </Show>
-
-                                        <Show when=move || active_panel.get() == DocPanel::Secret>
-                                            {move || {
-                                                let Some(Ok(cur_doc)) = doc_state.get_untracked() else {
-                                                    return view! { <span></span> }.into_any();
-                                                };
-                                                let doc_sig = Signal::derive(move || {
-                                                    doc_state
-                                                        .get()
-                                                        .and_then(Result::ok)
-                                                        .unwrap_or_else(|| cur_doc.clone())
-                                                });
-                                                view! {
-                                                    <SecretPanel
-                                                        api=api_store.get_value()
-                                                        doc=doc_sig
-                                                        highlight_secret_key=highlighted_secret_key.into()
-                                                        shared_revealed=inline_secret.inline_secret
-                                                        shared_countdown=inline_secret.inline_secret_secs
-                                                        on_set_shared_revealed=Callback::new(move |resp| {
-                                                            inline_secret.apply_shared_secret(resp);
-                                                        })
-                                                        on_clear_shared_revealed=Callback::new(move |()| {
-                                                            inline_secret.clear();
-                                                        })
-                                                        on_dirty_change=Callback::new(move |dirty| set_secret_dirty.set(dirty))
+                                                        on_navigate=on_navigate
                                                         on_reload_doc=on_reload_doc
                                                         on_flash=on_flash_cb
                                                         on_auth_err=on_auth_err_cb
@@ -944,7 +863,6 @@ pub fn DocumentReaderView(
                                 display_body=display_body
                                 collapsed_sections=collapsed_sections
                                 set_collapsed_sections=set_collapsed_sections
-                                can_access_vault=can_access_vault
                                 on_open_panel=on_open_panel
                                 on_preview=Callback::new(move |t| set_preview_target.set(Some(t)))
                                 on_open_related_doc=on_open_related_doc
@@ -957,6 +875,18 @@ pub fn DocumentReaderView(
             </div>
 
             <DiscardConflictModal edit=edit />
+            <DeleteRecordDialog
+                api_store=api_store
+                deleting=deleting
+                on_deleted=Callback::new(move |()| {
+                    let space = doc_state.get_untracked().and_then(Result::ok).map(|d| d.space);
+                    edit.clear_draft();
+                    let _ = on_back_cb.try_run(space);
+                })
+                on_reload=on_reload_doc
+                on_flash=on_flash_cb
+                on_auth_err=on_auth_err_cb
+            />
 
             {move || preview_target.get().map(|target| {
                 let gallery: Vec<PreviewTarget> = doc_state
@@ -966,7 +896,7 @@ pub fn DocumentReaderView(
                         d.files
                             .into_iter()
                             .filter(|f| f.downloadable && f.preview_kind.is_some())
-                            .map(|f| PreviewTarget::new(f, None))
+                            .map(PreviewTarget::new)
                             .collect()
                     })
                     .unwrap_or_default();

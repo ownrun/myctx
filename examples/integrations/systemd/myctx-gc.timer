@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily myctx Clean-up
+
+[Timer]
+OnCalendar=*-*-* 04:30
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

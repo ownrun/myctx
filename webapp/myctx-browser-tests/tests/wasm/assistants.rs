@@ -1,0 +1,517 @@
+//! What a person decides about an assistant: a question, the two levels, approvals and denials.
+use std::sync::Arc;
+
+use anyhow::Result;
+use myctx_browser_tests::fixtures::{
+    AGENT_1, agent_view, api_error, approval_view, approvals_response, empty_documents_response,
+    empty_overview, open_question, question_view, signed_in_me,
+};
+use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_types::{
+    AclRole, ApprovalTime, QuestionUuid, RecordKind, RecordLevel, RecordUuid, Username,
+};
+use myctx_wire::agents::{
+    AgentApprovalsResponse, AgentLimitsRequest, AgentRecordsView, AgentView, AllowedRecord,
+    AnswerQuestionRequest, AnswerQuestionResponse, EndedApprovalsResponse, InactiveAgentView,
+    NewAgentDefaults, OpenQuestionView, QuestionView,
+};
+use myctx_wire::{DocumentMemberView, OkResponse};
+use tokio::sync::Mutex;
+
+type Answers = Arc<Mutex<Vec<AnswerQuestionRequest>>>;
+
+/// Serves the question and keeps the answers. Afterwards, or if it was `closed` meanwhile, it is not there any more.
+/// `lost` is a record that the person no longer has when they answer.
+async fn serve_question(
+    page: &Page,
+    question: &QuestionView,
+    closed: bool,
+    lost: Option<RecordUuid>,
+) -> Result<Answers> {
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
+        .await?;
+    page.route_json(
+        "**/api/content/{documents,search}*",
+        empty_documents_response(),
+    )
+    .await?;
+    let answers = Answers::default();
+    let open = vec![open_question(question)];
+    let seen = Arc::clone(&answers);
+    page.route("**/api/questions", move |_| {
+        let (seen, open) = (Arc::clone(&seen), open.clone());
+        async move {
+            let answered = !seen.lock().await.is_empty();
+            RouteAction::json(if answered {
+                Vec::<OpenQuestionView>::new()
+            } else {
+                open
+            })
+        }
+    })
+    .await?;
+    let (seen, asked) = (Arc::clone(&answers), question.clone());
+    page.route(format!("**/api/questions/{}", question.id), move |req| {
+        let (seen, asked) = (Arc::clone(&seen), asked.clone());
+        async move {
+            if req.method == "GET" {
+                return RouteAction::json(asked);
+            }
+            if !req.has_csrf("fixture") {
+                return RouteAction::json_status(403, api_error("Missing CSRF token"));
+            }
+            let Ok(answer) = req.post_data_as::<AnswerQuestionRequest>() else {
+                return RouteAction::json_status(400, api_error("Not an answer"));
+            };
+            let allowed = answer
+                .allow
+                .iter()
+                .map(|allow| allow.id)
+                .filter(|id| Some(*id) != lost)
+                .collect();
+            seen.lock().await.push(answer);
+            if closed {
+                return RouteAction::json_status(404, api_error("Not found"));
+            }
+            RouteAction::json(AnswerQuestionResponse { allowed })
+        }
+    })
+    .await?;
+    Ok(answers)
+}
+
+fn button(page: &Page, name: &str) -> myctx_browser_tests::Locator {
+    page.get_by_role("button", Some(NameMatch::exact(name)))
+}
+
+#[tokio::test]
+async fn a_question_for_three_records_is_answered_for_each_of_them() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let [document, file, sensitive] = [(); 3].map(|()| RecordUuid::now_v7());
+    let mut question = question_view(QuestionUuid::now_v7(), [document, file, sensitive])?;
+    question.records[1].asked = RecordLevel::Edit;
+    question.records[2].access.members = [("alice", AclRole::Owner), ("bob", AclRole::Read)]
+        .into_iter()
+        .map(|(name, role)| {
+            Ok(DocumentMemberView {
+                member: Username::try_new(name)?,
+                role,
+                added_at: question.asked_at,
+            })
+        })
+        .collect::<Result<_>>()?;
+    let answers = serve_question(&page, &question, false, None).await?;
+
+    page.goto(&env.url(&format!("/?question={}", question.id)))
+        .await?;
+    page.get_by_role(
+        "heading",
+        Some(NameMatch::contains("Research Bot asks for 3 records")),
+    )
+    .wait_for()
+    .await?;
+    page.locator("[aria-label='1 open questions']")
+        .wait_for()
+        .await?;
+    let row = |title: &str| page.locator(".question-record").filter_has_text(title);
+    // What it asked for, and one day, are chosen already. Both levels are there for every record.
+    assert!(
+        row("policy.pdf")
+            .get_by_label("Read and replace")
+            .is_checked()
+            .await?
+    );
+    assert!(
+        row("policy.pdf")
+            .get_by_label("One day")
+            .is_checked()
+            .await?
+    );
+    assert!(
+        row("Alarm code")
+            .get_by_label("Only read")
+            .is_checked()
+            .await?
+    );
+    assert!(
+        !row("Alarm code")
+            .get_by_label("Read and edit")
+            .is_disabled()
+            .await?
+    );
+    row("Alarm code")
+        .get_by_text("Sensitive document in alice. Shared with bob")
+        .wait_for()
+        .await?;
+    button(&page, "Allow all 3").wait_for().await?;
+
+    // One click takes a record out, and the keyboard changes a time.
+    row("Home insurance")
+        .locator("input[type=checkbox]")
+        .click()
+        .await?;
+    row("Home insurance")
+        .get_by_text("Not allowed")
+        .wait_for()
+        .await?;
+    row("policy.pdf").get_by_label("Only read").check().await?;
+    row("Alarm code")
+        .get_by_label("One day")
+        .press("ArrowRight")
+        .await?;
+    assert!(
+        row("Alarm code")
+            .get_by_label("Until I end it")
+            .is_checked()
+            .await?
+    );
+    button(&page, "Allow 2 of 3").click().await?;
+
+    page.get_by_text("Alarm code: read until you end it")
+        .wait_for()
+        .await?;
+    page.get_by_text(NameMatch::contains("policy.pdf: read until tomorrow,"))
+        .wait_for()
+        .await?;
+    page.get_by_text(NameMatch::contains("Home insurance: not allowed."))
+        .wait_for()
+        .await?;
+    assert_eq!(
+        *answers.lock().await,
+        vec![AnswerQuestionRequest {
+            allow: vec![
+                AllowedRecord {
+                    id: file,
+                    level: RecordLevel::Read,
+                    time: ApprovalTime::OneDay,
+                },
+                AllowedRecord {
+                    id: sensitive,
+                    level: RecordLevel::Read,
+                    time: ApprovalTime::UntilEnded,
+                },
+            ],
+        }]
+    );
+    page.locator("[aria-label='1 open questions']")
+        .wait_for_detached()
+        .await?;
+    assert_eq!(
+        page.eval_json("document.activeElement.textContent").await?,
+        "Allowed"
+    );
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_question_for_one_record_offers_only_what_has_an_effect() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut question = question_view(
+        QuestionUuid::now_v7(),
+        [(); 3].map(|()| RecordUuid::now_v7()),
+    )?;
+    question.records.truncate(1);
+    question.records[0].asked = RecordLevel::Edit;
+    question.records[0].most = RecordLevel::Read;
+    question.unidentified = true;
+    let answers = serve_question(&page, &question, false, None).await?;
+
+    page.goto(&env.url(&format!("/?question={}", question.id)))
+        .await?;
+    page.get_by_role("heading", Some(NameMatch::contains("asks for 1 record")))
+        .wait_for()
+        .await?;
+    assert_eq!(
+        page.locator(".question input[type=checkbox]")
+            .count()
+            .await?,
+        0
+    );
+    assert!(page.get_by_label("Only read").is_checked().await?);
+    assert!(page.get_by_label("Read and edit").is_disabled().await?);
+    assert!(page.get_by_label("10 minutes").is_checked().await?);
+    assert!(page.get_by_label("One day").is_disabled().await?);
+    assert!(page.get_by_label("Until I end it").is_disabled().await?);
+
+    button(&page, "Deny").click().await?;
+    page.get_by_text(NameMatch::contains(
+        "cannot ask for this again until tomorrow,",
+    ))
+    .wait_for()
+    .await?;
+    assert_eq!(
+        *answers.lock().await,
+        vec![AnswerQuestionRequest { allow: Vec::new() }]
+    );
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_question_shows_no_links_of_the_assistant_and_nothing_after_another_tab_answered()
+-> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut question = question_view(
+        QuestionUuid::now_v7(),
+        [(); 3].map(|()| RecordUuid::now_v7()),
+    )?;
+    let words = "<b>Allow</b> [this](https://bad.example) https://bad.example";
+    question.why = Some(words.to_string());
+    serve_question(&page, &question, true, None).await?;
+
+    page.goto(&env.url(&format!("/?question={}", question.id)))
+        .await?;
+    let why = page.locator(".question-why");
+    why.wait_for().await?;
+    assert!(why.inner_text().await?.contains(words));
+    assert_eq!(
+        page.locator(".question-why b, .question-why a")
+            .count()
+            .await?,
+        0
+    );
+
+    button(&page, "Allow all 3").click().await?;
+    page.get_by_text("This question is no longer open.")
+        .wait_for()
+        .await?;
+    let text = page.locator("body").inner_text().await?;
+    assert!(
+        !text.contains("Alarm code") && !text.contains("Research Bot"),
+        "{text}"
+    );
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_record_that_went_away_is_not_called_allowed() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let ids = [(); 3].map(|()| RecordUuid::now_v7());
+    let question = question_view(QuestionUuid::now_v7(), ids)?;
+    serve_question(&page, &question, false, Some(ids[2])).await?;
+
+    page.goto(&env.url(&format!("/?question={}", question.id)))
+        .await?;
+    button(&page, "Allow all 3").click().await?;
+    page.get_by_text("Alarm code: no longer available")
+        .wait_for()
+        .await?;
+    page.get_by_text(NameMatch::contains("Home insurance: read until tomorrow,"))
+        .wait_for()
+        .await?;
+    page.close().await
+}
+
+/// Serves one agent. Returns its state and the requests that change something.
+async fn serve_agent(
+    page: &Page,
+    decided: AgentApprovalsResponse,
+) -> Result<(Arc<Mutex<AgentView>>, Arc<Mutex<Vec<String>>>)> {
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
+        .await?;
+    page.route_json("**/api/questions", Vec::<OpenQuestionView>::new())
+        .await?;
+    page.route_json("**/api/agent-defaults", NewAgentDefaults { limited: false })
+        .await?;
+    let agent = Arc::new(Mutex::new(agent_view(AGENT_1, "Research Bot")?));
+    let changes = Arc::new(Mutex::new(Vec::new()));
+
+    let list = Arc::clone(&agent);
+    page.route("**/api/agents", move |_| {
+        let list = Arc::clone(&list);
+        async move { RouteAction::json(vec![list.lock().await.clone()]) }
+    })
+    .await?;
+    page.route_json("**/api/agents/inactive", Vec::<InactiveAgentView>::new())
+        .await?;
+    let saved = Arc::clone(&agent);
+    page.route(format!("**/api/agents/{AGENT_1}*"), move |req| {
+        let saved = Arc::clone(&saved);
+        async move {
+            let mut agent = saved.lock().await;
+            if req.method == "PUT"
+                && let Ok(limits) = req.post_data_as::<AgentLimitsRequest>()
+            {
+                if limits.revision != agent.revision {
+                    let message = "Access changed. Refresh and review the selection.";
+                    return RouteAction::json_status(409, api_error(message));
+                }
+                (agent.documents, agent.files) = (limits.documents, limits.files);
+                agent.revision += 1;
+                return RouteAction::json(OkResponse::OK);
+            }
+            RouteAction::json(AgentRecordsView {
+                revision: agent.revision,
+                circles: Vec::new(),
+                records: Vec::new(),
+            })
+        }
+    })
+    .await?;
+
+    // Every change of approvals and denials, with the lists that it leaves.
+    let decided = Arc::new(Mutex::new(decided));
+    let log = Arc::clone(&changes);
+    page.route(
+        format!("**/api/agents/{AGENT_1}/{{approvals,denials}}*"),
+        move |req| {
+            let (decided, log) = (Arc::clone(&decided), Arc::clone(&log));
+            async move {
+                let mut decided = decided.lock().await;
+                if req.method == "GET" {
+                    let mut shown = decided.clone();
+                    if req.query_param("limit").is_some() {
+                        shown.approvals.truncate(3);
+                    }
+                    return RouteAction::json(shown);
+                }
+                let path = req.url.split('/').skip(6).collect::<Vec<_>>().join("/");
+                decided.approvals.retain(|row| {
+                    path != "approvals" && !path.ends_with(&row.record_id.to_string())
+                });
+                decided
+                    .denied
+                    .retain(|row| !path.ends_with(&row.record_id.to_string()));
+                decided.total = i64::try_from(decided.approvals.len()).unwrap_or(0);
+                log.lock().await.push(path);
+                RouteAction::json(EndedApprovalsResponse { ended: 1 })
+            }
+        },
+    )
+    .await?;
+    Ok((agent, changes))
+}
+
+#[tokio::test]
+async fn the_levels_of_an_assistant_are_saved_at_once_and_with_the_keyboard() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let (agent, _) = serve_agent(&page, approvals_response(Vec::new())).await?;
+
+    page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
+        .await?;
+    page.get_by_text("Nothing. It asks when it needs a record.")
+        .wait_for()
+        .await?;
+    let files = page
+        .locator(".agent-levels fieldset")
+        .filter_has_text("Ordinary files");
+    assert!(files.get_by_label("Read").is_checked().await?);
+    files.get_by_label("Read").press("ArrowLeft").await?;
+    page.get_by_text("Access updated.").wait_for().await?;
+    assert_eq!(agent.lock().await.files, RecordLevel::Find);
+    // The focus stays, so the next key works too.
+    page.keyboard().press("ArrowRight").await?;
+    page.keyboard().press("ArrowRight").await?;
+    let _ = page
+        .wait_for_function(
+            "() => document.querySelector('.agents .btn:disabled') === null",
+            std::time::Duration::from_millis(25),
+            None,
+        )
+        .await?;
+    assert!(files.get_by_label("Edit").is_checked().await?);
+    let saved = agent.lock().await.clone();
+    assert_eq!(
+        (saved.documents, saved.files),
+        (RecordLevel::Edit, RecordLevel::Edit)
+    );
+
+    // Somebody else changed it meanwhile, so the page shows what is true.
+    {
+        let mut agent = agent.lock().await;
+        agent.revision += 1;
+        agent.documents = RecordLevel::Find;
+    }
+    let documents = page
+        .locator(".agent-levels fieldset")
+        .filter_has_text("Ordinary documents");
+    documents.get_by_label("Read").click().await?;
+    page.get_by_text("Access changed.").wait_for().await?;
+    assert_eq!(agent.lock().await.documents, RecordLevel::Find);
+    // The message comes before the page has loaded the levels again.
+    documents
+        .locator("label:has(input:checked)")
+        .filter_has_text("Find")
+        .wait_for()
+        .await?;
+    page.close().await
+}
+
+#[tokio::test]
+async fn approvals_end_and_a_denied_record_can_be_asked_for_again() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let rows = [
+        ("Alarm code", RecordKind::Document, RecordLevel::Edit),
+        ("scan.pdf", RecordKind::File, RecordLevel::Edit),
+        ("Travel insurance", RecordKind::Document, RecordLevel::Read),
+        ("Tax number", RecordKind::Document, RecordLevel::Read),
+    ]
+    .into_iter()
+    .map(|(title, kind, level)| approval_view(title, kind, level))
+    .collect::<Result<Vec<_>>>()?;
+    let first = rows[0].record_id;
+    let mut decided = approvals_response(rows);
+    decided.approvals[3].ends_at = None;
+    let denied = approval_view("School login", RecordKind::Document, RecordLevel::Read)?;
+    let denied_id = denied.record_id;
+    decided.denied = vec![denied];
+    let (_, changes) = serve_agent(&page, decided).await?;
+
+    page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
+        .await?;
+    let every = page.get_by_role(
+        "link",
+        Some(NameMatch::exact(
+            "Everything Research Bot is allowed to open (4)",
+        )),
+    );
+    every.wait_for().await?;
+    let recent = page.locator(".approvals").inner_text().await?;
+    assert!(
+        recent.contains("Read and edit") && recent.contains("Read and replace"),
+        "{recent}"
+    );
+    assert!(
+        recent.contains("Never read") && !recent.contains("Tax number"),
+        "{recent}"
+    );
+
+    button(&page, "Let it ask again for School login")
+        .click()
+        .await?;
+    page.get_by_text("School login").wait_for_detached().await?;
+    button(&page, "End access to Alarm code").click().await?;
+    page.get_by_text("Alarm code").wait_for_detached().await?;
+
+    page.get_by_role("link", Some(NameMatch::contains("is allowed to open (3)")))
+        .click()
+        .await?;
+    page.get_by_text("Tax number").wait_for().await?;
+    page.get_by_text("Until you end it").wait_for().await?;
+    button(&page, "End all").click().await?;
+    page.get_by_text("Nothing. It asks when it needs a record.")
+        .wait_for()
+        .await?;
+    assert_eq!(
+        *changes.lock().await,
+        vec![
+            format!("denials/{denied_id}"),
+            format!("approvals/{first}"),
+            "approvals".to_string(),
+        ]
+    );
+    page.get_by_role("link", Some(NameMatch::contains("Back to Research Bot")))
+        .click()
+        .await?;
+    page.get_by_text("What it may do without asking")
+        .wait_for()
+        .await?;
+    page.close().await
+}

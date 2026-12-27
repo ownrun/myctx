@@ -120,55 +120,39 @@ In a fresh chat as Alex, ask the same question and request a new myctx lookup. T
 
 To test revocation, open **Studio access** as `demo@localhost` in the [web console](http://localhost:8090/). Under **Access > People with access**, click **Remove** beside Alex and confirm. A new myctx search as Alex should no longer find the note. Earlier chat replies still contain the directions.
 
-### 2.3 Approve one secret read (optional)
+<a name="23-approve-one-secret-read-optional"></a>
 
-In the [web console](http://localhost:8090/), sign in as `demo@localhost`. Create a separate private document called **Home Wi-Fi**. Choose **Add secret**, enter the first row, then **Add field** for the second. Click **Save secret**. Keep both values out of the document body.
+### 2.3 Allow one of two sensitive notes (optional)
 
-| Field name | Fictional value |
-| --- | --- |
-| `wifi_password` | `DEMO-maple-42` |
-| `router_pin` | `DEMO-private` |
+Ask your agent to save two private notes with made-up text.
 
-The demo starts with ordinary note permissions. You decide whether to release each field when the assistant asks.
+> Save two private notes in myctx. "Home Wi-Fi": The password is DEMO-maple-42. "Router": The PIN is DEMO-private.
 
-Return to the chat signed in as `demo@localhost`.
+In the [web console](http://localhost:8090/), sign in as `demo@localhost`. Open each note, then **Access and sharing**, and choose **Mark as sensitive**.
 
-> What is the wifi_password in my Home Wi-Fi note?
+An assistant finds a sensitive note by its title, but has to ask you before it can read the text. Open a fresh chat signed in as `demo@localhost`, because the first one still knows both texts.
 
-The agent should show a review link and wait. Open it, check the client and field, and click **Allow once**. Return to the same chat.
+> A guest needs the Wi-Fi. What do my notes Home Wi-Fi and Router in myctx say?
 
-> Approved. Retry the same request.
+The agent should show one review link for both notes and wait. Open the link and check who asks and why. Remove the check mark from **Router**, leave **Only read** and **One day** for **Home Wi-Fi**, and click **Allow 1 of 2**. Return to the same chat.
 
-The agent should return only `DEMO-maple-42`. The same request cannot be used twice. If the agent refreshed its token, request a new link.
+> I answered. Go on.
 
-> Now request router_pin from the same note.
-
-The PIN needs its own approval. Choose **Deny**. The agent should stop without receiving the PIN.
+The agent should return `DEMO-maple-42` and nothing from **Router**. It cannot ask for **Router** again for one day.
 
 <details>
-<summary>Try repeat access and revoke it</summary>
+<summary>Try repeat access and end it</summary>
 
-Ask for `wifi_password` again. If **Always allow** is available, select it and retry in chat. This choice can cover [multiple devices](../../../docs/sharing.md#vault-access-and-attachments). In a fresh chat with the same client and account, ask for a new read. It should work without another prompt.
+In a fresh chat with the same client and account, ask for the Wi-Fi password again. It should work without a question, because you allowed the whole note for a day, also on [other devices](../../../docs/sharing.md#vault-access-and-attachments).
 
-In [Secrets](http://localhost:8090/?tab=secrets), find `wifi_password`, choose **View access** and click **Revoke**. Request a fresh read in a new chat. Expect another approval link.
-
-</details>
-
-<details>
-<summary>Try a secret file without enabling ordinary file access</summary>
-
-Create a text file named `router.txt` containing only the fictional text `DEMO-green`. Open **Home Wi-Fi** in the console, choose **Files > Upload file** and select `router.txt`. Check **Secret file** and click **Upload secret file**. Ask the assistant in the same chat.
-
-> Open the secret file router.txt on Home Wi-Fi and tell me what it says. Use get_secret with its file ID.
-
-Check that the agent wants to download `router.txt` from **Home Wi-Fi**. Choose **Allow once** and reply "Approved" in chat. An assistant with HTTP access can download the file and report **DEMO-green**. Request it again to see a fresh prompt. A previous password approval gives no access to this file.
+Open [Assistants](http://localhost:8090/?tab=agents), choose the assistant and open **All approvals**. End the one for **Home Wi-Fi**. Request a fresh read in a new chat. Expect another review link.
 
 </details>
 
 <details>
 <summary>Optional exercise with record limits</summary>
 
-Open [Agents](http://localhost:8090/?tab=agents), choose the assistant and select **Edit access**. Select **Only selected documents and circles**, check **Home Wi-Fi** and save. In a fresh chat, ask for a new search for **Studio access**. The assistant should no longer find it. You can restore **All documents I can access** after the test.
+Open [Assistants](http://localhost:8090/?tab=agents), choose the assistant and select **Edit access**. Select **Only selected documents, files and circles**, check **Home Wi-Fi** and save. In a fresh chat, ask for a new search for **Studio access**. The assistant should no longer find it. You can restore **All documents and files that you can access** after the test.
 
 </details>
 

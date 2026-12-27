@@ -26,8 +26,7 @@ use myctx_files::{
     run_keys_drain_uploads, run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs,
 };
 use myctx_test_support::fixtures::{
-    TEST_OIDC_ISSUER, TestServer, VaultBlob, encryption_toml_block, insert_vault_file_owner,
-    sha256_hex,
+    StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, encryption_toml_block, sha256_hex,
 };
 use myctx_types::{BlobId, BlobRef, StoreId, StoreName};
 use secrecy::SecretString;
@@ -90,7 +89,7 @@ async fn insert_blob_upload_row(pool: &sqlx::PgPool, row: UploadRow<'_>) -> Resu
 
     sqlx::query(
         "INSERT INTO mcp.blob_uploads (
-           id, file_id, user_id, actor, document_id,
+           id, file_id, user_id, actor, document_id, space,
            store_name, store_id, blob_id, s3_key, s3_upload_id,
            chunks_per_part,
            gen_id, gen_commitment, encrypted_dek,
@@ -98,7 +97,7 @@ async fn insert_blob_upload_row(pool: &sqlx::PgPool, row: UploadRow<'_>) -> Resu
            total_size_bytes, part_size_bytes, total_parts,
            next_part_number, computed_sha256, status, expires_at
          ) VALUES (
-           $1, $2, $3, 'e2e-phase3', $4,
+           $1, $2, $3, 'e2e-phase3', $4, (SELECT space FROM context.records WHERE id = $4),
            $5, $6, $7, $8, $9,
            5,
            $10, $11, $12,
@@ -492,43 +491,43 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let f_g1_arch = Uuid::now_v7();
         let f_g2_healthy = Uuid::now_v7();
         let f_g1_pub_up = Uuid::now_v7();
-        insert_vault_file_owner(
+        attach_stored_file(
             &context_pool,
             f_g1_active,
             document_playbook_b,
             "g1-active.pdf",
             "application/pdf",
-            VaultBlob::from(&put_g1_active),
+            StoredBlob::from(&put_g1_active),
             false,
         )
         .await?;
-        insert_vault_file_owner(
+        attach_stored_file(
             &context_pool,
             f_g1_arch,
             document_playbook_b,
             "g1-archived.pdf",
             "application/pdf",
-            VaultBlob::from(&put_g1_arch),
+            StoredBlob::from(&put_g1_arch),
             true,
         )
         .await?;
-        insert_vault_file_owner(
+        attach_stored_file(
             &context_pool,
             f_g2_healthy,
             document_playbook_b,
             "g2-healthy.pdf",
             "application/pdf",
-            VaultBlob::from(&put_g2_healthy),
+            StoredBlob::from(&put_g2_healthy),
             false,
         )
         .await?;
-        insert_vault_file_owner(
+        attach_stored_file(
             &context_pool,
             f_g1_pub_up,
             document_playbook_b,
             "g1-published-upload.pdf",
             "application/pdf",
-            VaultBlob::from(&put_g1_pub_up),
+            StoredBlob::from(&put_g1_pub_up),
             false,
         )
         .await?;
@@ -591,7 +590,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         )
         .await?;
 
-        // (b) `object_committed` whose `vault.file_versions` row (`f_g1_pub_up`) IS already published!
+        // (b) `object_committed` whose `context.record_versions` row (`f_g1_pub_up`) IS already published!
         let BlobRef::StoreV1 {
             blob_id: pub_up_blob_id,
             ..
@@ -620,7 +619,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         )
         .await?;
 
-        // (c) `object_committed` with NO `vault.file_versions` row (unpublished) -> drain MUST abort & delete S3 object!
+        // (c) `object_committed` with NO `context.record_versions` row (unpublished) -> drain MUST abort & delete S3 object!
         let put_g1_unpub_up = s3_b2_g12
             .put_with_gen(
                 Box::pin(Cursor::new(
@@ -658,7 +657,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         )
         .await?;
 
-        // (d) `completing` whose `vault.file_versions` row IS already published -> drain MUST reconcile to `published`!
+        // (d) `completing` whose `context.record_versions` row IS already published -> drain MUST reconcile to `published`!
         let put_g1_comp_pub = s3_b2_g12
             .put_with_gen(
                 Box::pin(Cursor::new(
@@ -669,13 +668,13 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             )
             .await?;
         let f_g1_comp_pub = Uuid::now_v7();
-        insert_vault_file_owner(
+        attach_stored_file(
             &context_pool,
             f_g1_comp_pub,
             document_playbook_b,
             "g1-completing-published.pdf",
             "application/pdf",
-            VaultBlob::from(&put_g1_comp_pub),
+            StoredBlob::from(&put_g1_comp_pub),
             false,
         )
         .await?;
@@ -955,17 +954,17 @@ recipients = ["{pub_srv}", "{pub_rec}"]
 
         // Verify URIs changed for gen-1 rows (active + archived) and stayed identical for gen-2 row!
         let uri_g1_active_after: String =
-            sqlx::query_scalar("SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
+            sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
                 .bind(f_g1_active)
                 .fetch_one(&context_pool)
                 .await?;
         let uri_g1_arch_after: String =
-            sqlx::query_scalar("SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
+            sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
                 .bind(f_g1_arch)
                 .fetch_one(&context_pool)
                 .await?;
         let uri_g2_after: String =
-            sqlx::query_scalar("SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
+            sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
                 .bind(f_g2_healthy)
                 .fetch_one(&context_pool)
                 .await?;
@@ -1176,8 +1175,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         .await?;
     assert!(!is_err, "local upload 3 failed: {up_m_arch}");
     let f_loc_arch = Uuid::parse_str(up_m_arch["id"].as_str().context("missing id")?)?;
-    sqlx::query("UPDATE vault.entries SET archived_at = now()
-                 WHERE id = (SELECT entry_id FROM vault.file_versions WHERE id = $1)")
+    sqlx::query("UPDATE context.records SET archived_at = now() WHERE id = $1")
         .bind(f_loc_arch)
         .execute(&context_pool)
         .await?;
@@ -1258,17 +1256,17 @@ recipients = ["{pub_srv}", "{pub_rec}"]
 
     // Two files with the same contents share one copy.
     let uri_m1_b2: String =
-        sqlx::query_scalar("SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.record_id = $1")
             .bind(f_loc_1)
             .fetch_one(&context_pool)
             .await?;
     let uri_m2_b2: String =
-        sqlx::query_scalar("SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.record_id = $1")
             .bind(f_loc_2)
             .fetch_one(&context_pool)
             .await?;
     let uri_arch_b2: String =
-        sqlx::query_scalar("SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.record_id = $1")
             .bind(f_loc_arch)
             .fetch_one(&context_pool)
             .await?;
@@ -1320,13 +1318,13 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         .put(Box::pin(Cursor::new(b2_extra_pt.clone())), 1024 * 1024)
         .await?;
     let f_b2_extra = Uuid::now_v7();
-    insert_vault_file_owner(
+    attach_stored_file(
         &context_pool,
         f_b2_extra,
         document_migrate_1,
         "b2-extra-1.pdf",
         "application/pdf",
-        VaultBlob::from(&put_b2_extra),
+        StoredBlob::from(&put_b2_extra),
         false,
     )
     .await?;
@@ -1358,13 +1356,13 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         .put(Box::pin(Cursor::new(b2_extra_pt.clone())), 1024 * 1024)
         .await?;
     let f_b2_dup = Uuid::now_v7();
-    insert_vault_file_owner(
+    attach_stored_file(
         &context_pool,
         f_b2_dup,
         document_migrate_1,
         "b2-extra-dup.pdf",
         "application/pdf",
-        VaultBlob::from(&put_b2_dup),
+        StoredBlob::from(&put_b2_dup),
         false,
     )
     .await?;
@@ -1375,13 +1373,13 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         .put(Box::pin(Cursor::new(collide_pt.clone())), 1024 * 1024)
         .await?;
     let f_existing_local = Uuid::now_v7();
-    insert_vault_file_owner(
+    attach_stored_file(
         &context_pool,
         f_existing_local,
         document_migrate_2,
         "existing-local.pdf",
         "application/pdf",
-        VaultBlob::from(&local_existing_put),
+        StoredBlob::from(&local_existing_put),
         false,
     )
     .await?;
@@ -1390,13 +1388,13 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         .put(Box::pin(Cursor::new(collide_pt.clone())), 1024 * 1024)
         .await?;
     let f_b2_collide = Uuid::now_v7();
-    insert_vault_file_owner(
+    attach_stored_file(
         &context_pool,
         f_b2_collide,
         document_migrate_2,
         "b2-colliding.pdf",
         "application/pdf",
-        VaultBlob::from(&put_b2_collide),
+        StoredBlob::from(&put_b2_collide),
         false,
     )
     .await?;
@@ -1420,7 +1418,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
 
     // Read migrated `f_b2_extra` back cleanly from `LocalPlaintextBlobStore` via `StoreRegistry`!
     let migrated_local_uri: String =
-        sqlx::query_scalar("SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
             .bind(f_b2_extra)
             .fetch_one(&context_pool)
             .await?;
@@ -1509,38 +1507,38 @@ recipients = ["{pub_srv}"]
         let gc_kek = *gc_s3.key_runtime().gen_kek(1).context("missing gc kek")?;
 
         // Upload 6 distinct blobs to `my_gc`:
-        // 1. Active `vault.file_versions` row
+        // 1. Active `context.record_versions` row
         let put_gc_active = gc_s3
             .put(
                 Box::pin(Cursor::new(b"gc-active-file".to_vec())),
                 1024 * 1024,
             )
             .await?;
-        insert_vault_file_owner(
+        attach_stored_file(
             &context_pool,
             Uuid::now_v7(),
             document_gc,
             "gc-active.bin",
             "application/octet-stream",
-            VaultBlob::from(&put_gc_active),
+            StoredBlob::from(&put_gc_active),
             false,
         )
         .await?;
 
-        // 2. Soft-archived `vault.file_versions` row
+        // 2. Soft-archived `context.record_versions` row
         let put_gc_arch = gc_s3
             .put(
                 Box::pin(Cursor::new(b"gc-archived-file".to_vec())),
                 1024 * 1024,
             )
             .await?;
-        insert_vault_file_owner(
+        attach_stored_file(
             &context_pool,
             Uuid::now_v7(),
             document_gc,
             "gc-archived.bin",
             "application/octet-stream",
-            VaultBlob::from(&put_gc_arch),
+            StoredBlob::from(&put_gc_arch),
             true,
         )
         .await?;
@@ -1714,8 +1712,8 @@ recipients = ["{pub_srv}"]
         });
         assert!(mock_gc.set_object_last_modified(&gc_fresh_key, now - Duration::from_secs(300)));
 
-        // 3a. Fail-closed on unconfigured store name in `vault.file_versions`:
-        //     `gc_only_toml` omits `my_r2` (which has live rows in `vault.file_versions` from Scenario 2),
+        // 3a. Fail-closed on unconfigured store name in `context.record_versions`:
+        //     `gc_only_toml` omits `my_r2` (which has live rows in `context.record_versions` from Scenario 2),
         //     so GC MUST refuse before deleting anything!
         let gc_only_toml = format!(
             r#"
@@ -1766,7 +1764,7 @@ default_store = "my_gc"
         .await
         .err()
         .context(
-            "gc-blobs must fail closed when vault.file_versions references an unconfigured S3 store",
+            "gc-blobs must fail closed when context.record_versions references an unconfigured S3 store",
         )?;
         assert!(
             uncfg_err.to_string().contains("not configured"),
@@ -1912,15 +1910,15 @@ default_store = "my_gc"
             .execute(&context_pool)
             .await?;
 
-        // 3f. Verify malformed `store:my_gc/v1/not-a-uuid` URI in `vault.file_versions` fails closed!
+        // 3f. Verify malformed `store:my_gc/v1/not-a-uuid` URI in `context.record_versions` fails closed!
         let bad_uri_file = Uuid::now_v7();
-        insert_vault_file_owner(
+        attach_stored_file(
             &context_pool,
             bad_uri_file,
             document_gc,
             "malformed-uri.bin",
             "application/octet-stream",
-            VaultBlob {
+            StoredBlob {
                 uri: "store:my_gc/v1/not-a-uuid".into(),
                 size_bytes: 10,
                 checksum: &"f".repeat(64),
@@ -1941,14 +1939,14 @@ default_store = "my_gc"
         )
         .await
         .err()
-        .context("gc-blobs must fail closed on malformed store:* URI in vault.file_versions")?;
+        .context("gc-blobs must fail closed on malformed store:* URI in context.record_versions")?;
         assert!(bad_uri_err.to_string().contains("invalid or unparseable"));
         assert!(mock_gc.get_raw_object(&gc_expired_key).is_some());
-        sqlx::query("DELETE FROM vault.file_versions WHERE id = $1")
+        sqlx::query("DELETE FROM context.record_versions WHERE id = $1")
             .bind(bad_uri_file)
             .execute(&context_pool)
             .await?;
-        sqlx::query("DELETE FROM vault.blobs WHERE size_bytes = 10")
+        sqlx::query("DELETE FROM context.blobs WHERE size_bytes = 10")
             .execute(&context_pool)
             .await?;
 

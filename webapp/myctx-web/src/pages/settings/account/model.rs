@@ -165,8 +165,49 @@ pub(super) fn format_activity_sentence(entry: &AuthAuditEntryView) -> String {
             Some(p) => format!("Provisioned account via {p}"),
             None => "Provisioned account".to_string(),
         },
-        other => other.replace(['.', '_'], " "),
+        action => format_agent_activity(action, &entry.details)
+            .unwrap_or_else(|| action.replace(['.', '_'], " ")),
     }
+}
+
+/// What an assistant asked for or read, and what the person decided. Older events are called `secret`.
+/// The server adds names only for what the person can still see.
+fn format_agent_activity(action: &str, details: &serde_json::Value) -> Option<String> {
+    let text = |key: &str| details.get(key).and_then(serde_json::Value::as_str);
+    let agent = text("agent_name").unwrap_or("an assistant");
+    let record =
+        text("title").map_or_else(|| "a record".to_string(), |title| format!("\"{title}\""));
+    let verb = if text("level") == Some("edit") {
+        "edit"
+    } else {
+        "read"
+    };
+    let sentence = match action {
+        "approval.ask" | "secret.request" => format!("{agent} asked to {verb} {record}"),
+        "approval.allow" | "secret.once" | "secret.always" => {
+            format!("Allowed {agent} to {verb} {record}")
+        }
+        "approval.deny" | "secret.deny" => format!("Did not allow {agent} to {verb} {record}"),
+        "approval.end" | "secret.revoke" | "secret.invalidate" => {
+            format!("Access of {agent} to {record} ended")
+        }
+        "approval.ask_again" => format!("Let {agent} ask again for {record}"),
+        "secret.read" => format!("{agent} read {record}"),
+        "agent.access" => format!("Changed the access of {agent}"),
+        "agent.default" => match details
+            .get("selected_only")
+            .and_then(serde_json::Value::as_bool)
+        {
+            Some(true) => "New assistants now start without access".to_string(),
+            _ => "New assistants no longer start without access".to_string(),
+        },
+        _ => return None,
+    };
+    // Only the replacement for a missing name can start in lower case.
+    Some(match sentence.strip_prefix("an assistant") {
+        Some(rest) => format!("An assistant{rest}"),
+        None => sentence,
+    })
 }
 
 pub(super) fn audit_entry_matches_filter(entry: &AuthAuditEntryView, filter: AuditFilter) -> bool {

@@ -9,9 +9,9 @@ use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    AgentId, AuditReason, AuthScope, BlobId, BlobPutResult, BlobRef, DocumentUuid, EffectiveScopes,
-    FileStorageKind, FileUuid, LCB2_FOOTER_BYTES, MimeType, MultipartUploadStatus,
-    ShortDescription, StoreId, StoreName, TokenHash, UploadUuid, UserId, lcb2_ciphertext_len,
+    AgentId, AuditReason, AuthScope, BlobId, BlobPutResult, BlobRef, EffectiveScopes,
+    LCB2_FOOTER_BYTES, MimeType, MultipartUploadStatus, RecordUuid, ShortDescription, SpaceName,
+    StoreId, StoreName, TokenHash, UploadUuid, UserId, VersionUuid, lcb2_ciphertext_len,
 };
 use rand::Rng as _;
 use sqlx::Row as _;
@@ -26,12 +26,12 @@ use super::types::{
     MultipartInitResponse, MultipartStatusResponse, SessionAccessRow, UploadSessionRow,
     VerifiedSessionStore, acquire_upload_advisory_lock, compute_multipart_framing,
     is_definite_business_rejection, is_definite_complete_rejection, load_completed_parts,
-    parse_session_row,
+    parse_place, parse_session_row,
 };
+use crate::capability::FileLinks;
 use crate::security::extract_and_validate_filename;
 use crate::upload::{
-    CommitUploadParams, ReplaceMissingBehavior, UploadDestination, UploadedFileResult,
-    commit_staged_upload_with_file_id,
+    CommitUploadParams, UploadPlace, UploadedFileResult, commit_staged_upload, uploaded_file,
 };
 
 impl FileTransfers {
@@ -47,7 +47,7 @@ impl FileTransfers {
         let row = sqlx::query(
             "SELECT
                user_id,
-               actor, agent_id,
+               actor, agent_id, document_id IS NOT NULL AS attaches,
                capability_token_hash,
                created_at,
                (expires_at <= now()) AS is_expired
@@ -89,38 +89,27 @@ impl FileTransfers {
             ));
         }
 
+        let mut scopes = vec![AuthScope::VaultRead, AuthScope::VaultWrite];
+        if row.get("attaches") {
+            scopes.extend([AuthScope::ContextRead, AuthScope::ContextWrite]);
+        }
         let cap_scopes =
-            EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite]).map_err(
-                |e| {
-                    AppError::Internal(anyhow::anyhow!(
-                        "failed constructing capability vault scopes: {e}"
-                    ))
-                },
-            )?;
+            EffectiveScopes::from_scopes(scopes).map_err(|e| AppError::Internal(e.into()))?;
 
         let agent_id: Option<AgentId> = row.opt_validated("agent_id")?;
+        // An approval for an app that cannot be identified holds for one sign-in, and only the link knows which.
+        // It lasts no longer than a link does by default.
+        let link = FileLinks::new(&self.pools, &self.config.files)
+            .get_upload(tok)
+            .await?;
         Ok(MultipartCaller {
             user_id: db_user.user_id,
             username: db_user.username,
             actor: row.get("actor"),
             scopes: cap_scopes.with_agent(agent_id),
+            client: link.and_then(|link| link.client),
             capability_token_hash: Some(provided_hash),
         })
-    }
-
-    /// Verify that `upload_id` exists, belongs to `caller`, and targets `expected_document_id`
-    /// (for Console `/api/content/documents/{id}/files/multipart/{upload_id}/*` route scoping).
-    pub async fn assert_upload_belongs_to_document(
-        &self,
-        caller: &MultipartCaller,
-        upload_id: UploadUuid,
-        expected_document_id: DocumentUuid,
-    ) -> Result<(), AppError> {
-        let access = self.load_session_access(caller, upload_id).await?;
-        if access.document_id != expected_document_id {
-            return Err(AppError::NotFound("Upload session not found.".to_string()));
-        }
-        Ok(())
     }
 
     async fn load_session_access(
@@ -131,10 +120,12 @@ impl FileTransfers {
         let row = sqlx::query(
             "SELECT
                user_id,
-               document_id,
+               document_id, replace_file_id, space, prefix, sensitive,
                capability_token_hash,
                status,
-               (expires_at <= now()) AS is_expired
+               (expires_at <= now()) AS is_expired,
+               (status = 'published'
+                 OR status = 'object_committed' AND mcp.check_file_published(file_id)) AS is_published
              FROM mcp.blob_uploads
              WHERE id = $1",
         )
@@ -148,12 +139,13 @@ impl FileTransfers {
         };
         let access = SessionAccessRow {
             user_id: row.entity_uuid("user_id")?,
-            document_id: row.entity_uuid("document_id")?,
+            place: parse_place(&row)?,
             capability_token_hash: row
                 .try_get::<Option<[u8; 32]>, _>("capability_token_hash")?
                 .map(TokenHash::from),
             status: row.validated("status")?,
             is_expired: row.get("is_expired"),
+            is_published: row.get("is_published"),
         };
 
         if access.user_id != caller.user_id {
@@ -171,53 +163,23 @@ impl FileTransfers {
     }
 
     fn upload_context(&self, caller: &MultipartCaller) -> TxContext {
-        TxContext::read_only(
+        let mut ctx = TxContext::read_only(
             caller.user_id,
             caller.scopes.clone(),
             caller.actor.clone(),
             self.pools.default_statement_timeout(),
-        )
+        );
+        ctx.secret_client.clone_from(&caller.client);
+        ctx
     }
 
     async fn verify_live_write_authz(
         &self,
         caller: &MultipartCaller,
-        document_id: DocumentUuid,
-        replace_file_id: Option<FileUuid>,
+        place: &UploadPlace,
     ) -> Result<(), AppError> {
-        UploadDestination::Existing(document_id)
-            .preflight(
-                &self.pools,
-                &self.upload_context(caller),
-                replace_file_id,
-                ReplaceMissingBehavior::Conflict,
-            )
-            .await
-    }
-
-    async fn verify_live_read_authz(
-        &self,
-        caller: &MultipartCaller,
-        document_id: DocumentUuid,
-    ) -> Result<(), AppError> {
-        let tx_ctx = self.upload_context(caller);
-        self.pools
-            .with_user_tx(&tx_ctx, move |tx| {
-                Box::pin(async move {
-                    let row =
-                        sqlx::query("SELECT 1 FROM context.vault_parent_document_meta($1, false)")
-                            .bind(document_id.as_uuid())
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?;
-                    if row.is_none() {
-                        return Err(AppError::NotFound(
-                            "Target document not accessible.".to_string(),
-                        ));
-                    }
-                    Ok(())
-                })
-            })
+        place
+            .preflight(&self.pools, &self.upload_context(caller))
             .await
     }
 
@@ -252,7 +214,7 @@ impl FileTransfers {
         }
         Ok(MultipartInitResponse {
             upload_id: id,
-            file_id: status.file_id,
+            version_id: status.version_id,
             document_id: status.document_id,
             store_name: status.store_name,
             filename: status.filename,
@@ -322,8 +284,7 @@ impl FileTransfers {
         )?;
 
         // Live preflight RLS, write permission, vault USAGE, and optional replace_file_id check.
-        self.verify_live_write_authz(caller, input.document_id, input.replace_file_id)
-            .await?;
+        self.verify_live_write_authz(caller, &input.place).await?;
         self.pools
             .check_file_size(&self.upload_context(caller), input.total_size_bytes)
             .await?;
@@ -335,7 +296,7 @@ impl FileTransfers {
             compute_gen_kek_commitment(store_id, gen_id, gen_kek).map_err(anyhow::Error::from)?;
 
         let upload_id = UploadUuid::now_v7();
-        let file_id = FileUuid::now_v7();
+        let file_id = VersionUuid::now_v7();
         let blob_id = BlobId::now_v7();
         let s3_key = s3_store.store_config().blob_object_key(blob_id);
 
@@ -426,6 +387,19 @@ impl FileTransfers {
             ));
         }
 
+        let (space, prefix, sensitive) = match &input.place {
+            UploadPlace::New {
+                space,
+                prefix,
+                sensitive,
+                ..
+            } => (
+                space.as_ref().map(SpaceName::as_str),
+                prefix.as_str(),
+                *sensitive,
+            ),
+            UploadPlace::Replace { .. } => (None, "", false),
+        };
         sqlx::query(
             "INSERT INTO mcp.blob_uploads (
                id, file_id, user_id, actor, document_id, replace_file_id, capability_token_hash,
@@ -433,22 +407,24 @@ impl FileTransfers {
                chunks_per_part, gen_id, gen_commitment, encrypted_dek,
                filename, description, declared_mime_type, reason,
                total_size_bytes, part_size_bytes, total_parts,
-               next_part_number, expected_sha256, status, expires_at, agent_id, is_secret
+               next_part_number, expected_sha256, status, expires_at, agent_id, sensitive,
+               space, prefix
              ) VALUES (
                $1, $2, $3, $4, $5, $6, $7,
                $8, $9, $10, $11, NULL,
                $12, $13, $14, $15,
                $16, $17, $18, $19,
                $20, $21, $22,
-               1, $23, 'initializing', $24, $25, $26
+               1, $23, 'initializing', $24, $25, $26,
+               $27, $28
              )",
         )
         .bind(upload_id.as_uuid())
         .bind(file_id.as_uuid())
         .bind(caller.user_id.as_uuid())
         .bind(&actor)
-        .bind(input.document_id.as_uuid())
-        .bind(input.replace_file_id.map(FileUuid::into_uuid))
+        .bind(input.place.attach_to().map(RecordUuid::into_uuid))
+        .bind(input.place.replaced_version().map(VersionUuid::into_uuid))
         .bind(caller.capability_token_hash.map(TokenHash::to_bytes))
         .bind(s3_store.store_name().as_str())
         .bind(store_id.as_uuid())
@@ -468,7 +444,9 @@ impl FileTransfers {
         .bind(expected_sha256.as_ref().map(myctx_types::Sha256Hex::as_str))
         .bind(expires_at.to_sqlx())
         .bind(caller.scopes.agent_id().map(AgentId::as_str))
-        .bind(input.is_secret)
+        .bind(sensitive)
+        .bind(space)
+        .bind(prefix)
         .execute(&mut *init_tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -580,7 +558,7 @@ impl FileTransfers {
         tracing::info!(
             upload_id = %upload_id,
             file_id = %file_id,
-            document_id = %input.document_id,
+            place = ?input.place,
             store = %s3_store.store_name(),
             total_size_bytes = input.total_size_bytes,
             part_size_bytes = framing.part_size_bytes,
@@ -590,8 +568,8 @@ impl FileTransfers {
 
         Ok(MultipartInitResponse {
             upload_id,
-            file_id,
-            document_id: input.document_id,
+            version_id: file_id,
+            document_id: input.place.attach_to(),
             store_name: s3_store.store_name().clone(),
             filename: filename.into_inner(),
             total_size_bytes: input.total_size_bytes,
@@ -663,12 +641,9 @@ impl FileTransfers {
         upload_id: UploadUuid,
     ) -> Result<MultipartStatusResponse, AppError> {
         let access = self.load_session_access(caller, upload_id).await?;
-        if access.status.is_terminal() {
-            self.verify_live_read_authz(caller, access.document_id)
-                .await?;
-        } else {
-            self.verify_live_write_authz(caller, access.document_id, None)
-                .await?;
+        // The person who made the upload sees how it ended, whatever happened to the place.
+        if !access.status.is_terminal() && !access.is_published {
+            self.verify_live_write_authz(caller, &access.place).await?;
         }
 
         let row = sqlx::query(session_select_sql!("WHERE id = $1"))
@@ -700,8 +675,8 @@ impl FileTransfers {
 
         Ok(MultipartStatusResponse {
             upload_id: session.id,
-            file_id: session.file_id,
-            document_id: session.document_id,
+            version_id: session.file_id,
+            document_id: session.place.attach_to(),
             store_name: session.store_name,
             filename: session.filename,
             status: session.status,
@@ -731,12 +706,8 @@ impl FileTransfers {
         upload_id: UploadUuid,
     ) -> Result<(UploadCompletion, UploadedFileResult), AppError> {
         let access = self.load_session_access(caller, upload_id).await?;
-        if access.status == MultipartUploadStatus::Published {
-            self.verify_live_read_authz(caller, access.document_id)
-                .await?;
-        } else {
-            self.verify_live_write_authz(caller, access.document_id, None)
-                .await?;
+        if !access.is_published {
+            self.verify_live_write_authz(caller, &access.place).await?;
         }
 
         // Brief FOR UPDATE transition step.
@@ -769,10 +740,14 @@ impl FileTransfers {
             }
 
             match session.status {
-                MultipartUploadStatus::Published => CompletePhaseAction::AlreadyPublished {
-                    file_id: session.file_id,
-                    replace_file_id: session.replace_file_id,
-                },
+                MultipartUploadStatus::Published => {
+                    // The answer takes a connection of its own.
+                    tx.commit().await.map_err(AppError::from_sqlx)?;
+                    return Ok((
+                        UploadCompletion::AlreadyPublished,
+                        self.fetch_published_file_result(caller, &session).await?,
+                    ));
+                }
                 MultipartUploadStatus::Initializing => {
                     return Err(AppError::upload(
                         UploadErrorCode::UploadInitializing,
@@ -911,15 +886,6 @@ impl FileTransfers {
         };
 
         let session = match action {
-            CompletePhaseAction::AlreadyPublished {
-                file_id,
-                replace_file_id,
-            } => {
-                let res = self
-                    .fetch_published_file_result(caller, file_id, replace_file_id)
-                    .await?;
-                return Ok((UploadCompletion::AlreadyPublished, res));
-            }
             CompletePhaseAction::RunPublish { session } => session,
             CompletePhaseAction::RunS3Complete {
                 session,
@@ -1227,7 +1193,7 @@ impl FileTransfers {
         caller: &MultipartCaller,
         session: &UploadSessionRow,
     ) -> Result<(UploadCompletion, UploadedFileResult), AppError> {
-        // Check under advisory lock whether a prior attempt already committed `vault.file_versions`.
+        // Check under advisory lock whether a prior attempt already committed `context.record_versions`.
         {
             let mut tx = self
                 .pools
@@ -1249,13 +1215,7 @@ impl FileTransfers {
             match current_status {
                 Some(MultipartUploadStatus::Published) => {
                     tx.commit().await.map_err(AppError::from_sqlx)?;
-                    let res = self
-                        .fetch_published_file_result(
-                            caller,
-                            session.file_id,
-                            session.replace_file_id,
-                        )
-                        .await?;
+                    let res = self.fetch_published_file_result(caller, session).await?;
                     return Ok((UploadCompletion::AlreadyPublished, res));
                 }
                 Some(MultipartUploadStatus::ObjectCommitted) => {
@@ -1278,13 +1238,7 @@ impl FileTransfers {
                         .await
                         .map_err(AppError::from_sqlx)?;
                         tx.commit().await.map_err(AppError::from_sqlx)?;
-                        let res = self
-                            .fetch_published_file_result(
-                                caller,
-                                session.file_id,
-                                session.replace_file_id,
-                            )
-                            .await?;
+                        let res = self.fetch_published_file_result(caller, session).await?;
                         return Ok((UploadCompletion::Created, res));
                     }
                     tx.commit().await.map_err(AppError::from_sqlx)?;
@@ -1317,7 +1271,7 @@ impl FileTransfers {
         } else {
             session.reason.clone()
         };
-        let write_ctx = TxContext::read_write(
+        let mut write_ctx = TxContext::read_write(
             caller.user_id,
             caller.scopes.clone(),
             session.actor.clone(),
@@ -1325,16 +1279,16 @@ impl FileTransfers {
             self.pools.file_statement_timeout(),
         );
 
-        let commit_res = commit_staged_upload_with_file_id(
+        write_ctx.secret_client.clone_from(&caller.client);
+
+        let commit_res = commit_staged_upload(
             &self.pools,
             &write_ctx,
             CommitUploadParams {
-                is_secret: session.is_secret,
-                destination: crate::upload::UploadDestination::Existing(session.document_id),
+                place: session.place.clone(),
                 filename: session.filename.clone(),
                 description: session.description.clone(),
                 mime_type: resolved_mime.clone(),
-                replace_file_id: session.replace_file_id,
             },
             BlobPutResult {
                 blob_ref: BlobRef::StoreV1 {
@@ -1362,19 +1316,19 @@ impl FileTransfers {
                 .execute(self.pools.main_pool())
                 .await
                 {
-                    // `vault.file_versions` is already committed; sweeper / next retry will reconcile via
+                    // `context.record_versions` is already committed; sweeper / next retry will reconcile via
                     // `mcp.check_file_published == true` and never delete the blob.
                     tracing::warn!(
                         upload_id = %session.id,
                         file_id = %session.file_id,
                         error = %err,
-                        "failed marking published after vault.file_versions commit; sweeper will reconcile"
+                        "failed marking published after context.record_versions commit; sweeper will reconcile"
                     );
                 }
                 tracing::info!(
                     upload_id = %session.id,
                     file_id = %uploaded.file_id,
-                    document_id = %uploaded.document_id,
+                    document_id = ?uploaded.document_id,
                     store = %session.store_name,
                     size_bytes = uploaded.size_bytes,
                     "published durable S3 multipart upload"
@@ -1420,11 +1374,7 @@ impl FileTransfers {
                     }
                     if is_pub
                         && let Ok(res) = self
-                            .fetch_published_file_result(
-                                caller,
-                                session.file_id,
-                                session.replace_file_id,
-                            )
+                            .fetch_published_file_result(caller, session)
                             .await
                             .inspect_err(|err| {
                                 tracing::warn!(upload_id = %session.id, error = %err,
@@ -1443,52 +1393,29 @@ impl FileTransfers {
     async fn fetch_published_file_result(
         &self,
         caller: &MultipartCaller,
-        file_id: FileUuid,
-        replace_file_id: Option<FileUuid>,
+        session: &UploadSessionRow,
     ) -> Result<UploadedFileResult, AppError> {
-        let tx_ctx = self.upload_context(caller);
+        let version = session.file_id;
+        let document_id = session.place.attach_to();
+        let (Some(checksum), Some(mime_type)) = (
+            session.computed_sha256.clone(),
+            session.resolved_mime_type.clone(),
+        ) else {
+            return Err(AppError::Internal(anyhow::anyhow!(
+                "published session without checksum or type"
+            )));
+        };
+        let size_bytes = session.total_size_u64()?;
         self.pools
-            .with_user_tx(&tx_ctx, move |tx| {
-                Box::pin(async move {
-                    let row = sqlx::query(
-                        "SELECT
-                           f.id,
-                           e.document_id,
-                           m.space,
-                           f.filename,
-                           f.description,
-                           f.mime_type,
-                           COALESCE(f.size_bytes, 0) AS size_bytes,
-                           f.checksum,
-                           context.person_name(f.created_by) AS created_by,
-                           f.created_at
-                         FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
-                         CROSS JOIN LATERAL context.vault_parent_document_meta(e.document_id, false) m
-                         WHERE f.id = $1",
-                    )
-                    .bind(file_id.as_uuid())
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-                    let Some(row) = row else {
-                        return Err(AppError::NotFound("Published file not found.".to_string()));
-                    };
-                    let size_i64: i64 = row.get("size_bytes");
-                    Ok(UploadedFileResult {
-                        file_id: row.entity_uuid("id")?,
-                        document_id: row.entity_uuid("document_id")?,
-                        space: row.validated("space")?,
-                        filename: row.get("filename"),
-                        description: row.get("description"),
-                        mime_type: row.get("mime_type"),
-                        size_bytes: size_i64.max(0) as u64,
-                        checksum: row.validated("checksum")?,
-                        storage: FileStorageKind::Blob,
-                        replaced_file_id: replace_file_id,
-                        created_by: row.get("created_by"),
-                        created_at: row.timestamp("created_at"),
-                    })
-                })
+            .with_user_tx(&self.upload_context(caller), move |tx| {
+                Box::pin(uploaded_file(
+                    tx,
+                    version,
+                    document_id,
+                    mime_type,
+                    size_bytes,
+                    checksum,
+                ))
             })
             .await
     }
@@ -1502,17 +1429,8 @@ impl FileTransfers {
         caller: &MultipartCaller,
         upload_id: UploadUuid,
     ) -> Result<(), AppError> {
-        let access = self.load_session_access(caller, upload_id).await?;
-        if matches!(
-            access.status,
-            MultipartUploadStatus::Initializing | MultipartUploadStatus::Open
-        ) {
-            self.verify_live_write_authz(caller, access.document_id, None)
-                .await?;
-        } else {
-            self.verify_live_read_authz(caller, access.document_id)
-                .await?;
-        }
+        // The place does not matter here. It can be gone, and the upload still counts as open.
+        self.load_session_access(caller, upload_id).await?;
 
         let cleanup_target: Option<(StoreName, String, Option<String>)> = {
             let mut tx = self
@@ -1648,12 +1566,9 @@ pub async fn load_session_access(
 pub async fn verify_live_write_authz(
     service: &FileTransfers,
     caller: &MultipartCaller,
-    document_id: DocumentUuid,
-    replace_file_id: Option<FileUuid>,
+    place: &UploadPlace,
 ) -> Result<(), AppError> {
-    service
-        .verify_live_write_authz(caller, document_id, replace_file_id)
-        .await
+    service.verify_live_write_authz(caller, place).await
 }
 
 pub async fn reconcile_completing_via_footer(

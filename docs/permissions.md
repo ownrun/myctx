@@ -7,7 +7,8 @@ The words used here:
 - The **console** is the web page a person signs in to.
 - An **assistant** is any other program that connects for a person. Other pages also call it an agent or a client.
 - A **scope** is a permission on an assistant's token.
-- A **circle** is a group of people. A document lives in one **space**: a person's own space or one circle, its home circle. It can be shared with more circles.
+- A **circle** is a group of people. A document or file lives in one **space**: a person's own space or one circle, its home circle. It can be shared with more circles.
+- A **record** is a document or a file. A **sensitive** record is one that an assistant can find, but not open without asking.
 - A **source** is a mailbox or Paperless server that a person connected.
 
 <a name="the-whole-path"></a>
@@ -25,23 +26,23 @@ flowchart TB
     end
     subgraph PG["PostgreSQL: what can they reach?"]
         direction LR
-        P1["4. Role may use<br/>the table"] --> P2["5. Scope allows<br/>the action"] --> P3["6. Document is inside the<br/>assistant's limits"] --> P4["7. Person has the<br/>needed role"]
+        P1["4. Role may use<br/>the table"] --> P2["5. Scope allows<br/>the action"] --> P3["6. Record is inside the<br/>assistant's limits"] --> P4["7. Person has the<br/>needed role"]
     end
     SRV --> PG
     PG --> R["Row returned<br/>or changed"]
 ```
 
-This is the path for documents, circles, files and secrets. If any check fails, the request is refused or the row stays hidden. In step 2, a new account can be created if [registration](#how-a-person-is-recognized) allows it.
+This is the path for documents, files and circles. If any check fails, the request is refused or the row stays hidden. In step 2, a new account can be created if [registration](#how-a-person-is-recognized) allows it.
 
-The server decides **who** is asking. For documents, circles, files, secrets and mail or Paperless sources, PostgreSQL decides **what** that person and assistant can reach. It trusts the person, scopes and assistant that the server sets for the transaction. Sessions and sign-ins work differently: [the server filters them](#tables-without-row-rules).
+The server decides **who** is asking. For documents, files, circles and mail or Paperless sources, PostgreSQL decides **what** that person and assistant can reach. It trusts the person, scopes and assistant that the server sets for the transaction. Sessions and sign-ins work differently: [the server filters them](#tables-without-row-rules).
 
-Opening a hidden document and a missing one give the same `NOT_FOUND` answer.
+Opening a hidden record and a missing one give the same `NOT_FOUND` answer. Someone who can find a record but not open it learns that they may ask, or that the scope is missing.
 
 ### 1.1 Other ways in
 
 | Way in | What identifies the caller | Rules |
 | --- | --- | --- |
-| Download by a program, approved download or upload link | The secret token | [File links](#file-links) |
+| Download by a program, or an upload link | The token in it | [File links](#file-links) |
 | Mail and Paperless sources | Being the person who connected it, checked by row rules | [Sources](#mail-and-paperless-sources) |
 | Sessions and sign-ins | A session or token. The server then filters the rows, without row rules | [Tables without row rules](#tables-without-row-rules) |
 | Work in the background | Nobody: the server picks the person | [Work without a request](#work-without-a-request) |
@@ -144,12 +145,12 @@ An operator is someone with the [database owner login](#operator-commands). A ve
 | Sign-in unlinked | Those using it end | Refused in `invite_only` mode. In the other modes, the next use can create a new, empty account | Keep working until they expire |
 
 - An assistant that can renew its token at the provider can connect again after **sign out everywhere**. Revoke it at the provider too.
-- Every transaction on documents, files and secrets checks again that the account is enabled. A request that is already running when the person signs out can finish.
+- Every transaction on documents and files checks again that the account is enabled. A request that is already running when the person signs out can finish.
 - Linking a sign-in or accepting an invite can finish if it started before **sign out everywhere**.
 
 ### 2.4 Merging accounts
 
-An operator can merge one account into another. Sign-ins, documents, sources, shares and circle memberships move over. Where both accounts had access, the stronger role and the earlier start date win. Where only the old account had access, the new account keeps its role and start date. The old account is disabled and its sessions and invites end.
+An operator can merge one account into another. Sign-ins, documents, files, sources, shares and circle memberships move over, and so does what is in the trash. Where both accounts had access, the stronger role and the earlier start date win. Where only the old account had access, the new account keeps its role and start date. The old account is disabled and its sessions and invites end.
 
 Limits and approvals for assistants do not move. Assistant tokens issued before the merge work on the new account without the old limits, so set the limits there again.
 
@@ -173,34 +174,34 @@ flowchart TD
 
 ### 3.1 Which role a request uses
 
-The server logs in to PostgreSQL as one role. For documents, files, secrets and sources it switches to `myctx_user` in each transaction. When the connection returns to the pool, the role and all settings are reset.
+The server logs in to PostgreSQL as one role. For documents, files and sources it switches to `myctx_user` in each transaction. When the connection returns to the pool, the role and all settings are reset.
 
 ```mermaid
 flowchart LR
     accTitle: Database roles
-    accDescr: The server logs in as myctx_mcp, which cannot reach notes or files. For each transaction it switches to myctx_user, whose rows depend on the person and the scopes. The owner role context is used only for maintenance.
+    accDescr: The server logs in as myctx_mcp, which cannot reach documents or files. For each transaction it switches to myctx_user, whose rows depend on the person and the scopes. The owner role context is used only for maintenance.
     M["myctx_mcp<br/>server login"] -->|"every request"| U["myctx_user"]
-    U --> N["Schema context:<br/>documents, circles, sharing"]
-    U --> F["Schema vault:<br/>files, secrets, approvals"]
+    U --> N["Schema context:<br/>documents, files, circles,<br/>sharing, approvals"]
     U --> I["Schema ingest:<br/>mail and Paperless sources"]
     M --> S["Schema mcp:<br/>sign-ins, sessions"]
     O["context<br/>owner login"] -->|"migrations and operator commands"| D["Everything, without row rules"]
 ```
 
-| Role | Can log in | Notes (`context`) | Files and secrets (`vault`) | Sources (`ingest`) | Sign-ins (`mcp`) |
-| --- | --- | --- | --- | --- | --- |
-| `context` | Yes, for operators | All rows | All rows | All rows | All rows |
-| `myctx_mcp` | Yes, the server | No | No | Only which sources to sync, whose they are, when they last changed and whether they are due | Yes, all people's rows |
-| `myctx_user` | No | Rows the row rules allow | Rows the row rules allow | Rows the row rules allow | No |
+| Role | Can log in | Documents and files (`context`) | Sources (`ingest`) | Sign-ins (`mcp`) |
+| --- | --- | --- | --- | --- |
+| `context` | Yes, for operators | All rows | All rows | All rows |
+| `myctx_mcp` | Yes, the server | No | Only which sources to sync, whose they are, when they last changed and whether they are due | Yes, all people's rows |
+| `myctx_user` | No | Rows the row rules allow | Rows the row rules allow | No |
 
 - `context` owns the tables, so the row rules do not apply to it. The same is true inside the functions it owns. Those functions must check access themselves.
-- Files and secrets need their own scopes. Without them `myctx_user` finds none. [A test](../database/sql/rules/01_access.tests/notes_only.sql) checks every table and function of the `vault` schema.
-- No server role can delete documents, circles, files or secret fields. Documents, circles and files can be archived. Removing a secret field in the console archives it too. Its values stay in the history and can be restored.
-- A transaction without a person or without scopes finds no documents, circles, files, secrets or sources and cannot write. A few helper functions still answer, for example whether a username exists.
+- Documents and files need different scopes. [A test](../database/sql/rules/01_access.tests/notes_only.sql) checks every table and function for what a token without file scopes gets.
+- `myctx_user` can change only the space, the import key and the archive date of a record directly. Everything else goes through functions that check the caller, the revision and the archive state, and write the version and the log.
+- No server role can delete a document, a file or a version for good. [The trash](#trash) says how that works. Circles can only be archived.
+- A transaction without a person or without scopes finds no documents, files, circles or sources and cannot write. A few helper functions still answer, for example whether a username exists.
 - A transaction with scopes must also have an assistant ID, the console scope or the label for [background work](#73-work-without-a-request). Otherwise PostgreSQL stops it with an error when it reads or changes a record or source. Registering an assistant at sign-in is the exception, because that creates its ID.
 - At startup the server checks the roles and rights in the database and refuses to run if they are wrong. `myctx db check` does [the same check](../database/sql/check.sql). The server also [tries](../server/myctx/src/self_check.rs) to read and write without a person.
 
-Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records and sources. Secret values and source passwords are encrypted in the database. But this login can also create a console session for another person, and the server then shows them the secrets. The database owner can do the same. Protect both passwords like the data itself.
+Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records and sources, including sensitive ones. Only source passwords are encrypted in the database. The database owner can read everything too. Protect both passwords like the data itself.
 
 <a name="tables-without-row-rules"></a>
 
@@ -217,325 +218,412 @@ A server role that can reach these tables sees everyone's rows. The server filte
 | Applied migrations (`public._sqlx_migrations`) | `myctx_mcp`: read version, checksum and result only |
 | Accounts (`context.users`) | No server role. Functions and views only |
 
-File links, setup links, quotas and the indexing queue have no grants at all. The server reaches them only through functions.
+File links, setup links, quotas, enrolment and the indexing queue have no grants at all. The server reaches them only through functions.
 
 See the [role definitions](../database/sql/setup.sql) and the [rules](../database/sql/rules/) for the exact grants and policies.
 
 <a name="documents-circles-and-sharing"></a>
+<a name="4-documents-circles-and-sharing"></a>
 
-## 4. Documents, circles and sharing
+## 4. Documents, files, circles and sharing
 
-### 4.1 The role on a document
+Documents and files follow the same rules. Below, a **record** is either of them.
+
+<a name="41-the-role-on-a-document"></a>
+
+### 4.1 The role on a record
 
 Roles are `read`, `write` and `owner`. Each includes the one before.
 
 ```mermaid
 flowchart TD
-    accTitle: Working out a person's role on a document
-    accDescr: A direct share gives its own role. Each active circle gives the lower of the person's circle role and the document's link level. The strongest result wins. An assistant limited to other documents gets no access.
+    accTitle: Working out a person's role on a document or file
+    accDescr: A direct share gives its own role. Each active circle gives the lower of the person's circle role and the record's link level. The strongest result wins. A record in the trash, or outside the limits of an assistant, gives no access.
     D["Direct share:<br/>its role"] --> MAX
     C1["Circle 1, if active:<br/>lower of circle role and link level"] --> MAX
     C2["Circle 2, if active:<br/>lower of circle role and link level"] --> MAX
-    MAX["Strongest one wins"] --> A{"Assistant limited to<br/>other documents?"}
+    MAX["Strongest one wins"] --> A{"In the trash, or<br/>assistant limited to<br/>other records?"}
     A -->|Yes| Z["No access"]
     A -->|No| R["Role: none, read, write or owner"]
 ```
 
 - A circle link is `read` or `write`, so circle access alone never makes anyone an owner. [Joint ownership](sharing.md#joint-ownership) adds the circle's owners as direct owners instead. They stay owners after they leave the circle.
-- Being the creator gives nothing by itself. The creator is added as a direct owner when the document is created.
-- The space a document lives in gives no access by itself. It does decide where `external_key` applies and whether the document can be indexed for semantic search. Creating or moving a document into a circle also links it to that circle.
+- Being the creator gives nothing by itself. The creator is added as a direct owner when the record is created.
+- The space a record lives in gives no access by itself. It decides where `external_key` applies and whether the record can be indexed for semantic search. Creating a record in a circle or moving it there also links it to that circle.
+- **Attaching a file to a document gives nobody access to the file.** Each of the two has its own shares.
+- A file that was archived before you got access to it stays hidden, unless you are an owner.
 
-Reads and writes use one function for this, `context._document_access_for_user`. Search uses a second copy of the same rules, `context._search_access`, which works on many documents at once. A change to one must be made in both.
+One function answers this for a single record, `context.my_record_access`. Lists and search use a second copy of the same rules, `context.my_records`, which works on all records at once. A change to one must be made in both. [A test](../database/sql/rules/01_access.tests/layers.sql) compares them.
 
-### 4.2 Documents
+<a name="find-and-read"></a>
 
-The console holds every scope. The **Scope** column applies to assistants.
+### 4.2 Find, read and edit
 
-| Action | Role needed | Scope | Enforced by |
+Every rule about a record belongs to one of these layers. A person in the console has all three, as far as their role goes. An assistant can have fewer.
+
+| Layer | What it opens | Rule in the database |
+| --- | --- | --- |
+| **Find** | Title or filename, tags, dates, prefix, space, type and size, whether it is sensitive, who has access, links and their notes, which document a file is attached to | `my_record_access` is at least 1 |
+| **Read** | The text of a document, the contents and description of a file, versions, history, search in the text | `may_read` |
+| **Edit** | Changing it | `may_change`. With an approval, `may_edit` |
+
+**An assistant can only find a sensitive record.** To read or change it, it needs [an approval](#approvals). What its token and your settings add up to for ordinary records is under [levels](#levels).
+
+<a name="documents"></a>
+<a name="42-documents"></a>
+
+### 4.3 What people and assistants can do
+
+The **Assistant needs** column is about ordinary records. **Edit** there means the level Edit for that kind of record, which needs `context:write` for documents and `vault:write` for files.
+
+| Action | Role needed | Assistant needs | Enforced by |
 | --- | --- | --- | --- |
-| Read, search, see who has access | `read` | `context:read` | Row rule |
-| Create in your own space | Any enabled person | `context:write` | Row rule |
-| Create in a circle | Circle `write`, active circle | `context:write` | Row rule |
-| Edit title, text, tags and dates | `write` | `context:write` | Row rule |
-| Archive or restore | `owner` | `context:write` | Trigger. Scope by row rule |
-| Move to another space | `owner`, plus `write` in the target circle | `context:write` + `sharing:write`, plus `vault:write` if it has a file, even an archived one, or a secret | Row rule and trigger |
-| Delete for good | Nobody | - | Grant |
-| See or use an `external_key` you set | `read` to see, `write` to save | `context:read`, `context:write` | Row rule |
-| Set or remove your own `external_key` | `write` | `context:write` | Function |
-| Set a key reserved for mail or Paperless imports | Owner of that source | `context:write` | Trigger |
+| Find, see who has access | `read` | Find. Shares and circle links also need `context:read` | Row rule |
+| Read, search in the text | `read` | Read | Row rule |
+| Create in your own space | Any enabled person | Edit | Function |
+| Create in a circle | Circle `write`, active circle | Edit | Function |
+| Change the text, title, tags, dates or prefix, or a file's description | `write` | Edit, or an approval to edit | Function |
+| Replace a file | `write` | Edit, or an approval to edit | Function |
+| Open an earlier version | `read`, [from the start of your access](#48-history) | Read, or an approval | Row rule. Function with an approval |
+| Restore an earlier version | `write` | Only in the console | Function |
+| Archive or restore | `owner` | Edit. An approval does not count | Row rule and trigger |
+| Move to another space | `owner`, plus `write` in the target circle | Edit and `sharing:write`. An approval does not count | Row rule and trigger |
+| Make it sensitive or ordinary | `owner` | Only in the console | Function |
+| Upload a file as sensitive | As for an ordinary one | Only in the console, or on a sensitive document | Function |
+| [Delete, and restore from the trash](#trash) | `owner` | Only in the console | Function |
+| See or use an `external_key` you set | `read` to see, `write` to save | Find to see, Edit to save | Row rule. Saving by function |
+| Set or remove your own `external_key` | `write` | Edit, or an approval to edit | Function |
+| Set a key reserved for mail or Paperless imports, or remove it | Owner of that source to set, `write` to remove | Edit. An approval does not count | Trigger. Removing by row rule |
+| Change an earlier version | Nobody | - | No right in the database |
 
-`context:write`, `sharing:write` and `vault:write` count only together with the matching read scope.
+A save, a replacement, a restored version, a change of the sensitive mark and a deletion are refused if the record changed since you read it. PostgreSQL checks this. For archiving, restoring and moving by ID only the server checks it. In the console, it counts for the document and for each file that you tick. Saving again under your own `external_key` and archiving several records at once skip this check.
 
-An edit by ID is refused if the document changed since you read it. Only the server checks this. Saving again under your own `external_key`, archiving in bulk and moving in the console skip this check.
+Only documents can have an `external_key`. Other people do not see one you set. In a circle there is one exception: if a member saves under the same key and can read your document, the save is refused and the answer names your document. A key stops working when the document leaves the space. Keys from mail and Paperless imports are different: everyone who can find the document sees them, and anyone with `write` can remove them. See [document keys](decisions/0008-document-keys.md).
 
-Other people do not see an `external_key` you set. In a circle there is one exception: if a member saves under the same key and can read your document, the save is refused and the answer names your document. A key stops working when the document leaves the space. Keys from mail and Paperless imports are different: every reader sees them, and anyone with `write` can remove them. See [document keys](decisions/0008-document-keys.md).
+Anyone who can edit an ordinary document can also change `search_aliases`, the extra words a document is found by. That leaves no version and no audit entry. A sensitive record cannot have them.
 
-Anyone with `write` can also change `search_aliases`, the extra words a document is found by. That leaves no version and no audit entry.
+Everyone who can find a record sees all its direct members and the names of all circles it is linked to, including circles they are not in. A limited assistant sees only its selected circles.
 
-Readers see all direct members of a document and the names of all circles it is linked to, including circles they are not in. A limited assistant sees only its selected circles.
+<a name="43-sharing-a-document"></a>
 
-### 4.3 Sharing a document
+### 4.4 Sharing a document or file
 
-| Action | Role needed | Scope | Enforced by |
-| --- | --- | --- | --- |
-| Share with a person | `owner` | `sharing:write` | Row rule |
-| Change or remove a person who is not an owner | `owner` | `sharing:write` | Row rule |
-| Change or remove another owner | Nobody | - | Row rule and trigger |
-| Leave: remove your own direct share | Yourself. An owner only if another owner remains | `sharing:write` | Row rule and trigger |
-| Step down as owner | Yourself, if another owner remains | `sharing:write` | Row rule and trigger |
-| Link to a circle | `owner`, plus circle `write` | `sharing:write` | Row rule |
-| Change a circle link | `owner` | `sharing:write` | Row rule |
-| Remove a circle link | `owner`, or owner of that active circle | `sharing:write` | Row rule |
+These rules are the same for documents and files. An assistant needs `sharing:write` and the level Edit for that kind of record. It can never change the sharing of a sensitive record.
+
+| Action | Role needed | Enforced by |
+| --- | --- | --- |
+| Share with a person | `owner` | Row rule |
+| Change or remove a person who is not an owner | `owner` | Row rule |
+| Change or remove another owner | Nobody | Row rule and trigger |
+| Leave: remove your own direct share | Yourself. An owner only if another owner remains | Row rule and trigger |
+| Step down as owner | Yourself, if another owner remains | Row rule and trigger |
+| Link to a circle | `owner`, plus circle `write` | Row rule |
+| Change a circle link | `owner` | Row rule |
+| Remove a circle link | `owner`, or owner of that active circle | Row rule |
 
 The other person is not asked to accept a share or a circle invitation. The server refuses to share with a disabled account. An owner can make someone else an owner. After that, only the new owner can step down. No operator command removes an owner.
 
 What happens automatically, by trigger:
 
-- **Moving** removes the link to the old circle and adds a `write` link to the new one. If the document was already linked to the new circle, that link keeps its level. Other shares stay, so moving a document to a personal space does not make it private.
-- **Unlinking** a document from its home circle moves it to another linked circle, or to an owner's personal space.
-- **A member leaving or being removed** unlinks every document in that circle that has no direct owner among the remaining members.
-- **Creating** a document in a circle shares it with that circle. This needs only `context:write`.
+- **Moving** removes the link to the old circle and adds a `write` link to the new one. If the record was already linked to the new circle, that link keeps its level. Other shares stay, so moving a record to a personal space does not make it private.
+- **Unlinking** a record from its home circle moves it to another linked circle, or to an owner's personal space.
+- **An owner who leaves or steps down** does not keep the record in their personal space. It moves to the personal space of an owner who is left, first the one who made the record.
+- **A member leaving or being removed** unlinks every document and file in that circle that has no direct owner among the remaining members.
+- **Creating** a record in a circle shares it with that circle. This does not need `sharing:write`.
 - **Joint ownership** makes the circle's current owners direct owners when a `write` link is added to a circle with `auto_co_own`.
 
-### 4.4 What gives more people access
+Nothing is shared together with something else. When you share, move or archive a document with files, the console offers to do the same with its files, one by one or all. Archiving several documents in the list does not. `manage_document_access` returns the files that were not shared.
 
-| Action | Who can do it | Asks first if there is a secret |
+<a name="44-what-gives-more-people-access"></a>
+
+### 4.5 What gives more people access
+
+| Action | Who can do it | Asks first if it is sensitive |
 | --- | --- | --- |
-| Share with a person or link to a circle | Document owner | Yes |
-| Move to a circle | Document owner | Yes |
-| Create in a circle | Circle writer. Needs only `context:write` | No. A new document has no secret yet |
-| Add a secret to a document that is already shared | Document writer, in the console | No |
-| Raise a person's role or a circle link's level | Document owner | No |
-| Invite someone to a circle | Circle owner | Yes, if any document in the circle has one |
+| Share with a person or link to a circle | Record owner | Yes |
+| Move to a circle | Record owner | Yes |
+| Create in a circle | Circle writer | No |
+| Make a shared record ordinary | Record owner. People already had access, but now their assistants have it too | No |
+| Raise a person's role or a circle link's level | Record owner | No |
+| Invite someone to a circle | Circle owner | Yes, if any record in the circle is sensitive |
 | Raise a member's role | Circle owner | No |
-| Restore an archived circle | Circle owner | Yes, if any document in the circle has one |
+| Restore an archived circle | Circle owner | Yes, if any record in the circle is sensitive |
 | Accept an invite that includes circles | The invited person | No |
 | Assign an owner or merge accounts | An operator | No |
 
-The question about secrets is asked only by the server. For a circle, the owner is told that there is a secret, even in a document they cannot open, but not which one.
+Only the server asks. For a circle, the owner is told that there is a sensitive record, even if they cannot open it, but not which one.
 
-### 4.5 Circles
+An assistant is not asked. PostgreSQL refuses it: sharing or moving a sensitive record by row rule and trigger, and inviting to a circle that holds one, raising a role in it or restoring it by trigger. The answer tells the assistant that a person has to do it.
 
-| Action | Role needed | Scope | Enforced by |
+<a name="45-circles"></a>
+
+### 4.6 Circles
+
+| Action | Role needed | Assistant needs | Enforced by |
 | --- | --- | --- | --- |
 | See a circle and its members | Any member, also when archived. The console lists archived circles only to owners | `context:read` | Row rule. Console list by server |
-| Create | Any enabled person | `context:write` | Row rule |
-| Archive or restore | Circle `owner` | `sharing:write` | Row rule |
-| Change settings | Circle `owner`, active circle | `sharing:write` | Row rule. Active circle by server |
-| Invite, change a role or remove a member | Circle `owner`, active circle | `sharing:write` | Row rule and trigger |
+| Create | Any enabled person | Edit for documents | Row rule |
+| Archive or restore | Circle `owner` | `sharing:write`, and [Edit](#levels) for documents and files | Row rule |
+| Change settings | Circle `owner`, active circle | The same | Row rule. Active circle by server |
+| Invite or change a role | Circle `owner`, active circle | The same | Row rule and trigger. For a new role in an archived circle, server |
+| Remove a member | Circle `owner`, active circle | The same | Row rule and trigger |
 | Change or remove another owner | Nobody | - | Row rule and trigger |
-| Step down as owner | Yourself, if another owner remains, active circle | `sharing:write` | Row rule and trigger |
+| Step down as owner | Yourself, if another owner remains, active circle | `sharing:write`, and Edit for documents and files | Row rule and trigger |
 | Leave, also when archived | Any member, except the last owner | `sharing:write` | Row rule and trigger |
-| Rename or delete | Nobody | | Trigger and grant |
+| Rename or delete | Nobody | - | Trigger and grant |
+
+An assistant needs Edit for both kinds, from the person and from its sign-in, because someone who joins a circle can open all its documents and files.
 
 Archiving a circle suspends the access it gives. Restoring brings it back.
 
-The last owner of a document or circle cannot leave. Disabled accounts still count as owners, so an operator may have to [assign a new owner](operations.md#manage-people-and-sessions).
+The last owner of a record or circle cannot leave. Disabled accounts still count as owners, so an operator may have to [assign a new owner](operations.md#manage-people-and-sessions).
 
 <a name="archived-documents"></a>
+<a name="46-archived-documents"></a>
 
-### 4.6 Archived documents
+### 4.7 Archived documents and files
 
-Archiving does not take away access. Everyone with `read` can still open the document and, in the console, its files and secrets. Assistants cannot use approvals until it is restored.
+Archiving does not take away access. Everyone with `read` can still open the record. Someone who gets access later can open an archived document, but does not see an archived file. Approvals rest until the record is restored.
 
-PostgreSQL still allows most changes to an archived document. The server refuses these:
+| Refused while archived | Enforced by |
+| --- | --- |
+| Changing the text, title, tags, dates or prefix, replacing a file, restoring a version | Function |
+| Attaching a file to the document, or attaching an archived file | Trigger |
+| Reading or changing it with an approval | Function |
+| Moving it, sharing it with a new person or circle | Server |
 
-- editing it, moving it, or sharing it with a new person or circle
-- uploading, replacing or restoring files, and changing secret fields
+These still work: changing or removing existing shares, making it sensitive or ordinary, deleting it, and linking from it to another document as an assistant. The console refuses that last one.
 
-These still work: changing or removing existing shares, archiving one of its files, and linking from it to another document as an assistant. The console refuses that last one.
+Archiving a document leaves its files active. On the page of the document, the console offers to archive them too.
 
-Changing whether a file is secret and reading a secret through an approval are refused by PostgreSQL.
+<a name="links-between-documents"></a>
+<a name="47-links-between-documents"></a>
 
-### 4.7 Links between documents
+### 4.8 Links and attached files
 
-A link gives no access. Reading one needs `read` on both documents. Adding, changing or removing one needs `write` on the source, `read` on the target and `context:write`. Row rules enforce this.
+A link gives no access to the record at its other end. You see a link only if you can find both records. The note on it is as visible as the link.
 
-### 4.8 History
+Adding, changing or removing a link needs the right to edit the record it starts from, also by an approval, and to find the other one. A file is attached by a link from the document to the file. For that, an assistant also needs `vault:write`. Row rules enforce this.
 
-A person sees versions of documents written since they got access. For files and secret fields they also see the version that was current at that moment. This applies to every role, so an owner added later does not see older versions either. Row rules enforce it.
+If a document has files that you cannot find, it does not say so. The console and `manage_document_access` tell the person who shares it.
 
-- [What new members can see](sharing.md#what-new-members-can-see) explains when access starts. Removing a share and adding it again restarts its date.
-- When a document moves into a circle, the entry for the move does not show what the document said before. When it moves from a circle to a personal space, the version made by the move is missing from the history, also for owners.
+<a name="48-history"></a>
 
-### 4.9 Names of other people
+### 4.9 History
 
-Anyone signed in with `context:read` can list the usernames of all enabled accounts, so that they can share with them. A limited assistant gets the same list. The server checks the scope and leaves out disabled accounts.
+A person sees the version that was current when they got access, and every later one. This applies to every role, so an owner added later does not see older versions either. Row rules enforce it.
 
-### 4.10 Limits on size
+[What new members can see](sharing.md#what-new-members-can-see) explains when access starts. Removing a share and adding it again restarts its date.
 
-An operator can limit how much each person and the whole server store. PostgreSQL enforces the limits by trigger, with numbers that the server passes in. What counts is who created the document or file, so other people's edits to a document count against its creator.
+A version keeps the text or the contents, and for a document also title, tags and dates. The name, description, tags and prefix of a file are not versions. The change log says that they changed, but not what they were.
+
+<a name="trash"></a>
+
+### 4.10 Trash
+
+Only owners can delete, only in the console, and only what they can see. A function checks all of this.
+
+| Rule | Enforced by |
+| --- | --- |
+| Nobody can find or open a deleted record. Its owners see it on the **Trash** page and can restore it until its days are over. | Row rule and function |
+| Nobody restores or opens it after that, also if it is still in the database. | Function |
+| Its approvals and open upload and download links end at once. Restoring does not bring them back. | Function and trigger |
+| An earlier version can be deleted alone. The current one cannot. | Function |
+| **Delete now** is refused if somebody restored it and deleted it again after you opened the page. | Function |
+| How many days it stays is fixed when it is deleted. | Function. The number comes from the server's settings |
+| Only the database owner removes something for good. The daily [`myctx gc`](operations.md#background-jobs) does it, also after **Delete now**. | Grant |
+| Afterwards one log entry stays, with the title, for the people who were its owners. | Row rule |
+
+Deleting a document does not delete its files. The console offers that.
+
+<a name="49-names-of-other-people"></a>
+
+### 4.11 Names of other people
+
+Anyone signed in with `context:read` can list the usernames of all enabled accounts, so that they can share with them. A limited assistant gets the same list. PostgreSQL checks the scope, and the server leaves out disabled accounts.
+
+<a name="410-limits-on-size"></a>
+
+### 4.12 Limits on size
+
+An operator can limit how much each person and the whole server store. PostgreSQL enforces the limits by trigger, with numbers that the server passes in. What counts is who created the record, so other people's edits count against its creator. The [quota guide](operations/quotas.md) says what is counted.
 
 <a name="files-and-secrets"></a>
+<a name="5-files-and-secrets"></a>
+<a name="51-ordinary-files"></a>
+<a name="52-secret-files-and-fields"></a>
+<a name="522-secret-fields-need-a-key"></a>
 
-## 5. Files and secrets
+## 5. Sensitive records and approvals
 
-Files and secrets use the role on their document. A smaller audience needs a separate document.
+A document or a file can be marked as sensitive. This changes nothing for people: everyone with a role on it can open it in the console, without a question. It changes what their assistants can do.
 
-### 5.1 Ordinary files
+<a name="521-what-is-visible-without-an-approval"></a>
 
-| Action | Role needed | Where | Scope | Enforced by |
-| --- | --- | --- | --- | --- |
-| Open, download or search the Files page | `read` | Console, assistant | `vault:read` | Row rule |
-| Find in the main search | `read` | Console, assistant | `context:read` + `vault:read` | Function |
-| Upload or replace | `write` | Console, assistant | `vault:write` | Row rule |
-| Archive or restore one file | `write` | Assistant | `context:write` + `vault:write` | Row rule. `context:write` by server |
-| Open an earlier version | `read` | Console | Not for assistants | Row rule for the date. Console-only by server |
-| Restore an earlier version | `write` | Console | Not for assistants | Row rule. Console-only by server |
-| Change the contents of a file | Nobody. A replacement is a new version | - | - | No right in the database |
-| Find or read stored contents without a file | Nobody. Uploading the same contents does not show that someone else has them | - | - | Row rule. The upload by server |
-| Change an earlier version | Nobody. When the current file is made secret or unprotected, its earlier versions follow | - | - | No right in the database |
+### 5.1 What an assistant sees without an approval
 
-### 5.2 Secret files and fields
+| Information | Shown |
+| --- | --- |
+| Everything of the layer [Find](#find-and-read): title or filename, tags, dates, prefix, who has access, links and their notes | Yes |
+| That the text inside matches a search | No. A sensitive record matches only by title, tags and prefix |
+| Text, description, contents, versions, history and the reasons for changes | No |
 
-An assistant's scopes never open a secret. It needs an approval, described below.
+**Do not put a password or a code in a title, filename, tag, prefix or the note of a link.**
 
-| Action | Role needed | Where | Enforced by |
-| --- | --- | --- | --- |
-| Open a secret file | `read` | Console | Row rule |
-| Upload a new secret file, or replace one | `write` | Console | Row rule |
-| Mark a file secret or remove protection, on an active document | `owner` | Console | Trigger |
-| See the current fields | `read` | Console | Row rule |
-| Add, change or remove fields, or restore an earlier value | `write` | Console | Row rule |
-| Change an earlier version | Nobody. A change is a new version | - | No right in the database |
-| See earlier values, from the start of your access | `read` | Console | Row rule |
-| Read one field or secret file with an approval | `read` | Assistant | Function |
-| See [who read the secrets](#audit-logs), from the start of your access | `owner` | Console | Function |
+<a name="what-is-visible-without-an-approval"></a>
 
-The console asks for no approval. Anyone who can read the document can see its secrets there.
+A sensitive record is stored like any other. It is not encrypted in the database. A file is encrypted if [its store is](operations/storage.md). Its text and name go to a model for semantic search only if that model runs on [the same server](operations/search.md#optional-semantic-search).
 
-#### 5.2.1 What is visible without an approval
+<a name="approvals"></a>
+<a name="53-approvals"></a>
 
-| Information | Assistant needs | Enforced by |
-| --- | --- | --- |
-| That a document has a secret | `context:read` | Function |
-| Names of secret files and secret fields | `context:read` | Function |
-| That the text inside a secret file matches a search | **Always allow** for that file | Function |
-| The matching text itself | Never shown | Function |
-
-Do not put sensitive information in names.
-
-#### 5.2.2 Secret fields need a key
-
-Without [a key](operations/secrets.md#enable-secrets), the server refuses to show, change or hand out the value of a secret field. Names of saved fields stay visible as above. Secret files, their approvals and the list of assistants work without a key. Only the server checks this.
-
-The server encrypts secret values before it stores them, and PostgreSQL refuses a value without the form of an encrypted one. [What is encrypted](operations/secrets.md#what-is-encrypted) lists what stays readable in the database.
-
-### 5.3 Approvals
+### 5.2 Approvals
 
 ```mermaid
 sequenceDiagram
-    accTitle: Reading one secret with an approval
-    accDescr: The assistant asks for one field. PostgreSQL records a pending request. The person approves it in the console. The assistant asks again, PostgreSQL checks everything again, records the read and returns the value.
+    accTitle: Reading a sensitive document with an approval
+    accDescr: The assistant asks for a document. PostgreSQL records a question. The person chooses a level and a time in the console. The assistant reads the document. PostgreSQL checks everything again and records the read.
     participant A as Assistant
     participant M as myctx
     participant P as Person, in the console
-    A->>M: get_secret(document, field)
-    M-->>A: Pending, with an approval link
-    P->>M: Allow once, Always allow or Deny
-    A->>M: get_secret again
+    A->>M: create_approval_link(read_ids, reason)
+    M-->>A: A link to the question
+    P->>M: Read or edit, and for how long. Or deny
+    A->>M: get_document
     M->>M: Check access and approval again, record the read
-    M-->>A: The value
+    M-->>A: The text
 ```
 
 | Rule | Enforced by |
 | --- | --- |
-| The person must be able to read the document, and it must be active. Checked at the request, the decision and the read. | Function |
-| The document must be inside the assistant's limits. Checked at the request and the read. | Function |
-| Only the person whose assistant asked can see or decide the request, and only in the console. | Row rule and function |
-| An approval covers one file, or one top-level field with everything inside it. | Function |
-| **Allow once** works for the same token, one time, for a short period. | Function |
-| **Always allow** works for the same person, sign-in and client ID on any device. An app without a client ID cannot get it. For a file, it also lets that assistant's searches match the text inside, without showing it. | Function |
-| The number of new requests is limited per person. All their assistants share the limit. | Function |
+| An approval is for one person, one assistant and one record. It gives `read`, or `edit`, which includes reading. | Function |
+| It gives no more than the person's role and the assistant's scopes. Reading a document needs `context:read` and a file `vault:read`. Editing also needs the write scope. | Function |
+| It does not allow archiving, moving, sharing or deleting. | Row rule and function |
+| It also works for a record that is not sensitive, when the assistant's [level](#levels) is lower. | Function |
+| One question can name several records. The person answers for each one and only once, in the console. What they do not allow is denied. | Function |
+| The person chooses the time: 10 minutes, one day, or until they end it. | Function |
+| An app that [cannot be identified](#limits-set-by-the-person) gets 10 minutes at most, and only for the token that asked. | Function |
+| After a denial the same assistant cannot ask for that record again for one day, unless the person allows it. | Function |
+| A question stays open for one day. The number of new ones per assistant is limited. | Function |
+| Access, limits and approval are checked again at the answer and at each read or save. An answer cannot allow an archived record, or editing if the person or the assistant's sign-in may only read. | Function |
+| Each read is recorded. A file is recorded once in 10 minutes, because a program loads it with many requests. | Function |
 
-`read` is enough to approve. The document's owner is not asked, and cannot see or revoke another person's approvals. The owner can see the latest reads afterwards.
+`read` is enough to approve reading. The record's owner is not asked, and cannot see or end another person's approvals. The owner can see [who opened it](#audit-logs) afterwards.
 
-An assistant can rename a document before it asks. The request therefore also shows the title the document had when the secret was saved, or when the person got access if that was later. No earlier title appears if that rename also moved the document from a personal space to a circle, because the history then hides the old title.
+An approval covers the record, not one version. It also covers later versions, and the earlier ones that the person can see. The question shows the title that the record has when the person opens it.
 
 | What ends an approval for good | What only pauses it |
 | --- | --- |
-| The field changes or is removed | The document is archived |
-| The secret file is replaced, restored, archived or unprotected | The account is disabled |
-| The person or assistant loses the last route to the document, including through an archived circle | For a field: the server runs without its key |
-| The person revokes it, or narrows the assistant's limits to exclude the document | |
+| Its time is over | The record is archived |
+| The person ends it | The account is disabled |
+| The person or assistant loses the last way to the record, also through an archived circle | |
+| The person narrows the assistant's limits to exclude the record | |
+| An ordinary record is made sensitive | |
+| The record goes to the trash | |
 
-A paused **Always allow** works again when the cause is undone.
+Nothing starts a paused time again: one day stays one day.
 
 <a name="assistants"></a>
 
 ## 6. Assistants
 
-An assistant acts for one person and never gets more than that person has. Three things narrow it: the scopes on its token, the limits the person sets under **Agents**, and the person's own role.
+An assistant acts for one person and never gets more than that person has. Three things narrow it: the scopes on its token, what the person sets under **Assistants**, and the person's own role.
 
 ### 6.1 Scopes
 
 | Scope | Opens | Enforced by |
 | --- | --- | --- |
-| `context:read` | Documents, circles, links | Row rule |
-| `context:write` | Creating and editing documents, creating circles | Row rule |
+| `context:read` | Reading documents. Finding files. Circles, shares and links | Row rule |
+| `context:write` | Creating and editing documents, creating circles | Row rule and function |
 | `sharing:write` | Sharing, circle management, moving | Row rule |
-| `vault:read` | Ordinary files | Grant and row rule |
-| `vault:write` | Uploading, replacing and archiving ordinary files | Grant and row rule |
+| `vault:read` | Finding and reading files | Row rule |
+| `vault:write` | Uploading, replacing, attaching and archiving files | Row rule and function |
 | `sources:read` | The person's own mail and Paperless sources | Server and row rules |
 | `sources:write` | Importing from sources and managing them | Server and row rules |
-| `console:full` | Everything the person can do, including secrets | Row rule. Only the console and some [background work](#work-without-a-request) get it |
+| `console:full` | Everything the person can do | Row rule. Only the console and some [background work](#work-without-a-request) get it. An assistant never counts as the console, whatever its token says |
 
 A token with a write scope but not its read scope is refused. So is any token that carries `console:full`, by the server and again by a function. A token without any myctx scope gets the configured `default_scopes`, which are empty unless the operator sets them. `scopes_supported` only tells clients what to ask for: it does not limit what a token can carry.
 
-### 6.2 Limits set by the person
+<a name="levels"></a>
 
-The [Agents](sharing.md#agent-access) page sets limits per assistant. An assistant is recognized by the account, the provider, the provider's ID for the person and the client ID. The name it reports is only a label. Apps without a usable client ID share one entry per sign-in.
+### 6.2 What it may do without asking
+
+The person sets one level for ordinary documents and one for ordinary files: **Find**, **Read** or **Edit**. The lower one of this level and the scopes counts:
+
+| Scopes on the token | Documents | Files |
+| --- | --- | --- |
+| `context:read` | Read | Find |
+| `context:read`, `context:write` | Edit | Find |
+| `vault:read` | Nothing | Read |
+| `vault:read`, `vault:write` | Nothing | Edit |
+
+For sensitive records it is always **Find**. For more, the assistant asks. An approval can give more than the level, but never more than the scopes.
+
+<a name="limits-set-by-the-person"></a>
+<a name="62-limits-set-by-the-person"></a>
+
+### 6.3 Limits set by the person
+
+An assistant is recognized by the account, the provider, the provider's ID for the person and the client ID. The name it reports is only a label. An app without a usable client ID cannot be identified, and all of them share one entry per sign-in.
 
 | Limit | Effect | Enforced by |
 | --- | --- | --- |
-| New assistant | No limits until the person sets them | Function |
-| **Limit new agents** on | An assistant that connects for the first time starts with an empty selection. Known assistants keep their limits | Function |
-| **Allow ordinary files** off | Loses `vault:read` and `vault:write` | Function |
-| **Only selected documents and circles** | Sees only those. Loses `sharing:write` | Row rule and function |
-| **Only selected documents and circles** | Loses `sources:read` and `sources:write` | Function works out the scopes. Row rules apply them |
-| **Only selected documents and circles** | Cannot create documents or circles | Row rule |
-| Changing the limits or the name | Only the person, in the console | Grant, row rule and function |
-| Forgetting an assistant | Only the person, and only if it has no limits, approvals or valid tokens left. An empty selection does not count while **Limit new agents** is on | Function |
+| New assistant | Level Edit for both kinds, as far as its scopes go, and no selection. Sensitive records need an approval from the start | Function |
+| **Limit new assistants** on | An assistant that connects for the first time starts with an empty selection. Known assistants keep their limits | Function |
+| Level **Find** or **Read** | See [above](#levels). It cannot share or move records of that kind, and needs Edit for both to manage circles | Row rule and function |
+| **Only selected documents, files and circles** | Finds only those. Loses `sharing:write` | Row rule and function |
+| | Loses `sources:read` and `sources:write` | Function works out the scopes. Row rules apply them |
+| | Cannot create documents or circles. It can add a file only to a document in its selection. The new file joins the selection | Row rule and function |
+| Changing the levels, limits or the name | Only the person, in the console | Grant, row rule and function |
+| Forgetting an assistant | Only the person, and only if it has no limits, open questions, denials, approvals or valid tokens left. An empty selection does not count while **Limit new assistants** is on | Function |
 
-- Within its selection, a limited assistant can still edit, link, archive and restore documents with the person's role. That is the person's strongest role, also when it comes from a circle that is not selected.
-- Turning files off does not stop it reading mail and Paperless sources. A selection does.
-- Limits apply to download tokens and upload links it has already created. They do not apply to a [link for a person](#file-links), which uses that person's own access.
-- Leaving a circle removes the circle from the selection for good. A selected document stays selected and becomes visible again if the person regains access.
+- The files of a selected document are not selected with it. The console reminds you to select them too.
+- Within its selection, a limited assistant can still edit, link, archive and restore with the person's role. That is the person's strongest role, also when it comes from a circle that is not selected.
+- The levels do not stop an assistant from reading mail and Paperless sources. A selection does.
+- Levels and limits also apply to download tokens and upload links it has already created. They do not apply to a [link for a person](#file-links), which uses that person's own access.
+- Leaving a circle removes the circle from the selection for good. A selected record stays selected and becomes visible again if the person regains access.
 
-### 6.3 What each tool needs
+<a name="63-what-each-tool-needs"></a>
 
-Every tool also needs the person's role from the tables above.
+### 6.4 What each tool needs
+
+Every tool also needs the person's role from the tables above. A record that is sensitive or above the assistant's level needs an approval, where the tool allows one.
 
 | Tool | Scopes |
 | --- | --- |
-| `orient`, `search_documents`, `get_document` | `context:read`. Ordinary files also need `vault:read`. The source list in `orient` also needs `sources:read` |
-| `save_document` | `context:write`. Adding co-owners or other circles also needs `sharing:write` |
-| `manage_document`: archive, restore | `context:write`. For one file also `vault:write` |
-| `manage_document`: move | `context:write` + `sharing:write`. With a file or secret also `vault:write` |
-| `manage_document_links` | `context:write` |
+| `orient`, `search_documents`, `get_document` | `context:read`. The source list in `orient` also needs `sources:read` |
+| `search_files`, `get_file` | `vault:read`. With only `context:read` it finds files but does not open them |
+| `create_approval_link` | `context:read` or `vault:read`, and for each record what reading or editing it needs. Otherwise it names the missing scopes and asks nothing |
+| `save_document` | `context:write`. For a file, `vault:write` is enough. Adding co-owners or other circles also needs `sharing:write` |
+| `manage_document`: archive, restore | `context:write` for documents, `vault:write` for files |
+| `manage_document`: move | The same, plus `sharing:write` |
+| `manage_document_links` | `context:write`. To attach or detach a file also `vault:write` |
 | `manage_circle`: list | `context:read` |
 | `manage_circle`: create | `context:write` |
-| `manage_circle`: everything else | `sharing:write` |
-| `manage_document_access` | `sharing:write` |
-| `search_files`, `get_file` | `vault:read`. The document's title also needs `context:read` |
-| `create_upload_link`, `upload_file` | `vault:write` |
-| `get_secret` | `context:read` or `vault:read`, plus an approval |
+| `manage_circle`: leave | `sharing:write` |
+| `manage_circle`: everything else | `sharing:write`, `context:write` and `vault:write` |
+| `manage_document_access` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file |
+| `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
 | `search_sources`, `get_source_document` | `sources:read` |
-| `import_source_document` | `sources:write` + `context:write`. Without `vault:write` the attachments are left out |
-| `manage_source` | `sources:write`. To sync or turn on automatic sync, also `context:write`, and `vault:write` if the source saves attachments |
+| `import_source_document` | `sources:write` + `context:write`. Attachments that it may not add are left out and named |
+| `manage_source` | `sources:write`. To sync or turn on automatic sync, also `context:write`, and `vault:write` if the source saves attachments, and the level Edit for what it saves |
 
 Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the source tools are hidden only when the server has them turned off.
 
-### 6.4 Where the console and assistants differ
+<a name="64-where-the-console-and-assistants-differ"></a>
+
+### 6.5 Where the console and assistants differ
 
 | Action | Console | Assistant |
 | --- | --- | --- |
-| Version check when moving a document | No | Yes |
-| Question about secrets when moving to your own space | Not asked | Asked |
+| Open or change a sensitive record | With the person's role | Only with an approval |
+| Share or move a sensitive record | After a question | Refused |
+| Mark a record as sensitive or ordinary | Available | Not available. A file that it adds to a sensitive document becomes sensitive |
+| Delete, restore from the trash, restore an earlier version | Available | Not available |
+| Move a sensitive record to your own space | Not asked | Refused |
+| Version check when moving | No | Yes |
 | List archived circles | Only for their owners | For every member |
 | Link from an archived document | Refused | Allowed |
-| Archive or restore one file | Not available | Available |
-| Open or restore earlier file versions | Available | Not available |
 | Sync a mail source set to manual | Allowed | Refused |
 
 <a name="links-uploads-and-background-work"></a>
@@ -546,24 +634,23 @@ Each write scope also needs its read scope, and `sharing:write` needs `context:r
 
 ### 7.1 File links
 
-The link that an assistant gives a person holds no token. It opens only for someone who is signed in to the console and has `read` on the document. It uses their own access and does not expire.
+The link that an assistant gives a person holds no token. It opens only for someone who is signed in to the console and can read the file. It uses their own access and does not expire.
 
-Everything else uses a token: a download by a program, an approved download of a secret file and an upload link. A token lets its holder act for the person it was created for, with only the scopes for that one job. It keeps the assistant's limits.
+Everything else uses a token: a download by a program and an upload link. A token lets its holder act for the person it was created for, with only the scopes for that one job. It keeps the assistant's levels, limits and approvals.
 
 | Rule | Enforced by |
 | --- | --- |
 | It must be unexpired, its creator enabled, and created after their last **sign out everywhere**. | Function |
-| Access to the file or document is checked again on use. | Row rule. Function for a secret file |
+| Access to the file or document is checked again on use. For a sensitive file that includes the approval. | Row rule. Function with an approval |
 | A program sends the download token in a header, not in the address. The server refuses requests from a web page. The download can be repeated until the token expires. | Server |
 | A download token lasts at most one hour. | Server |
-| A single token cannot be cancelled. Only the events above stop it, or losing access to the document. | - |
-| An ordinary download token never opens a file that has become secret. | Row rule |
-| A secret file link works once and needs a valid approval. A failed transfer still uses it up. | Function |
-| An upload link stores one file on one document. | Function |
-| An upload link never stores a secret file. | Row rule |
+| It names one version of a file and still opens that one after the file is replaced. | Function |
+| A single token cannot be cancelled. Only the events above stop it, or losing access to the file. Archiving the file also stops it, and deletion or the end of an approval. | - |
+| An upload link stores one file: on its own, on one document, or as a new version of one file. | Function |
+| An upload link for a sensitive document stores a sensitive file. One that replaces a sensitive file needs an approval to edit. | Function |
 | The number of new tokens and links per person and minute is limited, and so is the number open on the whole server. | Function |
 
-An upload in several parts belongs to one person. For each part, only the server checks the person or link, the expiry and the last sign-out. PostgreSQL checks the person again when the file is published.
+An upload in several parts belongs to one person. For each part, only the server checks the person or link, the expiry and the last sign-out. PostgreSQL checks the person again when the file is published. The person can always cancel it, also without access to the place any more.
 
 <a name="mail-and-paperless-sources"></a>
 
@@ -571,7 +658,9 @@ An upload in several parts belongs to one person. For each part, only the server
 
 A source belongs to one person and cannot be shared. Row rules let only that person find, change or delete it, and an assistant only with `sources:read` or `sources:write`. The same rules cover the position in each mailbox and the dismissed messages. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it.
 
-An import that you or an assistant start uses the caller's own scopes and limits, so the row rules for documents apply. It can save to any space where the person can write. New replies are added to a saved mail thread only if everyone who can read it can also read the chosen space. Only the server checks that.
+An import that you or an assistant start uses the caller's own scopes, levels and limits, so the rules for records apply. It can save to any space where the person can write. New replies are added to a saved mail thread only if everyone who can read it can also read the chosen space. Only the server checks that.
+
+A sync in the background does not import a mail again while the first one is saved, archived or in the trash. An import that someone starts can bring back a deleted one.
 
 <a name="work-without-a-request"></a>
 
@@ -582,15 +671,15 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 | Work | Acts as | Scopes | Limited by |
 | --- | --- | --- | --- |
 | Mail sync | The source's owner | Read and write for `context`, `vault` and `sources` | Own personal space only, by server. Row rules limit it to the owner's sources. Function checks that the source is unchanged |
-| Reading text out of files | Each enabled person | `console:full` | Row rule: files on active documents they can edit |
-| Indexing documents for semantic search | An enrolled person who can edit the document | `context:read` and `context:write` | Function and row rule |
-| Indexing files and names | The same | `console:full` | Function and row rule. Only the server leaves out secret files and names |
+| Reading text out of files | Each enabled person | `console:full` | Row rule: active files they can edit. Only the server leaves out sensitive files and encrypted stores that semantic search does not cover |
+| Indexing for semantic search | An enrolled person who can edit the record | `console:full` | Function and row rule. A sensitive record goes only to a model on the same server |
 | Cleaning up old sessions, links and uploads | No one: runs as the server login | - | Expired or stale entries |
 
-**Semantic search** covers only people and circles that an operator has enrolled, and never documents tagged `no-embed`. Files need a separate enrolment. PostgreSQL checks this when indexing and again when searching. Secret files and names are indexed only with a [local provider](operations/search.md#optional-semantic-search). Secret values are never indexed.
+**Semantic search** covers only people and circles that an operator has enrolled, and never records tagged `no-embed`. Files need a separate enrolment. PostgreSQL checks this when indexing and again when searching.
 
-- A mail sync uses its own scopes. An assistant that starts one with `manage_source`, or turns on automatic sync, therefore needs the scopes for what the sync creates: `context:write`, and `vault:write` if the source saves attachments. Only the server checks that.
+- A mail sync uses its own scopes. An assistant that starts one with `manage_source`, or turns on automatic sync, therefore needs the scopes and the level for what the sync creates: `context:write` and Edit for documents, and `vault:write` and Edit for files if the source saves attachments. The server asks for both before it starts, and the sync itself does not check them again.
 - Background work has no assistant, so assistant limits do not apply to it. The server labels it, and PostgreSQL trusts the label.
+- `myctx gc` is not part of the worker. It runs as the [database owner](#operator-commands).
 
 <a name="operator-commands"></a>
 
@@ -601,9 +690,8 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 | Access | What it allows | Row rules apply |
 | --- | --- | --- |
 | Database administrator (`postgres`) | Setting up the database. `myctx` commands for the database owner refuse it | No |
-| Database owner (`context`) | Migrations, accounts, invites, sign-ins, merging, assigning owners, enrolment and blob maintenance | No |
+| Database owner (`context`) | Migrations, accounts, invites, sign-ins, merging, assigning owners, enrolment, blob maintenance and removing what is due in the trash. It can read every text, including sensitive ones | No |
 | Server login and the key for source passwords | `sync-sources` and `upsert-source`: syncing, creating or changing the mail sources of any enabled person | Yes, as the owner of the source |
-| Database owner and the key for secrets | Decrypting every secret value | No |
 | Encryption keys and the blob store | Creating keys and decrypting any file in an encrypted store, without the database. Moving stored files to a new key also needs the database owner | No database involved |
 
 Assigning an owner adds one. It does not remove the previous owner. See `myctx --help` for the commands.
@@ -614,14 +702,15 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 
 | Log | Records | Written by | Who can read it |
 | --- | --- | --- | --- |
-| `context.audit_log` | Every version of documents. Changes to shares, circles, links, accounts, files and secret fields. Secret names, never values | Triggers, functions and operator commands. Server roles cannot write to it directly | Row rules, [by type of entry](#who-can-read-contextaudit_log) |
-| `mcp.auth_audit_log` | Sign-ins, sessions, approvals and approved reads | Server and functions | The person, for their own entries. Server checks. A document's owners also see approved reads of its secrets, through a function |
+| `context.audit_log` | That a record was created, changed, shared, linked, archived, deleted or, if sensitive, opened. Changes to circles and accounts. Never a text, a description or the note of a link | Triggers, functions and operator commands. Server roles cannot write to it directly | Row rules, [by type of entry](#who-can-read-contextaudit_log) |
+| `mcp.auth_audit_log` | Sign-ins, sessions, changes to an assistant's limits, questions, answers and the end of approvals. Never the title or the words of the assistant | Server and functions | The person, for their own entries. Server checks |
 | `ingest.audit_log` | Source changes, syncs and imports | Server, only for the person it acts for | Database owner only |
 
 - Server roles cannot change or delete entries in any of the three. The database owner can.
-- The document **History** view shows document versions only. No screen shows the other entries in `context.audit_log`, such as shares, circles, links between documents and files.
-- Reading a secret field or opening a secret file in the console is recorded in `context.audit_log`. A viewer loads one file with many requests, so opening the same file again within 10 minutes is not recorded again. An approved field read is recorded there and in the person's own log. An approved file download is recorded only in the person's own log. Opening an ordinary file is not recorded in the database.
-- A document's owners see the latest reads of its secrets under **Vault secret**: who, which field or file, when, and whether it was the console or an assistant, by its default name. A function reads the other person's log for this. The name that person gave the assistant stays private. An assistant that the person has forgotten appears without a name.
+- The texts are in the versions of a record, not in the log. The reason for a save is there too. When a version is removed for good, its text and reason go with it.
+- The version history shows versions only. The **Trash** page shows who deleted something. No screen shows the other entries in `context.audit_log`.
+- Opening a sensitive record in the console is recorded, once per version in 10 minutes. So is every read with an approval, also of an ordinary record. Opening an ordinary record in another way is not recorded in the database.
+- The owners of a sensitive record see the latest reads in the console: who, which version, when, and whether it was the console or an assistant, by its default name. The name that a person gave the assistant stays private. An assistant that the person has forgotten appears without a name.
 - If writing a sign-in entry fails, the sign-in still goes ahead.
 - Each person who becomes a joint owner has an entry. The creator's own share and the link to the home circle do not.
 
@@ -629,17 +718,15 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 
 ### 8.1 Who can read context.audit_log
 
-Row rules decide this. Only document versions and, for owners, reads of secret fields and files are shown anywhere today.
+Row rules decide this.
 
 | Entry | Who | From when |
 | --- | --- | --- |
-| Document versions | Readers, with `context:read` | Since access started |
-| Shares and circle links | Readers, with `context:read` | Since access started. All of them if the document was still at version 1 when it was shared with the person or linked to their circle |
-| Links between documents | Readers of both documents, with `context:read` | The rule above, for both documents |
-| Circles and their members | Members, with `context:read` | All |
-| Files | Readers, with `vault:read`. Secret files only in the console | Since access started |
-| Secret fields | Readers, only in the console | Since access started |
-| Reads of secrets | Owners, and each person their own, only in the console | Since access started |
+| Changes to a record, its shares and circle links | Everyone who may read the record. An assistant not for a sensitive one, also with an approval | Since access started |
+| Links between records | Who may read both records | Since access to both started |
+| Who opened a record | Owners, and each person their own, only in the console | Since access started |
+| That a record was removed for good | The people who were its owners then, only in the console | All |
+| Circles and their members | Members, with `context:read`. A limited assistant only for its selected circles | All |
 | Accounts, invites and sign-ins | The person, only in the console | All |
 
 <a name="checked-only-by-the-server"></a>
@@ -654,10 +741,10 @@ If the server code gets one of these wrong, PostgreSQL does not stop it.
 | Assistants | That the assistant's ID is the right one, and that a request is not labelled as background work |
 | Sources | Who may read a mail thread that an import adds to. That the password is entered again when a source's address changes |
 | Sign-ins and sessions | That the person sees and changes only their own, and sees only their own log entries |
-| Documents and circles | The numbers for size limits. The version check on edits. [What is refused on an archived document](#archived-documents). Settings of an archived circle |
-| Sharing | Confirmation for documents with a secret. That the other account is enabled. Which usernames are listed |
-| Files and secrets | `context:write` for archiving one file. That earlier file versions are for the console only. Recording a secret read in the console |
-| Background work | Leaving secret files and names out of semantic search unless the provider is local. That a mail sync saves only to the owner's own space |
+| Records and circles | The numbers for size limits and for the days in the trash. The version check on archiving, restoring and moving. Moving or sharing [an archived record](#archived-documents). Settings and roles of an archived circle |
+| Sharing | The question before a person shares something sensitive. That the other account is enabled. Which usernames are listed |
+| Files and sensitive records | Recording that a sensitive record was opened in the console |
+| Background work | Which files the worker reads for search. That a mail sync saves only to the owner's own space |
 | Links and uploads | How long a download token lasts, and that it comes in a header. That a file record points to a file the person uploaded, except for uploads in several parts. Who may continue an upload in several parts, until it is published |
 
 The [security review](research/security-review.md) tracks known weaknesses. [Decision 0012](decisions/0012-permission-changes.md) says which agreed changes are built. [Decision 0011](decisions/0011-database-boundary.md) says which of these rules will move into PostgreSQL.
