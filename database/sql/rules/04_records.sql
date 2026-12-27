@@ -385,6 +385,9 @@ DECLARE
   r context.records;
   doc context.records;
 BEGIN
+  PERFORM context.acting_person(); -- Tells the server when the account is not active.
+  -- Sharing the record locks the circle. That must come before the lock of the document.
+  PERFORM FROM context.circles WHERE name = p_space FOR SHARE;
   IF p_attach_to IS NOT NULL THEN
     -- The whole transaction may save the document too, so take the lock for that now.
     SELECT * INTO doc FROM context.records WHERE id = p_attach_to FOR NO KEY UPDATE;
@@ -415,11 +418,12 @@ BEGIN
   PERFORM context.log_change(r.id, 'INSERT', '{}', p_version);
 
   IF p_attach_to IS NOT NULL THEN
-    INSERT INTO context.record_links (from_id, to_id, relation) VALUES (p_attach_to, r.id, 'attachment');
     INSERT INTO context.agent_records (user_id, agent_id, record_id)
     SELECT g.user_id, g.agent_id, r.id FROM context.agents g
     WHERE g.user_id = context.acting_user_id() AND g.agent_id = nullif(current_setting('myctx.agent_id', true), '')
       AND g.selected_only;
+    -- An assistant must find the file to attach it.
+    INSERT INTO context.record_links (from_id, to_id, relation) VALUES (p_attach_to, r.id, 'attachment');
   END IF;
   RETURN r.id;
 END;

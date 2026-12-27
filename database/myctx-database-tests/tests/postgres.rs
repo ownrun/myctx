@@ -539,6 +539,150 @@ async fn two_uploads_to_one_document_do_not_deadlock() -> Result<()> {
     .await
 }
 
+// Ben leaves the circle while Ana saves a document of the circle, or uploads to one.
+#[tokio::test]
+async fn leaving_a_circle_and_saving_wait_for_each_other_only_when_needed() -> Result<()> {
+    const LEAVE: &str = "DELETE FROM context.circle_members
+         WHERE circle = 'trip' AND user_id = context.acting_user_id()";
+    const SAVE: &str = "SELECT context.save_record(id, revision, NULL, NULL, p_body => 'New')
+         FROM context.records WHERE title = 'Of Ana'";
+    const ATTACH: &str = "SELECT context.add_record('file', 'trip', 'scan.pdf', p_mime => 'application/pdf',
+             p_checksum => repeat('a', 64), p_attach_to => id)
+         FROM context.records WHERE title = 'Also of Ben'";
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let ben = db.create_user("ben").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("INSERT INTO context.circles (name) VALUES ('trip')")
+            .await?;
+        sqlx::query(
+            "INSERT INTO context.circle_members (circle, user_id, role) VALUES ('trip', $1, 'write')",
+        )
+        .bind(ben)
+        .execute(&mut *tx)
+        .await?;
+        tx.execute("SELECT context.add_record('document', 'trip', 'Of Ana')")
+            .await?;
+        tx.commit().await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ben).await?;
+        tx.execute("SELECT context.add_record('document', 'trip', 'Of Ben')")
+            .await?;
+        tx.execute("SELECT context.add_record('document', 'trip', 'Also of Ben')")
+            .await?;
+        tx.commit().await?;
+
+        // Leaving does not touch the document of Ana, so it does not wait for her open save.
+        let mut save = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        save.execute(SAVE).await?;
+        let mut leave = begin_role_tx(&db.admin, "myctx_user", ben).await?;
+        tokio::time::timeout(Duration::from_secs(10), leave.execute(LEAVE))
+            .await
+            .context("leaving waited for a document that stays")??;
+        leave.rollback().await?;
+        save.rollback().await?;
+
+        // It waits for the first one that goes home. An upload to the second one must not hold that document
+        // while it waits for the circle.
+        let mut save = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        save.execute(
+            "SELECT context.save_record(id, revision, NULL, NULL, p_body => 'New')
+             FROM context.records WHERE title = 'Of Ben'",
+        )
+        .await?;
+        let mut leave = begin_role_tx(&db.admin, "myctx_user", ben).await?;
+        let mut attach = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (saved, left, attached) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    // The upload starts only now, and both wait.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    save.commit().await
+                },
+                async {
+                    leave.execute(LEAVE).await?;
+                    leave.commit().await
+                },
+                async {
+                    until_blocked(&db.admin).await?;
+                    attach.execute(ATTACH).await
+                }
+            )
+        })
+        .await
+        .context("leaving and uploading wait for each other")?;
+        saved?;
+        left?;
+        // Ben took his documents with him, so there is nothing left to attach to.
+        let error = attached.err().context("attached to a document that has left")?;
+        anyhow::ensure!(
+            error.as_database_error().and_then(|e| e.code()).as_deref() == Some("42501"),
+            "unexpected refusal: {error}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+// Someone who gets a file sees the version of that moment. The one that was replaced meanwhile stays hidden.
+#[tokio::test]
+async fn a_share_waits_for_an_open_replacement() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let ben = db.create_user("ben").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("SELECT context.add_blob(repeat(d, 64), 4, 'blob:sha256/' || repeat(d, 64)) FROM unnest(ARRAY['a', 'b']) d")
+            .await?;
+        let file: Uuid = sqlx::query_scalar(
+            "SELECT context.add_record('file', 'ana', 'pin.txt', p_mime => 'text/plain', p_checksum => repeat('a', 64))",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        let mut replace = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        sqlx::query(
+            "SELECT context.replace_file(id, revision, 'text/plain', repeat('b', 64))
+             FROM context.records WHERE id = $1",
+        )
+        .bind(file)
+        .execute(&mut *replace)
+        .await?;
+        let mut share = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (replaced, shared) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                commit_once_blocked(&db.admin, replace),
+                async {
+                    sqlx::query(
+                        "INSERT INTO context.record_members (record_id, user_id, role) VALUES ($1, $2, 'read')",
+                    )
+                    .bind(file)
+                    .bind(ben)
+                    .execute(&mut *share)
+                    .await?;
+                    share.commit().await
+                }
+            )
+        })
+        .await
+        .context("the share never waited for the replacement")?;
+        replaced?;
+        shared?;
+
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ben).await?;
+        let versions: Vec<i32> =
+            sqlx::query_scalar("SELECT version FROM context.record_versions WHERE record_id = $1")
+                .bind(file)
+                .fetch_all(&mut *tx)
+                .await?;
+        assert_eq!(versions, [2]);
+        Ok(())
+    })
+    .await
+}
+
 async fn apply(conn: &mut PgConnection, m: &Migration) -> sqlx::Result<()> {
     let mut tx = conn.begin().await?;
     tx.execute(sqlx::AssertSqlSafe(m.sql.as_ref())).await?;
