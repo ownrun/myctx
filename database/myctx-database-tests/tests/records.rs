@@ -169,10 +169,19 @@ async fn an_upgrade_without_the_values_of_the_fields_changes_nothing() -> Result
         assert_eq!(differences(db, "old", "again").await?, [""; 0]);
 
         db.admin
-            .execute("UPDATE context.documents SET body = repeat('long ', 50000) WHERE id = test.d(1)")
+            .execute(
+                "UPDATE context.documents SET body = repeat('long ', 50000) WHERE id = test.d(1)",
+            )
             .await?;
-        let error = format!("{:#}", upgrade(db).await.err().context("the upgrade must fail")?);
-        assert!(error.contains("d0000000-0000-7000-8000-000000000001 has no room for its secret fields"), "{error}");
+        let error = format!(
+            "{:#}",
+            upgrade(db).await.err().context("the upgrade must fail")?
+        );
+        assert!(
+            error
+                .contains("d0000000-0000-7000-8000-000000000001 has no room for its secret fields"),
+            "{error}"
+        );
         Ok(())
     })
     .await

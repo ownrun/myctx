@@ -3,8 +3,8 @@ use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     AGENT_1, ALICE_USER_UUID, DEFAULT_TIMESTAMP, agent_view, api_error, approval_view,
     approvals_response, content_file_view, document_detail, document_summary,
-    empty_documents_response, empty_overview, file_detail, open_question, question_view, record_ref,
-    sensitive_document, signed_in_me, trash_entry, trash_response,
+    empty_documents_response, empty_overview, file_detail, open_question, question_view,
+    record_ref, sensitive_document, signed_in_me, trash_entry, trash_response,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{QuestionUuid, RecordKind, RecordLevel, RecordUuid, Username};

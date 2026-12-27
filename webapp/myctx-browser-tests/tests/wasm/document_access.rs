@@ -6,8 +6,7 @@ use myctx_browser_tests::fixtures::{
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
-    AclRole, AgentId, AgentName, RecordLevel, RecordPrefix, RecordUuid, SpaceName,
-    Username,
+    AclRole, AgentId, AgentName, RecordLevel, RecordPrefix, RecordUuid, SpaceName, Username,
 };
 use myctx_wire::circles::{
     CirclesListResponse, DocumentAclMutationResponse, MoveDocumentSpaceResponse,
