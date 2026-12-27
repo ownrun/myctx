@@ -1,0 +1,23 @@
+[package]
+name = "myctx-e2e-tests"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+publish = false
+description = "Tests that use the published image over MCP, as an agent does"
+
+[dependencies]
+anyhow = { workspace = true }
+reqwest = { workspace = true }
+rmcp = { workspace = true, features = ["auth", "transport-streamable-http-client-reqwest"] }
+serde_json = { workspace = true }
+spow = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+rstest = { workspace = true }
+
+[lints]
+workspace = true

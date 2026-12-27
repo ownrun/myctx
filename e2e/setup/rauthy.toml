@@ -1,0 +1,46 @@
+[server]
+listen_address = "0.0.0.0"
+port_http = 18085
+scheme = "http"
+pub_url = "localhost:18085"
+proxy_mode = false
+
+[access]
+# The tests use plain HTTP.
+cookie_mode = "danger-insecure"
+
+[database]
+hiqlite = true
+
+[cluster]
+node_id = 1
+nodes = ["1 localhost:8100 localhost:8200"]
+data_dir = "/app/data"
+insecure_cookie = true
+
+[bootstrap]
+bootstrap_dir = "/app/bootstrap"
+admin_email = "admin@example.com"
+
+[webauthn]
+rp_id = "localhost"
+rp_origin = "http://localhost:18085"
+
+# Agents register themselves.
+[dynamic_clients]
+enable = true
+allowed_scopes = [
+  "openid",
+  "email",
+  "groups",
+  "offline_access",
+  "context:read",
+  "context:write",
+  "vault:read",
+  "vault:write",
+  "sharing:write",
+]
+default_scopes = ["openid", "email", "groups"]
+allowed_resources = ["http://localhost:18090/mcp"]
+# Every test registers a new agent.
+rate_limit_reg = "0s"
