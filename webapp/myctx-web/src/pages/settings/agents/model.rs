@@ -15,31 +15,26 @@ pub(super) struct PendingForget {
     pub(super) label: String,
 }
 
-/// What the person can change in the limits of an agent.
+/// The selection of records, which the person edits and then saves.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct AgentLimits {
+pub(super) struct AgentSelection {
     pub(super) selected: bool,
-    pub(super) documents: RecordLevel,
-    pub(super) files: RecordLevel,
     pub(super) records: Vec<RecordUuid>,
     pub(super) circles: Vec<CircleName>,
 }
 
-impl AgentLimits {
+impl AgentSelection {
     pub(super) fn of(agent: &AgentView) -> Self {
         Self {
             selected: agent.selected,
-            documents: agent.documents,
-            files: agent.files,
             records: agent.records.clone(),
             circles: agent.circles.clone(),
         }
     }
 
-    /// Whether the other limits differ. The order of records and circles does not matter.
+    /// Whether the other selection differs. The order of records and circles does not matter.
     pub(super) fn differs(&self, other: &Self) -> bool {
-        (self.selected, self.documents, self.files)
-            != (other.selected, other.documents, other.files)
+        self.selected != other.selected
             || !same_items(&self.records, &other.records)
             || !same_items(&self.circles, &other.circles)
     }
@@ -55,7 +50,7 @@ fn same_items<T: PartialEq>(a: &[T], b: &[T]) -> bool {
 pub(super) struct AgentEditSnapshot {
     pub(super) agent_id: AgentId,
     pub(super) revision: i64,
-    pub(super) initial: AgentLimits,
+    pub(super) initial: AgentSelection,
 }
 
 pub(super) fn toggle_item<T: PartialEq>(list: &mut Vec<T>, item: T) {

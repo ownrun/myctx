@@ -12,7 +12,10 @@ use myctx_types::{
     QuestionUuid, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SessionUuid, Sha256Hex,
     SourceUuid, SpaceName, StoredOidcIssuer, UserId, Username, VersionUuid,
 };
-use myctx_wire::agents::{AgentView, OpenQuestionView, QuestionRecordView, QuestionView};
+use myctx_wire::agents::{
+    AgentApprovalView, AgentApprovalsResponse, AgentView, OpenQuestionView, QuestionRecordView,
+    QuestionView,
+};
 use myctx_wire::auth::{
     AuthInfoResponse, AuthProviderView, AuthProvidersResponse, MeResponse, UploadCapabilitiesView,
 };
@@ -550,6 +553,33 @@ pub fn open_question(question: &QuestionView) -> OpenQuestionView {
         records: i64::try_from(question.records.len()).unwrap_or(0),
         asked_at: question.asked_at,
         answer_until: question.answer_until,
+    }
+}
+
+/// An approval, or a denial, that ends in an hour.
+pub fn approval_view(
+    title: impl Into<String>,
+    kind: RecordKind,
+    level: RecordLevel,
+) -> Result<AgentApprovalView> {
+    Ok(AgentApprovalView {
+        record_id: RecordUuid::now_v7(),
+        kind,
+        title: title.into(),
+        space: SpaceName::try_new("alice").context("build fixture SpaceName")?,
+        sensitive: true,
+        level,
+        ends_at: Some(future_expiry(3_600)),
+        decided_at: DEFAULT_TIMESTAMP,
+        last_read_at: None,
+    })
+}
+
+pub fn approvals_response(approvals: Vec<AgentApprovalView>) -> AgentApprovalsResponse {
+    AgentApprovalsResponse {
+        total: i64::try_from(approvals.len()).unwrap_or(0),
+        approvals,
+        denied: Vec::new(),
     }
 }
 

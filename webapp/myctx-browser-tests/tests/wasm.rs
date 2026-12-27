@@ -1,3 +1,5 @@
+#[path = "wasm/assistants.rs"]
+mod assistants;
 #[path = "wasm/circles.rs"]
 mod circles;
 #[path = "wasm/command_palette.rs"]

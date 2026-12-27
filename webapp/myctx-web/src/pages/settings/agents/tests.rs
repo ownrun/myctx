@@ -107,22 +107,20 @@ fn access_to_a_record_is_the_least_of_level_role_and_scopes() -> anyhow::Result<
 }
 
 #[test]
-fn a_draft_of_the_limits_is_saved_only_over_what_the_person_saw() -> anyhow::Result<()> {
+fn a_draft_of_the_selection_is_saved_only_over_what_the_person_saw() -> anyhow::Result<()> {
     let agent = sample_agent(false)?;
-    let initial = AgentLimits::of(&agent);
-    let changed = |change: fn(&mut AgentLimits)| {
+    let initial = AgentSelection::of(&agent);
+    let changed = |change: fn(&mut AgentSelection)| {
         let mut draft = initial.clone();
         change(&mut draft);
         draft.differs(&initial)
     };
     assert!(!changed(|_| {}));
     assert!(changed(|d| d.selected = true));
-    assert!(changed(|d| d.documents = RecordLevel::Find));
-    assert!(changed(|d| d.files = RecordLevel::Edit));
     assert!(changed(|d| d.records = vec![RecordUuid::now_v7()]));
     let family = CircleName::try_new("family")?;
     let cabin = CircleName::try_new("cabin")?;
-    let with_circles = |circles: Vec<CircleName>| AgentLimits {
+    let with_circles = |circles: Vec<CircleName>| AgentSelection {
         circles,
         ..initial.clone()
     };

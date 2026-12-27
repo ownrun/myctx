@@ -1,5 +1,6 @@
 mod approvals;
 mod defaults;
+mod levels;
 mod model;
 #[cfg(test)]
 mod tests;
@@ -11,14 +12,15 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{AgentId, AgentName, AuthScope, CircleName, RecordUuid};
+use myctx_types::{AgentId, AgentName, CircleName, RecordUuid};
 use myctx_wire::agents::{
     AgentLimitsRequest, AgentRecordsQuery, AgentRecordsView, AgentView, InactiveAgentView,
-    OpenQuestionView, RecordKind, RecordLevel,
+    OpenQuestionView,
 };
 
-use self::approvals::AgentApprovalsList;
+use self::approvals::AgentApprovals;
 use self::defaults::NewAgentLimit;
+use self::levels::AgentLevels;
 use self::model::*;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::{AppOverlayState, ShellContext};
@@ -27,8 +29,8 @@ use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute, is_auth_redirect_
 use crate::ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, EmptyState, FlashError, FlushRadioRow, GenCounter,
     Icon, IconName, IconSize, InlineFilterInput, LoadingBox, QuietCheckbox, TimerSlot,
-    consume_spa_click, format_relative_future_ts, format_relative_past_ts, format_ts_iso,
-    record_level_label,
+    consume_spa_click, format_day_time_ts, format_relative_future_ts, format_relative_past_ts,
+    format_ts_iso,
 };
 
 #[component]
@@ -73,14 +75,10 @@ pub fn AgentsSettingsView(
     // Immutable edit snapshot (holds agent_id + revision; `Some` == editing mode).
     let (edit_snapshot, set_edit_snapshot) = signal(Option::<AgentEditSnapshot>::None);
     let (edit_selected_only, set_edit_selected_only) = signal(false);
-    let edit_document_level = RwSignal::new(RecordLevel::Read);
-    let edit_file_level = RwSignal::new(RecordLevel::Read);
     let (edit_records, set_edit_records) = signal(Vec::<RecordUuid>::new());
     let (edit_circles, set_edit_circles) = signal(Vec::<CircleName>::new());
-    let edited_limits = move || AgentLimits {
+    let edited_selection = move || AgentSelection {
         selected: edit_selected_only.get(),
-        documents: edit_document_level.get(),
-        files: edit_file_level.get(),
         records: edit_records.get(),
         circles: edit_circles.get(),
     };
@@ -89,6 +87,7 @@ pub fn AgentsSettingsView(
     let (rename_initial, set_rename_initial) = signal(String::new());
     let (rename_value, set_rename_value) = signal(String::new());
     let (saving, set_saving) = signal(false);
+    let (refreshes, set_refreshes) = signal(0u32);
     let (action_error, set_action_error) = signal(Option::<String>::None);
     let (confirm_forget, set_confirm_forget) = signal(Option::<PendingForget>::None);
 
@@ -102,7 +101,7 @@ pub fn AgentsSettingsView(
     Effect::new(move || {
         let edit_dirty = edit_snapshot
             .get()
-            .is_some_and(|snap| edited_limits().differs(&snap.initial));
+            .is_some_and(|snap| edited_selection().differs(&snap.initial));
         let rename_dirty =
             renaming.get() && rename_value.get().trim() != rename_initial.get().trim();
         let _ = on_unsaved.try_run(edit_dirty || rename_dirty);
@@ -197,6 +196,7 @@ pub fn AgentsSettingsView(
         };
         reset_browse();
         set_edit_snapshot.set(None);
+        set_refreshes.update(|n| *n += 1);
         set_loading.set(true);
         set_renaming.set(false);
         set_action_error.set(None);
@@ -446,12 +446,15 @@ pub fn AgentsSettingsView(
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        let limits = untrack(edited_limits);
+        let Some(agent) = current_agent else {
+            return;
+        };
+        let limits = untrack(edited_selection);
         let req = AgentLimitsRequest {
             revision,
             selected: limits.selected,
-            documents: limits.documents,
-            files: limits.files,
+            documents: agent.documents,
+            files: agent.files,
             records: if limits.selected {
                 limits.records
             } else {
@@ -580,6 +583,81 @@ pub fn AgentsSettingsView(
                 .collect::<Vec<_>>()
         })
     });
+
+    let detail_id = Memo::new(move |_| {
+        selected_agent_id
+            .get()
+            .filter(|id| agents.with(|list| list.iter().any(|a| &a.id == id)))
+    });
+    let approvals_page = Memo::new(move |_| route.get().approvals);
+    let agent_header = move |agent: AgentView| {
+        let shared = agent.client == "external-as";
+        let connected = is_agent_connected(&agent, now_ms.get());
+        let initial_name = agent.name.clone();
+        view! {
+            <div class="row">
+                <h1><bdi>{display_agent_name(&agent)}</bdi></h1>
+                {move || (!shared && !editing.get() && !renaming.get()).then(|| {
+                    let initial_name = initial_name.clone();
+                    view! {
+                        <button
+                            type="button"
+                            class="btn btn-ghost"
+                            disabled=move || loading.get() || saving.get()
+                            on:click=move |_| {
+                                set_rename_initial.set(initial_name.clone());
+                                set_rename_value.set(initial_name.clone());
+                                set_renaming.set(true);
+                            }
+                        >
+                            "Rename"
+                        </button>
+                    }
+                })}
+            </div>
+
+            {move || renaming.get().then(|| {
+                view! {
+                    <form class="row" on:submit=on_rename_submit>
+                        <input
+                            type="text"
+                            aria-label="Agent name"
+                            maxlength="80"
+                            disabled=move || saving.get()
+                            prop:value=move || rename_value.get()
+                            on:input=move |ev| set_rename_value.set(event_target_value(&ev))
+                        />
+                        <button
+                            type="submit"
+                            class="btn"
+                            disabled=move || saving.get() || rename_value.get().trim().is_empty()
+                        >
+                            "Save name"
+                        </button>
+                        <button
+                            type="button"
+                            class="btn"
+                            disabled=move || saving.get()
+                            on:click=move |_| {
+                                set_renaming.set(false);
+                                set_action_error.set(None);
+                                let _ = on_unsaved.try_run(false);
+                            }
+                        >
+                            "Cancel"
+                        </button>
+                    </form>
+                }
+            })}
+
+            <p title=format_ts_iso(agent.seen)>
+                {(!connected).then(|| view! { <strong>"Disconnected"</strong>". " })}
+                {format!("Last used {}", format_day_time_ts(agent.seen))}
+                {(!connected).then_some(". Limits apply on reconnect.")}
+                {shared.then_some(". Applies to all unidentified apps.")}
+            </p>
+        }
+    };
 
     view! {
         <>
@@ -712,7 +790,7 @@ pub fn AgentsSettingsView(
                     let open = if selected_agent_id.get().is_none() { questions.get() } else { Vec::new() };
                     (!open.is_empty()).then(|| view! {
                         <h2>"Questions"</h2>
-                        <ul class="agent-questions">
+                        <ul class="approval-list agent-questions">
                             {open.into_iter().map(|question| {
                                 let route = ConsoleRoute::Question { id: question.id };
                                 let count = question.records;
@@ -727,7 +805,7 @@ pub fn AgentsSettingsView(
                                             }
                                         >
                                             <bdi>{question.agent_name}</bdi>
-                                            {format!(" asks about {count} {}", if count == 1 { "record" } else { "records" })}
+                                            {format!(" asks for {count} {}", if count == 1 { "record" } else { "records" })}
                                         </a>
                                         " "
                                         <small>{format_relative_past_ts(question.asked_at)}</small>
@@ -760,6 +838,62 @@ pub fn AgentsSettingsView(
                     />
                 })}
 
+                {move || detail_id.get().map(|agent_id| {
+                    let api = api_store.try_get_value()?;
+                    let name_id = agent_id.clone();
+                    let agent_name = Signal::derive(move || {
+                        agents.with(|list| {
+                            list.iter().find(|a| a.id == name_id).map(display_agent_name).unwrap_or_default()
+                        })
+                    });
+                    let all = approvals_page.get();
+                    let approvals = view! {
+                        <AgentApprovals
+                            api=api.clone()
+                            agent_id=agent_id.clone()
+                            agent_name
+                            all
+                            refresh=refreshes.into()
+                            on_navigate
+                            on_auth_err=Callback::new(on_auth_err)
+                        />
+                    };
+                    if all {
+                        return Some(approvals.into_any());
+                    }
+                    let header_id = agent_id.clone();
+                    Some(view! {
+                        {move || agents
+                            .with(|list| list.iter().find(|a| a.id == header_id).cloned())
+                            .map(agent_header)}
+                        <AgentLevels
+                            api
+                            agent_id
+                            agents
+                            set_agents
+                            sources_enabled
+                            now_ms
+                            saving
+                            set_saving
+                            disabled=Signal::derive(move || editing.get() || loading.get())
+                            on_saved=Callback::new(move |()| {
+                                let _ = on_flash.try_run(FlashMessage::ok("Agent access updated."));
+                            })
+                            on_failed=Callback::new(move |err: ApiClientError| {
+                                if is_auth_redirect_error(&err) {
+                                    on_auth_err(err);
+                                    return;
+                                }
+                                if err.ambiguous || err.status == 409 {
+                                    load_agents();
+                                }
+                                set_action_error.set(Some(err.message));
+                            })
+                        />
+                        {approvals}
+                    }.into_any())
+                })}
+
                 {move || {
                     let _ = connected_agent_ids.get();
                     let cur_now = now_ms.get_untracked();
@@ -781,96 +915,46 @@ pub fn AgentsSettingsView(
                             };
                         };
 
-                        if route.get().approvals {
-                            let api = api_store.try_get_value();
-                            return view! {
-                                <h1>{format!("Approvals of {}", display_agent_name(&agent))}</h1>
-                                {api.map(|api| view! {
-                                    <AgentApprovalsList
-                                        api
-                                        agent_id=agent.id.clone()
-                                        on_navigate
-                                        on_auth_err=Callback::new(on_auth_err)
-                                    />
-                                })}
-                            }.into_any();
+                        if approvals_page.get() {
+                            return ().into_any();
                         }
 
                         let connected = is_agent_connected(&agent, cur_now);
-                        let active_scopes = active_agent_scopes(&agent, cur_now);
                         let agent_id_edit = agent.id.clone();
                         let agent_id_search = agent.id.clone();
                         let agent_id_prev = agent.id.clone();
                         let agent_id_next = agent.id.clone();
                         let agent_id_cancel = agent.id.clone();
-                        let agent_name_init = agent.name.clone();
                         let agent_revision = agent.revision;
-                        let is_external_as = agent.client == "external-as";
-                        let can_rename = !is_external_as;
 
-                        let initial = AgentLimits::of(&agent);
-                        let approvals_route = SettingsRoute::agent_approvals(agent.id.clone());
+                        let initial = AgentSelection::of(&agent);
                         let agent_for_rows = agent.clone();
-                        let scopes_for_rows = active_scopes.clone();
-                        let empty_selection =
-                            agent.selected && agent.records.is_empty() && agent.circles.is_empty();
-                        let cap_label = |kind, level| {
-                            (!empty_selection)
-                                .then(|| allowed_level(kind, level, &active_scopes))
-                                .flatten()
-                                .map_or("No access", record_level_label)
-                        };
-                        let docs_cap_label = cap_label(RecordKind::Document, agent.documents);
-                        let files_cap_label = cap_label(RecordKind::File, agent.files);
-                        let sources_cap_label = (sources_enabled
-                            && active_scopes.contains(&AuthScope::SourcesRead))
-                        .then(|| {
-                            if active_scopes.contains(&AuthScope::SourcesWrite) {
-                                "Read and manage"
+                        let scopes_for_rows = active_agent_scopes(&agent, cur_now);
+                        let scope_summary_text =
+                            if agent.selected && agent.records.is_empty() && agent.circles.is_empty() {
+                                "Nothing. No document, file or circle is selected.".to_string()
+                            } else if agent.selected {
+                                if agent.circles.is_empty() {
+                                    "Selected documents and files only.".to_string()
+                                } else {
+                                    let cnames: Vec<&str> =
+                                        agent.circles.iter().map(CircleName::as_str).collect();
+                                    format!("Selected documents and files, and {}.", cnames.join(", "))
+                                }
                             } else {
-                                "Read"
-                            }
-                        });
-                        let scope_summary_text = if empty_selection {
-                            "No documents or files selected.".to_string()
-                        } else if agent.selected {
-                            if agent.circles.is_empty() {
-                                "Selected documents and files only.".to_string()
-                            } else {
-                                let cnames: Vec<&str> =
-                                    agent.circles.iter().map(CircleName::as_str).collect();
-                                format!("Selected documents and files, and {}.", cnames.join(", "))
-                            }
-                        } else {
-                            "All documents and files that you can access.".to_string()
-                        };
+                                "All documents and files that you can access.".to_string()
+                            };
                         let seen_rel = format_relative_past_ts(agent.seen);
                         let seen_raw = format_ts_iso(agent.seen);
 
                         return view! {
                             <>
                                 <div class="row">
-                                    <h1>{display_agent_name(&agent)}</h1>
-                                    {move || (!editing.get() && !renaming.get()).then(|| {
-                                        let initial_name = agent_name_init.clone();
+                                    <h2>"What it can reach"</h2>
+                                    {move || (!editing.get()).then(|| {
                                         let aid = agent_id_edit.clone();
                                         let limits = initial.clone();
                                         view! {
-                                            <>
-                                                {can_rename.then(|| view! {
-                                                    <button
-                                                        type="button"
-                                                        class="btn btn-ghost"
-                                                        disabled=move || loading.get() || saving.get()
-                                                        on:click=move |_| {
-                                                            set_rename_initial.set(initial_name.clone());
-                                                            set_rename_value.set(initial_name.clone());
-                                                            set_renaming.set(true);
-                                                        }
-                                                    >
-                                                        "Rename"
-                                                    </button>
-                                                })}
                                                 <button
                                                     type="button"
                                                     class="btn"
@@ -894,8 +978,6 @@ pub fn AgentsSettingsView(
                                                             initial: limits.clone(),
                                                         }));
                                                         set_edit_selected_only.set(limits.selected);
-                                                        edit_document_level.set(limits.documents);
-                                                        edit_file_level.set(limits.files);
                                                         set_edit_records.set(limits.records.clone());
                                                         set_edit_circles.set(limits.circles.clone());
                                                         reset_browse();
@@ -910,95 +992,9 @@ pub fn AgentsSettingsView(
                                                 >
                                                     "Edit access"
                                                 </button>
-                                            </>
                                         }
                                     })}
                                 </div>
-
-                                {move || renaming.get().then(|| {
-                                    view! {
-                                        <form class="row" on:submit=on_rename_submit>
-                                            <input
-                                                type="text"
-                                                aria-label="Agent name"
-                                                maxlength="80"
-                                                disabled=move || saving.get()
-                                                prop:value=move || rename_value.get()
-                                                on:input=move |ev| set_rename_value.set(event_target_value(&ev))
-                                            />
-                                            <button
-                                                type="submit"
-                                                class="btn"
-                                                disabled=move || saving.get() || rename_value.get().trim().is_empty()
-                                            >
-                                                "Save name"
-                                            </button>
-                                            <button
-                                                type="button"
-                                                class="btn"
-                                                disabled=move || saving.get()
-                                                on:click=move |_| {
-                                                    set_renaming.set(false);
-                                                    set_action_error.set(None);
-                                                    let _ = on_unsaved.try_run(false);
-                                                }
-                                            >
-                                                "Cancel"
-                                            </button>
-                                        </form>
-                                    }
-                                })}
-
-                                {move || if is_external_as {
-                                    view! {
-                                        <p>"Applies to all unidentified apps."</p>
-                                    }.into_any()
-                                } else if editing.get() {
-                                    view! {
-                                        <p>"Applies across all your devices."</p>
-                                    }.into_any()
-                                } else {
-                                    ().into_any()
-                                }}
-
-                                <details class="agent-details">
-                                    <summary>
-                                        <span class="agent-details-chevron" aria-hidden="true">
-                                            <Icon name=IconName::Chevron size=IconSize::Sm />
-                                        </span>
-                                        <span>"Sign-in and permissions"</span>
-                                    </summary>
-                                    <div class="agent-details-body">
-                                    <p>{format!("{} / {}", agent.issuer, agent.client)}</p>
-                                    <p title=seen_raw>
-                                        {format!("Last seen {seen_rel}. Based on active tokens until expiry.")}
-                                    </p>
-                                    {agent
-                                        .tokens
-                                        .iter()
-                                        .filter(|t| (t.until.as_millisecond() as f64) > cur_now)
-                                        .map(|tok| {
-                                            let scope_line = if tok.scopes.is_empty() {
-                                                "No permissions".to_string()
-                                            } else {
-                                                tok.scopes
-                                                    .iter()
-                                                    .map(|s| s.as_str())
-                                                    .collect::<Vec<_>>()
-                                                    .join(", ")
-                                            };
-                                            let exp_rel = format_relative_future_ts(tok.until);
-                                            let exp_raw = format_ts_iso(tok.until);
-                                            view! {
-                                                <p>
-                                                    <code>{scope_line}</code>
-                                                    <small title=exp_raw>{format!("Expires {exp_rel}")}</small>
-                                                </p>
-                                            }
-                                        })
-                                        .collect_view()}
-                                    </div>
-                                </details>
 
                                 {move || if editing.get() {
                                     let aid_cancel = agent_id_cancel.clone();
@@ -1032,7 +1028,8 @@ pub fn AgentsSettingsView(
                                             {move || edit_selected_only.get().then(|| {
                                                 view! {
                                                     <>
-                                                        <p>"Includes what is shared with these circles later. Cannot create, share, or use connectors."</p>
+                                                        <p>"It also gets what is shared with these circles later. It cannot create documents, share, or use connectors."</p>
+                                                        <p>"Files of a selected document are not included. Select them too."</p>
                                                         <div class="row">
                                                             {available_circles.clone().into_iter().map(|cname| {
                                                                 let c_check = cname.clone();
@@ -1077,10 +1074,6 @@ pub fn AgentsSettingsView(
                                                 }
                                             })}
 
-                                            <LevelChoice label="Documents" level=edit_document_level disabled=saving />
-                                            <LevelChoice label="Files" level=edit_file_level disabled=saving />
-                                            <small>"It asks you first for more, and to read anything sensitive."</small>
-
                                             <div class="row actions">
                                                 <button
                                                     type="button"
@@ -1122,60 +1115,7 @@ pub fn AgentsSettingsView(
                                         </fieldset>
                                     }.into_any()
                                 } else {
-                                    let seen_r = seen_rel.clone();
-                                    let scope_txt = scope_summary_text.clone();
-                                    view! {
-                                        <>
-                                            {if !connected {
-                                                view! {
-                                                    <>
-                                                        <p>
-                                                            <strong>"Disconnected"</strong>
-                                                            {format!(" \u{00B7} Last seen {seen_r}")}
-                                                        </p>
-                                                        <p>"Limits apply on reconnect."</p>
-                                                    </>
-                                                }.into_any()
-                                            } else {
-                                                view! {
-                                                    <>
-                                                        <div class="summary">
-                                                            <div>
-                                                                "Documents"
-                                                                <strong>{docs_cap_label}</strong>
-                                                            </div>
-                                                            <div>
-                                                                "Files"
-                                                                <strong>{files_cap_label}</strong>
-                                                            </div>
-                                                            {sources_cap_label.map(|lbl| view! {
-                                                                <div>
-                                                                    "Sources"
-                                                                    <strong>{lbl}</strong>
-                                                                </div>
-                                                            })}
-                                                        </div>
-                                                    </>
-                                                }.into_any()
-                                            }}
-                                            <p>{scope_txt}</p>
-                                            <p>
-                                                <a
-                                                    href=ConsoleRoute::Settings(approvals_route.clone()).to_href()
-                                                    on:click={
-                                                        let approvals_route = approvals_route.clone();
-                                                        move |ev: ev::MouseEvent| {
-                                                            if consume_spa_click(&ev) {
-                                                                let _ = on_select_route.try_run(approvals_route.clone());
-                                                            }
-                                                        }
-                                                    }
-                                                >
-                                                    "All approvals"
-                                                </a>
-                                            </p>
-                                        </>
-                                    }.into_any()
+                                    view! { <p>{scope_summary_text.clone()}</p> }.into_any()
                                 }}
 
                                 {move || {
@@ -1222,9 +1162,6 @@ pub fn AgentsSettingsView(
                                     });
                                     view! {
                                         <>
-                                            <h2>
-                                                {move || if editing.get() { "Select documents and files" } else { "Documents and files in scope" }}
-                                            </h2>
                                             {show_section.then(|| view! {
                                                 <form
                                                     class="row"
@@ -1318,11 +1255,12 @@ pub fn AgentsSettingsView(
                                                                         });
                                                                         let record_route = ConsoleRoute::record(doc_id, row.kind);
                                                                         let doc_href = record_route.to_href();
-                                                                        let space_sub = if row_archived {
-                                                                            format!("{} / Archived", row.space)
-                                                                        } else {
-                                                                            row.space.as_str().to_string()
-                                                                        };
+                                                                        let space_sub = format!(
+                                                                            "{}{}{}",
+                                                                            row.space,
+                                                                            if row.sensitive { " / Sensitive" } else { "" },
+                                                                            if row_archived { " / Archived" } else { "" },
+                                                                        );
                                                                         view! {
                                                                             <tr>
                                                                                 <td>
@@ -1469,6 +1407,44 @@ pub fn AgentsSettingsView(
                                         </>
                                     }.into_any()
                                 }}
+                                <details class="agent-details">
+                                    <summary>
+                                        <span class="agent-details-chevron" aria-hidden="true">
+                                            <Icon name=IconName::Chevron size=IconSize::Sm />
+                                        </span>
+                                        <span>"Sign-in and permissions"</span>
+                                    </summary>
+                                    <div class="agent-details-body">
+                                    <p>{format!("{} / {}", agent.issuer, agent.client)}</p>
+                                    <p title=seen_raw>
+                                        {format!("Last seen {seen_rel}. Based on active tokens until expiry.")}
+                                    </p>
+                                    {agent
+                                        .tokens
+                                        .iter()
+                                        .filter(|t| (t.until.as_millisecond() as f64) > cur_now)
+                                        .map(|tok| {
+                                            let scope_line = if tok.scopes.is_empty() {
+                                                "No permissions".to_string()
+                                            } else {
+                                                tok.scopes
+                                                    .iter()
+                                                    .map(|s| s.as_str())
+                                                    .collect::<Vec<_>>()
+                                                    .join(", ")
+                                            };
+                                            let exp_rel = format_relative_future_ts(tok.until);
+                                            let exp_raw = format_ts_iso(tok.until);
+                                            view! {
+                                                <p>
+                                                    <code>{scope_line}</code>
+                                                    <small title=exp_raw>{format!("Expires {exp_rel}")}</small>
+                                                </p>
+                                            }
+                                        })
+                                        .collect_view()}
+                                    </div>
+                                </details>
                             </>
                         }.into_any();
                     }
@@ -1668,30 +1644,5 @@ pub fn AgentsSettingsView(
 }
 
 fn visible_docs_is_empty_note(has_more: bool, is_empty: bool) -> impl IntoView {
-    (!has_more && is_empty).then(|| view! { <EmptyState title="No matching documents." /> })
-}
-
-/// Find, Read or Edit for all ordinary documents or files.
-#[component]
-fn LevelChoice(
-    label: &'static str,
-    level: RwSignal<RecordLevel>,
-    #[prop(into)] disabled: Signal<bool>,
-) -> impl IntoView {
-    view! {
-        <p>{label}</p>
-        <div class="flush-list" role="radiogroup" aria-label=label>
-            {RecordLevel::VARIANTS.iter().copied().map(|choice| view! {
-                <label class="u-contents">
-                    <FlushRadioRow
-                        selected=Signal::derive(move || level.get() == choice)
-                        disabled=disabled
-                        on_select=Callback::new(move |()| level.set(choice))
-                    >
-                        {record_level_label(choice)}
-                    </FlushRadioRow>
-                </label>
-            }).collect_view()}
-        </div>
-    }
+    (!has_more && is_empty).then(|| view! { <EmptyState title="No matching documents or files." /> })
 }

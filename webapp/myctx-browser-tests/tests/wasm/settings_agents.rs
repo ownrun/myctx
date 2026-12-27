@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    AGENT_1, AGENT_2, api_error, empty_overview, future_expiry, signed_in_me, signed_in_me_builder,
+    AGENT_1, AGENT_2, api_error, approvals_response, empty_overview, future_expiry, signed_in_me, signed_in_me_builder,
     utc_ts,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
@@ -164,6 +164,9 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
     })
     .await?;
 
+    page.route_json("**/api/agents/*/approvals*", approvals_response(Vec::new()))
+        .await?;
+
     Ok(AgentLimitsRoutes {
         family_circle,
         saved_payload,
@@ -265,6 +268,9 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
         }
     })
     .await?;
+
+    page.route_json("**/api/agents/*/approvals*", approvals_response(Vec::new()))
+        .await?;
 
     Ok(TwoAgentsRoutes {
         release_stalled_browse,
@@ -458,7 +464,7 @@ async fn settings_agents_tab_clears_browse_loading_on_disconnected_switch_and_di
 }
 
 #[tokio::test]
-async fn settings_agents_tab_renders_capability_summary_and_connected_sources_notice() -> Result<()>
+async fn settings_agents_tab_shows_what_the_sign_in_leaves_of_a_level_and_connectors() -> Result<()>
 {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
@@ -480,7 +486,7 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
             seen: utc_ts(2026, 12, 20, 12, 0, 0),
             revision: 1,
             selected: false,
-            files: RecordLevel::Read,
+            files: RecordLevel::Edit,
             documents: RecordLevel::Edit,
             records: Vec::new(),
             circles: Vec::new(),
@@ -511,16 +517,20 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     )
     .await?;
 
-    // Read-only capability summary includes Sources when sources:read is active.
+    page.route_json("**/api/agents/*/approvals*", approvals_response(Vec::new()))
+        .await?;
+
+    // The person allows everything here, and the page says what the sign-in leaves of it.
     page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
         .await?;
-    let summary = page.locator(".agents .summary");
-    summary
-        .get_by_text(NameMatch::contains("Sources"))
+    let levels = page.locator(".agent-levels");
+    levels
+        .get_by_text(NameMatch::contains("Connectors"))
         .wait_for()
         .await?;
-    let text = summary.inner_text().await?;
-    assert!(text.contains("Edit") && text.contains("Read"), "{text}");
+    let text = levels.inner_text().await?;
+    assert_eq!(text.matches("Its sign-in allows only: Read.").count(), 1, "{text}");
+    assert!(text.contains("Only find. It always asks for more"), "{text}");
 
     page.close().await
 }

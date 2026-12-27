@@ -1,17 +1,15 @@
 //! The pages for files, the trash, what others share, questions and approvals, and old links to them.
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    AGENT_1, ALICE_USER_UUID, DEFAULT_TIMESTAMP, agent_view, api_error, content_file_view,
+    AGENT_1, ALICE_USER_UUID, DEFAULT_TIMESTAMP, agent_view, api_error, approval_view,
+    approvals_response, content_file_view,
     document_detail, document_summary, empty_documents_response, empty_overview,
     empty_relations_response, file_detail, open_question, question_view, record_ref,
     sensitive_document, signed_in_me, trash_entry, trash_response,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_types::{QuestionUuid, RecordKind, RecordLevel, RecordUuid, SpaceName, Username};
-use myctx_wire::agents::{
-    AgentApprovalView, AgentApprovalsResponse, AgentRecordsView, InactiveAgentView,
-    NewAgentDefaults,
-};
+use myctx_types::{QuestionUuid, RecordKind, RecordLevel, RecordUuid, Username};
+use myctx_wire::agents::{AgentRecordsView, InactiveAgentView, NewAgentDefaults};
 use myctx_wire::content::SharedRecordsResponse;
 use serde_json::json;
 
@@ -162,21 +160,11 @@ async fn the_agents_page_leads_to_questions_and_approvals() -> Result<()> {
     .await?;
     page.route_json(
         format!("**/api/agents/{AGENT_1}/approvals*"),
-        AgentApprovalsResponse {
-            approvals: vec![AgentApprovalView {
-                record_id: RecordUuid::now_v7(),
-                kind: RecordKind::Document,
-                title: "Alarm code".to_string(),
-                space: SpaceName::try_new("alice")?,
-                sensitive: true,
-                level: RecordLevel::Read,
-                ends_at: None,
-                decided_at: DEFAULT_TIMESTAMP,
-                last_read_at: None,
-            }],
-            total: 1,
-            denied: Vec::new(),
-        },
+        approvals_response(vec![approval_view(
+            "Alarm code",
+            RecordKind::Document,
+            RecordLevel::Read,
+        )?]),
     )
     .await?;
     page.route_json("**/api/questions", vec![open_question(&question)])
@@ -193,21 +181,16 @@ async fn the_agents_page_leads_to_questions_and_approvals() -> Result<()> {
         .first()
         .click()
         .await?;
-    page.get_by_text("Research Bot asks for access")
+    page.get_by_role("heading", Some(NameMatch::contains("Research Bot asks for 3 records")))
         .wait_for()
         .await?;
-    page.get_by_text("To compare the insurance of the house.")
-        .wait_for()
+    page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
         .await?;
-    page.get_by_role("link", Some(NameMatch::contains("policy.pdf")))
-        .wait_for()
-        .await?;
-
-    page.get_by_role("link", Some(NameMatch::contains("Access of this agent")))
+    page.get_by_role("link", Some(NameMatch::contains("is allowed to open (1)")))
         .click()
         .await?;
-    page.get_by_role("link", Some(NameMatch::contains("All approvals")))
-        .click()
+    page.get_by_role("heading", Some(NameMatch::contains("What Research Bot is allowed to open")))
+        .wait_for()
         .await?;
     page.get_by_role("link", Some(NameMatch::contains("Alarm code")))
         .wait_for()
