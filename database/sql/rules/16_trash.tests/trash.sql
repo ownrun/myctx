@@ -31,7 +31,7 @@ DECLARE
   aid text := repeat('a', 64);
   all_scopes text := 'context:read,context:write,vault:read,vault:write,sharing:write';
   key text := 'paperless:0123456789abcdef0123456789abcdef:7';
-  doc uuid; file uuid; first uuid; replacement uuid; link bytea; caller record; item record;
+  doc uuid; file uuid; first uuid; replacement uuid; elsewhere uuid; link bytea; caller record; item record;
   gone_on timestamptz; n bigint; rev integer;
 BEGIN
   INSERT INTO context.agents (user_id, agent_id, default_name) VALUES (mom, aid, 'Helper');
@@ -159,6 +159,20 @@ BEGIN
   PERFORM pg_temp.act('t_mom');
   PERFORM context.move_to_trash(replacement, 2, 30), context.restore_from_trash(replacement);
   ASSERT (SELECT external_key = key FROM context.records WHERE id = replacement), 'the key is free';
+  -- An import finds its record in any space, so a record in another space takes the key too, unless it is archived.
+  PERFORM context.move_to_trash(replacement, (SELECT revision FROM context.records WHERE id = replacement), 30);
+  elsewhere := context.add_record('document', 't_mom', 'Elsewhere');
+  RESET ROLE;
+  UPDATE context.records SET external_key = key, archived_at = now() WHERE id = elsewhere;
+  SET LOCAL ROLE myctx_user;
+  PERFORM context.restore_from_trash(replacement);
+  ASSERT (SELECT external_key = key FROM context.records WHERE id = replacement), 'an archived record took the key';
+  PERFORM context.move_to_trash(replacement, (SELECT revision FROM context.records WHERE id = replacement), 30);
+  RESET ROLE;
+  UPDATE context.records SET archived_at = NULL WHERE id = elsewhere;
+  SET LOCAL ROLE myctx_user;
+  PERFORM context.restore_from_trash(replacement);
+  ASSERT (SELECT external_key IS NULL FROM context.records WHERE id = replacement), 'two records with one import key';
 
   -- After the last day nobody can restore it. The trash only counts it.
   PERFORM context.move_to_trash(doc, rev, 30);

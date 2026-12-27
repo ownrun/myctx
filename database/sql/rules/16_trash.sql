@@ -70,9 +70,15 @@ BEGIN
   PERFORM context._lock_in_trash(p_id, p_version);
   IF p_version IS NULL THEN
     BEGIN
-      UPDATE context.records SET deleted_at = NULL, purge_at = NULL WHERE id = p_id;
+      -- Another active record can have the import key now, also in another space. An import would take the one
+      -- that changed last, which is this one.
+      UPDATE context.records r SET deleted_at = NULL, purge_at = NULL, external_key = CASE WHEN NOT EXISTS (
+        SELECT FROM context.records o
+        WHERE o.external_key = r.external_key AND o.id <> r.id AND o.archived_at IS NULL AND o.deleted_at IS NULL
+      ) THEN r.external_key END
+      WHERE r.id = p_id;
     EXCEPTION WHEN unique_violation THEN
-      -- Another record has the import key now.
+      -- Somebody took it at this moment.
       UPDATE context.records SET deleted_at = NULL, purge_at = NULL, external_key = NULL WHERE id = p_id;
     END;
   ELSE
