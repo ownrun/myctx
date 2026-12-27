@@ -41,7 +41,8 @@ sandbox=(--network "container:$pg" --user 65532:65532 --read-only)
 # myctx BINARY DATABASE ARGUMENTS...
 myctx() {
   docker run --rm "${sandbox[@]}" -v "$1:/myctx:ro" \
-    -e "DATABASE_URL=postgresql://context:context@127.0.0.1/$2" "$debian" /myctx "${@:3}"
+    -e "DATABASE_URL=postgresql://context:context@127.0.0.1/$2" -e "MYCTX_SECRETS_KEY=${key:-}" \
+    "$debian" /myctx "${@:3}"
 }
 
 myctx "$old" installed roles-sql | sql installed
@@ -61,7 +62,14 @@ docker exec "$pg" pg_dump -U postgres -Fc installed | bash .github/release/resto
 for db in installed recovered; do
   echo "Upgrading the $db database"
   myctx "$binary" "$db" db setup-sql | sql "$db"
-  myctx "$binary" "$db" db migrate
+  # The release has secret fields. Without their key, the upgrade must refuse and change nothing.
+  if key='' myctx "$binary" "$db" db migrate; then
+    echo "The upgrade ignored secret fields that it cannot read" >&2
+    exit 1
+  fi
+  sql "$db" -v seed=false < .github/release/persistence.sql
+  # The public key of the demo, which encrypted the field in persistence.sql.
+  key=$(printf 'de%.0s' {1..32}) myctx "$binary" "$db" db migrate
   myctx "$binary" "$db" db check
   sql "$db" -v seed=false < .github/release/persistence.sql
 
