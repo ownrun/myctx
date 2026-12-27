@@ -747,7 +747,7 @@ pub async fn load_document_version_detail(
            title,
            substring(body FROM ($3::integer + 1) FOR $4::integer) AS body,
            char_length(body)::integer AS body_total_chars,
-           tags, mime_type, external_uri, size_bytes, checksum,
+           COALESCE(tags, '{}') AS tags, mime_type, external_uri, size_bytes, checksum,
            starts_on, ends_on,
            CASE WHEN ends_on IS NOT NULL
              THEN FLOOR(EXTRACT(EPOCH FROM (ends_on - now())) / 86400)::integer

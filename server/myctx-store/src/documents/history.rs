@@ -65,7 +65,7 @@ pub async fn list(
     document_id: RecordUuid,
 ) -> Result<Option<DocumentHistory>, AppError> {
     let current = sqlx::query(
-        "SELECT r.revision, v.version FROM context.records r
+        "SELECT r.revision, v.version, context.my_record_added_at(r.id) AS added_at FROM context.records r
          JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
          WHERE r.id = $1",
     )
@@ -90,7 +90,7 @@ pub async fn list(
            change_reason,
            COALESCE(changed_fields, '{}') AS changed_fields,
            title,
-           tags,
+           COALESCE(tags, '{}') AS tags,
            starts_on,
            ends_on,
            mime_type,
@@ -130,10 +130,11 @@ pub async fn list(
         })
         .collect::<Result<Vec<_>, AppError>>()?;
 
+    // A number above 1 is not enough. Numbers can have gaps, and the list has an end.
+    let added_at = current.opt_timestamp("added_at");
     let hidden_earlier_versions = versions
         .last()
-        .map(|v| v.version > 1)
-        .unwrap_or(current_version >= 1);
+        .is_some_and(|first| first.version > 1 && added_at >= Some(first.changed_at));
 
     Ok(Some(DocumentHistory {
         document_id,
