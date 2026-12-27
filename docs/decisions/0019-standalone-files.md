@@ -243,10 +243,10 @@ These are three different numbers. For example, `lease.pdf` was replaced once:
 ```mermaid
 flowchart LR
     accTitle: From an item to a chunk
-    accDescr: The file lease.pdf has two versions. Version 1 is replaced and has its own pages. Version 2 is current and has page 1, which is cut into two chunks, and page 2, which is one chunk. Search uses only the chunks of version 2.
+    accDescr: The file lease.pdf has two versions. Version 1 is replaced. It keeps its pages, but its chunks are deleted. Version 2 is current and has page 1, which is cut into two chunks, and page 2, which is one chunk. Search uses only the chunks of version 2.
     I(["File:<br>lease.pdf"]) --> V1["Version 1<br>replaced"]
     I --> V2["Version 2<br>current"]
-    V1 --> O["Its own pages<br>and chunks<br>(not searched)"]
+    V1 --> O["Its own pages,<br>no chunks,<br>not searched"]
     V2 --> P1["Page 1"]
     V2 --> P2["Page 2"]
     P1 --> C1["Chunk 1"]
@@ -271,10 +271,15 @@ flowchart LR
   version, and an old chunk cannot be taken for a new one.
 - **A chunk is a fixed number of characters**, and starts a little before the end of the one before
   it, so a sentence at the edge is not lost. The [indexer](../../server/myctx-store/src/embeddings/index.rs)
-  sets both sizes. The title goes to the model with each chunk. The row keeps only the positions
+  sets both sizes. For a document, the title goes to the model with each chunk. The row keeps only the positions
   and the vector, not the text.
 - Chunks are made from the text and can be made again at any time. Nobody edits them.
-- Search uses only the current version.
+- **Only the current version has chunks.** The save that makes a new version deletes the chunks of the
+  old one, and the worker makes new ones shortly after. Until then the item is found by its words,
+  but not by meaning.
+- If only tags or dates changed, the chunks move to the new version, and nothing is sent to the
+  model. A new name or description of a file replaces only its page 0.
+- An earlier version that is restored gets new chunks.
 - Long texts are cut like this already today. This stays, and becomes the same for every item. A result shows the page and the chunk that matched.
 - Sensitive items get vectors only from a model that runs on the same server, and assistants do not
   get matches from them.
