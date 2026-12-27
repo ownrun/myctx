@@ -3,11 +3,10 @@ use myctx_core::types::AuthUser;
 use myctx_types::{ExternalKey, SourceUuid};
 
 use super::{EmailImportStatus, SourceSyncEngine};
-use crate::crypto::{EndpointBinding, PaperlessEndpointBinding};
 use crate::paperless::PaperlessTestResult;
 use crate::store::{
-    self, AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditMeta, SourceChange,
-    SourceConfig, SourceKind, SourceOwner, SourceRecord, SyncMode,
+    self, AuditEvent, SourceAuditAction, SourceAuditMeta, SourceChange, SourceConfig, SourceKind,
+    SourceOwner, SourceRecord, SyncMode,
 };
 
 pub enum ConnectionTest {
@@ -29,60 +28,21 @@ impl SourceSyncEngine {
         change: SourceChange,
         audit: SourceAuditMeta<'_>,
     ) -> Result<(SourceRecord, String), AppError> {
-        let source_id = SourceUuid::now_v7();
-        let owner = auth.user_id.to_string();
-        let (encrypted, username) = match (&change.config, change.credentials) {
-            (SourceConfig::Imap(cfg), CredentialUpdate::Replace(creds)) => {
-                let binding = EndpointBinding {
-                    owner_role: &owner,
-                    source_id,
-                    host: &cfg.host,
-                    port: cfg.port,
-                    tls_mode: cfg.tls_mode,
-                };
-                (
-                    self.cipher.encrypt_for_endpoint(&binding, &creds)?,
-                    creds.username.clone(),
-                )
-            }
-            (SourceConfig::Paperless(cfg), CredentialUpdate::ReplacePaperless(creds)) => {
-                let binding = PaperlessEndpointBinding {
-                    owner_role: &owner,
-                    source_id,
-                    base_url: &cfg.base_url,
-                };
-                (
-                    self.cipher
-                        .encrypt_paperless_for_endpoint(&binding, &creds)?,
-                    String::new(),
-                )
-            }
-            _ => {
-                return Err(AppError::BadRequest(
-                    "New sources require credentials matching the connector kind.".into(),
-                ));
-            }
-        };
         let created = store::create_source_with_limit(
             &self.pools,
             &self.write_ctx(auth),
-            source_id,
+            &self.cipher,
             SourceOwner::from(auth),
             self.config.sources.max_sources_per_user,
-            SourceChange {
-                credentials: encrypted,
-                name: change.name,
-                config: change.config,
-                enabled: change.enabled,
-            },
+            change,
             SourceAuditMeta {
                 enc_key_id: Some(self.cipher.key_id()),
                 ..audit
             },
         )
         .await?;
-        self.after_save(&created);
-        Ok((created, username))
+        self.after_save(&created.0);
+        Ok(created)
     }
 
     pub async fn update_source(

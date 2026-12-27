@@ -8,6 +8,7 @@ pub mod security;
 mod state;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_support;
+pub mod text;
 pub mod upload;
 
 use std::collections::HashMap;
@@ -16,7 +17,7 @@ use std::time::Duration;
 
 pub use capability::{
     ApprovedDownload, DownloadCap, FileLinks, MintUploadRequest, UploadCap, UploadLinkTarget,
-    UploadState, generate_nonce_128,
+    UploadState,
 };
 pub use gc::{
     GC_GRACE_PERIOD, GcBlobsOptions, GcBlobsReport, GcStats, StoreGcReport,

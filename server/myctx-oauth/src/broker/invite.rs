@@ -2,7 +2,7 @@ use myctx_types::{AuthTransactionPurpose, TokenHash};
 
 use super::OAuthState;
 use super::repo::InviteSummary;
-use super::session::begin_oidc_browser_tx;
+use super::session::{SignInStart, begin_oidc_browser_tx};
 
 pub struct PendingInvite<'a> {
     state: &'a OAuthState,
@@ -54,7 +54,7 @@ impl PendingInvite<'_> {
             .map(|p| (p.config.id_str(), p.config.display_name.as_str()))
     }
 
-    pub async fn begin(self, requested: Option<&str>) -> Result<(String, String), InviteError> {
+    pub async fn begin(self, requested: Option<&str>) -> Result<SignInStart, InviteError> {
         let provider = match requested.map(str::trim).filter(|p| !p.is_empty()) {
             Some(id) => self
                 .state

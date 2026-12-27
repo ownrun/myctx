@@ -13,7 +13,7 @@ use myctx::admin_cli::users::{
 use myctx_core::db::TxContext;
 use myctx_sources::store::{SourceChange, SourceOwner, create_source_with_limit};
 use myctx_sources::{
-    EndpointBinding, ImapCredentials, ImapSourceConfig, ImapTlsMode, SourceAuditActor,
+    CredentialUpdate, ImapCredentials, ImapSourceConfig, ImapTlsMode, SourceAuditActor,
     SourceAuditMeta, SourceCipher, SourceConfig, SyncMode,
 };
 use myctx_test_support::fixtures::TestServer;
@@ -243,7 +243,6 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
 
     let raw_key = [7u8; 32];
     let cipher = SourceCipher::new(&raw_key)?;
-    let src_id = myctx_types::SourceUuid::now_v7();
     let imap_cfg = ImapSourceConfig {
         host: "imap.example.com".to_string(),
         port: 993,
@@ -261,22 +260,11 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         username: "dave@example.com".to_string(),
         password: "app-password-secret".to_string(),
     };
-    let aad_owner = src_uid.to_string();
-    let enc = cipher.encrypt_for_endpoint(
-        &EndpointBinding {
-            owner_role: &aad_owner,
-            source_id: src_id,
-            host: &imap_cfg.host,
-            port: imap_cfg.port,
-            tls_mode: imap_cfg.tls_mode,
-        },
-        &creds,
-    )?;
     let dave_old = myctx_types::Username::try_new("dave_old")?;
     create_source_with_limit(
         &env.pools,
         &console_ctx(env, src_uid),
-        src_id,
+        &cipher,
         SourceOwner {
             id: src_uid,
             username: &dave_old,
@@ -285,7 +273,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         SourceChange {
             name: myctx_types::SourceName::try_new("Personal IMAP")?,
             config: SourceConfig::Imap(imap_cfg),
-            credentials: enc,
+            credentials: CredentialUpdate::Replace(creds),
             enabled: true,
         },
         SourceAuditMeta {

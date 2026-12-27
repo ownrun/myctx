@@ -23,11 +23,11 @@ use myctx_wire::auth::{
 
 use super::sources::{SourceDefaultsView, invalidate_feed_cache, load_source_views};
 use crate::ConsoleState;
+use crate::cookies::AuthCookie;
 use crate::files::headers::verify_same_origin;
 use crate::http::ApiResult;
 use crate::http::ConsoleRouter;
 use crate::http::{api_error, api_json, api_reauth_error, redirect_found, redirect_with_err};
-use crate::http_util::extract_cookie;
 use crate::session::{Session, submitted_csrf_header, verify_csrf};
 
 pub fn router() -> ConsoleRouter {
@@ -153,7 +153,7 @@ fn parse_fresh_flag(raw: Option<&str>) -> bool {
 }
 
 fn attach_session_clear_headers(state: &ConsoleState, mut resp: Response) -> Response {
-    let clear_cookie = state.oauth.build_clear_web_session_cookie();
+    let clear_cookie = AuthCookie::WebSession.clear(&state.config);
     if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
@@ -201,8 +201,9 @@ async fn get_console_login(
     };
 
     match login_res {
-        Ok((url, set_cookie)) => {
-            let mut resp = redirect_found(&url);
+        Ok(start) => {
+            let mut resp = redirect_found(&start.authorize_url);
+            let set_cookie = AuthCookie::AuthTx.set(&state.config, &start.tx_token);
             if let Ok(val) = HeaderValue::from_str(&set_cookie) {
                 resp.headers_mut().append(header::SET_COOKIE, val);
             }
@@ -300,7 +301,7 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
     let sources_enabled = state.sources.is_some();
     let oidc_display_name = state.config.auth.default_provider().display_name.clone();
 
-    let session = match extract_cookie(&headers, state.oauth.web_session_cookie_name()) {
+    let session = match AuthCookie::WebSession.read(&state.config, &headers) {
         None => {
             return api_json(
                 StatusCode::OK,
@@ -387,7 +388,7 @@ async fn post_api_logout(State(state): State<Arc<ConsoleState>>, headers: Header
     }
 
     let mut logout_url: Option<String> = None;
-    if let Some(raw_token) = extract_cookie(&headers, state.oauth.web_session_cookie_name())
+    if let Some(raw_token) = AuthCookie::WebSession.read(&state.config, &headers)
         && let Ok(session) = state.oauth.verify_web_session(raw_token).await
     {
         if !verify_csrf(&session, submitted_csrf_header(&headers)) {

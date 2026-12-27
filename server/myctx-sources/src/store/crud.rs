@@ -14,9 +14,7 @@ use super::audit::{AuditEvent, SourceAuditAction, SourceAuditMeta, insert_audit_
 use super::types::{
     CredentialUpdate, ImapCursor, SourceChange, SourceConfig, SourceKind, SourceOwner, SourceRecord,
 };
-use crate::crypto::{
-    EncryptedCredentials, EndpointBinding, PaperlessEndpointBinding, SourceCipher,
-};
+use crate::crypto::{EndpointBinding, PaperlessEndpointBinding, SourceCipher};
 
 pub const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
 /// Advisory xact lock namespace salt for per-user source quota serialization (`"lcsq"`).
@@ -229,26 +227,60 @@ pub async fn insert_source_audit_in_tx(
     .await
 }
 
-/// Atomically enforce `max_sources_per_user`, insert a new connector source (setting
-/// `aad_owner = owner.id.to_string()`), and append `source.created` to `ingest.audit_log`
-/// inside one transaction serialized per `owner_user_id` via advisory xact lock.
+/// Encrypt the credentials for their endpoint and save a new source, unless its owner already has
+/// `max_sources_per_user`. One transaction checks the limit, inserts the source with
+/// `aad_owner = owner.id.to_string()` and records `source.created` in `ingest.audit_log`. An advisory
+/// lock per owner keeps two new sources from passing the limit together.
+/// Returns the source and its username, which is empty for Paperless-ngx.
 pub async fn create_source_with_limit(
     pools: &DbPools,
     ctx: &TxContext,
-    id: SourceUuid,
+    cipher: &SourceCipher,
     owner: SourceOwner<'_>,
     max_sources_per_user: usize,
-    change: SourceChange<EncryptedCredentials>,
+    change: SourceChange,
     audit_meta: SourceAuditMeta<'_>,
-) -> Result<SourceRecord, AppError> {
+) -> Result<(SourceRecord, String), AppError> {
     let SourceChange {
         name,
         config,
-        credentials: creds,
+        credentials,
         enabled,
     } = change;
+    let id = SourceUuid::now_v7();
     let config_json = config.to_json_value()?;
     let aad_owner = owner.id.to_string();
+    let (creds, username) = match (&config, credentials) {
+        (SourceConfig::Imap(cfg), CredentialUpdate::Replace(creds)) => {
+            let binding = EndpointBinding {
+                owner_role: &aad_owner,
+                source_id: id,
+                host: &cfg.host,
+                port: cfg.port,
+                tls_mode: cfg.tls_mode,
+            };
+            (
+                cipher.encrypt_for_endpoint(&binding, &creds)?,
+                creds.username.clone(),
+            )
+        }
+        (SourceConfig::Paperless(cfg), CredentialUpdate::ReplacePaperless(creds)) => {
+            let binding = PaperlessEndpointBinding {
+                owner_role: &aad_owner,
+                source_id: id,
+                base_url: &cfg.base_url,
+            };
+            (
+                cipher.encrypt_paperless_for_endpoint(&binding, &creds)?,
+                String::new(),
+            )
+        }
+        _ => {
+            return Err(AppError::BadRequest(
+                "New sources require credentials matching the connector kind.".into(),
+            ));
+        }
+    };
     let mut tx = pools.begin_user_tx(ctx).await?;
 
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, $2::bigint))")
@@ -305,7 +337,7 @@ pub async fn create_source_with_limit(
     .await?;
 
     tx.commit().await.map_err(AppError::from_sqlx)?;
-    Ok(created)
+    Ok((created, username))
 }
 
 /// Atomically lock the source row (`FOR UPDATE`), verify endpoint-swap credential rules against the

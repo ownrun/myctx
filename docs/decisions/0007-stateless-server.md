@@ -187,7 +187,7 @@ job, the next worker can reuse any committed vectors after the lease
 expires. During a rolling upgrade, this guarantee applies to all writes
 once every indexer runs the new claim check.
 
-[Text extraction](../../server/myctx/src/file_text.rs) already scans for missing
+[Text extraction](../../server/myctx-files/src/text.rs) already scans for missing
 text and rechecks the file revision before saving pages.
 
 ### 2.4 What changes for email search and sync?

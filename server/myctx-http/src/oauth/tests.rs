@@ -1350,8 +1350,9 @@ fresh_auth_ttl = "5m"
     let app = router(state.clone()).merge(invite_router(state.clone()));
 
     // 1. Login with group membership -> creates durable session cookie `lc_session=lc_ws_...`.
-    let (auth_url, tx_cookie) = state.begin_web_login("/", false).await?;
-    let tx_pair = tx_cookie.split(';').next().context("tx pair")?.to_string();
+    let start = state.begin_web_login("/", false).await?;
+    let auth_url = start.authorize_url;
+    let tx_pair = format!("lc_tx={}", start.tx_token);
     let params: HashMap<_, _> = url::Url::parse(&auth_url)?
         .query_pairs()
         .into_owned()
@@ -1418,9 +1419,10 @@ fresh_auth_ttl = "5m"
     assert!(!sess.verify_csrf("wrong-csrf"));
 
     // 2. Fresh re-auth fails closed when auth_time is missing!
-    let (fresh_url, fresh_tx) = state.begin_web_login("/settings", true).await?;
+    let start = state.begin_web_login("/settings", true).await?;
+    let fresh_url = start.authorize_url;
     assert!(fresh_url.contains("max_age=300"));
-    let fresh_pair = fresh_tx.split(';').next().context("fresh tx")?.to_string();
+    let fresh_pair = format!("lc_tx={}", start.tx_token);
     let f_params: HashMap<_, _> = url::Url::parse(&fresh_url)?
         .query_pairs()
         .into_owned()
@@ -1562,8 +1564,9 @@ fresh_auth_ttl = "5m"
         ),
     ];
     for (name, kid, enc, patch, accepted) in id_token_cases {
-        let (url, tx_cookie) = state.begin_web_login("/", false).await?;
-        let tx_pair = tx_cookie.split(';').next().context("tx pair")?.to_string();
+        let start = state.begin_web_login("/", false).await?;
+        let url = start.authorize_url;
+        let tx_pair = format!("lc_tx={}", start.tx_token);
         let q: HashMap<_, _> = url::Url::parse(&url)?.query_pairs().into_owned().collect();
         let cb_uri = format!(
             "/oauth/callback?code=neg&state={}",
@@ -1661,11 +1664,11 @@ fresh_auth_ttl = "5m"
         .await;
 
     // 4. Link second identity via begin_identity_link -> /oauth/callback, then unlink it; refuse last unlink.
-    let (link_url, link_tx) = state
+    let link = state
         .begin_identity_link(sess.user_id, "second", "/?tab=account")
         .await?;
-    let link_pair = link_tx.split(';').next().context("link tx")?.to_string();
-    let l_params: HashMap<_, _> = url::Url::parse(&link_url)?
+    let link_pair = format!("lc_tx={}", link.tx_token);
+    let l_params: HashMap<_, _> = url::Url::parse(&link.authorize_url)?
         .query_pairs()
         .into_owned()
         .collect();
@@ -1757,8 +1760,9 @@ fresh_auth_ttl = "5m"
 
     // Browser callback ID token with leading or trailing whitespace in sub is rejected.
     for padded_sub in ["sub-demo ", " sub-demo"] {
-        let (pad_url, pad_tx) = state.begin_web_login("/", false).await?;
-        let pad_pair = pad_tx.split(';').next().context("pad tx")?.to_string();
+        let start = state.begin_web_login("/", false).await?;
+        let pad_url = start.authorize_url;
+        let pad_pair = format!("lc_tx={}", start.tx_token);
         let pad_params: HashMap<_, _> = url::Url::parse(&pad_url)?
             .query_pairs()
             .into_owned()
@@ -1831,8 +1835,9 @@ fresh_auth_ttl = "5m"
             });
         })
         .await;
-    let (sso_url, sso_tx) = state.begin_web_login("/", false).await?;
-    let sso_pair = sso_tx.split(';').next().context("sso tx")?.to_string();
+    let start = state.begin_web_login("/", false).await?;
+    let sso_url = start.authorize_url;
+    let sso_pair = format!("lc_tx={}", start.tx_token);
     let s_params: HashMap<_, _> = url::Url::parse(&sso_url)?
         .query_pairs()
         .into_owned()
@@ -1887,8 +1892,9 @@ fresh_auth_ttl = "5m"
         Err(ConsoleSessionError::Unauthorized)
     ));
     // A sign-in started before the cutoff is refused at the callback.
-    let (late_url, late_tx) = state.begin_web_login("/", false).await?;
-    let late_pair = late_tx.split(';').next().context("late tx")?.to_string();
+    let start = state.begin_web_login("/", false).await?;
+    let late_url = start.authorize_url;
+    let late_pair = format!("lc_tx={}", start.tx_token);
     let late_params: HashMap<_, _> = url::Url::parse(&late_url)?
         .query_pairs()
         .into_owned()

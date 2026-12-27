@@ -37,11 +37,11 @@ impl<'a> From<&'a AuthUser> for SourceOwner<'a> {
     }
 }
 
-/// The store accepts encrypted credentials on create and an explicit mutation on update.
-pub struct SourceChange<C = CredentialUpdate> {
+/// A new source, or a change of one. A new source needs new credentials.
+pub struct SourceChange {
     pub name: SourceName,
     pub config: SourceConfig,
-    pub credentials: C,
+    pub credentials: CredentialUpdate,
     pub enabled: bool,
 }
 

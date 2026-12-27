@@ -7,10 +7,11 @@ use anyhow::{Context, Result};
 use myctx_blobs::BlobStore;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_files::download::find_contents;
 use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, FileUuid, UserId};
 use tokio::sync::watch;
 use uuid::Uuid;
+
+use crate::download::find_contents;
 
 const MAX_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_TEXT: usize = 2 * 1024 * 1024;

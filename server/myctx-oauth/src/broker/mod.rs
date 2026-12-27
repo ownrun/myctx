@@ -35,11 +35,9 @@ pub use self::repo::InviteSummary;
 pub use self::repo::{TestAuthStore, TestInvite};
 pub use self::session::sanitize_web_return_to;
 pub use self::session::{
-    AUTH_TX_COOKIE_NAME, AuthCookie, AuthPruneCounts, ConsoleSessionError, WEB_SESSION_COOKIE_NAME,
-    WebSessionUser, compute_pkce_s256, decode_identity_id, encode_identity_id,
-    generate_random_token,
+    AUTH_TX_TTL, AuthPruneCounts, ConsoleSessionError, SignInStart, WebSessionUser,
+    compute_pkce_s256, decode_identity_id, encode_identity_id, generate_random_token,
 };
-use self::session::{AUTH_TX_TTL, INVITE_CSRF_TTL};
 #[cfg(any(test, feature = "test-util"))]
 use crate::db::UserIdentity;
 
@@ -173,52 +171,5 @@ impl OAuthState {
 
     fn default_provider(&self) -> &OidcProviderRuntime {
         &self.providers[0]
-    }
-
-    pub fn is_https(&self) -> bool {
-        self.config
-            .server
-            .public_base_url_trimmed()
-            .starts_with("https://")
-    }
-
-    pub fn web_session_cookie_name(&self) -> &'static str {
-        AuthCookie::WebSession.name(self.is_https())
-    }
-
-    pub fn auth_tx_cookie_name(&self) -> &'static str {
-        AuthCookie::AuthTx.name(self.is_https())
-    }
-
-    pub fn invite_csrf_cookie_name(&self) -> &'static str {
-        AuthCookie::InviteCsrf.name(self.is_https())
-    }
-
-    pub fn build_web_session_cookie(&self, raw_token: &str) -> String {
-        AuthCookie::WebSession.build_set(
-            self.is_https(),
-            raw_token,
-            self.config.auth.sessions.absolute_ttl,
-        )
-    }
-
-    pub fn build_clear_web_session_cookie(&self) -> String {
-        AuthCookie::WebSession.build_clear(self.is_https())
-    }
-
-    pub fn build_auth_tx_cookie(&self, raw_tx: &str) -> String {
-        AuthCookie::AuthTx.build_set(self.is_https(), raw_tx, AUTH_TX_TTL)
-    }
-
-    pub fn build_clear_auth_tx_cookie(&self) -> String {
-        AuthCookie::AuthTx.build_clear(self.is_https())
-    }
-
-    pub fn build_invite_csrf_cookie(&self, csrf_token: &str) -> String {
-        AuthCookie::InviteCsrf.build_set(self.is_https(), csrf_token, INVITE_CSRF_TTL)
-    }
-
-    pub fn build_clear_invite_csrf_cookie(&self) -> String {
-        AuthCookie::InviteCsrf.build_clear(self.is_https())
     }
 }

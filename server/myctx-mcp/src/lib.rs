@@ -8,7 +8,7 @@ use http::request::Parts;
 use myctx_blobs::BlobStore;
 use myctx_config::Config;
 use myctx_core::db::DbPools;
-use myctx_core::error::AppError;
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_sources::SourcesHandle;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -46,7 +46,25 @@ trait AppErrorMcpExt {
 impl AppErrorMcpExt for AppError {
     fn to_mcp_call_result(&self) -> CallToolResult {
         self.log_hidden_cause();
-        CallToolResult::error(vec![ContentBlock::text(self.mcp_error_json())])
+        let mut envelope = self.mcp_error_payload();
+        // The console shows the same errors to people, so only assistants get the tool name.
+        if matches!(
+            self,
+            AppError::Tool {
+                code: ErrorCode::SpaceAccessDenied,
+                ..
+            }
+        ) {
+            envelope
+                .error
+                .message
+                .push_str(" Call `orient` to view `allowed_spaces` and `effective_scopes`.");
+        }
+        let json = serde_json::to_string(&envelope).unwrap_or_else(|_| {
+            r#"{"error":{"code":"INTERNAL_ERROR","message":"An internal server error occurred."}}"#
+                .to_string()
+        });
+        CallToolResult::error(vec![ContentBlock::text(json)])
     }
 }
 
@@ -846,6 +864,22 @@ mod tests {
         assert_eq!(links_ann.idempotent_hint, Some(true));
 
         Ok(())
+    }
+
+    #[test]
+    fn only_a_missing_space_or_circle_points_to_orient() -> anyhow::Result<()> {
+        [
+            (ErrorCode::SpaceAccessDenied, true),
+            (ErrorCode::NotFound, false),
+        ]
+        .into_iter()
+        .try_for_each(|(code, hinted)| {
+            let result = AppError::tool(code, "Unavailable.").to_mcp_call_result();
+            let text = &result.content[0].as_text().context("text")?.text;
+            assert!(text.contains("Unavailable."));
+            assert_eq!(text.contains("orient"), hinted, "{code:?}");
+            anyhow::Ok(())
+        })
     }
 
     #[test]

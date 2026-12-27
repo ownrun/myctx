@@ -3,8 +3,6 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use cookie::time::Duration as CookieDuration;
-use cookie::{Cookie, SameSite};
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_config::{DbRole, OidcProviderConfig, ProviderRegistrationMode};
@@ -38,51 +36,15 @@ pub fn sanitize_web_return_to(raw: &str) -> String {
     trimmed.to_string()
 }
 
-pub const WEB_SESSION_COOKIE_NAME: &str = "lc_session";
-pub const AUTH_TX_COOKIE_NAME: &str = "lc_tx";
 pub const WEB_SESSION_TOKEN_PREFIX: &str = "lc_ws_";
 pub const AUTH_TX_TOKEN_PREFIX: &str = "lc_tx_";
 pub const AUTH_TX_TTL: Duration = Duration::from_secs(300);
-pub const INVITE_CSRF_TTL: Duration = Duration::from_secs(600);
 const SESSION_SLIDING_DEBOUNCE: SignedDuration = SignedDuration::from_secs(300);
 
-/// Typed first-party authentication cookies issued by the OIDC RP BFF.
-/// Enforces consistent `__Host-` prefix, `Path=/`, `HttpOnly`, `SameSite=Lax`, and `Secure`
-/// attributes across HTTPS production and loopback HTTP development.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthCookie {
-    WebSession,
-    AuthTx,
-    InviteCsrf,
-}
-
-impl AuthCookie {
-    pub const fn name(self, is_https: bool) -> &'static str {
-        match (self, is_https) {
-            (Self::WebSession, true) => "__Host-lc_session",
-            (Self::WebSession, false) => WEB_SESSION_COOKIE_NAME,
-            (Self::AuthTx, true) => "__Host-lc_tx",
-            (Self::AuthTx, false) => AUTH_TX_COOKIE_NAME,
-            (Self::InviteCsrf, true) => "__Host-lc_invite_csrf",
-            (Self::InviteCsrf, false) => "lc_invite_csrf",
-        }
-    }
-
-    pub fn build_set(self, is_https: bool, value: &str, max_age: Duration) -> String {
-        let max_age = i64::try_from(max_age.as_secs()).unwrap_or(i64::MAX);
-        Cookie::build((self.name(is_https), value))
-            .http_only(true)
-            .same_site(SameSite::Lax)
-            .secure(is_https)
-            .path("/")
-            .max_age(CookieDuration::seconds(max_age))
-            .build()
-            .to_string()
-    }
-
-    pub fn build_clear(self, is_https: bool) -> String {
-        self.build_set(is_https, "", Duration::ZERO)
-    }
+/// Where to send the browser to sign in, and the token that ties the answer to that browser.
+pub struct SignInStart {
+    pub authorize_url: String,
+    pub tx_token: String,
 }
 
 /// Per-table deleted row counts returned by `OAuthState::run_prune_expired_auth_rows`.
@@ -198,7 +160,7 @@ pub async fn begin_oidc_browser_tx(
     invite_token_hash: Option<TokenHash>,
     link_user_id: Option<UserId>,
     require_fresh_auth: bool,
-) -> Result<(String, String)> {
+) -> Result<SignInStart> {
     let safe_return = sanitize_web_return_to(return_to);
     let doc = discover_oidc_provider(state, provider).await?;
 
@@ -238,8 +200,10 @@ pub async fn begin_oidc_browser_tx(
         &upstream_code_challenge,
         max_age,
     )?;
-    let set_cookie = state.build_auth_tx_cookie(&raw_tx);
-    Ok((url.into(), set_cookie))
+    Ok(SignInStart {
+        authorize_url: url.into(),
+        tx_token: raw_tx,
+    })
 }
 
 fn build_oidc_authorize_url(
@@ -275,7 +239,7 @@ fn build_oidc_authorize_url(
 
 impl OAuthState {
     /// Start an OIDC PKCE browser login (or fresh re-auth) using the default provider.
-    pub async fn begin_web_login(&self, return_to: &str, fresh: bool) -> Result<(String, String)> {
+    pub async fn begin_web_login(&self, return_to: &str, fresh: bool) -> Result<SignInStart> {
         let provider = self.default_provider();
         let purpose = if fresh {
             AuthTransactionPurpose::Reauth
@@ -291,7 +255,7 @@ impl OAuthState {
         provider_id: &str,
         return_to: &str,
         fresh: bool,
-    ) -> Result<(String, String)> {
+    ) -> Result<SignInStart> {
         let provider = self
             .resolve_provider(provider_id)
             .ok_or_else(|| anyhow::anyhow!("unknown OIDC provider: {provider_id}"))?;
@@ -309,7 +273,7 @@ impl OAuthState {
         user_id: UserId,
         provider_id: &str,
         return_to: &str,
-    ) -> Result<(String, String)> {
+    ) -> Result<SignInStart> {
         let provider = self
             .resolve_provider(provider_id)
             .ok_or_else(|| anyhow::anyhow!("unknown OIDC provider: {provider_id}"))?;

@@ -41,9 +41,9 @@ use myctx_sources::store::{
     SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
 };
 use myctx_sources::{
-    CredentialUpdate, EndpointBinding, ImapCredentials, ImapSourceConfig, ImapTlsMode,
-    ImapTransport as _, LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceCipher,
-    SourceConfig, SourceSyncEngine, SourcesHandle, SyncMode,
+    CredentialUpdate, ImapCredentials, ImapSourceConfig, ImapTlsMode, ImapTransport as _,
+    LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceCipher, SourceConfig,
+    SourceSyncEngine, SourcesHandle, SyncMode,
 };
 use myctx_types::{BlobId, EffectiveScopes, S3Prefix, SourceName, StoreId, StoreName, UserId};
 use tokio::sync::watch;
@@ -727,7 +727,7 @@ impl Runtime {
         let Self { config, pools, .. } = self;
         let embeddings_on = config.embeddings.mode != myctx_config::EmbeddingMode::Off;
         let mut jobs = JoinSet::new();
-        let extractor = myctx::file_text::Extractor {
+        let extractor = myctx_files::text::Extractor {
             embeddings: embeddings_on,
         };
         jobs.spawn(extractor.run(pools.clone(), self.blobs.clone(), shutdown.clone()));
@@ -1776,33 +1776,23 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         .0;
         (updated, false)
     } else {
-        let new_id = myctx_types::SourceUuid::now_v7();
-        let aad_owner = owner_user_id.to_string();
-        let binding = EndpointBinding {
-            owner_role: &aad_owner,
-            source_id: new_id,
-            host: &imap_cfg.host,
-            port: imap_cfg.port,
-            tls_mode: imap_cfg.tls_mode,
-        };
-        let enc = cipher.encrypt_for_endpoint(&binding, &creds)?;
-        let cfg_enum = SourceConfig::Imap(imap_cfg);
         let inserted = create_source_with_limit(
             &pools,
             &ctx,
-            new_id,
+            &cipher,
             owner,
             config.sources.max_sources_per_user,
             SourceChange {
                 name,
-                config: cfg_enum,
-                credentials: enc,
+                config: SourceConfig::Imap(imap_cfg),
+                credentials: CredentialUpdate::Replace(creds),
                 enabled: true,
             },
             audit_meta,
         )
         .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .0;
         (inserted, true)
     };
 

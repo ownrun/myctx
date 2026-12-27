@@ -5,8 +5,8 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use jiff::{SignedDuration, Timestamp};
 use myctx_core::error::AppError;
-use myctx_files::capability::generate_nonce_128;
 use myctx_files::{UploadLinkTarget, UploadState, format_bytes};
+use myctx_oauth::generate_random_token;
 use myctx_types::ShortDescription;
 
 use super::{FilesState, apply_interstitial_headers, html_error_page, upload_error_response};
@@ -108,7 +108,7 @@ pub async fn get_upload_page(
         Err(err) => return upload_error_response(err),
     }
 
-    let script_nonce = generate_nonce_128();
+    let script_nonce = generate_random_token();
     let max_bytes = state.config.files.max_blob_bytes;
     let max_label = format_bytes(max_bytes);
     let remaining = cap.expires_at.duration_since(Timestamp::now());
