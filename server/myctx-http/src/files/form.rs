@@ -226,7 +226,7 @@ pub struct MultipartUploadOpts<'a> {
     pub delete_staged_blob_on_error: bool,
 }
 
-/// Parsed and staged upload, ready for [`commit_staged_upload`].
+/// Parsed and staged upload, ready for [`commit_direct_upload`].
 pub struct ParsedUpload {
     pub filename: String,
     pub mime_type: String,
@@ -414,7 +414,11 @@ pub async fn parse_and_stage_multipart_upload(
         {
             tracing::warn!(error = %err, "failed to delete staged blob");
         }
-        return Err(opts.budget.stream_error(opts.max_bytes, err));
+        return Err(crate::files::upload_stream_error(
+            opts.budget,
+            opts.max_bytes,
+            err,
+        ));
     }
 
     let Some(file) = file else {

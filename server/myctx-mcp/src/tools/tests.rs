@@ -89,7 +89,7 @@ fn auth_with_scopes(scopes: &[AuthScope]) -> anyhow::Result<AuthUser> {
 }
 
 fn assert_insufficient_scope(err: AppError, expected: &[&str]) -> anyhow::Result<()> {
-    let payload = err.mcp_error_payload();
+    let payload = crate::mcp_error_payload(&err);
     assert_eq!(payload.error.code, ErrorCode::InsufficientScope);
     let details = payload
         .error
@@ -470,7 +470,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .await
     .err()
     .context("replacing must require expected_revision")?;
-    assert_eq!(err.mcp_error_payload().error.code, ErrorCode::InvalidInput);
+    assert_eq!(err.code(), ErrorCode::InvalidInput);
 
     // 6. Asking for records
     let ask = |count: usize| CreateApprovalLinkInput {
@@ -491,12 +491,12 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         .await
         .err()
         .context("asking for nothing must fail")?;
-    assert_eq!(err.mcp_error_payload().error.code, ErrorCode::InvalidInput);
+    assert_eq!(err.code(), ErrorCode::InvalidInput);
     let err = create_approval_link(&deps, &ctx_read, ask(21))
         .await
         .err()
         .context("asking for too many must fail")?;
-    assert_eq!(err.mcp_error_payload().error.code, ErrorCode::InvalidInput);
+    assert_eq!(err.code(), ErrorCode::InvalidInput);
 
     Ok(())
 }

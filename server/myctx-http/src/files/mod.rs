@@ -5,7 +5,67 @@ pub mod links;
 pub mod parts;
 pub mod views;
 
+use myctx_core::db::UploadBudget;
+use myctx_core::error::AppError;
+use myctx_types::QuotaResource;
+
 fn is_body_limit(err: &(dyn std::error::Error + 'static)) -> bool {
     std::iter::successors(Some(err), |cause| cause.source())
         .any(|cause| cause.is::<http_body_util::LengthLimitError>())
+}
+
+pub(crate) fn upload_stream_error(budget: UploadBudget, maximum: u64, err: AppError) -> AppError {
+    if matches!(err, AppError::PayloadTooLarge(_)) && budget.file_limit(maximum) < maximum {
+        return AppError::quota_exceeded(QuotaResource::FileBytes);
+    }
+    err
+}
+
+#[cfg(test)]
+mod tests {
+    use myctx_core::db::UploadBudget;
+    use myctx_core::error::{AppError, ErrorCode};
+
+    use super::upload_stream_error;
+
+    #[test]
+    fn upload_stream_error_maps_only_quota_clamped_payload_too_large() {
+        let tighter = UploadBudget::with_limits(Some(512), None);
+        let mapped = upload_stream_error(
+            tighter,
+            1024,
+            AppError::PayloadTooLarge("too big".to_string()),
+        );
+        assert_eq!(mapped.code(), ErrorCode::QuotaExceeded);
+        assert_eq!(mapped.public_message(), "File storage quota exceeded.");
+
+        let looser = UploadBudget::with_limits(Some(2048), None);
+        let kept_limit = upload_stream_error(
+            looser,
+            1024,
+            AppError::PayloadTooLarge("exceeds server limit".to_string()),
+        );
+        assert!(matches!(
+            kept_limit,
+            AppError::PayloadTooLarge(ref msg) if msg == "exceeds server limit"
+        ));
+
+        let unlimited = UploadBudget::default();
+        let kept_unlimited = upload_stream_error(
+            unlimited,
+            1024,
+            AppError::PayloadTooLarge("exceeds server limit".to_string()),
+        );
+        assert!(matches!(kept_unlimited, AppError::PayloadTooLarge(_)));
+
+        let other = upload_stream_error(
+            tighter,
+            1024,
+            AppError::BadRequest("bad framing".to_string()),
+        );
+        assert!(matches!(
+            other,
+            AppError::BadRequest(ref msg) if msg == "bad framing"
+        ));
+    }
 }

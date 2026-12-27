@@ -704,7 +704,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         "uncommitted encrypted blob must be cleaned up"
     );
 
-    // 3. Failed `commit_staged_upload` (e.g. lost PG commit ACK or DB error) MUST NOT
+    // 3. Failed `commit_direct_upload` (e.g. lost PG commit ACK or DB error) MUST NOT
     //    delete the staged `StoreV1` ciphertext blob.
     let commit_err_body = build_multipart_body(
         boundary,
@@ -763,7 +763,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     let mut preserved_opened = blobs
         .open_range(&commit_err_blob_ref, 0, None, None, None)
         .await
-        .context("StoreV1 blob must NOT be deleted when commit_staged_upload fails")?;
+        .context("StoreV1 blob must NOT be deleted when commit_direct_upload fails")?;
     let mut preserved_plaintext = Vec::new();
     preserved_opened
         .reader

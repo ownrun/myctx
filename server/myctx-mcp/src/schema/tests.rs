@@ -119,7 +119,7 @@ fn validate_body_offset_cases(
             let Err(err) = validate_body_offset(offset) else {
                 anyhow::bail!("expected error for offset {offset}");
             };
-            assert_eq!(err.mcp_error_payload().error.code, code);
+            assert_eq!(err.code(), code);
         }
     }
     Ok(())

@@ -433,18 +433,15 @@ mod tests {
 
         let wrapped = VersionedMutationError::from_tx_error(neutral);
         let console_err = wrapped.into_app_error("Reload and try again.");
-        let console_payload = console_err.mcp_error_payload();
-        assert_eq!(console_payload.error.code, ErrorCode::VersionConflict);
+        assert_eq!(console_err.code(), ErrorCode::VersionConflict);
         assert_eq!(
-            console_payload.error.message,
+            console_err.public_message(),
             "It was changed in the meantime (expected revision 2, current revision 5). Reload and try again."
         );
-        assert!(!console_payload.error.message.contains("get_document"));
+        assert!(!console_err.public_message().contains("get_document"));
         assert_eq!(
-            console_payload
-                .error
-                .details
-                .as_ref()
+            console_err
+                .details()
                 .context("missing version conflict details")?["current_revision"],
             5
         );
@@ -454,9 +451,7 @@ mod tests {
         );
         assert!(
             mcp_err
-                .mcp_error_payload()
-                .error
-                .message
+                .public_message()
                 .contains("get_document(include_archived=true)")
         );
         Ok(())

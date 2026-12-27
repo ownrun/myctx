@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::error::UploadError;
 use crate::{
     CommitUploadParams, FileLinks, FileTransfers, MultipartCaller, MultipartInitInput,
     MultipartInitResponse, UploadCap, UploadState, UploadedFileResult,
@@ -144,7 +145,7 @@ impl FilesState {
         &self,
         token: &str,
         req: LinkMultipartInput,
-    ) -> Result<MultipartInitResponse, AppError> {
+    ) -> Result<MultipartInitResponse, UploadError> {
         let declaration: [u8; 32] =
             Sha256::digest(serde_json::to_vec(&req).map_err(|e| AppError::Internal(e.into()))?)
                 .into();
@@ -172,9 +173,9 @@ impl FilesState {
             .description
             .unwrap_or_else(|| cap.description.as_str().to_owned());
 
-        // Any failure after the claim must happen inside `run`, which releases the link.
+        // Any failure after the claim must happen inside `run_multipart`, which releases the link.
         reservation
-            .run(async {
+            .run_multipart(async {
                 let expected_sha256 = match req.expected_sha256.as_deref() {
                     Some(raw) if !raw.trim().is_empty() => {
                         let norm = raw.trim().to_ascii_lowercase();
@@ -210,21 +211,58 @@ impl FilesState {
     }
 }
 
+fn is_chargeable_app_error(err: &AppError) -> bool {
+    matches!(
+        err,
+        AppError::BadRequest(_)
+            | AppError::Validation(_)
+            | AppError::PayloadTooLarge(_)
+            | AppError::UnsupportedMediaType(_)
+            | AppError::UnprocessableEntity(_)
+    )
+}
+
+fn is_chargeable_upload_error(err: &UploadError) -> bool {
+    match err {
+        UploadError::Coded { .. } => false,
+        UploadError::App(app_err) => is_chargeable_app_error(app_err),
+    }
+}
+
 impl ReservedUpload<'_> {
     /// Cancellation leaves a bounded database lease. No asynchronous work in Drop.
-    pub async fn run<T>(
+    pub fn run<T>(
         &self,
         action: impl Future<Output = Result<T, AppError>>,
-    ) -> Result<T, AppError> {
-        self.run_with_progress(action, || false).await
+    ) -> impl Future<Output = Result<T, AppError>> {
+        self.run_with_progress(action, || false)
+    }
+
+    pub fn run_with_progress<T>(
+        &self,
+        action: impl Future<Output = Result<T, AppError>>,
+        made_progress: impl FnMut() -> bool,
+    ) -> impl Future<Output = Result<T, AppError>> {
+        self.run_with_progress_inner(action, made_progress, is_chargeable_app_error)
+    }
+
+    fn run_multipart<T>(
+        &self,
+        action: impl Future<Output = Result<T, UploadError>>,
+    ) -> impl Future<Output = Result<T, UploadError>> {
+        self.run_with_progress_inner(action, || false, is_chargeable_upload_error)
     }
 
     #[expect(clippy::disallowed_methods, reason = "upload claims live in mcp.*")]
-    pub async fn run_with_progress<T>(
+    async fn run_with_progress_inner<T, E>(
         &self,
-        action: impl Future<Output = Result<T, AppError>>,
+        action: impl Future<Output = Result<T, E>>,
         mut made_progress: impl FnMut() -> bool,
-    ) -> Result<T, AppError> {
+        is_chargeable: impl FnOnce(&E) -> bool,
+    ) -> Result<T, E>
+    where
+        E: From<sqlx::Error>,
+    {
         tokio::pin!(action);
         let pool = self.state.pools.main_pool();
         // A renewal can wait for the publication transaction to release the
@@ -240,7 +278,7 @@ impl ReservedUpload<'_> {
                     .fetch_one(pool)
                     .await?;
                 if renewed != Some(true) {
-                    return Ok::<(), AppError>(());
+                    return Ok::<(), E>(());
                 }
             }
         };
@@ -254,14 +292,7 @@ impl ReservedUpload<'_> {
             }
         };
         if let Err(err) = &result {
-            let charge = matches!(
-                err,
-                AppError::BadRequest(_)
-                    | AppError::Validation(_)
-                    | AppError::PayloadTooLarge(_)
-                    | AppError::UnsupportedMediaType(_)
-                    | AppError::UnprocessableEntity(_)
-            );
+            let charge = is_chargeable(err);
             // Return the upload error, not the cleanup error.
             if let Err(release_err) = sqlx::query("SELECT mcp.release_upload($1,$2)")
                 .bind(self.attempt)
@@ -326,5 +357,45 @@ impl ReservedUpload<'_> {
             "uploaded file"
         );
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use myctx_core::error::{AppError, ErrorCode};
+    use myctx_types::UsernameError;
+
+    use super::is_chargeable_upload_error;
+    use crate::error::{UploadError, UploadErrorCode};
+
+    #[test]
+    fn multipart_link_charging_excludes_coded_errors_and_charges_client_app_errors() {
+        let non_chargeable = [
+            UploadError::coded(UploadErrorCode::MultipartUnsupportedStore, "local"),
+            UploadError::coded(UploadErrorCode::TooManyOpenUploads, "limit"),
+            UploadError::coded(UploadErrorCode::UploadAborted, "aborted"),
+            UploadError::coded(UploadErrorCode::ChecksumMismatch, "mismatch"),
+            UploadError::App(AppError::Conflict("conflict".into())),
+            UploadError::App(AppError::Forbidden("forbidden".into())),
+            UploadError::App(AppError::NotFound("missing".into())),
+            UploadError::App(AppError::Gone("expired".into())),
+            UploadError::App(AppError::ServiceUnavailable("busy".into())),
+            UploadError::App(AppError::Internal(anyhow::anyhow!("boom"))),
+            UploadError::App(AppError::tool(ErrorCode::QuotaExceeded, "quota")),
+        ];
+        non_chargeable.into_iter().for_each(|err| {
+            assert!(!is_chargeable_upload_error(&err), "{err:?}");
+        });
+
+        let chargeable = [
+            UploadError::App(AppError::BadRequest("bad".into())),
+            UploadError::App(AppError::from(UsernameError::InvalidCharacters)),
+            UploadError::App(AppError::PayloadTooLarge("big".into())),
+            UploadError::App(AppError::UnsupportedMediaType("mime".into())),
+            UploadError::App(AppError::UnprocessableEntity("invalid".into())),
+        ];
+        chargeable.into_iter().for_each(|err| {
+            assert!(is_chargeable_upload_error(&err), "{err:?}");
+        });
     }
 }

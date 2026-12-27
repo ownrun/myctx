@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use myctx_blobs::s3::{CompletedPart, S3Error};
 use myctx_blobs::s3_store::S3EncryptedBlobStore;
 use myctx_config::{FilesConfig, S3StoreConfig};
-use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
     BlobId, EffectiveScopes, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
@@ -16,6 +16,7 @@ use sqlx::Row as _;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::error::{UploadError, UploadErrorCode};
 use crate::security::format_bytes;
 use crate::upload::UploadPlace;
 
@@ -487,7 +488,7 @@ pub enum PartHashOutcome {
 #[derive(Debug, thiserror::Error)]
 pub enum ProducerError {
     #[error("{0}")]
-    Client(#[source] AppError),
+    Client(#[source] UploadError),
     #[error("Upload channel closed")]
     ChannelClosed,
 }
@@ -620,9 +621,9 @@ pub fn parse_completed_parts(
         .collect()
 }
 
-pub fn map_s3_upload_part_error(err: S3Error) -> AppError {
+pub fn map_s3_upload_part_error(err: S3Error) -> UploadError {
     if err.is_no_such_upload() {
-        AppError::upload(
+        UploadError::coded(
             UploadErrorCode::UploadAborted,
             "Underlying S3 multipart upload no longer exists.",
         )
@@ -630,39 +631,42 @@ pub fn map_s3_upload_part_error(err: S3Error) -> AppError {
         AppError::ServiceUnavailable(
             "Object storage error while uploading part; please retry this part.".to_string(),
         )
+        .into()
     }
 }
 
-/// Classify whether a `commit_staged_upload` error is a definite business rejection
+/// Classify whether a `commit_multipart_upload` error is a definite business rejection
 /// (safe to transition `object_committed -> abort_requested` under advisory lock after verifying
 /// `mcp.check_file_published == false`) vs an uncertain/transient DB error (MUST preserve
 /// `object_committed` and NEVER delete the S3 object!). An approval that ended is not definite: the person can give
 /// another one before the session expires.
-pub fn is_definite_business_rejection(err: &AppError) -> bool {
+pub fn is_definite_business_rejection(err: &UploadError) -> bool {
     match err {
-        AppError::Validation(_)
-        | AppError::BadRequest(_)
-        | AppError::Unauthorized(_)
-        | AppError::Forbidden(_)
-        | AppError::NotFound(_)
-        | AppError::Gone(_)
-        | AppError::Conflict(_)
-        | AppError::PayloadTooLarge(_)
-        | AppError::UnsupportedMediaType(_)
-        | AppError::UnprocessableEntity(_)
-        | AppError::Upload { .. } => true,
-        AppError::Tool { code, .. } => !matches!(
-            code,
-            ErrorCode::QueryTimeout
-                | ErrorCode::LockTimeout
-                | ErrorCode::InternalError
-                | ErrorCode::ApprovalRequired
-        ),
-        AppError::TooManyRequests(_)
-        | AppError::BadGateway(_)
-        | AppError::ServiceUnavailable(_)
-        | AppError::Database(_)
-        | AppError::Io(_)
-        | AppError::Internal(_) => false,
+        UploadError::Coded { .. } => true,
+        UploadError::App(app_err) => match app_err {
+            AppError::Validation(_)
+            | AppError::BadRequest(_)
+            | AppError::Unauthorized(_)
+            | AppError::Forbidden(_)
+            | AppError::NotFound(_)
+            | AppError::Gone(_)
+            | AppError::Conflict(_)
+            | AppError::PayloadTooLarge(_)
+            | AppError::UnsupportedMediaType(_)
+            | AppError::UnprocessableEntity(_) => true,
+            AppError::Tool { code, .. } => !matches!(
+                code,
+                ErrorCode::QueryTimeout
+                    | ErrorCode::LockTimeout
+                    | ErrorCode::InternalError
+                    | ErrorCode::ApprovalRequired
+            ),
+            AppError::TooManyRequests(_)
+            | AppError::BadGateway(_)
+            | AppError::ServiceUnavailable(_)
+            | AppError::Database(_)
+            | AppError::Io(_)
+            | AppError::Internal(_) => false,
+        },
     }
 }
