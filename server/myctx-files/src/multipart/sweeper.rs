@@ -360,7 +360,12 @@ impl FileTransfers {
                     tx.commit().await?;
                     stats.object_committed_expired_to_abort += r.rows_affected();
                 } else {
-                    // Active within TTL and not yet published: leave `object_committed` for client retry.
+                    // Active within TTL and not yet published: leave `object_committed` for client retry. The
+                    // next pass looks at others first.
+                    sqlx::query("UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = $1")
+                        .bind(session.id.as_uuid())
+                        .execute(&mut *tx)
+                        .await?;
                     tx.commit().await?;
                 }
                 Ok(())
@@ -395,6 +400,14 @@ impl FileTransfers {
 
         for row in &abort_rows {
             let session = parse_session_row(row)?;
+            // One that cannot be cleaned up now goes to the end of the line.
+            sqlx::query(
+                "UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = $1 AND status = 'abort_requested'",
+            )
+            .bind(session.id.as_uuid())
+            .execute(self.pools.main_pool())
+            .await
+            .map_err(AppError::from_sqlx)?;
             self.cleanup_single_abort_requested_session(&session, stats)
                 .await;
         }

@@ -383,6 +383,8 @@ pub struct SessionAccessRow {
     pub capability_token_hash: Option<TokenHash>,
     pub status: MultipartUploadStatus,
     pub is_expired: bool,
+    /// Its version exists, also if the server stopped before it noted that in `status`.
+    pub is_published: bool,
 }
 
 /// Verified S3 store runtime tuple returned by `resolve_verified_session_store`.

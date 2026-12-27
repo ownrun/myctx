@@ -11,7 +11,7 @@ use myctx::server::{ServerComponents, build_app};
 use myctx_blobs::MockS3Server;
 use myctx_blobs::{BlobStore, ParsedIdentities, StoreRegistry};
 use myctx_config::{Config, S3Credentials, S3StoreCliConfig, StoreSecrets};
-use myctx_core::db::TxContext;
+use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_files::{
     CommitUploadParams, FileTransfers, FilesState, MultipartCaller, commit_staged_upload,
@@ -1660,6 +1660,28 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
             .is_some()
     );
     assert!(mock_s3.get_raw_object(&s3_key_5b).is_some());
+    // What must wait goes to the end of the line, so that the next pass comes to others.
+    let waited = async |status: &str| {
+        sqlx::query(
+            "UPDATE mcp.blob_uploads SET status = $2, updated_at = now() - interval '1 hour' WHERE id = $1",
+        )
+        .bind(up_5b)
+        .bind(status)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+        srv.transfers.run_sweeper_once().await?;
+        let (now, recent): (String, bool) = sqlx::query_as(
+            "SELECT status::text, updated_at > now() - interval '1 minute' FROM mcp.blob_uploads WHERE id = $1",
+        )
+        .bind(up_5b)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+        assert_eq!((now.as_str(), recent), (status, true));
+        anyhow::Ok(())
+    };
+    waited("object_committed").await?;
+    mock_s3.inject_next_error(StatusCode::FORBIDDEN, "AccessDenied", "not now");
+    waited("abort_requested").await?;
     sqlx::query(
         "UPDATE mcp.blob_uploads
          SET status = 'object_committed',
@@ -2038,6 +2060,30 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
         .send()
         .await?;
     assert_eq!(revoked_comp_resp.status(), StatusCode::FORBIDDEN);
+
+    // Nobody else can end his uploads, but he still can. They count against his limit.
+    let cancel = async |cookie: &str, csrf: &str| {
+        let response = env
+            .http
+            .delete(format!(
+                "{}/api/content/files/multipart/{up_6b_part}",
+                srv.base_url
+            ))
+            .header(header::COOKIE, cookie)
+            .header(header::ORIGIN, &srv.base_url)
+            .header("x-csrf-token", csrf)
+            .send()
+            .await?;
+        anyhow::Ok(response.status())
+    };
+    assert_eq!(
+        cancel(&alice_cookie, &alice_csrf).await?,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        cancel(&bob_cookie, &bob_csrf).await?,
+        StatusCode::NO_CONTENT
+    );
     Ok(())
 }
 
@@ -2878,5 +2924,49 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
     assert_eq!(alice.contents(&path).await?, (StatusCode::OK, second));
     let old = alice.contents(&format!("{path}?version=1")).await?;
     assert_eq!(old, (StatusCode::OK, first));
+
+    // The server stopped before it noted that, and the answer was lost. The approval ended meanwhile. The file
+    // has the new contents, so the assistant hears that and no conflict.
+    sqlx::query(
+        "WITH ended AS (DELETE FROM context.record_grants)
+         UPDATE mcp.blob_uploads SET status = 'object_committed', encrypted_dek = $2 WHERE id = $1",
+    )
+    .bind(Uuid::parse_str(upload)?)
+    .bind(vec![0xABu8; 72])
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    let progress = env
+        .http
+        .get(format!("{url}/multipart/{upload}/status"))
+        .send()
+        .await?;
+    assert_eq!(progress.status(), StatusCode::OK);
+    for expected in [StatusCode::CREATED, StatusCode::OK] {
+        let (status, again) = complete().await?;
+        assert_eq!(status, expected, "{again}");
+        assert_eq!(again["version_id"], started["version_id"]);
+    }
+
+    // The last answer needs one connection at a time, or many of them wait for each other.
+    let one = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(3))
+        .connect(&env.proxy_url)
+        .await?;
+    let timeout = Duration::from_secs(10);
+    let pools = DbPools::from_pools(one.clone(), one, timeout, timeout);
+    let files = FilesState::with_registry(srv.config.clone(), pools, srv.registry.clone());
+    let caller = MultipartCaller {
+        user_id: env.alice_id,
+        username: myctx_types::Username::parse(&env.alice_role)?,
+        actor: "claude-mcp".into(),
+        scopes: EffectiveScopes::console_full(),
+        client: None,
+        capability_token_hash: None,
+    };
+    files
+        .transfers
+        .complete_upload(&caller, upload.parse()?)
+        .await?;
     Ok(())
 }

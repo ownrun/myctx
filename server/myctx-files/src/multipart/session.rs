@@ -123,7 +123,9 @@ impl FileTransfers {
                document_id, replace_file_id, space, prefix, sensitive,
                capability_token_hash,
                status,
-               (expires_at <= now()) AS is_expired
+               (expires_at <= now()) AS is_expired,
+               (status = 'published'
+                 OR status = 'object_committed' AND mcp.check_file_published(file_id)) AS is_published
              FROM mcp.blob_uploads
              WHERE id = $1",
         )
@@ -143,6 +145,7 @@ impl FileTransfers {
                 .map(TokenHash::from),
             status: row.validated("status")?,
             is_expired: row.get("is_expired"),
+            is_published: row.get("is_published"),
         };
 
         if access.user_id != caller.user_id {
@@ -639,7 +642,7 @@ impl FileTransfers {
     ) -> Result<MultipartStatusResponse, AppError> {
         let access = self.load_session_access(caller, upload_id).await?;
         // The person who made the upload sees how it ended, whatever happened to the place.
-        if !access.status.is_terminal() {
+        if !access.status.is_terminal() && !access.is_published {
             self.verify_live_write_authz(caller, &access.place).await?;
         }
 
@@ -703,7 +706,7 @@ impl FileTransfers {
         upload_id: UploadUuid,
     ) -> Result<(UploadCompletion, UploadedFileResult), AppError> {
         let access = self.load_session_access(caller, upload_id).await?;
-        if access.status != MultipartUploadStatus::Published {
+        if !access.is_published {
             self.verify_live_write_authz(caller, &access.place).await?;
         }
 
@@ -738,6 +741,8 @@ impl FileTransfers {
 
             match session.status {
                 MultipartUploadStatus::Published => {
+                    // The answer takes a connection of its own.
+                    tx.commit().await.map_err(AppError::from_sqlx)?;
                     return Ok((
                         UploadCompletion::AlreadyPublished,
                         self.fetch_published_file_result(caller, &session).await?,
@@ -1424,13 +1429,8 @@ impl FileTransfers {
         caller: &MultipartCaller,
         upload_id: UploadUuid,
     ) -> Result<(), AppError> {
-        let access = self.load_session_access(caller, upload_id).await?;
-        if matches!(
-            access.status,
-            MultipartUploadStatus::Initializing | MultipartUploadStatus::Open
-        ) {
-            self.verify_live_write_authz(caller, &access.place).await?;
-        }
+        // The place does not matter here. It can be gone, and the upload still counts as open.
+        self.load_session_access(caller, upload_id).await?;
 
         let cleanup_target: Option<(StoreName, String, Option<String>)> = {
             let mut tx = self
