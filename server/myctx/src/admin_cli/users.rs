@@ -6,12 +6,12 @@ use clap::{Args, Subcommand, ValueEnum};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_config::parse_32_byte_key;
-use myctx_core::RowTimestamp;
-use myctx_core::format_ts;
+use myctx_core::error::AppError;
 use myctx_core::owner::{assert_owner, begin_owner_tx};
+use myctx_core::{RowTimestamp, RowValidated, format_ts};
 use myctx_sources::SourceCipher;
 use myctx_sources::store::parse_source_row;
-use myctx_types::{CircleName, DisplayName, OidcIssuer, OidcSubject, UserId, Username};
+use myctx_types::{CircleName, DisplayName, OidcIssuer, OidcSubject, RecordKind, UserId, Username};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -116,7 +116,7 @@ pub struct UsersMergeArgs {
     /// Destination enabled user (username or UUID) receiving merged data and identities
     #[arg(long)]
     pub into: String,
-    /// How to handle source user's personal-space documents (`move` or `archive`)
+    /// How to handle the documents and files in the source user's personal space (`move` or `archive`)
     #[arg(long, value_enum, default_value_t = MergePersonalDocumentsPolicy::Move)]
     pub personal_documents: MergePersonalDocumentsPolicy,
     /// Preflight and print planned changes without modifying the database
@@ -136,13 +136,13 @@ pub struct OwnershipArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum OwnershipCommand {
-    /// List active circles and documents with zero reachable enabled owners
+    /// List active circles, documents and files with zero reachable enabled owners
     Orphans(OwnershipOrphansArgs),
-    /// Inspect personal documents, owned circles, owned shared documents, and identities for a user
+    /// Inspect personal documents and files, owned circles, owned shared documents and files, and identities for a user
     Inspect(OwnershipInspectArgs),
     /// Atomically add or promote a target user to circle owner
     TransferCircle(OwnershipTransferCircleArgs),
-    /// Atomically add or promote a target user to document owner
+    /// Atomically add or promote a target user to owner of a document or file
     TransferDocument(OwnershipTransferDocumentArgs),
 }
 
@@ -176,7 +176,7 @@ pub struct OwnershipTransferCircleArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct OwnershipTransferDocumentArgs {
-    /// Active document UUID
+    /// UUID of an active document or file
     pub document_id: Uuid,
     /// Destination enabled username slug or UUID
     #[arg(long)]
@@ -239,6 +239,7 @@ pub struct OrphanCircleEntry {
 #[derive(Debug, Clone, Serialize)]
 pub struct OrphanDocumentEntry {
     pub document_id: Uuid,
+    pub kind: RecordKind,
     pub space: String,
     pub title: String,
     pub total_owners: i64,
@@ -255,6 +256,7 @@ pub struct OrphansReport {
 #[derive(Debug, Clone, Serialize)]
 pub struct InspectDocumentSummary {
     pub id: Uuid,
+    pub kind: RecordKind,
     pub space: String,
     pub title: String,
     pub archived: bool,
@@ -775,9 +777,11 @@ async fn preflight_merge_collisions(
                ON d.space = $2
               AND d.external_key = s.external_key
               AND d.archived_at IS NULL
+              AND d.deleted_at IS NULL
              WHERE s.space = $1
                AND s.external_key IS NOT NULL
                AND s.archived_at IS NULL
+               AND s.deleted_at IS NULL
              ORDER BY s.external_key ASC",
         )
         .bind(&src.username)
@@ -1154,14 +1158,14 @@ async fn hand_over_document_keys(
     .bind(personal_space)
     .execute(&mut **tx)
     .await?;
-    // An archived document of `dst` gives the key up, as it would on the next save.
+    // A document of `dst` that is archived or in the trash gives the key up, as it would on the next save.
     sqlx::query(
         "UPDATE context.record_keys k SET current = false
          FROM context.records d
-         WHERE d.id = k.record_id AND d.archived_at IS NOT NULL AND k.user_id = $2 AND k.current
+         WHERE d.id = k.record_id AND (d.archived_at IS NOT NULL OR d.deleted_at IS NOT NULL) AND k.user_id = $2 AND k.current
            AND EXISTS (
              SELECT FROM context.record_keys s
-             JOIN context.records sd ON sd.id = s.record_id AND sd.archived_at IS NULL
+             JOIN context.records sd ON sd.id = s.record_id AND sd.archived_at IS NULL AND sd.deleted_at IS NULL
              WHERE s.user_id = $1 AND s.current AND s.key = k.key
                AND CASE WHEN s.space = $3 THEN $4 ELSE s.space END = k.space)",
     )
@@ -1177,7 +1181,7 @@ async fn hand_over_document_keys(
          FROM context.record_keys k JOIN context.records d ON d.id = k.record_id
          WHERE k.user_id = $1
          -- The first row wins if `src` used a key in both personal spaces.
-         ORDER BY d.archived_at IS NOT NULL
+         ORDER BY d.archived_at IS NOT NULL OR d.deleted_at IS NOT NULL
          ON CONFLICT DO NOTHING",
     )
     .bind(src.id.as_uuid())
@@ -1493,6 +1497,7 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
     let document_rows = sqlx::query(
         "SELECT
            i.id AS document_id,
+           i.kind,
            i.space,
            i.title,
            COUNT(im.user_id) FILTER (WHERE im.role = 'owner')::bigint AS total_owners,
@@ -1504,8 +1509,8 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
          FROM context.records i
          LEFT JOIN context.record_members im ON im.record_id = i.id
          LEFT JOIN context.users u ON u.id = im.user_id
-         WHERE i.archived_at IS NULL
-         GROUP BY i.id, i.space, i.title
+         WHERE i.archived_at IS NULL AND i.deleted_at IS NULL
+         GROUP BY i.id
          HAVING COUNT(im.user_id) FILTER (
            WHERE im.role = 'owner'
              AND u.enabled = TRUE
@@ -1526,18 +1531,29 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
             } else {
                 "owners_disabled_or_unlinked".to_string()
             };
-            OrphanDocumentEntry {
+            Ok(OrphanDocumentEntry {
                 document_id: r.get("document_id"),
+                kind: r.validated("kind")?,
                 space: r.get("space"),
                 title: r.get("title"),
                 total_owners,
                 reachable_owners,
                 reason,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_, AppError>>()?;
 
     Ok(OrphansReport { circles, documents })
+}
+
+fn inspected(row: sqlx::postgres::PgRow) -> Result<InspectDocumentSummary, AppError> {
+    Ok(InspectDocumentSummary {
+        id: row.get("id"),
+        kind: row.validated("kind")?,
+        space: row.get("space"),
+        title: row.get("title"),
+        archived: row.get("archived"),
+    })
 }
 
 pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<OwnershipInspectReport> {
@@ -1546,22 +1562,17 @@ pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<Ownershi
     let (_, _, identities) = list_user_identities(pool, &user.id.to_string()).await?;
 
     let personal_documents = sqlx::query(
-        "SELECT id, space, title, archived_at IS NOT NULL AS archived
+        "SELECT id, kind, space, title, archived_at IS NOT NULL AS archived
          FROM context.records
-         WHERE space = $1
+         WHERE space = $1 AND deleted_at IS NULL
          ORDER BY updated_at DESC, id ASC",
     )
     .bind(&user.username)
     .fetch_all(pool)
     .await?
     .into_iter()
-    .map(|r| InspectDocumentSummary {
-        id: r.get("id"),
-        space: r.get("space"),
-        title: r.get("title"),
-        archived: r.get("archived"),
-    })
-    .collect();
+    .map(inspected)
+    .collect::<Result<_, AppError>>()?;
 
     let owned_circles: Vec<String> = sqlx::query_scalar(
         "SELECT cm.circle
@@ -1575,10 +1586,10 @@ pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<Ownershi
     .await?;
 
     let owned_shared_documents = sqlx::query(
-        "SELECT i.id, i.space, i.title, i.archived_at IS NOT NULL AS archived
+        "SELECT i.id, i.kind, i.space, i.title, i.archived_at IS NOT NULL AS archived
          FROM context.record_members im
          JOIN context.records i ON i.id = im.record_id
-         WHERE im.user_id = $1 AND im.role = 'owner' AND i.space <> $2
+         WHERE im.user_id = $1 AND im.role = 'owner' AND i.space <> $2 AND i.deleted_at IS NULL
          ORDER BY i.space ASC, i.id ASC",
     )
     .bind(user.id.as_uuid())
@@ -1586,13 +1597,8 @@ pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<Ownershi
     .fetch_all(pool)
     .await?
     .into_iter()
-    .map(|r| InspectDocumentSummary {
-        id: r.get("id"),
-        space: r.get("space"),
-        title: r.get("title"),
-        archived: r.get("archived"),
-    })
-    .collect();
+    .map(inspected)
+    .collect::<Result<_, AppError>>()?;
 
     Ok(OwnershipInspectReport {
         user_id: user.id,
@@ -1696,7 +1702,7 @@ pub async fn ownership_transfer_document(
     let mut tx = begin_owner_tx(pool, "CLI ownership transfer-document").await?;
 
     let document_row = sqlx::query(
-        "SELECT archived_at IS NULL AS active
+        "SELECT kind, archived_at IS NULL AND deleted_at IS NULL AS active
          FROM context.records
          WHERE id = $1
          FOR UPDATE",
@@ -1705,11 +1711,11 @@ pub async fn ownership_transfer_document(
     .fetch_optional(&mut *tx)
     .await?;
     let Some(document_row) = document_row else {
-        anyhow::bail!("document {} not found", args.document_id);
+        anyhow::bail!("document or file {} not found", args.document_id);
     };
-    let active: bool = document_row.get("active");
-    if !active {
-        anyhow::bail!("document {} is archived", args.document_id);
+    let kind: RecordKind = document_row.validated("kind")?;
+    if !document_row.get::<bool, _>("active") {
+        anyhow::bail!("{kind} {} is archived or in the trash", args.document_id);
     }
 
     let target = resolve_user(&mut *tx, &args.to, true).await?;
@@ -1738,7 +1744,7 @@ pub async fn ownership_transfer_document(
         tx.rollback().await?;
         return Ok(TransferOutcome {
             dry_run: true,
-            resource_kind: "document",
+            resource_kind: kind.as_str(),
             resource_id: args.document_id.to_string(),
             target_user_id: target.id,
             target_username: target.username,
@@ -1765,7 +1771,7 @@ pub async fn ownership_transfer_document(
     tx.commit().await?;
     Ok(TransferOutcome {
         dry_run: false,
-        resource_kind: "document",
+        resource_kind: kind.as_str(),
         resource_id: args.document_id.to_string(),
         target_user_id: target.id,
         target_username: target.username,
@@ -1940,7 +1946,7 @@ pub async fn run_ownership_cmd(args: OwnershipArgs) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 if report.circles.is_empty() && report.documents.is_empty() {
-                    println!("No orphaned circles or documents found.");
+                    println!("No orphaned circles, documents or files found.");
                 } else {
                     report.circles.iter().for_each(|c| {
                         println!(
@@ -1950,7 +1956,8 @@ pub async fn run_ownership_cmd(args: OwnershipArgs) -> Result<()> {
                     });
                     report.documents.iter().for_each(|i| {
                         println!(
-                            "[document]   {} space={} title={:?} (owners={}, reachable={}, reason={})",
+                            "[{}] {} space={} title={:?} (owners={}, reachable={}, reason={})",
+                            i.kind,
                             i.document_id,
                             i.space,
                             i.title,
