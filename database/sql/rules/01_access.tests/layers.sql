@@ -79,6 +79,8 @@ BEGIN
     INSERT INTO made VALUES (item.letter, id);
   END LOOP;
   RESET ROLE;
+  -- Only a local model may have the text of a sensitive record.
+  INSERT INTO context.embedding_models (name, model, dimensions, trusted_local, state) VALUES ('default', 'compatible/v1/2/m', 2, true, 'active');
   INSERT INTO context.record_chunks (version_id, record_id, model, extractor, page_no, chunk_no, start_char, end_char, embedding)
     SELECT v.id, v.record_id, 'compatible/v1/2/m', 0, 0, 0, 0, 4, ARRAY[1,0]::real[]
     FROM made m JOIN context.record_versions v ON v.record_id = m.id AND v.replaced_at IS NULL;

@@ -449,6 +449,120 @@ async fn a_language_change_waits_for_an_open_save() -> Result<()> {
     .await
 }
 
+// A record can become sensitive while a worker stores vectors of an outside model. Whichever is
+// first, no vector may be left, and the two must take their locks in the same order.
+#[tokio::test]
+async fn no_vector_survives_a_record_that_becomes_sensitive() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        sqlx::query("INSERT INTO context.embedding_users (user_id, include_files) VALUES ($1, true)")
+            .bind(ana)
+            .execute(&db.admin)
+            .await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute(NOTE_AND_FILE_WITH_PAGE).await?;
+        tx.commit().await?;
+        db.admin
+            .execute(
+                "INSERT INTO context.embedding_queue_state (profile, model, protected, extractors)
+                     VALUES ('default', 'compatible/v1/2/m', false, '{1}');
+                 -- The lease of each job is the ID of its record.
+                 UPDATE context.embedding_work SET lease = record_id, ready_at = 'infinity',
+                     writer = (SELECT id FROM context.users)",
+            )
+            .await?;
+        const WORKER: &str = "SET LOCAL myctx.scopes = 'console:full';
+            SET LOCAL myctx.actor = 'embedding-worker'";
+        for (kind, page, lock) in [
+            (
+                "document",
+                0,
+                "context.lock_embedding_claim(r.id, r.id, 'compatible/v1/2/m')",
+            ),
+            (
+                "file",
+                1,
+                "context.lock_embedding_page(r.id, v.id, 1, 1)",
+            ),
+        ] {
+            let find = format!(
+                "FROM context.records r JOIN context.record_versions v ON v.record_id = r.id
+                 WHERE r.kind = '{kind}'"
+            );
+            let lock = format!("SELECT {lock} {find}");
+            let store = format!(
+                "INSERT INTO context.record_chunks
+                     (version_id, record_id, model, extractor, page_no, chunk_no, start_char, end_char, embedding)
+                 SELECT v.id, r.id, 'compatible/v1/2/m', {page}, {page}, 0, 0, 0, '{{1,0}}' {find}"
+            );
+            let set_sensitive = |on: bool| {
+                format!(
+                    "SELECT context.set_sensitive(id, revision, {on}) FROM context.records
+                     WHERE kind = '{kind}'"
+                )
+            };
+
+            // The worker is first.
+            let mut worker = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+            worker.execute(WORKER).await?;
+            let locked: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(lock))
+                .fetch_one(&mut *worker)
+                .await?;
+            anyhow::ensure!(locked, "the worker did not get the {kind}");
+            let mut save = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+            save.execute(WORKER).await?;
+            let (stored, saved) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(
+                    async {
+                        until_blocked(&db.admin).await?;
+                        let stored = worker.execute(sqlx::AssertSqlSafe(store.clone())).await?;
+                        worker.commit().await?;
+                        Ok::<_, sqlx::Error>(stored.rows_affected())
+                    },
+                    save.execute(sqlx::AssertSqlSafe(set_sensitive(true)))
+                )
+            })
+            .await
+            .with_context(|| format!("saving the {kind} never waited for the worker"))?;
+            assert_eq!(stored?, 1, "{kind}");
+            saved?;
+            save.commit().await?;
+            let left: i64 = sqlx::query_scalar("SELECT count(*) FROM context.record_chunks")
+                .fetch_one(&db.admin)
+                .await?;
+            assert_eq!(left, 0, "{kind}");
+
+            // The save is first.
+            let mut reset = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+            reset.execute(WORKER).await?;
+            reset
+                .execute(sqlx::AssertSqlSafe(set_sensitive(false)))
+                .await?;
+            reset.commit().await?;
+            let mut save = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+            save.execute(WORKER).await?;
+            save.execute(sqlx::AssertSqlSafe(set_sensitive(true)))
+                .await?;
+            let mut worker = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+            worker.execute(WORKER).await?;
+            let (saved, stored) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(
+                    commit_once_blocked(&db.admin, save),
+                    worker.execute(sqlx::AssertSqlSafe(store))
+                )
+            })
+            .await
+            .with_context(|| format!("the worker never waited for the save of the {kind}"))?;
+            saved?;
+            assert_eq!(stored?.rows_affected(), 0, "{kind}");
+            worker.commit().await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
 // The text of a page belongs to one version. If the file changes meanwhile, the text must not stay.
 #[tokio::test]
 async fn a_page_waits_for_an_open_replacement() -> Result<()> {

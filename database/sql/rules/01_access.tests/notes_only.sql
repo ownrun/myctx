@@ -125,6 +125,7 @@ BEGIN
     ('context.my_grant(uuid)', format('SELECT context.my_grant(%L)', file)),
     ('context.my_current_versions()', format('SELECT v FROM context.my_current_versions() v WHERE v = %L', pg_temp.current_version(file))),
     ('context.embedding_search_records()', format('SELECT r::text FROM context.embedding_search_records() r WHERE r::text LIKE ''%%%s%%''', file)),
+    ('context.may_search_chunks(uuid)', format('SELECT context.may_search_chunks(%L)', file)),
     ('context.page_match(uuid,integer,integer,text)', format('SELECT context.page_match(%L, 1, 1, ''tent'')', file)),
     ('context.add_blob(text,bigint,text)', format('SELECT ''added'' FROM context.add_blob(%L, 1, ''store:s/v1/x'')', sha)),
     ('context.has_contents(uuid,text)', format('SELECT context.has_contents(%L, %L)', doc, sha)),

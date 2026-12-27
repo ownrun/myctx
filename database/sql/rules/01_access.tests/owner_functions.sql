@@ -24,6 +24,7 @@ INSERT INTO allowed VALUES
   ('context.is_console()'),
   ('context.may_change(uuid)'),
   ('context.may_read(uuid)'),
+  ('context.may_search_chunks(uuid)'),
   ('context.may_share(uuid)'),
   ('context.my_circle_access(text)'),
   ('context.my_circle_access_any(text)'),
