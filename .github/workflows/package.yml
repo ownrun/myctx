@@ -22,7 +22,7 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build the console bundle once for both architectures
         run: >-
-          docker buildx build --provenance=false --file examples/integrations/docker/Dockerfile
+          docker buildx build --provenance=false --file self-hosting/docker/Dockerfile
           --target web-dist --output type=local,dest=web-dist .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -65,7 +65,7 @@ jobs:
           image="dist/myctx-image-linux-${{ matrix.arch }}.tar"
           mkdir dist
           docker buildx build --platform "linux/${{ matrix.arch }}" --provenance=false \
-            --file examples/integrations/docker/Dockerfile \
+            --file self-hosting/docker/Dockerfile \
             --build-context web-dist=web-dist \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
@@ -135,11 +135,11 @@ jobs:
           docker load --input dist/myctx-image-linux-amd64.tar.gz
           echo "MYCTX_IMAGE=myctx:$(python3 .github/release/release.py version)" >> "$GITHUB_ENV"
       - name: Start the demo
-        working-directory: examples/demo
+        working-directory: demo
         run: docker compose up --wait
       - name: Show the logs
         if: failure()
-        working-directory: examples/demo
+        working-directory: demo
         run: docker compose logs --tail 60
 
   bundle:
@@ -197,7 +197,7 @@ jobs:
         run: bash .github/release/verify_registry.sh
       - name: Render demo and checksum the release
         run: |
-          bash examples/demo/preview/render.sh > dist/myctx-demo.html
+          bash demo/preview/render.sh > dist/myctx-demo.html
           cd dist
           sha256sum myctx-linux-x86_64 myctx-linux-arm64 myctx-image-linux-{amd64,arm64}.tar.gz myctx-demo.html > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

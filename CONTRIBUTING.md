@@ -39,7 +39,7 @@ Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI]
 | `Cargo.toml` or `Cargo.lock` | Lint / Dependencies and licenses | `cargo-machete` and `cargo-deny` |
 | `server.json`, Docker or release files | Lint / Docs, workflows and scripts and [Package](.github/workflows/package.yml) | Nothing. CI runs these for you |
 | `e2e/` | Package / Use the image as an agent | [An image](#mcp-end-to-end) |
-| A demo in `examples/` | Package / Start the demo, and Offline page in [Examples](.github/workflows/examples.yml) | [An image](#mcp-end-to-end) in `MYCTX_IMAGE` |
+| The demo in `demo/` | Package / Start the demo, and Offline page in [Demo](.github/workflows/demo.yml) | [An image](#mcp-end-to-end) in `MYCTX_IMAGE` |
 
 Some checks run differently on your machine:
 
@@ -72,7 +72,7 @@ cargo test --locked -p myctx-database-tests -p myctx-api-tests -p myctx-files -p
 These tests run an image with PostgreSQL and Rauthy, as described in [compose.yaml](e2e/compose.yaml). They sign in as an agent does and call the MCP tools. They need Docker with Compose.
 
 ```sh
-docker build -f examples/integrations/docker/Dockerfile -t myctx:e2e .
+docker build -f self-hosting/docker/Dockerfile -t myctx:e2e .
 MYCTX_IMAGE=myctx:e2e cargo test --locked -p myctx-e2e-tests
 ```
 

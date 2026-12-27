@@ -7,9 +7,7 @@ x-image: &image
 
 services:
   postgres:
-    extends:
-      file: ../examples/compose.postgres.yaml
-      service: postgres
+    image: pgvector/pgvector:1.0.0-pg18
     environment:
       POSTGRES_DB: context
       POSTGRES_PASSWORD: only-for-tests-postgres-password

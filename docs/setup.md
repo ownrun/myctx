@@ -2,7 +2,7 @@
 
 This guide sets up a persistent instance with Docker Compose on Linux. Start with a fresh deployment directory. For an existing installation, follow the [upgrade guide](operations.md#upgrade).
 
-**Prefer a deployment template?** [Install without a checkout](../one-click-deploy/README.md) using published images. You can bundle Rauthy and Caddy or bring an existing sign-in provider. Follow that guide instead of the checkout and startup steps below.
+**Prefer a deployment template?** [Install without a checkout](../self-hosting/installer/README.md) using published images. You can bundle Rauthy and Caddy or bring an existing sign-in provider. Follow that guide instead of the checkout and startup steps below.
 
 **Check sign-in first.** For the manual installation below, Compose runs myctx and PostgreSQL. You supply a stable HTTPS address and an [OpenID Connect (OIDC) provider that supports MCP](#register-the-oidc-client). Confirm that your provider meets those requirements before renting a VM.
 
@@ -39,7 +39,7 @@ Continue with `docs/setup.md` from that checkout so the instructions match the i
 <details>
 <summary>NixOS host configuration</summary>
 
-Copy [`host.nix`](../examples/integrations/nixos/host.nix) into your NixOS configuration as `nixos/host.nix`. For its built-in Caddy example, copy the [`Caddyfile`](../examples/integrations/caddy/Caddyfile) to `caddy/Caddyfile` and set `host`. With another proxy, omit the `services.caddy` and `let ... in` blocks and adjust the firewall as above.
+Copy [`host.nix`](../self-hosting/nixos/host.nix) into your NixOS configuration as `nixos/host.nix`. For its built-in Caddy example, copy the [`Caddyfile`](../self-hosting/caddy/Caddyfile) to `caddy/Caddyfile` and set `host`. With another proxy, omit the `services.caddy` and `let ... in` blocks and adjust the firewall as above.
 
 Import `./nixos/host.nix` and run `sudo nixos-rebuild switch`. Keep the checkout and generated secrets out of that configuration and the Nix store.
 
@@ -76,12 +76,12 @@ Register a public client for the web console. Keep the issuer URL and client ID 
 
 For **agent sign-in**, the provider must support [resource indicators](https://www.rfc-editor.org/rfc/rfc8707.html) and either client ID metadata documents (CIMD) or [dynamic client registration](https://www.rfc-editor.org/rfc/rfc7591.html). The token audience must include `https://ctx.example.com/mcp`. Test this separately from browser sign-in.
 
-The [configuration template](../examples/config/config.toml) allows members of the `myctx` group. Add your first user and check that the token includes the group. For per-client grants, define the scopes listed under `scopes_supported` in `[auth.external_as]` at your provider. The initial request is read-only.
+The [configuration template](../self-hosting/config.toml) allows members of the `myctx` group. Add your first user and check that the token includes the group. For per-client grants, define the scopes listed under `scopes_supported` in `[auth.external_as]` at your provider. The initial request is read-only.
 
 <details>
 <summary>Provider examples and alternatives to custom scopes</summary>
 
-See the [Rauthy client](../examples/integrations/rauthy/client.json), [Pocket ID browser setup](../examples/integrations/pocket-id/README.md) and [authorization design](decisions/0002-external-authorization.md).
+See the [Rauthy client](../self-hosting/rauthy/client.json), [Pocket ID browser setup](../self-hosting/pocket-id/README.md) and [authorization design](decisions/0002-external-authorization.md).
 
 If your provider issues only standard OIDC scopes, set `scopes_supported` and `required_scopes` to those scopes. Set `default_scopes` to the minimum myctx permissions needed by all such clients. These grants [apply only to tokens without myctx scopes](../server/myctx-oauth/src/broker/oidc.rs).
 
@@ -110,7 +110,7 @@ myctx db bootstrap --host postgres
 
 With the image entrypoint, use `command: ["db", "bootstrap", "--host", "postgres"]`. Use the database service's private DNS name and container port on a shared network. From a host, use its reachable hostname and published port with `--port`. The job does not use `DATABASE_URL` or the server's runtime URL. For TLS with server verification, mount the issuing CA certificate, set `PGSSLROOTCERT` to its path and pass `--ssl-mode verify-full` with the hostname on the certificate. See [PostgreSQL certificate verification](https://www.postgresql.org/docs/18/libpq-ssl.html).
 
-**Wait for success.** The job first tries to log in as `context`. If that is refused, it connects as the administrator, installs the [roles](../database/sql/setup.sql) and extensions and hands the database over to `context`, all in one transaction. It then tests both logins and migrates and checks the database as `context`. Later runs never connect as the administrator, so you can remove `POSTGRES_PASSWORD` from the job after the first success. The server can start before the job is done if you run it with `--wait-for-db-secs`. Give it only the runtime connection as `myctx_mcp` using the [configuration guide](../examples/config/config.toml).
+**Wait for success.** The job first tries to log in as `context`. If that is refused, it connects as the administrator, installs the [roles](../database/sql/setup.sql) and extensions and hands the database over to `context`, all in one transaction. It then tests both logins and migrates and checks the database as `context`. Later runs never connect as the administrator, so you can remove `POSTGRES_PASSWORD` from the job after the first success. The server can start before the job is done if you run it with `--wait-for-db-secs`. Give it only the runtime connection as `myctx_mcp` using the [configuration guide](../self-hosting/config.toml).
 
 If the connection times out, check the network and listener from the job's network. If authentication fails, check the role named in the error and its saved secret. Fix the cause and rerun the job. It sets up only an empty database. It never changes a password or enables a login that is disabled. Follow the [upgrade runbook](operations.md#upgrade) for later releases.
 
@@ -123,18 +123,18 @@ If the connection times out, check the network and listener from the job's netwo
 For a fresh installation, start in the repository root. Check `docker volume ls` for an existing deployment first. Substitute your hostname, issuer URL and client ID.
 
 ```sh
-cd examples/integrations/docker
+cd self-hosting/docker
 docker compose version
 python3 prepare.py ctx.example.com https://id.example.com myctx-console
 ```
 
-[`prepare.py`](../examples/integrations/docker/prepare.py) writes `config.toml`, a private `.env`, `secrets/` and a sample `Caddyfile` without overwriting. Ignore the sample if you use another proxy. Review `registration`, `groups_claim`, `allowed_groups`, and `[auth.external_as]` scopes before first start. [`init-db.sh`](../examples/integrations/docker/init-db.sh) sets role passwords only on an empty database.
+[`prepare.py`](../self-hosting/docker/prepare.py) writes `config.toml`, a private `.env`, `secrets/` and a sample `Caddyfile` without overwriting. Ignore the sample if you use another proxy. Review `registration`, `groups_claim`, `allowed_groups`, and `[auth.external_as]` scopes before first start. [`init-db.sh`](../self-hosting/docker/init-db.sh) sets role passwords only on an empty database.
 
 <a name="choose-an-image"></a>
 
 ### 3.2 Choose an image
 
-Pin the [Compose stack](../examples/integrations/docker/docker-compose.yml) to your checkout. Prereleases have their own image tags and leave `latest` unchanged. From the directory above, run this once on a tagged checkout with access to GitHub Container Registry.
+Pin the [Compose stack](../self-hosting/docker/docker-compose.yml) to your checkout. Prereleases have their own image tags and leave `latest` unchanged. From the directory above, run this once on a tagged checkout with access to GitHub Container Registry.
 
 ```sh
 tag=$(git describe --tags --exact-match) &&
@@ -216,7 +216,7 @@ Use any HTTPS reverse proxy that supports streaming, such as nginx, Traefik, HAP
 - Let only the proxy reach the myctx port. myctx serves HTTP/1.1 and has no connection-level header, keep-alive or write timeout and no connection limit of its own, so make sure the proxy has header-read and idle timeouts. Caddy has both by default.
 - Block `/readyz` and `/readyz/*` at the public edge. Forward the rest, including `/.well-known/`, `/oauth/` and `/mcp`, preserving the host, method, path and query string.
 - Pass through `Authorization`, `Origin`, cookies, MCP headers and response headers including `Set-Cookie` and `WWW-Authenticate`. Let clients receive the original 401 challenge. Disable shared caching.
-- For `/mcp`, allow GET, POST and DELETE. Disable response buffering and allow long-lived event streams. For uploads, allow the configured file size plus multipart overhead. If your proxy limits the size of requests, copy the routes and limits from the [example proxy rules](../examples/integrations/caddy/Caddyfile).
+- For `/mcp`, allow GET, POST and DELETE. Disable response buffering and allow long-lived event streams. For uploads, allow the configured file size plus multipart overhead. If your proxy limits the size of requests, copy the routes and limits from the [example proxy rules](../self-hosting/caddy/Caddyfile).
 - Limit the request rate per client address, at least for `/login` and `/oauth/`. On these routes myctx limits concurrent requests, not their rate. The Caddy template does not do this: stock Caddy needs a rate-limit plugin or a limiter in front of it.
 - Omit or redact sensitive URLs in all proxy and load balancer logs. Protected file, upload, invite and draft links (`/f/`, `/u/`, `/invite/`, `/api/draft/`) can contain tokens. The `/oauth/callback` query can contain a sign-in code.
 
@@ -225,7 +225,7 @@ Use any HTTPS reverse proxy that supports streaming, such as nginx, Traefik, HAP
 <details>
 <summary>Direct HTTPS with Caddy</summary>
 
-If you chose [Caddy](https://caddyserver.com/docs/install), use the generated `Caddyfile` or edit the [template](../examples/integrations/caddy/Caddyfile) with your hostname. With the NixOS example, skip to verification. On a shared host, merge the site block into the existing configuration. Run the following only on a dedicated host, from the directory containing the file.
+If you chose [Caddy](https://caddyserver.com/docs/install), use the generated `Caddyfile` or edit the [template](../self-hosting/caddy/Caddyfile) with your hostname. With the NixOS example, skip to verification. On a shared host, merge the site block into the existing configuration. Run the following only on a dedicated host, from the directory containing the file.
 
 ```sh
 caddy validate --config Caddyfile
@@ -325,14 +325,14 @@ sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/myctx db check
 
 ### 6.2 Start the service
 
-Install [`examples/config/config.toml`](../examples/config/config.toml) and the [systemd unit](../examples/integrations/systemd/myctx.service). Set `server.public_base_url`, `[auth.provider]` (or `[[auth.providers]]`), and `[auth.external_as]`; confidential clients add `client_auth` and `client_secret_env`.
+Install [`self-hosting/config.toml`](../self-hosting/config.toml) and the [systemd unit](../self-hosting/systemd/myctx.service). Set `server.public_base_url`, `[auth.provider]` (or `[[auth.providers]]`), and `[auth.external_as]`; confidential clients add `client_auth` and `client_secret_env`.
 
 Put secrets in `/etc/myctx/env` (mode `0600`, never in TOML) as variables or `*_FILE` paths, and uncomment `EnvironmentFile=-/etc/myctx/env` in the unit.
 
 ```sh
-sudo install -D -m 0644 examples/config/config.toml /etc/myctx/config.toml
+sudo install -D -m 0644 self-hosting/config.toml /etc/myctx/config.toml
 sudoedit /etc/myctx/config.toml
-sudo install -m 0644 examples/integrations/systemd/myctx.service /etc/systemd/system/
+sudo install -m 0644 self-hosting/systemd/myctx.service /etc/systemd/system/
 sudoedit /etc/systemd/system/myctx.service
 ```
 
@@ -358,11 +358,11 @@ Stopping or restarting `myctx` also stops or restarts the worker. After a stop, 
 
 <a name="systemd-gc"></a>
 
-A timer empties the trash and deletes files that nothing uses, once a day. The [service](../examples/integrations/systemd/myctx-gc.service) runs as the database owner `context`. If your files are not under `/var/lib/myctx`, add their directory to `ReadWritePaths`.
+A timer empties the trash and deletes files that nothing uses, once a day. The [service](../self-hosting/systemd/myctx-gc.service) runs as the database owner `context`. If your files are not under `/var/lib/myctx`, add their directory to `ReadWritePaths`.
 
 ```sh
-sudo install -m 0644 examples/integrations/systemd/myctx-gc.service \
-  examples/integrations/systemd/myctx-gc.timer /etc/systemd/system/
+sudo install -m 0644 self-hosting/systemd/myctx-gc.service \
+  self-hosting/systemd/myctx-gc.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now myctx-gc.timer
 ```
@@ -382,9 +382,9 @@ Then [enable HTTPS](#enable-https) and [sign in](#first-sign-in).
 
 ### 7.1 Embeddings and semantic search
 
-Semantic search needs pgvector, an embedding provider and explicit enrollment. The [Compose database image](../examples/compose.postgres.yaml) includes pgvector with the extension disabled by default. Start with one provider. For a staged switch, see [managing models](operations/search.md#manage-embedding-models).
+Semantic search needs pgvector, an embedding provider and explicit enrollment. The [Compose database image](../self-hosting/docker/docker-compose.yml) includes pgvector with the extension disabled by default. Start with one provider. For a staged switch, see [managing models](operations/search.md#manage-embedding-models).
 
-In the [configuration](../examples/config/config.toml), uncomment both `[embeddings]` and `mode = "fallback"`. This calls the encoder for queries when keyword search misses. Use `"hybrid"` to combine both kinds of results. Leave the section commented for keyword search alone.
+In the [configuration](../self-hosting/config.toml), uncomment both `[embeddings]` and `mode = "fallback"`. This calls the encoder for queries when keyword search misses. Use `"hybrid"` to combine both kinds of results. Leave the section commented for keyword search alone.
 
 **Choose who runs the model.** The recommended model is BGE-M3, and [several companies host it](research/embedding-hosts.md). Each receives the text of enrolled notes and queries, so read its privacy terms first. Name the host and give it a key:
 
@@ -421,10 +421,10 @@ When a token is required, store it in a file owned by the service user with mode
 
 If you already have data, [back up and test the upgrade](operations/search.md#compose-with-semantic-search) before changing the live deployment. Use the startup commands in that runbook after steps 1-3.
 
-1. In `examples/integrations/docker`, edit the generated `config.toml` as above. Set `COMPOSE_FILE=docker-compose.yml:compose.embeddings.yaml` in `.env`, [combining overlays](#compose-overlays) if needed.
-2. For an OpenAI-compatible encoder, append the three provider settings above to `.env`. For a named host or Workers AI, replace the three provider entries under `myctx` in [the overlay](../examples/integrations/docker/compose.embeddings.yaml) with its two settings in YAML form (`KEY: "value"`).
+1. In `self-hosting/docker`, edit the generated `config.toml` as above. Set `COMPOSE_FILE=docker-compose.yml:compose.embeddings.yaml` in `.env`, [combining overlays](#compose-overlays) if needed.
+2. For an OpenAI-compatible encoder, append the three provider settings above to `.env`. For a named host or Workers AI, replace the three provider entries under `myctx` in [the overlay](../self-hosting/docker/compose.embeddings.yaml) with its two settings in YAML form (`KEY: "value"`).
 3. If using a token, put it in `secrets/encoder_token`. Uncomment both `secrets:` blocks and their contents in the overlay. For OpenAI-compatible authentication also uncomment `MYCTX_EMBEDDING_TOKEN_FILE`. File mounts can retain host permissions. Set ownership for the non-root user in the image, accounting for any UID mapping.
-4. For a fresh database, run `docker compose config -q` and [start PostgreSQL and myctx](#start-postgresql-and-myctx). On an empty volume the embeddings overlay runs [`enable-vector.sql`](../examples/integrations/docker/enable-vector.sql) automatically.
+4. For a fresh database, run `docker compose config -q` and [start PostgreSQL and myctx](#start-postgresql-and-myctx). On an empty volume the embeddings overlay runs [`enable-vector.sql`](../self-hosting/docker/enable-vector.sql) automatically.
 
 Check that the query returns `vector` and the service passes its configuration checks.
 
@@ -440,7 +440,7 @@ docker compose run --rm myctx doctor
 Install pgvector for your PostgreSQL version. From the checkout root, enable it in the application database as the PostgreSQL administrator.
 
 ```sh
-sudo -u postgres psql -d context -v ON_ERROR_STOP=1 < examples/integrations/docker/enable-vector.sql
+sudo -u postgres psql -d context -v ON_ERROR_STOP=1 < self-hosting/docker/enable-vector.sql
 ```
 
 On a fresh installation, continue with [database migrations](#prepare-postgresql). When [installing the service](#start-the-service), set the mode in `/etc/myctx/config.toml`, put the selected provider variables in `/etc/myctx/env` and enable `EnvironmentFile` in the unit. Make any token file readable by `myctx_mcp`.

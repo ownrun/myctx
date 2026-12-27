@@ -24,7 +24,7 @@ updates:
           - "*"
 
   - package-ecosystem: "docker"
-    directories: ["/examples/integrations/docker"]
+    directories: ["/self-hosting/docker"]
     schedule:
       interval: "weekly"
     groups:
@@ -32,9 +32,13 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: "docker-compose"
-    directories: ["/e2e", "/examples", "/examples/demo", "/one-click-deploy"]
+    directories: ["/demo", "/e2e", "/self-hosting/docker", "/self-hosting/installer"]
     schedule:
       interval: "weekly"
+    # One pull request for all folders, so they stay on the same versions.
+    groups:
+      images:
+        patterns: ["*"]
     allow:
       - dependency-name: "pgvector/pgvector"
       - dependency-name: "sebadob/rauthy"

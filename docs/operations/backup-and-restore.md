@@ -11,7 +11,7 @@ Dump PostgreSQL first, then copy files. Uploads can continue because myctx store
 Never run `gc`, `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a backup. Otherwise the dump can name files that are gone before you copy them.
 
 - **Compose:** run `docker compose stop gc` before the backup and `docker compose start gc` after it. The clean-up then runs at once.
-- **Host:** [`backup.sh`](../../examples/integrations/restic/backup.sh) and [`myctx-gc.service`](../../examples/integrations/systemd/myctx-gc.service) wait for the same lock file. By default `backup.sh` stops if the clean-up is running. Set `LOCK_WAIT_SECS` to let it wait.
+- **Host:** [`backup.sh`](../../self-hosting/restic/backup.sh) and [`myctx-gc.service`](../../self-hosting/systemd/myctx-gc.service) wait for the same lock file. By default `backup.sh` stops if the clean-up is running. Set `LOCK_WAIT_SECS` to let it wait.
 
 A backup holds sensitive notes in [readable form](secrets.md#what-is-encrypted), so encrypt it.
 
@@ -31,7 +31,7 @@ A backup holds sensitive notes in [readable form](secrets.md#what-is-encrypted),
 
 2. Back up `$backup/context.dump` and the paths from `myctx backup-manifest`. Honor its exclusions. For file-based Compose, run `docker compose exec -T myctx myctx backup-manifest` and copy the listed paths from the container mounts.
 
-   For the [standalone stack](../../one-click-deploy/README.md), save the resolved public configuration in the private backup directory first. The manifest requires a real file. Keep the full Compose output private because it contains credentials.
+   For the [standalone stack](../../self-hosting/installer/README.md), save the resolved public configuration in the private backup directory first. The manifest requires a real file. Keep the full Compose output private because it contains credentials.
 
    ```sh
    docker compose config --format json | python3 -c '
@@ -75,7 +75,7 @@ Always restore as `context`, never as `postgres`. A backup can contain code that
 
 A restore brings back what was deleted after the backup. What was in the trash then goes for good again when its days are over.
 
-Use a clean checkout of the same release, without `pgdata` or `myctx_state` volumes. In `examples/integrations/docker/`, restore `config.toml`, `.env`, `secrets/`, your edited `docker-compose.yml` and the overlays. User `65532` must own the key files that you use, such as `secrets/sources_key`, with mode `0400` or `0600`.
+Use a clean checkout of the same release, without `pgdata` or `myctx_state` volumes. In `self-hosting/docker/`, restore `config.toml`, `.env`, `secrets/`, your edited `docker-compose.yml` and the overlays. User `65532` must own the key files that you use, such as `secrets/sources_key`, with mode `0400` or `0600`.
 
 1. Start only PostgreSQL; do not migrate:
 
@@ -122,7 +122,7 @@ Use a clean checkout of the same release, without `pgdata` or `myctx_state` volu
 
 ### 2.2 Host PostgreSQL
 
-1. Follow [Prepare PostgreSQL](../setup.md#prepare-postgresql) up to `myctx db setup-sql`. Do not run `myctx db migrate`. For semantic search, install `pgvector` and run [`enable-vector.sql`](../../examples/integrations/docker/enable-vector.sql) as `postgres`.
+1. Follow [Prepare PostgreSQL](../setup.md#prepare-postgresql) up to `myctx db setup-sql`. Do not run `myctx db migrate`. For semantic search, install `pgvector` and run [`enable-vector.sql`](../../self-hosting/docker/enable-vector.sql) as `postgres`.
 2. Restore `context.dump`:
 
    ```bash
@@ -172,7 +172,7 @@ Use this when [undoing an upgrade](../operations.md#undo-an-upgrade) needs the b
    ```
 
 3. Install the old version, or set `MYCTX_IMAGE` to it, and restore the `config.toml` and the other setup files that it used. For v0.1.10 that includes the [key for secret fields](secrets.md#back-up-the-key), and there is no `worker` and no `gc`.
-4. Prepare the empty database. `db roles-sql` of v0.1.10 and earlier creates only the roles, so the other commands are needed too. For semantic search, also run [`enable-vector.sql`](../../examples/integrations/docker/enable-vector.sql) as `postgres`.
+4. Prepare the empty database. `db roles-sql` of v0.1.10 and earlier creates only the roles, so the other commands are needed too. For semantic search, also run [`enable-vector.sql`](../../self-hosting/docker/enable-vector.sql) as `postgres`.
 
    ```sh
    # Docker Compose:

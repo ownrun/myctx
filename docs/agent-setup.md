@@ -73,7 +73,7 @@ pi mcp login myctx
 
 Confirm that `orient` shows your account. It can return titles and tags. Check `effective_scopes` if a tool is unavailable.
 
-- **Read only.** The [server template](../examples/config/config.toml) initially requests `context:read`. Try searching for the [sample document](using.md#first-document) after uploading it.
+- **Read only.** The [server template](../self-hosting/config.toml) initially requests `context:read`. Try searching for the [sample document](using.md#first-document) after uploading it.
 
   > Search myctx for the file "home-policy.pdf". Show its name and space without opening it.
 

@@ -113,7 +113,7 @@ flowchart TD
 | Linking or unlinking a sign-in and signing out everywhere need a recent sign-in. | Server |
 | Without a token, a client can only connect and list tools, and only with `public_tool_list` on. | Server |
 
-See the [token checks](../server/myctx-oauth/src/broker/oidc.rs), the [session checks](../server/myctx-oauth/src/broker/session.rs) and the [settings](../examples/config/config.toml).
+See the [token checks](../server/myctx-oauth/src/broker/oidc.rs), the [session checks](../server/myctx-oauth/src/broker/session.rs) and the [settings](../self-hosting/config.toml).
 
 ### 2.2 Accounts and sign-ins
 
@@ -139,7 +139,7 @@ An operator is someone with the [database owner login](#operator-commands). A ve
 | Sign out of one browser | That one ends | Keep working | Keep working |
 | Sign out everywhere | All end | All earlier ones end | End |
 | Account disabled | All end | All end | End |
-| Provider signs the person out ([back-channel logout](../examples/config/config.toml)) | Matching ones end | End when the provider names the person | Keep working until they expire |
+| Provider signs the person out ([back-channel logout](../self-hosting/config.toml)) | Matching ones end | End when the provider names the person | Keep working until they expire |
 | Token revoked at the provider | Not affected | Refused at once with `introspect` on. Otherwise works until it expires | Keep working until they expire |
 | Removed from the allowed group (`group` mode) | End at the next group check | Work until they expire. New ones without the group are refused | Keep working until they expire |
 | Sign-in unlinked | Those using it end | Refused in `invite_only` mode. In the other modes, the next use can create a new, empty account | Keep working until they expire |

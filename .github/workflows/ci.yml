@@ -54,11 +54,8 @@ jobs:
               - e2e/**
               - server/myctx/src/admin_cli/**
               - server/myctx-config/src/**
-              - examples/compose.postgres.yaml
-              - examples/config/**
-              - examples/demo/**
-              - examples/integrations/**
-              - one-click-deploy/**
+              - demo/**
+              - self-hosting/**
 
       - name: Check release notes and whether this commit can be released
         id: release
@@ -71,7 +68,7 @@ jobs:
       - name: Resolve the PostgreSQL image
         id: database
         run: |
-          image=$(docker compose -f examples/compose.postgres.yaml config --images postgres)
+          image=$(docker compose -f self-hosting/docker/docker-compose.yml config --no-interpolate --images postgres)
           echo "image=$image" >> "$GITHUB_OUTPUT"
 
   lint:

@@ -677,7 +677,7 @@ fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTemp
     let lock = root.join("backup.lock");
 
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let script = project.join("examples/integrations/restic/backup.sh");
+    let script = project.join("self-hosting/restic/backup.sh");
     let admin = std::env::var("MYCTX_TEST_ADMIN_URL").context("set MYCTX_TEST_ADMIN_URL")?;
     let database = replace_db_and_creds(&admin, None, None, source)?;
     let command = |program: &str| {

@@ -80,7 +80,7 @@ An installation with a single [provider](../setup.md#embeddings-and-semantic-sea
 
 **Prepare a second encoder.** Review the destination before sending enrolled content to it. Each maintained model consumes storage and shares the embedding budget. Use a new served model identifier when weights or preprocessing change, even if the vector width stays the same. Keep the old profile intact for rollback.
 
-Follow the [profile example](../../examples/config/config.toml) for `green`. Use a comma-separated list of lowercase profile names, starting with a letter and containing only letters, digits and underscores. For each profile, replace the `MYCTX_` prefix in its provider settings with `MYCTX_PROFILE_GREEN_` or the corresponding uppercase name. Specify tokens and local trust separately for each. Use the same profile settings and server configuration for every service replica, `doctor` and the owner commands. Restart all replicas before registration. In Compose, pass the settings explicitly to the service and admin containers.
+Follow the [profile example](../../self-hosting/config.toml) for `green`. Use a comma-separated list of lowercase profile names, starting with a letter and containing only letters, digits and underscores. For each profile, replace the `MYCTX_` prefix in its provider settings with `MYCTX_PROFILE_GREEN_` or the corresponding uppercase name. Specify tokens and local trust separately for each. Use the same profile settings and server configuration for every service replica, `doctor` and the owner commands. Restart all replicas before registration. In Compose, pass the settings explicitly to the service and admin containers.
 
 **Backfill and switch.** Run as the database owner with pgvector enabled.
 
@@ -119,9 +119,9 @@ Remove the retired provider settings from all services. You can register the sam
 
 For a new database, follow the [Compose](../setup.md#compose-with-semantic-search) or [systemd](../setup.md#systemd-embeddings) installation steps.
 
-**Existing Compose database.** [Back up and test a restore](backup-and-restore.md#back-up-the-instance). Test the [overlay](../../examples/integrations/docker/compose.embeddings.yaml) on the restored copy before changing the live database. Keep the existing volume. Initialization scripts run only for an empty database.
+**Existing Compose database.** [Back up and test a restore](backup-and-restore.md#back-up-the-instance). Test the [overlay](../../self-hosting/docker/compose.embeddings.yaml) on the restored copy before changing the live database. Keep the existing volume. Initialization scripts run only for an empty database.
 
-After [configuring the overlay and provider](../setup.md#compose-with-semantic-search), run these commands from `examples/integrations/docker` during maintenance.
+After [configuring the overlay and provider](../setup.md#compose-with-semantic-search), run these commands from `self-hosting/docker` during maintenance.
 
 ```sh
 docker compose stop myctx worker

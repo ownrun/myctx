@@ -10,7 +10,7 @@ Ask your agent to share the [CSV export note](using.md#save-a-note). Replace `al
 
 > Give alex read-only access to "CSV export" in myctx.
 
-Alex can now ask their own agent about the decision. Changes to the note appear on the next lookup. To try this with two fictional accounts, use the [local sharing demo](../examples/demo/README.md#share-the-note).
+Alex can now ask their own agent about the decision. Changes to the note appear on the next lookup. To try this with two fictional accounts, use the [local sharing demo](../demo/README.md#share-the-note).
 
 In the web console, open the document and choose **Access and sharing**. Under **People with access**, select the username, choose **read** and click **Add**. If the document has files, the console then asks whether to share them too. Check **Shared circles** for any other access.
 

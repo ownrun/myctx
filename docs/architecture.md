@@ -66,7 +66,7 @@ sequenceDiagram
     S-->>C: Result
 ```
 
-1. **Authenticate.** The console uses OpenID Connect; [`server/myctx-oauth/`](../server/myctx-oauth/) validates MCP bearer tokens and maps them to a linked local user. With [`public_tool_list`](../examples/config/config.toml), clients can list tools without a token. Tool calls still require one.
+1. **Authenticate.** The console uses OpenID Connect; [`server/myctx-oauth/`](../server/myctx-oauth/) validates MCP bearer tokens and maps them to a linked local user. With [`public_tool_list`](../self-hosting/config.toml), clients can list tools without a token. Tool calls still require one.
 2. **Bind.** [`with_user_tx`](../server/myctx-core/src/db.rs) sets the transaction-local user ID, scopes, assistant ID or background label, and `actor_app` (the name recorded in history).
 3. **Enforce.** The pool connects as `myctx_mcp`, which has no `USAGE` on the `context` schema. `with_user_tx` switches to `myctx_user`; role and session state reset before reuse. No identity or no scopes means no access. An assistant without its ID is refused.
 

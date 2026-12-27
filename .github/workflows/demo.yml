@@ -1,0 +1,60 @@
+name: Demo
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/demo.yml"
+      - "demo/**"
+      # The page shows records from a database made with these files.
+      - "database/sql/migrations/**"
+      - "database/sql/rules/**"
+      - "database/sql/setup.sql"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/demo.yml"
+      - "demo/**"
+      - "database/sql/migrations/**"
+      - "database/sql/rules/**"
+      - "database/sql/setup.sql"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  page:
+    name: Offline page
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Render the page
+        run: |
+          mkdir site
+          bash demo/preview/render.sh > site/index.html
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+  publish-page:
+    name: Publish the offline page
+    needs: page
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency: pages
+    steps:
+      - name: Publish to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

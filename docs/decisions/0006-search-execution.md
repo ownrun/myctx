@@ -197,7 +197,7 @@ flowchart LR
   new title changes the first part alone. A text that becomes shorter leaves
   no old parts.
 - **What still limits a text** is the size of one request and the time of one
-  save. See [`config.toml`](../../examples/config/config.toml).
+  save. See [`config.toml`](../../self-hosting/config.toml).
 
 ### 2.2 Who can search each source
 

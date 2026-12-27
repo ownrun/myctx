@@ -27,8 +27,8 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `.github/release/` - check, test and publish a release. The upgrade and encrypted-store recovery checks share `restore_pg.sh`.
 - `e2e/` - runs the published image with its own PostgreSQL and Rauthy, and uses it over MCP as an agent does. It does not depend on the demos or on other crates of the project.
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research.
-- `one-click-deploy/` - standalone installer, Compose stacks, provider templates and deployment tests.
-- `examples/` - CI-validated `config/config.toml` and integration templates.
+- `demo/` - a local server with fictional accounts, and the offline page in `preview/`.
+- `self-hosting/` - what people need to run their own server: the `config.toml` template and files for Docker, systemd, HTTPS, sign-in, storage and backups. `installer/` sets up a server without a checkout.
 
 ## Hard Rules
 
@@ -40,7 +40,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - **Rust macros:** Call the macros listed in [`dylint.toml`](dylint.toml) by full path, such as `anyhow::bail!`. [Dylint](https://github.com/ownrun/rust-lints) rejects bare calls.
 - **Formatting & imports:** Format with the pinned nightly from the [CI](.github/workflows/ci.yml) formatting step, not stable. Keep import groups in order (`std`/`core`/`alloc` -> external crates -> `crate`/`super`/`self`, separated by one blank line).
 - **Printable characters:** Do not use em-dashes, smart quotes, arrows, emoji, or invisible characters in git-tracked files. Letters of any language are fine. [charlint](https://github.com/ownrun/charlint) checks this in CI.
-- **No personal context leaks:** Never put real names, handles, email addresses, personal domains/hosts, IPs, account IDs, encryption recipients, keys, or live `myctx` records into code, tests, docs, examples, screenshots, commit messages, or PR descriptions. Use the fictional [demo cast](examples/demo/stories.sql) (`Mom`, `Dad`, `Lee`, `Harvey`) or `alice` and `bob`, with reserved domains (`example.com`, `*.example`). Check `git diff` before pushing. If personal data enters a branch, rewrite it out before merging instead of hiding it in a later commit.
+- **No personal context leaks:** Never put real names, handles, email addresses, personal domains/hosts, IPs, account IDs, encryption recipients, keys, or live `myctx` records into code, tests, docs, examples, screenshots, commit messages, or PR descriptions. Use the fictional [demo cast](demo/stories.sql) (`Mom`, `Dad`, `Lee`, `Harvey`) or `alice` and `bob`, with reserved domains (`example.com`, `*.example`). Check `git diff` before pushing. If personal data enters a branch, rewrite it out before merging instead of hiding it in a later commit.
 - **Issues:** Before you open an issue, follow the [issue template](.github/ISSUE_TEMPLATE.md). Ask the person what only they know, and do not guess. `gh issue create` does not show the template when you pass a body.
 - **Licenses & supply chain:** `deny.toml` enforces permissive Apache-2.0-compatible licenses (anti-GPL/AGPL), crates.io-only sources, and RustSec advisories. Never add copyleft-only crates.
 - **SQL & RLS invariants:** All `database/sql/migrations/` files must be paired `<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; never modify already-applied `.up.sql` files. New migrations must pass the [`up -> down -> up` test](database/myctx-database-tests/tests/postgres.rs) (genuinely irreversible data rewrites must fail closed in `.down.sql` with `ERRCODE = '0A000'`). Enforce all access control inside PostgreSQL RLS under `myctx_user` via `with_user_tx` (never app-only checks, never grant `myctx_mcp` `USAGE` on `context`). Finding and reading are two layers of tables, so never return a text through the first one, and never delete a record or version for good outside [`16_trash.sql`](database/sql/rules/16_trash.sql) ([decision 0019](docs/decisions/0019-standalone-files.md)). Take locks in [one order](docs/decisions/0018-locking.md#order-of-locks). Test both allowed and denied access. Change a function, policy, trigger, view or grant in `database/sql/rules/`, not in a migration. When a migration changes a table, make the same change in `database/sql/tables/`. A migration cannot use the rules ([decision 0013](docs/decisions/0013-sql-layout.md)).
@@ -62,9 +62,9 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 | Operational and crypto runbooks | `docs/operations.md` + `docs/operations/*.md` | Keep backup and restore adjacent; move release-specific migrations to `CHANGELOG.md` |
 | CLI subcommands and flags | `myctx --help` | Show only commands a runbook executes; avoid subcommand catalogues |
 | MCP tools, schemas, and limits | `server/myctx-mcp/src/` and `server/myctx-config/src/` | Link schemas and config; never hardcode configurable limits in prose or tool strings |
-| Config defaults and env var names | `examples/config/config.toml` and `server/myctx-config/` | Link template instead of duplicating env blocks in prose |
+| Config defaults and env var names | `self-hosting/config.toml` and `server/myctx-config/` | Link template instead of duplicating env blocks in prose |
 | PostgreSQL roles and SQL schemas | `database/sql/setup.sql`, `database/sql/tables/` and `database/sql/rules/` | Explain conceptual boundaries; avoid full role or table inventories |
-| Demo cast and seed records | `examples/demo/stories.sql` | Reuse the cast across examples |
+| Demo cast and seed records | `demo/stories.sql` | Reuse the cast across examples |
 | Verification commands | `.github/workflows/ci.yml` and the files it calls | Link to their jobs; do not copy the commands |
 
 ## MCP tools

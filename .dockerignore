@@ -7,6 +7,6 @@ server/myctx-store/tests
 server/myctx/tests
 webapp/myctx-browser-tests/tests
 **/.env
-examples/integrations/docker/secrets
-examples/integrations/docker/config.toml
-examples/integrations/docker/Caddyfile
+self-hosting/docker/secrets
+self-hosting/docker/config.toml
+self-hosting/docker/Caddyfile
