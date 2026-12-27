@@ -153,9 +153,9 @@ is its end date, the scans are attached, and the whole document is marked. An as
 reads what it needs.
 
 - **The text of a marked document is encrypted in the database**, with the key that fields use today,
-  also its earlier versions. This is the only case in which a stored version is rewritten. Otherwise passwords that are encrypted now would be readable in every
-  backup. So search finds a marked document by its title and tags, not by its text. Titles and tags
-  must not hold secrets.
+  also its earlier versions. This is the only case in which a stored version is rewritten. Otherwise
+  passwords that are encrypted now would be readable in every backup. So search finds a marked
+  document by its title and tags, not by its text. Titles and tags must not hold secrets.
 - An approval is for one version of the document, as for a file today. **Always allow** ends when the
   text changes.
 - **The upgrade moves the fields of a document into a new marked document**, linked to the old one. It
@@ -213,18 +213,27 @@ be changed.**
 
 ### 2.5 Folders
 
-- **An item is in one folder, or at the top of its space.** Folders can be inside folders.
-- **A folder gives no access.** It sorts the items of one space. Everybody who can write in the space
-  can create, rename and move its folders.
-- Someone who got a single item from another space finds it under "Shared with me". They do not see
-  the folder or its name.
+A folder is a text on the item, like a prefix in S3. The console shows it as a tree.
+
+| Space | Folder | Item |
+| --- | --- | --- |
+| Mom | `Travel/2026` | Visa application (document) |
+| Mom | `Travel/2026` | scan-front.pdf (file) |
+| Mom | `House` | lease.pdf (file) |
+| Mom | empty | Shopping list (document) |
+
+- **An item has one folder or none.** For everything else there are tags.
+- **A folder gives no access.** It sorts the items of one space. Someone who got a single item from
+  another space finds it under "Shared with me", without the name of the folder.
+- A folder exists as long as something is in it. There are no empty folders.
+- Renaming or moving a folder changes all items in it and below it, in one step. Everybody who can
+  write in the space can do it.
+- The console and the MCP tools suggest folders that exist, and `travel` finds `Travel`, so one
+  folder does not become two.
 - "Share everything in this folder" is offered as one action on the items that are in it now. It
-  does not cover what is added later. For that, put the folder in the space of a circle.
-- Moving an item to another folder changes only its place. Moving it to another space changes who
-  can see it, and stays a separate action for owners.
-- Only an empty folder can be deleted.
-- Tags stay. An item has one folder and many tags.
-- Search can be limited to a folder, and results show the path, such as `Travel/2026`.
+  does not cover what is added later. For that, use the space of a circle.
+- Moving an item to another space changes who can see it, and stays a separate action for owners.
+- Search can be limited to a folder and what is below it, and results show the folder.
 
 ### 2.6 Tables
 
@@ -232,14 +241,12 @@ The picture shows the important columns, not all of them.
 
 ```mermaid
 erDiagram
-    accTitle: Tables for items, folders, versions and contents
-    accDescr: An item is a document or a file and holds place, access, mark, archive and trash. It can be in a folder, and a folder can be in a folder. Documents have earlier versions. Attachments join documents and files. Files have versions that point to stored contents.
+    accTitle: Tables for items, versions and contents
+    accDescr: An item is a document or a file and holds place, access, mark, archive and trash. Documents have earlier versions. Attachments join documents and files. Files have versions that point to stored contents.
     items ||--o{ item_members : "shared with"
     items ||--o{ item_circles : "shared with"
     items ||--o| documents : "is a"
     items ||--o| files : "is a"
-    folders |o--o{ items : "place of"
-    folders |o--o{ folders : "is in"
     documents ||--o{ attachments : has
     files ||--o{ attachments : "is on"
     documents ||--|{ document_versions : "all versions"
@@ -249,16 +256,10 @@ erDiagram
         uuid id PK
         text kind "document or file"
         text space
-        uuid folder_id FK "empty means top"
+        text folder "such as Travel/2026"
         boolean ask_first "the mark"
         timestamp archived_at
         timestamp deleted_at "in the trash since"
-    }
-    folders {
-        uuid id PK
-        text space
-        uuid parent_id FK "empty means top"
-        text name
     }
     item_members {
         uuid item_id FK
@@ -318,7 +319,7 @@ erDiagram
 | Column | Why it matters |
 | --- | --- |
 | `items.id` | Sharing, place, the mark, archive and trash belong to it. They apply to all versions |
-| `items.folder_id` | The place. The folder must be in the same space, and the database checks it. Renaming a folder changes one row |
+| `items.folder` | The place in the space. Only for sorting, so nothing is decided by this name |
 | `file_versions.id`, `document_versions.id` | One exact version. An approval of an assistant points to it, so it ends with the next version |
 | `replaced_at` | Empty for the current version. Only one version can be current |
 | `added_at` | When a person or circle got access. Versions replaced before that stay hidden |
@@ -329,7 +330,7 @@ Compared with today:
 
 | Table | Change |
 | --- | --- |
-| `items`, `folders`, `attachments` | New |
+| `items`, `attachments` | New |
 | `item_members`, `item_circles` | The sharing tables of documents, now also for files |
 | `documents` | Space and archive move to `items`. The current text stays here, so search reads one table |
 | `document_versions` | New. One row for each version, also the current one. Earlier texts are in the change log today |
@@ -363,9 +364,11 @@ Each step is its own pull request:
   to people nobody thought of, and access would depend on every document it is on.
 - **Separate tables for documents and files, without a base table.** Sharing, place, the mark,
   archive and trash would exist twice, and the two would grow apart.
-- **A path as text on each item, such as `Travel/2026`.** Needs no table. But renaming a folder
-  changes every item in it, a folder cannot be empty, and things are found by a name instead of an
-  ID ([decision 0014](0014-ids-not-names.md)).
+- **A table of folders.** A folder could be empty, and a rename would change one row. But it is one
+  more thing with its own rules for deleting, moving and loops. If a folder ever needs something of
+  its own, such as a description, the table can be made from the texts.
+- **Items inside items.** A document could then hold files and replace folders and attachments. But a
+  scan could be in only one document, and someone may see an item without the one it is in.
 - **Folders that give access.** Familiar from cloud drives, but moving an item would silently change
   who sees it. [Decision 0001](0001-access-model.md) rejected this too. A circle does it openly.
 - **Keep secret fields.** An assistant would get one number instead of the whole text, and the text
