@@ -100,10 +100,9 @@ From the repository root, edit the [Compose template](templates/compose.template
 ```sh
 python3 one-click-deploy/templates/render.py
 python3 -B -m unittest discover -s one-click-deploy/tests
-MYCTX_IMAGE=ghcr.io/ownrun/myctx:latest python3 -B -m unittest discover -s tests/install -k OneClick
 ```
 
-The Compose test needs Docker and a compatible image. It checks local TLS, database bootstrap and restart. For Railway, follow the [local checks](providers/railway/README.md#2-verify-locally).
+For Railway, follow the [local checks](providers/railway/README.md#2-verify-locally).
 
 To prepare a catalog submission, export to a new directory outside the checkout. The export verifies the generated files and copies the [shared icon](../server/myctx/assets/icon.svg) into each catalog. It runs locally and publishes nothing.
 
