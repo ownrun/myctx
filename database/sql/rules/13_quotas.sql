@@ -59,10 +59,12 @@ BEGIN
     RAISE insufficient_privilege;
   END IF;
   IF p_record IS NOT NULL THEN
+    -- The person who added the document pays, and for a file the one who uploaded its current version.
     SELECT o.user_id INTO account
-    FROM context.records i JOIN context.quota_objects o ON o.object_id = i.id AND o.kind = 'content_bytes'
-    WHERE i.id = p_record AND context.has_scope('context:write')
-      AND context.embedding_access(i.space) >= 2 AND context.my_record_access(i.id) >= 2
+    FROM context.records i JOIN context.record_versions v ON v.record_id = i.id AND v.replaced_at IS NULL
+    JOIN context.quota_objects o ON (o.kind, o.object_id) IN (('content_bytes', i.id), ('file_bytes', v.id))
+    WHERE i.id = p_record AND context.has_scope('context:write') AND context.my_record_access(i.id) >= 2
+      AND CASE i.kind WHEN 'file' THEN context.file_embedding_access(i.space) ELSE context.embedding_access(i.space) END >= 2
       AND NOT ('no-embed' = ANY(i.tags));
     IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
   END IF;
@@ -91,8 +93,7 @@ BEGIN
     SELECT o.user_id, octet_length(i.title)::bigint + octet_length(t.body) INTO creator, prior
     FROM context.records i JOIN context.record_texts t ON t.record_id = i.id
     JOIN context.quota_objects o ON o.object_id = i.id AND o.kind = 'content_bytes'
-    WHERE i.id = edited_document AND i.archived_at IS NULL AND context.has_scope('context:write')
-      AND context.my_record_access(i.id) >= 2;
+    WHERE i.id = edited_document AND i.archived_at IS NULL AND context.may_edit(i.id);
     IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
   END IF;
   FOREACH metric IN ARRAY ARRAY['documents','content_bytes','file_bytes'] LOOP
@@ -139,7 +140,9 @@ BEGIN
     INSERT INTO context.quota_objects VALUES (resource, NEW.id, account);
   ELSIF TG_OP = 'DELETE' THEN
     DELETE FROM context.quota_objects WHERE kind = resource AND object_id = OLD.id
-    RETURNING user_id INTO STRICT account;
+    RETURNING user_id INTO account;
+    -- Nothing to give back. An error would keep the record forever.
+    IF NOT FOUND THEN RETURN OLD; END IF;
   ELSE
     SELECT user_id INTO STRICT account FROM context.quota_objects WHERE kind = resource AND object_id = OLD.id;
   END IF;

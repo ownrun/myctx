@@ -235,3 +235,74 @@ BEGIN
 END;
 $$;
 ROLLBACK;
+
+-- A file costs what it holds, never a document. Who uploaded its current version pays for its vectors.
+BEGIN;
+\ir ../../helpers/records.sql
+\ir ../../helpers/blob.sql
+INSERT INTO context.users (username) VALUES ('quota_mom'), ('quota_dad');
+INSERT INTO context.embedding_users (user_id, include_files)
+SELECT
+  id,
+  true
+FROM context.users
+WHERE username IN ('quota_mom', 'quota_dad');
+DO $$
+DECLARE
+  mom uuid := context.resolve_user_id('quota_mom');
+  dad uuid := context.resolve_user_id('quota_dad');
+  file uuid;
+  doc uuid;
+BEGIN
+  PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.user_id', mom::text, true),
+    set_config('myctx.quotas', '{"per_user":{"documents":1,"file_bytes":9}}', true);
+  SET LOCAL ROLE myctx_user;
+  INSERT INTO context.circles (name) VALUES ('quota_home');
+  INSERT INTO context.circle_members (circle, user_id, role) VALUES ('quota_home', dad, 'write');
+  RESET ROLE;
+  INSERT INTO context.embedding_circles (circle, include_files) VALUES ('quota_home', true);
+  SET LOCAL ROLE myctx_user;
+  doc := context.add_record('document', 'quota_home', 'Lease');
+  PERFORM pg_temp.file(doc, 'b.txt', 'text/plain', pg_temp.blob('two')), pg_temp.file(doc, 'c.txt', 'text/plain', pg_temp.blob('three'));
+  file := context.add_record('file', 'quota_home', 'a.txt', p_mime => 'text/plain', p_checksum => pg_temp.blob('x'));
+  RESET ROLE;
+  ASSERT (SELECT jsonb_object_agg(resource, used) FROM context.quota_usage WHERE user_id = mom) - 'content_bytes'
+    = '{"documents":1,"file_bytes":9}', 'one document with two files, and a file on its own';
+
+  SET LOCAL ROLE myctx_user;
+  PERFORM context.reserve_embedding_bytes(5, file);
+  PERFORM set_config('myctx.user_id', dad::text, true);
+  PERFORM pg_temp.replace_file(file, 'text/plain', pg_temp.blob('y'));
+  PERFORM set_config('myctx.user_id', mom::text, true);
+  PERFORM context.reserve_embedding_bytes(7, file);
+  RESET ROLE;
+  ASSERT (SELECT array_agg(used ORDER BY used) FROM context.quota_usage WHERE resource = 'embedding_bytes' AND user_id IS NOT NULL)
+    = '{5,7}', 'the uploader of the current version pays';
+  UPDATE context.embedding_circles SET include_files = false;
+  SET LOCAL ROLE myctx_user;
+  BEGIN
+    PERFORM context.reserve_embedding_bytes(1, file);
+    RAISE EXCEPTION 'FAIL: reserved for a file of a circle that does not index files';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+
+  -- Early answer to an assistant: a sensitive document needs an approval before anything is uploaded for it.
+  PERFORM pg_temp.sensitive(doc);
+  PERFORM context.upload_budget(false, doc);
+  RESET ROLE;
+  INSERT INTO context.agents (user_id, agent_id, default_name) VALUES (mom, repeat('a', 64), 'Helper');
+  PERFORM set_config('myctx.agent_id', repeat('a', 64), true);
+  PERFORM set_config('myctx.scopes', 'context:read,context:write,vault:read,vault:write', true);
+  SET LOCAL ROLE myctx_user;
+  PERFORM context.upload_budget(false, NULL);
+  BEGIN
+    PERFORM context.upload_budget(false, doc);
+    RAISE EXCEPTION 'FAIL: an assistant got the budget of a sensitive document';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  RESET ROLE;
+
+  -- A record without a counted size can still be removed for good.
+  DELETE FROM context.quota_objects WHERE object_id = doc;
+  DELETE FROM context.records WHERE id = doc;
+  ASSERT NOT EXISTS (SELECT FROM context.records WHERE id = doc), 'removed';
+END $$;
+ROLLBACK;
