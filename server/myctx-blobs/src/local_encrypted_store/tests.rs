@@ -12,17 +12,14 @@ use myctx_types::{AgeRecipient, BlobId, StoreId, StoreName};
 use secrecy::ExposeSecret as _;
 use tokio::io::AsyncReadExt as _;
 
-use super::store::{PutPublishTestHooks, put_with_resolved_gen_for_test};
 use super::*;
 use crate::blob_store::{BlobStore, BlobStoreGc};
 use crate::crypto::{
     GenKekEnvelope, ParsedIdentities, decrypt_gen_kek_envelope_bootstrap,
     decrypt_lcb2_reader_to_writer, encrypt_gen_kek_envelope,
 };
-use crate::encrypted_store::{
-    EnvelopeVersion, KeyEnvelopeBackend, ListedGenerations, resolve_write_gen_kek,
-};
-use crate::safe_fs::{MAINTENANCE_LOCK_FILE, create_root_dir_0700_and_sync_parent};
+use crate::encrypted_store::{EnvelopeVersion, KeyEnvelopeBackend, ListedGenerations};
+use crate::safe_fs::create_root_dir_0700_and_sync_parent;
 use crate::test_helpers::{TestLocalEncFixture, TestTempDir};
 
 #[tokio::test]
@@ -168,13 +165,12 @@ async fn interrupted_init_recovery_and_inspect_all_three_states() -> Result<()> 
         RecipientPolicy::PqRequired,
     )?;
 
-    // State 1: empty interrupted root (dirs/lock exist, neither gen-1.age nor marker exists)
+    // State 1: empty interrupted root (dirs exist, neither gen-1.age nor marker exists)
     let root1 = TestTempDir::uncreated("local-enc-interrupted-empty");
     let safe1 = create_root_dir_0700_and_sync_parent(root1.path())?;
     let _ = safe1.ensure_child_dir_0700("keys")?;
     let _ = safe1.ensure_child_dir_0700("blobs")?;
     let _ = safe1.ensure_child_dir_0700(".tmp")?;
-    let _ = safe1.open_or_create_lock_file_0600(MAINTENANCE_LOCK_FILE)?;
     let marker1 =
         init_local_encrypted_store(root1.path(), &store_name, store_id, &env_ct, &[]).await?;
     assert_eq!(marker1.store_id, store_id);
@@ -192,7 +188,6 @@ async fn interrupted_init_recovery_and_inspect_all_three_states() -> Result<()> 
     let keys2 = safe2.ensure_child_dir_0700("keys")?;
     let _ = safe2.ensure_child_dir_0700("blobs")?;
     let _ = safe2.ensure_child_dir_0700(".tmp")?;
-    let _ = safe2.open_or_create_lock_file_0600(MAINTENANCE_LOCK_FILE)?;
     let backend2 = LocalKeyEnvelopeBackend::new(keys2);
     let _ = backend2.create_envelope_exclusive(1, &env_ct).await?;
 
@@ -233,10 +228,8 @@ async fn rewrap_cas_enforces_version_and_local_qualify_passes() -> Result<()> {
     let qual = run_local_filesystem_qualification(&fx.root, true)?;
     assert!(qual.passed, "local-qualify failed: {qual:?}");
 
-    // Rewrap CAS under maintenance lock
-    let (backend, _lock) =
-        open_local_key_envelope_backend_for_maintenance(&fx.root, &fx.store_name, fx.store_id)
-            .await?;
+    let backend =
+        open_local_key_envelope_backend_for_maintenance(&fx.root, &fx.store_name, fx.store_id)?;
     assert_eq!(
         backend.list_generations().await?,
         ListedGenerations {
@@ -276,6 +269,46 @@ async fn rewrap_cas_enforces_version_and_local_qualify_passes() -> Result<()> {
     let (env2, _, _) = decrypt_gen_kek_envelope_bootstrap(&reread.bytes, &parsed2, Some(1))?;
     assert_eq!(env2.store_id, fx.store_id);
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_one_command_replaces_a_key() -> Result<()> {
+    let fx = TestLocalEncFixture::open_new(
+        "local-enc-two-rewraps",
+        "local_enc",
+        RecipientPolicy::PqRequired,
+    )
+    .await?;
+    let backend =
+        open_local_key_envelope_backend_for_maintenance(&fx.root, &fx.store_name, fx.store_id)?;
+    let first = backend.read_envelope(1).await?;
+    // They all have read the same key.
+    let keys: Vec<Vec<u8>> = (0..16).map(|n| vec![n; 4096]).collect();
+    let results = futures_util::future::join_all(
+        keys.iter()
+            .map(|key| backend.replace_envelope_cas(1, &first.version, key)),
+    )
+    .await;
+    let replaced: Vec<_> = results.iter().flatten().collect();
+    let current = backend.read_envelope(1).await?;
+    assert_eq!(replaced, [&current.version]);
+
+    // A command was stopped halfway.
+    let left = fx.root.join("keys/.gen-1.age.rewrap");
+    fs::write(&left, "half a key")?;
+    let refused = backend
+        .replace_envelope_cas(1, &current.version, &first.bytes)
+        .await
+        .err()
+        .context("replaced a key that another command is replacing")?;
+    assert!(refused.to_string().contains(".gen-1.age.rewrap"));
+    assert!(left.exists());
+    assert_eq!(backend.read_envelope(1).await?.version, current.version);
+    fs::remove_file(left)?;
+    backend
+        .replace_envelope_cas(1, &current.version, &first.bytes)
+        .await?;
     Ok(())
 }
 
@@ -440,12 +473,11 @@ async fn gc_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
     // .tmp/*.part orphan sweep with dry_run, future cutoff, and zero grace
     let part_path = fx.root.join(".tmp").join("orphan.part");
     fs::write(&part_path, b"partial-ciphertext")?;
-    let lock = gc_store.acquire_exclusive_lock().await?;
 
     // Cutoff in the past (file appears to have future timestamp) -> skipped even at zero grace!
     let past_cutoff = SystemTime::now() - Duration::from_secs(3600);
     let future_stats = gc_store
-        .sweep_tmp_orphans(&lock, Duration::ZERO, past_cutoff, false)
+        .sweep_tmp_orphans(Duration::ZERO, past_cutoff, false)
         .await?;
     assert_eq!(future_stats.scanned, 1);
     assert_eq!(future_stats.skipped_grace, 1);
@@ -455,7 +487,7 @@ async fn gc_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
     // Dry run past grace -> reports would_delete without deleting
     let later_cutoff = SystemTime::now() + Duration::from_secs(7200);
     let dry_stats = gc_store
-        .sweep_tmp_orphans(&lock, Duration::from_secs(3600), later_cutoff, true)
+        .sweep_tmp_orphans(Duration::from_secs(3600), later_cutoff, true)
         .await?;
     assert_eq!(dry_stats.would_delete, 1);
     assert_eq!(dry_stats.deleted, 0);
@@ -463,13 +495,12 @@ async fn gc_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
 
     // Real sweep past grace -> deletes .part file
     let real_stats = gc_store
-        .sweep_tmp_orphans(&lock, Duration::from_secs(3600), later_cutoff, false)
+        .sweep_tmp_orphans(Duration::from_secs(3600), later_cutoff, false)
         .await?;
     assert_eq!(real_stats.deleted, 1);
     assert_eq!(real_stats.freed_bytes, 18);
     assert!(!part_path.exists());
 
-    drop(lock);
     Ok(())
 }
 
@@ -732,57 +763,6 @@ async fn local_qualify_probes_tmp_to_blobs_shard_and_cleans_up_artifacts() -> Re
 }
 
 #[tokio::test]
-async fn maintenance_mutations_fail_closed_after_exclusive_lock_dropped() -> Result<()> {
-    let fx = TestLocalEncFixture::open_new(
-        "local-enc-lock-bound",
-        "local_enc",
-        RecipientPolicy::PqRequired,
-    )
-    .await?;
-    fx.store
-        .put(Box::pin(Cursor::new(b"lock-bound-blob".to_vec())), 1024)
-        .await?;
-    let listed = fx.store.list_page(None, 10).await?.entries;
-
-    // 1. LocalEncryptedGcStore::delete_batch requires an active exclusive lock.
-    let gc_store = LocalEncryptedGcStore::open(fx.store_name.clone(), fx.config.clone())?;
-    assert!(
-        gc_store.delete_batch(&listed).await.is_err(),
-        "delete_batch without acquiring exclusive lock must fail closed"
-    );
-    let gc_lock = gc_store.acquire_exclusive_lock().await?;
-    drop(gc_lock);
-    assert!(
-        gc_store.delete_batch(&listed).await.is_err(),
-        "delete_batch after dropping exclusive lock must fail closed"
-    );
-
-    // 2. LocalKeyEnvelopeBackend opened for maintenance releases lock immediately when idle
-    //    and fails closed if mutated after the guard is dropped.
-    let (backend, maint_lock) =
-        open_local_key_envelope_backend_for_maintenance(&fx.root, &fx.store_name, fx.store_id)
-            .await?;
-    let current = backend.read_envelope(1).await?;
-    drop(maint_lock);
-
-    // Dropping maint_lock while backend is idle must release flock immediately.
-    let reacquired = gc_store
-        .acquire_exclusive_lock_with_timeout(Duration::from_secs(1))
-        .await?;
-    drop(reacquired);
-
-    assert!(
-        backend
-            .replace_envelope_cas(1, &current.version, &current.bytes)
-            .await
-            .is_err(),
-        "replace_envelope_cas after dropping maintenance lock must fail closed"
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
 async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()> {
     let base = TestTempDir::new("local-enc-post-open-init-recover")?;
     let sibling_root = base.join("sibling_cas");
@@ -799,7 +779,7 @@ async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()
     let env_ct = encrypt_gen_kek_envelope(&env, &[rec], RecipientPolicy::PqRequired)?;
 
     // 1. Newly created target nested inside a sibling store fails post-open validation
-    //    without creating keys/, blobs/, .tmp/, .maintenance.lock, or .myctx-store.
+    //    without creating keys/, blobs/, .tmp/, or .myctx-store.
     let nested_new = sibling_root.join("nested_new");
     let err_new = init_local_encrypted_store(
         &nested_new,
@@ -875,7 +855,7 @@ async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()
 
     // 4. `recover_existing_local_encrypted_store` rejects an envelope-only
     //    root that overlaps a sibling (including via symlinked parent) BEFORE creating
-    //    blobs/, .tmp/, .maintenance.lock, or .myctx-store.
+    //    blobs/, .tmp/, or .myctx-store.
     let env_only = base.join("env_only");
     fs::create_dir_all(env_only.join("keys"))?;
     fs::set_permissions(&env_only, fs::Permissions::from_mode(0o700))?;
@@ -904,7 +884,6 @@ async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()
     assert!(!env_only.join(".myctx-store").exists());
     assert!(!env_only.join("blobs").exists());
     assert!(!env_only.join(".tmp").exists());
-    assert!(!env_only.join(MAINTENANCE_LOCK_FILE).exists());
 
     // 5. Recovery succeeds when sibling roots are disjoint.
     let rec_ok = recover_existing_local_encrypted_store(
@@ -922,191 +901,32 @@ async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()
 }
 
 #[tokio::test]
-async fn put_cancellation_unlinks_staging_and_holds_shared_lock_until_blocking_publish_exits()
--> Result<()> {
+async fn a_cancelled_put_leaves_no_file() -> Result<()> {
     let fx = TestLocalEncFixture::open_new(
-        "local-enc-put-cancel-lock",
+        "local-enc-put-cancel",
         "local_enc",
         RecipientPolicy::PqRequired,
     )
     .await?;
-    let (gen_id, gen_kek) = resolve_write_gen_kek(
-        fx.store.store_name(),
-        fx.store.store_config().encryption.recipient_policy,
-        fx.store.key_runtime(),
-        None,
-    )?;
-    let gc_store = fx.store.gc_store()?;
-
-    // 1. Holding an exclusive maintenance lock MUST fail `put` closed before publishing.
-    let excl = fx.store.acquire_exclusive_lock().await?;
-    let put_err = fx
-        .store
-        .put(
-            Box::pin(Cursor::new(b"blocked-by-exclusive".to_vec())),
-            1024,
-        )
-        .await;
+    let staged = || anyhow::Ok(fs::read_dir(fx.root.join(".tmp"))?.count());
+    // The sender never finishes, so the store is still writing when the request ends.
+    let (_sender, receiver) = tokio::io::duplex(64);
+    let put = fx.store.put(Box::pin(receiver), 1024);
     assert!(
-        put_err.is_err(),
-        "put must fail closed while exclusive maintenance lock is held"
-    );
-    drop(excl);
-    assert!(
-        gc_store.list_page(None, 10).await?.entries.is_empty(),
-        "failed put must not publish any blob"
-    );
-    assert!(
-        fs::read_dir(fx.root.join(".tmp"))?.next().is_none(),
-        "failed put must not leave .part staging files behind"
-    );
-
-    // 2. Cancelling the outer `put` future (and dropping caller's shared write lock) while
-    //    the detached blocking publish holds its shared lock right BEFORE `publish_no_replace`:
-    //    - exclusive maintenance CANNOT acquire `.maintenance.lock` while blocking task runs;
-    //    - outer `tmp_guard` immediately unlinks `.part` on cancellation so the detached task
-    //      cannot publish an orphaned blob;
-    //    - once the detached task finishes, exclusive maintenance immediately succeeds.
-    let caller_write_lock = fx.store.acquire_write_lock().await?;
-    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
-    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
-
-    let store_for_task = fx.store.clone();
-    let kek_for_task = gen_kek.clone();
-    let task = tokio::spawn(async move {
-        struct NotifyDone(Option<tokio::sync::oneshot::Sender<()>>);
-        impl Drop for NotifyDone {
-            fn drop(&mut self) {
-                if let Some(tx) = self.0.take()
-                    && tx.send(()).is_err()
-                {
-                    tracing::debug!("test completion receiver dropped");
+        tokio::time::timeout(Duration::from_millis(500), async {
+            tokio::join!(put, async {
+                while staged()? == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
                 }
-            }
-        }
-        let done_guard = NotifyDone(Some(done_tx));
-        let hooks = PutPublishTestHooks {
-            after_lock_before_publish: Some(Box::new(move || {
-                let _done_guard = done_guard;
-                assert!(entered_tx.send(()).is_ok());
-                assert!(release_rx.recv().is_ok());
-            })),
-            after_publish_before_unlock: None,
-        };
-        put_with_resolved_gen_for_test(
-            &store_for_task,
-            Box::pin(Cursor::new(b"cancelled-before-publish".to_vec())),
-            1024,
-            gen_id,
-            kek_for_task,
-            hooks,
-        )
+                anyhow::Ok(())
+            })
+        })
         .await
-    });
-
-    entered_rx
-        .await
-        .context("blocking publish task did not reach pre-publish barrier")?;
-
-    // Simulate request timeout/cancellation: abort outer future + drop caller's write lock.
-    task.abort();
-    assert!(matches!(task.await, Err(err) if err.is_cancelled()));
-    drop(caller_write_lock);
-
-    // Outer `tmp_guard` must have unlinked `.part` upon cancellation.
-    assert!(
-        fs::read_dir(fx.root.join(".tmp"))?.next().is_none(),
-        "outer cancellation must unlink staged .part file immediately"
+        .is_err()
     );
-
-    // Exclusive maintenance lock MUST STILL BE BLOCKED by the detached blocking publish fd!
-    assert!(
-        fx.store
-            .acquire_exclusive_lock_with_timeout(Duration::from_millis(60))
-            .await
-            .is_err(),
-        "exclusive maintenance lock must not overlap detached blocking publish"
-    );
-
-    // Release the blocking task and wait for its closure to finish and release `_publish_lock`.
-    release_tx
-        .send(())
-        .map_err(|e| anyhow::anyhow!("failed releasing pre-publish barrier: {e}"))?;
-    done_rx
-        .await
-        .context("pre-publish barrier cleanup did not complete")?;
-
-    // Wait briefly for the blocking closure to unwind after dropping `done_guard` and verify
-    // exclusive maintenance lock now succeeds cleanly, with ZERO blobs published.
-    let excl_after = fx
-        .store
-        .acquire_exclusive_lock_with_timeout(Duration::from_secs(2))
-        .await?;
-    drop(excl_after);
-    assert!(
-        gc_store.list_page(None, 10).await?.entries.is_empty(),
-        "cancelled put before publish must not publish any blob"
-    );
-    assert!(
-        fs::read_dir(fx.root.join(".tmp"))?.next().is_none(),
-        "cancelled put must leave .tmp/ empty"
-    );
-
-    // 3. Cancelling the outer `put` future (and dropping caller's shared write lock) mid-publish
-    //    AFTER `publish_no_replace_and_sync` has run, before blocking closure returns:
-    //    exclusive maintenance MUST STILL BE BLOCKED until the blocking closure exits!
-    let caller_write_lock2 = fx.store.acquire_write_lock().await?;
-    let (entered2_tx, entered2_rx) = tokio::sync::oneshot::channel::<()>();
-    let (release2_tx, release2_rx) = std::sync::mpsc::channel::<()>();
-
-    let store_for_task2 = fx.store.clone();
-    let kek_for_task2 = gen_kek.clone();
-    let task2 = tokio::spawn(async move {
-        let hooks = PutPublishTestHooks {
-            after_lock_before_publish: None,
-            after_publish_before_unlock: Some(Box::new(move || {
-                assert!(entered2_tx.send(()).is_ok());
-                assert!(release2_rx.recv().is_ok());
-            })),
-        };
-        put_with_resolved_gen_for_test(
-            &store_for_task2,
-            Box::pin(Cursor::new(b"cancelled-mid-publish".to_vec())),
-            1024,
-            gen_id,
-            kek_for_task2,
-            hooks,
-        )
-        .await
-    });
-
-    entered2_rx
-        .await
-        .context("blocking publish task did not reach post-publish barrier")?;
-
-    task2.abort();
-    assert!(matches!(task2.await, Err(err) if err.is_cancelled()));
-    drop(caller_write_lock2);
-
-    assert!(
-        fx.store
-            .acquire_exclusive_lock_with_timeout(Duration::from_millis(60))
-            .await
-            .is_err(),
-        "exclusive maintenance lock must not overlap mid-publish blocking task"
-    );
-
-    release2_tx
-        .send(())
-        .map_err(|e| anyhow::anyhow!("failed releasing post-publish barrier: {e}"))?;
-
-    let excl_after2 = fx
-        .store
-        .acquire_exclusive_lock_with_timeout(Duration::from_secs(2))
-        .await?;
-    drop(excl_after2);
-
+    assert_eq!(staged()?, 0);
+    let stored = fx.store.gc_store()?.list_page(None, 10).await?;
+    assert!(stored.entries.is_empty());
     Ok(())
 }
 

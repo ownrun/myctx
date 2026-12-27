@@ -4,6 +4,7 @@ mod defaults;
 mod duration;
 mod embeddings;
 mod files;
+mod net;
 mod prereqs;
 mod quotas;
 mod secrets;
@@ -36,6 +37,7 @@ pub use files::{
 };
 use myctx_types::StoreName;
 pub use myctx_types::{DbRole, Username};
+pub use net::is_non_public_ip;
 pub use prereqs::{check_owner_only_file_mode, verify_s3_credentials_file_modes};
 pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};
 use secrecy::ExposeSecret;

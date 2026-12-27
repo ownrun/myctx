@@ -3,7 +3,6 @@ use std::io::Cursor;
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_blobs::StoreLockGuard;
 use myctx_core::db::{DbPools, TxContext, UploadTarget, add_blob};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
@@ -352,7 +351,7 @@ impl SourceSyncEngine {
                 version,
                 can_access_vault,
             } => {
-                let (staged, write_lock) = stage_attachments_for_import(
+                let staged = stage_attachments_for_import(
                     self,
                     &self.read_ctx(auth),
                     &mut prepared.document,
@@ -379,7 +378,6 @@ impl SourceSyncEngine {
                         move |tx| Box::pin(update_existing_thread_in_tx(tx, payload)),
                     )
                     .await?;
-                drop(write_lock);
                 self.wake_after_import(outcome.attachments_saved > 0);
                 self.clear_dismissed_triage_keys(
                     &self.write_ctx(auth),
@@ -468,7 +466,7 @@ impl SourceSyncEngine {
         should_stage: bool,
         clear_keys: &[S],
     ) -> Result<ImportEmailOutcome, AppError> {
-        let (staged, write_lock) = stage_attachments_for_import(
+        let staged = stage_attachments_for_import(
             self,
             &self.read_ctx(auth),
             &mut document,
@@ -493,7 +491,6 @@ impl SourceSyncEngine {
                 move |tx| Box::pin(insert_on_demand_email_in_tx(tx, payload)),
             )
             .await?;
-        drop(write_lock);
         if outcome.outcome == ImportEmailStatus::Created {
             self.wake_after_import(outcome.attachments_saved > 0);
         }
@@ -621,20 +618,15 @@ pub async fn stage_attachments_for_import(
     document: &mut PreparedEmailDocument,
     target: UploadTarget,
     should_stage: bool,
-) -> Result<(Vec<StagedAttachment>, Option<StoreLockGuard>), AppError> {
+) -> Result<Vec<StagedAttachment>, AppError> {
     let attachments = std::mem::take(&mut document.attachments);
     if !should_stage || attachments.is_empty() {
-        return Ok((Vec::new(), None));
+        return Ok(Vec::new());
     }
     let bytes = attachments.iter().map(|a| a.bytes.len() as u64).sum();
     let budget = engine.pools.upload_budget(ctx, target).await?;
     budget.check_content(&document.title, &document.body)?;
     budget.check_size(bytes)?;
-    // Hold the store lock from the first write until the caller has committed.
-    let write_lock = match &engine.registry {
-        Some(registry) => registry.acquire_default_write_lock().await?,
-        None => None,
-    };
     let mut staged = Vec::with_capacity(attachments.len());
     for att in attachments {
         let blob = engine
@@ -650,7 +642,7 @@ pub async fn stage_attachments_for_import(
             blob,
         });
     }
-    Ok((staged, write_lock))
+    Ok(staged)
 }
 
 pub struct StagedAttachment {

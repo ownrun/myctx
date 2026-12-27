@@ -65,6 +65,9 @@ class Installer(unittest.TestCase):
             env = dict(line.split("=", 1) for line in (target / ".env").read_text().splitlines())
             self.assertEqual(env["OIDC_ISSUER"], "https://auth.example.com/auth/v1")
             self.assertEqual(len({env[name] for name in env if name.endswith("_PASSWORD")}), 4)
+            repeated = subprocess.run([sys.executable, *args], capture_output=True, text=True)
+            self.assertNotEqual(repeated.returncode, 0)
+            self.assertIn("already exists", repeated.stderr)
 
     def test_catalog(self):
         folder = STACK / "providers/dokploy/blueprints/myctx"

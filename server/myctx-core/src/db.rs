@@ -3,9 +3,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff::Timestamp;
-use myctx_config::{Config, DbRole};
+use myctx_config::Config;
 use myctx_types::{
-    BlobPutResult, BoxFuture, DisplayName, DocumentUuid, EffectiveScopes, QuotaResource, UserId,
+    BlobPutResult, BoxFuture, DbRole, DisplayName, DocumentUuid, EffectiveScopes, QuotaResource,
+    UserId,
 };
 use secrecy::ExposeSecret;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgRow};
@@ -147,8 +148,8 @@ async fn reset(conn: &mut PgConnection) -> sqlx::Result<bool> {
 }
 
 /// Dual PostgreSQL connection pools:
-/// - `main`: metadata, text queries, `mcp.*` sessions/transactions/audit, and `blob_dir` commits (`max_connections = 8`).
-/// - `file`: dedicated legacy `BYTEA` pool (`max_connections = 2`, `idle_timeout = 30s`) so 25 MiB wire
+/// - `main`: metadata, text queries, `mcp.*` sessions/transactions/audit, and `blob_dir` commits.
+/// - `file`: dedicated pool for old files that are still in PostgreSQL (`BYTEA`), so that large wire
 ///   buffers are freed promptly without bloating normal MCP query connections.
 #[derive(Debug, Clone)]
 pub struct DbPools {

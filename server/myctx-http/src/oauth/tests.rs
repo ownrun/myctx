@@ -2318,7 +2318,9 @@ required_scopes = ["context:read"]
 
     // Simulate cooldown expiry so an unknown kid triggers a live JWKS refresh while
     // `cached-ed-1` remains cached and valid.
-    state.clear_oidc_refresh_cooldowns_for_test().await;
+    state
+        .age_oidc_refreshes_for_test(StdDuration::from_secs(60))
+        .await;
 
     // 2. Spawn an unknown-kid request that enters the blocked JWKS HTTP fetch.
     let app_for_slow = protected.clone();
@@ -2388,5 +2390,64 @@ async fn slow_anonymous_mcp_body_is_dropped() -> anyhow::Result<()> {
     let started = tokio::time::Instant::now();
     assert!(public_mcp_request(Request::new(body)).await.is_none());
     assert_eq!(started.elapsed(), PUBLIC_MCP_BODY_TIMEOUT);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sign_in_works_soon_after_a_late_start_of_the_provider() -> anyhow::Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration as StdDuration;
+
+    use axum::response::IntoResponse as _;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let issuer = format!("http://{}/auth/v1", listener.local_addr()?);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let discovery = serde_json::json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/oidc/authorize"),
+        "token_endpoint": format!("{issuer}/oidc/token"),
+        "jwks_uri": format!("{issuer}/oidc/certs"),
+    });
+    let provider = Router::new().route(
+        "/auth/v1/.well-known/openid-configuration",
+        get({
+            let calls = calls.clone();
+            move || async move {
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
+                Json(discovery).into_response()
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, provider).await });
+    let toml = format!(
+        r#"
+[server]
+public_base_url = "http://localhost:8090"
+
+[auth.provider]
+id = "rauthy"
+issuer = "{issuer}"
+client_id = "myctx-console"
+
+[auth.external_as]
+provider = "rauthy"
+"#
+    );
+    let config = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
+    let state = OAuthState::with_test_users(config, lazy_pools()?, Vec::new())?;
+
+    assert!(state.authorization_server_issuer().await.is_err());
+    // Requests that anyone can send must not reach the provider each time.
+    assert!(state.authorization_server_issuer().await.is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    state
+        .age_oidc_refreshes_for_test(StdDuration::from_secs(5))
+        .await;
+    assert_eq!(state.authorization_server_issuer().await?, Some(issuer));
+    server.abort();
     Ok(())
 }

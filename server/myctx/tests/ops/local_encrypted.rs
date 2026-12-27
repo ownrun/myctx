@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Cursor;
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -421,7 +421,7 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
     )
     .await?;
 
-    // Rotate gen 1 -> 2 holding shared write lock via `EncryptedStore::acquire_write_lock`
+    // Rotate gen 1 -> 2
     let rotate = || {
         Box::pin(run_keys_rotate_gen_reencrypt_encrypted(
             &ctx.local_enc_store,
@@ -641,18 +641,13 @@ async fn restore_snapshot(
                 .clone();
             local.blob_dir = restored(&local.blob_dir)?;
             let mut tmp = fs::DirBuilder::new();
-            let mut lock = fs::File::options();
             #[cfg(unix)]
             {
                 // The manifest archives the store contents, so restic creates their parent.
                 fs::set_permissions(&local.blob_dir, fs::Permissions::from_mode(0o700))?;
                 tmp.mode(0o700);
-                lock.mode(0o600);
             }
             tmp.create(local.blob_dir.join(".tmp"))?;
-            lock.write(true)
-                .create_new(true)
-                .open(local.blob_dir.join(".maintenance.lock"))?;
             let identities = ctx
                 .full_cfg
                 .secrets
@@ -1016,7 +1011,7 @@ async fn phase_gc_marker_name_mismatch_guard(
 
 /// Live PostgreSQL 18 E2E suite for RFC 0008 (`LocalEncrypted` stores):
 /// 1. `keys init` -> `keys rotate-gen --init-only` -> `keys rotate-gen --from 1 --to 2`
-///    (holding shared `.maintenance.lock` via `StoreRegistry`) -> `verify-blobs --forbid-gen 1`
+///    -> `verify-blobs --forbid-gen 1`
 /// 2. `migrate-blobs`: `local -> local_enc` with `verify: None` (default verify ON + empty
 ///    legacy checksum backfill) and `local_enc -> myb2`
 /// 3. `verify-blobs --all-stores` across both `local_enc` and `myb2`

@@ -8,7 +8,7 @@ use axum::{Json, Router, routing::post};
 use http::StatusCode;
 use myctx::admin_cli::database::connect;
 use myctx::admin_cli::embedding_models::{ModelAction, run_models};
-use myctx::pdf::{Extractor, UnreadableFiles};
+use myctx::file_text::{Extractor, UnreadableFiles};
 use myctx_api_tests::{with_configured_server, with_server};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_config::EmbeddingBackend;
@@ -570,7 +570,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     // Raw SQL seeds bypass application signals. Only the extractor can
     // wake the embedding worker when its page inserts commit.
     let (_shutdown, stop) = watch::channel(false);
-    let extractor = Extractor::configured(true)?;
+    let extractor = Extractor { embeddings: true };
     let blobs = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
     run_until(
         env,
@@ -1001,7 +1001,7 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     .await?;
     tx.commit().await?;
 
-    let extractor = Extractor::configured(true)?;
+    let extractor = Extractor { embeddings: true };
     let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
     let (mut cursor, mut unreadable) = (None, UnreadableFiles::new());
     let mut processed = 0;
@@ -1064,7 +1064,7 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
     .execute(admin)
     .await?;
     let read_all = async |embeddings: bool| -> Result<(Vec<String>, usize)> {
-        let extractor = Extractor::configured(embeddings)?;
+        let extractor = Extractor { embeddings };
         let (mut cursor, mut unreadable, mut failed) = (None, UnreadableFiles::new(), 0);
         loop {
             match extractor

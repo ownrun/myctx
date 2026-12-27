@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 pub use import::query_source_import_stats;
 pub use management::ConnectionTest;
-use myctx_blobs::{BlobStore, StoreRegistry};
+use myctx_blobs::BlobStore;
 use myctx_config::Config;
 use myctx_core::db::{DbPools, TxContext, TxMode};
 use myctx_core::error::{AppError, ErrorCode};
@@ -49,7 +49,6 @@ pub struct SourceSyncEngine {
     config: Arc<Config>,
     pools: DbPools,
     blobs: Arc<dyn BlobStore>,
-    registry: Option<Arc<StoreRegistry>>,
     cipher: Arc<SourceCipher>,
     transport: Arc<dyn ImapTransport>,
     paperless: Arc<dyn PaperlessTransport>,
@@ -159,7 +158,6 @@ impl SourceSyncEngine {
             config,
             pools,
             blobs,
-            registry: None,
             cipher,
             transport,
             paperless,
@@ -171,14 +169,6 @@ impl SourceSyncEngine {
             )),
             wake: Notify::new(),
         }
-    }
-
-    /// Attach a [`StoreRegistry`] so email attachment ingestion acquires and holds the
-    /// `LocalEncrypted` shared write lock (`.maintenance.lock`) from `blobs.put` through
-    /// PostgreSQL `vault.files` commit (RFC 0008 Section 5.5).
-    pub fn with_registry(mut self, registry: Arc<StoreRegistry>) -> Self {
-        self.registry = Some(registry);
-        self
     }
 
     /// Purge all cached raw header entries for `owner_user_id` (called on logout and source changes).

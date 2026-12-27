@@ -11,8 +11,8 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `server/myctx-test-support/` - service fixtures, clients and test doubles for API and administrative tests.
 - `server/myctx/tests/` - CLI, administrative operations and storage recovery tests.
 - `server/myctx-{files,sources,store}/tests/` - live file link, source draft and indexing tests.
-- `server/myctx-config/` - configuration parsing, validation, and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
-- `server/myctx-core/` - PostgreSQL pools (`with_user_tx`), runtime types, error mapping, and the list of non-public IP ranges.
+- `server/myctx-config/` - configuration parsing, validation, runtime prerequisite checks, and the list of non-public IP ranges (zero `axum`/`sqlx`/`tokio`).
+- `server/myctx-core/` - PostgreSQL pools (`with_user_tx`), row decoding, the signed-in caller, and error mapping.
 - `server/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
 - `server/myctx-{oauth,blobs,files,sources,store,http}/` - OAuth 2.1/OIDC broker with the sign-in log, PQ-encrypted blob storage engine, file transfers and capability links, external source connectors, PostgreSQL RLS domain store, and HTTP routes embedding the Leptos WebAssembly Console (`webapp/myctx-web/dist/`).
 - `webapp/` - Leptos CSR WebAssembly frontend split into `myctx-text` (pure Markdown AST + diff), `myctx-web` (Trunk CSR binary using `domain/myctx-types` and `domain/myctx-wire`, with the `/api/*` client in `src/api/` and shared widgets in `src/ui/`), and `myctx-browser-tests` (pure-Rust Chrome DevTools Protocol browser E2E test suite).
@@ -25,6 +25,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `database/myctx-database/` - embeds these files in the server, loads the rules and runs the migrations.
 - `database/myctx-database-tests/` - disposable databases, the runner of the SQL tests, and tests of migrations and upgrades.
 - `.github/release/` - check, test and publish a release. The upgrade and encrypted-store recovery checks share `restore_pg.sh`.
+- `tests/install/` - installs the published image with Docker Compose, as people do.
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research.
 - `one-click-deploy/` - standalone installer, Compose stacks, provider templates and deployment tests.
 - `examples/` - CI-validated `config/config.toml` and integration templates.

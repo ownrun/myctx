@@ -68,7 +68,6 @@ blob_dir = "{}"
             config,
             pools,
             blobs,
-            registry: None,
             sources: None,
         },
         blob_dir,

@@ -3,8 +3,6 @@ use axum::extract::multipart::{Field, MultipartError, MultipartRejection};
 use axum::http::StatusCode;
 use bytes::Bytes;
 use myctx_blobs::BlobStore;
-use myctx_blobs::registry::StoreRegistry;
-use myctx_blobs::safe_fs::StoreLockGuard;
 use myctx_core::db::UploadBudget;
 use myctx_core::error::AppError;
 use myctx_files::security::{
@@ -213,7 +211,6 @@ pub enum UploadMimePolicy {
 /// Caller policy for [`parse_and_stage_multipart_upload`].
 pub struct MultipartUploadOpts<'a> {
     pub blobs: &'a dyn BlobStore,
-    pub registry: Option<&'a StoreRegistry>,
     pub budget: UploadBudget,
     pub max_bytes: u64,
     pub mime_policy: UploadMimePolicy,
@@ -236,8 +233,6 @@ pub struct ParsedUpload {
     pub description: Option<String>,
     pub reason: Option<String>,
     pub staged: BlobPutResult,
-    /// Shared store write lock that must stay held until the staged upload is committed.
-    pub write_lock: Option<StoreLockGuard>,
 }
 
 async fn read_unique_text_field(
@@ -383,11 +378,6 @@ pub async fn parse_and_stage_multipart_upload(
                     )?;
 
                     opts.budget.check_content(&filename, "")?;
-                    let write_lock = match opts.registry {
-                        Some(reg) => reg.acquire_default_write_lock().await?,
-                        None => None,
-                    };
-
                     let staged =
                         stage_multipart_file_field(opts.blobs, prefix, hit_eof, field, max_bytes)
                             .await?;
@@ -398,7 +388,6 @@ pub async fn parse_and_stage_multipart_upload(
                         description: None,
                         reason: None,
                         staged,
-                        write_lock,
                     });
                 }
                 _ => {

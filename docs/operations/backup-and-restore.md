@@ -95,7 +95,7 @@ Use a clean checkout of the same release, without `pgdata` or `myctx_state` volu
    )
    ```
 
-3. Copy every backed-up local store into `myctx_state`, owner `65532:65532`, directories `0700`. Recreate empty `<blob_dir>/.tmp` (`0700`, every local store) and `<blob_dir>/.maintenance.lock` (`0600`, encrypted stores).
+3. Copy every backed-up local store into `myctx_state`, owner `65532:65532`, directories `0700`. Recreate empty `<blob_dir>/.tmp` (`0700`) in each.
 4. Complete the [offline checks](#post-restore-checks). Run these commands in order, stopping on any error.
 
    ```sh
@@ -131,7 +131,7 @@ Use a clean checkout of the same release, without `pgdata` or `myctx_state` volu
    )
    ```
 
-3. Restore local stores, `/etc/myctx/config.toml`, `/etc/myctx/env`, the systemd units, `secrets_key`, `sources_key`, and private `age` identities (`0400` or `0600`). Recreate `.tmp` and `.maintenance.lock` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`. Run `sudo systemctl daemon-reload`.
+3. Restore local stores, `/etc/myctx/config.toml`, `/etc/myctx/env`, the systemd units, `secrets_key`, `sources_key`, and private `age` identities (`0400` or `0600`). Recreate `.tmp` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`. Run `sudo systemctl daemon-reload`.
 4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` (and `myctx verify-blobs --all-stores` for encrypted stores) as `context` and `myctx doctor` as `myctx_mcp`. After they pass, start `myctx.service` and `myctx-worker.service` and [test access](#test-access).
 
 <a name="23-post-restore-checks"></a>

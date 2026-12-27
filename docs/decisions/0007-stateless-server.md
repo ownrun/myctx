@@ -187,7 +187,7 @@ job, the next worker can reuse any committed vectors after the lease
 expires. During a rolling upgrade, this guarantee applies to all writes
 once every indexer runs the new claim check.
 
-[PDF extraction](../../server/myctx/src/pdf.rs) already scans for missing
+[Text extraction](../../server/myctx/src/file_text.rs) already scans for missing
 text and rechecks the file revision before saving pages.
 
 ### 2.4 What changes for email search and sync?
@@ -227,7 +227,7 @@ work, the decision belongs in PostgreSQL.
 | [Multipart cleanup](../../server/myctx-files/src/multipart/sweeper.rs) and [auth pruning](../../server/myctx-oauth/src/broker/session.rs) | Each worker may schedule cleanup. Coordinate destructive operations in PostgreSQL and tolerate repeated cleanup. |
 | Pools, HTTP clients, stream buffers, transfer slots and inference limits | Recreate on restart. Each process protects its own resources. |
 | [S3 conditional write support](../../server/myctx-blobs/src/s3_store.rs) | A replica can rediscover provider capabilities on its first write. Every staging attempt still needs its own object key. |
-| [Blob storage](../operations/storage.md) and [maintenance locks](../../server/myctx-blobs/src/safe_fs/locks.rs) | Use shared S3 across hosts. Local stores require a common persistent root and operating-system locks on one host. Never put local encrypted stores on a network share. |
+| [Blob storage](../operations/storage.md) | Use shared S3 across hosts. Local stores require a common persistent root on one host. Never put local encrypted stores on a network share. |
 
 </details>
 
@@ -265,6 +265,6 @@ Restart the issuer and test recovery on another worker.
 | Change a source on A and search on B with a warm cache | Obsolete headers are absent. Thread membership for unchanged inputs matches a cold server. |
 | Drop the sync lock connection, reset the mailbox and let the old worker finish | No duplicate active import or stale cursor update. |
 | Save on A, disconnect B after it claims the embedding job and start C without a wakeup | C waits for lease expiry, indexes the current revision and clears the job. B cannot clear C's job or publish vectors, even for an unchanged document. |
-| Lose a PDF extraction wakeup and run competing scans | A later scan finds the file. Only current results are visible. |
+| Lose a text extraction wakeup and run competing scans | A later scan finds the file. Only current results are visible. |
 
 </details>

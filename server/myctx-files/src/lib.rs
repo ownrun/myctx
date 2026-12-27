@@ -16,7 +16,7 @@ use std::time::Duration;
 
 pub use capability::{
     ApprovedDownload, DownloadCap, FileLinks, MintUploadRequest, UploadCap, UploadLinkTarget,
-    UploadState, generate_nonce_128, generate_token_256,
+    UploadState, generate_nonce_128,
 };
 pub use gc::{
     GC_GRACE_PERIOD, GcBlobsOptions, GcBlobsReport, GcStats, StoreGcReport,
@@ -52,7 +52,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 pub use upload::{
     CommitUploadParams, DirectUploadRequest, ReplaceMissingBehavior, UploadDestination,
     UploadedFileResult, commit_staged_upload, commit_staged_upload_with_file_id,
-    store_direct_upload, store_direct_upload_with_registry,
+    store_direct_upload,
 };
 
 /// Holds capacity until the transfer finishes or is cancelled.

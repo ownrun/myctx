@@ -15,6 +15,10 @@ Files with the same contents now share one stored copy. Each file keeps its own 
 - `gc-blobs` cannot delete contents that an upload to an unencrypted local store is about to use ([#227](https://github.com/ownrun/myctx/issues/227)).
 - Reading a whole file from an unencrypted local store fails if its contents were damaged on disk. Uploading the same contents again repairs them. `gc-blobs` no longer scans such a store again for every 1000 files ([#228](https://github.com/ownrun/myctx/issues/228)).
 - The worker always reads the text of `.txt`, `.json` and other text files for search if they are stored unencrypted and not secret. Before, it needed the PDF service or semantic search. After the upgrade, it also reads the files that you already have. See [what it reads](docs/operations/search.md#index-pdf-text-and-scans).
+- The optional PDF service is gone, with `compose.pdf.yaml` and `MYCTX_PDF_EXTRACTOR_URL`. **If you use it, remove both from your setup before you upgrade.** Text that it saved stays searchable. New PDFs are found by their name and description, or by the text that Paperless-ngx supplies. Text files in an encrypted store and secret files are now read only with semantic search for files.
+- Uploads to an encrypted local store no longer wait or fail while `gc-blobs` or `keys` runs. The file `.maintenance.lock` is gone. In an existing store it does nothing, and you can delete it if you will not go back to an older version.
+- To open a store made with this version, v0.1.10 needs an empty file `.maintenance.lock` with mode `0600` in it.
+- If `keys rewrap` on a local store was stopped halfway, the next run names the leftover file to delete. The old key still works.
 - File names can have up to 1024 characters. Before, the limit was 200. A download shortens the name to 255 bytes, which common file systems allow. A shortened name keeps its extension.
 - The API and MCP tools no longer return the internal address of a stored file. Links to other systems are still returned.
 - `migrate-blobs`, `verify-blobs` and `keys rotate-gen` count stored contents instead of files. In their JSON output, a failure has `sha256` and `uri` instead of the file ID.
@@ -24,7 +28,7 @@ Files with the same contents now share one stored copy. Each file keeps its own 
 The setting `server.allow_secrets` is gone. **Delete it from your configuration before you upgrade.** In the standalone stack, that is in `compose.yaml`. myctx does not start with a setting it does not know.
 
 - Secret files always work. Secret fields work when the server has [a key](docs/operations/secrets.md#enable-secrets).
-- If the setting was off on your server, this is new: people can mark files as secret in the console. Assistants that can read a document see the names of its secret files and secret fields and can ask for them, but get nothing until the person approves. With the PDF service or semantic search, the server also reads the text of secret files for search. A [local provider](docs/operations/search.md#optional-semantic-search) for semantic search also gets that text and the names.
+- If the setting was off on your server, this is new: people can mark files as secret in the console. Assistants that can read a document see the names of its secret files and secret fields and can ask for them, but get nothing until the person approves. With semantic search for files, the server also reads the text of secret files. A [local provider](docs/operations/search.md#optional-semantic-search) for semantic search also gets that text and the names.
 - `myctx serve` no longer stops if the key is missing. If the database holds secret fields, it logs a warning.
 - `/api/me` no longer returns `allow_secrets`.
 - After you save or restore secret fields, the console says if nothing changed. Before, it always said that it saved a version.
@@ -53,6 +57,11 @@ A source no longer reports "already in progress in another process" for a while 
 - The MCP tool can archive up to 100 documents at once, like the web console. Before, the limit was 50.
 - The database now refuses a document text of more than 250,000 characters. The console and the MCP tools already did. `myctx db migrate` stops without changing anything if a stored text is longer.
 - Every reason for a change can have up to 500 characters. Before, the MCP tools and imports allowed 200.
+
+### Sign-in
+
+- If the sign-in service starts after myctx, as in the one-click installation, people can sign in about 5 seconds after it is ready. Before, sign-in could fail for a minute after every start.
+- Removing a sign-in identity that is already gone answers "not found". Before, the server reported an internal error.
 
 ### Upgrade from v0.1.10
 
