@@ -125,10 +125,14 @@ impl OAuthState {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub async fn clear_oidc_refresh_cooldowns_for_test(&self) {
+    pub async fn age_oidc_refreshes_for_test(&self, by: std::time::Duration) {
         for provider in &self.providers {
-            provider.discovery.write().await.last_refresh_attempt = None;
-            provider.jwks.write().await.last_refresh_attempt = None;
+            let mut discovery = provider.discovery.write().await;
+            discovery.last_refresh_attempt = discovery
+                .last_refresh_attempt
+                .and_then(|at| at.checked_sub(by));
+            let mut jwks = provider.jwks.write().await;
+            jwks.last_refresh_attempt = jwks.last_refresh_attempt.and_then(|at| at.checked_sub(by));
         }
     }
 
