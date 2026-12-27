@@ -858,6 +858,7 @@ pub fn HistoryPanel(
                     set_selected_detail.set(None);
                     load_versions_list();
                 })
+                on_reload=Callback::new(move |()| load_versions_list())
                 on_flash=on_flash
                 on_auth_err=on_auth_err
             />

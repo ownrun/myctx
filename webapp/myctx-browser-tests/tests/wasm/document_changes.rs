@@ -4,13 +4,15 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, empty_documents_response, file_list_entry, utc_ts,
+    DEFAULT_TIMESTAMP, api_error, empty_documents_response, file_list_entry, signed_in_me_builder,
+    uploaded_file, utc_ts,
 };
-use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
     AclRole, CircleName, LinkRelation, RecordPrefix, RecordUuid, Username, VersionUuid,
 };
 use myctx_wire::OkResponse;
+use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{
     CannotSee, ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionDetailResponse,
@@ -461,5 +463,84 @@ async fn an_existing_file_is_attached_offered_and_detached() -> Result<()> {
         .await?;
     page.get_by_text("Detached codes.pdf.").wait_for().await?;
     assert_eq!(detached.lock().await[0]["to_id"], CODES);
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_file_for_a_sensitive_document_starts_sensitive_and_is_offered_to_its_readers() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.sensitive = true;
+    open_document(&env, &page, &doc, "files").await?;
+    page.route_json(
+        "**/api/me",
+        signed_in_me_builder()
+            .with_uploads(UploadCapabilitiesView {
+                multipart_enabled: false,
+                single_shot_enabled: true,
+                upload_cutoff_bytes: 1_000_000,
+                max_blob_bytes: 1_000_000,
+            })
+            .build()?,
+    )
+    .await?;
+    page.reload().await?;
+    let mut done = uploaded_file(
+        RecordUuid::parse("01950000-0000-7000-8000-000000000949")?,
+        Some(doc.id),
+        "keys.txt",
+        "text/plain",
+        4,
+    )?;
+    done.cannot_see = Some(CannotSee {
+        members: vec![Username::try_new("bob")?],
+        circles: Vec::new(),
+    });
+    let uploads = Arc::new(Mutex::new(Vec::new()));
+    let keep = Arc::clone(&uploads);
+    page.route("**/api/content/files?*", move |req| {
+        let (keep, done) = (Arc::clone(&keep), done.clone());
+        async move {
+            keep.lock().await.push(req.query_param("sensitive"));
+            RouteAction::json_status(201, done)
+        }
+    })
+    .await?;
+
+    page.get_by_label("Choose file to attach")
+        .set_input_files(&[FilePayload::new("keys.txt", "text/plain", b"keys".to_vec())])
+        .await?;
+    button(&page, "Upload sensitive file").wait_for().await?;
+    page.screenshots("files-upload").await?;
+    button(&page, "Upload sensitive file").click().await?;
+    let offer = page.get_by_role("dialog", Some(NameMatch::exact("Share keys.txt too?")));
+    offer.get_by_label("bob").wait_for().await?;
+    offer.get_by_text("not this sensitive file").wait_for().await?;
+    assert_eq!(*uploads.lock().await, [Some("true".to_string())]);
+    page.close().await
+}
+
+/// Somebody else changed the document. The page loads it again, so that a second try can work.
+#[tokio::test]
+async fn a_refused_change_loads_the_document_again() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    open_document(&env, &page, &doc, "reader").await?;
+    doc.revision += 1;
+    doc.body = "Somebody else changed this.".to_string();
+    serve_document(&page, &doc).await?;
+    page.route(format!("**/api/content/records/{DOC}/delete"), |_| async {
+        RouteAction::json_status(409, api_error("This document was changed."))
+    })
+    .await?;
+    button(&page, "Delete document").click().await?;
+    page.get_by_role("dialog", None)
+        .get_by_role("button", Some(NameMatch::exact("Delete")))
+        .click()
+        .await?;
+    page.get_by_text("This document was changed.").wait_for().await?;
+    page.get_by_text("Somebody else changed this.").wait_for().await?;
     page.close().await
 }

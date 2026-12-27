@@ -27,6 +27,8 @@ pub(crate) fn DeleteRecordDialog(
     deleting: RwSignal<Option<RecordToDelete>>,
     /// The record is gone, so leave its page.
     on_deleted: Callback<()>,
+    /// The record changed meanwhile, so load it again.
+    on_reload: Callback<()>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
@@ -66,7 +68,11 @@ pub(crate) fn DeleteRecordDialog(
                     let _ = on_auth_err.try_run(err);
                 }
                 Err(err) => {
+                    let out_of_date = err.is_out_of_date();
                     let _ = on_flash.try_run(FlashMessage::err(err.message));
+                    if out_of_date {
+                        let _ = on_reload.try_run(());
+                    }
                 }
             }
         });

@@ -25,6 +25,8 @@ pub(crate) fn VersionChangeDialog(
     change: RwSignal<Option<VersionChange>>,
     /// Gets the change that was made.
     on_done: Callback<VersionChange>,
+    /// The record changed meanwhile, so load its versions again.
+    on_reload: Callback<()>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
@@ -72,7 +74,11 @@ pub(crate) fn VersionChangeDialog(
                     let _ = on_auth_err.try_run(err);
                 }
                 Err(err) => {
+                    let out_of_date = err.is_out_of_date();
                     let _ = on_flash.try_run(FlashMessage::err(err.message));
+                    if out_of_date {
+                        let _ = on_reload.try_run(());
+                    }
                 }
             }
         });

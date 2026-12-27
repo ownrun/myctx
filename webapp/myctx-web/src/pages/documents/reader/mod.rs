@@ -883,6 +883,7 @@ pub fn DocumentReaderView(
                     edit.clear_draft();
                     let _ = on_back_cb.try_run(space);
                 })
+                on_reload=on_reload_doc
                 on_flash=on_flash_cb
                 on_auth_err=on_auth_err_cb
             />

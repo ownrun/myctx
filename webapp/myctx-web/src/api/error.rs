@@ -172,6 +172,11 @@ impl ApiClientError {
         self.status == 401
     }
 
+    /// The record changed, or the person lost it. What the page shows is out of date.
+    pub fn is_out_of_date(&self) -> bool {
+        matches!(self.status, 404 | 409)
+    }
+
     /// Returns `true` when this error requires transitioning to sign-in or fresh reauthentication:
     /// HTTP 401 Unauthorized, or HTTP 403 `fresh_auth_required` with a reauthentication URL.
     pub fn requires_auth_redirect(&self) -> bool {

@@ -65,7 +65,11 @@ pub(crate) fn SensitiveDialog(
                     let _ = on_auth_err.try_run(err);
                 }
                 Err(err) => {
+                    let out_of_date = err.is_out_of_date();
                     let _ = on_flash.try_run(FlashMessage::err(err.message));
+                    if out_of_date {
+                        let _ = on_done.try_run(());
+                    }
                 }
             }
         });

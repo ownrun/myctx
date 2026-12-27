@@ -211,6 +211,7 @@ pub fn AccessPanel(
                     let _ = on_reload_doc.try_run(());
                 }
                 Err(err) => {
+                    let out_of_date = err.is_out_of_date();
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else if err.requires_sensitive_share_confirm() && !confirm_share_sensitive {
@@ -222,6 +223,9 @@ pub fn AccessPanel(
                         ));
                     } else {
                         let _ = set_panel_error.try_set(Some(err.message));
+                        if out_of_date {
+                            let _ = on_reload_doc.try_run(());
+                        }
                     }
                 }
             }
@@ -288,6 +292,7 @@ pub fn AccessPanel(
                     let _ = on_reload_doc.try_run(());
                 }
                 Err(err) => {
+                    let out_of_date = err.is_out_of_date();
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else if err.requires_sensitive_share_confirm() && !confirm_share_sensitive {
@@ -300,6 +305,9 @@ pub fn AccessPanel(
                         ));
                     } else {
                         let _ = on_flash.try_run(FlashMessage::err(err.message));
+                        if out_of_date {
+                            let _ = on_reload_doc.try_run(());
+                        }
                     }
                 }
             }
@@ -366,6 +374,7 @@ pub fn AccessPanel(
                         let _ = on_reload_doc.try_run(());
                     }
                     Err(err) => {
+                        let out_of_date = err.is_out_of_date();
                         if err.requires_auth_redirect() {
                             let _ = on_auth_err.try_run(err);
                         } else if err.requires_sensitive_share_confirm() && !confirm_share_sensitive {
@@ -377,6 +386,9 @@ pub fn AccessPanel(
                             ));
                         } else {
                             let _ = on_flash.try_run(FlashMessage::err(err.message));
+                            if out_of_date {
+                                let _ = on_reload_doc.try_run(());
+                            }
                         }
                     }
                 }
@@ -438,10 +450,14 @@ pub fn AccessPanel(
                     let _ = on_reload_doc.try_run(());
                 }
                 Err(err) => {
+                    let out_of_date = err.is_out_of_date();
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
                         let _ = on_flash.try_run(FlashMessage::err(err.message));
+                        if out_of_date {
+                            let _ = on_reload_doc.try_run(());
+                        }
                     }
                 }
             }
@@ -507,10 +523,14 @@ pub fn AccessPanel(
                             let _ = on_reload_doc.try_run(());
                         }
                         Err(err) => {
+                            let out_of_date = err.is_out_of_date();
                             if err.requires_auth_redirect() {
                                 let _ = on_auth_err.try_run(err);
                             } else {
                                 let _ = on_flash.try_run(FlashMessage::err(err.message));
+                                if out_of_date {
+                                    let _ = on_reload_doc.try_run(());
+                                }
                             }
                         }
                     }
@@ -542,10 +562,14 @@ pub fn AccessPanel(
                             let _ = on_reload_doc.try_run(());
                         }
                         Err(err) => {
+                            let out_of_date = err.is_out_of_date();
                             if err.requires_auth_redirect() {
                                 let _ = on_auth_err.try_run(err);
                             } else {
                                 let _ = on_flash.try_run(FlashMessage::err(err.message));
+                                if out_of_date {
+                                    let _ = on_reload_doc.try_run(());
+                                }
                             }
                         }
                     }
@@ -1149,10 +1173,14 @@ pub fn AccessPanel(
                                                                             let _ = on_reload_doc.try_run(());
                                                                         }
                                                                         Err(err) => {
+                                                                            let out_of_date = err.is_out_of_date();
                                                                             if err.requires_auth_redirect() {
                                                                                 let _ = on_auth_err.try_run(err);
                                                                             } else {
                                                                                 let _ = on_flash.try_run(FlashMessage::err(err.message));
+                                                                                if out_of_date {
+                                                                                    let _ = on_reload_doc.try_run(());
+                                                                                }
                                                                             }
                                                                         }
                                                                     }
