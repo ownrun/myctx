@@ -382,7 +382,7 @@ Then [enable HTTPS](#enable-https) and [sign in](#first-sign-in).
 
 ### 7.1 Embeddings and semantic search
 
-Semantic search needs pgvector, an embedding provider and explicit enrollment. The [Compose database image](../database/compose.postgres.yaml) includes pgvector with the extension disabled by default. Start with one provider. For a staged switch, see [managing models](operations/search.md#manage-embedding-models).
+Semantic search needs pgvector, an embedding provider and explicit enrollment. The [Compose database image](../self-hosting/docker/docker-compose.yml) includes pgvector with the extension disabled by default. Start with one provider. For a staged switch, see [managing models](operations/search.md#manage-embedding-models).
 
 In the [configuration](../self-hosting/config.toml), uncomment both `[embeddings]` and `mode = "fallback"`. This calls the encoder for queries when keyword search misses. Use `"hybrid"` to combine both kinds of results. Leave the section commented for keyword search alone.
 

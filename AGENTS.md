@@ -29,7 +29,6 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research.
 - `demo/` - a local server with fictional accounts, and the offline page in `preview/`.
 - `self-hosting/` - what people need to run their own server: the `config.toml` template and files for Docker, systemd, HTTPS, sign-in, storage and backups. `installer/` sets up a server without a checkout.
-- `database/compose.postgres.yaml` - the PostgreSQL image that the demo, the Docker setup and the tests share.
 
 ## Hard Rules
 

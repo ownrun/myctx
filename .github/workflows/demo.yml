@@ -4,7 +4,6 @@ on:
   pull_request:
     paths:
       - ".github/workflows/demo.yml"
-      - "database/compose.postgres.yaml"
       - "demo/**"
       # The page shows records from a database made with these files.
       - "database/sql/migrations/**"
@@ -14,7 +13,6 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/demo.yml"
-      - "database/compose.postgres.yaml"
       - "demo/**"
       - "database/sql/migrations/**"
       - "database/sql/rules/**"

@@ -68,7 +68,7 @@ jobs:
       - name: Resolve the PostgreSQL image
         id: database
         run: |
-          image=$(docker compose -f database/compose.postgres.yaml config --images postgres)
+          image=$(docker compose -f self-hosting/docker/docker-compose.yml config --no-interpolate --images postgres)
           echo "image=$image" >> "$GITHUB_OUTPUT"
 
   lint:

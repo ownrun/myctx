@@ -3,9 +3,7 @@ x-image: &image ${MYCTX_IMAGE:?set MYCTX_IMAGE in .env to the image you chose}
 
 services:
   postgres:
-    extends:
-      file: ../../database/compose.postgres.yaml
-      service: postgres
+    image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
     restart: unless-stopped
     environment:
       POSTGRES_DB: context
