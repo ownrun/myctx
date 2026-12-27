@@ -5,16 +5,16 @@ use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::Response;
 use axum::routing::{delete, get};
-use myctx_store::approvals;
+use myctx_oauth::WebSessionUser;
+use myctx_store::approvals::{self, Decided};
 use myctx_types::{QuestionUuid, RecordUuid};
 use myctx_wire::agents::{
     AgentApprovalsQuery, AnswerQuestionRequest, AnswerQuestionResponse, EndedApprovalsResponse,
 };
 
 use super::agents::parse_agent_id;
-use super::dto::{approvals_view, question_view};
+use super::dto::{approvals_view, question_view, record_agent_view};
 use crate::ConsoleState;
 use crate::http::{
     ApiErr, ApiResult, ConsoleRouter, api_error, no_cache_json, parse_document_id, parse_json,
@@ -33,6 +33,11 @@ pub fn router() -> ConsoleRouter {
             "/api/agents/{agent}/approvals/{record}",
             delete(end_one_approval),
         )
+        .route(
+            "/api/agents/{agent}/denials/{record}",
+            delete(let_ask_again),
+        )
+        .route("/api/content/records/{id}/agents", get(get_record_agents))
 }
 
 fn no_question() -> ApiErr {
@@ -96,7 +101,7 @@ async fn end_all_approvals(
     Path(agent): Path<String>,
     Session(session): Session,
 ) -> ApiResult {
-    end_approvals(&state, &session, agent, None).await
+    end_decisions(&state, &session, agent, Decided::Approvals, None).await
 }
 
 async fn end_one_approval(
@@ -105,19 +110,48 @@ async fn end_one_approval(
     Session(session): Session,
 ) -> ApiResult {
     let record = parse_document_id(&record)?;
-    end_approvals(&state, &session, agent, Some(record)).await
+    end_decisions(&state, &session, agent, Decided::Approvals, Some(record)).await
 }
 
-async fn end_approvals(
+async fn let_ask_again(
+    State(state): State<Arc<ConsoleState>>,
+    Path((agent, record)): Path<(String, String)>,
+    Session(session): Session,
+) -> ApiResult {
+    let record = parse_document_id(&record)?;
+    end_decisions(&state, &session, agent, Decided::Denials, Some(record)).await
+}
+
+async fn end_decisions(
     state: &ConsoleState,
-    session: &myctx_oauth::WebSessionUser,
+    session: &WebSessionUser,
     agent: String,
+    decided: Decided,
     record: Option<RecordUuid>,
-) -> Result<Response, ApiErr> {
+) -> ApiResult {
     let agent = parse_agent_id(agent)?;
-    let ctx = state.write_tx(session.user_id, "Ended approvals".into());
-    let ended = approvals::end_approvals(&state.pools, &ctx, agent, record).await?;
+    let ctx = state.write_tx(session.user_id, "Changed approvals".into());
+    let ended = approvals::end_decisions(&state.pools, &ctx, agent, decided, record).await?;
     Ok(no_cache_json(&EndedApprovalsResponse {
         ended: i64::from(ended),
     }))
+}
+
+async fn get_record_agents(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let id = parse_document_id(&raw_id)?;
+    let agents: Vec<_> = state
+        .pools
+        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
+            Box::pin(approvals::record_agents(tx, id))
+        })
+        .await?
+        .ok_or_else(|| ApiErr::from(api_error(StatusCode::NOT_FOUND, "Document not found.")))?
+        .into_iter()
+        .map(record_agent_view)
+        .collect();
+    Ok(no_cache_json(&agents))
 }

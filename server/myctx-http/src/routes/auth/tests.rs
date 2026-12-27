@@ -16,7 +16,7 @@ use crate::router;
 use crate::test_support::*;
 
 #[test]
-fn activity_uses_document_keys_for_old_and_current_events() -> anyhow::Result<()> {
+fn activity_uses_record_keys_for_old_and_current_events() -> anyhow::Result<()> {
     let details = |action: &str, details| {
         anyhow::Ok(
             auth_audit_entry_view(AuthAuditRow {
@@ -34,16 +34,23 @@ fn activity_uses_document_keys_for_old_and_current_events() -> anyhow::Result<()
     };
     let id = Uuid::now_v7();
     let old = json!({"item_id": id, "key": "item_id"});
-    let current = json!({"document_id": id, "key": "item_id"});
+    let documents = json!({"document_id": id, "key": "item_id"});
+    let current = json!({"record_id": id, "key": "item_id"});
     assert_eq!(details("secret.request", old.clone())?, current);
-    assert_eq!(details("secret.read", current.clone())?, current);
-    assert_eq!(
-        details("agent.access", json!({"items": [id], "circles": []}))?,
-        json!({"documents": [id], "circles": []})
-    );
+    assert_eq!(details("secret.read", documents)?, current);
+    assert_eq!(details("approval.ask", current.clone())?, current);
+    ["items", "documents", "records"]
+        .into_iter()
+        .try_for_each(|key| {
+            assert_eq!(
+                details("agent.access", json!({key: [id], "circles": []}))?,
+                json!({"records": [id], "circles": []})
+            );
+            anyhow::Ok(())
+        })?;
     assert_eq!(
         details("secret.deny", json!({"item_id": "old", "document_id": id}))?,
-        json!({"document_id": id})
+        json!({"record_id": id})
     );
     assert_eq!(details("session.login", old.clone())?, old);
     Ok(())

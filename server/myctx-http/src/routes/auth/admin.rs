@@ -6,7 +6,6 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::routing::{delete, get, post};
 use myctx_core::error::AppError;
-use myctx_oauth::audit::list_user_auth_audit_log;
 use myctx_oauth::db::{list_user_identities, list_user_web_sessions};
 use myctx_wire::OkResponse;
 use myctx_wire::auth::{LinkIdentityResponse, LogoutAllResponse};
@@ -14,7 +13,7 @@ use myctx_wire::auth::{LinkIdentityResponse, LogoutAllResponse};
 use super::invalidate_feed_cache;
 use super::{
     AuthActivityResponse, AuthIdentitiesResponse, AuthSessionsResponse, LinkIdentityPayload,
-    attach_session_clear_headers, auth_audit_entry_view, require_fresh_auth, user_identity_view,
+    attach_session_clear_headers, load_activity, require_fresh_auth, user_identity_view,
     web_session_view,
 };
 use crate::ConsoleState;
@@ -187,7 +186,7 @@ async fn get_api_auth_activity(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
-    let rows = list_user_auth_audit_log(&state.pools, session.user_id, 50)
+    let entries = load_activity(&state, &session)
         .await
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user auth activity");
@@ -196,6 +195,5 @@ async fn get_api_auth_activity(
                 "Failed loading recent security activity.",
             )
         })?;
-    let entries = rows.into_iter().map(auth_audit_entry_view).collect();
     Ok(api_json(StatusCode::OK, &AuthActivityResponse { entries }))
 }

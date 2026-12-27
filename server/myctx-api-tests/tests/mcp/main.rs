@@ -66,6 +66,31 @@ async fn questions_and_approvals() -> Result<()> {
 }
 
 #[tokio::test]
+async fn an_answer_for_each_record() -> Result<()> {
+    with_server(async |env| approvals::an_answer_for_each_record(env).await).await
+}
+
+#[tokio::test]
+async fn unidentified_apps() -> Result<()> {
+    with_server(async |env| approvals::unidentified_apps(env).await).await
+}
+
+#[tokio::test]
+async fn assistants_of_a_record() -> Result<()> {
+    with_server(async |env| approvals::assistants_of_a_record(env).await).await
+}
+
+#[tokio::test]
+async fn levels_without_asking() -> Result<()> {
+    with_server(async |env| approvals::levels_without_asking(env).await).await
+}
+
+#[tokio::test]
+async fn approvals_need_access() -> Result<()> {
+    with_server(async |env| approvals::approvals_need_access(env).await).await
+}
+
+#[tokio::test]
 async fn approved_records_open() -> Result<()> {
     with_server(async |env| approvals::approved_records_open(env).await).await
 }

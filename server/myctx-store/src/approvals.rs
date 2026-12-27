@@ -1,4 +1,6 @@
 //! Questions of assistants to a person, the answers, and the names of assistants.
+use std::collections::HashMap;
+
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
@@ -323,6 +325,7 @@ pub struct Approvals {
     pub denied: Vec<Approval>,
 }
 
+/// What the person decided about an assistant and still holds, last used first. `limit` cuts only the approvals.
 pub async fn approvals(
     tx: &mut Transaction<'_, Postgres>,
     agent: &AgentId,
@@ -335,7 +338,7 @@ pub async fn approvals(
                 coalesce(g.granted_at, g.denied_at) AS decided_at, g.last_read_at
          FROM context.record_grants g JOIN context.records r ON r.id = g.record_id
          WHERE g.agent_id = $1 AND (g.level IS NOT NULL OR g.denied_at IS NOT NULL)
-         ORDER BY decided_at DESC, g.record_id",
+         ORDER BY greatest(g.last_read_at, g.granted_at, g.denied_at) DESC, g.record_id",
     )
     .bind(agent.as_str())
     .fetch_all(&mut **tx)
@@ -367,11 +370,21 @@ pub async fn approvals(
     })
 }
 
-/// End the approvals and denials of an assistant for one record or for all. Returns how many there were.
-pub async fn end_approvals(
+/// Which decisions about an assistant to end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decided {
+    /// It has to ask for these records again.
+    Approvals,
+    /// It may ask for these records again.
+    Denials,
+}
+
+/// End the decisions about an assistant for one record or for all. Returns how many there were.
+pub async fn end_decisions(
     pools: &DbPools,
     ctx: &TxContext,
     agent: AgentId,
+    decided: Decided,
     record: Option<RecordUuid>,
 ) -> Result<i32, AppError> {
     pools
@@ -381,16 +394,111 @@ pub async fn end_approvals(
                     "SELECT context.end_approvals(ARRAY(
                        SELECT id FROM context.record_grants
                        WHERE agent_id = $1 AND ($2::uuid IS NULL OR record_id = $2)
-                         AND (level IS NOT NULL OR denied_at IS NOT NULL)))",
+                         AND CASE WHEN $3 THEN denied_at IS NOT NULL ELSE level IS NOT NULL END))",
                 )
                 .bind(agent.as_str())
                 .bind(record.map(RecordUuid::into_uuid))
+                .bind(decided == Decided::Denials)
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)
             })
         })
         .await
+}
+
+/// One of the person's assistants that can open a record.
+#[derive(Debug, Clone)]
+pub struct RecordAgent {
+    pub id: AgentId,
+    pub name: String,
+    /// Read or edit.
+    pub level: RecordLevel,
+    /// It can do this only because the person approved it.
+    pub approved: bool,
+    /// The end of the approval. Missing if there is none.
+    pub ends_at: Option<Timestamp>,
+}
+
+/// Which of the person's assistants can read or edit a record now, for the console. `None` if the person cannot see
+/// the record. The rights of the sign-in count only while a token is valid, because an assistant gets a new one.
+pub async fn record_agents(
+    tx: &mut Transaction<'_, Postgres>,
+    record: RecordUuid,
+) -> Result<Option<Vec<RecordAgent>>, AppError> {
+    let visible: bool = sqlx::query_scalar("SELECT context.my_record_access($1) >= 1")
+        .bind(record.as_uuid())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    if !visible {
+        return Ok(None);
+    }
+    sqlx::query(
+        "SELECT g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified apps') AS name,
+                (ARRAY['read', 'edit'])[can.level - 1] AS level, can.level > can.standing AS approved,
+                CASE WHEN can.level > can.standing THEN p.ends_at END AS ends_at
+         FROM context.records r JOIN context.agents g ON context.agent_includes(g.agent_id, r.id)
+         CROSS JOIN LATERAL (
+           SELECT least(CASE WHEN context.my_record_access(r.id) >= 2 THEN 3 ELSE 2 END, max(CASE
+             WHEN CASE r.kind WHEN 'file' THEN 'vault:write' ELSE 'context:write' END = ANY(s.scopes) THEN 3
+             WHEN CASE r.kind WHEN 'file' THEN 'vault:read' ELSE 'context:read' END = ANY(s.scopes) THEN 2 ELSE 1 END)) AS level
+           FROM context.agent_scopes s WHERE s.user_id = g.user_id AND s.agent_id = g.agent_id AND s.expires_at > now()
+         ) most
+         LEFT JOIN LATERAL (
+           SELECT x.level, x.ends_at FROM context.record_grants x
+           WHERE x.record_id = r.id AND x.agent_id = g.agent_id AND x.level IS NOT NULL AND r.archived_at IS NULL
+           ORDER BY x.level = 'edit' DESC, x.ends_at DESC NULLS FIRST LIMIT 1
+         ) p ON true
+         CROSS JOIN LATERAL (
+           SELECT CASE WHEN r.sensitive THEN 1 ELSE array_position(
+             '{find,read,edit}', (CASE r.kind WHEN 'file' THEN g.files_level ELSE g.documents_level END)::text) END AS level
+         ) set_level
+         CROSS JOIN LATERAL (
+           SELECT least(most.level, set_level.level) AS standing,
+             least(most.level, greatest(set_level.level, array_position('{find,read,edit}', p.level::text))) AS level
+         ) can
+         WHERE r.id = $1 AND g.last_seen IS NOT NULL AND can.level >= 2
+         ORDER BY g.last_seen DESC, g.agent_id",
+    )
+    .bind(record.as_uuid())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .into_iter()
+    .map(|row| {
+        Ok(RecordAgent {
+            id: row.validated("agent_id")?,
+            name: row.get("name"),
+            level: row.validated("level")?,
+            approved: row.get("approved"),
+            ends_at: row.opt_timestamp("ends_at"),
+        })
+    })
+    .collect::<Result<_, AppError>>()
+    .map(Some)
+}
+
+/// The titles of records and the names of assistants by ID, for the activity list of the person in the console.
+/// What the person cannot see is missing.
+pub async fn activity_names(
+    tx: &mut Transaction<'_, Postgres>,
+    records: &[RecordUuid],
+    agents: &[AgentId],
+) -> Result<HashMap<String, String>, AppError> {
+    let agents: Vec<&str> = agents.iter().map(AgentId::as_str).collect();
+    Ok(sqlx::query_as(
+        "SELECT id::text, title::text FROM context.records WHERE id = ANY($1)
+         UNION ALL SELECT agent_id::text, coalesce(custom_name, default_name)::text FROM context.agents
+         WHERE agent_id = ANY($2) AND default_name IS NOT NULL",
+    )
+    .bind(to_raw_uuids(records))
+    .bind(agents)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .into_iter()
+    .collect())
 }
 
 /// A display hint from initialize may be used on another replica. The

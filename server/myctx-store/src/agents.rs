@@ -182,6 +182,9 @@ pub async fn records(
     page: AgentRecordsFilter,
 ) -> Result<AgentRecordsPage, AppError> {
     pools.with_user_tx(ctx, move |tx| Box::pin(async move {
+        // Check all records at once.
+        sqlx::query("SELECT set_config('myctx.keyword_search','on',true)")
+            .execute(&mut **tx).await.map_err(AppError::from_sqlx)?;
         let row: Option<Json<AgentRecordsPage>> = sqlx::query_scalar(
             "SELECT jsonb_build_object(
               'revision',g.access_revision,

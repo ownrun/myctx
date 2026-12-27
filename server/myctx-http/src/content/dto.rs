@@ -281,6 +281,16 @@ fn approval_view(row: approvals::Approval) -> AgentApprovalView {
     }
 }
 
+pub fn record_agent_view(row: approvals::RecordAgent) -> RecordAgentView {
+    RecordAgentView {
+        id: row.id,
+        name: row.name,
+        level: row.level,
+        approved: row.approved,
+        ends_at: row.ends_at,
+    }
+}
+
 pub fn read_view(row: approvals::RecordRead) -> RecordReadView {
     RecordReadView {
         read_at: row.read_at,

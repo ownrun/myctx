@@ -40,17 +40,42 @@ async fn agent(web: &WebClient<'_>) -> Result<Value> {
     agents.get(0).cloned().context("no assistant")
 }
 
+/// A sign-in of Alice with another app. Without a client ID, the app cannot be identified.
+fn alice_with(env: &TestServer, client: &str, scopes: &str) -> Result<String> {
+    env.rauthy
+        .sign_client_token(&env.url("/mcp"), "rauthy-sub-alice", scopes, client)
+}
+
+async fn ask(env: &TestServer, jwt: &str, read: &[RecordUuid], edit: &[RecordUuid]) -> Result<Value> {
+    let args = json!({ "read_ids": read, "edit_ids": edit, "reason": "test" });
+    env.tool_ok(jwt, "create_approval_link", args).await
+}
+
+/// What the assistant learned about one record.
+fn status(asked: &Value, id: RecordUuid) -> Result<&str> {
+    let row = json_arr(asked, "records")?
+        .iter()
+        .find(|row| row["id"] == json!(id))
+        .context("record")?;
+    json_str(row, "status")
+}
+
+fn question_path(asked: &Value) -> Result<String> {
+    let id = WebClient::approval_id_from_url(json_str(asked, "approval_url")?)?;
+    Ok(format!("/api/questions/{id}"))
+}
+
 /// One question holds several records. The person allows them, sees them in the list and ends them again.
 pub async fn questions_and_approvals(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;
     let records = sensitive_records(env).await?;
-    let ask = json!({
+    let args = json!({
         "read_ids": [records.document, records.alone],
         "edit_ids": [records.attached],
         "reason": "fill in a form"
     });
-    let asked = env.retry_on_replica(&jwt, ask.clone()).await?;
+    let asked = env.retry_on_replica(&jwt, args.clone()).await?;
     assert_eq!(json_arr(&asked, "records")?.len(), 3);
     assert_eq!(asked["records"][0]["status"], "pending");
     let url = json_str(&asked, "approval_url")?;
@@ -99,7 +124,7 @@ pub async fn questions_and_approvals(env: &TestServer) -> Result<()> {
         .await?;
     assert_eq!(json_arr(&answered, "allowed")?.len(), 3);
     let asked = env
-        .tool_ok(&jwt, "create_approval_link", ask.clone())
+        .tool_ok(&jwt, "create_approval_link", args.clone())
         .await?;
     assert!(asked.get("approval_url").is_none(), "{asked}");
     assert_eq!(asked["records"][0]["status"], "approved");
@@ -117,13 +142,340 @@ pub async fn questions_and_approvals(env: &TestServer) -> Result<()> {
 
     // A denial holds for a day.
     let asked = env
-        .tool_ok(&jwt, "create_approval_link", ask.clone())
+        .tool_ok(&jwt, "create_approval_link", args.clone())
         .await?;
     alice.answer(&asked, None).await?;
-    let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
+    let asked = env.tool_ok(&jwt, "create_approval_link", args).await?;
     assert_eq!(asked["records"][0]["status"], "denied");
     let list = alice.get_json(&approvals).await?;
     assert_eq!(json_arr(&list, "denied")?.len(), 3);
+    // Ending all approvals keeps the denials. The person takes back one, for this record only.
+    let ended = alice.delete_json(&approvals, None, StatusCode::OK).await?;
+    assert_eq!(ended["ended"], 0);
+    let denial = format!(
+        "/api/agents/{}/denials/{}",
+        json_str(&agent, "id")?,
+        records.alone
+    );
+    assert_eq!(
+        bob.delete_json(&denial, None, StatusCode::OK).await?["ended"],
+        0
+    );
+    assert_eq!(
+        alice.delete_json(&denial, None, StatusCode::OK).await?["ended"],
+        1
+    );
+    let asked = ask(env, &jwt, &[records.document, records.alone], &[]).await?;
+    assert_eq!(status(&asked, records.alone)?, "pending");
+    assert_eq!(status(&asked, records.document)?, "denied");
+
+    // The log has IDs. The list of the person shows names, and only what the person can still see.
+    let entries = alice.get_json("/api/auth/activity").await?;
+    let entry = |action: &str, id: RecordUuid| {
+        json_arr(&entries, "entries")?
+            .iter()
+            .find(|row| row["action"] == action && row["details"]["record_id"] == json!(id))
+            .with_context(|| format!("no {action} in {entries}"))
+    };
+    ["approval.ask", "approval.allow", "approval.end", "approval.deny"]
+        .into_iter()
+        .try_for_each(|action| {
+            let details = &entry(action, records.document)?["details"];
+            assert_eq!(details["title"], "Bank login");
+            assert_eq!(details["agent_name"], agent["name"]);
+            anyhow::Ok(())
+        })?;
+    entry("approval.ask_again", records.alone)?;
+    let theirs = bob.get_json("/api/auth/activity").await?;
+    assert!(!theirs.to_string().contains("approval."));
+    Ok(())
+}
+
+/// The person gives each record of a question a level and a time of its own. What is not ticked is denied.
+pub async fn an_answer_for_each_record(env: &TestServer) -> Result<()> {
+    let jwt = env.alice_jwt()?;
+    let alice = env.alice_web().await?;
+    let records = sensitive_records(env).await?;
+    let Records { document, attached, alone } = records;
+    let asked = ask(env, &jwt, &[document, alone], &[attached]).await?;
+    let path = question_path(&asked)?;
+    // Asking for a part of it again is the same question.
+    let again = ask(env, &jwt, &[document], &[]).await?;
+    assert_eq!(again["approval_url"], asked["approval_url"]);
+    let bad = [
+        json!([{ "id": document, "level": "find", "time": "one_day" }]),
+        json!([{ "id": document, "level": "read", "time": "forever" }]),
+        json!([{ "id": document, "level": "read" }]),
+    ];
+    for allow in bad {
+        let allow = json!({ "allow": allow });
+        alice
+            .post_status(&path, allow, StatusCode::BAD_REQUEST)
+            .await?;
+    }
+    let allow = json!({ "allow": [
+        { "id": document, "level": "edit", "time": "until_ended" },
+        { "id": attached, "level": "read", "time": "ten_minutes" },
+    ]});
+    let answered = alice.post_json(&path, allow.clone(), StatusCode::OK).await?;
+    assert_eq!(json_arr(&answered, "allowed")?.len(), 2);
+    // It is answered once.
+    alice.get_status(&path, StatusCode::NOT_FOUND).await?;
+    alice
+        .post_status(&path, allow, StatusCode::NOT_FOUND)
+        .await?;
+
+    let list = alice
+        .get_json(&format!(
+            "/api/agents/{}/approvals?limit=1",
+            json_str(&agent(&alice).await?, "id")?
+        ))
+        .await?;
+    assert_eq!(list["total"], 2);
+    assert_eq!(json_arr(&list, "approvals")?.len(), 1);
+    assert_eq!(list["denied"][0]["record_id"], json!(alone));
+    let asked = ask(env, &jwt, &[alone], &[document, attached]).await?;
+    assert_eq!(status(&asked, document)?, "approved");
+    assert_eq!(status(&asked, alone)?, "denied");
+    // It may read the file already, and can ask to replace it.
+    assert_eq!(status(&asked, attached)?, "pending");
+    alice.answer(&asked, None).await?;
+    let asked = ask(env, &jwt, &[attached], &[]).await?;
+    assert_eq!(status(&asked, attached)?, "approved");
+    let ends_at: jiff::Timestamp = json_str(&asked["records"][0], "ends_at")?.parse()?;
+    assert!(ends_at <= jiff::Timestamp::now() + jiff::SignedDuration::from_mins(10));
+    Ok(())
+}
+
+/// Nobody can tell unidentified apps apart. So an approval holds ten minutes, and only for the token that asked.
+pub async fn unidentified_apps(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let Records { document, alone, .. } = sensitive_records(env).await?;
+    let (first, second) = (
+        alice_with(env, "", FULL_MCP_SCOPES)?,
+        alice_with(env, "", FULL_MCP_SCOPES)?,
+    );
+    let asked = ask(env, &first, &[document, alone], &[]).await?;
+    let path = question_path(&asked)?;
+    let question = alice.get_json(&path).await?;
+    assert_eq!(question["unidentified"], true);
+    assert_eq!(question["agent_name"], "Unidentified app");
+    let allow = |time: &str| json!({ "allow": [{ "id": document, "level": "read", "time": time }] });
+    for time in ["one_day", "until_ended"] {
+        alice
+            .post_status(&path, allow(time), StatusCode::BAD_REQUEST)
+            .await?;
+    }
+    // A question of another token is not the same one.
+    let other = ask(env, &second, &[document], &[]).await?;
+    assert_ne!(other["approval_url"], asked["approval_url"]);
+    alice
+        .post_json(&path, allow("ten_minutes"), StatusCode::OK)
+        .await?;
+    let approved = ask(env, &first, &[document], &[]).await?;
+    assert_eq!(status(&approved, document)?, "approved");
+    let waiting = ask(env, &second, &[document], &[]).await?;
+    assert_eq!(status(&waiting, document)?, "pending");
+    // A new token is no way around a denial.
+    let denied = ask(env, &second, &[alone], &[]).await?;
+    assert_eq!(status(&denied, alone)?, "denied");
+    Ok(())
+}
+
+/// Two apps with an approval for the same record are ended one by one. Its page shows who can open it.
+pub async fn assistants_of_a_record(env: &TestServer) -> Result<()> {
+    let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;
+    let Records { document, alone, .. } = sensitive_records(env).await?;
+    let plain = env
+        .add_document(env.alice_id, &env.alice_space, "Boiler manual", false)
+        .await?;
+    let first = env.alice_jwt()?;
+    let second = alice_with(env, "second-client", "context:read vault:read")?;
+    env.tool_ok(&second, "orient", json!({})).await?;
+    for (jwt, time) in [
+        (&first, ApprovalTime::UntilEnded),
+        (&second, ApprovalTime::OneDay),
+    ] {
+        let edit: &[_] = if jwt == &first { &[document] } else { &[] };
+        let asked = ask(env, jwt, &[document], edit).await?;
+        alice.answer(&asked, Some(time)).await?;
+    }
+    let agents = async |id: RecordUuid| {
+        let path = format!("/api/content/records/{id}/agents");
+        let mut rows = alice.get_json(&path).await?;
+        let rows = rows.as_array_mut().context("agents")?;
+        rows.sort_by_key(|row| row["name"].to_string());
+        anyhow::Ok(rows.clone())
+    };
+    let levels = |rows: &[Value]| -> Vec<Value> {
+        rows.iter()
+            .map(|row| json!([row["name"], row["level"], row["approved"]]))
+            .collect()
+    };
+    let rows = agents(document).await?;
+    assert_eq!(
+        levels(&rows),
+        [
+            json!(["claude-myctx", "edit", true]),
+            json!(["second-client", "read", true])
+        ]
+    );
+    assert!(rows[0]["ends_at"].is_null() && rows[1]["ends_at"].is_string());
+    // Nobody asked for the file. The rights of the sign-in decide about ordinary records.
+    assert!(agents(alone).await?.is_empty());
+    assert_eq!(
+        levels(&agents(plain).await?),
+        [
+            json!(["claude-myctx", "edit", false]),
+            json!(["second-client", "read", false])
+        ]
+    );
+    let id = json_str(&rows[0], "id")?;
+    let approval = format!("/api/agents/{id}/approvals/{document}");
+    let ended = alice.delete_json(&approval, None, StatusCode::OK).await?;
+    assert_eq!(ended["ended"], 1);
+    assert_eq!(
+        levels(&agents(document).await?),
+        [json!(["second-client", "read", true])]
+    );
+    // A stranger does not learn that the record exists. A reader sees only their own assistants.
+    let path = format!("/api/content/records/{document}/agents");
+    bob.get_status(&path, StatusCode::NOT_FOUND).await?;
+    alice
+        .post_status(
+            &format!("/api/content/records/{document}/members"),
+            json!({ "member": env.bob_role, "role": "read", "confirm_share_sensitive": true }),
+            StatusCode::CREATED,
+        )
+        .await?;
+    assert_eq!(bob.get_json(&path).await?, json!([]));
+    Ok(())
+}
+
+/// The person sets a level for ordinary documents and one for files. An assistant asks for what is above it, and an
+/// approval ends when the record becomes sensitive.
+pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
+    let jwt = env.alice_jwt()?;
+    let alice = env.alice_web().await?;
+    let document = env
+        .add_document(env.alice_id, &env.alice_space, "Boiler manual", false)
+        .await?;
+    let scan = NewFile {
+        space: &env.alice_space,
+        filename: "boiler.txt",
+        mime_type: "text/plain",
+        sensitive: false,
+        attach_to: None,
+    };
+    let file = env.add_file(env.alice_id, scan, b"warranty").await?;
+    env.tool_ok(&jwt, "orient", json!({})).await?;
+    let path = format!("/api/agents/{}", json_str(&agent(&alice).await?, "id")?);
+    let set = async |revision: i32, documents: &str, files: &str| {
+        let limits = json!({
+            "revision": revision, "selected": false, "documents": documents, "files": files,
+            "records": [], "circles": []
+        });
+        alice.put_status(&path, limits, StatusCode::OK).await
+    };
+    // What the assistant can do with the document and the file: find, read or edit.
+    let can = async || -> Result<[&str; 2]> {
+        let found = env
+            .tool_ok(&jwt, "search_documents", json!({ "query": "boiler" }))
+            .await?;
+        assert_eq!(json_arr(&found, "documents")?.len(), 2, "{found}");
+        let edit = ask(env, &jwt, &[], &[document, file]).await?;
+        let level = |id: RecordUuid| {
+            let hit = json_arr(&found, "documents")?
+                .iter()
+                .find(|hit| hit["id"] == json!(id))
+                .context("hit")?;
+            Ok::<_, anyhow::Error>(match (status(&edit, id)?, &hit["needs_approval"]) {
+                ("approved", _) => "edit",
+                (_, Value::Bool(false)) => "read",
+                _ => "find",
+            })
+        };
+        Ok([level(document)?, level(file)?])
+    };
+    assert_eq!(can().await?, ["edit", "edit"]);
+    for (revision, levels) in [["find", "read"], ["read", "find"], ["edit", "find"]]
+        .into_iter()
+        .enumerate()
+    {
+        set(revision.try_into()?, levels[0], levels[1]).await?;
+        assert_eq!(can().await?, levels);
+    }
+
+    // The question still holds the document from when it was needed.
+    let asked = ask(env, &jwt, &[document, file], &[]).await?;
+    assert_eq!(status(&asked, document)?, "approved");
+    alice
+        .answer(&asked, Some(ApprovalTime::UntilEnded))
+        .await?;
+    let approvals = format!("{path}/approvals");
+    assert_eq!(alice.get_json(&approvals).await?["total"], 2);
+    alice.set_sensitive(&file.to_string(), true).await?;
+    assert_eq!(alice.get_json(&approvals).await?["total"], 1);
+    let asked = ask(env, &jwt, &[file], &[]).await?;
+    assert_eq!(status(&asked, file)?, "pending");
+    alice.set_sensitive(&document.to_string(), true).await?;
+    assert_eq!(alice.get_json(&approvals).await?["total"], 0);
+    assert_eq!(can().await?, ["find", "find"]);
+    Ok(())
+}
+
+/// A record that the person cannot see looks like one that does not exist, and an approval goes with the access.
+pub async fn approvals_need_access(env: &TestServer) -> Result<()> {
+    let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;
+    let bob_jwt = env.bob_jwt()?;
+    let Records { document, alone, .. } = sensitive_records(env).await?;
+    let asked = ask(env, &bob_jwt, &[document, alone, RecordUuid::now_v7()], &[]).await?;
+    assert!(asked.get("approval_url").is_none(), "{asked}");
+    json_arr(&asked, "records")?.iter().for_each(|row| {
+        assert_eq!(row["status"], "not_found");
+        assert!(row.get("ends_at").is_none());
+    });
+    for id in [document, alone] {
+        alice
+            .post_status(
+                &format!("/api/content/records/{id}/members"),
+                json!({ "member": env.bob_role, "role": "read", "confirm_share_sensitive": true }),
+                StatusCode::CREATED,
+            )
+            .await?;
+    }
+    // Bob can only read, so his assistant cannot ask for more.
+    let asked = ask(env, &bob_jwt, &[], &[document, alone]).await?;
+    assert_eq!(status(&asked, document)?, "not_allowed");
+    assert_eq!(status(&asked, alone)?, "not_allowed");
+    let asked = ask(env, &bob_jwt, &[document, alone], &[]).await?;
+    let question = bob.get_json(&question_path(&asked)?).await?;
+    let access = &question["records"][0]["access"];
+    assert!(access.to_string().contains(env.alice_role.as_str()), "{access}");
+    bob.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+    let approvals = format!(
+        "/api/agents/{}/approvals",
+        json_str(&agent(&bob).await?, "id")?
+    );
+    assert_eq!(bob.get_json(&approvals).await?["total"], 2);
+    let member = format!("/api/content/records/{document}/members/{}", env.bob_role);
+    alice.delete_json(&member, None, StatusCode::OK).await?;
+    let asked = ask(env, &bob_jwt, &[document, alone], &[]).await?;
+    assert_eq!(status(&asked, document)?, "not_found");
+    assert_eq!(status(&asked, alone)?, "approved");
+    let revision = &alice
+        .get_json(&format!("/api/content/records/{alone}"))
+        .await?["revision"];
+    alice
+        .post_json(
+            &format!("/api/content/records/{alone}/delete"),
+            json!({ "expected_revision": revision }),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(bob.get_json(&approvals).await?["total"], 0);
+    let asked = ask(env, &bob_jwt, &[alone], &[]).await?;
+    assert_eq!(status(&asked, alone)?, "not_found");
     Ok(())
 }
 

@@ -172,7 +172,7 @@ pub struct AgentApprovalsResponse {
     pub denied: Vec<AgentApprovalView>,
 }
 
-/// How many approvals or denials ended.
+/// How many approvals ended, or denials if the assistant may ask again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndedApprovalsResponse {
     pub ended: i64,
