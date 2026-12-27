@@ -171,3 +171,53 @@ async fn edit_attach_and_share(env: &TestServer) -> Result<()> {
     bob.close().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn an_assistant_reads_only_the_record_that_alice_allows() -> Result<()> {
+    with_server(ask_for_two_and_allow_one).await
+}
+
+async fn ask_for_two_and_allow_one(env: &TestServer) -> Result<()> {
+    let jwt = env.alice_jwt()?;
+    let space = env.alice_space.as_str();
+    let passport = env.add_document(env.alice_id, space, "Passport", true).await?;
+    let login = env.add_document(env.alice_id, space, "Bank login", true).await?;
+    let ask = json!({"read_ids": [passport, login], "reason": "To fill in a form."});
+    let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
+
+    // The link from the chat leads to the question.
+    let alice = sign_in(env, env.alice_id, "rauthy-sub-alice").await?;
+    alice.goto(json_str(&asked, "approval_url")?).await?;
+    alice.get_by_text("To fill in a form.").wait_for().await?;
+    alice
+        .locator(".question-record")
+        .filter_has_text("Bank login")
+        .locator("input[type=checkbox]")
+        .click()
+        .await?;
+    exact_button(&alice, "Allow 1 of 2").click().await?;
+    alice
+        .get_by_text(NameMatch::contains("Passport: read until tomorrow,"))
+        .wait_for()
+        .await?;
+    let open = |id| env.tool_ok(&jwt, "get_document", json!({"id": id}));
+    assert_eq!(open(passport).await?["body"], "Passport");
+    assert_eq!(open(login).await?["needs_approval"], true);
+    assert!(open(login).await?.get("body").is_none());
+
+    // Alice ends it on the page of the assistant, and the record is closed again.
+    alice.goto(&env.url("/?tab=agents")).await?;
+    alice.locator(".agents td a").first().click().await?;
+    alice.get_by_text("Can ask again tomorrow").wait_for().await?;
+    alice
+        .get_by_role("button", Some(NameMatch::contains("End access to Passport")))
+        .click()
+        .await?;
+    alice
+        .get_by_text("Nothing. It asks when it needs a record.")
+        .wait_for()
+        .await?;
+    assert_eq!(open(passport).await?["needs_approval"], true);
+    alice.close().await?;
+    Ok(())
+}
