@@ -7,6 +7,8 @@ These records explain why we chose a design. For current behavior see
 
 **Proposed** &nbsp; [Deliver large files as resumable downloads](0009-large-file-delivery.md)
 
+**Proposed** &nbsp; [Layer crates by ownership, dependency direction, and test boundary](0021-crate-layering.md)
+
 <a name="accepted-decisions"></a>
 
 ## 1. Accepted decisions
