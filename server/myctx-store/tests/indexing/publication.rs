@@ -144,7 +144,9 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
     set_sensitive(db, env.alice_id, "Diary").await?;
     set_sensitive(db, env.alice_id, "diary.pdf").await?;
     // Ten chunks need two requests. The text becomes sensitive during the first one.
-    let late = env.add_document("Late", &format!("{:14000} the end", "text")).await?;
+    let late = env
+        .add_document("Late", &format!("{:14000} the end", "text"))
+        .await?;
     let late_file = env.add_file("Late.pdf", &["late page"]).await?;
     let plain = env.add_document("Plain", "text").await?;
     let plain_file = env.add_file("plain.pdf", &["plain page"]).await?;
@@ -155,8 +157,8 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
         post({
             let (sent, db, alice) = (sent.clone(), db.clone(), env.alice_id);
             move |Json(body): Json<Value>| async move {
-                let texts: Vec<String> =
-                    serde_json::from_value(body["input"].clone()).map_err(|error| error.to_string())?;
+                let texts: Vec<String> = serde_json::from_value(body["input"].clone())
+                    .map_err(|error| error.to_string())?;
                 let text = texts.join("\n");
                 if let Some(title) = text.lines().next().filter(|t| t.starts_with("Late")) {
                     set_sensitive(&db, alice, title)
