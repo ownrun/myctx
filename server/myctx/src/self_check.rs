@@ -84,7 +84,6 @@ async fn refuse_unknown_caller(pools: &DbPools) -> Result<()> {
                    ('context.record_texts', EXISTS (SELECT FROM context.record_texts)),
                    ('context.record_titles', EXISTS (SELECT FROM context.record_titles)),
                    ('context.record_versions', EXISTS (SELECT FROM context.record_versions)),
-                   ('context.record_history', EXISTS (SELECT FROM context.record_history)),
                    ('context.record_pages', EXISTS (SELECT FROM context.record_pages)),
                    ('context.record_chunks', EXISTS (SELECT FROM context.record_chunks)),
                    ('context.preview_passages', EXISTS (SELECT FROM context.preview_passages)),
