@@ -41,7 +41,7 @@ sandbox=(--network "container:$pg" --user 65532:65532 --read-only)
 # myctx BINARY DATABASE ARGUMENTS...
 myctx() {
   docker run --rm "${sandbox[@]}" -v "$1:/myctx:ro" \
-    -e "DATABASE_URL=postgresql://context:context@127.0.0.1/$2" -e "MYCTX_SECRETS_KEY=${key:-}" \
+    -e "DATABASE_URL=postgresql://context:context@127.0.0.1/$2" ${key:+-e "MYCTX_SECRETS_KEY=$key"} \
     "$debian" /myctx "${@:3}"
 }
 
@@ -63,7 +63,7 @@ for db in installed recovered; do
   echo "Upgrading the $db database"
   myctx "$binary" "$db" db setup-sql | sql "$db"
   # The release has secret fields. Without their key, the upgrade must refuse and change nothing.
-  if key='' myctx "$binary" "$db" db migrate; then
+  if myctx "$binary" "$db" db migrate; then
     echo "The upgrade ignored secret fields that it cannot read" >&2
     exit 1
   fi
