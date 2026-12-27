@@ -1,7 +1,7 @@
 -- Both runners start psql in the directory containing the sample policy.
 \set policy_pdf `base64 < home-policy.pdf`
 SELECT set_config('demo.policy_pdf', :'policy_pdf', true) IS NOT NULL AS loaded \gset
-INSERT INTO vault.blobs (sha256, size_bytes, data)
+INSERT INTO context.blobs (sha256, size_bytes, data)
 SELECT encode(sha256(pdf), 'hex'), octet_length(pdf), pdf
 FROM decode(:'policy_pdf', 'base64') pdf;
 
@@ -33,13 +33,12 @@ BEGIN
   PERFORM set_config('myctx.actor', 'demo-client-a', true);
 
   -- 1. Two actors use the same account. The second searches without the part number.
-  INSERT INTO context.documents (space, title, body)
-  VALUES ('demo_mom', 'Kitchen filter test', 'The kitchen sink uses a Blue Creek BC-42 cartridge.')
-  RETURNING id INTO filter_note;
+  filter_note := context.add_record('document', 'demo_mom', 'Kitchen filter test',
+    'The kitchen sink uses a Blue Creek BC-42 cartridge.');
 
   PERFORM set_config('myctx.actor', 'demo-client-b', true);
   SELECT i.body INTO STRICT answer
-  FROM context.search('kitchen filter') s JOIN context.documents i ON i.id = s.id
+  FROM context.search('kitchen filter') s JOIN context.active_documents i ON i.id = s.id
   WHERE i.id = filter_note;
   RAISE NOTICE '1. Kitchen filter test -> %', answer;
 
@@ -48,26 +47,22 @@ BEGIN
   VALUES ('demo_home', 'Household', true);
   INSERT INTO context.circle_members (circle, user_id, role)
   VALUES ('demo_home', dad, 'owner');
-  INSERT INTO context.documents (space, title, body)
-  VALUES ('demo_home', 'Home insurance', 'Example Mutual. Renewal is October 1.')
-  RETURNING id INTO policy;
-
-  SET LOCAL ROLE myctx_user;
-  policy_file := vault.save_file(policy, 'home-policy.pdf', 'application/pdf', encode(sha256(decode(current_setting('demo.policy_pdf'), 'base64')), 'hex'));
+  policy := context.add_record('document', 'demo_home', 'Home insurance', 'Example Mutual. Renewal is October 1.');
+  policy_file := context.add_record('file', 'demo_home', 'home-policy.pdf', p_mime => 'application/pdf',
+    p_checksum => encode(sha256(decode(current_setting('demo.policy_pdf'), 'base64')), 'hex'), p_attach_to => policy);
 
   PERFORM set_config('myctx.user_id', dad::text, true);
-  IF NOT EXISTS (SELECT FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum
-                 WHERE f.id = policy_file AND substring(b.data FOR 5) = convert_to('%PDF-', 'UTF8')) THEN
+  IF NOT EXISTS (SELECT FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
+                 WHERE f.record_id = policy_file AND substring(b.data FOR 5) = convert_to('%PDF-', 'UTF8')) THEN
     RAISE EXCEPTION 'Dad cannot read the policy PDF';
   END IF;
   PERFORM set_config('myctx.user_id', lee::text, true);
-  IF EXISTS (SELECT FROM vault.file_versions WHERE id = policy_file) THEN
-    RAISE EXCEPTION 'Lee can read the household PDF';
+  IF EXISTS (SELECT FROM context.records WHERE id = policy_file) THEN
+    RAISE EXCEPTION 'Lee can find the household PDF';
   END IF;
-  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id', dad::text, true);
-  SELECT body INTO STRICT answer FROM context.documents WHERE id = policy;
-  IF EXISTS (SELECT FROM context.documents WHERE id = filter_note) THEN
+  SELECT body INTO STRICT answer FROM context.record_texts WHERE record_id = policy;
+  IF EXISTS (SELECT FROM context.records WHERE id = filter_note) THEN
     RAISE EXCEPTION 'Dad can see the private filter note';
   END IF;
   RAISE NOTICE '2. Dad can read the PDF. Lee cannot. Home insurance -> % No private filter note.', answer;
@@ -77,27 +72,21 @@ BEGIN
   INSERT INTO context.circles (name, description) VALUES ('demo_billing', 'Billing');
   INSERT INTO context.circle_members (circle, user_id, role)
   VALUES ('demo_billing', gilbert, 'write');
-  INSERT INTO context.documents (space, title, body)
-  VALUES ('demo_billing', 'EXP-42', 'Rename id to invoice_id.')
-  RETURNING id INTO ticket;
-  INSERT INTO context.documents (space, title, body)
-  VALUES ('demo_harvey', 'Customer email', 'Can we test the next export?')
-  RETURNING id INTO email;
-  INSERT INTO context.document_links (from_id, to_id, relation)
+  ticket := context.add_record('document', 'demo_billing', 'EXP-42', 'Rename id to invoice_id.');
+  email := context.add_record('document', 'demo_harvey', 'Customer email', 'Can we test the next export?');
+  INSERT INTO context.record_links (from_id, to_id, relation)
   VALUES (email, ticket, 'evidence_for');
 
   PERFORM set_config('myctx.user_id', gilbert::text, true);
-  UPDATE context.documents SET body = 'The old importer needs id.'
-  WHERE id = ticket AND version = 1;
+  PERFORM context.save_record(ticket, 1, NULL, NULL, p_body => 'The old importer needs id.');
 
   PERFORM set_config('myctx.user_id', harvey::text, true);
-  UPDATE context.documents SET body = 'Keep both until EXP-57 ships.'
-  WHERE id = ticket AND version = 2;
+  PERFORM context.save_record(ticket, 2, NULL, NULL, p_body => 'Keep both until EXP-57 ships.');
   INSERT INTO context.circle_members (circle, user_id, role)
   VALUES ('demo_billing', lee, 'read');
 
   SELECT array_agg(body ORDER BY version) INTO revisions
-  FROM context.document_versions WHERE document_id = ticket;
+  FROM context.record_versions WHERE record_id = ticket;
   IF revisions IS DISTINCT FROM ARRAY[
     'Rename id to invoice_id.', 'The old importer needs id.', 'Keep both until EXP-57 ships.'
   ] THEN
@@ -105,15 +94,15 @@ BEGIN
   END IF;
 
   PERFORM set_config('myctx.user_id', lee::text, true);
-  SELECT body INTO STRICT answer FROM context.documents WHERE id = ticket;
+  SELECT body INTO STRICT answer FROM context.record_texts WHERE record_id = ticket;
   IF answer IS DISTINCT FROM revisions[3] THEN
     RAISE EXCEPTION 'Lee cannot read the current EXP-42 decision';
   END IF;
-  IF EXISTS (SELECT FROM context.document_versions WHERE document_id = ticket) THEN
+  IF EXISTS (SELECT FROM context.record_versions WHERE record_id = ticket AND replaced_at IS NOT NULL) THEN
     RAISE EXCEPTION 'Lee can see EXP-42 history from before joining Billing';
   END IF;
-  IF EXISTS (SELECT FROM context.documents WHERE id = email)
-     OR EXISTS (SELECT FROM context.document_links WHERE to_id = ticket) THEN
+  IF EXISTS (SELECT FROM context.records WHERE id = email)
+     OR EXISTS (SELECT FROM context.record_links WHERE to_id = ticket) THEN
     RAISE EXCEPTION 'Lee can see private evidence';
   END IF;
   RAISE NOTICE '3. Lee sees EXP-42 -> % No earlier drafts, customer email or link.', answer;
@@ -123,7 +112,7 @@ BEGIN
   IF EXISTS (SELECT FROM context.search('滤芯') WHERE id = filter_note) THEN
     RAISE EXCEPTION 'Unexpected match before adding the alias';
   END IF;
-  UPDATE context.documents SET search_aliases = ARRAY['滤芯'] WHERE id = filter_note;
+  PERFORM context.save_record(filter_note, 1, NULL, NULL, p_aliases => ARRAY['滤芯']);
   SELECT title INTO STRICT answer FROM context.search('滤芯') WHERE id = filter_note;
   PERFORM set_config('myctx.user_id', dad::text, true);
   IF EXISTS (SELECT FROM context.search('滤芯') WHERE id = filter_note) THEN

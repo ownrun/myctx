@@ -65,7 +65,7 @@ footer{padding:22px 0 35px;line-height:1.6}
 <header><div class="brand"><svg width="34" height="30" viewBox="0 0 34 30" aria-hidden="true"><path fill="#ffbc56" d="M1 6Q1 2 5 2H14L18 6H29Q33 6 33 10V25H1Z"/><rect x="1" y="10" width="32" height="18" rx="4" fill="#007362"/><path d="M11 18Q17 25 23 18" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round"/></svg> myctx</div><small>Offline demo &middot; Fictional data</small></header>
 <main>
 <h1>Who can see what?</h1>
-<p>Explore shared records or decide when an agent can read a password. All changes stay in this tab.</p>
+<p>Explore shared records or decide what an agent may read. All changes stay in this tab.</p>
 <div class="tabs" id="stories" role="group" aria-label="Choose a story"></div>
 <div class="layout" id="archive">
 <aside>
@@ -77,10 +77,10 @@ footer{padding:22px 0 35px;line-height:1.6}
 </aside>
 <article id="detail" aria-live="polite"></article>
 </div>
-<section class="layout" id="approval" aria-label="Secret access simulation" hidden>
+<section class="layout" id="approval" aria-label="Approval simulation" hidden>
 <aside>
 <div class="eyebrow">Simulated chat &middot; Dad</div>
-<p class="bubble">What's the guest password in my Home Wi-Fi note?</p>
+<p class="bubble">What's the guest password in my Home Wi-Fi document?</p>
 <div id="chat" aria-live="polite"></div>
 </aside>
 <article>
@@ -88,7 +88,7 @@ footer{padding:22px 0 35px;line-height:1.6}
 <div class="eyebrow">Review request</div>
 <div class="people" id="clients" role="group" aria-label="Simulate a client"></div>
 </div>
-<h2>Secret access</h2>
+<h2>Sensitive document</h2>
 <div id="decision" aria-live="polite"></div>
 </article>
 </section>
@@ -122,7 +122,7 @@ function button(parent,label,active,fn) {
   node.onclick=fn;
   return node;
 }
-const approvalStory={name:'Secrets'};
+const approvalStory={name:'Sensitive document'};
 stories.push(approvalStory);
 let story, account, selected;
 function choose(next) {
@@ -186,7 +186,7 @@ function render() {
   }
   add(detail,'p',story.hint,'hint');
 }
-// Offline simulation. Only the fictional approved answer is in the snapshot.
+// Offline simulation. The answer is the text that the agent read in the snapshot.
 function simulate(identified) {
   const client=identified?'home-agent':'Unknown app';
   const clients=get('clients'), chat=get('chat'), panel=get('decision');
@@ -195,53 +195,42 @@ function simulate(identified) {
   button(clients,'Unknown app',!identified,()=>simulate(false));
   function draw(state,reads=0) {
     const pending=state==='pending';
-    const remembered=state==='always';
-    const active=remembered||state==='once';
-    const closed=state==='denied'||state==='revoked';
+    const closed=state==='denied'||state==='ended';
     chat.replaceChildren();
     panel.replaceChildren();
     add(chat,'strong',client);
     if(reads) {
-      add(chat,'code',data.approval.value,'result');
-      add(chat,'p',state==='used'?'One read used. A new read needs approval.':
-        closed?'The last answer stays in chat.':'Approved reads: '+reads);
+      add(chat,'code',data.approval,'result');
+      add(chat,'p',closed?'The last answer stays in chat.':'Times read: '+reads);
     } else {
-      add(chat,'p',pending?'I need your approval to read wifi_password.':
-        closed?'Access denied. No password returned.':'Ready to retry the request.');
+      add(chat,'p',pending?'Home Wi-Fi is sensitive. I need your approval to read it.':
+        closed?'I may not read this document.':'Ready to read the document.');
     }
-    if(active) {
-      button(chat,reads?'Read again':'Retry in chat',null,
-        ()=>draw(remembered?state:'used',reads+1)).className='primary';
-    } else if(!pending) {
+    if(!pending&&!closed) {
+      button(chat,reads?'Read again':'Retry in chat',null,()=>draw(state,reads+1)).className='primary';
+    } else if(state==='ended') {
       button(chat,'Ask again',null,()=>draw('pending'));
     }
-    if(!pending) {
-      add(panel,'p',state==='denied'?'Request denied.':state==='revoked'?'Access revoked.':
-        state==='used'?'The agent used its one read.':reads?'This agent can read the same field again.':
-        'Approved. Return to the chat and ask the agent to retry.');
-    }
-    if(pending||active) {
+    if(closed) {
+      add(panel,'p',state==='denied'?'Denied. It cannot ask for this document again for one day.':'You ended the approval.');
+    } else {
       const card=add(panel,'div','','card');
-      if(active) add(card,'strong',remembered?'Always allowed':'One read available');
-      const record=add(card,'p',client+(pending?' wants to read ':' can read '));
-      add(record,'code',data.approval.key);
-      record.append(' from demo_dad / Home Wi-Fi');
+      if(!pending) add(card,'strong',state);
+      const record=add(card,'p',client+(pending?' asks to read ':' may read '));
+      add(record,'code','Home Wi-Fi');
+      record.append(' in demo_dad');
       if(pending) {
         const actions=add(card,'div','','actions');
-        button(actions,'Allow once',null,()=>draw('once')).className='primary';
-        if(identified) {
-          button(actions,'Always allow',null,()=>draw('always'));
-        }
+        const times=identified?['For 10 minutes','For one day','Until I end it']:['For 10 minutes'];
+        for(const time of times) button(actions,time,null,()=>draw(time)).className='primary';
         button(actions,'Deny',null,()=>draw('denied'));
       } else {
-        button(card,'Revoke access',null,()=>draw('revoked',reads));
-      }
-      if(identified && (pending || remembered)) {
-        add(card,'small','Always allow applies to this agent on all devices using this account. It ends if you revoke it, this field changes or you lose document access.');
+        button(card,'End approval',null,()=>draw('ended',reads));
       }
       const details=add(card,'details','');
       add(details,'summary','Details');
-      if(!identified) add(details,'p','Only one read is available because the provider did not identify the app.');
+      add(details,'p','An approval covers this document only, for this app only. It also ends when you lose access to the document.');
+      if(!identified) add(details,'p','Only 10 minutes are possible because the provider did not identify the app.');
       add(details,'p','Signed in through http://127.0.0.1:5556');
     }
     if(!pending) button(panel,'Start over',null,()=>simulate(identified));

@@ -8,14 +8,14 @@ SET LOCAL ROLE myctx_user;
 SET LOCAL myctx.scopes = 'console:full';
 PREPARE snapshot(text) AS
 SELECT json_build_object('account', $1, 'docs', json_agg(json_build_object(
-    'title', i.title, 'space', i.space, 'body', i.body, 'aliases', i.search_aliases,
-    'files', ARRAY(SELECT f.filename FROM vault.entries e JOIN vault.file_versions f ON f.entry_id = e.id
-                   WHERE e.document_id = i.id AND e.archived_at IS NULL AND f.replaced_at IS NULL ORDER BY f.filename),
-    'history', ARRAY(SELECT body FROM context.document_versions v WHERE v.document_id = i.id ORDER BY version),
-    'evidence', ARRAY(SELECT a.title FROM context.document_links l JOIN context.documents a ON l.from_id = a.id
+    'title', i.title, 'space', i.space, 'body', i.body, 'aliases', t.search_aliases,
+    'files', ARRAY(SELECT f.title FROM context.record_links l JOIN context.records f ON f.id = l.to_id
+                   WHERE l.from_id = i.id AND l.relation = 'attachment' ORDER BY f.title),
+    'history', ARRAY(SELECT v.body FROM context.record_versions v WHERE v.record_id = i.id ORDER BY v.version),
+    'evidence', ARRAY(SELECT a.title FROM context.record_links l JOIN context.records a ON l.from_id = a.id
                       WHERE l.to_id = i.id AND l.relation = 'evidence_for')
   ) ORDER BY i.title))
-FROM context.documents i;
+FROM context.active_documents i JOIN context.record_texts t ON t.record_id = i.id;
 SET LOCAL myctx.user_id = :'mom';
 EXECUTE snapshot('Mom');
 SET LOCAL myctx.user_id = :'dad';
@@ -25,25 +25,30 @@ EXECUTE snapshot('Lee');
 SET LOCAL myctx.user_id = :'harvey';
 EXECUTE snapshot('Harvey');
 SET LOCAL myctx.user_id = :'mom';
-INSERT INTO context.document_members (document_id, user_id, role)
-SELECT id, :'dad'::uuid, 'read' FROM context.documents WHERE title = 'Kitchen filter test';
+INSERT INTO context.record_members (record_id, user_id, role)
+SELECT id, :'dad'::uuid, 'read' FROM context.records WHERE title = 'Kitchen filter test';
 SET LOCAL myctx.user_id = :'dad';
 EXECUTE snapshot('Dad after sharing');
 
--- Only export the single fictional field released by an approved retry.
+-- The preview shows the text that the agent reads after Dad allows it, and that this ends.
 \set seed_wifi on
 \ir ../approval.sql
+SELECT count(*) = 0 AS unread FROM context.read_approved(:'wifi') \gset
 SET LOCAL myctx.agent_id = '';
 SET LOCAL myctx.scopes = 'console:full';
-SELECT vault.decide_secret_request((:'response'::jsonb->>'review_id')::uuid, 'once') AS allowed \gset
+SELECT context.answer_question(:'question', ARRAY[:'wifi'::uuid], '{read}', '{until_ended}') = ARRAY[:'wifi'::uuid] AS allowed \gset
 SET LOCAL myctx.agent_id = :'agent_id';
-SET LOCAL myctx.scopes = 'vault:read';
-SELECT (:'response'::jsonb->>'request_id')::uuid AS retry_id \gset
-SELECT vault.request_secret_key(:'wifi_document', 'wifi_password', :'retry_id') AS answer \gset
+SET LOCAL myctx.scopes = 'context:read';
+SELECT body AS answer FROM context.read_approved(:'wifi') \gset
+SET LOCAL myctx.agent_id = '';
+SET LOCAL myctx.scopes = 'console:full';
+SELECT context.end_approvals(ARRAY(SELECT id FROM context.record_grants WHERE record_id = :'wifi')) AS ended \gset
+SET LOCAL myctx.agent_id = :'agent_id';
+SET LOCAL myctx.scopes = 'context:read';
 SELECT json_build_object(
-    'pending', :'response'::jsonb->>'status' = 'pending' AND NOT (:'response'::jsonb ? 'value'),
+    'pending', :'status' = 'pending' AND :'unread'::boolean,
     'allowed', :'allowed'::boolean,
-    'answer', :'answer'::jsonb,
-    'replay', vault.request_secret_key(:'wifi_document', 'wifi_password', :'retry_id')
+    'answer', :'answer',
+    'ended', :'ended' = '1' AND NOT EXISTS (SELECT FROM context.read_approved(:'wifi'))
 );
 ROLLBACK;

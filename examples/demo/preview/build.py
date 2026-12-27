@@ -9,16 +9,13 @@ rows = [json.loads(line) for line in sys.stdin if line.strip()]
 if not rows:
     raise SystemExit("No demo snapshots received. Check the database setup and story output.")
 approval = rows.pop()
-# PostgreSQL returns the encrypted value. Show what the server gives the agent.
-if str(approval["answer"].get("value")).startswith("v1:"):
-    approval["answer"]["value"] = "DEMO-maple-42"
 if approval != {
     "pending": True,
     "allowed": True,
-    "answer": {"status": "approved", "key": "wifi_password", "value": "DEMO-maple-42"},
-    "replay": {"status": "denied"},
+    "answer": "The guest network is Maple. Password: DEMO-maple-42",
+    "ended": True,
 }:
-    raise SystemExit("Unexpected secret approval or replay result")
+    raise SystemExit("Unexpected approval of the sensitive document")
 views = {row["account"]: row["docs"] for row in rows}
 expected = {"Dad": 1, "Mom": 2, "Dad after sharing": 2, "Lee": 1, "Harvey": 2}
 if {name: len(docs) for name, docs in views.items()} != expected or len(rows) != len(expected):

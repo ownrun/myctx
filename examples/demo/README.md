@@ -13,9 +13,9 @@ Choose a [release](https://github.com/ownrun/myctx/releases) that includes `myct
 1. In **Shared policy**, preview the PDF as **Dad** and find the renewal date. Switch to **Lee**. The same filter now returns no results.
 2. In **One new reader**, compare **Mom**, **Dad** and **Dad after sharing**. Dad can find the note only after Mom shares it.
 3. In **Project history**, compare the current decision Lee can read with the earlier drafts Harvey can also open.
-4. In **Secrets**, choose **Allow once** and **Retry in chat**. Ask again, choose **Always allow** and try **Read again**. Revoke access, then compare **Unknown app**.
+4. In **Sensitive document**, choose **For one day** and **Retry in chat**. End the approval, then compare **Unknown app**.
 
-The chat simulates a read using a fictional password embedded in the download. Open the file with `#approval` to start there.
+The chat simulates a read of a fictional document embedded in the download. Open the file with `#approval` to start there.
 
 Each view comes from a [query run under that account](preview/snapshot.sql). The download contains all the fictional snapshots. Switching accounts and filtering run in your browser.
 
@@ -93,25 +93,16 @@ PDFs are found by their name and description, see [searching inside files](../..
 2. **Dad** finds nothing.
 3. As **Mom**, open **Access**, add `demo_dad` with **read**, and repeat as **Dad**.
 
-### 2.6 Approve a secret read
+### 2.6 Approve a read
 
-From the repository root, ask the [simulated agent](approval.sql) to request a read. The demo uses a stable OAuth client ID for repeat reads.
+**Home Wi-Fi** is a sensitive document, so an agent has to ask before it reads it. The [simulated agent](approval.sql) has asked already. Run it again from the repository root:
 
 ```sh
 ./examples/demo/compose.sh exec -T postgres \
   psql -X -1 -v ON_ERROR_STOP=1 -U postgres -d context -f /demo/approval.sql
 ```
 
-As **Dad**, open [Secrets](http://127.0.0.1:8091/?tab=secrets). Choose **Review** beside the request from `home-agent` for `wifi_password` on **Home Wi-Fi**. Choose **Allow once**.
-
-Run the retry command twice. The first read is approved. It prints the encrypted value, because this script asks PostgreSQL directly. A real agent asks the server and gets the password. The second read is denied.
-
-```sh
-./examples/demo/compose.sh exec -T postgres \
-  psql -X -1 -v ON_ERROR_STOP=1 -U postgres -d context -v retry=1 -f /demo/approval.sql
-```
-
-Run the first command again and reopen **Secrets**. Choose **Review** and **Always allow**. Repeat the first command twice, then open **Secrets**, search for `wifi_password`, choose **View access** and click **Revoke**. Try again.
+It prints `pending` and no text. As **Dad**, open the question of `home-agent` in the console and allow it to read. Run the command again. It prints `approved` and the document. End the approval and it has to ask again.
 
 <a name="stop-and-reset"></a>
 
