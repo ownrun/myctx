@@ -17,7 +17,7 @@ GRANT EXECUTE ON FUNCTION context.record_key(uuid, text, text) TO myctx_user;
 CREATE FUNCTION context.find_record_by_key(
   p_space text, p_key text
 ) RETURNS TABLE (record_id uuid, usable boolean)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE sql STABLE SECURITY DEFINER ROWS 1 SET search_path = pg_catalog, pg_temp AS $$
   SELECT f.id, f.own AND context.may_edit(f.id)
   FROM (
     SELECT r.id, r.updated_at, k.user_id = context.acting_user_id() AS own

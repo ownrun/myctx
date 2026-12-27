@@ -11,7 +11,9 @@ use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::links::load_document_links_by_dir;
-use crate::{DocumentCircleRow, DocumentMemberRow, MemberOrder, load_document_acl_rows};
+use crate::{
+    DocumentCircleRow, DocumentMemberRow, MemberOrder, check_access_once, load_document_acl_rows,
+};
 
 #[derive(Debug)]
 pub struct DocumentRelations {
@@ -90,6 +92,8 @@ pub async fn load(
         return Ok(None);
     };
 
+    // The related documents are looked for among all of them.
+    check_access_once(tx).await?;
     let target_space: String = target.get("space");
     // Only someone who may read the text learns what it refers to.
     let target_body: Option<String> = target.get("body");

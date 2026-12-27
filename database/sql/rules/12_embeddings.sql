@@ -53,7 +53,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       AND (q.space IS NULL OR r.space=q.space OR q.in_circle AND r.id IN (
         SELECT c.record_id FROM context.record_circles c WHERE c.circle=(SELECT space FROM request)))
   ), enrolled AS MATERIALIZED (
-    SELECT kind,space FROM (SELECT DISTINCT kind,space FROM allowed) s
+    -- OFFSET 0 keeps the check of the space after DISTINCT. Otherwise it runs for each record.
+    SELECT kind,space FROM (SELECT DISTINCT kind,space FROM allowed OFFSET 0) s
     WHERE CASE kind WHEN 'file' THEN context.file_embedding_access(space) ELSE context.embedding_access(space) END >= 1
   )
   SELECT id FROM allowed JOIN enrolled USING (kind,space)

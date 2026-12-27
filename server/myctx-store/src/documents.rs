@@ -794,6 +794,7 @@ pub async fn load_file_counts(
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
+    check_access_once(tx).await?;
     sqlx::query(
         "SELECT l.from_id, count(*) AS files FROM context.record_links l
          JOIN context.records f ON f.id = l.to_id

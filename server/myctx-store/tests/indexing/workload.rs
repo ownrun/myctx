@@ -4,11 +4,11 @@ use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_database_tests::{enroll_embeddings, store_blob};
 use myctx_store::documents::{
-    DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_search_previews,
-    query_lexical_in_tx,
+    DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_file_counts, load_search_previews,
+    query_lexical_in_tx, relations,
 };
 use myctx_store::files::{FileFilter, FileSearch, browse_files};
-use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber};
+use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber, RecordUuid};
 use serde_json::Value;
 use sqlx::{Connection as _, Executor as _};
 use uuid::Uuid;
@@ -51,6 +51,7 @@ pub async fn run(env: &StoreFixture) -> Result<()> {
     keyword_search(env).await?;
     page_search(env).await?;
     files_list(env).await?;
+    one_document(env).await?;
     passage_search(env).await?;
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     queue_work(env).await?;
@@ -483,6 +484,39 @@ async fn files_list(env: &StoreFixture) -> Result<()> {
     Ok(())
 }
 
+// What belongs to one document, and a document with a key, does not check the access to every other record.
+async fn one_document(env: &StoreFixture) -> Result<()> {
+    let mut tx = env.begin_vault_tx().await?;
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "INSERT INTO context.record_links(from_id,to_id,relation)
+         SELECT d.id,f.id,'attachment' FROM context.records d, context.records f
+         WHERE d.title='Review 2' AND f.title LIKE 'Scan 1%' RETURNING from_id",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let id: RecordUuid = ids[0].try_into()?;
+    sqlx::query("SELECT context.set_record_key($1,'needle')").bind(ids[0]).execute(&mut *tx).await?;
+    tx.execute("RESET ROLE; ANALYZE context.record_links; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user")
+        .await?;
+    let before = checks(&mut tx).await?;
+    let by_key: Uuid = sqlx::query_scalar(
+        "SELECT d.id FROM context.find_record_by_key(context.acting_user(),'needle') f
+         JOIN context.records d ON d.id=f.record_id",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    assert_eq!(by_key, ids[0]);
+    let found = checks(&mut tx).await?;
+    assert!(found.0 - before.0 < 10, "{} checks for one key", found.0 - before.0);
+    assert_eq!(load_file_counts(&mut tx, &[id]).await?[&id], ids.len() as i64);
+    tx.execute("SET LOCAL myctx.keyword_search='off'").await?;
+    assert!(relations::load(&mut tx, id).await?.is_some());
+    let after = checks(&mut tx).await?;
+    assert!(after.0 - found.0 < 50, "{} checks for one document", after.0 - found.0);
+    tx.rollback().await?;
+    Ok(())
+}
+
 #[expect(
     clippy::print_stderr,
     reason = "timings shown when the test fails, it has no log subscriber"
@@ -515,6 +549,8 @@ async fn rank(
     tx.execute("ANALYZE context.record_chunks; SET LOCAL track_functions='all'; SET LOCAL work_mem='4MB'")
         .await?;
     let before = checks(&mut tx).await?;
+    let spaces = "SELECT coalesce(pg_stat_get_xact_function_calls('context.embedding_access(text)'::regprocedure),0)";
+    let asked: i64 = sqlx::query_scalar(spaces).fetch_one(&mut *tx).await?;
     let distances = "SELECT coalesce(pg_stat_get_xact_function_calls(
         'public.cosine_distance(public.vector,public.vector)'::regprocedure),0)";
     let initial: i64 = sqlx::query_scalar(distances).fetch_one(&mut *tx).await?;
@@ -558,6 +594,8 @@ async fn rank(
         after.1 - before.1,
         after.0 - before.0
     );
+    let asked = sqlx::query_scalar::<_, i64>(spaces).fetch_one(&mut *tx).await? - asked;
+    assert!(asked <= 8, "asked {asked} times whether one space is indexed");
     // Only the role of each hit is looked up on its own.
     assert_eq!(after.0 - before.0, hits.as_array().map_or(0, Vec::len) as i64);
     assert!(after.1 - before.1 <= 4, "{} batches", after.1 - before.1);
