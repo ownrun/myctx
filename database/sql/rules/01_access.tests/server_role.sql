@@ -2,6 +2,7 @@
 -- context.acting_user_id()/acting_user() Attribution, mcp.* / ingest.* Mutual Isolation & Instant Kill-Switch
 
 BEGIN;
+\ir ../../helpers/records.sql
 \ir ../../helpers/files.sql
 
 -- Seed SQL-managed test users, identity & circle as owner/superuser before switching to proxy
@@ -18,7 +19,7 @@ DO $$
 DECLARE
   v_alice_uid   UUID := context.resolve_user_id('t_mcp_alice');
   v_bob_uid     UUID := context.resolve_user_id('t_mcp_bob');
-  v_document_id     UUID;
+  v_record_id     UUID;
   v_source_id   UUID;
   v_source_id_2 UUID;
   v_triage_key  TEXT;
@@ -38,14 +39,11 @@ DECLARE
   v_blocked     BOOLEAN;
 BEGIN
   -- 1. Acting as myctx_mcp session_user directly (identical to real PgPool connection):
-  --    MUST fail closed on context.* and vault.* before role switch.
+  --    MUST fail closed on context.* before role switch.
   SET LOCAL SESSION AUTHORIZATION myctx_mcp;
 
   IF pg_catalog.has_schema_privilege(current_user, 'context', 'USAGE') THEN
     RAISE EXCEPTION 'FAIL: myctx_mcp unexpectedly has USAGE on schema context';
-  END IF;
-  IF pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp unexpectedly has USAGE on schema vault';
   END IF;
   IF NOT pg_catalog.has_schema_privilege(current_user, 'mcp', 'USAGE') THEN
     RAISE EXCEPTION 'FAIL: myctx_mcp lacks USAGE on schema mcp';
@@ -57,15 +55,15 @@ BEGIN
     RAISE EXCEPTION 'FAIL: myctx_mcp lacks SET membership on myctx_user';
   END IF;
 
-  -- Schema/table ACLs must block all access to context.* & vault.* before role switch
+  -- Schema/table ACLs must block all access to context.* before role switch
   v_blocked := FALSE;
   BEGIN
-    PERFORM count(*) FROM context.documents;
+    PERFORM count(*) FROM context.records;
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp read context.documents without switching role';
+    RAISE EXCEPTION 'FAIL: myctx_mcp read context.records without switching role';
   END IF;
 
   v_blocked := FALSE;
@@ -90,22 +88,22 @@ BEGIN
 
   v_blocked := FALSE;
   BEGIN
-    PERFORM count(*) FROM vault.entries;
+    PERFORM count(*) FROM context.record_texts;
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp read vault.entries without switching role';
+    RAISE EXCEPTION 'FAIL: myctx_mcp read context.record_texts without switching role';
   END IF;
 
   v_blocked := FALSE;
   BEGIN
-    PERFORM count(*) FROM vault.file_versions;
+    PERFORM count(*) FROM context.record_versions;
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp read vault.file_versions without switching role';
+    RAISE EXCEPTION 'FAIL: myctx_mcp read context.record_versions without switching role';
   END IF;
 
   -- 2. Proxy CAN manage mcp.web_sessions, mcp.auth_transactions, mcp.logout_token_jtis
@@ -480,14 +478,12 @@ BEGIN
   END IF;
 
   -- Insert document + check context.acting_user() attribution in tamper-proof audit_log
-  INSERT INTO context.documents (space, title, body, tags)
-  VALUES ('t_mcp_alice', 'Alice MCP Note', 'Created via MCP proxy', ARRAY['personal', 'mcp'])
-  RETURNING id INTO v_document_id;
+  v_record_id := context.add_record('document', 't_mcp_alice', 'Alice MCP Note', 'Created via MCP proxy', p_tags => ARRAY['personal', 'mcp']);
 
   SELECT context.person_name(changed_by), actor_app, change_reason
   INTO v_actor, v_app, v_reason
   FROM context.audit_log
-  WHERE document_id = v_document_id AND action = 'INSERT';
+  WHERE record_id = v_record_id AND action = 'INSERT';
 
   IF v_actor <> 't_mcp_alice' THEN
     RAISE EXCEPTION 'FAIL: audit_log.changed_by was %, expected t_mcp_alice (not proxy/capability role)', v_actor;
@@ -496,11 +492,11 @@ BEGIN
     RAISE EXCEPTION 'FAIL: audit actor/reason mismatch: actor=% reason=%', v_app, v_reason;
   END IF;
 
-  -- Two-statement vault.file_versions insert succeeds under switched role
-  PERFORM vault.add_blob(
+  -- Two-statement context.record_versions insert succeeds under switched role
+  PERFORM context.add_blob(
     encode(sha256('dummy'::bytea), 'hex'), 5, 'blob:sha256/' || encode(sha256('dummy'::bytea), 'hex')
   );
-  PERFORM vault.save_file(v_document_id, 'scan.pdf', 'application/pdf', encode(sha256('dummy'::bytea), 'hex'), p_description => 'Server blob test');
+  PERFORM pg_temp.file(v_record_id, 'scan.pdf', 'application/pdf', encode(sha256('dummy'::bytea), 'hex'), p_description => 'Server blob test');
 
   -- 4. Switch to t_mcp_bob: cannot see alice's document, files, or mcp.web_sessions
   RESET ROLE;
@@ -510,12 +506,12 @@ BEGIN
     pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true),
     pg_catalog.set_config('myctx.scopes', 'console:full', true);
 
-  SELECT count(*) INTO v_cnt FROM context.documents WHERE id = v_document_id;
+  SELECT count(*) INTO v_cnt FROM context.records WHERE id = v_record_id;
   IF v_cnt <> 0 THEN
     RAISE EXCEPTION 'FAIL: t_mcp_bob saw t_mcp_alice document through proxy';
   END IF;
 
-  SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE archived_at IS NULL AND document_id = v_document_id;
+  SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE archived_at IS NULL AND document_id = v_record_id;
   IF v_cnt <> 0 THEN
     RAISE EXCEPTION 'FAIL: t_mcp_bob saw t_mcp_alice file through proxy';
   END IF;
@@ -542,12 +538,12 @@ BEGIN
 
   v_blocked := FALSE;
   BEGIN
-    PERFORM count(*) FROM context.documents;
+    PERFORM count(*) FROM context.records;
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp retained access to context.documents after RESET ROLE';
+    RAISE EXCEPTION 'FAIL: myctx_mcp retained access to context.records after RESET ROLE';
   END IF;
 
   -- 6. Instant per-user kill-switch: disabling t_mcp_alice in context.users immediately hides user from enabled lookup
@@ -572,17 +568,17 @@ BEGIN
   IF context.acting_user() IS NOT NULL THEN
     RAISE EXCEPTION 'FAIL: disabled user retained non-null acting_user()';
   END IF;
-  SELECT count(*) INTO v_cnt FROM context.documents WHERE id = v_document_id;
+  SELECT count(*) INTO v_cnt FROM context.records WHERE id = v_record_id;
   IF v_cnt <> 0 THEN
-    RAISE EXCEPTION 'FAIL: disabled user could still read context.documents under RLS';
+    RAISE EXCEPTION 'FAIL: disabled user could still read context.records under RLS';
   END IF;
   SELECT count(*) INTO v_cnt FROM context.user_directory;
   IF v_cnt <> 0 THEN
     RAISE EXCEPTION 'FAIL: disabled user could still read context.user_directory';
   END IF;
-  SELECT count(*) INTO v_cnt FROM vault.file_versions;
+  SELECT count(*) INTO v_cnt FROM context.record_versions;
   IF v_cnt <> 0 THEN
-    RAISE EXCEPTION 'FAIL: disabled user could still read vault.file_versions under RLS';
+    RAISE EXCEPTION 'FAIL: disabled user could still read context.record_versions under RLS';
   END IF;
 
 END $$;

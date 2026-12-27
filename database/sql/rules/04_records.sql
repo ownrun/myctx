@@ -1,0 +1,505 @@
+-- Who can find and change a record, where it can move, and the functions that save it.
+
+-- The key to show the caller: where the document was imported from, or their own key.
+CREATE FUNCTION context.record_key(p_record_id uuid, p_space text, p_import_key text) RETURNS text
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT coalesce(p_import_key, (
+    SELECT k.key FROM context.record_keys k
+    WHERE k.record_id = p_record_id AND k.user_id = context.acting_user_id()
+      AND k.space = p_space AND k.current
+  ));
+$$;
+GRANT EXECUTE ON FUNCTION context.record_key(uuid, text, text) TO myctx_user;
+
+-- The active document a key names for the caller. Their own key wins. In a circle, fall back to a
+-- document that another member keeps under the key, if the caller can find it: `usable` is then
+-- false, and a save must not touch it. Never look at other people's keys in a personal space.
+CREATE FUNCTION context.find_record_by_key(
+  p_space text, p_key text
+) RETURNS TABLE (record_id uuid, usable boolean)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT f.id, f.own AND context.may_edit(f.id)
+  FROM (
+    SELECT r.id, r.updated_at, k.user_id = context.acting_user_id() AS own
+    FROM context.record_keys k
+    JOIN context.records r ON r.id = k.record_id AND r.space = k.space
+    WHERE k.key = p_key AND k.space = p_space AND k.current AND r.kind = 'document' AND r.archived_at IS NULL
+      AND (k.user_id = context.acting_user_id()
+        OR EXISTS (SELECT FROM context.circle_members m WHERE m.circle = p_space AND m.user_id = k.user_id))
+    UNION ALL
+    SELECT r.id, r.updated_at, true
+    FROM context.records r
+    WHERE r.space = p_space AND r.external_key = p_key AND r.kind = 'document'
+      AND r.archived_at IS NULL AND r.deleted_at IS NULL
+  ) f
+  WHERE context.my_record_access(f.id) > 0
+  ORDER BY f.own DESC, f.updated_at DESC, f.id
+  LIMIT 1;
+$$;
+GRANT EXECUTE ON FUNCTION context.find_record_by_key(text, text) TO myctx_user;
+
+-- Set or, with NULL, clear the caller's own key for a document. Returns whether anything changed.
+CREATE FUNCTION context.set_record_key(p_record_id uuid, p_key text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_user  uuid := context._acting_enabled_user_id();
+  v_space text;
+BEGIN
+  -- Wait for an open move. It cannot see this key yet, so it would not end it.
+  SELECT r.space INTO v_space FROM context.records r
+  WHERE r.id = p_record_id AND r.kind = 'document' FOR NO KEY UPDATE;
+  IF NOT FOUND OR NOT context.may_edit(p_record_id) THEN
+    RAISE EXCEPTION 'permission denied: write access to document % is required', p_record_id
+      USING ERRCODE = '42501';
+  END IF;
+  IF p_key IS NULL THEN
+    DELETE FROM context.record_keys k WHERE k.record_id = p_record_id AND k.user_id = v_user;
+    RETURN FOUND;
+  END IF;
+
+  IF EXISTS (
+    SELECT FROM context.record_keys k
+    WHERE k.record_id = p_record_id AND k.user_id = v_user
+      AND k.space = v_space AND k.key = p_key AND k.current
+  ) THEN
+    RETURN false;
+  END IF;
+  -- Ask about the account's access: an agent limited to some documents must not take a key away
+  -- from a document it cannot see. A document in the trash gives its key free.
+  IF EXISTS (
+    SELECT FROM context.record_keys k
+    JOIN context.records r ON r.id = k.record_id AND r.space = k.space
+    WHERE k.user_id = v_user AND k.space = v_space AND k.key = p_key AND k.current
+      AND r.id <> p_record_id AND r.archived_at IS NULL AND r.deleted_at IS NULL
+      AND context._account_record_access(r.id, v_user) >= 2
+  ) THEN
+    RAISE EXCEPTION 'external_key is already in use for another document'
+      USING ERRCODE = '23505', DETAIL = 'document_key_in_use';
+  END IF;
+
+  UPDATE context.record_keys k SET current = false
+  WHERE k.user_id = v_user AND k.space = v_space AND k.key = p_key AND k.current
+    AND k.record_id <> p_record_id;
+  INSERT INTO context.record_keys (record_id, user_id, space, key)
+  VALUES (p_record_id, v_user, v_space, p_key)
+  ON CONFLICT (record_id, user_id)
+  DO UPDATE SET space = excluded.space, key = excluded.key, current = true;
+  RETURN true;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION context.set_record_key(uuid, text) TO myctx_user;
+
+-- The text is NULL if the caller can only find the document.
+CREATE VIEW context.active_documents WITH (security_invoker = true) AS
+SELECT
+  r.id,
+  r.space,
+  r.prefix,
+  r.title,
+  t.body,
+  r.tags,
+  r.external_key,
+  r.starts_on,
+  r.ends_on,
+  r.sensitive,
+  r.revision,
+  r.created_by,
+  r.updated_by,
+  r.created_at,
+  r.updated_at
+FROM context.records r
+LEFT JOIN context.record_texts t ON t.record_id = r.id
+WHERE r.kind = 'document' AND r.archived_at IS null;
+GRANT SELECT ON context.active_documents TO myctx_user;
+
+CREATE VIEW context.catalog WITH (security_invoker = true) AS
+SELECT
+  r.space,
+  t.tag,
+  count(*) AS document_count,
+  max(r.updated_at) AS latest_update,
+  min(r.ends_on) FILTER (WHERE r.ends_on IS NOT null) AS next_expiry
+FROM context.records r
+LEFT JOIN LATERAL unnest(
+  CASE
+    WHEN cardinality(r.tags) > 0 THEN r.tags
+    ELSE ARRAY['(untagged)']
+  END
+) t (tag) ON true
+WHERE r.kind = 'document' AND r.archived_at IS null
+GROUP BY r.space, t.tag
+ORDER BY r.space, (count(*)) DESC, t.tag;
+GRANT SELECT ON context.catalog TO myctx_user;
+
+CREATE VIEW context.expiring_soon WITH (security_invoker = true) AS
+SELECT
+  id,
+  space,
+  title,
+  tags,
+  starts_on,
+  ends_on,
+  floor(extract(EPOCH FROM ends_on - now()) / 86400::numeric)::integer AS days_left,
+  updated_at
+FROM context.records
+WHERE
+  kind = 'document' AND archived_at IS null AND ends_on IS NOT null
+  AND NOT (('travel' = any(tags)) AND ends_on < now())
+ORDER BY ends_on;
+GRANT SELECT ON context.expiring_soon TO myctx_user;
+
+-- context.records
+-- Everything else changes only through the functions below, because it also makes a version, an entry in the
+-- change log or both.
+GRANT SELECT, UPDATE (space, external_key, archived_at) ON context.records TO myctx_user;
+-- The transaction flag only chooses between equivalent plans. Lists and search check all records at once,
+-- everything else checks each row.
+CREATE POLICY find ON context.records FOR SELECT
+USING (CASE
+  WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on')
+    THEN id IN (SELECT m.record_id FROM context.my_records() m)
+  ELSE context.my_record_access(id) >= 1
+END);
+CREATE POLICY change ON context.records FOR UPDATE
+USING (context.may_change(id))
+WITH CHECK (
+  space = context.acting_user()
+  OR context.my_circle_access(space) >= 2
+  OR space = context.record_current_space(id)
+);
+
+-- context.record_texts
+GRANT SELECT ON context.record_texts TO myctx_user;
+CREATE POLICY read ON context.record_texts FOR SELECT
+USING (CASE
+  WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on')
+    THEN record_id IN (
+      SELECT m.record_id FROM context.my_records() m
+      WHERE m.can_read
+    )
+  ELSE context.may_read(record_id)
+END);
+
+-- context.record_keys
+GRANT SELECT ON context.record_keys TO myctx_user;
+CREATE POLICY own ON context.record_keys FOR SELECT
+USING (user_id = context.acting_user_id() AND context.my_record_access(record_id) > 0);
+
+CREATE FUNCTION context.trg_records_before_write() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  NEW.tags := ARRAY(SELECT DISTINCT lower(btrim(t)) FROM unnest(NEW.tags) t WHERE btrim(t) <> '' ORDER BY 1);
+  IF TG_OP = 'INSERT' THEN
+    NEW.revision   := 1;
+    NEW.created_by := context.acting_person();
+    NEW.updated_by := NEW.created_by;
+    NEW.created_at := now();
+    NEW.updated_at := now();
+    RETURN NEW;
+  END IF;
+  NEW.id         := OLD.id;
+  NEW.kind       := OLD.kind;
+  NEW.created_by := OLD.created_by;
+  NEW.created_at := OLD.created_at;
+  IF NEW IS NOT DISTINCT FROM OLD THEN RETURN NEW; END IF;
+
+  -- Another trigger moves records too, for example when a person gets another username.
+  IF pg_trigger_depth() = 1 AND NOT context.is_operator()
+     AND (NEW.space, NEW.archived_at) IS DISTINCT FROM (OLD.space, OLD.archived_at)
+     AND context.my_record_access(OLD.id) < 3 THEN
+    RAISE EXCEPTION 'Only an owner can move, archive or restore a record'
+      USING ERRCODE = '42501', DETAIL = 'owner_access_required';
+  END IF;
+  -- now() is the start of the transaction, which can be before someone got access.
+  IF OLD.archived_at IS NULL AND NEW.archived_at IS NOT NULL THEN NEW.archived_at := clock_timestamp(); END IF;
+  NEW.revision   := OLD.revision + 1;
+  NEW.updated_by := context.acting_person();
+  NEW.updated_at := now();
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_records_before_write BEFORE INSERT OR UPDATE ON context.records
+FOR EACH ROW EXECUTE FUNCTION context.trg_records_before_write();
+
+-- A space change alters who can see a record, in either direction, so it needs the right to share like
+-- every other sharing change.
+CREATE FUNCTION context.trg_guard_sharing_space_move() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF pg_trigger_depth() = 1 AND NOT context.is_operator() AND NOT context.may_share(OLD.id) THEN
+    RAISE EXCEPTION 'permission denied: changing the space of a record requires sharing:write'
+      USING ERRCODE = '42501', DETAIL = 'sharing_scope_required';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_records_guard_sharing_space_move BEFORE UPDATE OF space ON context.records
+FOR EACH ROW
+WHEN (old.space IS DISTINCT FROM new.space)
+EXECUTE FUNCTION context.trg_guard_sharing_space_move();
+
+-- On-demand import matches records by external_key across every visible
+-- space, so a forged importer key would pull a private thread into someone
+-- else's record. Only the owner of source <src32> may label a record
+-- email|thread|paperless:<src32>:... SECURITY DEFINER because user roles
+-- have no access to ingest.
+CREATE FUNCTION context.trg_records_source_key_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_src text := substring(NEW.external_key from '^(?:email|thread|paperless):([0-9a-f]{32}):');
+BEGIN
+  -- Depth > 1 is trg_record_circles_after_delete_space_sync appending ':detached:' to an existing key.
+  IF v_src IS NULL OR pg_trigger_depth() <> 1 OR context.is_operator() THEN
+    RETURN NEW;
+  END IF;
+  -- An unchanged key passes, so other writers can still edit an imported record.
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.external_key IS NOT DISTINCT FROM OLD.external_key THEN
+      RETURN NEW;
+    END IF;
+  END IF;
+  IF NOT EXISTS (
+    SELECT FROM ingest.sources s
+    WHERE s.id = v_src::uuid AND s.owner_user_id = context.acting_user_id()
+  ) THEN
+    RAISE EXCEPTION 'permission denied: external_key % is reserved for imports by the owner of that source', NEW.external_key
+      USING ERRCODE = '42501', DETAIL = 'source_key_reserved';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_records_source_key_guard BEFORE INSERT OR UPDATE ON context.records
+FOR EACH ROW EXECUTE FUNCTION context.trg_records_source_key_guard();
+
+-- The person who adds a record owns it. In the space of a circle it is shared with the circle.
+CREATE FUNCTION context.trg_records_after_insert_acl() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_owner uuid := coalesce(context._acting_enabled_user_id(), (SELECT u.id FROM context.users u WHERE u.username = NEW.space));
+BEGIN
+  IF v_owner IS NOT NULL THEN
+    INSERT INTO context.record_members (record_id, user_id, role) VALUES (NEW.id, v_owner, 'owner');
+  END IF;
+  INSERT INTO context.record_circles (record_id, circle, access)
+  SELECT NEW.id, c.name, 'write' FROM context.circles c WHERE c.name = NEW.space AND c.archived_at IS NULL;
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER trg_records_after_insert_acl AFTER INSERT ON context.records
+FOR EACH ROW EXECUTE FUNCTION context.trg_records_after_insert_acl();
+
+CREATE FUNCTION context.trg_records_after_space_change() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  -- A document that has left the space may come back shared with others, so its key ends for good.
+  UPDATE context.record_keys SET current = false WHERE record_id = NEW.id AND space <> NEW.space AND current;
+  -- trg_record_circles_after_delete_space_sync already changed the circles.
+  IF pg_trigger_depth() > 1 THEN RETURN NULL; END IF;
+  DELETE FROM context.record_circles WHERE record_id = NEW.id AND circle = OLD.space;
+  -- The trigger on record_circles adds the owners.
+  INSERT INTO context.record_circles (record_id, circle, access)
+  SELECT NEW.id, c.name, 'write' FROM context.circles c WHERE c.name = NEW.space AND c.archived_at IS NULL
+  ON CONFLICT (record_id, circle) DO NOTHING;
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER trg_records_after_space_change AFTER UPDATE OF space ON context.records
+FOR EACH ROW
+WHEN (old.space IS DISTINCT FROM new.space)
+EXECUTE FUNCTION context.trg_records_after_space_change();
+
+-- The prefix in the spelling that the space already has, also for the parts before it: travel/2027 becomes
+-- Travel/2027 next to Travel/2026. Only other records that the caller can find count.
+CREATE FUNCTION context._known_prefix(p_space text, p_prefix text, p_id uuid DEFAULT null) RETURNS text
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT coalesce((
+    SELECT array_to_string((string_to_array(known.prefix, '/'))[:n] || parts[n + 1:], '/')
+    FROM (SELECT string_to_array(p_prefix, '/') AS parts) p
+    CROSS JOIN LATERAL generate_series(cardinality(parts), 1, -1) n
+    CROSS JOIN LATERAL (SELECT lower(array_to_string(parts[:n], '/')) AS part) q
+    CROSS JOIN LATERAL (
+      SELECT r.prefix FROM context.records r
+      WHERE r.space = p_space AND r.prefix <> '' AND r.id IS DISTINCT FROM p_id
+        -- The part itself or anything below it. "0" is the character after "/".
+        AND (lower(r.prefix) = part OR lower(r.prefix) ~>=~ (part || '/') AND lower(r.prefix) ~<~ (part || '0'))
+        AND context.my_record_access(r.id) >= 1
+      LIMIT 1
+    ) known
+    ORDER BY n DESC LIMIT 1
+  ), p_prefix)
+$$;
+
+-- Lock the record, then check the caller and the revision that the change is based on.
+CREATE FUNCTION context._lock_for_edit(p_id uuid, p_revision integer) RETURNS context.records
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE r context.records;
+BEGIN
+  SELECT * INTO r FROM context.records WHERE id = p_id FOR NO KEY UPDATE;
+  IF NOT FOUND OR NOT context.may_edit(p_id) THEN
+    RAISE EXCEPTION 'permission denied: cannot change record %', p_id USING ERRCODE = '42501';
+  ELSIF r.archived_at IS NOT NULL THEN
+    RAISE EXCEPTION 'The record is archived' USING ERRCODE = '23514', DETAIL = 'record_archived';
+  ELSIF r.revision IS DISTINCT FROM p_revision THEN
+    RAISE EXCEPTION 'Someone else changed the record first' USING ERRCODE = '23514', DETAIL = 'version_replaced';
+  END IF;
+  RETURN r;
+END;
+$$;
+
+CREATE FUNCTION context._add_version(
+  r context.records, p_id uuid, p_number integer, p_body text, p_mime text, p_checksum text, p_uri text
+) RETURNS void
+LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+  INSERT INTO context.record_versions (
+    id, record_id, kind, version, title, body, tags, starts_on, ends_on,
+    mime_type, checksum, external_uri, size_bytes, created_by, actor_app, change_reason
+  )
+  SELECT p_id, r.id, r.kind, p_number, r.title, p_body,
+    CASE r.kind WHEN 'document' THEN r.tags END,
+    CASE r.kind WHEN 'document' THEN r.starts_on END,
+    CASE r.kind WHEN 'document' THEN r.ends_on END,
+    p_mime, p_checksum, nullif(btrim(p_uri), ''),
+    (SELECT b.size_bytes FROM context.blobs b WHERE b.sha256 = p_checksum),
+    context.acting_person(), context.acting_app(), nullif(btrim(current_setting('myctx.reason', true)), '')
+$$;
+
+-- End the current version. Returns its number.
+CREATE FUNCTION context._end_version(p_id uuid) RETURNS integer
+LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+  UPDATE context.record_versions SET replaced_at = clock_timestamp()
+  WHERE record_id = p_id AND replaced_at IS NULL RETURNING version
+$$;
+
+-- Add a document or a file. A file has contents that add_blob recorded, a link to another system or both.
+-- p_version is the ID of the first version, which an upload reserves before. p_attach_to is the document that
+-- the file belongs to. Returns the ID of the record, or NULL if another active one already has the import key.
+CREATE FUNCTION context.add_record(
+  p_kind text, p_space text, p_title text, p_body text DEFAULT '', p_tags text[] DEFAULT '{}', p_prefix text DEFAULT '',
+  p_sensitive boolean DEFAULT false, p_starts timestamptz DEFAULT null, p_ends timestamptz DEFAULT null,
+  p_key text DEFAULT null, p_aliases text[] DEFAULT '{}',
+  p_mime text DEFAULT null, p_checksum text DEFAULT null, p_uri text DEFAULT null,
+  p_version uuid DEFAULT uuidv7(), p_attach_to uuid DEFAULT null
+) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  r context.records;
+  doc context.records;
+BEGIN
+  IF p_attach_to IS NOT NULL THEN
+    -- The whole transaction may save the document too, so take the lock for that now.
+    SELECT * INTO doc FROM context.records WHERE id = p_attach_to FOR NO KEY UPDATE;
+    IF NOT coalesce(p_kind = 'file' AND doc.kind = 'document' AND context.may_edit(doc.id), false) THEN
+      RAISE EXCEPTION 'permission denied: cannot attach to %', p_attach_to USING ERRCODE = '42501';
+    ELSIF doc.archived_at IS NOT NULL THEN
+      RAISE EXCEPTION 'The record is archived' USING ERRCODE = '23514', DETAIL = 'record_archived';
+    END IF;
+  END IF;
+  IF NOT coalesce(
+    context.my_level(p_kind) >= 3
+    -- An assistant limited to a selection can only add files to a document in it.
+    AND (p_attach_to IS NOT NULL OR context.agent_allows_circle(NULL::text))
+    AND (p_space = context.acting_user() OR context.my_circle_access(p_space) >= 2 AND context.agent_allows_circle(p_space))
+    AND (NOT p_sensitive OR NOT context.is_assistant() OR doc.sensitive), false)
+  THEN
+    RAISE EXCEPTION 'permission denied: cannot add a % in this space', p_kind USING ERRCODE = '42501';
+  END IF;
+
+  INSERT INTO context.records (kind, space, prefix, title, tags, sensitive, starts_on, ends_on, external_key)
+  VALUES (p_kind, p_space, context._known_prefix(p_space, p_prefix), p_title, p_tags, p_sensitive, p_starts, p_ends, p_key)
+  ON CONFLICT (space, external_key) WHERE external_key IS NOT NULL AND archived_at IS NULL AND deleted_at IS NULL
+  DO NOTHING RETURNING * INTO r;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  INSERT INTO context.record_texts (record_id, body, search_aliases)
+  VALUES (r.id, p_body, CASE WHEN p_sensitive THEN '{}' ELSE p_aliases END);
+  PERFORM context._add_version(r, p_version, 1, p_body, p_mime, p_checksum, p_uri);
+  PERFORM context.log_change(r.id, 'INSERT', '{}', p_version);
+
+  IF p_attach_to IS NOT NULL THEN
+    INSERT INTO context.record_links (from_id, to_id, relation) VALUES (p_attach_to, r.id, 'attachment');
+    INSERT INTO context.agent_records (user_id, agent_id, record_id)
+    SELECT g.user_id, g.agent_id, r.id FROM context.agents g
+    WHERE g.user_id = context.acting_user_id() AND g.agent_id = nullif(current_setting('myctx.agent_id', true), '')
+      AND g.selected_only;
+  END IF;
+  RETURN r.id;
+END;
+$$;
+
+-- Change the text, title, tags, dates and prefix of a record. NULL keeps the value. The dates have no
+-- default, because NULL removes them. Returns the new revision, or the same one if nothing changed.
+CREATE FUNCTION context.save_record(
+  p_id uuid,
+  p_revision integer,
+  p_starts timestamptz,
+  p_ends timestamptz,
+  p_title text DEFAULT null,
+  p_body text DEFAULT null,
+  p_tags text[] DEFAULT null, p_prefix text DEFAULT null, p_aliases text[] DEFAULT null
+) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  old context.records := context._lock_for_edit(p_id, p_revision);
+  r context.records;
+  old_text context.record_texts;
+  new_body text;
+  changed text[];
+  before uuid;
+  after uuid;
+BEGIN
+  SELECT * INTO STRICT old_text FROM context.record_texts WHERE record_id = p_id;
+  new_body := coalesce(p_body, old_text.body);
+  UPDATE context.records SET
+    title = coalesce(p_title, title), tags = coalesce(p_tags, tags), starts_on = p_starts, ends_on = p_ends,
+    prefix = CASE WHEN p_prefix IS NULL THEN prefix ELSE context._known_prefix(space, p_prefix, p_id) END,
+    -- The trigger counts it if anything changed. It cannot see the text.
+    revision = revision + (new_body <> old_text.body)::integer
+  WHERE id = p_id RETURNING * INTO r;
+  changed := array_remove(ARRAY[
+    CASE WHEN new_body <> old_text.body THEN 'body' END, CASE WHEN r.title <> old.title THEN 'title' END,
+    CASE WHEN r.tags <> old.tags THEN 'tags' END, CASE WHEN r.starts_on IS DISTINCT FROM old.starts_on THEN 'starts_on' END,
+    CASE WHEN r.ends_on IS DISTINCT FROM old.ends_on THEN 'ends_on' END, CASE WHEN r.prefix <> old.prefix THEN 'prefix' END
+  ], NULL);
+
+  -- Aliases come from the title and text, so they go with them. Nobody can see that they changed.
+  UPDATE context.record_texts SET body = new_body, search_aliases = CASE
+    WHEN r.sensitive THEN '{}'
+    WHEN changed && '{title,body}' THEN coalesce(p_aliases, '{}')
+    ELSE coalesce(p_aliases, search_aliases) END
+  WHERE record_id = p_id AND (changed && '{title,body}' OR search_aliases IS DISTINCT FROM p_aliases AND p_aliases IS NOT NULL);
+  IF cardinality(changed) = 0 THEN RETURN r.revision; END IF;
+
+  -- A file has one name, description and so on for all its versions.
+  IF r.kind = 'document' AND changed <> '{prefix}' THEN
+    after := uuidv7();
+    SELECT id INTO before FROM context.record_versions WHERE record_id = p_id AND replaced_at IS NULL;
+    PERFORM context._add_version(r, after, context._end_version(p_id) + 1, new_body, NULL, NULL, NULL);
+    -- What is left are the chunks of a text that did not change.
+    UPDATE context.record_chunks SET version_id = after WHERE version_id = before;
+  END IF;
+  PERFORM context.log_change(p_id, 'UPDATE', changed, after);
+  RETURN r.revision;
+END;
+$$;
+
+-- Make a record sensitive or ordinary.
+CREATE FUNCTION context.set_sensitive(p_id uuid, p_revision integer, p_sensitive boolean) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE r context.records;
+BEGIN
+  SELECT * INTO r FROM context.records WHERE id = p_id FOR NO KEY UPDATE;
+  IF NOT FOUND OR NOT context.is_console() OR context.my_record_access(p_id) < 3 THEN
+    RAISE EXCEPTION 'Only an owner in the console can make a record sensitive or ordinary' USING ERRCODE = '42501';
+  ELSIF r.revision IS DISTINCT FROM p_revision THEN
+    RAISE EXCEPTION 'Someone else changed the record first' USING ERRCODE = '23514', DETAIL = 'version_replaced';
+  END IF;
+  UPDATE context.records SET sensitive = p_sensitive WHERE id = p_id RETURNING * INTO r;
+  IF r.sensitive THEN
+    UPDATE context.record_texts SET search_aliases = '{}' WHERE record_id = p_id AND search_aliases <> '{}';
+  END IF;
+  RETURN r.revision;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION context.add_record(
+  text, text, text, text, text[], text, boolean, timestamptz, timestamptz, text, text[], text, text, text, uuid, uuid
+), context.save_record(uuid, integer, timestamptz, timestamptz, text, text, text[], text, text[]),
+context.set_sensitive(uuid, integer, boolean) TO myctx_user;
