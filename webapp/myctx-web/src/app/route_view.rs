@@ -276,7 +276,7 @@ pub(super) fn SignedInRouteView(
                     />
                 }
                 .into_any(),
-                ActivePage::Trash => view! { 
+                ActivePage::Trash => view! {
                     <TrashView
                         api
                         on_changed=on_circles_mutated
