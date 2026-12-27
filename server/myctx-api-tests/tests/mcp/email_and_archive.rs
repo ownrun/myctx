@@ -1364,12 +1364,7 @@ pub async fn on_demand_email(
 }
 
 /// Web Content Archive/Restore/Bulk-Archive + MCP Bulk Archive & Restore
-pub async fn archive_restore(
-    env: &TestServer,
-    alice_jwt: &str,
-    bob_jwt: &str,
-    kid_jwt: &str,
-) -> Result<()> {
+pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -> Result<()> {
     let alice = env.alice_web().await?;
     let bob = env.bob_web().await?;
 
@@ -1482,9 +1477,9 @@ pub async fn archive_restore(
     assert_eq!(arch_json["id"], web_document_id);
     assert_eq!(arch_json["changed"], true);
     assert!(arch_json["archived_at"].is_string());
-    let web_archived_ver = arch_json["version"]
+    let web_archived_revision = arch_json["revision"]
         .as_i64()
-        .context("missing version on arch_json")?;
+        .context("missing revision on arch_json")?;
 
     assert_eq!(
         alice
@@ -1495,7 +1490,7 @@ pub async fn archive_restore(
 
     bob.post_status(
         &restore_path,
-        json!({ "expected_revision": web_archived_ver }),
+        json!({ "expected_revision": web_archived_revision }),
         StatusCode::FORBIDDEN,
     )
     .await?;
@@ -1513,7 +1508,7 @@ pub async fn archive_restore(
     .await?;
     bob.post_status(
         &restore_path,
-        json!({ "expected_revision": web_archived_ver }),
+        json!({ "expected_revision": web_archived_revision }),
         StatusCode::FORBIDDEN,
     )
     .await?;
@@ -1544,7 +1539,7 @@ pub async fn archive_restore(
     let res_json = alice
         .post_json(
             &restore_path,
-            json!({ "expected_revision": web_archived_ver, "reason": "web restore test" }),
+            json!({ "expected_revision": web_archived_revision, "reason": "web restore test" }),
             StatusCode::OK,
         )
         .await?;
@@ -1571,7 +1566,7 @@ pub async fn archive_restore(
         alice
             .post_json(
                 &restore_path,
-                json!({ "expected_revision": web_archived_ver }),
+                json!({ "expected_revision": web_archived_revision }),
                 StatusCode::OK,
             )
             .await?["changed"],
@@ -1763,7 +1758,7 @@ pub async fn archive_restore(
                 "document_id": mcp_res_id,
                 "filename": "f14-scan.pdf",
                 "content_base64": B64_STD.encode(f14_pdf),
-                "reason": "attach pdf for restore_document(file_id)"
+                "reason": "attach pdf for the restore of a file"
             }),
         )
         .await?,
@@ -1783,9 +1778,9 @@ pub async fn archive_restore(
             }),
         )
         .await?;
-    let mcp_arch_ver = mcp_arch_res["version"]
+    let mcp_arch_revision = mcp_arch_res["revision"]
         .as_i64()
-        .context("missing version on mcp_arch_res")?;
+        .context("missing revision on mcp_arch_res")?;
 
     env.tool_err(
         bob_jwt,
@@ -1793,7 +1788,7 @@ pub async fn archive_restore(
         json!({
             "action": "restore",
             "id": mcp_res_id,
-            "expected_revision": mcp_arch_ver,
+            "expected_revision": mcp_arch_revision,
             "reason": "non-owner cannot restore"
         }),
         "OWNER_ACCESS_REQUIRED",
@@ -1818,7 +1813,7 @@ pub async fn archive_restore(
         json!({
             "action": "restore",
             "id": mcp_res_id,
-            "expected_revision": mcp_arch_ver,
+            "expected_revision": mcp_arch_revision,
             "reason": "readonly non-owner cannot restore"
         }),
         "OWNER_ACCESS_REQUIRED",
@@ -1842,18 +1837,12 @@ pub async fn archive_restore(
     env.tool_ok(
         alice_jwt,
         "manage_document",
-        json!({ "action": "archive", "file_id": f14_file_id, "reason": "archive file before restore checks" }),
-    )
-    .await?;
-    env.tool_err(
-        alice_jwt,
-        "manage_document",
         json!({
-            "action": "restore",
-            "file_id": f14_file_id,
-            "reason": "cannot restore file on archived parent document"
+            "action": "archive",
+            "id": f14_file_id,
+            "expected_revision": 1,
+            "reason": "archive file before restore checks"
         }),
-        "DOCUMENT_ARCHIVED",
     )
     .await?;
 
@@ -1864,12 +1853,11 @@ pub async fn archive_restore(
             json!({
                 "action": "restore",
                 "id": mcp_res_id,
-                "expected_revision": mcp_arch_ver,
+                "expected_revision": mcp_arch_revision,
                 "reason": "restore mcp_res_document"
             }),
         )
         .await?;
-    assert_eq!(restored_document["target"], "document");
     assert_eq!(restored_document["archived"], false);
     assert_eq!(restored_document["changed"], true);
 
@@ -1880,7 +1868,7 @@ pub async fn archive_restore(
             json!({
                 "action": "restore",
                 "id": mcp_res_id,
-                "expected_revision": mcp_arch_ver,
+                "expected_revision": mcp_arch_revision,
                 "reason": "idempotent restore"
             }),
         )
@@ -1888,28 +1876,31 @@ pub async fn archive_restore(
     assert_eq!(restored_document_idem["archived"], false);
     assert_eq!(restored_document_idem["changed"], false);
 
-    env.tool_err(
-        bob_jwt,
-        "manage_document",
-        json!({
-            "action": "restore",
-            "file_id": f14_file_id,
-            "reason": "readonly cannot restore file"
-        }),
-        "WRITE_ACCESS_DENIED",
-    )
-    .await?;
-    env.tool_err(
-        kid_jwt,
-        "manage_document",
-        json!({
-            "action": "restore",
-            "file_id": f14_file_id,
-            "reason": "non-vault scope cannot restore file"
-        }),
-        "INSUFFICIENT_SCOPE",
-    )
-    .await?;
+    // The file stays archived. Its document was shared with Bob, the file was not.
+    let restore_file = json!({
+        "action": "restore",
+        "id": f14_file_id,
+        "expected_revision": 2,
+        "reason": "restore archived file"
+    });
+    env.tool_err(bob_jwt, "manage_document", restore_file.clone(), "NOT_FOUND")
+        .await?;
+    let no_vault = env.mint_jwt_with_scopes(
+        "rauthy-sub-alice",
+        "context:read context:write sharing:write",
+    )?;
+    let refused = env
+        .tool_err(
+            &no_vault,
+            "manage_document",
+            restore_file.clone(),
+            "INSUFFICIENT_SCOPE",
+        )
+        .await?;
+    assert_eq!(
+        refused["error"]["details"]["required_scopes"],
+        json!(["vault:write"])
+    );
 
     // A document can have two files with the same contents, in any store.
     env.tool_ok(
@@ -1928,14 +1919,9 @@ pub async fn archive_restore(
         .tool_ok(
             alice_jwt,
             "manage_document",
-            json!({
-                "action": "restore",
-                "file_id": f14_file_id,
-                "reason": "restore archived file"
-            }),
+            restore_file.clone(),
         )
         .await?;
-    assert_eq!(file_restored["target"], "file");
     assert_eq!(file_restored["archived"], false);
     assert_eq!(file_restored["changed"], true);
 
@@ -1943,11 +1929,7 @@ pub async fn archive_restore(
         .tool_ok(
             alice_jwt,
             "manage_document",
-            json!({
-                "action": "restore",
-                "file_id": f14_file_id,
-                "reason": "idempotent file restore"
-            }),
+            restore_file,
         )
         .await?;
     assert_eq!(file_restored_idem["archived"], false);

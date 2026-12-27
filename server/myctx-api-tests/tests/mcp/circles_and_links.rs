@@ -396,7 +396,7 @@ pub async fn circles_and_acls(
     )
     .await?;
 
-    // 10.4 Fine-grained ACLs: secret gate, history hiding, read-only enforcement, post-mint demotion, circle read cap
+    // 10.4 Fine-grained ACLs: files on their own, history hiding, read-only enforcement, post-mint demotion, circle read cap
     let acl_v1 = env
         .tool_ok(
             alice_jwt,
@@ -425,9 +425,7 @@ pub async fn circles_and_acls(
         .await?;
     assert_eq!(acl_v2["version"], 2);
 
-    let owner = env.alice_web().await?;
     let reader = env.bob_web().await?;
-    owner.set_sensitive(&acl_document_id, true).await?;
 
     let boundary = "----lc-e2e-boundary";
     let acl_ul = env
@@ -456,42 +454,7 @@ pub async fn circles_and_acls(
     let acl_file_id = json_str(&acl_document_after_ul["files"][0], "id")?.to_string();
     let acl_file_uuid = Uuid::parse_str(&acl_file_id)?;
 
-    // Pre-commit confirm_share_sensitive gate on add_member and link_circle
-    env.tool_err(
-        alice_jwt,
-        "manage_document_access",
-        json!({
-            "id": acl_document_id,
-            "action": "add_member",
-            "member": env.bob_role,
-            "role": "read",
-            "reason": "missing secret confirmation"
-        }),
-        "SENSITIVE_SHARE_CONFIRMATION_REQUIRED",
-    )
-    .await?;
-    env.tool_err(
-        alice_jwt,
-        "manage_document_access",
-        json!({
-            "id": acl_document_id,
-            "action": "link_circle",
-            "circle": "family",
-            "access": "read",
-            "reason": "missing secret confirmation"
-        }),
-        "SENSITIVE_SHARE_CONFIRMATION_REQUIRED",
-    )
-    .await?;
-    env.tool_err(
-        bob_jwt,
-        "get_document",
-        json!({ "id": acl_document_id }),
-        "NOT_FOUND",
-    )
-    .await?;
-
-    let shared_bob_read = env
+    let shared = env
         .tool_ok(
             alice_jwt,
             "manage_document_access",
@@ -500,12 +463,16 @@ pub async fn circles_and_acls(
                 "action": "add_member",
                 "member": env.bob_role,
                 "role": "read",
-                "confirm_share_sensitive": true,
                 "reason": "grant bob direct read"
             }),
         )
         .await?;
-    assert_eq!(shared_bob_read["sensitive"], true);
+    assert_eq!(shared["sensitive"], false);
+    // The answer offers the attached file. Nobody sees it with the document alone.
+    assert_eq!(
+        shared["files_not_shared"],
+        json!({ "count": 1, "files": [{ "id": acl_file_id, "filename": "acl-scan.pdf" }] })
+    );
 
     let bob_read_document = env
         .tool_ok(bob_jwt, "get_document", json!({ "id": acl_document_id }))
@@ -520,6 +487,23 @@ pub async fn circles_and_acls(
     )
     .await?;
 
+    assert_eq!(json_arr(&bob_read_document, "files")?.len(), 0);
+    env.tool_err(bob_jwt, "get_file", json!({ "file_id": acl_file_id }), "NOT_FOUND")
+        .await?;
+    let file_shared = env
+        .tool_ok(
+            alice_jwt,
+            "manage_document_access",
+            json!({
+                "id": acl_file_id,
+                "action": "add_member",
+                "member": env.bob_role,
+                "role": "read",
+                "reason": "share the scan too"
+            }),
+        )
+        .await?;
+    assert!(file_shared.get("files_not_shared").is_none(), "{file_shared}");
     let bob_dl_resp = env.download_raw(bob_jwt, acl_file_uuid).await?;
     assert_eq!(bob_dl_resp.status(), StatusCode::OK);
     assert_eq!(bob_dl_resp.bytes().await?.as_ref(), acl_pdf_bytes);
@@ -540,7 +524,7 @@ pub async fn circles_and_acls(
     reader
         .put_status(
             &format!("/api/content/records/{acl_document_id}/sensitive"),
-            json!({ "expected_revision": 3, "sensitive": false }),
+            json!({ "expected_revision": 2, "sensitive": true }),
             StatusCode::FORBIDDEN,
         )
         .await?;
@@ -561,10 +545,11 @@ pub async fn circles_and_acls(
         "manage_document",
         json!({
             "action": "archive",
-            "file_id": acl_file_id,
+            "id": acl_file_id,
+            "expected_revision": 1,
             "reason": "should fail"
         }),
-        "WRITE_ACCESS_DENIED",
+        "OWNER_ACCESS_REQUIRED",
     )
     .await?;
     env.tool_err(
@@ -575,7 +560,6 @@ pub async fn circles_and_acls(
             "id": acl_document_id,
             "expected_revision": 2,
             "target_space": "family",
-            "confirm_share_sensitive": true,
             "reason": "should fail"
         }),
         "OWNER_ACCESS_REQUIRED",
@@ -596,7 +580,6 @@ pub async fn circles_and_acls(
             "action": "add_member",
             "member": env.kid_role,
             "role": "read",
-            "confirm_share_sensitive": true,
             "reason": "readonly cannot share"
         }),
         "OWNER_ACCESS_REQUIRED",
@@ -627,7 +610,7 @@ pub async fn circles_and_acls(
             "save_document",
             json!({
                 "id": acl_document_id,
-                "expected_revision": shared["version"],
+                "expected_revision": shared["revision"],
                 "external_key": "journal",
                 "reason": "set my own key"
             }),
@@ -728,7 +711,6 @@ pub async fn circles_and_acls(
             "action": "link_circle",
             "circle": "family",
             "access": "read",
-            "confirm_share_sensitive": true,
             "reason": "link family read-only"
         }),
     )
@@ -1915,7 +1897,7 @@ async fn verify_private_link_audit_visibility(
 ) -> Result<()> {
     let query = "SELECT COUNT(*)::bigint FROM context.audit_log
          WHERE table_name = 'context.record_links'
-           AND (document_id = $1
+           AND (record_id = $1
                 OR (new_data->>'to_id')::uuid = $1
                 OR (old_data->>'to_id')::uuid = $1)";
     for (uid, expected, msg) in [

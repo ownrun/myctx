@@ -239,8 +239,7 @@ async fn on_demand_imports() -> Result<()> {
 #[tokio::test]
 async fn archive_and_restore() -> Result<()> {
     with_server(async |env| {
-        email_and_archive::archive_restore(env, &env.alice_jwt()?, &env.bob_jwt()?, &env.kid_jwt()?)
-            .await
+        email_and_archive::archive_restore(env, &env.alice_jwt()?, &env.bob_jwt()?).await
     })
     .await
 }

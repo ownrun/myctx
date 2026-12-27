@@ -35,7 +35,8 @@ async fn circle_with_secret_asks_before_opening(
     alice: &WebClient<'_>,
     bob: &WebClient<'_>,
 ) -> Result<()> {
-    const ASK: &str = "SENSITIVE_SHARE_CONFIRMATION_REQUIRED";
+    // An assistant cannot open the circle to more people. A person confirms it in the console.
+    const REFUSED: &str = "WRITE_ACCESS_DENIED";
     const ASK_WEB: &str = "sensitive_share_confirmation_required";
     let circle = "flow15-secrets";
     let members = format!("/api/circles/{circle}/members");
@@ -89,7 +90,7 @@ async fn circle_with_secret_asks_before_opening(
     let invite = json!({
         "action": "invite", "circle": circle, "member": env.kid_role, "role": "read", "reason": "test"
     });
-    env.tool_err(alice_jwt, "manage_circle", invite, ASK)
+    env.tool_err(alice_jwt, "manage_circle", invite.clone(), REFUSED)
         .await?;
 
     // Archiving takes access away, so it does not ask, and the owner can no longer open the document.
@@ -110,9 +111,10 @@ async fn circle_with_secret_asks_before_opening(
         .expect_err(Method::POST, &restore, None, StatusCode::CONFLICT, ASK_WEB)
         .await?;
     let restore_tool = json!({ "action": "restore", "circle": circle, "reason": "test" });
-    env.tool_err(alice_jwt, "manage_circle", restore_tool.clone(), ASK)
+    env.tool_err(alice_jwt, "manage_circle", restore_tool.clone(), REFUSED)
         .await?;
-    env.tool_ok(alice_jwt, "manage_circle", confirmed(restore_tool.clone()))
+    alice
+        .post_json(&restore, confirmed(json!({})), StatusCode::OK)
         .await?;
     // Nothing changes for an active circle, so there is nothing to ask.
     env.tool_ok(alice_jwt, "manage_circle", restore_tool)
@@ -121,18 +123,21 @@ async fn circle_with_secret_asks_before_opening(
         .post_status(&members, confirmed(invite_kid), StatusCode::CREATED)
         .await?;
 
-    let archive = json!({ "action": "archive", "circle": circle, "reason": "test" });
-    env.tool_err(
-        alice_jwt,
-        "manage_circle",
-        confirmed(archive.clone()),
-        "INVALID_INPUT",
-    )
-    .await?;
-    env.tool_ok(alice_jwt, "manage_circle", archive).await?;
+    // Without the sensitive record, the assistant may do both.
     alice
-        .post_json(&restore, confirmed(json!({})), StatusCode::OK)
+        .delete_json(
+            &format!("/api/content/records/{id}/circles/{circle}"),
+            None,
+            StatusCode::OK,
+        )
         .await?;
+    let call = |action: &str| json!({ "action": action, "circle": circle, "reason": "test" });
+    env.tool_ok(alice_jwt, "manage_circle", call("archive")).await?;
+    env.tool_ok(alice_jwt, "manage_circle", call("restore")).await?;
+    alice
+        .delete_json(&format!("{members}/{}", env.kid_role), None, StatusCode::OK)
+        .await?;
+    env.tool_ok(alice_jwt, "manage_circle", invite).await?;
     Ok(())
 }
 
@@ -524,7 +529,7 @@ async fn run_flow_15b_document_access(
     assert_eq!(detail_members.len(), 1);
     assert_eq!(detail_members[0]["member"], env.alice_role);
     assert_eq!(detail_members[0]["role"], "owner");
-    assert_eq!(detail_members[0]["from_version"], 1);
+    assert!(detail_members[0]["added_at"].is_string());
     assert_eq!(json_arr(&detail, "circles")?.len(), 0);
 
     // CSRF + bad Origin guard on `/api/content/records/{id}/members`
@@ -871,7 +876,7 @@ async fn run_flow_15d_space_move(
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(moved_json["document_id"], document_id);
+    assert_eq!(moved_json["record_id"], document_id);
     assert_eq!(moved_json["space"], CIRCLE_NAME);
     assert_eq!(moved_json["sensitive"], true);
     assert_eq!(moved_json["my_access"], "owner");
@@ -880,9 +885,9 @@ async fn run_flow_15d_space_move(
             .iter()
             .any(|c| c["circle"] == CIRCLE_NAME)
     );
-    let moved_ver = moved_json["version"]
+    let moved_revision = moved_json["revision"]
         .as_i64()
-        .context("missing version on space move response")?;
+        .context("missing revision on space move response")?;
 
     alice
         .expect_err(
@@ -902,10 +907,10 @@ async fn run_flow_15d_space_move(
         )
         .await?;
     assert_eq!(back_json["space"], env.alice_role);
-    let back_ver = back_json["version"]
+    let back_revision = back_json["revision"]
         .as_i64()
-        .context("missing version after move back")?;
-    assert!(back_ver > moved_ver);
+        .context("missing revision after move back")?;
+    assert!(back_revision > moved_revision);
     assert!(
         !json_arr(&back_json, "circles")?
             .iter()
@@ -916,7 +921,7 @@ async fn run_flow_15d_space_move(
     alice
         .post_status(
             &format!("/api/content/records/{document_id}/archive"),
-            json!({ "expected_revision": back_ver }),
+            json!({ "expected_revision": back_revision }),
             StatusCode::OK,
         )
         .await?;

@@ -1736,16 +1736,17 @@ pub async fn move_document_space(
     ctx: &TxContext,
     params: MoveDocumentSpaceParams,
 ) -> Result<MoveDocumentSpaceResult, VersionedMutationError> {
-    let out = pools
+    let (out, changed) = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 let id = params.document_id;
                 let records =
                     with_attached(tx, id, params.expected_revision, &params.also).await?;
                 // The first move locks the circle before the records.
-                let mut moved = None;
+                let (mut moved, mut changed) = (None, false);
                 for (record, revision) in records {
                     let result = move_record(tx, &params, record, revision).await?;
+                    changed |= result.changed;
                     if record == id {
                         moved = Some(result);
                     }
@@ -1767,11 +1768,13 @@ pub async fn move_document_space(
                     moved.members = acl.members;
                     moved.circles = acl.circles;
                 }
-                Ok(moved)
+                Ok((moved, changed))
             })
         })
         .await
         .map_err(VersionedMutationError::from_tx_error)?;
-    pools.wake_file_indexing();
+    if changed {
+        pools.wake_file_indexing();
+    }
     Ok(out)
 }

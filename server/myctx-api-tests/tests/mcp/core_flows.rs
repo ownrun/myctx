@@ -333,34 +333,41 @@ pub async fn moving_a_sensitive_document(
     alice
         .answer(&asked, Some(ApprovalTime::OneDay))
         .await?;
-    let move_to_family = json!({
-        "action": "move_space",
-        "id": document_id,
-        "expected_revision": 1,
-        "target_space": "family",
-        "reason": "share passport with family"
-    });
+    // An approval to edit is not one to share. The person moves it in the console and confirms it.
     env.tool_err(
         alice_jwt,
         "manage_document",
-        move_to_family.clone(),
-        "SENSITIVE_SHARE_CONFIRMATION_REQUIRED",
+        json!({
+            "action": "move_space",
+            "id": document_id,
+            "expected_revision": 1,
+            "target_space": "family",
+            "reason": "share passport with family"
+        }),
+        "WRITE_ACCESS_DENIED",
     )
     .await?;
-    let mut stray = move_to_family.clone();
-    stray["ids"] = json!([document_id]);
-    env.tool_err(alice_jwt, "manage_document", stray, "INVALID_INPUT")
-        .await?;
     let path = format!("/api/content/records/{document_id}");
     assert_eq!(alice.get_json(&path).await?["space"], env.alice_space);
 
-    let mut confirmed = move_to_family;
-    confirmed["confirm_share_sensitive"] = json!(true);
-    let moved = env
-        .tool_ok(alice_jwt, "manage_document", confirmed)
+    let space = format!("{path}/space");
+    alice
+        .expect_err(
+            Method::PUT,
+            &space,
+            Some(json!({ "space": "family" })),
+            StatusCode::CONFLICT,
+            "sensitive_share_confirmation_required",
+        )
         .await?;
-    assert_eq!(moved["to_space"], "family");
-    assert_eq!(moved["audit_redaction"], "old_data_redacted");
+    let moved = alice
+        .put_json(
+            &space,
+            json!({ "space": "family", "confirm_share_sensitive": true }),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(moved["space"], "family");
     assert_eq!(moved["sensitive"], true);
     assert_eq!(moved["revision"], 2);
 
