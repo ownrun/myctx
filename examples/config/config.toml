@@ -13,6 +13,7 @@ bind_addr = "127.0.0.1:8090"         # use "0.0.0.0:8090" inside Docker / Podman
 public_base_url = "https://ctx.example.com"
 public_tool_list = false             # list tools without sign-in (public demos and directories)
 trash_days = 30                      # how long deleted documents and files can be restored
+# mcp_max_request_body_bytes = 2097152  # size of one request, also the most text that one save can bring
 
 [server.origins]
 base = "bundled"                     # "bundled" | "none"

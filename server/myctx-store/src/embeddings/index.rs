@@ -18,6 +18,9 @@ use super::vector::Embedding;
 
 const WINDOW: usize = 1600;
 const OVERLAP: usize = 160;
+/// A long text is encoded in steps of so many chunks. Each step is saved, and ends well within the 5 minutes of a
+/// lease: it takes eight requests of at most 15 seconds.
+const STEP: usize = 8 * BATCH_SIZE;
 
 struct Worker {
     name: EmbeddingProfile,
@@ -44,13 +47,16 @@ struct Chunk {
     input: String,
 }
 
-fn chunks(title: &str, body: &str) -> Vec<Chunk> {
+/// The next step of a text that has its first `done` chunks already.
+fn chunks(title: &str, body: &str, done: usize) -> Vec<Chunk> {
     // Postgres substring offsets count Unicode characters, not UTF-8 bytes.
     let chars: Vec<_> = body.chars().collect();
     // A chunk that starts within the last OVERLAP characters would repeat the previous one.
     let starts = 0..chars.len().saturating_sub(OVERLAP).max(1);
     starts
         .step_by(WINDOW - OVERLAP)
+        .skip(done)
+        .take(STEP)
         .map(|start| {
             let end = (start + WINDOW).min(chars.len());
             let passage: String = chars[start..end].iter().collect();
@@ -116,9 +122,10 @@ struct Target {
     page: i32,
     title: String,
     body: String,
+    next_chunk: i32,
 }
 
-/// Index one piece of the record of a lease. PostgreSQL decides whether this user can read it for indexing, and
+/// Index one step of the record of a lease. PostgreSQL decides whether this user can read it for indexing, and
 /// whether the model may have a sensitive text.
 async fn index_one(
     worker: &Worker,
@@ -153,6 +160,7 @@ async fn index_one(
                             page: r.get("page_no"),
                             title: r.get("title"),
                             body: r.get("body"),
+                            next_chunk: r.get("next_chunk"),
                         })
                     })
                     .transpose()
@@ -162,7 +170,8 @@ async fn index_one(
     let Some(target) = target else {
         return Ok(Progress::Complete);
     };
-    let parts = chunks(&target.title, &target.body);
+    let done = usize::try_from(target.next_chunk)?;
+    let parts = chunks(&target.title, &target.body, done);
     let Some(vectors) = encode_parts(worker, pools, &ctx, target.record, &parts).await? else {
         return Ok(Progress::Deferred);
     };
@@ -225,7 +234,7 @@ async fn publish(
     if !claimed {
         return Ok(());
     }
-    for (n, (part, vector)) in parts.into_iter().zip(vectors).enumerate() {
+    for (n, (part, vector)) in (target.next_chunk..).zip(parts.into_iter().zip(vectors)) {
         sqlx::query(
             "INSERT INTO context.record_chunks
              (version_id, record_id, model, extractor, page_no, chunk_no, start_char, end_char, embedding)
@@ -236,7 +245,7 @@ async fn publish(
         .bind(model.as_str())
         .bind(target.extractor)
         .bind(target.page)
-        .bind(n as i32)
+        .bind(n)
         .bind(part.start)
         .bind(part.end)
         .bind(vector.as_slice())
@@ -370,7 +379,7 @@ async fn process_next(
         Some(user) => index_one(worker, pools, *user, ticket).await,
         None => Ok(Progress::Complete),
     };
-    // Another page may be waiting. Recheck after publishing, without
+    // The rest of a long text or another page may be waiting. Recheck after publishing, without
     // dropping newer edits or treating a quota refusal as completion.
     let retry: Option<i32> = match result {
         Ok(Progress::Complete) => None,
@@ -419,9 +428,9 @@ mod tests {
 
     #[test]
     fn chunks_overlap_on_character_boundaries() {
-        assert_eq!(chunks("title", "").len(), 1);
-        assert_eq!(chunks("title", &"x".repeat(WINDOW)).len(), 1);
-        let parts = chunks("Заметка", &"я".repeat(WINDOW + 1));
+        assert_eq!(chunks("title", "", 0).len(), 1);
+        assert_eq!(chunks("title", &"x".repeat(WINDOW), 0).len(), 1);
+        let parts = chunks("Заметка", &"я".repeat(WINDOW + 1), 0);
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[1].start, (WINDOW - OVERLAP) as i32);
         assert_eq!(parts[1].end, (WINDOW + 1) as i32);

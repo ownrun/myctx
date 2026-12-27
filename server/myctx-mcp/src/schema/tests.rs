@@ -1,6 +1,5 @@
 use myctx_types::{
-    AuditReason, ExternalKey, ImapFolder, LinkRelation, SourceUuid, SpaceName, Tag,
-    UploadFilename,
+    AuditReason, ExternalKey, ImapFolder, LinkRelation, SourceUuid, SpaceName, Tag, UploadFilename,
 };
 use rstest::rstest;
 use schemars::schema_for;

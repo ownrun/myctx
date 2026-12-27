@@ -3,8 +3,8 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_store::documents::RecordChange;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use myctx_types::{
-    AclRole, PageNumber, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
-    SourceKind, SourceUuid, SyncMode,
+    AclRole, PageNumber, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SourceKind, SourceUuid,
+    SyncMode,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

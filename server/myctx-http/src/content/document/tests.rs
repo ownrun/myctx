@@ -170,22 +170,22 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
 
     // Text with a NUL byte.
     ["hello\0world".to_string()]
-    .into_iter()
-    .for_each(|bad_body| {
-        assert!(
-            UpdateContentDocumentRequest::try_from(RawUpdateContentDocumentInput {
-                expected_revision: 1,
-                title: None,
-                body: Some(bad_body),
-                tags: None,
-                prefix: None,
-                starts_on: None,
-                ends_on: None,
-                reason: None,
-            })
-            .is_err()
-        );
-    });
+        .into_iter()
+        .for_each(|bad_body| {
+            assert!(
+                UpdateContentDocumentRequest::try_from(RawUpdateContentDocumentInput {
+                    expected_revision: 1,
+                    title: None,
+                    body: Some(bad_body),
+                    tags: None,
+                    prefix: None,
+                    starts_on: None,
+                    ends_on: None,
+                    reason: None,
+                })
+                .is_err()
+            );
+        });
 
     // Tags bounds: <= 50 tags, each <= 64 chars, no control chars.
     let fifty_tags: Vec<String> = (0..Tag::MAX_PER_DOCUMENT)

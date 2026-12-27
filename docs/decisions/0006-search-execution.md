@@ -8,10 +8,13 @@ A person searching for `repo review` may remember a document title, a
 filename or a sentence inside a PDF. They should be able to use the same
 query in the console or through an MCP agent without choosing where to look.
 An agent may be able to find the PDF by name while lacking permission to
-match a single word inside it.
+match a single word inside it. The sentence can also be at the very end of a
+long text.
 
 [Decision 0004](0004-search-architecture.md) keeps retrieval in PostgreSQL.
 This decision defines what may contribute to a result, including its rank.
+Documents and files are [records in one table](0019-standalone-files.md), so
+one search finds both.
 
 ### 1.1 Which search to use
 
@@ -20,23 +23,18 @@ and which permissions apply. Only document search uses embeddings.
 
 | Intent | Entry point | What comes back |
 | --- | --- | --- |
-| Find saved information across sources | Main search or `search_documents` | Documents with matching files, pages and field names |
-| Browse saved documents without text | Document lists or the same tool with filters only | Readable documents, including an expiry view when requested |
-| Find an attachment | Files library or `search_files` | Individual files, newest first |
+| Find saved information across sources | Main search or `search_documents` | Documents and files, each as a result of its own, with the page that matched |
+| Browse saved records without text | Lists or the same tool with filters only | Records the caller can find, including an expiry view when requested |
+| Browse files | Files library or `search_files` | Files only, newest first |
 | Check a connected system | Live feed or `search_sources` | Source records or email threads with import status |
-| Review who has access | Agents and Secrets | Agents, documents in scope or approval records |
+| Review who has access | Agents and approvals | Agents, records in scope or approvals |
 
 ### 1.2 How specialized searches differ
 
-**File search** requires `vault:read`. The file browser matches
-filenames, ordinary file descriptions and page text by the same rules as
-document search. For example, `repo review` finds `repo-review.pdf`.
-Quoted phrases work in page text, but `OR` and `-word` count as plain
-words.
-Parent titles also match with `context:read`. Space and file kind narrow
-the list. The console can list protected files by name. Agents discover
-them through document search. The file browser never matches protected
-page text, even with standing approval.
+**File search** uses the [same function](../../database/sql/rules/11_search.sql)
+as the main search, limited to files, and adds filters such as the kind of
+file. So `repo review` finds `repo-review.pdf` in both. An assistant that may
+only find files gets their names, and no hit from their description or pages.
 
 **Live search** sends the query to a connected system. MCP requires
 `sources:read`. Agents restricted to selected documents or circles cannot
@@ -53,73 +51,76 @@ local document permissions and never queries the original connector.
   Link and upload pickers use document search.
 - **Related documents** suggests readable documents using references,
   predecessors and shared tags.
-- The agent access editor filters documents by title or space. Approval
-  filters match metadata such as agent, filename and field name, never
-  secret values.
+- The agent access editor filters records by title or space.
 
 ## 2. Decision
 
-**Search saved content in one query. Return each document once with
-its matching files and fields.** The console and MCP use the same
-matching and ranking rules for equivalent queries, filters and
-permissions. An agent can see fewer results than its user.
+**Search saved content in one query. Return each document and each file
+once.** The console and MCP use the same matching and ranking rules for
+equivalent queries, filters and permissions. An agent can see fewer results
+than its user.
 
 ```mermaid
 flowchart TD
-    accTitle: From a single query to document results
-    accDescr: Both clients check access before ranking. After selecting the page, a single read rechecks permissions and versions before rendering document previews.
+    accTitle: From a single query to results
+    accDescr: Both clients check access before ranking. Keyword search and similarity run on what the caller may use. After selecting the page, a single read checks permissions and revisions again before it makes the previews.
     C["Console"] --> Q["Query and caller"]
     M["MCP agent"] --> Q
     Q --> K["Keyword search of permitted sources"]
     Q -->|When eligible| S["Similarity over permitted vectors"]
-    K --> R["Group matches and rank documents"]
+    K --> R["One hit for each record, ranked"]
     S --> R
     R --> P["Select the requested page"]
-    P --> H["Recheck access and versions for document previews"]
+    P --> H["Check access and revisions again, then make the previews"]
 ```
 
 ### 2.1 What can match
 
-**Keep separate vectors wherever permissions differ.** A document title
-currently gives context to each body passage. Both share the same read
-permission. Filenames and file text have independent vectors because
-they can have different permissions and become available at different times.
-A filename match alone supplies no page number and implies no right to
-open the file.
+**Keep what everybody who finds a record may see apart from what only a
+reader may see.** They are in different tables, so a word in a hidden text
+cannot leak through a title match. A filename match alone supplies no page
+number and implies no right to open the file.
 
 | Source | Keyword match | Input to the embedding model when eligible |
 | --- | --- | --- |
-| Document title and body | Rank title words separately from body text | Title with each body passage, or title alone for an empty body |
-| Tags and aliases | Contribute to document ranking | No separate vector |
-| Filename | Normalized substring, even before extraction | Name alone |
-| Ordinary file description | Normalized substring | None |
-| Extracted text or OCR | First page with every word, as written or by its stem | Each passage separately, without the filename |
-| Top-level secret field name | Normalized substring, or every word in the document title and the name together, with at least one in the name that is not a filler word. A quoted phrase must be whole in the title or in the name. | Key alone |
-| Secret field value | Never | Never |
+| Title or filename | Words, and ranked above the text. For a file also a part of the name | With each chunk of the text, or alone if there is no text |
+| Tags and prefix | Words | No separate vector |
+| Search aliases | Words, only for readers | No separate vector |
+| Text of a document, description of a file | Words, anywhere in the text | Each chunk, with the title |
+| Extracted text or OCR of a file | First page with every word, as written or by its stem | Each chunk of a page, without the filename |
+
+PostgreSQL derives all of it from the records:
+
+| Table | Holds | Used by |
+| --- | --- | --- |
+| [`record_titles`](../../database/sql/tables/11_search.sql) | Words of title, tags and prefix | Everybody who can find the record |
+| [`record_words`](../../database/sql/tables/11_search.sql) | The same words, aliases and all words of the text, [in parts](#213-how-a-long-text-is-cut) | Readers |
+| [`preview_passages`](../../database/sql/tables/11_search.sql) | Which words are in which block at the start of a text, to find the excerpt | Readers |
+| [`search_vocab`](../../database/sql/tables/11_search.sql) | Every word of the texts that are not sensitive, for typing errors | Only the search function. It suggests a word only if a text that the caller can read has it |
+| [`record_pages`](../../database/sql/tables/08_files.sql) | Text of a file with its words | Readers of the file |
+| [`record_chunks`](../../database/sql/tables/12_embeddings.sql) | Vectors, with the place in the text | Readers who are enrolled |
 
 #### 2.1.1 Query syntax and filters
 
 | Query | Matching behavior |
 | --- | --- |
 | `repo review` | Full-text search can match some or all words. A separate title check matches all words in any order with prefix matching for longer words, as in "Review a repository". Page text requires every word on one page, in any order. |
-| `"repo review"` | The document parser requires the phrase using its text rules. A single quoted phrase also searches names. File text requires the phrase as written, ignoring case, accents and punctuation. |
-| `review OR audit` or `review -draft` | Search document text and metadata only. Unquoted `OR` allows alternatives. A minus sign excludes a word or quoted phrase. |
-| `revieww` | If the spelling is missing from readable documents, it can expand to `review` in those documents. File text gets no spelling correction. |
+| `"repo review"` | The phrase must be in the title, tags or text, as written or by its stems. Several phrases can be in different places of a text. File text requires the phrase as written, ignoring case, accents and punctuation. |
+| `review OR audit` or `review -draft` | Search titles and texts, but not the pages of files. Unquoted `OR` allows alternatives. A minus sign excludes a word or quoted phrase, wherever it is in the text. |
+| `revieww` | If no readable text has this spelling, it can expand to `review`. File text gets no spelling correction. |
 | `code inspection` | A semantic match can find a paraphrase without shared words when the query and source are eligible. |
-| No text | Browse by filters without encoding a query or searching attachment text. |
+| No text | Browse by filters without encoding a query or searching texts. |
 
 Keyword search normalizes accents and uses the configured languages to
 match word stems. A document can also carry aliases, such as a translation
 of its title, that make it searchable even with embeddings disabled.
-PostgreSQL stores normalized titles, title words, filenames, file
-descriptions and the words of secret field names when the source is written. It normalizes the incoming
-query at read time. Access to derived terms follows the live source
-permissions. Protected file descriptions stay out of keyword matches.
-Changing the normalization rules requires rebuilding the document
-search index, the page words and the stored title, name and description terms so
-existing records continue to match new queries.
+PostgreSQL stores the normalized words when the source is written, and
+normalizes the query when somebody searches. A new rule for normalizing
+needs a rebuild of all stored words, so that existing records continue to
+match. A [change of the languages](../operations/search.md#choose-search-languages)
+does the same.
 
-Space and tag filters can narrow both keyword and semantic search.
+Space, prefix, kind and tag filters can narrow both keyword and semantic search.
 All requested tags must be present. An expiry window, an origin or source
 prefix filter, or a sort other than relevance keeps a text query on the
 keyword path. Quotes, exclusions and `OR` also disable semantic search.
@@ -139,42 +140,73 @@ weight title similarity independently. Test both title paraphrases and
 facts deep in the body. Weigh any gain in relevance against the extra
 indexing, storage and scoring costs before adopting it.
 
+#### 2.1.3 How a long text is cut
+
+A text can have any length, but PostgreSQL holds only 1 MB of words in one
+row and a model reads only a short passage at once. So the text stays whole
+in one row, and what is derived from it is cut. There are three ways, because
+they have different jobs:
+
+![A long text is one bar. Below it, its words are in long parts that overlap, and only the first part also has the title and tags. The map for excerpts covers only the start of the text. The vectors belong to many short chunks that overlap a little. A phrase at the border of two parts is whole in one of them.](../assets/long-text.svg)
+
+| | Part, for words | Block, for excerpts | Chunk, for meaning |
+| --- | --- | --- | --- |
+| Table | `record_words` | `preview_passages` | `record_chunks` |
+| Cut | Long, at the end of a word | Short, at a space. Only for the start of the text | Short, after a fixed number of characters |
+| Overlap | At least the longest search, so every phrase is whole in one part | None. The search takes the blocks on both sides too | A little, so a sentence at the border is not lost |
+| Title and tags | Only in the first part | - | The title goes to the model with each chunk |
+| Made by | The save | The save | The [queued worker](#25-when-changes-become-searchable) |
+| Sizes | [`index_text`](../../database/sql/rules/11_search.sql) | [`make_preview_passages`](../../database/sql/rules/11_search.sql) | [Indexer](../../server/myctx-store/src/embeddings/index.rs) |
+
+**All parts together are one result.** Most texts have one part, and rank as
+if there were no parts.
+
+```mermaid
+flowchart LR
+    accTitle: How keyword search uses the parts of a text
+    accDescr: Each phrase must be in any part of the text. An excluded word in any part removes the record. The best part for each remaining word gives the score. The record is one result, with an excerpt from its best part.
+    Q["lantern &quot;garden path&quot; -draft"] --> A["Keep records with the phrase<br/>in any part"]
+    A --> B["Drop records with an excluded word<br/>in any part"]
+    B --> C["Score each word<br/>by its best part"]
+    C --> D["One result for each record"]
+    D --> E["Excerpt from the part<br/>that matches best"]
+```
+
+- **The parts follow the text.** They have the same read rule, so nobody
+  learns more from a part than from the text. An assistant that can only
+  find a record searches `record_titles` instead.
+- **A small change is cheap.** Only parts that differ are written again. A
+  new title changes the first part alone. A text that becomes shorter leaves
+  no old parts.
+- **What still limits a text** is the size of one request and the time of one
+  save. See [`config.toml`](../../examples/config/config.toml).
+
 ### 2.2 Who can search each source
 
-PostgreSQL requires an enabled account and document read scope
-(`context:read`). It combines direct and active circle grants. For an
-agent restricted to selected documents or circles, only the intersection
-of those grants and the agent's selection is searchable.
-
-A vault-only token can look up restricted parent metadata but cannot run
-document search. When a query includes archived documents, their text
-can match. Files and fields always require an active parent.
+The [permissions reference](../permissions.md#find-and-read) says who can
+find a record and who can read it. Search adds no rule of its own. It works
+out both once for each query:
 
 ```mermaid
 flowchart TD
-    accTitle: Which parts of a readable document can match
-    accDescr: Ordinary files require file read access. Protected names are discoverable with secrets enabled. Matching protected contents needs console access or a standing approval for this agent and file.
-    D["Readable document in caller scope"] --> B["Title, body, tags and aliases"]
-    D -->|"vault:read"| F["Ordinary filenames, descriptions and pages"]
-    D -->|Secrets enabled| N["Protected filenames and field keys"]
-    N -->|Console reader| T["Protected page hit without excerpt"]
-    N -->|Always allow for this agent and file| T
+    accTitle: Which parts of a record can match
+    accDescr: Everybody who can find a record can match its title, tags and prefix. Only a caller who may read it can match its text, aliases, description, pages and vectors. An assistant can never read a sensitive record in a search.
+    D["Record that the caller can find"] --> R{"May the caller<br/>read it now?"}
+    R -->|"No. Always for an assistant<br/>and a sensitive record"| T["Title or filename,<br/>tags and prefix"]
+    R -->|Yes| A["Also text, aliases,<br/>description and pages"]
+    A -->|Enrolled, and not tagged no-embed| V["Also vectors"]
 ```
 
-**An inaccessible passage cannot produce a hit or improve its rank.**
-Ordinary file matches require `vault:read` and can include keyword excerpts.
-With secrets enabled, a document reader can discover protected filenames
-and top-level field names even without ordinary file access. Protected
-pages never return excerpts. Secret field values stay outside search
-even after an approved read.
+**An inaccessible passage cannot produce a hit or improve its rank.** For
+example, a sensitive note called `Bank codes` contains "heron". The person
+finds it by both. Their assistant finds it only by `bank codes`, without an
+excerpt. A search for `heron` finds nothing, and `bank -heron` still finds
+the note, because a missing hit would tell about the text too. The assistant
+can then [ask for the note](../permissions.md#approvals). An approval lets it
+read the record, but does not change what its searches match.
 
-For example, suppose a protected `private.txt` contains "boarding pass"
-and the encoder finds that passage relevant to `airfare`. A console reader
-can get a file hit. An agent can find the filename, but the passage cannot
-contribute to the agent's results until the user grants **Always allow**
-for that agent and file. Revocation removes the hit on the next search
-without reindexing. **Allow once** covers a single download and leaves
-search unchanged. Unidentified clients can only receive single-use approvals.
+Files match by their pages only while they are not archived. When a query
+includes archived records, archived files match by name.
 
 ### 2.3 When to use embeddings
 
@@ -185,16 +217,14 @@ and `hybrid` runs both paths concurrently. If the encoder is busy, fails,
 times out or exhausts its budget, return keyword results.
 
 **What may the service encode?** A background worker indexes eligible
-content on behalf of an enrolled user with write access. For a circle's
-documents, both the user and the circle must be enrolled. File and field
-vectors require file coverage on each applicable enrollment. The
-`no-embed` tag excludes the document and all its files and fields from
-semantic search.
+content on behalf of an enrolled user with write access. For the records of a
+circle, both the user and the circle must be enrolled. Files need an
+enrollment that includes files. The `no-embed` tag excludes one document or
+file.
 
-Protected filenames, protected pages and field keys additionally require
-secrets enabled and an explicitly trusted local encoder, both for indexing
-and for semantic matching. A loopback address alone is insufficient.
-A protected page can be indexed before any agent has approval to search it.
+A sensitive record goes only to an encoder that the operator has marked as
+local. A loopback address alone is insufficient. Assistants get no matches
+from its vectors.
 
 **Which vectors may this caller use now?** The searching user needs
 enrollment covering the source and read access through the requesting
@@ -253,11 +283,11 @@ flowchart LR
 Register the existing provider first to keep serving its vectors. The
 worker fills each new model in the background. Edits invalidate affected
 vectors across models. Each encoder must independently qualify for the
-source, including protected text. Maintaining extra models consumes
+source, including sensitive records. Maintaining extra models consumes
 additional inference budget and storage.
 
-Coverage counts eligible sources with vectors, once per document,
-filename, extracted page or field key. It measures indexing progress,
+Coverage counts each eligible text, description and extracted page once. A
+long one counts when it has vectors to its end. It measures indexing progress,
 not relevance or any one caller's access. Activation checks for missing
 sources and switches the active and standby states in one transaction.
 Later edits can temporarily lower coverage again. A standby can return
@@ -271,22 +301,20 @@ word coverage and relevance in the readable documents. Semantic search
 uses pgvector to compute exact cosine distance over eligible vectors.
 Matches beyond the [model's cutoff](../operations/search.md#manage-embedding-models)
 are dropped.
-The closest qualifying passage or name determines the document's semantic
-rank. In the [indexed retrieval experiment](../research/embedding-retrieval.md),
+The closest qualifying chunk determines the semantic rank of the record. In the [indexed retrieval experiment](../research/embedding-retrieval.md),
 a global approximate index missed readable results, especially for an
 agent with a narrow selection.
 
-**Combine by document ID.** Hybrid search uses reciprocal rank fusion.
-Each list contributes more for a higher position. A document in both
+**Combine by record ID.** Hybrid search uses reciprocal rank fusion.
+Each list contributes more for a higher position. A record in both
 lists gets both contributions. An exact normalized title gets an extra
 first-place contribution, so a freshly saved "Review repo" can lead for
 `review repo` even before the worker has indexed it. Apply the result
 limit after combining the lists.
 
-A title hit and an attachment hit on the same document produce one result
-with the matching attachment. Prefer the keyword preview when both
-branches supply one. For the same file, keep the numbered keyword page
-if present. A semantic hit can supply a missing page number.
+A record that matches in several ways is one result. Prefer the keyword
+preview when both branches supply one, and keep its page number. A semantic
+hit can supply a missing one.
 
 **Generate previews after selecting the page.** A search for
 `repo review` and one for `deployment` can point to different paragraphs
@@ -295,97 +323,107 @@ passage offsets through ranking. The snippet itself plays no part in
 choosing the winners.
 
 One batch read checks that the caller still has access and that each
-selected document still has the version used for ranking. Omit the
-preview if either check fails. The same read resolves ordinary keyword
-matches from the first matching page recorded during ranking. It checks
-the current file, checksum and page under the caller's permissions. If
-extraction replaced the text and the words disappeared, omit
-that passage. Keep the file if its current name or description still
-matches. This also prevents a rename from returning an unrelated filename.
-Protected names found by keyword search are independent of the ordinary
-file preview.
+selected record still has the revision used for ranking. Omit the preview if
+either check fails. A page hit is read again under the caller's permissions,
+and has no excerpt if the file was replaced meanwhile. A sensitive record
+gets no excerpt, because each read of its text is logged. Rows used only for
+tag counts or to detect another page get none either.
 
-Semantic ranking checks each source through the embedding policies before
-scoring. It carries private references through fusion. For the selected
-page, PostgreSQL looks up ordinary files in one batch under the caller's
-current permissions. The file ID, parent and filename must still agree.
-For a protected match, it rechecks the field name or file and the
-permission required for the winning page. A name match alone never
-authorizes a passage. If both searches match the same file, keep the
-first matching keyword page when available. Rows used only for tag counts
-or to detect another page get no previews or attachment excerpts.
-
-**Find the part to highlight.** Suppose a long note mentions `repo review`
-only near the end. When the note is saved, PostgreSQL records which words
-occur in each block of the text eligible for highlighting. When that note
-wins a place on the page, PostgreSQL can highlight just the matching area
-and nearby context. A different query can select a different area. There
+**Find the place to show.** Suppose a long note mentions `repo review` only
+near the end. The save has recorded the words of each part. When that note
+wins a place on the page, PostgreSQL takes the part that matches best and
+highlights only there. A different query can select a different place. There
 is no saved query, saved result or second copy of the body.
 
-The **passage map** stores character boundaries and word sets for long
-bodies. PostgreSQL splits the original text at whitespace and records
-both unstemmed words and their stems in the configured languages. It
-skips the map if a safe split is unavailable, markup could confuse the
-highlighter or a custom dictionary might match across a boundary.
-The map works without embeddings, including for documents tagged
-`no-embed`. Only a caller who can read the parent document can read it.
+If the first part matches best, the **map for excerpts** narrows it further.
+It stores character boundaries and word sets of short blocks at the start of
+a text. PostgreSQL splits at whitespace and records both unstemmed words and
+their stems in the configured languages. It skips the map if a safe split is
+unavailable, markup could confuse the highlighter or a custom dictionary
+might match across a boundary. The map works without embeddings, including
+for documents tagged `no-embed`. Only a reader of the record can read it.
 
-The document index still decides matches and ranking. For a keyword
-preview, locate **all** blocks containing any expanded term. If the
-matches cluster together, include neighboring blocks so a boundary
-does not cut off the other half of a phrase. If no block matches, a
-title or tag can still explain the hit. Return the usual opening excerpt
-without running the highlighter. If hits are far apart, the map is
-missing or incompatible, or the shorter text yields no highlight, use
-the original headline calculation. The surrounding words can change.
-Semantic excerpts continue to use their own passage offsets.
+Locate **all** blocks containing any expanded term. If the matches cluster
+together, include neighboring blocks so a boundary does not cut off the other
+half of a phrase. If no block matches, a title or tag can still explain the
+hit. Return the usual opening excerpt without running the highlighter. If
+hits are far apart, the map is missing or incompatible, or the shorter text
+yields no highlight, highlight the whole first part. Semantic excerpts use
+the offsets of their own chunk.
 
 ### 2.5 When changes become searchable
 
-A committed title or filename can match immediately. Extracted text
-becomes searchable by keyword when extraction saves it. Embeddings
-can lag both events.
+**The save makes everything that keyword search needs.** So a record is found
+by its title and by every word of its text as soon as the save is done, also
+if no worker runs. **The worker makes what needs a model or a file**, which
+can take minutes:
 
-Indexing must survive a restart. PostgreSQL records what still needs
-work. A local wakeup after commit only reduces the wait until the next
-poll. Another replica can finish indexing even if it never received the
-signal. See [Decision 0007](0007-stateless-server.md) for recovery rules.
+| Work | Done by | Started by | Found from then on |
+| --- | --- | --- | --- |
+| Words of title, tags and prefix | The save, in its transaction | - | By title, at once |
+| Words of the text, in parts, and the map for excerpts | The save, in its transaction | - | By every word, at once |
+| Delete vectors of the old text, and put a job in the queue | The save, in its transaction | - | No longer by the old meaning |
+| **Vectors of texts, descriptions and pages** | **Worker, from the queue** | A job in `embedding_work` | By meaning |
+| Text out of text files | Worker, without a queue | A regular look for files that have no saved text. A new one wakes it | By words on a page. It also puts a job in the queue |
+| Words of a page | Whoever saves the page: the worker, or an import from Paperless | - | At once |
+
+The queue holds only this one kind of work. It exists only while somebody is
+enrolled, and it stores the ID of the record, the model and a time, never a
+text.
 
 ```mermaid
-flowchart TD
-    accTitle: From a committed change to searchable text and vectors
-    accDescr: Committed text and names can match immediately. Long notes can have a passage map from the same write. Workers encode eligible sources and recheck them before storing vectors.
-    W["Save document or publish file"] --> K["Keyword search of text and names"]
-    W -->|Long note| M["Map words to blocks in the same transaction"]
-    M --> H["Locate text to highlight after ranking"]
-    W -->|Supported file| X["Extract text or import OCR"]
-    X --> P["Keyword search of saved pages"]
-    W -->|Changed text or names| Q["Queue parent by model in the same transaction"]
-    X -->|Saved passages| Q
-    Q --> C["Claim as one eligible writer after commit"]
-    C --> E["Encode missing inputs"]
-    E -->|Budget refused| B["Delay retry and pause this profile"]
-    B --> C
-    E -->|Vectors ready| V["Recheck access, source and claim"]
-    V -->|Still current| S["Store vectors for semantic search"]
+sequenceDiagram
+    accTitle: From a save to vectors, also for a long text
+    accDescr: The save writes the record, its words and one job in one transaction. Later the worker claims the job, reads the text, asks the encoder for some chunks and saves them. It repeats this until the text has vectors to its end, and then deletes the job. A change in between gives the job to the next claim, and vectors of the old text are not saved.
+    participant P as Console or assistant
+    participant S as Server
+    participant DB as PostgreSQL
+    participant W as Worker
+    participant E as Encoder
+    P->>S: Save a text
+    rect rgba(125, 165, 230, 0.18)
+        Note over S,DB: One transaction
+        S->>DB: Record, version and text
+        DB->>DB: Words in parts, map for excerpts
+        DB->>DB: Delete old vectors, queue one job
+    end
+    S-->>P: Saved. Found by its words
+    loop Until the text has vectors to its end
+        W->>DB: Claim the job
+        DB-->>W: A lease, the text and the first missing chunk
+        W->>E: Some chunks, in small batches
+        E-->>W: Vectors
+        W->>DB: Check text, access and lease, then save the vectors
+        W->>DB: Release the job, behind the others
+    end
+    W->>DB: Nothing is missing, delete the job
+    Note over P,DB: Found by meaning, from the first saved step on
 ```
 
+**Why in steps?** A long text has many hundred chunks, and an encoder can be
+slow. In one go, the work could outlast its lease. Another worker would start
+from the beginning, and the text would never be finished. Now each step ends
+well within the lease and is saved, so a stopped worker loses at most one
+step. Other records get their turn between two steps.
+
 **What gets queued?** A change invalidates the affected vectors in the
-same transaction. PostgreSQL keeps one pending job per document and
-model profile. Saving many pages together writes that job once per
-document and profile. Each page still has its own passages. The queue
-stores identifiers and scheduling state. Idle workers poll the queue
-without scanning documents.
+same transaction. PostgreSQL keeps one pending job per record and
+model profile, however often somebody saves. Tags, dates and a new prefix
+change no vector. Indexing survives a restart, because the queue is a table.
+A wakeup after commit only reduces the wait until the next poll. See
+[Decision 0007](0007-stateless-server.md#23-how-does-indexing-recover)
+for recovery rules.
 
 **Whose budget applies?** Each claim uses one enrolled writer, preferring
-one who can index files. The document's account pays for indexing, so
+one who can index files. The account that added the record pays for indexing,
+step by step, so
 trying another writer cannot resolve a quota refusal. Defer the job and
 pause that profile's worker even if more writes arrive. This can briefly
 delay other accounts on the same profile. Other profiles run independently.
 
 **What if access or content changes?** A new edit cancels the old claim.
-Before publishing, recheck live permissions and the document version,
-file identity and checksum, or field name. Lock the page before the final
+Before publishing, recheck live permissions, the version, and the title and
+text. Lock a page of a file before the final
 claim check because extracted text can change under the same checksum.
 [Lock the current claim through commit](0007-stateless-server.md#23-how-does-indexing-recover)
 so a late worker cannot publish after another takes over. If the selected
@@ -393,9 +431,9 @@ writer changes before completion, let the next writer check for missing
 inputs. Abandoned claims expire after a crash.
 
 **When is a backfill needed?** Enrollment and membership changes revisit
-affected spaces and linked documents. For example, joining a circle can
+affected spaces and their records. For example, joining a circle can
 grant write access to a document stored in another enrolled circle.
-A new model or change to the extractor or protected input policy can
+A new model or change to the extractor or to what a model may have can
 require a pass across enrolled spaces. Reuse current vectors. During a
 rolling upgrade, workers with a different input configuration wait for
 the current configuration to go idle before taking over the profile.
@@ -405,13 +443,13 @@ Otherwise competing workers could repeatedly cancel each other's jobs.
 
 **One grant lookup for keyword ranking.** PostgreSQL combines direct
 and active circle grants in one batch, keeps the strongest role for
-each document and applies the requesting agent's selection. Title,
-body, file and field matches share that result within one statement.
+each record and applies the requesting agent's selection. Title, text and
+page matches share that result within one statement.
 Filters can only narrow it. An empty set stops the search. The caller
 cannot supply the grant list or reuse it on a later request.
 
 Spelling checks use the same readable set before applying result filters.
-A word in a readable document outside the selected tags still counts
+A word in a readable text outside the selected tags still counts
 as correctly spelled. A word found only outside the agent's selection
 cannot suppress a correction or appear as a suggestion. `context.search`
 gives SQL users the same ranking.
@@ -428,59 +466,53 @@ can visit many index entries even when the agent can read very few
 documents. The [keyword benchmark](../../database/sql/benchmarks/keyword_ranking.sql)
 compares an owner with an agent restricted to selected shared documents.
 
-The database checks whether the agent has approval to search each
-protected file's text.
-Ordinary file matches require the file read scope.
-After ranking, row-level security (RLS) checks the selected document
-rows and ordinary files before returning metadata and excerpts.
-Protected file hits never include excerpts.
+After ranking, row-level security (RLS) checks the selected records again
+before returning metadata and excerpts.
 
 **Semantic search uses separate snapshots.** Readiness and scoring
-each resolve readable documents in batches. Access can change while the
-encoder runs, so scoring checks again after encoding. The document
-policies and the result access levels also use batch lookups. Each
+each resolve readable records in batches. Access can change while the
+encoder runs, so scoring checks again after encoding. The policies and the result access levels also use batch lookups. Each
 check uses the caller's live grants. The final preview
-read checks access and versions for the selected page. A smaller page
+read checks access and revisions for the selected page. A smaller page
 saves preview work but still requires ranking candidates.
 
 Selecting a search plan or filter grants no access. Helpers running
 with owner privileges (`SECURITY DEFINER`) must enforce their own access checks even when called
 directly.
 
-**Ordinary file text.** Each page stores its words and their stems in the
+**Text of files.** Each page stores its words and their stems in the
 configured languages. A GIN index over them finds the pages that contain
 every query word, usually without opening their text. For each current
-file, keep the first matching page and check its checksum and extractor.
+file, keep the first matching page.
 Imported OCR can supply text without a physical page number. Only winning
 files need excerpts.
 
-**Long texts.** PostgreSQL allows 1 MB for the words of one row, so the words of a document text are saved
-in [overlapping parts](../../database/sql/rules/11_search.sql). A record matches with all its parts together,
-and its best part decides the rank and the excerpt. Most texts have one part. So a text needs no limit on
-its length.
-
-**Limits.** A page vector holds at most 1 MB of distinct words. For a
-larger page, index as much of its start as fits. Quoted phrases match
+**Limits.** A long text has [parts](#213-how-a-long-text-is-cut), but one
+page of a file has a single row for its words. For a page with more than 1 MB
+of distinct words, index as much of its start as fits. Quoted phrases match
 within the first 16,383 words of a page. Single words match beyond that.
 
-**Index access.** PostgreSQL does not use the index under page RLS because
-the match operator is not leakproof. The lookup runs with owner privileges
-and only joins pages to files of documents the caller can read. It checks
-document and vault read scopes, live user and agent access, an active
-parent and a current, unprotected file. The caller builds excerpts under
-RLS.
+**Index access.** PostgreSQL does not use a word index under RLS, because the
+match operator is not leakproof. So the lookup runs with the rights of the
+owner, and keeps only records from the list of what the caller can find or
+read. The caller makes the excerpts under RLS.
 
 ## 3. Alternatives considered
 
 - **Separate searches by source** force callers to guess where a match lives
   and reconcile duplicate documents themselves.
-- **One vector for a file and its name** could let protected text change
-  the ranking of a name that an agent may discover.
-- **A second, smaller model for secret field names** did not help. On 240
-  synthetic queries over 254 names, the right field came first for 36% with
-  BGE-M3 and 30% to 38% with four small models. Many documents share a name
-  such as `pin`. Adding the document title gave 82% with BGE-M3 and 71% to
-  79% with the small ones, mostly on queries that name the document.
+- **One vector for a file and its name** would find a page by a name that says
+  nothing about it.
+- **A limit for the length of a text** was simple, and people met it with logs
+  and transcripts. The upgrade also had to refuse some texts.
+- **Cut the text itself into several rows or records** would need a rule for
+  how an edit, a version and a share apply to the pieces. Only derived data is
+  cut, and it can be made again at any time.
+- **The same pieces for words and meaning** would mean many more rows for
+  words, and a phrase longer than the small overlap could be cut.
+- **Index the words in the worker** would make saves of long texts faster, but
+  a new note would not be found at once, or not at all without a worker.
+
 - **A fixed preview on save** misses hits deep in the body. Selecting
   only the first matching block can also hide a better match later in
   the same document.
@@ -499,7 +531,7 @@ RLS.
 
 The keyword and semantic branches can observe different committed
 changes. Query text can reach the configured encoder, including
-a remote provider. Keep secrets out of queries and discoverable names.
+a remote provider. Keep secrets out of queries, titles and names.
 
 Rendering only the selected page saves work on off-page hits but adds
 a database round trip when previews are needed. In hybrid search,
@@ -508,13 +540,16 @@ page slower even if PostgreSQL renders fewer highlights. Measure response
 time across page sizes alongside database work.
 
 Passage maps trade storage and write time for less text to highlight.
-PostgreSQL builds them for existing long documents during migration,
-updates them when the indexed body prefix changes and rebuilds them
-when search languages change. Deleting the parent removes its map.
-The parent ID suffices for lookup because ranking already selected the
-documents. There is no separate full-text search across passage maps.
+PostgreSQL updates them when the start of the text changes and rebuilds them
+when search languages change. Deleting the record removes its map.
+The record ID suffices for lookup because ranking already selected the
+records. There is no separate full-text search across passage maps.
 
-The keyword statement holds document IDs and roles in memory. Its
+A save of a long text takes longer, because it also writes all words that
+changed. A few million characters take seconds. The statement timeout ends a
+save that takes too long, and nothing is changed.
+
+The keyword statement holds record IDs and roles in memory. Its
 memory use grows with the readable collection even for a short page.
 [Search timings](../operations/search.md#measure-search-latency) separate
 the grant lookup from encoding and scoring.
@@ -526,14 +561,14 @@ measured latency.
 Page words add storage and write cost. A language change rewrites them for
 every page but keeps the page embeddings.
 
-PostgreSQL stores long page text outside the table and ignores the cost
-of loading it, so a scan of every page looks cheaper than the index. The
-lookup [declares a read cost](../../database/sql/rules/11_search.sql)
+PostgreSQL stores long word lists outside the table and ignores the cost
+of loading them, so a scan of every page or part looks cheaper than the index.
+The lookup [declares a read cost](../../database/sql/rules/11_search.sql)
 to correct the estimate.
 
-The physical index covers the whole page table, including protected text.
+The physical indexes cover all texts and pages, including sensitive ones.
 PostgreSQL can build a bitmap and recheck rows outside the caller's
-readable set. Only authorized ordinary files can enter the results, but
+readable set. Only records that the caller may read can enter the results, but
 scan time can depend on matches in other accounts.
 
 When access rules change, verify that a caller can still find an allowed
@@ -542,8 +577,6 @@ and narrower scopes on a reused query plan. Count page reads and highlights
 to detect unnecessary work. Revisit the strategy if rare searches start
 reading unrelated pages.
 
-The [search migration](https://github.com/ownrun/myctx/blob/7ee2529d61399fd9d8463b369ec0640b461fa8ec/postgres/migrations/20261220000030_search_execution.up.sql)
-installs the attachment index and builds passage maps in one transaction.
-Both operations can block writes until commit. The
+The
 [preview benchmarks](../research/search-previews.md) measure the read
 savings and the additional work on edits.

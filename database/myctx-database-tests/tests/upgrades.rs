@@ -316,6 +316,60 @@ async fn silently(db: &TestDatabase, sql: &'static str) -> Result<()> {
     Ok(())
 }
 
+// Before, the words of a text were in its row.
+#[tokio::test]
+async fn the_words_of_a_long_text_move_to_parts_and_back() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect(&db.owner_url).await?;
+        let to_one_row = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20270101000001),
+            dry_run: false,
+            yes: true,
+        };
+        // How many parts have the first word, and how many the last one.
+        let found = "SELECT count(*), count(*) FILTER (WHERE terms @@ 'open'), count(*) FILTER (WHERE terms @@ 'lighthous')
+                     FROM context.record_words";
+        db.create_user("mom").await?;
+        owner
+            .execute(
+                "INSERT INTO context.records (kind, space, title) VALUES ('document', 'mom', 'Diary');
+                 INSERT INTO context.record_texts (record_id, body)
+                 SELECT id, 'Opening ' || repeat('quiet garden path ', 5000) || 'lighthouse' FROM context.records",
+            )
+            .await?;
+        let before: (i64, i64, i64) = sqlx::query_as(found).fetch_one(&owner).await?;
+        assert!(before.0 > 3 && (before.1, before.2) == (1, 1), "{before:?}");
+
+        cmd_revert(&owner, &to_one_row).await?;
+        let whole: bool = sqlx::query_scalar(
+            "SELECT search_tsv @@ 'open & lighthous & diari' FROM context.record_texts",
+        )
+        .fetch_one(&owner)
+        .await?;
+        assert!(whole, "the old column misses words");
+
+        cmd_migrate(&owner, &Default::default()).await?;
+        let after: (i64, i64, i64) = sqlx::query_as(found).fetch_one(&owner).await?;
+        assert_eq!(after, before);
+
+        // The old version cannot hold a longer text, so nothing changes.
+        silently(db, "UPDATE context.record_texts SET body = repeat('a', 250001)").await?;
+        let error = cmd_revert(&owner, &to_one_row)
+            .await
+            .err()
+            .context("reverted a text that is too long")?;
+        assert!(format!("{error:#}").contains("more than 250,000"), "{error:#}");
+        let kept: (i64, i64, i64) = sqlx::query_as(found).fetch_one(&owner).await?;
+        assert_eq!(kept, before);
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
 // Before, every file had its own copy: in the database, in a local folder or in an encrypted store.
 #[tokio::test]
 async fn files_with_the_same_contents_share_them_after_an_upgrade() -> Result<()> {

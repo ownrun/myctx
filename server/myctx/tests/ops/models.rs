@@ -68,12 +68,18 @@ async fn a_model_is_ready_when_it_has_all_that_it_may_have() -> Result<()> {
         sqlx::query(
             "INSERT INTO context.record_chunks
                (version_id, record_id, model, extractor, page_no, chunk_no, start_char, end_char, embedding)
-             SELECT v.id, v.record_id, m.model, p, p, 0, 0, 0, ARRAY[1, 0, 0]::real[]
+             SELECT v.id, v.record_id, m.model, p, p, 0, 0, 3 * p, ARRAY[1, 0, 0]::real[]
              FROM context.embedding_models m, context.record_versions v, generate_series(0, 1) p
              WHERE p = 0 OR v.kind = 'file'",
         )
         .execute(&db.admin)
         .await?;
+        // Each page has four letters and vectors for three of them, so it is not ready.
+        let partly = status()?;
+        assert!(partly.contains("covered=4/6 pending=2") && partly.contains("covered=2/3 pending=1"), "{partly}");
+        sqlx::query("UPDATE context.record_chunks SET end_char = 4 * page_no")
+            .execute(&db.admin)
+            .await?;
         let after = status()?;
         assert!(after.contains("covered=6/6 pending=0") && after.contains("covered=3/3 pending=0"), "{after}");
         manage(activate()).await?;

@@ -12,7 +12,7 @@ One Rust binary serves:
 - **MCP endpoint** ([`server/myctx-mcp/`](../server/myctx-mcp/)): stateless Streamable HTTP `/mcp` tools.
 - **File services** ([`server/myctx-files/`](../server/myctx-files/)): file storage, transfer limits and redemption of short-lived capabilities.
 
-Background work such as indexing and source syncs runs in [its own process](operations.md#background-jobs) from the same program, or inside the server if you ask for it. A daily clean-up deletes for good what people put in the trash. It is the only one of these that works as the database owner.
+Background work runs in [its own process](operations.md#background-jobs), the worker, from the same program, or inside the server if you ask for it. [What a save does itself and what the worker does later](#save-and-worker) is a fixed line: nobody waits for the worker to save, open or find something by its words. A daily clean-up deletes for good what people put in the trash. It is the only one of these that works as the database owner.
 
 PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the server:
 
@@ -113,6 +113,48 @@ The [console and MCP](using.md#find-a-source) share a coordinator for
 document search. The [search entry points](decisions/0006-search-execution.md#11-which-search-to-use)
 include separate paths for the Files library and live connectors.
 
+<a name="save-and-worker"></a>
+
+### 5.1 What a save does, and what the worker does later
+
+```mermaid
+flowchart LR
+    accTitle: From a save to a search result
+    accDescr: One transaction saves the record and its text, the words of its title, the words of its text in parts, and a job in the queue. From then on the record is found by its words. Later the worker takes the job from the queue, asks the encoder and saves vectors, and the record is found by meaning. The worker also reads text files that have no saved text yet. That saves the words of their pages and adds a job to the queue.
+    subgraph SAVE["The save, one transaction"]
+        R["Record, version, text"] --> T["Words of the title"]
+        R --> W["Words of the text,<br/>in parts"]
+        R --> J[("Queue:<br/>one job")]
+    end
+    subgraph WORKER["The worker, later"]
+        V["From the queue:<br/>vectors of the chunks"]
+        X["Without a queue:<br/>text out of text files"]
+    end
+    T --> K(["Found by words"])
+    W --> K
+    J --> V
+    V --> M(["Found by meaning"])
+    X --> K
+    X -->|adds a job| J
+```
+
+| | In the save | By the worker, from the queue | By the worker, on a timer |
+| --- | --- | --- | --- |
+| What | Everything for search by words, and the job for the worker | Vectors for [semantic search](#semantic-search), nothing else | Text out of files, syncs of sources, deleting of expired sessions, links and uploads |
+| When | At once. If it fails, nothing is saved | Seconds to minutes later, a long text in several steps | See [background jobs](operations.md#background-jobs) |
+| If no worker runs | Works | The queue grows, and search uses words only | New files are found by name and description only |
+
+- **The queue is a table in PostgreSQL**, so it survives a restart, and any worker can take the next job. It
+  holds IDs and times, never a text. [Decision 0007](decisions/0007-stateless-server.md#23-how-does-indexing-recover)
+  explains what happens if a worker stops in the middle.
+- **A text can have any length.** It stays whole. Only what is derived from it is cut: its words into long
+  parts that overlap, and its chunks for the model. [Decision 0006](decisions/0006-search-execution.md#213-how-a-long-text-is-cut)
+  shows how the pieces fit together, and [the steps of the worker](decisions/0006-search-execution.md#25-when-changes-become-searchable).
+
+<a name="keyword-search"></a>
+
+### 5.2 Search by words
+
 The [keyword query](../server/myctx-store/src/search_documents.sql) returns
 documents and files as results of their own. An assistant finds each record by title,
 prefix and tags, and by its text only if it may read it. [Decision 0006](decisions/0006-search-execution.md)
@@ -123,7 +165,7 @@ The [MCP handler](../server/myctx-mcp/src/tools/documents.rs) applies
 
 <a name="semantic-search"></a>
 
-### 5.1 Semantic search
+### 5.3 Semantic search
 
 The [coordinator](../server/myctx-store/src/documents.rs) uses keyword search
 alone when semantic search is off or the [query and filters](decisions/0006-search-execution.md#211-query-syntax-and-filters)
@@ -139,7 +181,7 @@ flowchart TD
     F -->|Yes| K
     F -->|No| S["Try semantic search"]
     Q -->|Hybrid| H["Run both searches in parallel"]
-    H --> R["Merge by document and fuse ranks"]
+    H --> R["Merge by record and fuse ranks"]
     K --> P["Apply the requested limit"]
     S --> P
     R --> P
@@ -151,24 +193,24 @@ before scoring. The [indexing lifecycle](decisions/0006-search-execution.md#25-w
 explains why a title can match before its vectors are ready.
 
 In hybrid mode both clients use the same [candidate limit](../server/myctx-store/src/documents.rs).
-The application combines document rankings by
+The application combines the two rankings by
 [reciprocal rank fusion](../server/myctx-store/src/embeddings/mod.rs).
 An exact normalized title gets an extra first-place contribution so it
 can lead even while indexing is pending. For the same file, a numbered
 keyword page takes precedence. A semantic hit can supply a missing page.
 
 See [why search stays in PostgreSQL](decisions/0004-search-architecture.md),
-[how attachment search chooses a plan](decisions/0006-search-execution.md#26-how-to-keep-execution-efficient),
+[how search stays fast](decisions/0006-search-execution.md#26-how-to-keep-execution-efficient),
 [semantic search setup](operations/search.md#optional-semantic-search)
 and the [search quality research](research/search-quality.md).
 
 <a name="where-data-lives"></a>
 
-### 5.2 Where data lives
+### 5.4 Where data lives
 
 [`database/sql/tables/`](../database/sql/tables/) shows the tables of each schema:
 
-- **`context`**: users, circles, [records](decisions/0019-standalone-files.md#27-tables) (documents and files) with their versions, extracted text, sharing, links and vectors, assistants with their approvals, and the change log.
+- **`context`**: users, circles, [records](decisions/0019-standalone-files.md#27-tables) (documents and files) with their versions, extracted text, sharing, links, the words and vectors for search, the queue of the worker, assistants with their approvals, and the change log.
 - **`mcp`**: identities, invites, sessions, auth audit.
 - **`ingest`**: sources, encrypted connector credentials, feed triage.
 - **Blob stores**: immutable contents, [shared by all files that have them](decisions/0015-shared-contents.md), on local disk (plaintext or [encrypted](operations/storage.md#operate-encrypted-local-blob-stores)) or in [encrypted S3](operations/storage.md#operate-encrypted-s3-blob-stores).
@@ -179,7 +221,7 @@ Uploads publish the blob first and commit the PostgreSQL reference second, so yo
 
 <a name="blob-encryption"></a>
 
-### 5.3 Blob encryption
+### 5.5 Blob encryption
 
 The standalone [blob engine](../server/myctx-blobs/src/) encrypts local and S3 payloads in one authenticated streaming format (`LCB2`), with per-blob data keys wrapped by generation keys held in hybrid post-quantum `age` envelopes. See [Decision 0003](decisions/0003-blob-encryption.md) and [Storage operations](operations/storage.md).
 

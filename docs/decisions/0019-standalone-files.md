@@ -333,6 +333,8 @@ flowchart LR
   prepared while the old one still answers searches. One model is active at a time, because distances
   of different models cannot be compared.
 - Long texts are cut like this already today. This stays, and becomes the same for every record. A result shows the page and the chunk that matched.
+- Words are cut in another way, into [long parts](0006-search-execution.md#213-how-a-long-text-is-cut). The save makes
+  them. The [worker](../architecture.md#save-and-worker) makes the chunks.
 - The tag `no-embed` and the choice whether files are read stay in force. In the upgrade a file gets the
   tag from its document.
 - Text that came with an import cannot be read again from the file. So it is the one exception: it stays

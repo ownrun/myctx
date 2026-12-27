@@ -51,9 +51,12 @@ For a new installation, follow [embeddings and semantic search](../setup.md#embe
 
 **What happens to your text**
 
-1. **Saving.** A save queues the document in PostgreSQL. The [worker](../operations.md#background-jobs) cuts it into overlapping passages, sends them to the encoder and stores one vector per passage. Files and their pages follow the same path.
-2. **Searching.** The encoder turns the query into one vector. PostgreSQL compares it with the stored vectors the caller may read and merges the result with keyword matches. A search makes at most one encoder request.
-3. **When the encoder fails.** The search returns keyword results, and the server [logs the reason](#follow-the-logs). Indexing retries a failed document after a minute.
+1. **Saving.** A save prepares search by words itself and puts one job in a queue in PostgreSQL. It never waits for the encoder.
+2. **Indexing.** The [worker](../operations.md#background-jobs) takes the job, cuts the text into overlapping passages, sends them to the encoder and stores one vector per passage. It does a long text in steps, and saves each step. So the start of a long text is found by meaning before its end, and other documents are not held up. Files and their pages follow the same path.
+3. **Searching.** The encoder turns the query into one vector. PostgreSQL compares it with the stored vectors the caller may read and merges the result with keyword matches. A search makes at most one encoder request.
+4. **When the encoder fails.** The search returns keyword results, and the server [logs the reason](#follow-the-logs). Indexing retries a failed document after a minute, from the last saved step.
+
+[Architecture](../architecture.md#save-and-worker) shows which work belongs to the save and which to the worker.
 
 <a name="choose-one-provider"></a>
 
@@ -87,7 +90,7 @@ myctx embeddings models add green
 myctx embeddings models status
 ```
 
-The first command adopts the existing model as active. The second starts indexing. A deployment using only named profiles starts with an indexing model and keyword search until activation. Check pending sources, failed worker passes and vector bytes. Bytes exclude indexes and table overhead. Coverage counts each eligible source once, regardless of passage count. Sensitive records count only for trusted local profiles. Moving to an ordinary encoder therefore removes their semantic matches. Verify the intended coverage before switching.
+The first command adopts the existing model as active. The second starts indexing. A deployment using only named profiles starts with an indexing model and keyword search until activation. Check pending sources, failed worker passes and vector bytes. Bytes exclude indexes and table overhead. Coverage counts each eligible source once, regardless of passage count. A long text counts when it has vectors to its end. Sensitive records count only for trusted local profiles. Moving to an ordinary encoder therefore removes their semantic matches. Verify the intended coverage before switching.
 
 ```sh
 myctx embeddings models activate green
@@ -173,7 +176,7 @@ WHERE c.record_id = r.id AND r.space = :'space';
 
 A separate worker checks for changes every 15 seconds and for new files every 30 seconds. With `serve --with-worker`, saving a document wakes it at once. When extraction saves new pages, it wakes the embedding job.
 
-PostgreSQL queues changes in the same transaction as the write. Repeated edits to one document or file share a job per model profile. Workers poll the queue to catch changes from other instances and direct SQL writes. If a worker stops, its claim expires and another worker can retry. Membership changes revisit affected spaces and linked documents. A new profile can trigger a backfill across enrolled spaces.
+PostgreSQL queues changes in the same transaction as the write. Repeated edits to one document or file share a job per model profile. Workers poll the queue to catch changes from other instances and direct SQL writes. If a worker stops, its claim expires and another worker goes on from the last saved step. Membership changes revisit affected spaces and linked documents. A new profile can trigger a backfill across enrolled spaces.
 
 Keep the provider settings, also whether an encoder is local, consistent across instances. When you change these settings with several servers, finish draining workers with the old settings so the new configuration can take over. A quota refusal delays the job and pauses that profile's worker. Check the document account and server budgets if indexing falls behind. A title match alone does not confirm that the encoder ran.
 
@@ -184,6 +187,14 @@ SELECT model, count(DISTINCT record_id) AS records, count(*) AS passages
 FROM context.record_chunks
 GROUP BY model
 ORDER BY model;
+```
+
+What waits in the queue. A row with a claim is being worked on, or its worker stopped before the time in `ready_at`:
+
+```sql
+SELECT profile, count(*) AS waiting, count(lease) AS claimed, min(ready_at) AS next
+FROM context.embedding_work
+GROUP BY profile;
 ```
 
 If a model is missing, check `SELECT to_regtype('public.vector');`, provider variables, enrollments, writer permissions, and [worker logs](#follow-the-logs). `doctor` does not call the encoder, but `myctx embeddings check` does. Test `fallback` with a paraphrase sharing no words or aliases with a document.

@@ -1,4 +1,5 @@
 //! Exercise the publication race without sleeping for a production lease.
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -220,6 +221,93 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
         local
     );
     assert_eq!(sent.iter().any(|text| text.contains("late page")), local);
+    Ok(())
+}
+
+/// A long text would outlast the claim of the worker. So each step is saved, and the next one goes on from there.
+pub async fn long_text(env: &StoreFixture) -> Result<()> {
+    const CHUNKS: usize = 130;
+    let db = &env.ephemeral_admin_pool;
+    enroll_embeddings(db, env.alice_id.as_uuid()).await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let backend = EmbeddingBackend::OpenAiCompatible {
+        endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
+        trusted_local: true,
+        model: "fixture".into(),
+        dimensions: 3,
+        token_file: None,
+    };
+    // Every chunk is different, and the last one has 1,600 characters too.
+    let body: String = (0..(CHUNKS * 1440 + 160) / 10)
+        .map(|n| format!("{n:09} "))
+        .collect();
+    let doc = env.add_document("Diary", &body).await?;
+
+    // For each request, its texts and how many chunks were saved before.
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new().route(
+        "/embeddings",
+        post({
+            let (requests, db) = (requests.clone(), db.clone());
+            move |Json(body): Json<Value>| async move {
+                let texts: Vec<String> =
+                    serde_json::from_value(body["input"].clone()).map_err(|e| e.to_string())?;
+                let saved: i64 = sqlx::query_scalar("SELECT count(*) FROM context.record_chunks")
+                    .fetch_one(&db)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let data: Vec<_> = (0..texts.len())
+                    .map(|index| json!({"index": index, "embedding": [1, 0, 0]}))
+                    .collect();
+                requests.lock().await.push((saved, texts));
+                Ok::<_, String>(Json(json!({ "data": data })))
+            }
+        }),
+    );
+    let (_shutdown, stop) = watch::channel(false);
+    let worker = run_indexer(
+        [("default".parse()?, backend)].into(),
+        env.pools.clone(),
+        stop,
+    );
+    let finished = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM context.record_chunks) AND NOT EXISTS (SELECT FROM context.embedding_work)",
+        )
+        .fetch_one(db)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        result = tokio::time::timeout(Duration::from_secs(60), finished) => {
+            result.context("the text was not finished")??;
+        }
+        () = worker => anyhow::bail!("indexer stopped early"),
+        result = axum::serve(listener, app).into_future() => {
+            result?;
+            anyhow::bail!("fixture encoder stopped")
+        }
+    }
+
+    let requests = requests.lock().await;
+    let saved: Vec<i64> = requests.iter().map(|(saved, _)| *saved).collect();
+    assert_eq!(saved, [[0; 8].as_slice(), &[64; 8], &[128]].concat());
+    let sent: HashSet<&String> = requests.iter().flat_map(|(_, texts)| texts).collect();
+    assert_eq!(sent.len(), CHUNKS, "a chunk was sent twice or not at all");
+    let chunks: Vec<(i32, i32, i32)> = sqlx::query_as(
+        "SELECT chunk_no, start_char, end_char FROM context.record_chunks WHERE record_id = $1 ORDER BY chunk_no",
+    )
+    .bind(doc)
+    .fetch_all(db)
+    .await?;
+    let expected: Vec<_> = (0..i32::try_from(CHUNKS)?)
+        .map(|n| (n, n * 1440, n * 1440 + 1600))
+        .collect();
+    assert_eq!(chunks, expected);
+    assert_eq!(body.len(), CHUNKS * 1440 + 160);
     Ok(())
 }
 

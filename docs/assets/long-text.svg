@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="560" viewBox="0 0 1100 560" role="img" aria-labelledby="title desc">
+  <title id="title">How a long text is cut for search</title>
+  <desc id="desc">The text stays whole in one row. For words, the save cuts it into long parts that overlap, and the first part also has the title and tags. A phrase at the border is whole in the second part. For excerpts, the save maps short blocks at the start of the text only. For meaning, the queued worker cuts many short chunks and saves their vectors in steps. In this picture two steps are saved and the third one waits.</desc>
+  <defs>
+    <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse">
+      <path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="#193563" stroke-width="1.5"/>
+    </pattern>
+    <style>
+      text { font: 17px Arial, Helvetica, sans-serif; fill: #193563 }
+      .label { font-size: 15px; font-weight: bold; letter-spacing: 1.6px }
+      .title { font-size: 21px; font-weight: bold }
+      .box { stroke: #193563; stroke-width: 2.5 }
+    </style>
+  </defs>
+  <rect width="1100" height="560" rx="18" fill="#faf6eb"/>
+
+  <!-- All rows share one scale: x from 250 to 1070 is the text from its start to its end. -->
+  <text class="title" x="30" y="66">The text</text>
+  <text x="30" y="90">one row, any length</text>
+  <rect class="box" x="250" y="46" width="820" height="46" rx="8" fill="#fffdf6"/>
+  <path d="M268 62H520 M268 76H470 M660 62H1050 M660 76H1010" stroke="#9faec5" stroke-width="3"/>
+  <rect x="534" y="54" width="112" height="30" rx="6" fill="#ffb451"/>
+  <text x="590" y="75" text-anchor="middle">silver lantern</text>
+  <path d="M534 92V448 M646 92V448" stroke="#ffb451" stroke-width="2" stroke-dasharray="4 6"/>
+
+  <path d="M30 118H1070" stroke="#9faec5" stroke-width="2"/>
+  <text class="label" x="30" y="146">MADE BY THE SAVE, IN THE SAME TRANSACTION</text>
+
+  <text class="title" x="30" y="194">Parts for words</text>
+  <text x="30" y="218">find every word</text>
+  <g class="box">
+    <rect x="250" y="166" width="350" height="34" rx="7" fill="#e1ecff"/>
+    <rect x="250" y="166" width="110" height="34" rx="7" fill="#a6c6fa"/>
+    <rect x="516" y="208" width="350" height="34" rx="7" fill="#e1ecff"/>
+    <rect x="782" y="166" width="288" height="34" rx="7" fill="#e1ecff"/>
+  </g>
+  <g fill="url(#hatch)">
+    <rect x="516" y="168" width="83" height="30"/>
+    <rect x="517" y="210" width="83" height="30"/>
+    <rect x="783" y="210" width="82" height="30"/>
+    <rect x="783" y="168" width="83" height="30"/>
+  </g>
+  <text x="305" y="189" text-anchor="middle">title, tags</text>
+  <text x="430" y="189" text-anchor="middle">part 1</text>
+  <text x="691" y="231" text-anchor="middle">part 2, whole phrase</text>
+  <text x="970" y="189" text-anchor="middle">part 3</text>
+
+  <text class="title" x="30" y="288">Map for excerpts</text>
+  <text x="30" y="312">narrows part 1</text>
+  <g class="box" fill="#e1ecff">
+    <rect x="250" y="272" width="70" height="34"/>
+    <rect x="320" y="272" width="70" height="34"/>
+    <rect x="390" y="272" width="70" height="34"/>
+    <rect x="460" y="272" width="70" height="34"/>
+    <rect x="530" y="272" width="70" height="34"/>
+  </g>
+  <text x="668" y="295">blocks at the start only</text>
+
+  <path d="M30 340H1070" stroke="#9faec5" stroke-width="2"/>
+  <text class="label" x="30" y="368">MADE LATER BY THE WORKER, FROM THE QUEUE</text>
+
+  <text class="title" x="30" y="418">Chunks for meaning</text>
+  <text x="30" y="442">one vector each</text>
+  <g class="box" fill="#ffedc8">
+    <rect x="250" y="392" width="62" height="24"/><rect x="304" y="420" width="62" height="24"/>
+    <rect x="358" y="392" width="62" height="24"/><rect x="412" y="420" width="62" height="24"/>
+    <rect x="466" y="392" width="62" height="24"/><rect x="520" y="420" width="62" height="24"/>
+    <rect x="574" y="392" width="62" height="24"/><rect x="628" y="420" width="62" height="24"/>
+    <rect x="682" y="392" width="62" height="24"/><rect x="736" y="420" width="62" height="24"/>
+  </g>
+  <g class="box" fill="#faf6eb" stroke-dasharray="6 5">
+    <rect x="790" y="392" width="62" height="24"/><rect x="844" y="420" width="62" height="24"/>
+    <rect x="898" y="392" width="62" height="24"/><rect x="952" y="420" width="62" height="24"/>
+    <rect x="1006" y="392" width="64" height="24"/>
+  </g>
+  <g fill="none" stroke="#193563" stroke-width="2.5">
+    <path d="M252 458V468H518V458 M524 458V468H788V458"/>
+    <path d="M794 458V468H1068V458" stroke-dasharray="6 5"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="385" y="490">step 1, saved</text>
+    <text x="656" y="490">step 2, saved</text>
+    <text x="931" y="490">step 3, next in the queue</text>
+  </g>
+  <g>
+    <rect x="30" y="514" width="26" height="20" fill="url(#hatch)" stroke="#193563" stroke-width="2"/>
+    <text x="66" y="530">overlap, longer than any search</text>
+    <rect x="370" y="514" width="26" height="20" rx="4" fill="#ffb451"/>
+    <text x="406" y="530">a phrase that somebody looks for</text>
+  </g>
+</svg>

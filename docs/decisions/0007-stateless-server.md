@@ -175,10 +175,12 @@ sequenceDiagram
 ```
 
 The [indexer](../../server/myctx-store/src/embeddings/index.rs) holds no
-database locks while the encoder runs. Before saving document, file or
-field vectors, it rechecks the source and the writer's access. PostgreSQL
+database locks while the encoder runs. It encodes a long text in
+[steps that end well within a lease](0006-search-execution.md#25-when-changes-become-searchable)
+and saves each one, so the next claim goes on from there. Before saving
+vectors, it rechecks the source and the writer's access. PostgreSQL
 then locks the job and verifies that the lease is still live for that
-writer, document and model. An expired or replaced claim fails even if
+writer, record and model. An expired or replaced claim fails even if
 the source is unchanged.
 
 The lock prevents another worker from claiming the job until the write

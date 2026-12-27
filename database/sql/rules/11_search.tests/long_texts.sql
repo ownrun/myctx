@@ -56,6 +56,10 @@ BEGIN
     OR (SELECT array_agg(id) FROM context.search('silver -remark')) IS DISTINCT FROM ARRAY[short] THEN
     RAISE EXCEPTION 'FAIL: phrases or exclusions look at one part only';
   END IF;
+  -- A typing error in a word that only a later part has.
+  IF NOT EXISTS (SELECT FROM context.search('lanternn') WHERE id = doc AND match_type = 'fuzzy') THEN
+    RAISE EXCEPTION 'FAIL: no spelling help for a later part';
+  END IF;
   -- One long text is one result.
   IF (SELECT count(*) FROM context.search('the silver')) <> 2 THEN RAISE EXCEPTION 'FAIL: a part became a result'; END IF;
 
@@ -93,6 +97,74 @@ BEGIN
   END IF;
   IF has_table_privilege(current_user, 'context.record_words', 'INSERT,UPDATE,DELETE') THEN
     RAISE EXCEPTION 'FAIL: a caller can write words';
+  END IF;
+END;
+$$;
+
+RESET ROLE;
+-- Around both borders of a part, no place cuts a phrase.
+DO $$
+DECLARE
+  missed text;
+BEGIN
+  PERFORM set_config('myctx.user_id', context.resolve_user_id('long_dad')::text, true);
+  SET LOCAL ROLE myctx_user;
+  PERFORM context.add_record('document', 'long_dad', 'Border ' || place,
+    rpad('', place, 'quiet garden path ') || ' silver lantern swings ' || repeat('quiet garden path ', 1000))
+  FROM (SELECT generate_series(22580, 22640, 6) UNION ALL SELECT generate_series(24760, 25020, 6)) p (place);
+  SELECT string_agg(r.title, ', ') INTO missed FROM context.records r
+  WHERE r.title LIKE 'Border %' AND r.id NOT IN (SELECT record_id FROM context.search_records('"silver lantern swings"', p_limit => 100));
+  IF missed IS NOT NULL OR (SELECT count(*) FROM context.record_words WHERE part_no = 2) < 55 THEN
+    RAISE EXCEPTION 'FAIL: a phrase was cut in: %', missed;
+  END IF;
+END;
+$$;
+
+RESET ROLE;
+-- An assistant finds a sensitive long text by its title only. No later part says anything about the text.
+DO $$
+DECLARE
+  mom uuid := context.resolve_user_id('long_mom');
+  doc uuid;
+  agent text;
+BEGIN
+  PERFORM set_config('myctx.user_id', mom::text, true);
+  SET LOCAL ROLE myctx_user;
+  doc := context.add_record('document', 'long_mom', 'Bank codes', repeat('quiet garden path ', 5000) || 'heron', p_sensitive => true);
+  PERFORM set_config('myctx.scopes', 'context:read', true);
+  SELECT id INTO agent FROM context.observe_agent(
+    '{"client_id":"app","issuer":"https://example.test","subject":"user"}', extract(epoch FROM now())::bigint + 600);
+  PERFORM set_config('myctx.scopes', 'console:full', true);
+  IF (SELECT count(*) FROM context.record_words WHERE record_id = doc) < 4
+    OR NOT EXISTS (SELECT FROM context.search('heron') WHERE id = doc)
+    OR NOT context.set_agent_access(agent, 0, false, 'read', 'read', '{}', '{}') THEN
+    RAISE EXCEPTION 'FAIL: the setup of the sensitive text';
+  END IF;
+  PERFORM set_config('myctx.agent_id', agent, true);
+  PERFORM set_config('myctx.scopes', 'context:read', true);
+  IF NOT EXISTS (SELECT FROM context.search('bank codes') WHERE id = doc AND snippet IS NULL)
+    OR EXISTS (SELECT FROM context.search('heron')) OR EXISTS (SELECT FROM context.search('"garden path"'))
+    OR EXISTS (SELECT FROM context.record_words WHERE record_id = doc)
+    OR context.later_match(doc, 'heron') IS NOT NULL
+    -- An excluded word would tell about the text if it took the record away.
+    OR NOT EXISTS (SELECT FROM context.search('bank -heron') WHERE id = doc) THEN
+    RAISE EXCEPTION 'FAIL: an assistant learns about a sensitive text from its parts';
+  END IF;
+  PERFORM set_config('myctx.agent_id', '', true);
+  PERFORM set_config('myctx.scopes', 'console:full', true);
+END;
+$$;
+
+RESET ROLE;
+-- Other languages reach every part.
+DO $$
+BEGIN
+  PERFORM set_config('myctx.user_id', context.resolve_user_id('long_dad')::text, true);
+  PERFORM context.add_record('document', 'long_dad', 'Haus', repeat('quiet garden path ', 3000) || 'Katzen');
+  IF EXISTS (SELECT FROM context.record_words WHERE terms @@ '''katz''') THEN RAISE EXCEPTION 'FAIL: setup'; END IF;
+  PERFORM context.search_set_languages('{german}');
+  IF NOT EXISTS (SELECT FROM context.record_words WHERE part_no > 1 AND terms @@ '''katz''') THEN
+    RAISE EXCEPTION 'FAIL: a later part kept the old languages';
   END IF;
 END;
 $$;

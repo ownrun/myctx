@@ -78,7 +78,10 @@ pub async fn a_long_text(env: &TestServer) -> Result<()> {
         .await?;
     let hit = &json_arr(&found, "documents")?[0];
     assert_eq!(hit["id"], id);
-    assert!(json_str(hit, "snippet")?.contains("**lighthouse**"), "{hit}");
+    assert!(
+        json_str(hit, "snippet")?.contains("**lighthouse**"),
+        "{hit}"
+    );
     let end = env
         .tool_ok(
             &jwt,
