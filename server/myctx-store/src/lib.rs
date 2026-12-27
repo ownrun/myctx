@@ -206,20 +206,21 @@ pub async fn set_sensitive(
     record_id: RecordUuid,
     expected_revision: i32,
     sensitive: bool,
-    also: &[RecordUuid],
+    also: &[(RecordUuid, i32)],
 ) -> Result<i32, AppError> {
     circles::require_document_owner(tx, record_id, "Only an owner can do this.", None).await?;
     // This also checks that they are attached.
-    let records: Vec<_> = sharing::with_attached(tx, record_id, expected_revision, also)
-        .await?
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
-    sqlx::query_scalar("SELECT context.set_sensitive($1, $2, $3, $4)")
+    let (ids, revisions): (Vec<_>, Vec<_>) =
+        sharing::with_attached(tx, record_id, expected_revision, also)
+            .await?
+            .into_iter()
+            .unzip();
+    sqlx::query_scalar("SELECT context.set_sensitive($1, $2, $3, $4, $5)")
         .bind(record_id.as_uuid())
         .bind(expected_revision)
         .bind(sensitive)
-        .bind(to_raw_uuids(&records))
+        .bind(to_raw_uuids(&ids))
+        .bind(revisions)
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)

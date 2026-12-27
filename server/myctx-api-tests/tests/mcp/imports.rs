@@ -83,7 +83,7 @@ pub async fn sync_after_deleting(env: &TestServer) -> Result<()> {
     assert_eq!(sync().await?, (0, 0));
 
     let path = format!("/api/content/records/{}", json_str(&document, "id")?);
-    let moved = json!({ "space": "family" });
+    let moved = json!({ "space": "family", "expected_revision": document["revision"] });
     alice
         .put_json(&format!("{path}/space"), moved, StatusCode::OK)
         .await?;
@@ -92,10 +92,15 @@ pub async fn sync_after_deleting(env: &TestServer) -> Result<()> {
     delete(&alice, &file).await?;
     assert_eq!(sync().await?, (0, 0));
     // Without the days in the trash too, until myctx gc has removed it.
+    let trash = alice.get_json("/api/trash").await?;
+    let deleted = json_arr(&trash, "entries")?
+        .iter()
+        .find(|entry| entry["id"] == document["id"])
+        .context("the document in the trash")?;
     alice
         .post_json(
             &format!("/api/trash/{}/delete-now", json_str(&document, "id")?),
-            json!({}),
+            json!({ "purge_at": deleted["purge_at"] }),
             StatusCode::OK,
         )
         .await?;
@@ -117,7 +122,7 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     alice
         .put_json(
             &format!("{path}/space"),
-            json!({ "space": "family" }),
+            json!({ "space": "family", "expected_revision": 1 }),
             StatusCode::OK,
         )
         .await?;

@@ -19,7 +19,7 @@ use super::dto::{
     ContentBulkArchiveRequest, ContentBulkArchiveResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationRequest, ContentDocumentMutationResponse, CreateDocumentLinkRequest,
     DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, SetSensitiveRequest,
-    VersionMutationRequest,
+    VersionMutationRequest, seen_by_caller,
 };
 use crate::ConsoleState;
 use crate::files::views::cannot_see_view;
@@ -135,7 +135,7 @@ async fn mutate_document_archive_state(
         document_id,
         req.expected_revision,
         archive,
-        req.also,
+        seen_by_caller(req.also),
     )
     .await
     .map_err(|e| e.into_app_error("Reload and try again."))?;
@@ -346,11 +346,12 @@ async fn put_record_sensitive(
         session.user_id,
         reason_or_default(req.reason.as_ref(), default_reason),
     );
+    let also = seen_by_caller(req.also);
     let revision = state
         .pools
         .with_user_tx(&ctx, move |tx| {
             Box::pin(async move {
-                set_sensitive(tx, id, req.expected_revision, req.sensitive, &req.also).await
+                set_sensitive(tx, id, req.expected_revision, req.sensitive, &also).await
             })
         })
         .await?;

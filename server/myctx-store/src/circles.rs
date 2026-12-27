@@ -130,8 +130,8 @@ pub struct LinkDocumentCircleParams {
 #[derive(Debug, Clone)]
 pub struct MoveDocumentSpaceParams {
     pub document_id: RecordUuid,
-    /// Attached files that move with the document.
-    pub also: Vec<RecordUuid>,
+    /// Attached files that move with the document, and their revisions.
+    pub also: Vec<(RecordUuid, i32)>,
     pub target_space: SpaceName,
     pub expected_revision: Option<i32>,
     pub confirm_share_sensitive: bool,

@@ -77,6 +77,8 @@ pub(super) fn merge_effective_people(
 pub(super) enum PendingAccessAction {
     ConfirmMoveSpace {
         space: SpaceName,
+        /// As the question shows it.
+        revision: i32,
         sensitive: bool,
     },
     ConfirmAddMember {

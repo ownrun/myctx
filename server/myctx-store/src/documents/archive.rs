@@ -154,7 +154,7 @@ pub async fn set_document_archived(
     document_id: RecordUuid,
     expected_revision: i32,
     archive: bool,
-    also: Vec<RecordUuid>,
+    also: Vec<(RecordUuid, i32)>,
 ) -> Result<DocumentArchiveStateResult, VersionedMutationError> {
     let (out, changed) = pools
         .with_user_tx(ctx, move |tx| {

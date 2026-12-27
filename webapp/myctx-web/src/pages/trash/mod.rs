@@ -1,7 +1,9 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::RecordKind;
-use myctx_wire::content::{OverdueTrashView, TrashEntryView, TrashItemRequest};
+use myctx_wire::content::{
+    DeleteNowRequest, OverdueTrashView, RestoreFromTrashRequest, TrashEntryView,
+};
 
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{Loaded, PageFrame};
@@ -37,12 +39,21 @@ pub fn TrashView(
             return;
         }
         busy.set(true);
-        let req = TrashItemRequest {
-            version_id: entry.version_id,
-        };
+        let version_id = entry.version_id;
         let call = api.with_value(|api| match action {
-            Action::Restore => api.restore_from_trash(entry.id, &req),
-            Action::DeleteNow => api.delete_now(entry.id, &req),
+            Action::Restore => {
+                api.restore_from_trash(entry.id, &RestoreFromTrashRequest { version_id })
+            }
+            Action::DeleteNow => {
+                let purge_at = entry.purge_at;
+                api.delete_now(
+                    entry.id,
+                    &DeleteNowRequest {
+                        version_id,
+                        purge_at,
+                    },
+                )
+            }
         });
         spawn_local(async move {
             let res = call.await;

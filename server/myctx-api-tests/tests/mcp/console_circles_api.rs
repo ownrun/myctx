@@ -875,7 +875,7 @@ async fn run_flow_15d_space_move(
     bob.expect_err(
         Method::PUT,
         &space_path,
-        Some(json!({ "space": CIRCLE_NAME, "confirm_share_sensitive": true })),
+        Some(json!({ "space": CIRCLE_NAME, "expected_revision": 2, "confirm_share_sensitive": true })),
         StatusCode::FORBIDDEN,
         "owner_access_required",
     )
@@ -885,7 +885,7 @@ async fn run_flow_15d_space_move(
         .expect_err(
             Method::PUT,
             &space_path,
-            Some(json!({ "space": CIRCLE_NAME })),
+            Some(json!({ "space": CIRCLE_NAME, "expected_revision": 2 })),
             StatusCode::CONFLICT,
             "sensitive_share_confirmation_required",
         )
@@ -897,6 +897,7 @@ async fn run_flow_15d_space_move(
             &space_path,
             json!({
                 "space": CIRCLE_NAME,
+                "expected_revision": 2,
                 "confirm_share_sensitive": true,
                 "reason": "move to flow15 circle"
             }),
@@ -920,7 +921,7 @@ async fn run_flow_15d_space_move(
         .expect_err(
             Method::PUT,
             &space_path,
-            Some(json!({ "space": "nonexistent-circle-xyz", "confirm_share_sensitive": true })),
+            Some(json!({ "space": "nonexistent-circle-xyz", "expected_revision": moved_revision, "confirm_share_sensitive": true })),
             StatusCode::FORBIDDEN,
             "space_access_denied",
         )
@@ -929,7 +930,7 @@ async fn run_flow_15d_space_move(
     let back_json = alice
         .put_json(
             &space_path,
-            json!({ "space": env.alice_role }),
+            json!({ "space": env.alice_role, "expected_revision": moved_revision }),
             StatusCode::OK,
         )
         .await?;
@@ -957,7 +958,7 @@ async fn run_flow_15d_space_move(
         .expect_err(
             Method::PUT,
             &space_path,
-            Some(json!({ "space": CIRCLE_NAME, "confirm_share_sensitive": true })),
+            Some(json!({ "space": CIRCLE_NAME, "expected_revision": back_revision + 1, "confirm_share_sensitive": true })),
             StatusCode::CONFLICT,
             "document_archived",
         )

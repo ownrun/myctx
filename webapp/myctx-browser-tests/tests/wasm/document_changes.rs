@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use super::document_access::{
-    CODES, DOC, POLICY, attached, files, insurance, open_document, serve_document,
+    CODES, DOC, POLICY, also, attached, files, insurance, open_document, serve_document,
 };
 
 const VERSION_TEXTS: [&str; 3] = ["The first text.", "The second text.", "The current text."];
@@ -175,7 +175,7 @@ async fn deleting_a_document_names_what_else_would_be_lost() -> Result<()> {
         .wait_for()
         .await?;
     page.wait_for_url(|url| !url.as_str().contains(DOC)).await?;
-    assert_eq!(deleted.lock().await[0]["also"], json!([CODES]));
+    assert_eq!(deleted.lock().await[0]["also"], also(CODES));
     page.close().await
 }
 
@@ -210,7 +210,7 @@ async fn archiving_offers_the_files() -> Result<()> {
         .click()
         .await?;
     page.get_by_text("Document archived.").wait_for().await?;
-    assert_eq!(archived.lock().await[0]["also"], json!([POLICY]));
+    assert_eq!(archived.lock().await[0]["also"], also(POLICY));
     page.close().await
 }
 
@@ -593,7 +593,8 @@ async fn a_refused_change_loads_the_document_again() -> Result<()> {
     doc.body = "Somebody else changed this.".to_string();
     serve_document(&page, &doc).await?;
     page.route(format!("**/api/content/records/{DOC}/delete"), |_| async {
-        RouteAction::json_status(409, api_error("This document was changed."))
+        let message = "It was changed or removed in the meantime. Reload it and try again.";
+        RouteAction::json_status(409, api_error_with_code(message, "version_conflict"))
     })
     .await?;
     button(&page, "Delete document").click().await?;
@@ -601,7 +602,7 @@ async fn a_refused_change_loads_the_document_again() -> Result<()> {
         .get_by_role("button", Some(NameMatch::exact("Delete")))
         .click()
         .await?;
-    page.get_by_text("This document was changed.")
+    page.get_by_text("It was changed or removed in the meantime.")
         .wait_for()
         .await?;
     page.get_by_text("Somebody else changed this.")
@@ -686,7 +687,7 @@ async fn somebody_who_loses_the_right_to_write_can_copy_the_text_and_leave() -> 
     open_document(&env, &page, &doc, "reader").await?;
     doc.my_access = AclRole::Read;
     let refusal = "You only have read access and cannot edit it.";
-    refuse_saves(&page, 403, "write_access_required", refusal, doc).await?;
+    refuse_saves(&page, 403, "write_access_denied", refusal, doc).await?;
     page.locator(".reader-mode-toggle").click().await?;
     page.get_by_label("Document Markdown body")
         .fill("A new sentence.")

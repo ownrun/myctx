@@ -17,7 +17,7 @@ use myctx_store::files::{FileRow, RecordName};
 use myctx_types::FileStorageKind;
 
 use self::dto::{ContentFileView, RecordRef};
-pub use self::dto::{document_circle_view, document_member_view};
+pub use self::dto::{document_circle_view, document_member_view, seen_by_caller};
 use self::parsing::classify_preview_kind;
 use crate::ConsoleState;
 use crate::http::{ConsoleRouter, limited};

@@ -1,5 +1,6 @@
 //! Deleted records and versions, which only their owners reach in the console.
 use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
@@ -74,7 +75,7 @@ pub async fn delete(
     id: RecordUuid,
     expected_revision: i32,
     days: u16,
-    also: &[RecordUuid],
+    also: &[(RecordUuid, i32)],
 ) -> Result<Timestamp, AppError> {
     require_document_owner(tx, id, "Only an owner can delete it.", None).await?;
     let records = with_attached(tx, id, expected_revision, also).await?;
@@ -158,18 +159,21 @@ pub async fn restore(
     Ok(revision)
 }
 
-/// Delete a record or version in the trash for good. The contents go with the next `myctx gc`.
+/// Delete a record or version in the trash for good, if it has been there since the caller saw it with this
+/// `purge_at`. The contents go with the next `myctx gc`.
 pub async fn delete_now(
     pools: &DbPools,
     ctx: &TxContext,
     id: RecordUuid,
     version: Option<VersionUuid>,
+    purge_at: Timestamp,
 ) -> Result<(), AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                sqlx::query("SELECT context.delete_now($1, $2)")
+                sqlx::query("SELECT context.delete_now($1, $2, $3)")
                     .bind(id.as_uuid())
+                    .bind(purge_at.to_sqlx())
                     .bind(version.map(VersionUuid::into_uuid))
                     .execute(&mut **tx)
                     .await

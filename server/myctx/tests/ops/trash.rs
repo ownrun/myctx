@@ -121,7 +121,9 @@ async fn gc_removes_what_is_overdue_and_then_its_contents() -> Result<()> {
 
         // As a service, it runs at once, waits for the next day and stops when asked.
         let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
-        sqlx::query("SELECT context.delete_now($1)")
+        sqlx::query(
+            "SELECT context.delete_now(record_id, purge_at) FROM context.my_trash() WHERE record_id = $1",
+        )
             .bind(waiting)
             .execute(&mut *tx)
             .await?;

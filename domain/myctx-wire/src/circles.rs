@@ -3,7 +3,7 @@ pub use myctx_types::{AclRole, CircleAccess};
 use myctx_types::{AuditReason, CircleName, RecordUuid, ShortDescription, SpaceName, Username};
 use serde::{Deserialize, Serialize};
 
-use crate::content::RecordRef;
+use crate::content::{AttachedRecordChange, RecordRef};
 use crate::{
     DocumentCircleView, DocumentMemberView, deserialize_opt_blank_as_none,
     deserialize_opt_query_bool,
@@ -162,9 +162,10 @@ pub struct DocumentAclMutationResponse {
 #[serde(deny_unknown_fields)]
 pub struct MoveDocumentSpaceRequest {
     pub space: SpaceName,
+    pub expected_revision: i32,
     /// Attached files that move with the document.
     #[serde(default)]
-    pub also: Vec<RecordUuid>,
+    pub also: Vec<AttachedRecordChange>,
     #[serde(default)]
     pub confirm_share_sensitive: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]

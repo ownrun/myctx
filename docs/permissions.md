@@ -296,7 +296,7 @@ The **Assistant needs** column is about ordinary records. **Edit** there means t
 | Set a key reserved for mail or Paperless imports, or remove it | Owner of that source to set, `write` to remove | Edit. An approval does not count | Trigger. Removing by row rule |
 | Change an earlier version | Nobody | - | No right in the database |
 
-A save, a replacement, a restored version, a change of the sensitive mark and a deletion are refused if the record changed since you read it. PostgreSQL checks this. For archiving, restoring and moving by ID only the server checks it. Saving again under your own `external_key`, archiving several records at once and moving in the console skip this check.
+A save, a replacement, a restored version, a change of the sensitive mark and a deletion are refused if the record changed since you read it. PostgreSQL checks this. For archiving, restoring and moving by ID only the server checks it. In the console, it counts for the document and for each file that you tick. Saving again under your own `external_key` and archiving several records at once skip this check.
 
 Only documents can have an `external_key`. Other people do not see one you set. In a circle there is one exception: if a member saves under the same key and can read your document, the save is refused and the answer names your document. A key stops working when the document leaves the space. Keys from mail and Paperless imports are different: everyone who can find the document sees them, and anyone with `write` can remove them. See [document keys](decisions/0008-document-keys.md).
 
@@ -428,6 +428,7 @@ Only owners can delete, only in the console, and only what they can see. A funct
 | Nobody restores or opens it after that, also if it is still in the database. | Function |
 | Its approvals and open upload and download links end at once. Restoring does not bring them back. | Function and trigger |
 | An earlier version can be deleted alone. The current one cannot. | Function |
+| **Delete now** is refused if somebody restored it and deleted it again after you opened the page. | Function |
 | How many days it stays is fixed when it is deleted. | Function. The number comes from the server's settings |
 | Only the database owner removes something for good. The daily [`myctx gc`](operations.md#background-jobs) does it, also after **Delete now**. | Grant |
 | Afterwards one log entry stays, with the title, for the people who were its owners. | Row rule |

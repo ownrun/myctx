@@ -15,12 +15,12 @@ use myctx_wire::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleView, LinkDocumentCircleRequest,
     MoveDocumentSpaceRequest, OptionalReasonRequest, SetCircleAccessRequest, SetRoleRequest,
 };
-use myctx_wire::content::{ContentDocumentDetailResponse, RecordRef, UnsharedFilesQuery};
+use myctx_wire::content::{AttachedRecordView, ContentDocumentDetailResponse, UnsharedFilesQuery};
 
 use self::assistants::AssistantAccess;
 use self::model::{PendingAccessAction, merge_effective_people};
 use self::offer::ShareTarget;
-pub(crate) use self::offer::{AlsoFiles, SharingOffer, SharingOfferDialog};
+pub(crate) use self::offer::{AlsoFiles, SharingOffer, SharingOfferDialog, as_shown};
 pub(crate) use self::sensitive::{SensitiveChange, SensitiveDialog};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{ConsoleRoute, FlashMessage};
@@ -60,7 +60,7 @@ pub fn AccessPanel(
     let (pending_action, set_pending_action) = signal(Option::<PendingAccessAction>::None);
     let offer = RwSignal::new(Option::<SharingOffer>::None);
     // The files that move with the document.
-    let also = RwSignal::new(Vec::<RecordRef>::new());
+    let also = RwSignal::new(Vec::<AttachedRecordView>::new());
     let noun = move || doc.with(|d| d.kind.as_str());
 
     // After a document is no longer shared, ask about the files that the other side still sees.
@@ -176,7 +176,7 @@ pub fn AccessPanel(
             .collect::<Vec<_>>()
     });
 
-    let execute_move_space = move |sp: SpaceName, confirm_share_sensitive: bool| {
+    let execute_move_space = move |sp: SpaceName, revision: i32, confirm_share_sensitive: bool| {
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -187,12 +187,9 @@ pub fn AccessPanel(
         let sp_retry = sp.clone();
         let req = MoveDocumentSpaceRequest {
             space: sp,
+            expected_revision: revision,
             confirm_share_sensitive: confirm_share_sensitive.then_some(true),
-            also: also
-                .get_untracked()
-                .into_iter()
-                .map(|file| file.id)
-                .collect(),
+            also: as_shown(also),
             reason: None,
         };
         set_busy.set(true);
@@ -222,6 +219,7 @@ pub fn AccessPanel(
                         let _ = set_pending_action.try_set(Some(
                             PendingAccessAction::ConfirmMoveSpace {
                                 space: sp_retry,
+                                revision,
                                 sensitive: true,
                             },
                         ));
@@ -257,11 +255,12 @@ pub fn AccessPanel(
         if sensitive || !doc_now.files.is_empty() {
             set_pending_action.set(Some(PendingAccessAction::ConfirmMoveSpace {
                 space: sp,
+                revision: doc_now.revision,
                 sensitive,
             }));
         } else {
             also.set(Vec::new());
-            execute_move_space(sp, false);
+            execute_move_space(sp, doc_now.revision, false);
         }
     };
 
@@ -482,9 +481,14 @@ pub fn AccessPanel(
             return;
         };
         match action {
-            PendingAccessAction::ConfirmMoveSpace { space, sensitive } => {
-                let sensitive = sensitive || also.with(|files| files.iter().any(|f| f.sensitive));
-                execute_move_space(space, sensitive);
+            PendingAccessAction::ConfirmMoveSpace {
+                space,
+                revision,
+                sensitive,
+            } => {
+                let sensitive =
+                    sensitive || also.with(|files| files.iter().any(|f| f.record.sensitive));
+                execute_move_space(space, revision, sensitive);
             }
             PendingAccessAction::ConfirmAddMember {
                 member,
@@ -590,7 +594,9 @@ pub fn AccessPanel(
 
     let confirm_modal_spec = Signal::derive(move || {
         pending_action.get().map(|act| match act {
-            PendingAccessAction::ConfirmMoveSpace { space, sensitive } => {
+            PendingAccessAction::ConfirmMoveSpace {
+                space, sensitive, ..
+            } => {
                 let own = current_user_store.with_value(|me| space.as_str() == me.as_str());
                 ConfirmDialogSpec {
                     title: format!(

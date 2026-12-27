@@ -353,7 +353,7 @@ pub async fn moving_a_sensitive_document(
         .expect_err(
             Method::PUT,
             &space,
-            Some(json!({ "space": "family" })),
+            Some(json!({ "space": "family", "expected_revision": 1 })),
             StatusCode::CONFLICT,
             "sensitive_share_confirmation_required",
         )
@@ -361,7 +361,7 @@ pub async fn moving_a_sensitive_document(
     let moved = alice
         .put_json(
             &space,
-            json!({ "space": "family", "confirm_share_sensitive": true }),
+            json!({ "space": "family", "expected_revision": 1, "confirm_share_sensitive": true }),
             StatusCode::OK,
         )
         .await?;

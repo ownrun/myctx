@@ -55,43 +55,46 @@ pub(crate) async fn check_assistant(
     ))
 }
 
-/// A document and the attached files that should change with it, in the order of the locks and with their
-/// revisions. The caller must own the files.
+/// A document and the attached files that should change with it, in the order of the locks and with the
+/// revisions that the caller saw. The caller must own the files.
 pub(crate) async fn with_attached<R: From<i32>>(
     tx: &mut Transaction<'_, Postgres>,
     document: RecordUuid,
     revision: R,
-    files: &[RecordUuid],
+    files: &[(RecordUuid, i32)],
 ) -> Result<Vec<(RecordUuid, R)>, AppError> {
     if files.is_empty() {
         return Ok(vec![(document, revision)]);
     }
-    let mut found = sqlx::query(
-        "SELECT r.id, r.revision FROM context.records r
+    let (ids, _): (Vec<_>, Vec<_>) = files.iter().copied().unzip();
+    let found = sqlx::query(
+        "SELECT r.id FROM context.records r
          WHERE r.id = ANY($2) AND context.my_record_access(r.id) = 3 AND EXISTS (
            SELECT FROM context.record_links l
            WHERE l.from_id = $1 AND l.to_id = r.id AND l.relation IN ('attachment', 'secret_fields'))",
     )
     .bind(document.as_uuid())
-    .bind(to_raw_uuids(files))
+    .bind(to_raw_uuids(&ids))
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
-    .into_iter()
-    .map(|row| Ok((row.entity_uuid("id")?, R::from(row.get("revision")))))
-    .collect::<Result<Vec<_>, AppError>>()?;
-    if files
-        .iter()
-        .any(|id| found.iter().all(|(known, _)| known != id))
-    {
+    .iter()
+    .map(|row| row.entity_uuid("id"))
+    .collect::<Result<Vec<RecordUuid>, _>>()?;
+    if ids.iter().any(|id| !found.contains(id)) {
         return Err(AppError::tool(
             ErrorCode::InvalidInput,
             "Only attached files that you own can change together with the document.",
         ));
     }
-    found.push((document, revision));
-    found.sort_unstable_by_key(|(id, _)| *id);
-    Ok(found)
+    let mut records: Vec<_> = files
+        .iter()
+        .map(|&(id, seen)| (id, R::from(seen)))
+        .chain([(document, revision)])
+        .collect();
+    records.sort_unstable_by_key(|(id, _)| *id);
+    records.dedup_by_key(|(id, _)| *id);
+    Ok(records)
 }
 
 /// An attached file that the caller can share.
@@ -142,6 +145,7 @@ pub(crate) async fn files_to_share(
 pub struct AttachedRecord {
     pub record: RecordName,
     pub kind: RecordKind,
+    pub revision: i32,
     pub archived: bool,
     /// The titles of the other documents it is attached to, as far as the caller can see them.
     pub also_on: Vec<String>,
@@ -155,7 +159,7 @@ pub async fn own_attached(
     document: RecordUuid,
 ) -> Result<Vec<AttachedRecord>, AppError> {
     sqlx::query(
-        "SELECT r.id, r.kind, r.title, r.sensitive, r.archived_at IS NOT NULL AS archived,
+        "SELECT r.id, r.kind, r.title, r.sensitive, r.revision, r.archived_at IS NOT NULL AS archived,
                 ARRAY(SELECT d.title::text FROM context.record_links o JOIN context.records d ON d.id = o.from_id
                       WHERE o.to_id = r.id AND o.relation = 'attachment' AND d.id <> $1
                       ORDER BY lower(d.title), d.id) AS also_on,
@@ -183,6 +187,7 @@ pub async fn own_attached(
                 sensitive: row.get("sensitive"),
             },
             kind: row.validated("kind")?,
+            revision: row.get("revision"),
             archived: row.get("archived"),
             also_on: row.get("also_on"),
             shared_with: row.get("shared_with"),

@@ -5,7 +5,7 @@ use myctx_test_support::fixtures::{TestServer, WebClient, json_arr, json_str};
 use myctx_types::{ApprovalTime, RecordKind, RecordUuid};
 use serde_json::{Value, json};
 
-use crate::trash::{add, add_scan};
+use crate::trash::{add, add_scan, seen};
 
 fn path(id: RecordUuid) -> String {
     format!("/api/content/records/{id}")
@@ -236,8 +236,8 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     assert_eq!(
         own[2],
         json!({
-            "id": shown, "title": "c-shown.txt", "sensitive": false, "kind": "file", "archived": false,
-            "also_on": ["Claims"], "shared_with": [env.bob_role]
+            "id": shown, "title": "c-shown.txt", "sensitive": false, "kind": "file", "revision": 1,
+            "archived": false, "also_on": ["Claims"], "shared_with": [env.bob_role]
         })
     );
     assert_eq!(bob.get_json(&attached).await?, json!([]));
@@ -377,15 +377,73 @@ pub async fn changes_with_files(env: &TestServer) -> Result<()> {
     let get = async |id: RecordUuid| record(&alice, id).await;
 
     let space = format!("{}/space", path(document));
-    let wrong = json!({ "space": "family", "also": [other] });
+    let wrong = json!({ "space": "family", "expected_revision": 1, "also": [seen(other, 1)] });
     alice
         .put_status(&space, wrong, StatusCode::BAD_REQUEST)
         .await?;
     assert_eq!(get(document).await?["space"], env.alice_space);
+
+    // What the person saw must still be there, for the document and for each file.
+    let shown = alice
+        .get_json(&format!("{}/attached", path(document)))
+        .await?;
+    let shown: Vec<_> = shown
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|file| (file["title"].clone(), file["revision"].clone()))
+        .collect();
+    assert_eq!(
+        shown,
+        [(json!("photo.txt"), json!(1)), (json!("title.txt"), json!(1))]
+    );
+    let newer = json!({
+        "replace_file_id": title, "expected_revision": 1, "filename": "title.txt",
+        "content_text": "The new owner", "reason": "test"
+    });
+    env.tool_ok(&env.alice_jwt()?, "upload_file", newer).await?;
+    let old = |file: Value| json!({ "expected_revision": 1, "also": [file] });
+    let with = |mut body: Value, key: &str, value: Value| {
+        body[key] = value;
+        body
+    };
+    for (method, action, body) in [
+        (Method::POST, "archive", old(seen(title, 1))),
+        (Method::POST, "delete", old(seen(title, 1))),
+        (
+            Method::PUT,
+            "sensitive",
+            with(old(seen(title, 1)), "sensitive", json!(true)),
+        ),
+        (
+            Method::PUT,
+            "space",
+            with(old(seen(title, 1)), "space", json!("family")),
+        ),
+        (
+            Method::PUT,
+            "space",
+            json!({ "expected_revision": 7, "space": "family" }),
+        ),
+    ] {
+        let path = format!("{}/{action}", path(document));
+        alice
+            .expect_err(
+                method,
+                &path,
+                Some(body),
+                StatusCode::CONFLICT,
+                "version_conflict",
+            )
+            .await?;
+    }
+    let kept = get(document).await?;
+    assert_eq!(kept["revision"], 1, "{kept}");
+    assert!(kept["archived_at"].is_null(), "{kept}");
     let moved = alice
         .put_json(
             &space,
-            json!({ "space": "family", "also": [title] }),
+            json!({ "space": "family", "expected_revision": 1, "also": [seen(title, 2)] }),
             StatusCode::OK,
         )
         .await?;
@@ -395,7 +453,8 @@ pub async fn changes_with_files(env: &TestServer) -> Result<()> {
     assert_eq!(get(photo).await?["space"], env.alice_space);
     // Bob can write in the circle now, but he owns neither of them.
     let revision = moved["revision"].clone();
-    let also = json!({ "expected_revision": revision, "also": [title] });
+    let now = get(title).await?["revision"].clone();
+    let also = json!({ "expected_revision": revision, "also": [seen(title, now)] });
     bob.post_status(
         &format!("{}/archive", path(document)),
         also.clone(),
@@ -408,17 +467,22 @@ pub async fn changes_with_files(env: &TestServer) -> Result<()> {
         .await?;
     assert!(get(title).await?["archived_at"].is_string());
     assert!(get(photo).await?["archived_at"].is_null());
+    let now = get(title).await?["revision"].clone();
     let restored = alice
         .post_json(
             &format!("{}/restore", path(document)),
-            json!({ "expected_revision": archived["revision"], "also": [title] }),
+            json!({ "expected_revision": archived["revision"], "also": [seen(title, now)] }),
             StatusCode::OK,
         )
         .await?;
     assert!(get(title).await?["archived_at"].is_null());
 
     // An archived document still shows the files that went with it. If they stay behind, the assistant hears it.
-    let change = json!({ "expected_revision": restored["revision"], "also": [title, photo] });
+    let mut also = Vec::new();
+    for id in [title, photo] {
+        also.push(seen(id, get(id).await?["revision"].clone()));
+    }
+    let change = json!({ "expected_revision": restored["revision"], "also": also });
     let archived = alice
         .post_json(
             &format!("{}/archive", path(document)),
@@ -445,7 +509,7 @@ pub async fn changes_with_files(env: &TestServer) -> Result<()> {
     }
 
     // A document can have thousands of files, and the request names all of them.
-    let many: Vec<_> = std::iter::repeat_with(RecordUuid::now_v7)
+    let many: Vec<_> = std::iter::repeat_with(|| seen(RecordUuid::now_v7(), 1))
         .take(3000)
         .collect();
     for (method, action) in [
@@ -478,10 +542,11 @@ pub async fn changes_with_files(env: &TestServer) -> Result<()> {
             .await?;
     }
 
+    let photo_seen = seen(photo, get(photo).await?["revision"].clone());
     alice
         .put_json(
             &format!("{}/sensitive", path(document)),
-            json!({ "expected_revision": restored["revision"], "sensitive": true, "also": [photo] }),
+            json!({ "expected_revision": restored["revision"], "sensitive": true, "also": [photo_seen] }),
             StatusCode::OK,
         )
         .await?;

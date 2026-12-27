@@ -146,7 +146,8 @@ flowchart LR
   then. The change log leaves out some texts, because the document moved between spaces. The upgrade
   does not guess them, so these versions are missing in the history, as today.
 - Each change of a record, also one that makes no version, counts up its `revision`. A save names the
-  revision it is based on, so two people cannot overwrite each other, as today.
+  revision it is based on, so two people cannot overwrite each other, as today. A question in the console
+  names the revisions of the document and of each ticked file, so it changes only what the person saw.
 
 ### 2.3 Sensitive records
 
@@ -225,7 +226,8 @@ stateDiagram-v2
   those of the owner.
 - Approvals and open questions end at once, and a restore does not bring them back.
 - Deleting a document offers to delete its files. They are not preselected.
-- **Delete now** skips the days. From then on nobody can open or restore the record.
+- **Delete now** skips the days. From then on nobody can open or restore the record. It names the day that
+  the person saw, so it does not hit a record that was restored and deleted again in the meantime.
 - The day on which a record goes is saved when it is deleted. A later change of the setting does not
   bring back what was already gone.
 - The current version cannot be deleted alone, only an earlier one or the whole record.

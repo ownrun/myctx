@@ -352,13 +352,21 @@ pub struct UpdateContentDocumentRequest {
     pub reason: Option<AuditReason>,
 }
 
+/// An attached file that changes with its document, with the revision that the person saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachedRecordChange {
+    pub id: RecordUuid,
+    pub expected_revision: i32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContentDocumentMutationRequest {
     pub expected_revision: i32,
     /// Attached files that archiving or restoring a document takes along.
     #[serde(default)]
-    pub also: Vec<RecordUuid>,
+    pub also: Vec<AttachedRecordChange>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }
@@ -525,7 +533,7 @@ pub struct SetSensitiveRequest {
     pub sensitive: bool,
     /// Attached files that change with the document.
     #[serde(default)]
-    pub also: Vec<RecordUuid>,
+    pub also: Vec<AttachedRecordChange>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }
@@ -557,6 +565,7 @@ pub struct AttachedRecordView {
     #[serde(flatten)]
     pub record: RecordRef,
     pub kind: RecordKind,
+    pub revision: i32,
     pub archived: bool,
     /// The titles of the other documents that it is on and that the person can see.
     pub also_on: Vec<String>,
@@ -602,7 +611,7 @@ pub struct DeleteRecordRequest {
     pub expected_revision: i32,
     /// Attached files that go to the trash with the document.
     #[serde(default)]
-    pub also: Vec<RecordUuid>,
+    pub also: Vec<AttachedRecordChange>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }
@@ -642,11 +651,21 @@ pub struct TrashResponse {
     pub overdue: OverdueTrashView,
 }
 
-/// Restore or delete for good. Without a version, the whole record.
+/// Without a version, the whole record.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct TrashItemRequest {
+pub struct RestoreFromTrashRequest {
     pub version_id: Option<VersionUuid>,
+}
+
+/// Delete for good what the person saw in the trash. Without a version, the whole record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteNowRequest {
+    #[serde(default)]
+    pub version_id: Option<VersionUuid>,
+    /// As in the list. It differs if somebody restored it and deleted it again in the meantime.
+    pub purge_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

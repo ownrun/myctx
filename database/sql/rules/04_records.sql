@@ -519,9 +519,11 @@ BEGIN
 END;
 $$;
 
--- Make a record sensitive or ordinary, and others with it. p_revision is the one of p_id. Returns its new revision.
+-- Make a record sensitive or ordinary, and others with it. The revisions are those that the caller saw. Returns
+-- the new revision of p_id.
 CREATE FUNCTION context.set_sensitive(
-  p_id uuid, p_revision integer, p_sensitive boolean, p_also uuid[] DEFAULT '{}'
+  p_id uuid, p_revision integer, p_sensitive boolean, p_also uuid[] DEFAULT '{}',
+  p_also_revisions integer[] DEFAULT '{}'
 ) RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -532,8 +534,10 @@ BEGIN
   IF NOT context.is_console() OR EXISTS (SELECT FROM unnest(ids) x (id) WHERE context.my_record_access(x.id) < 3) THEN
     RAISE EXCEPTION 'Only an owner in the console can make a record sensitive or ordinary' USING ERRCODE = '42501';
   END IF;
-  SELECT revision INTO now_at FROM context.records WHERE id = p_id;
-  IF now_at IS DISTINCT FROM p_revision THEN
+  IF EXISTS (
+    SELECT FROM unnest(ids, p_also_revisions || p_revision) x (id, seen) LEFT JOIN context.records r ON r.id = x.id
+    WHERE r.revision IS DISTINCT FROM x.seen
+  ) THEN
     RAISE EXCEPTION 'Someone else changed the record first' USING ERRCODE = '23514', DETAIL = 'version_replaced';
   END IF;
   UPDATE context.records SET sensitive = p_sensitive WHERE id = ANY(ids) AND sensitive <> p_sensitive;
@@ -549,4 +553,4 @@ $$;
 GRANT EXECUTE ON FUNCTION context.add_record(
   text, text, text, text, text[], text, boolean, timestamptz, timestamptz, text, text[], text, text, text, uuid, uuid
 ), context.save_record(uuid, integer, timestamptz, timestamptz, text, text, text[], text, text[]),
-context.set_sensitive(uuid, integer, boolean, uuid[]) TO myctx_user;
+context.set_sensitive(uuid, integer, boolean, uuid[], integer[]) TO myctx_user;

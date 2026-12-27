@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, circle_member_view, circle_summary, circle_view,
+    DEFAULT_TIMESTAMP, api_error_with_code, circle_member_view, circle_summary, circle_view,
     content_file_view, document_summary, empty_circles_response, empty_documents_response,
     empty_files_response, empty_overview, file_list_entry, future_expiry, signed_in_me,
     space_summary, trash_entry, trash_response,
@@ -254,6 +254,7 @@ async fn the_trash_restores_and_deletes_for_good() -> Result<()> {
     file.kind = RecordKind::File;
     file.prefix = RecordPrefix::try_new("Travel/2025")?;
     file.purge_at = future_expiry(3 * 24 * 60 * 60 + 60);
+    let shown = file.purge_at;
     page.route_json("**/api/trash", trash_response(vec![file, old.clone()]))
         .await?;
     let restored = page
@@ -306,7 +307,11 @@ async fn the_trash_restores_and_deletes_for_good() -> Result<()> {
         .await?;
     page.get_by_text("Deleted for good.").wait_for().await?;
     row.wait_for_detached().await?;
-    assert_eq!(*deleted.lock().await, [json!({ "version_id": null })]);
+    // The server compares the last day, in case somebody restored it and deleted it again.
+    assert_eq!(
+        *deleted.lock().await,
+        [json!({ "version_id": null, "purge_at": shown })]
+    );
 
     page.route_json("**/api/trash", trash_response(Vec::new()))
         .await?;
@@ -352,14 +357,17 @@ async fn a_refused_restore_says_why_and_loads_the_trash_again() -> Result<()> {
     .await?;
     page.route(format!("**/api/trash/{id}/restore"), move |_| {
         gone.store(true, Ordering::Release);
-        async { RouteAction::json_status(404, api_error("It is not in the trash any more.")) }
+        async {
+            let answer = api_error_with_code("It is not in your trash.", "not_found");
+            RouteAction::json_status(404, answer)
+        }
     })
     .await?;
     page.goto(&env.url("/?tab=trash")).await?;
     page.get_by_role("button", Some(NameMatch::exact("Restore Old list")))
         .click()
         .await?;
-    page.get_by_text("It is not in the trash any more.")
+    page.get_by_text("It is not in your trash.")
         .wait_for()
         .await?;
     page.get_by_text("The trash is empty").wait_for().await?;

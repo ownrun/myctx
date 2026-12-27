@@ -7,8 +7,8 @@ use myctx_types::{
     AclRole, CircleAccess, CircleName, MAX_BULK_ARCHIVE_IDS, RecordKind, RecordUuid, Username,
 };
 use myctx_wire::content::{
-    AttachedRecordView, CannotSee, RecordRef, ShareRecordsRequest, UnshareRecordsRequest,
-    UnsharedFileView,
+    AttachedRecordChange, AttachedRecordView, CannotSee, RecordRef, ShareRecordsRequest,
+    UnshareRecordsRequest, UnsharedFileView,
 };
 
 use crate::api::{ApiClientError, ConsoleApi};
@@ -31,6 +31,15 @@ impl ShareTarget {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OfferRow {
+    row: TickRow,
+    file: RecordUuid,
+    /// The question says that the file is sensitive.
+    sensitive: bool,
+    with: ShareTarget,
+}
+
 /// A question that follows a change of who sees a document: is the same wanted for its files? Nothing is
 /// ticked at first.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,7 +47,7 @@ pub(crate) struct SharingOffer {
     title: String,
     body: String,
     stop: bool,
-    rows: Vec<(TickRow, RecordUuid, ShareTarget)>,
+    rows: Vec<OfferRow>,
 }
 
 impl SharingOffer {
@@ -62,7 +71,12 @@ impl SharingOffer {
                         sensitive: file.sensitive,
                         disabled: false,
                     };
-                    (row, file.id, with.clone())
+                    OfferRow {
+                        row,
+                        file: file.id,
+                        sensitive: file.sensitive,
+                        with: with.clone(),
+                    }
                 })
                 .collect(),
         })
@@ -87,7 +101,12 @@ impl SharingOffer {
                     sensitive: found.file.sensitive,
                     disabled: !found.can_stop,
                 };
-                (row, found.file.id, with.clone())
+                OfferRow {
+                    row,
+                    file: found.file.id,
+                    sensitive: found.file.sensitive,
+                    with: with.clone(),
+                }
             })
             .collect();
         (!rows.is_empty()).then(|| Self {
@@ -123,7 +142,12 @@ impl SharingOffer {
                     sensitive: false,
                     disabled: false,
                 };
-                (row, file.id, with)
+                OfferRow {
+                    row,
+                    file: file.id,
+                    sensitive: file.sensitive,
+                    with,
+                }
             })
             .collect();
         (!rows.is_empty()).then(|| Self {
@@ -163,27 +187,29 @@ pub(crate) fn SharingOfferDialog(
             return;
         };
         let chosen = ticked.get_untracked();
-        let mut requests: Vec<(ShareTarget, Vec<RecordUuid>)> = Vec::new();
+        let mut requests: Vec<(ShareTarget, bool, Vec<RecordUuid>)> = Vec::new();
         asked
             .rows
             .into_iter()
             .enumerate()
             .filter(|(number, _)| chosen.contains(number))
-            .for_each(|(_, (_, id, with))| {
-                // The server takes this many in one request.
-                match requests
-                    .iter_mut()
-                    .find(|(known, ids)| *known == with && ids.len() < MAX_BULK_ARCHIVE_IDS)
-                {
-                    Some((_, ids)) => ids.push(id),
-                    None => requests.push((with, vec![id])),
+            .for_each(|(_, asked)| {
+                // The server takes this many in one request. Those that the question did not call sensitive
+                // go on their own, so that the server refuses them if they are sensitive now.
+                match requests.iter_mut().find(|(known, sensitive, ids)| {
+                    *known == asked.with
+                        && *sensitive == asked.sensitive
+                        && ids.len() < MAX_BULK_ARCHIVE_IDS
+                }) {
+                    Some((_, _, ids)) => ids.push(asked.file),
+                    None => requests.push((asked.with, asked.sensitive, vec![asked.file])),
                 }
             });
         busy.set(true);
         spawn_local(async move {
             let mut failed = None;
-            for (with, ids) in requests {
-                let res = change_sharing(&client, asked.stop, with, ids).await;
+            for (with, sensitive, ids) in requests {
+                let res = change_sharing(&client, asked.stop, with, sensitive, ids).await;
                 if let Err(err) = res {
                     failed = Some(err);
                     break;
@@ -199,6 +225,13 @@ pub(crate) fn SharingOfferDialog(
             match failed {
                 Some(err) if err.requires_auth_redirect() => {
                     let _ = on_auth_err.try_run(err);
+                }
+                Some(err) if err.requires_sensitive_share_confirm() => {
+                    offer.set(None);
+                    let _ = on_flash.try_run(FlashMessage::err(
+                        "A file became sensitive in the meantime, so it was not shared. You can share it on its own page.",
+                    ));
+                    let _ = on_done.try_run(());
                 }
                 Some(err) => {
                     let _ = on_flash.try_run(FlashMessage::err(err.message));
@@ -227,7 +260,7 @@ pub(crate) fn SharingOfferDialog(
             let rows = asked
                 .rows
                 .into_iter()
-                .map(|(row, ..)| row)
+                .map(|asked| asked.row)
                 .collect::<Vec<_>>();
             view! {
                 <ConfirmModal
@@ -253,6 +286,7 @@ async fn change_sharing(
     client: &ConsoleApi,
     stop: bool,
     with: ShareTarget,
+    sensitive: bool,
     ids: Vec<RecordUuid>,
 ) -> Result<(), ApiClientError> {
     let (member, circle) = match with {
@@ -274,11 +308,23 @@ async fn change_sharing(
         access: circle.is_some().then_some(CircleAccess::Read),
         member,
         circle,
-        // The dialog marks the sensitive ones.
-        confirm_share_sensitive: Some(true),
+        confirm_share_sensitive: sensitive.then_some(true),
         reason: None,
     };
     client.share_records(&req).await.map(|_| ())
+}
+
+/// The ticked files with the revisions that the person saw.
+pub(crate) fn as_shown(also: RwSignal<Vec<AttachedRecordView>>) -> Vec<AttachedRecordChange> {
+    also.with_untracked(|files| {
+        files
+            .iter()
+            .map(|file| AttachedRecordChange {
+                id: file.record.id,
+                expected_revision: file.revision,
+            })
+            .collect()
+    })
 }
 
 /// The files that can change together with a document, none ticked at first. It names only what the person owns,
@@ -289,7 +335,7 @@ pub(crate) fn AlsoFiles(
     document_id: RecordUuid,
     #[prop(into)] legend: String,
     keep: fn(&AttachedRecordView) -> bool,
-    also: RwSignal<Vec<RecordRef>>,
+    also: RwSignal<Vec<AttachedRecordView>>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     also.set(Vec::new());
@@ -311,7 +357,7 @@ pub(crate) fn AlsoFiles(
                             .iter()
                             .enumerate()
                             .filter(|(number, _)| chosen.contains(number))
-                            .map(|(_, found)| found.record.clone())
+                            .map(|(_, found)| found.clone())
                             .collect(),
                     );
                 });
@@ -383,7 +429,7 @@ mod tests {
         let disabled: Vec<_> = offer
             .iter()
             .flat_map(|offer| &offer.rows)
-            .map(|(row, ..)| row.disabled)
+            .map(|asked| asked.row.disabled)
             .collect();
         assert_eq!(disabled, [false, true]);
         Ok(())

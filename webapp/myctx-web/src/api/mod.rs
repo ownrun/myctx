@@ -37,13 +37,13 @@ use myctx_wire::content::{
     ContentDocumentRelationsResponse, ContentDocumentVersionsResponse, ContentDocumentsResponse,
     ContentFileTextResponse, ContentOverviewResponse, ContentVersionDetailResponse,
     CreateDocumentLinkRequest, DeleteDocumentLinkRequest, DeleteDocumentLinkResponse,
-    DeleteRecordRequest, DeleteRecordResponse, DocumentDetailQuery, DocumentsQuery, FilesQuery,
-    FilesResponse, MultipartInitRequest, MultipartInitResponse, MultipartPartResponse,
-    MultipartStatusResponse, PrefixesResponse, RecordAgentView, RecordReadView,
-    SetSensitiveRequest, ShareRecordsRequest, SharedRecordsQuery, SharedRecordsResponse,
-    TrashItemRequest, TrashResponse, UnshareRecordsRequest, UnsharedFilesQuery,
-    UnsharedFilesResponse, UpdateContentDocumentRequest, UploadedFileView, VersionDetailQuery,
-    VersionMutationRequest,
+    DeleteNowRequest, DeleteRecordRequest, DeleteRecordResponse, DocumentDetailQuery,
+    DocumentsQuery, FilesQuery, FilesResponse, MultipartInitRequest, MultipartInitResponse,
+    MultipartPartResponse, MultipartStatusResponse, PrefixesResponse, RecordAgentView,
+    RecordReadView, RestoreFromTrashRequest, SetSensitiveRequest, ShareRecordsRequest,
+    SharedRecordsQuery, SharedRecordsResponse, TrashResponse, UnshareRecordsRequest,
+    UnsharedFilesQuery, UnsharedFilesResponse, UpdateContentDocumentRequest, UploadedFileView,
+    VersionDetailQuery, VersionMutationRequest,
 };
 use myctx_wire::sources::{
     DraftEnvelope, EmailFeedPayload, EmailFeedResponse, EmailImportPayload, EmailPreviewPayload,
@@ -348,13 +348,13 @@ impl ConsoleApi {
     pub fn restore_from_trash(
         &self,
         id: RecordUuid,
-        req: &TrashItemRequest,
+        req: &RestoreFromTrashRequest,
     ) -> ApiCall<OkResponse> {
         self.call(ApiRequest::post(format!("/api/trash/{id}/restore")).json(req))
     }
 
     /// Delete for good what is in the trash.
-    pub fn delete_now(&self, id: RecordUuid, req: &TrashItemRequest) -> ApiCall<OkResponse> {
+    pub fn delete_now(&self, id: RecordUuid, req: &DeleteNowRequest) -> ApiCall<OkResponse> {
         self.call(ApiRequest::post(format!("/api/trash/{id}/delete-now")).json(req))
     }
 

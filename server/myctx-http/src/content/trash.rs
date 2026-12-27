@@ -12,7 +12,8 @@ use myctx_types::AuditReason;
 use myctx_wire::OkResponse;
 
 use super::dto::{
-    DeleteRecordRequest, DeleteRecordResponse, TrashItemRequest, VersionMutationRequest, trash_view,
+    DeleteNowRequest, DeleteRecordRequest, DeleteRecordResponse, RestoreFromTrashRequest,
+    VersionMutationRequest, seen_by_caller, trash_view,
 };
 use super::mutations::{parse_version, reason_or_default};
 use crate::ConsoleState;
@@ -50,7 +51,7 @@ async fn restore(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<TrashItemRequest>, JsonRejection>,
+    payload: Result<Json<RestoreFromTrashRequest>, JsonRejection>,
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
     let version = parse_json(payload)?.version_id;
@@ -63,12 +64,12 @@ async fn delete_now(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<TrashItemRequest>, JsonRejection>,
+    payload: Result<Json<DeleteNowRequest>, JsonRejection>,
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
-    let version = parse_json(payload)?.version_id;
+    let req = parse_json(payload)?;
     let ctx = state.write_tx(session.user_id, "Deleted for good".into());
-    trash::delete_now(&state.pools, &ctx, id, version).await?;
+    trash::delete_now(&state.pools, &ctx, id, req.version_id, req.purge_at).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 
@@ -82,12 +83,11 @@ async fn delete_record(
     let req = parse_json(payload)?;
     let days = state.config.server.trash_days;
     let ctx = delete_ctx(&state, &session, req.reason);
+    let also = seen_by_caller(req.also);
     let purge_at = state
         .pools
         .with_user_tx(&ctx, move |tx| {
-            Box::pin(
-                async move { trash::delete(tx, id, req.expected_revision, days, &req.also).await },
-            )
+            Box::pin(async move { trash::delete(tx, id, req.expected_revision, days, &also).await })
         })
         .await?;
     Ok(no_cache_json(&DeleteRecordResponse { purge_at }))

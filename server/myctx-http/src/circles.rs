@@ -13,7 +13,7 @@ use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
     DocumentAclResult, LinkDocumentCircleParams, MoveDocumentSpaceParams,
 };
-use myctx_types::{AuditReason, CircleName, RecordUuid, ShortDescription, SpaceName, Username};
+use myctx_types::{AuditReason, CircleName, ShortDescription, SpaceName, Username};
 use myctx_wire::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleEnvelope, CircleMemberView, CircleView,
     CirclesListQuery, CirclesListResponse, CreateCircleRequest, DocumentAclMutationResponse,
@@ -21,11 +21,12 @@ use myctx_wire::circles::{
     MoveDocumentSpaceResponse, OptionalReasonRequest, RemoveCircleMemberResponse,
     RestoreCircleRequest, SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
 };
+use myctx_wire::content::AttachedRecordChange;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::ConsoleState;
-use crate::content::{document_circle_view, document_member_view, record_ref};
+use crate::content::{document_circle_view, document_member_view, record_ref, seen_by_caller};
 use crate::http::{ApiErr, ApiResult, ConsoleRouter, parse_document_id, parse_json, parse_query};
 use crate::http::{api_error, api_json, many_ids};
 use crate::session::Session;
@@ -283,8 +284,9 @@ impl TryFrom<RawSetCircleAccessInput> for SetCircleAccessRequest {
 #[serde(deny_unknown_fields)]
 struct RawMoveDocumentSpaceInput {
     space: String,
+    expected_revision: i32,
     #[serde(default)]
-    also: Vec<RecordUuid>,
+    also: Vec<AttachedRecordChange>,
     #[serde(default)]
     confirm_share_sensitive: Option<bool>,
     #[serde(default)]
@@ -297,6 +299,7 @@ impl TryFrom<RawMoveDocumentSpaceInput> for MoveDocumentSpaceRequest {
     fn try_from(raw: RawMoveDocumentSpaceInput) -> Result<Self, Self::Error> {
         Ok(Self {
             space: SpaceName::try_new(raw.space)?,
+            expected_revision: raw.expected_revision,
             also: raw.also,
             confirm_share_sensitive: raw.confirm_share_sensitive,
             reason: AuditReason::try_optional(raw.reason.as_deref())?,
@@ -797,9 +800,9 @@ async fn put_api_move_document_space(
         &tx_ctx,
         MoveDocumentSpaceParams {
             document_id,
-            also: req.also,
+            also: seen_by_caller(req.also),
             target_space: req.space,
-            expected_revision: None,
+            expected_revision: Some(req.expected_revision),
             confirm_share_sensitive: req.confirm_share_sensitive.unwrap_or(false),
             skip_confirm_space: Some(personal_space),
             include_acl: true,
@@ -954,7 +957,7 @@ mod tests {
         let parsed = MoveDocumentSpaceRequest::try_from(serde_json::from_str::<
             RawMoveDocumentSpaceInput,
         >(
-            r#"{"space":"  Family-2026 ","confirm_share_sensitive":true,"reason":"Promote to family"}"#,
+            r#"{"space":"  Family-2026 ","expected_revision":1,"confirm_share_sensitive":true,"reason":"Promote to family"}"#,
         )?)?;
         assert_eq!(parsed.space.as_str(), "family-2026");
         assert_eq!(parsed.confirm_share_sensitive, Some(true));
@@ -965,13 +968,14 @@ mod tests {
 
         let max_len =
             MoveDocumentSpaceRequest::try_from(serde_json::from_str::<RawMoveDocumentSpaceInput>(
-                &format!(r#"{{"space":"{}"}}"#, "a".repeat(63)),
+                &format!(r#"{{"space":"{}","expected_revision":1}}"#, "a".repeat(63)),
             )?)?;
         assert_eq!(max_len.space.as_str().len(), 63);
 
         for bad_space in ["", "1space", "bad space", "bad/slash", &"a".repeat(64)] {
             let raw = RawMoveDocumentSpaceInput {
                 space: bad_space.to_string(),
+                expected_revision: 1,
                 also: Vec::new(),
                 confirm_share_sensitive: None,
                 reason: None,
@@ -989,14 +993,16 @@ mod tests {
 
         let minimal = MoveDocumentSpaceRequest::try_from(serde_json::from_str::<
             RawMoveDocumentSpaceInput,
-        >(r#"{"space":"alice"}"#)?)?;
+        >(r#"{"space":"alice","expected_revision":1}"#)?)?;
         assert_eq!(minimal.space.as_str(), "alice");
         assert_eq!(minimal.confirm_share_sensitive, None);
         assert_eq!(minimal.reason, None);
 
         assert!(
-            serde_json::from_str::<RawMoveDocumentSpaceInput>(r#"{"space":"family","extra":1}"#)
-                .is_err()
+            serde_json::from_str::<RawMoveDocumentSpaceInput>(
+                r#"{"space":"family","expected_revision":1,"extra":1}"#
+            )
+            .is_err()
         );
         Ok(())
     }

@@ -654,15 +654,16 @@ async fn circle_lists(env: &StoreFixture) -> Result<()> {
         sqlx::query_as("SELECT id,revision FROM context.records WHERE title='Review 3'")
             .fetch_one(&mut *tx)
             .await?;
-    let files: Vec<Uuid> =
-        sqlx::query_scalar("SELECT to_id FROM context.record_links WHERE from_id=$1")
-            .bind(document)
-            .fetch_all(&mut *tx)
-            .await?;
+    let files: Vec<(Uuid, i32)> = sqlx::query_as(
+        "SELECT r.id,r.revision FROM context.record_links l JOIN context.records r ON r.id=l.to_id WHERE l.from_id=$1",
+    )
+    .bind(document)
+    .fetch_all(&mut *tx)
+    .await?;
     let files = files
         .into_iter()
-        .map(RecordUuid::try_from)
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|(id, revision)| Ok((RecordUuid::try_from(id)?, revision)))
+        .collect::<Result<Vec<_>>>()?;
     set_sensitive(&mut tx, document.try_into()?, revision, true, &files).await?;
     let (marked, rebuilt): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM context.records WHERE sensitive),

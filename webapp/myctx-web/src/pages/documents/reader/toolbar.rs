@@ -5,10 +5,10 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::{RecordKind, RecordUuid, SpaceName};
 use myctx_wire::content::{
-    ContentDocumentDetailResponse, ContentDocumentMutationRequest, RecordRef,
+    AttachedRecordView, ContentDocumentDetailResponse, ContentDocumentMutationRequest,
 };
 
-use super::super::access::AlsoFiles;
+use super::super::access::{AlsoFiles, as_shown};
 use super::super::delete::RecordToDelete;
 use super::model::DocPanel;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -57,7 +57,7 @@ pub(super) fn ReaderTopbarAndConfirm(
 
     let link_copy = CopyFeedback::new();
     // The files that are archived or restored with the document.
-    let also = RwSignal::new(Vec::<RecordRef>::new());
+    let also = RwSignal::new(Vec::<AttachedRecordView>::new());
 
     let copy_permalink = Callback::new(move |()| {
         let Some(window) = web_sys::window() else {
@@ -126,11 +126,7 @@ pub(super) fn ReaderTopbarAndConfirm(
         let is_archived = doc.archived_at.is_some();
         let req = ContentDocumentMutationRequest {
             expected_revision: doc.revision,
-            also: also
-                .get_untracked()
-                .into_iter()
-                .map(|file| file.id)
-                .collect(),
+            also: as_shown(also),
             reason,
         };
         set_lifecycle_busy.set(true);

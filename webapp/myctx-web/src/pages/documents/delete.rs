@@ -3,9 +3,9 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::{RecordKind, RecordUuid};
-use myctx_wire::content::{DeleteRecordRequest, RecordRef};
+use myctx_wire::content::{AttachedRecordView, DeleteRecordRequest};
 
-use super::access::AlsoFiles;
+use super::access::{AlsoFiles, as_shown};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, format_short_date_ts};
@@ -34,7 +34,7 @@ pub(crate) fn DeleteRecordDialog(
 ) -> impl IntoView {
     let alive = AliveGuard::new();
     let busy = RwSignal::new(false);
-    let also = RwSignal::new(Vec::<RecordRef>::new());
+    let also = RwSignal::new(Vec::<AttachedRecordView>::new());
     let confirm = Callback::new(move |()| {
         let (Some(record), Some(client), Some(alive_tok)) = (
             deleting.get_untracked(),
@@ -45,11 +45,7 @@ pub(crate) fn DeleteRecordDialog(
         };
         let req = DeleteRecordRequest {
             expected_revision: record.revision,
-            also: also
-                .get_untracked()
-                .into_iter()
-                .map(|file| file.id)
-                .collect(),
+            also: as_shown(also),
             reason: None,
         };
         busy.set(true);

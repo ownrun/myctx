@@ -92,14 +92,19 @@ BEGIN
   ASSERT (SELECT count(*) FROM context.record_versions WHERE record_id = doc) = 1, 'Dad reads a deleted version';
   ASSERT pg_temp.refused(format('SELECT context.log_opened(%L)', first)), 'Dad opens a deleted version';
   ASSERT pg_temp.refused(format('SELECT context.restore_from_trash(%L, %L)', doc, first)), 'Dad restores a version';
-  ASSERT pg_temp.refused(format('SELECT context.delete_now(%L, %L)', doc, first)), 'Dad deletes a version now';
+  ASSERT pg_temp.refused(format('SELECT context.delete_now(%L, %L, %L)', doc, gone_on, first)), 'Dad deletes a version now';
   PERFORM pg_temp.act('t_mom');
   ASSERT context.restore_from_trash(doc, first) = rev, 'a version changes no revision';
   ASSERT (SELECT count(*) FROM context.record_history WHERE record_id = doc) = 2 AND NOT EXISTS (SELECT FROM context.my_trash()), 'restored version';
   ASSERT pg_temp.refused(format('SELECT context.restore_from_trash(%L, %L)', doc, first)), 'it is not in the trash';
   ASSERT pg_temp.refused(format('SELECT context.restore_from_trash(%L)', doc)), 'the record is not in the trash';
-  ASSERT pg_temp.refused(format('SELECT context.delete_now(%L)', doc)), 'delete now only from the trash';
-  PERFORM context.move_to_trash(doc, rev, 30, first), context.delete_now(doc, first);
+  ASSERT pg_temp.refused(format('SELECT context.delete_now(%L, %L)', doc, gone_on)), 'delete now only from the trash';
+  -- Restored and deleted again. Mom confirmed the deletion before that.
+  BEGIN
+    PERFORM context.move_to_trash(doc, rev, 30, first), context.delete_now(doc, gone_on, first);
+    RAISE EXCEPTION 'FAIL: deleted a version for good that came back in the meantime';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+  PERFORM context.delete_now(doc, context.move_to_trash(doc, rev, 30, first), first);
   ASSERT (SELECT (l.old_data ->> 'purge_at')::timestamptz > now() + interval '29 days'
       AND l.new_data ->> 'version' = '1' AND (l.new_data ->> 'purge_at')::timestamptz <= clock_timestamp()
     FROM context.audit_log l WHERE l.record_id = doc ORDER BY l.id DESC LIMIT 1), 'the log of deleting a version now';
@@ -129,7 +134,7 @@ BEGIN
     ASSERT (SELECT count(*) FROM context.my_trash()) = (caller.scopes = 'console:full' AND caller.person <> 't_dad')::integer, 'trash of ' || caller::text;
     IF caller.scopes <> 'console:full' OR caller.person = 't_dad' THEN
       ASSERT pg_temp.refused(format('SELECT context.restore_from_trash(%L)', doc)), 'restored by ' || caller::text;
-      ASSERT pg_temp.refused(format('SELECT context.delete_now(%L)', doc)), 'deleted now by ' || caller::text;
+      ASSERT pg_temp.refused(format('SELECT context.delete_now(%L, %L)', doc, gone_on)), 'deleted now by ' || caller::text;
     END IF;
     ASSERT pg_temp.refused(format('SELECT context.save_record(%L, %s, NULL, NULL, %L)', doc, rev + 1, 'x')), 'saved by ' || caller::text;
     ASSERT pg_temp.refused(format('SELECT context.move_to_trash(%L, %s, 3000)', doc, rev + 1)), 'moved the last day: ' || caller::text;
@@ -178,8 +183,12 @@ BEGIN
   ASSERT (SELECT external_key IS NULL FROM context.records WHERE id = replacement), 'two records with one import key';
 
   -- After the last day nobody can restore it. The trash only counts it.
-  PERFORM context.move_to_trash(doc, rev, 30);
-  PERFORM context.delete_now(doc);
+  -- An earlier deletion is not this one.
+  BEGIN
+    PERFORM context.move_to_trash(doc, rev, 30), context.delete_now(doc, gone_on);
+    RAISE EXCEPTION 'FAIL: deleted for good what came back in the meantime';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+  PERFORM context.delete_now(doc, context.move_to_trash(doc, rev, 30));
   ASSERT pg_temp.traces(doc) = 0 AND NOT EXISTS (SELECT FROM context.my_trash()), 'open after Delete now';
   ASSERT pg_temp.refused(format('SELECT context.restore_from_trash(%L)', doc)), 'restored after Delete now';
   ASSERT (SELECT (records, versions) = (1, 0) FROM context.my_overdue_trash()), 'overdue record';

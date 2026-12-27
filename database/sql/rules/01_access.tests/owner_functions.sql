@@ -146,7 +146,7 @@ INSERT INTO allowed VALUES
   (
     'context.add_record(text,text,text,text,text[],text,boolean,timestamp with time zone,timestamp with time zone,text,text[],text,text,text,uuid,uuid)' -- noqa: LT05
   ),
-  ('context.delete_now(uuid,uuid)'),
+  ('context.delete_now(uuid,timestamp with time zone,uuid)'),
   ('context.move_to_trash(uuid,integer,integer,uuid)'),
   ('context.replace_file(uuid,integer,text,text,text,text,uuid)'),
   ('context.restore_from_trash(uuid,uuid)'),
@@ -154,7 +154,7 @@ INSERT INTO allowed VALUES
   (
     'context.save_record(uuid,integer,timestamp with time zone,timestamp with time zone,text,text,text[],text,text[])' -- noqa: LT05
   ),
-  ('context.set_sensitive(uuid,integer,boolean,uuid[])');
+  ('context.set_sensitive(uuid,integer,boolean,uuid[],integer[])');
 
 -- No reason found. Drop the owner rights or the function when its feature changes.
 INSERT INTO allowed VALUES

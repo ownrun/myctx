@@ -74,6 +74,7 @@ DECLARE
   file      uuid;
   secret    uuid;
   trashed   uuid;
+  gone_on   timestamptz;
   sha       text;
   approval  uuid;
   item      record;
@@ -92,7 +93,7 @@ BEGIN
   secret := pg_temp.file(doc, 'codes.txt', 'text/plain', sha, true);
   PERFORM pg_temp.replace_file(secret, 'text/plain', sha);
   trashed := pg_temp.file(doc, 'old.txt', 'text/plain', sha);
-  PERFORM context.move_to_trash(trashed, 1, 30);
+  gone_on := context.move_to_trash(trashed, 1, 30);
   PERFORM context.move_to_trash(pg_temp.file(doc, 'gone.txt', 'text/plain', sha), 1, 0);
   RESET ROLE;
   -- Without this nobody sees chunks.
@@ -122,7 +123,7 @@ BEGIN
       format('SELECT context.replace_file(%L, 1, ''text/plain'', %L)', file, sha)),
     ('context.restore_version(uuid,integer,uuid,text)',
       format('SELECT context.restore_version(%L, 2, %L)', secret, (SELECT id FROM context.record_versions WHERE record_id = secret AND version = 1))),
-    ('context.set_sensitive(uuid,integer,boolean,uuid[])', format('SELECT context.set_sensitive(%L, 2, false)', secret)),
+    ('context.set_sensitive(uuid,integer,boolean,uuid[],integer[])', format('SELECT context.set_sensitive(%L, 2, false)', secret)),
     ('context.may_add(text,text,boolean)', 'SELECT context.may_add(''file'', ''n_mom'', false)'),
     ('context.check_may_add(text,text,boolean)', 'SELECT ''may add'' FROM context.check_may_add(''file'', ''n_mom'', false)'),
     ('context.may_read(uuid)', format('SELECT context.may_read(%L)', file)),
@@ -132,7 +133,7 @@ BEGIN
     ('context.may_see_trash(uuid)', format('SELECT context.may_see_trash(%L)', file)),
     ('context.move_to_trash(uuid,integer,integer,uuid)', format('SELECT context.move_to_trash(%L, 1, 30)', file)),
     ('context.restore_from_trash(uuid,uuid)', format('SELECT context.restore_from_trash(%L)', trashed)),
-    ('context.delete_now(uuid,uuid)', format('SELECT ''deleted'' FROM context.delete_now(%L)', trashed)),
+    ('context.delete_now(uuid,timestamp with time zone,uuid)', format('SELECT ''deleted'' FROM context.delete_now(%L, %L)', trashed, gone_on)),
     ('context.my_trash()', 'SELECT title FROM context.my_trash()'),
     ('context.my_overdue_trash()', 'SELECT since FROM context.my_overdue_trash()'),
     ('context.my_grant(uuid)', format('SELECT context.my_grant(%L)', file)),

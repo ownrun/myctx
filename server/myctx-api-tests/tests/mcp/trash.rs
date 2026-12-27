@@ -30,6 +30,11 @@ pub async fn add_scan(
     env.add_file(env.alice_id, file, filename.as_bytes()).await
 }
 
+/// An attached file that changes with its document, with the revision that the person saw.
+pub fn seen(file: RecordUuid, revision: impl Into<Value>) -> Value {
+    json!({ "id": file, "expected_revision": revision.into() })
+}
+
 async fn trash(web: &WebClient<'_>) -> Result<Vec<Value>> {
     Ok(json_arr(&web.get_json("/api/trash").await?, "entries")?.clone())
 }
@@ -106,32 +111,41 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
 
         let restore = format!("/api/trash/{id}/restore");
         let delete_now = format!("/api/trash/{id}/delete-now");
-        for forbidden in [&restore, &delete_now] {
-            bob.post_status(forbidden, json!({}), StatusCode::NOT_FOUND)
+        let seen = json!({ "purge_at": deleted["purge_at"] });
+        for (forbidden, body) in [(&restore, json!({})), (&delete_now, seen.clone())] {
+            bob.post_status(forbidden, body, StatusCode::NOT_FOUND)
                 .await?;
         }
         alice.post_json(&restore, json!({}), StatusCode::OK).await?;
         assert_eq!(trash(&alice).await?.len(), 0);
         env.tool_ok(&bob_jwt, tool, open).await?;
         // It is no longer there.
-        for gone in [&restore, &delete_now] {
-            alice
-                .post_status(gone, json!({}), StatusCode::NOT_FOUND)
-                .await?;
+        for (gone, body) in [(&restore, json!({})), (&delete_now, seen.clone())] {
+            alice.post_status(gone, body, StatusCode::NOT_FOUND).await?;
         }
 
         // After "delete now", it only waits for the purge, and the console counts it without its title.
         let revision = alice.get_json(&path).await?["revision"].clone();
-        alice
+        let again = alice
             .post_json(
                 &delete,
                 json!({ "expected_revision": revision }),
                 StatusCode::OK,
             )
             .await?;
+        // Somebody confirms "delete now" for the first deletion, which he saw before the restore.
         alice
-            .post_json(&delete_now, json!({}), StatusCode::OK)
+            .expect_err(
+                Method::POST,
+                &delete_now,
+                Some(seen),
+                StatusCode::CONFLICT,
+                "version_conflict",
+            )
             .await?;
+        assert_eq!(trash(&alice).await?.len(), 1);
+        let seen = json!({ "purge_at": again["purge_at"] });
+        alice.post_json(&delete_now, seen, StatusCode::OK).await?;
         alice
             .post_status(&restore, json!({}), StatusCode::NOT_FOUND)
             .await?;
@@ -152,7 +166,7 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     let other = add_scan(env, "other.txt", None).await?;
     let path = |id: RecordUuid| format!("/api/content/records/{id}");
     let delete = format!("{}/delete", path(document));
-    let with = |file: RecordUuid| json!({ "expected_revision": 1, "also": [file] });
+    let with = |file: RecordUuid| json!({ "expected_revision": 1, "also": [seen(file, 1)] });
 
     alice
         .post_status(&delete, with(other), StatusCode::BAD_REQUEST)

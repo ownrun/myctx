@@ -92,21 +92,26 @@ END;
 $$;
 
 -- Do not wait for the last day. From now on nobody can open or restore it, and the next purge removes it.
-CREATE FUNCTION context.delete_now(p_id uuid, p_version uuid DEFAULT null) RETURNS void
+-- p_purge_at is the last day that the caller saw. It differs if somebody restored it and deleted it again.
+CREATE FUNCTION context.delete_now(p_id uuid, p_purge_at timestamptz, p_version uuid DEFAULT null) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-  old context.record_versions;
+  number integer;
   gone_on timestamptz := clock_timestamp();
 BEGIN
   PERFORM context._lock_in_trash(p_id, p_version);
   IF p_version IS NULL THEN
-    UPDATE context.records SET purge_at = gone_on WHERE id = p_id;
+    UPDATE context.records SET purge_at = gone_on WHERE id = p_id AND purge_at = p_purge_at;
   ELSE
-    SELECT * INTO old FROM context.record_versions WHERE id = p_version;
-    UPDATE context.record_versions SET purge_at = gone_on WHERE id = p_version;
+    UPDATE context.record_versions SET purge_at = gone_on WHERE id = p_version AND purge_at = p_purge_at
+    RETURNING version INTO number;
+  END IF;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'It was deleted again in the meantime' USING ERRCODE = '23514', DETAIL = 'version_replaced';
+  ELSIF p_version IS NOT NULL THEN
     PERFORM context.log_change(p_id, 'UPDATE', '{purge_at}', NULL,
-      jsonb_build_object('version', old.version, 'purge_at', old.purge_at),
-      jsonb_build_object('version', old.version, 'purge_at', gone_on));
+      jsonb_build_object('version', number, 'purge_at', p_purge_at),
+      jsonb_build_object('version', number, 'purge_at', gone_on));
   END IF;
 END;
 $$;
@@ -153,7 +158,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.move_to_trash(uuid, integer, integer, uuid),
 context.restore_from_trash(uuid, uuid),
-context.delete_now(uuid, uuid),
+context.delete_now(uuid, timestamptz, uuid),
 context.my_trash(),
 context.my_overdue_trash() TO myctx_user;
 

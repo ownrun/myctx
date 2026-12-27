@@ -153,7 +153,7 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
     );
 
     let moved: MoveDocumentSpaceRequest = serde_json::from_value(serde_json::json!({
-        "space": "  Family "
+        "space": "  Family ", "expected_revision": 1
     }))?;
     assert_eq!(moved.space, SpaceName::try_new("family")?);
 

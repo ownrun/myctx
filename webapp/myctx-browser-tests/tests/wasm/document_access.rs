@@ -1,10 +1,10 @@
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    AGENT_1, DEFAULT_TIMESTAMP, circle_member_view, circle_view, content_file_view,
-    document_detail, empty_overview, empty_relations_response, future_expiry, record_ref,
-    shared_household_doc, signed_in_me,
+    AGENT_1, DEFAULT_TIMESTAMP, api_error_with_code, circle_member_view, circle_view,
+    content_file_view, document_detail, empty_overview, empty_relations_response, future_expiry,
+    record_ref, shared_household_doc, signed_in_me,
 };
-use myctx_browser_tests::{NameMatch, Page, WasmTestEnv};
+use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
     AclRole, AgentId, AgentName, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SpaceName,
     Username,
@@ -18,7 +18,7 @@ use myctx_wire::content::{
     UnsharedFilesResponse,
 };
 use myctx_wire::{DocumentMemberView, OkResponse};
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[tokio::test]
 async fn access_panel_merges_circle_inherited_people_and_confirms_circle_unlink() -> Result<()> {
@@ -121,19 +121,25 @@ pub fn files() -> Result<[RecordRef; 2]> {
     ])
 }
 
+/// The codes and the policy with the revisions of [`attached`], as a request names them.
+pub fn also(id: &str) -> Value {
+    json!([{ "id": id, "expected_revision": if id == CODES { 2 } else { 5 } }])
+}
+
 /// Both files are owned by the person. The policy is on another document and shared with Dad.
 pub fn attached() -> Result<Vec<AttachedRecordView>> {
     let [policy, codes] = files()?;
-    let view = |record, also_on, shared_with| AttachedRecordView {
+    let view = |record, revision, also_on, shared_with| AttachedRecordView {
         record,
         kind: RecordKind::File,
+        revision,
         archived: false,
         also_on,
         shared_with,
     };
     Ok(vec![
-        view(codes, Vec::new(), Vec::new()),
-        view(policy, vec!["Claims".to_string()], vec!["dad".to_string()]),
+        view(codes, 2, Vec::new(), Vec::new()),
+        view(policy, 5, vec!["Claims".to_string()], vec!["dad".to_string()]),
     ])
 }
 
@@ -201,7 +207,7 @@ fn shared_with(
 ) -> DocumentAclMutationResponse {
     DocumentAclMutationResponse {
         record_id: doc.id,
-        revision: Some(doc.revision + 1),
+        revision: Some(doc.revision),
         my_access: Some(AclRole::Owner),
         members: doc.members.clone(),
         circles: doc.circles.clone(),
@@ -231,9 +237,10 @@ async fn sharing_a_document_offers_its_files_but_ticks_none() -> Result<()> {
     let page = env.new_page().await?;
     let doc = insurance()?;
     open_access(&env, &page, &doc).await?;
-    page.record_json(
+    page.record_json_status(
         format!("**/api/content/records/{DOC}/members"),
         "POST",
+        201,
         shared_with(&doc, files()?.to_vec()),
     )
     .await?;
@@ -270,13 +277,51 @@ async fn sharing_a_document_offers_its_files_but_ticks_none() -> Result<()> {
 
     add_bob(&page).await?;
     offer.get_by_label("policy.pdf").check().await?;
+    offer.get_by_label("codes.pdf").check().await?;
     share.click().await?;
     offer.wait_for_detached().await?;
     let sent = shared.lock().await.clone();
-    assert_eq!(sent.len(), 1);
+    assert_eq!(sent.len(), 2);
+    // Alice agreed to share a sensitive file only where the question called it sensitive.
     assert_eq!(sent[0]["ids"], json!([POLICY]));
+    assert_eq!(sent[0]["confirm_share_sensitive"], Value::Null);
+    assert_eq!(sent[1]["ids"], json!([CODES]));
+    assert_eq!(sent[1]["confirm_share_sensitive"], true);
     assert_eq!(sent[0]["member"], "bob");
     assert_eq!(sent[0]["role"], "read");
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_file_that_became_sensitive_meanwhile_is_not_shared() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc = insurance()?;
+    open_access(&env, &page, &doc).await?;
+    let [policy, _] = files()?;
+    page.record_json_status(
+        format!("**/api/content/records/{DOC}/members"),
+        "POST",
+        201,
+        shared_with(&doc, vec![policy]),
+    )
+    .await?;
+    page.route("**/api/content/records/access", |_| async {
+        let code = "sensitive_share_confirmation_required";
+        RouteAction::json_status(409, api_error_with_code("It is sensitive.", code))
+    })
+    .await?;
+    add_bob(&page).await?;
+    let offer = page.get_by_role("dialog", None);
+    offer.get_by_label("policy.pdf").check().await?;
+    offer
+        .get_by_role("button", Some(NameMatch::exact("Share")))
+        .click()
+        .await?;
+    page.get_by_text("A file became sensitive in the meantime, so it was not shared.")
+        .wait_for()
+        .await?;
+    offer.wait_for_detached().await?;
     page.close().await
 }
 
@@ -429,7 +474,7 @@ async fn a_document_becomes_sensitive_and_shows_who_opened_it() -> Result<()> {
     page.screenshots("access-reads").await?;
     let sent = saved.lock().await.clone();
     assert_eq!(sent[0]["sensitive"], true);
-    assert_eq!(sent[0]["also"], json!([POLICY]));
+    assert_eq!(sent[0]["also"], also(POLICY));
     page.close().await
 }
 
@@ -511,7 +556,8 @@ async fn moving_a_document_takes_only_the_ticked_files() -> Result<()> {
         .wait_for()
         .await?;
     let sent = moved.lock().await.clone();
-    assert_eq!(sent[0]["also"], json!([CODES]));
+    assert_eq!(sent[0]["also"], also(CODES));
+    assert_eq!(sent[0]["expected_revision"], doc.revision);
     // The codes are sensitive, and the dialog said so.
     assert_eq!(sent[0]["confirm_share_sensitive"], true);
     page.close().await
@@ -527,9 +573,10 @@ async fn all_files_of_a_document_with_many_files_can_be_shared() -> Result<()> {
     let many: Vec<_> = (0..101)
         .map(|number| record_ref(RecordUuid::now_v7(), format!("scan-{number}.pdf")))
         .collect();
-    page.record_json(
+    page.record_json_status(
         format!("**/api/content/records/{DOC}/members"),
         "POST",
+        201,
         shared_with(&doc, many.clone()),
     )
     .await?;

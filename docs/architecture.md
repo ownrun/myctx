@@ -103,7 +103,7 @@ sequenceDiagram
     L-->>A: Saved, revision 3 (actor_app=codex-cli)
 ```
 
-A rejected write changes nothing. Changes such as sharing, attaching or archiving count up the revision too, but [add no version](permissions.md#48-history). The version history in the console shows what each version changed, and with which app.
+A rejected write changes nothing. Changes such as moving, archiving or marking as sensitive count up the revision too, but [add no version](permissions.md#48-history). The version history in the console shows what each version changed, and with which app.
 
 <a name="search-and-version-history"></a>
 

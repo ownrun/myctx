@@ -13,6 +13,8 @@ DECLARE
   file uuid;
   attempt record;
   n integer;
+  of_file integer;
+  seen integer[];
   problems text := '';
 BEGIN
   INSERT INTO context.agents (user_id, agent_id, default_name) VALUES (context.resolve_user_id('fp_owner'), aid, 'Helper');
@@ -96,11 +98,19 @@ BEGIN
   EXCEPTION WHEN check_violation THEN NULL;
   END;
 
-  -- A document changes together with its files, or nothing changes. Only its own revision counts.
+  -- A document changes together with its files, or nothing changes. The caller must have seen all of them.
   UPDATE context.records SET archived_at = NULL WHERE id = file;
   PERFORM pg_temp.sensitive(doc, false), pg_temp.sensitive(file, false);
   SELECT revision INTO n FROM context.records WHERE id = doc;
-  n := context.set_sensitive(doc, n, true, ARRAY[file]);
+  SELECT revision INTO of_file FROM context.records WHERE id = file;
+  FOREACH seen SLICE 1 IN ARRAY ARRAY[[n - 1, of_file], [n, of_file - 1], [n, NULL]] LOOP
+    BEGIN
+      PERFORM context.set_sensitive(doc, seen[1], true, ARRAY[file], ARRAY[seen[2]]);
+      problems := problems || E'\nan old revision was accepted with a file: ' || seen::text;
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+  END LOOP;
+  n := context.set_sensitive(doc, n, true, ARRAY[file], ARRAY[of_file]);
   IF n IS DISTINCT FROM (SELECT revision FROM context.records WHERE id = doc)
      OR EXISTS (SELECT FROM context.records WHERE id IN (doc, file) AND NOT sensitive) THEN
     problems := problems || E'\na document and its file did not become sensitive together';
@@ -108,7 +118,7 @@ BEGIN
   PERFORM set_config('myctx.user_id', context.resolve_user_id('fp_writer')::text, true);
   n := context.set_sensitive(context.add_record('document', 'fp_writer', 'Mine'), 1, true);
   BEGIN
-    PERFORM context.set_sensitive(r.id, r.revision, false, ARRAY[file]) FROM context.records r WHERE r.space = 'fp_writer';
+    PERFORM context.set_sensitive(r.id, r.revision, false, ARRAY[file], ARRAY[of_file + 1]) FROM context.records r WHERE r.space = 'fp_writer';
     problems := problems || E'\na writer changed a file together with his own document';
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
