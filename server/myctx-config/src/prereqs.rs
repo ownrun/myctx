@@ -68,20 +68,15 @@ impl Config {
             check_private_key_file_mode(introspect_path, "introspection client secret file")?;
         }
 
-        if self.sources.enabled {
-            let key = self.secrets.parse_sources_key()?;
-            if key.is_none() {
-                anyhow::bail!(
-                    "sources.enabled = true requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY"
-                );
-            }
-        } else if self.secrets.sources_key.is_some() {
-            let _ = self.secrets.parse_sources_key()?;
+        if self.sources.enabled && self.secrets.server_key.is_none() {
+            anyhow::bail!(
+                "sources.enabled = true requires MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY"
+            );
         }
 
         #[cfg(unix)]
-        if let Some(ref key_path) = self.secrets.sources_key_path {
-            check_private_key_file_mode(key_path, "sources encryption key file")?;
+        if let Some(ref key_path) = self.secrets.server_key_path {
+            check_private_key_file_mode(key_path, "server key file")?;
         }
 
         self.secrets

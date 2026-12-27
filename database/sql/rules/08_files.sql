@@ -72,13 +72,15 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   old context.records := context._lock_for_edit(p_id, p_revision);
   r context.records;
+  description context.record_texts;
 BEGIN
   IF old.kind <> 'file' THEN
     RAISE EXCEPTION 'Only a file has contents' USING ERRCODE = '23514';
   END IF;
   UPDATE context.records SET title = coalesce(p_title, title), revision = revision + 1 WHERE id = p_id RETURNING * INTO r;
+  SELECT * INTO STRICT description FROM context.record_texts WHERE record_id = p_id;
   PERFORM context._add_version(r, p_version, context._end_version(p_id) + 1,
-    (SELECT body FROM context.record_texts WHERE record_id = p_id), p_mime, p_checksum, p_uri);
+    description.body, description.sealed, p_mime, p_checksum, p_uri);
   -- Text that came with an import (extractor 2) cannot be read again from the contents.
   DELETE FROM context.record_pages WHERE record_id = p_id AND extractor <> 2;
   DELETE FROM context.record_chunks WHERE record_id = p_id;
@@ -112,7 +114,7 @@ BEGIN
     RAISE EXCEPTION 'permission denied: no such earlier version' USING ERRCODE = '42501';
   END IF;
   IF v.kind = 'document' THEN
-    RETURN context.save_record(p_id, p_revision, v.starts_on, v.ends_on, v.title, v.body, v.tags);
+    RETURN context.save_record(p_id, p_revision, v.starts_on, v.ends_on, v.title, v.body, v.tags, p_sealed => v.sealed);
   END IF;
   revision := context.replace_file(p_id, p_revision, v.mime_type, v.checksum, v.external_uri, p_title, after);
   INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
@@ -155,7 +157,8 @@ USING (EXISTS (
 ));
 
 -- context.record_pages
--- Only the current version has pages. Imported text that stays with an earlier one is hidden.
+-- Only the current version has pages. Imported text that stays with an earlier one is hidden. A sensitive file has
+-- none, because its text would be readable in the database.
 GRANT SELECT, INSERT ON context.record_pages TO myctx_user;
 CREATE POLICY read ON context.record_pages FOR SELECT
 USING (CASE
@@ -171,18 +174,20 @@ WITH CHECK (context.may_change(record_id) AND EXISTS (
   SELECT FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
   WHERE
     v.id = record_pages.version_id AND v.record_id = record_pages.record_id
-    AND v.replaced_at IS null AND r.archived_at IS null
+    AND v.replaced_at IS null AND r.archived_at IS null AND NOT r.sensitive
     AND (v.mime_type IN ('application/pdf', 'application/json') OR v.mime_type LIKE 'text/%')
 ));
 
 -- The policy sees the versions of the moment when the statement began. Wait for a file that is being
--- replaced, or its old text would stay.
+-- replaced or made sensitive, or its old text would stay.
 CREATE FUNCTION context.lock_page_version() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   PERFORM FROM context.record_versions WHERE id = NEW.version_id AND replaced_at IS NULL FOR SHARE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'This is not the current version' USING ERRCODE = '23514', DETAIL = 'version_replaced';
+  ELSIF EXISTS (SELECT FROM context.records WHERE id = NEW.record_id AND sensitive) THEN
+    RAISE EXCEPTION 'The text of a sensitive file is not kept' USING ERRCODE = '23514', DETAIL = 'text_not_sealed';
   END IF;
   RETURN NEW;
 END;

@@ -51,7 +51,7 @@ impl SourceSyncEngine {
                 "Source is not a Paperless-ngx connector.",
             ));
         };
-        let creds = self.paperless_credentials(&source)?;
+        let creds: PaperlessCredentials = source.open_login(self.pools.keys())?;
         Ok((source, pl_cfg, creds))
     }
 

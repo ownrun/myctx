@@ -1,0 +1,187 @@
+//! The database key as the server holds it, and texts that may be encrypted with it.
+use std::sync::Arc;
+
+use anyhow::Context as _;
+use myctx_blobs::ParsedIdentities;
+use myctx_keys::{DatabaseKey, KeyError, LoginPlace, SealedKey};
+use myctx_types::{RecordUuid, SealedValue, VersionUuid};
+use secrecy::{ExposeSecret as _, SecretString};
+use sqlx::postgres::PgRow;
+use sqlx::{PgPool, Row as _};
+use zeroize::Zeroizing;
+
+use crate::error::AppError;
+
+/// Encrypts and opens sensitive texts and logins. Without a database key the rest of the server works, and only these
+/// operations fail.
+#[derive(Debug, Clone, Default)]
+pub struct Keys(Option<Arc<DatabaseKey>>);
+
+impl From<DatabaseKey> for Keys {
+    fn from(key: DatabaseKey) -> Self {
+        Self(Some(Arc::new(key)))
+    }
+}
+
+impl From<KeyError> for AppError {
+    fn from(err: KeyError) -> Self {
+        Self::Internal(err.into())
+    }
+}
+
+impl Keys {
+    /// Open the key that the database holds. A database without one, or from before the keys, gives an empty set.
+    pub async fn load(pool: &PgPool, server_key: Option<&SecretString>) -> anyhow::Result<Self> {
+        let known: bool =
+            sqlx::query_scalar("SELECT to_regprocedure('mcp.sealed_database_key()') IS NOT NULL")
+                .fetch_one(pool)
+                .await?;
+        if !known {
+            return Ok(Self::default());
+        }
+        let row: Option<(Vec<u8>, Vec<u8>)> =
+            sqlx::query_as("SELECT sealed, proof FROM mcp.sealed_database_key()")
+                .fetch_optional(pool)
+                .await?;
+        let Some((sealed, proof)) = row else {
+            return Ok(Self::default());
+        };
+        let server_key = server_key.context(
+            "the database has encrypted texts or logins, but MYCTX_SERVER_KEY_FILE and MYCTX_SERVER_KEY are missing",
+        )?;
+        let identities = ParsedIdentities::parse(server_key.expose_secret(), false)
+            .context("invalid MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")?;
+        let (key, _info) = SealedKey { sealed, proof }.open(&identities)?;
+        Ok(key.into())
+    }
+
+    fn key(&self) -> Result<&DatabaseKey, AppError> {
+        self.0.as_deref().ok_or_else(|| {
+            AppError::ServiceUnavailable(
+                "This server has no key for sensitive records and logins. Its administrator can add one with `myctx db migrate`.".into(),
+            )
+        })
+    }
+
+    /// Fails if there is no key.
+    pub fn require(&self) -> Result<(), AppError> {
+        self.key().map(|_key| ())
+    }
+
+    /// Names the key in logs. It says nothing about the key itself.
+    pub fn id(&self) -> Option<String> {
+        self.0.as_ref().map(|key| key.id().to_string())
+    }
+
+    pub fn seal_text(&self, record: RecordUuid, text: &str) -> Result<SealedValue, AppError> {
+        Ok(self.key()?.seal_text(record, text)?)
+    }
+
+    /// A text as PostgreSQL gets it. The text of a sensitive record is empty there, and encrypted beside it.
+    pub fn stored_text<'a>(
+        &self,
+        record: RecordUuid,
+        sensitive: bool,
+        text: &'a str,
+    ) -> Result<(&'a str, Option<SealedValue>), AppError> {
+        if sensitive {
+            Ok(("", Some(self.seal_text(record, text)?)))
+        } else {
+            Ok((text, None))
+        }
+    }
+
+    pub fn open_text(&self, record: RecordUuid, sealed: &SealedValue) -> Result<String, AppError> {
+        Ok(self.key()?.open_text(record, sealed)?)
+    }
+
+    pub fn seal_upload(
+        &self,
+        file: VersionUuid,
+        description: &str,
+    ) -> Result<SealedValue, AppError> {
+        Ok(self.key()?.seal_upload(file, description)?)
+    }
+
+    pub fn open_upload(&self, file: VersionUuid, sealed: &SealedValue) -> Result<String, AppError> {
+        Ok(self.key()?.open_upload(file, sealed)?)
+    }
+
+    pub fn seal_login(
+        &self,
+        place: &LoginPlace<'_>,
+        login: &[u8],
+    ) -> Result<SealedValue, AppError> {
+        Ok(self.key()?.seal_login(place, login)?)
+    }
+
+    pub fn open_login(
+        &self,
+        place: &LoginPlace<'_>,
+        sealed: &SealedValue,
+    ) -> Result<Zeroizing<Vec<u8>>, AppError> {
+        Ok(self.key()?.open_login(place, sealed)?)
+    }
+
+    /// The text of a row with the columns `body` and `sealed`. It is missing if the caller may not read it.
+    pub fn text(&self, record: RecordUuid, row: &PgRow) -> Result<Option<String>, AppError> {
+        match sealed(row)? {
+            Some(sealed) => self.open_text(record, &sealed).map(Some),
+            None => Ok(row.try_get("body")?),
+        }
+    }
+
+    /// A part of a text and the length of all of it. PostgreSQL has cut a readable text already, and its length is in
+    /// `body_total_chars`.
+    pub fn text_part(
+        &self,
+        record: RecordUuid,
+        row: &PgRow,
+        offset: i32,
+        max: i32,
+    ) -> Result<(String, i32), AppError> {
+        let Some(sealed) = sealed(row)? else {
+            return Ok((row.try_get("body")?, row.try_get("body_total_chars")?));
+        };
+        let text = Zeroizing::new(self.open_text(record, &sealed)?);
+        let part = text
+            .chars()
+            .skip(usize::try_from(offset).unwrap_or(0))
+            .take(usize::try_from(max).unwrap_or(0))
+            .collect();
+        Ok((
+            part,
+            i32::try_from(text.chars().count()).unwrap_or(i32::MAX),
+        ))
+    }
+}
+
+/// The column `sealed` of a row.
+pub fn sealed(row: &PgRow) -> Result<Option<SealedValue>, AppError> {
+    row.try_get::<Option<Vec<u8>>, _>("sealed")?
+        .map(|bytes| SealedValue::try_new(bytes).map_err(|err| AppError::Internal(err.into())))
+        .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sensitive_text_is_never_stored_readable() -> anyhow::Result<()> {
+        let keys = Keys::from(DatabaseKey::new(&[7; 32])?);
+        let record = RecordUuid::now_v7();
+        let (readable, sealed) = keys.stored_text(record, true, "DEMO")?;
+        let sealed = sealed.context("not encrypted")?;
+        assert_eq!(
+            (readable, keys.open_text(record, &sealed)?.as_str()),
+            ("", "DEMO")
+        );
+        assert_eq!(keys.stored_text(record, false, "DEMO")?, ("DEMO", None));
+
+        // Without a key, only ordinary texts can be saved.
+        assert!(Keys::default().stored_text(record, true, "DEMO").is_err());
+        assert!(Keys::default().stored_text(record, false, "DEMO").is_ok());
+        Ok(())
+    }
+}

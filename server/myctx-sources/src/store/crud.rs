@@ -4,9 +4,9 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    CredentialKeyVersion, ImapFolder, ImapUid, ImapUidValidity, SourceName, SourceUuid, UserId,
+    ImapFolder, ImapUid, ImapUidValidity, SealedValue, SourceName, SourceUuid, UserId,
 };
 use sqlx::Row;
 
@@ -14,33 +14,31 @@ use super::audit::{AuditEvent, SourceAuditAction, SourceAuditMeta, insert_audit_
 use super::types::{
     CredentialUpdate, ImapCursor, SourceChange, SourceConfig, SourceKind, SourceOwner, SourceRecord,
 };
-use crate::crypto::{EndpointBinding, PaperlessEndpointBinding, SourceCipher};
+use crate::crypto::{ImapCredentials, LoginBinding, PaperlessCredentials};
 
 pub const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
 /// Advisory xact lock namespace salt for per-user source quota serialization (`"lcsq"`).
 const SOURCE_QUOTA_LOCK_SALT: i64 = 0x6c63_7371;
 
+fn login(row: &sqlx::postgres::PgRow) -> Result<SealedValue, AppError> {
+    SealedValue::try_new(row.try_get::<Vec<u8>, _>("login")?)
+        .map_err(|e| AppError::Internal(e.into()))
+}
+
 /// Parse a row with every column of `ingest.sources`.
 pub fn parse_source_row(row: &sqlx::postgres::PgRow) -> Result<SourceRecord, AppError> {
     let owner_user_id: UserId = row.entity_uuid("owner_user_id")?;
-    let aad_owner: String = row.get("aad_owner");
     let kind: SourceKind = row.validated("kind")?;
-    let raw_key_version: i16 = row.get("key_version");
-    let key_version = CredentialKeyVersion::try_from(raw_key_version)
-        .map_err(|e| AppError::Internal(e.into()))?;
     let config_val: serde_json::Value = row.get("config");
     let config = SourceConfig::from_kind_and_json(kind, config_val)?;
 
     Ok(SourceRecord {
         id: row.entity_uuid("id")?,
         owner_user_id,
-        aad_owner,
         name: row.validated("name")?,
         kind,
         config,
-        credentials_enc: row.get("credentials_enc"),
-        credentials_nonce: row.get("credentials_nonce"),
-        key_version,
+        login: login(row)?,
         enabled: row.get("enabled"),
         last_sync_at: row.opt_timestamp("last_sync_at"),
         last_success_at: row.opt_timestamp("last_success_at"),
@@ -56,8 +54,8 @@ pub fn parse_source_row(row: &sqlx::postgres::PgRow) -> Result<SourceRecord, App
 macro_rules! source_select_sql {
     ($rest:expr) => {
         concat!(
-            "SELECT s.id, s.owner_user_id, s.aad_owner, s.name, s.kind, s.config, \
-             s.credentials_enc, s.credentials_nonce, s.key_version, \
+            "SELECT s.id, s.owner_user_id, s.name, s.kind, s.config, \
+             s.login, \
              s.enabled, s.last_sync_at, s.last_success_at, s.next_sync_at, \
              s.last_sync_count, s.consecutive_errors, s.last_error, s.created_at, s.updated_at\n",
             $rest
@@ -137,8 +135,8 @@ pub async fn list_sources_to_sync(pools: &DbPools) -> Result<Vec<SyncTarget>, Ap
 
 macro_rules! source_returning_cols {
     () => {
-        "id, owner_user_id, aad_owner, name, kind, config, \
-         credentials_enc, credentials_nonce, key_version, \
+        "id, owner_user_id, name, kind, config, \
+         login, \
          enabled, last_sync_at, last_success_at, next_sync_at, \
          last_sync_count, consecutive_errors, last_error, created_at, updated_at"
     };
@@ -227,15 +225,14 @@ pub async fn insert_source_audit_in_tx(
     .await
 }
 
-/// Encrypt the credentials for their endpoint and save a new source, unless its owner already has
-/// `max_sources_per_user`. One transaction checks the limit, inserts the source with
-/// `aad_owner = owner.id.to_string()` and records `source.created` in `ingest.audit_log`. An advisory
+/// Encrypt the login for its server and save a new source, unless its owner already has
+/// `max_sources_per_user`. One transaction checks the limit, inserts the source
+/// and records `source.created` in `ingest.audit_log`. An advisory
 /// lock per owner keeps two new sources from passing the limit together.
 /// Returns the source and its username, which is empty for Paperless-ngx.
 pub async fn create_source_with_limit(
     pools: &DbPools,
     ctx: &TxContext,
-    cipher: &SourceCipher,
     owner: SourceOwner<'_>,
     max_sources_per_user: usize,
     change: SourceChange,
@@ -249,31 +246,13 @@ pub async fn create_source_with_limit(
     } = change;
     let id = SourceUuid::now_v7();
     let config_json = config.to_json_value()?;
-    let aad_owner = owner.id.to_string();
-    let (creds, username) = match (&config, credentials) {
-        (SourceConfig::Imap(cfg), CredentialUpdate::Replace(creds)) => {
-            let binding = EndpointBinding {
-                owner_role: &aad_owner,
-                source_id: id,
-                host: &cfg.host,
-                port: cfg.port,
-                tls_mode: cfg.tls_mode,
-            };
-            (
-                cipher.encrypt_for_endpoint(&binding, &creds)?,
-                creds.username.clone(),
-            )
+    let binding = LoginBinding::new(id, owner.id, &config);
+    let (login, username) = match (&config, credentials) {
+        (SourceConfig::Imap(_), CredentialUpdate::Replace(creds)) => {
+            (binding.seal(pools.keys(), &creds)?, creds.username.clone())
         }
-        (SourceConfig::Paperless(cfg), CredentialUpdate::ReplacePaperless(creds)) => {
-            let binding = PaperlessEndpointBinding {
-                owner_role: &aad_owner,
-                source_id: id,
-                base_url: &cfg.base_url,
-            };
-            (
-                cipher.encrypt_paperless_for_endpoint(&binding, &creds)?,
-                String::new(),
-            )
+        (SourceConfig::Paperless(_), CredentialUpdate::ReplacePaperless(creds)) => {
+            (binding.seal(pools.keys(), &creds)?, String::new())
         }
         _ => {
             return Err(AppError::BadRequest(
@@ -303,23 +282,19 @@ pub async fn create_source_with_limit(
 
     let sql = concat!(
         "INSERT INTO ingest.sources (
-           id, owner_user_id, aad_owner, name, kind, config,
-           credentials_enc, credentials_nonce, key_version, enabled
+           id, owner_user_id, name, kind, config, login, enabled
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING ",
         source_returning_cols!()
     );
     let row = sqlx::query(sql)
         .bind(id.as_uuid())
         .bind(owner.id.as_uuid())
-        .bind(&aad_owner)
         .bind(name.as_str())
         .bind(config.kind().as_str())
         .bind(config_json)
-        .bind(&creds.ciphertext)
-        .bind(creds.nonce.as_slice())
-        .bind(creds.key_version.as_i16())
+        .bind(login.as_bytes())
         .bind(enabled)
         .fetch_one(&mut *tx)
         .await
@@ -341,14 +316,14 @@ pub async fn create_source_with_limit(
 }
 
 /// Atomically lock the source row (`FOR UPDATE`), verify endpoint-swap credential rules against the
-/// locked state, re-encrypt credentials when needed (preserving `aad_owner` verbatim), update the
+/// locked state, encrypt a new login, update the
 /// row, reset cursors if IMAP endpoint or credentials changed, and record `source.updated` in
 /// `ingest.audit_log`.
 /// Preserve the locked row's sync mode when the caller omitted it.
 /// `tx` comes from `begin_user_tx` and is committed here.
 pub async fn update_source_tx(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
-    cipher: &SourceCipher,
+    keys: &Keys,
     owner: SourceOwner<'_>,
     source_id: SourceUuid,
     change: SourceChange,
@@ -362,7 +337,7 @@ pub async fn update_source_tx(
         enabled,
     } = change;
     let existing = sqlx::query(
-        "SELECT aad_owner, kind, config, credentials_enc, credentials_nonce, key_version
+        "SELECT owner_user_id, kind, config, login
          FROM ingest.sources
          WHERE id = $1
          FOR UPDATE",
@@ -376,7 +351,7 @@ pub async fn update_source_tx(
         return Ok(None);
     };
 
-    let existing_aad_owner: String = existing_row.get("aad_owner");
+    let owner_user_id: UserId = existing_row.entity_uuid("owner_user_id")?;
     let existing_kind: SourceKind = existing_row.validated("kind")?;
     if existing_kind != effective_config.kind() {
         return Err(AppError::BadRequest(
@@ -385,11 +360,7 @@ pub async fn update_source_tx(
     }
 
     let existing_config_val: serde_json::Value = existing_row.get("config");
-    let existing_creds_enc: Vec<u8> = existing_row.get("credentials_enc");
-    let existing_creds_nonce: Vec<u8> = existing_row.get("credentials_nonce");
-    let existing_key_version_raw: i16 = existing_row.get("key_version");
-    let existing_key_version = CredentialKeyVersion::try_from(existing_key_version_raw)
-        .map_err(|e| AppError::Internal(e.into()))?;
+    let existing_login = login(&existing_row)?;
     let prev_config = SourceConfig::from_kind_and_json(existing_kind, existing_config_val).ok();
 
     if preserve_existing_sync_mode && let Some(prev) = &prev_config {
@@ -402,25 +373,14 @@ pub async fn update_source_tx(
         None => true,
     };
 
-    let (new_creds, final_username, secret_rotated) = match (&effective_config, cred_update) {
-        (SourceConfig::Imap(imap_cfg), CredentialUpdate::Replace(creds)) => {
-            let new_binding = EndpointBinding {
-                owner_role: existing_aad_owner.as_str(),
-                source_id,
-                host: &imap_cfg.host,
-                port: imap_cfg.port,
-                tls_mode: imap_cfg.tls_mode,
-            };
-            let username = creds.username.clone();
-            let enc = cipher
-                .encrypt_for_endpoint(&new_binding, &creds)
-                .map_err(|e| {
-                    tracing::error!(error = %e, "failed encrypting updated credentials");
-                    AppError::Internal(anyhow::anyhow!("Failed encrypting updated credentials."))
-                })?;
-            (Some(enc), username, true)
-        }
-        (SourceConfig::Imap(imap_cfg), CredentialUpdate::KeepExisting { username }) => {
+    let binding = LoginBinding::new(source_id, owner_user_id, &effective_config);
+    let (new_login, final_username, secret_rotated) = match (&effective_config, cred_update) {
+        (SourceConfig::Imap(_), CredentialUpdate::Replace(creds)) => (
+            Some(binding.seal(keys, &creds)?),
+            creds.username.clone(),
+            true,
+        ),
+        (SourceConfig::Imap(_), CredentialUpdate::KeepExisting { username }) => {
             // Prevent write-only password exfiltration via host/port/TLS swap against locked row.
             if endpoint_changed {
                 return Err(AppError::BadRequest(
@@ -434,75 +394,25 @@ pub async fn update_source_tx(
                     "Username must not be empty.".to_string(),
                 ));
             }
-            let prev_cfg = prev_config
-                .as_ref()
-                .and_then(SourceConfig::as_imap)
-                .ok_or_else(|| {
-                    AppError::BadRequest(
-                        "Unable to read existing source configuration; please enter a new password."
-                            .to_string(),
-                    )
-                })?;
-            let prev_binding = EndpointBinding {
-                owner_role: existing_aad_owner.as_str(),
-                source_id,
-                host: &prev_cfg.host,
-                port: prev_cfg.port,
-                tls_mode: prev_cfg.tls_mode,
-            };
-            let mut prev_creds = cipher
-                .decrypt_for_endpoint(
-                    &prev_binding,
-                    existing_key_version,
-                    &existing_creds_enc,
-                    &existing_creds_nonce,
+            let mut creds: ImapCredentials = binding.open(keys, &existing_login).map_err(|e| {
+                tracing::warn!(%source_id, error = ?e, "failed to open the saved login");
+                AppError::BadRequest(
+                    "Unable to decrypt existing credentials; please enter a new password."
+                        .to_string(),
                 )
-                .map_err(|e| {
-                    tracing::warn!(%source_id, error = %format!("{e:#}"), "failed decrypting saved credentials");
-                    AppError::BadRequest(
-                        "Unable to decrypt existing credentials; please enter a new password."
-                            .to_string(),
-                    )
-                })?;
-
-            // Re-encrypt if username changed OR opportunistically upgrade legacy v1 ciphertext to v2.
-            if prev_creds.username != trimmed_user
-                || existing_key_version == CredentialKeyVersion::V1Legacy
-            {
-                let new_binding = EndpointBinding {
-                    owner_role: existing_aad_owner.as_str(),
-                    source_id,
-                    host: &imap_cfg.host,
-                    port: imap_cfg.port,
-                    tls_mode: imap_cfg.tls_mode,
-                };
-                prev_creds.username = trimmed_user.to_string();
-                prev_creds
-                    .validate()
-                    .map_err(|e| AppError::BadRequest(e.to_string()))?;
-                let enc = cipher
-                    .encrypt_for_endpoint(&new_binding, &prev_creds)
-                    .map_err(|e| {
-                        AppError::Internal(e.context("Failed encrypting updated username."))
-                    })?;
-                (Some(enc), trimmed_user.to_string(), false)
-            } else {
-                (None, trimmed_user.to_string(), false)
-            }
+            })?;
+            creds.username = trimmed_user.to_string();
+            creds
+                .validate()
+                .map_err(|e| AppError::BadRequest(e.to_string()))?;
+            (
+                Some(binding.seal(keys, &creds)?),
+                trimmed_user.to_string(),
+                false,
+            )
         }
-        (SourceConfig::Paperless(pl_cfg), CredentialUpdate::ReplacePaperless(creds)) => {
-            let new_binding = PaperlessEndpointBinding {
-                owner_role: existing_aad_owner.as_str(),
-                source_id,
-                base_url: &pl_cfg.base_url,
-            };
-            let enc = cipher
-                .encrypt_paperless_for_endpoint(&new_binding, &creds)
-                .map_err(|e| {
-                    tracing::error!(error = %e, "failed encrypting updated Paperless credentials");
-                    AppError::Internal(anyhow::anyhow!("Failed encrypting updated credentials."))
-                })?;
-            (Some(enc), String::new(), true)
+        (SourceConfig::Paperless(_), CredentialUpdate::ReplacePaperless(creds)) => {
+            (Some(binding.seal(keys, &creds)?), String::new(), true)
         }
         (SourceConfig::Paperless(_), CredentialUpdate::KeepExistingPaperless) => {
             // Prevent write-only API token exfiltration via server URL swap against locked row.
@@ -511,29 +421,9 @@ pub async fn update_source_tx(
                     "API token must be re-entered when changing Paperless server URL.".to_string(),
                 ));
             }
-            let prev_cfg = prev_config
-                .as_ref()
-                .and_then(SourceConfig::as_paperless)
-                .ok_or_else(|| {
-                    AppError::BadRequest(
-                        "Unable to read existing Paperless configuration; please enter a new API token."
-                            .to_string(),
-                    )
-                })?;
-            let prev_binding = PaperlessEndpointBinding {
-                owner_role: existing_aad_owner.as_str(),
-                source_id,
-                base_url: &prev_cfg.base_url,
-            };
-            let _ = cipher
-                .decrypt_paperless_for_endpoint(
-                    &prev_binding,
-                    existing_key_version,
-                    &existing_creds_enc,
-                    &existing_creds_nonce,
-                )
-                .map_err(|e| {
-                    tracing::warn!(%source_id, error = %format!("{e:#}"), "failed decrypting saved Paperless credentials");
+            let _token: PaperlessCredentials =
+                binding.open(keys, &existing_login).map_err(|e| {
+                    tracing::warn!(%source_id, error = ?e, "failed to open the saved token");
                     AppError::BadRequest(
                         "Unable to decrypt existing Paperless credentials; please enter a new API token."
                             .to_string(),
@@ -548,18 +438,15 @@ pub async fn update_source_tx(
         }
     };
 
-    let creds_changed = new_creds
-        .as_ref()
-        .is_some_and(|c| c.ciphertext != existing_creds_enc);
+    // The same login always encrypts to the same value.
+    let creds_changed = new_login.as_ref().is_some_and(|new| *new != existing_login);
     let reset_cursors = existing_kind == SourceKind::Imap && (endpoint_changed || creds_changed);
 
     let row = sqlx::query(concat!(
         "UPDATE ingest.sources
          SET name = $2, config = $3,
-             credentials_enc = COALESCE($4, credentials_enc),
-             credentials_nonce = COALESCE($5, credentials_nonce),
-             key_version = COALESCE($6, key_version),
-             enabled = $7, last_error = NULL, consecutive_errors = 0,
+             login = COALESCE($4, login),
+             enabled = $5, last_error = NULL, consecutive_errors = 0,
              next_sync_at = NULL, updated_at = now()
          WHERE id = $1
          RETURNING ",
@@ -568,9 +455,7 @@ pub async fn update_source_tx(
     .bind(source_id.as_uuid())
     .bind(name.as_str())
     .bind(config_json)
-    .bind(new_creds.as_ref().map(|c| c.ciphertext.as_slice()))
-    .bind(new_creds.as_ref().map(|c| c.nonce.as_slice()))
-    .bind(new_creds.as_ref().map(|c| c.key_version.as_i16()))
+    .bind(new_login.as_ref().map(SealedValue::as_bytes))
     .bind(enabled)
     .fetch_optional(&mut *tx)
     .await

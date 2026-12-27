@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff_sqlx::ToSqlx;
+use myctx_core::Keys;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_types::{
@@ -19,6 +20,7 @@ use super::import::{
 use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
 use super::types::{SyncAuditContext, SyncOutcome};
 use super::{SourceSyncEngine, SyncActor};
+use crate::crypto::ImapCredentials;
 use crate::email::{EmailSource, PreparedEmailDocument, parse_rfc5322, prepare_email_document};
 use crate::store::{
     ImapCursor, SourceAuditAction, SourceAuditActor, SourceConfig, SourceRecord, SyncTarget,
@@ -420,15 +422,7 @@ impl SourceSyncEngine {
             ));
         };
 
-        let binding = source.endpoint_binding().ok_or_else(|| {
-            anyhow::anyhow!("missing IMAP endpoint binding for source {:?}", source.name)
-        })?;
-        let creds = self.cipher.decrypt_for_endpoint(
-            &binding,
-            source.key_version,
-            &source.credentials_enc,
-            &source.credentials_nonce,
-        )?;
+        let creds: ImapCredentials = source.open_login(self.pools.keys())?;
 
         let mut outcome = SyncOutcome {
             source_id: source.id,
@@ -683,6 +677,7 @@ impl SourceSyncEngine {
             starts_on: document.starts_on,
             external_key: document.external_key,
             attachments: staged,
+            keys: self.pools.keys().clone(),
         };
 
         let source_id = source.id;
@@ -744,6 +739,7 @@ struct AtomicEmailInsert {
     starts_on: Option<jiff::Timestamp>,
     external_key: ExternalKey,
     attachments: Vec<StagedAttachment>,
+    keys: Keys,
 }
 
 /// Whether the person has this mail already, also archived, in another space or in the trash.
@@ -793,7 +789,9 @@ async fn insert_email_and_attachments_in_tx(
     };
     let document_id =
         RecordUuid::try_from(document).map_err(|err| AppError::Internal(err.into()))?;
-    let files = insert_staged_attachments_in_tx(tx, document_id, payload.attachments).await?;
+    let files =
+        insert_staged_attachments_in_tx(tx, document_id, payload.attachments, &payload.keys)
+            .await?;
 
     Ok(UpsertEmailResult {
         inserted: true,

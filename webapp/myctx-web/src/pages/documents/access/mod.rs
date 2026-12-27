@@ -628,7 +628,7 @@ pub fn AccessPanel(
                         title: format!("Add {} as joint owner?", member.as_str()),
                         body: if sensitive {
                             format!(
-                                "Joint owners cannot be removed by another owner, and {} can read this sensitive {}.",
+                                "Joint owners cannot be removed by another owner, and {} can read this sensitive {}. So can whoever runs this server.",
                                 member.as_str(),
                                 noun()
                             )
@@ -643,7 +643,7 @@ pub fn AccessPanel(
                     ConfirmDialogSpec {
                         title: format!("Share sensitive {} with {}?", noun(), member.as_str()),
                         body: format!(
-                            "With {1} access, {0} will be able to read this {2}.",
+                            "With {1} access, {0} will be able to read this {2}. So can whoever runs this server.",
                             member.as_str(),
                             role.as_str(),
                             noun()
@@ -656,7 +656,7 @@ pub fn AccessPanel(
             PendingAccessAction::ConfirmLinkCircle { circle, access } => ConfirmDialogSpec {
                 title: format!("Share sensitive {} with \"{}\"?", noun(), circle.as_str()),
                 body: format!(
-                    "Members of \"{}\" ({}) will be able to read this {}.",
+                    "Members of \"{}\" ({}) will be able to read this {}. So can whoever runs this server.",
                     circle.as_str(),
                     access.as_str(),
                     noun()

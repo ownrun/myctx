@@ -10,8 +10,8 @@ use myctx_core::error::AppError;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
     AgentId, AuditReason, AuthScope, BlobId, BlobPutResult, BlobRef, EffectiveScopes,
-    LCB2_FOOTER_BYTES, MimeType, MultipartUploadStatus, RecordUuid, ShortDescription, SpaceName,
-    StoreId, StoreName, TokenHash, UploadUuid, UserId, VersionUuid, lcb2_ciphertext_len,
+    LCB2_FOOTER_BYTES, MimeType, MultipartUploadStatus, RecordUuid, SealedValue, ShortDescription,
+    SpaceName, StoreId, StoreName, TokenHash, UploadUuid, UserId, VersionUuid, lcb2_ciphertext_len,
 };
 use rand::Rng as _;
 use sqlx::Row as _;
@@ -298,6 +298,10 @@ impl FileTransfers {
 
         let upload_id = UploadUuid::now_v7();
         let file_id = VersionUuid::now_v7();
+        let (description, sealed_description) =
+            input
+                .place
+                .store_description(description, file_id, self.pools.keys())?;
         let blob_id = BlobId::now_v7();
         let s3_key = s3_store.store_config().blob_object_key(blob_id);
 
@@ -406,7 +410,7 @@ impl FileTransfers {
                id, file_id, user_id, actor, document_id, replace_file_id, capability_token_hash,
                store_name, store_id, blob_id, s3_key, s3_upload_id,
                chunks_per_part, gen_id, gen_commitment, encrypted_dek,
-               filename, description, declared_mime_type, reason,
+               filename, description, sealed_description, declared_mime_type, reason,
                total_size_bytes, part_size_bytes, total_parts,
                next_part_number, expected_sha256, status, expires_at, agent_id, sensitive,
                space, prefix
@@ -414,7 +418,7 @@ impl FileTransfers {
                $1, $2, $3, $4, $5, $6, $7,
                $8, $9, $10, $11, NULL,
                $12, $13, $14, $15,
-               $16, $17, $18, $19,
+               $16, $17, $29, $18, $19,
                $20, $21, $22,
                1, $23, 'initializing', $24, $25, $26,
                $27, $28
@@ -448,6 +452,7 @@ impl FileTransfers {
         .bind(sensitive)
         .bind(space)
         .bind(prefix)
+        .bind(sealed_description.as_ref().map(SealedValue::as_bytes))
         .execute(&mut *init_tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -1294,13 +1299,17 @@ impl FileTransfers {
 
         write_ctx.secret_client.clone_from(&caller.client);
 
+        let description = match &session.sealed_description {
+            Some(sealed) => self.pools.keys().open_upload(session.file_id, sealed)?,
+            None => session.description.clone(),
+        };
         let commit_res = commit_multipart_upload(
             &self.pools,
             &write_ctx,
             CommitUploadParams {
                 place: session.place.clone(),
                 filename: session.filename.clone(),
-                description: session.description.clone(),
+                description,
                 mime_type: resolved_mime.clone(),
             },
             BlobPutResult {
@@ -1419,16 +1428,21 @@ impl FileTransfers {
             )));
         };
         let size_bytes = session.total_size_u64()?;
+        let keys = self.pools.keys().clone();
         self.pools
             .with_user_tx(&self.upload_context(caller), move |tx| {
-                Box::pin(uploaded_file(
-                    tx,
-                    version,
-                    document_id,
-                    mime_type,
-                    size_bytes,
-                    checksum,
-                ))
+                Box::pin(async move {
+                    uploaded_file(
+                        tx,
+                        version,
+                        document_id,
+                        mime_type,
+                        size_bytes,
+                        checksum,
+                        &keys,
+                    )
+                    .await
+                })
             })
             .await
     }

@@ -1,17 +1,17 @@
 use std::collections::HashMap;
-use std::fs;
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_config::parse_32_byte_key;
+use myctx_config::load_server_key;
 use myctx_core::error::AppError;
 use myctx_core::owner::{assert_owner, begin_owner_tx};
-use myctx_core::{RowTimestamp, RowValidated, format_ts};
-use myctx_sources::SourceCipher;
-use myctx_sources::store::parse_source_row;
+use myctx_core::{Keys, RowTimestamp, RowValidated, format_ts};
+use myctx_sources::LoginBinding;
+use myctx_sources::store::{SourceRecord, parse_source_row};
 use myctx_types::{CircleName, DisplayName, OidcIssuer, OidcSubject, RecordKind, UserId, Username};
+use secrecy::SecretString;
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -222,7 +222,6 @@ pub struct MergeReport {
     pub circle_role_upgrades: Vec<RoleUpgrade>,
     pub document_role_upgrades: Vec<RoleUpgrade>,
     pub sources_reassigned: usize,
-    pub sources_verified_decryptable: usize,
     pub identities_reparented: usize,
     pub web_sessions_revoked: u64,
     pub invites_revoked: usize,
@@ -310,24 +309,6 @@ fn role_rank(role: &str) -> u8 {
         "read" => 1,
         _ => 0,
     }
-}
-
-fn load_optional_sources_cipher_from_env() -> Result<Option<SourceCipher>> {
-    if let Ok(path) = std::env::var("MYCTX_SOURCES_KEY_FILE")
-        && !path.trim().is_empty()
-    {
-        let raw = fs::read_to_string(path.trim())
-            .with_context(|| format!("failed reading MYCTX_SOURCES_KEY_FILE at {}", path.trim()))?;
-        let key = parse_32_byte_key(&raw)?;
-        return Ok(Some(SourceCipher::new(&key)?));
-    }
-    if let Ok(raw) = std::env::var("MYCTX_SOURCES_KEY")
-        && !raw.trim().is_empty()
-    {
-        let key = parse_32_byte_key(&raw)?;
-        return Ok(Some(SourceCipher::new(&key)?));
-    }
-    Ok(None)
 }
 
 /// Resolve a `<uuid|username>` CLI argument to a `context.users` row (optionally `FOR UPDATE`).
@@ -766,8 +747,8 @@ async fn preflight_merge_collisions(
     src: &ResolvedUser,
     dst: &ResolvedUser,
     personal_documents_policy: MergePersonalDocumentsPolicy,
-    cipher: Option<&SourceCipher>,
-) -> Result<(Vec<Uuid>, usize)> {
+    keys: &Keys,
+) -> Result<Vec<SourceRecord>> {
     // 1. Preflight import key collisions when moving personal documents.
     if personal_documents_policy == MergePersonalDocumentsPolicy::Move {
         let collisions: Vec<String> = sqlx::query_scalar(
@@ -799,7 +780,7 @@ async fn preflight_merge_collisions(
         }
     }
 
-    // 2. Preflight ingest.sources name collisions & credential decryptability (preserving aad_owner).
+    // 2. Look for sources of the same name.
     let src_source_rows = sqlx::query(
         "SELECT * FROM ingest.sources
          WHERE owner_user_id = $1
@@ -815,26 +796,27 @@ async fn preflight_merge_collisions(
             .bind(dst.id.as_uuid())
             .fetch_all(&mut **tx)
             .await?;
-    let mut source_name_collisions = Vec::new();
-    let mut sources_verified_decryptable = 0usize;
-    src_source_rows.iter().try_for_each(|row| {
-        let name: String = row.get("name");
-        if dst_source_names.iter().any(|d| d == &name.to_lowercase()) {
-            source_name_collisions.push(name.clone());
-        }
-        if let Some(c) = cipher {
-            let rec = parse_source_row(row)
-                .with_context(|| format!("failed decoding ingest.sources row {name:?}"))?;
-            rec.verify_credentials_decryptable(c).with_context(|| {
-                format!(
-                    "preflight decryptability check failed for source {:?} ({})",
-                    rec.name, rec.id
-                )
-            })?;
-            sources_verified_decryptable += 1;
-        }
-        anyhow::Ok(())
-    })?;
+    // A login is encrypted for its owner, so it must open before it can move.
+    let sources = src_source_rows
+        .iter()
+        .map(|row| {
+            let source = parse_source_row(row)?;
+            source
+                .open_login::<serde_json::Value>(keys)
+                .with_context(|| {
+                    format!(
+                        "the login of source {:?} ({}) does not open",
+                        source.name, source.id
+                    )
+                })?;
+            Ok(source)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let source_name_collisions: Vec<&str> = sources
+        .iter()
+        .map(|source| source.name.as_str())
+        .filter(|name| dst_source_names.contains(&name.to_lowercase()))
+        .collect();
     if !source_name_collisions.is_empty() {
         anyhow::bail!(
             "merge aborted: source name collision(s) between {:?} and {:?}: [{}]",
@@ -844,8 +826,7 @@ async fn preflight_merge_collisions(
         );
     }
 
-    let src_source_ids = src_source_rows.iter().map(|r| r.get("id")).collect();
-    Ok((src_source_ids, sources_verified_decryptable))
+    Ok(sources)
 }
 
 async fn load_merge_membership_plan(
@@ -1198,8 +1179,8 @@ async fn apply_merge_documents_sources_and_identities(
     src: &ResolvedUser,
     dst: &ResolvedUser,
     personal_documents_policy: MergePersonalDocumentsPolicy,
-    src_source_ids: &[Uuid],
-    cipher: Option<&SourceCipher>,
+    sources: &[SourceRecord],
+    keys: &Keys,
 ) -> Result<()> {
     hand_over_document_keys(tx, src, dst, personal_documents_policy).await?;
 
@@ -1224,45 +1205,25 @@ async fn apply_merge_documents_sources_and_identities(
         }
     }
 
-    // Reassign `ingest.sources` (preserving `aad_owner` verbatim!) and `ingest.email_triage`.
-    sqlx::query(
-        "UPDATE ingest.sources
-         SET owner_user_id = $2, updated_at = now()
-         WHERE owner_user_id = $1",
-    )
-    .bind(src.id.as_uuid())
-    .bind(dst.id.as_uuid())
-    .execute(&mut **tx)
-    .await?;
+    // Reassign `ingest.sources`, with each login encrypted for its new owner, and `ingest.email_triage`.
+    for source in sources {
+        let login = keys.open_login(&source.login_binding().place(), &source.login)?;
+        let moved = LoginBinding::new(source.id, dst.id, &source.config);
+        sqlx::query(
+            "UPDATE ingest.sources SET owner_user_id = $2, login = $3, updated_at = now() WHERE id = $1",
+        )
+        .bind(source.id.as_uuid())
+        .bind(dst.id.as_uuid())
+        .bind(keys.seal_login(&moved.place(), &login)?.as_bytes())
+        .execute(&mut **tx)
+        .await?;
+    }
 
     sqlx::query("UPDATE ingest.email_triage SET owner_user_id = $2 WHERE owner_user_id = $1")
         .bind(src.id.as_uuid())
         .bind(dst.id.as_uuid())
         .execute(&mut **tx)
         .await?;
-
-    // Verify reassigned sources still decrypt post-UPDATE when cipher is available.
-    if let Some(c) = cipher
-        && !src_source_ids.is_empty()
-    {
-        let moved_rows = sqlx::query(
-            "SELECT * FROM ingest.sources
-             WHERE id = ANY($1)",
-        )
-        .bind(src_source_ids)
-        .fetch_all(&mut **tx)
-        .await?;
-        moved_rows.iter().try_for_each(|row| {
-            let rec = parse_source_row(row).context("failed decoding moved source")?;
-            rec.verify_credentials_decryptable(c).with_context(|| {
-                format!(
-                    "post-merge decryptability check failed for source {:?} ({})",
-                    rec.name, rec.id
-                )
-            })?;
-            anyhow::Ok(())
-        })?;
-    }
 
     // Reparent `mcp.user_identities`.
     sqlx::query("UPDATE mcp.user_identities SET user_id = $2 WHERE user_id = $1")
@@ -1354,20 +1315,24 @@ async fn retire_merged_source_user_and_audit(
 }
 
 /// Atomically merge source user `--from` into destination user `--into`.
-/// Optional `sources_cipher` overrides env-based `MYCTX_SOURCES_KEY` decryptability check.
 pub async fn merge_users(
     pool: &PgPool,
     args: &UsersMergeArgs,
-    sources_cipher_override: Option<&SourceCipher>,
+    server_key: Option<&SecretString>,
 ) -> Result<MergeReport> {
     assert_owner(pool).await?;
-
-    let env_cipher = if sources_cipher_override.is_none() {
-        load_optional_sources_cipher_from_env()?
+    // Only logins are encrypted for their owner.
+    let has_sources: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM ingest.sources s JOIN context.users u ON u.id = s.owner_user_id WHERE $1 IN (u.username::text, u.id::text))",
+    )
+    .bind(args.from.trim())
+    .fetch_one(pool)
+    .await?;
+    let keys = if has_sources {
+        Keys::load(pool, server_key).await?
     } else {
-        None
+        Keys::default()
     };
-    let cipher = sources_cipher_override.or(env_cipher.as_ref());
 
     let mut tx = begin_owner_tx(pool, "CLI users merge").await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
@@ -1376,8 +1341,8 @@ pub async fn merge_users(
         .await?;
 
     let (src, dst) = lock_merge_users_pair(&mut tx, &args.from, &args.into).await?;
-    let (src_source_ids, sources_verified_decryptable) =
-        preflight_merge_collisions(&mut tx, &src, &dst, args.personal_documents, cipher).await?;
+    let sources =
+        preflight_merge_collisions(&mut tx, &src, &dst, args.personal_documents, &keys).await?;
     let plan = load_merge_membership_plan(&mut tx, &src, &dst, args.personal_documents).await?;
 
     if args.dry_run {
@@ -1394,8 +1359,7 @@ pub async fn merge_users(
             document_memberships_reconciled: plan.src_documents.len(),
             circle_role_upgrades: plan.circle_role_upgrades,
             document_role_upgrades: plan.document_role_upgrades,
-            sources_reassigned: src_source_ids.len(),
-            sources_verified_decryptable,
+            sources_reassigned: sources.len(),
             identities_reparented: plan.identities_count.max(0) as usize,
             web_sessions_revoked: plan.active_web_sessions_count.max(0) as u64,
             invites_revoked: plan.pending_invites_count.max(0) as usize,
@@ -1408,8 +1372,8 @@ pub async fn merge_users(
         &src,
         &dst,
         args.personal_documents,
-        &src_source_ids,
-        cipher,
+        &sources,
+        &keys,
     )
     .await?;
     let (web_sessions_revoked, invites_revoked) = retire_merged_source_user_and_audit(
@@ -1418,7 +1382,7 @@ pub async fn merge_users(
         &dst,
         args.personal_documents,
         &plan,
-        src_source_ids.len(),
+        sources.len(),
     )
     .await?;
 
@@ -1436,8 +1400,7 @@ pub async fn merge_users(
         document_memberships_reconciled: plan.src_documents.len(),
         circle_role_upgrades: plan.circle_role_upgrades,
         document_role_upgrades: plan.document_role_upgrades,
-        sources_reassigned: src_source_ids.len(),
-        sources_verified_decryptable,
+        sources_reassigned: sources.len(),
         identities_reparented: plan.identities_count.max(0) as usize,
         web_sessions_revoked,
         invites_revoked,
@@ -1923,7 +1886,7 @@ pub async fn run_users_cmd(args: UsersArgs) -> Result<()> {
             Ok(())
         }
         UsersCommand::Merge(merge_args) => {
-            let report = merge_users(&pool, &merge_args, None).await?;
+            let report = merge_users(&pool, &merge_args, load_server_key()?.as_ref()).await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
         }

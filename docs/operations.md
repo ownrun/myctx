@@ -121,7 +121,7 @@ More: `myctx users --help`, `myctx ownership --help`, [`config.toml`](../self-ho
 ### 1.4 Enable IMAP or Paperless-ngx
 
 1. Set `enabled = true` under `[sources]` in `config.toml`.
-2. Set `MYCTX_SOURCES_KEY_FILE` to a `0600` file holding a random 32-byte key (hex or base64), backed up separately.
+2. [Make the keys](operations/secrets.md#turn-on-encryption) that encrypt the passwords of the sources, unless your server has them already.
 3. If a mail or Paperless server has a private address, for example on your local network or Tailscale, add its host to `allowed_private_hosts` under `[sources]`, exactly as users enter it. Every user can then connect to any port on that host.
 4. Restart, run `doctor`, and [verify one import](using.md#import) before automatic sync.
 
@@ -145,7 +145,9 @@ sudo journalctl -u myctx -u myctx-worker -n 30 --no-pager
 | `migration ... is missing, failed or differs in the database` | Run `myctx db migrate` as the [database owner](#run-administration-commands). |
 | `the access rules in the database are not the ones of this myctx version` | Run `myctx db migrate` of the version that you want to start. |
 | `the database has migration ..., which this myctx version does not know` | Start the newer version, or use it to [undo the upgrade](#undo-an-upgrade). |
-| `myctx db migrate` stops at a secret field or its key | See [secret fields of older versions](operations/secrets.md#if-the-server-does-not-start). |
+| `myctx db migrate` stops at a secret field, a source or a key | See [if the upgrade stops](operations/secrets.md#if-the-server-does-not-start). |
+| `MYCTX_SERVER_KEY_FILE and MYCTX_SERVER_KEY are missing` | Give the server its [key](operations/secrets.md#keys). If it is lost, use the [recovery key](operations/secrets.md#test-the-recovery-key). |
+| `the database key was not sealed by a server with this server key` | This is another server key, or somebody changed the key in the database. Find the right one, or use the [recovery key](operations/secrets.md#test-the-recovery-key). |
 
 `docker compose exec` does not work while the container restarts. Run `docker compose run --rm myctx doctor` instead.
 
@@ -158,7 +160,7 @@ sudo journalctl -u myctx -u myctx-worker -n 30 --no-pager
 
 ## 2. Feature and recovery runbooks
 
-[Search](operations/search.md) | [Secret fields of older versions](operations/secrets.md) | [Storage](operations/storage.md) | [Usage quotas](operations/quotas.md) | [Backup and restore](operations/backup-and-restore.md)
+[Search](operations/search.md) | [Keys for sensitive records](operations/secrets.md) | [Storage](operations/storage.md) | [Usage quotas](operations/quotas.md) | [Backup and restore](operations/backup-and-restore.md)
 
 <a name="upgrade"></a>
 
@@ -190,7 +192,7 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
    /usr/local/bin/myctx db setup-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
    ```
 
-4. As [database owner](#run-administration-commands), run `myctx db status`, `myctx db migrate`, `myctx db check`. If your server still has secret fields, `db migrate` needs [their key](operations/secrets.md#give-the-key-to-the-upgrade).
+4. As [database owner](#run-administration-commands), run `myctx db status`, `myctx db migrate`, `myctx db check`. If your server still has secret fields, or connected sources from v0.1.10 or earlier, `db migrate` needs [their keys](operations/secrets.md#give-the-key-to-the-upgrade).
 5. Follow the steps in the [changelog](../CHANGELOG.md) that come after the migration, if there are any.
 6. Start `myctx`, its [worker](#background-jobs) and the [daily clean-up](#daily-clean-up); repeat the [checks](#check-the-service). It starts only if the migrations and access rules in the database are exactly the ones of its version.
 

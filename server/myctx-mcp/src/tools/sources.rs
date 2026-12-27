@@ -1065,11 +1065,12 @@ async fn manage_source_update(
         SourceConfig::Paperless(_) => CredentialUpdate::KeepExistingPaperless,
     };
 
+    let key_id = enabled.sync.key_id();
     let audit_meta = SourceAuditMeta {
         actor: SourceAuditActor::McpClient(auth.actor.as_str()),
         auth_key_id: auth.credential_id.as_deref(),
         session_jti: None,
-        enc_key_id: Some(enabled.sync.cipher().key_id()),
+        enc_key_id: key_id.as_deref(),
     };
 
     let (updated, _) = enabled

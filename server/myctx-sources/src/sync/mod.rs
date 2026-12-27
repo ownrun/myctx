@@ -35,7 +35,7 @@ use self::cache::{
     FEED_CACHE_MAX_GLOBAL, FEED_CACHE_MAX_PER_OWNER, FEED_CACHE_TTL, FeedHeaderCache,
 };
 use self::import::upsert_document_link_in_tx;
-use crate::crypto::{ImapCredentials, PaperlessCredentials, SourceCipher};
+use crate::crypto::ImapCredentials;
 use crate::imap::{ImapTransport, LiveImapTransport};
 use crate::paperless::{LivePaperlessTransport, PaperlessTransport};
 use crate::store::{
@@ -48,7 +48,6 @@ pub struct SourceSyncEngine {
     config: Arc<Config>,
     pools: DbPools,
     blobs: Arc<dyn BlobStore>,
-    cipher: Arc<SourceCipher>,
     transport: Arc<dyn ImapTransport>,
     paperless: Arc<dyn PaperlessTransport>,
     in_flight: Mutex<HashSet<SourceUuid>>,
@@ -65,45 +64,6 @@ enum SyncActor<'a> {
 }
 
 impl SourceSyncEngine {
-    fn paperless_credentials(
-        &self,
-        source: &SourceRecord,
-    ) -> Result<PaperlessCredentials, AppError> {
-        let binding = source.paperless_endpoint_binding().ok_or_else(|| {
-            AppError::Internal(anyhow::anyhow!("missing Paperless endpoint binding"))
-        })?;
-        self
-            .cipher
-            .decrypt_paperless_for_endpoint(
-                &binding,
-                source.key_version,
-                &source.credentials_enc,
-                &source.credentials_nonce,
-            )
-            .map_err(|e| {
-                tracing::error!(error = %e, source_id = %source.id, "failed decrypting Paperless credentials");
-                AppError::Internal(anyhow::anyhow!("Failed decrypting Paperless credentials."))
-            })
-    }
-
-    fn imap_credentials(&self, source: &SourceRecord) -> Result<ImapCredentials, AppError> {
-        let binding = source
-            .endpoint_binding()
-            .ok_or_else(|| AppError::Internal(anyhow::anyhow!("missing IMAP endpoint binding")))?;
-        self
-            .cipher
-            .decrypt_for_endpoint(
-                &binding,
-                source.key_version,
-                &source.credentials_enc,
-                &source.credentials_nonce,
-            )
-            .map_err(|e| {
-                tracing::error!(error = %e, source_id = %source.id, "failed decrypting source credentials");
-                AppError::Internal(anyhow::anyhow!("Failed decrypting source credentials."))
-            })
-    }
-
     fn wake_after_import(&self, has_files: bool) {
         if has_files {
             self.pools.wake_file_indexing();
@@ -112,17 +72,11 @@ impl SourceSyncEngine {
         }
     }
 
-    pub fn new(
-        config: Arc<Config>,
-        pools: DbPools,
-        blobs: Arc<dyn BlobStore>,
-        cipher: Arc<SourceCipher>,
-    ) -> Self {
+    pub fn new(config: Arc<Config>, pools: DbPools, blobs: Arc<dyn BlobStore>) -> Self {
         Self::with_transports(
             config,
             pools,
             blobs,
-            cipher,
             Arc::new(LiveImapTransport),
             Arc::new(LivePaperlessTransport),
         )
@@ -132,14 +86,12 @@ impl SourceSyncEngine {
         config: Arc<Config>,
         pools: DbPools,
         blobs: Arc<dyn BlobStore>,
-        cipher: Arc<SourceCipher>,
         transport: Arc<dyn ImapTransport>,
     ) -> Self {
         Self::with_transports(
             config,
             pools,
             blobs,
-            cipher,
             transport,
             Arc::new(LivePaperlessTransport),
         )
@@ -149,7 +101,6 @@ impl SourceSyncEngine {
         config: Arc<Config>,
         pools: DbPools,
         blobs: Arc<dyn BlobStore>,
-        cipher: Arc<SourceCipher>,
         transport: Arc<dyn ImapTransport>,
         paperless: Arc<dyn PaperlessTransport>,
     ) -> Self {
@@ -157,7 +108,6 @@ impl SourceSyncEngine {
             config,
             pools,
             blobs,
-            cipher,
             transport,
             paperless,
             in_flight: Mutex::new(HashSet::new()),
@@ -184,8 +134,9 @@ impl SourceSyncEngine {
         self.paperless.as_ref()
     }
 
-    pub fn cipher(&self) -> &Arc<SourceCipher> {
-        &self.cipher
+    /// Names the key of the logins in the log.
+    pub fn key_id(&self) -> Option<String> {
+        self.pools.keys().id()
     }
 
     pub fn wake_scheduler(&self) {
@@ -239,7 +190,7 @@ impl SourceSyncEngine {
                 actor: audit.actor,
                 auth_key_id: audit.auth_key_id,
                 session_jti: audit.session_jti,
-                enc_key_id: Some(self.cipher.key_id()),
+                enc_key_id: self.key_id().as_deref(),
                 details,
             },
         )
@@ -354,7 +305,7 @@ impl SourceSyncEngine {
                 "Source is not an IMAP email connector.",
             ));
         };
-        let creds = self.imap_credentials(&source)?;
+        let creds: ImapCredentials = source.open_login(self.pools.keys())?;
         Ok((source, imap_cfg, creds))
     }
 }

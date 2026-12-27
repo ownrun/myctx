@@ -157,7 +157,7 @@ Assistants still find it by title or filename, tags and prefix, and see with who
 
 Files on a sensitive document are separate, so mark them too. A file that an assistant adds to a sensitive document becomes sensitive. Marking a note removes its [search aliases](using.md#find-a-source).
 
-The database does not encrypt sensitive text. The [security policy](../SECURITY.md#what-the-server-protects) says what that means for backups.
+The text or description is encrypted in the database. So nobody finds the record by its text any more, also not you in the console. The person who runs the server has to [make the keys](operations/secrets.md#turn-on-encryption) for this first.
 
 <a name="42-approve-a-field"></a>
 

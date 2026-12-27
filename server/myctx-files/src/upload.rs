@@ -6,11 +6,11 @@ use myctx_config::FilesConfig;
 use myctx_core::db::{DbPools, TxContext, add_blob};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_store::files::{CannotSee, cannot_see};
 use myctx_types::{
-    AuditReason, BlobPutResult, RecordKind, RecordLevel, RecordPrefix, RecordUuid, Sha256Hex,
-    ShortDescription, SpaceName, UploadFilename, VersionUuid,
+    AuditReason, BlobPutResult, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SealedValue,
+    Sha256Hex, ShortDescription, SpaceName, UploadFilename, VersionUuid,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
@@ -104,6 +104,26 @@ impl PlaceRequest {
 }
 
 impl UploadPlace {
+    /// A description as the database keeps it until the file exists: readable, or encrypted for a sensitive file. A new
+    /// version has none, because it keeps the one of the file. `file` stands for the file.
+    pub(crate) fn store_description(
+        &self,
+        description: ShortDescription,
+        file: VersionUuid,
+        keys: &Keys,
+    ) -> Result<(ShortDescription, Option<SealedValue>), AppError> {
+        match self {
+            Self::New {
+                sensitive: true, ..
+            } => Ok((
+                ShortDescription::default(),
+                Some(keys.seal_upload(file, description.as_str())?),
+            )),
+            Self::New { .. } => Ok((description, None)),
+            Self::Replace { .. } => Ok((ShortDescription::default(), None)),
+        }
+    }
+
     pub fn attach_to(&self) -> Option<RecordUuid> {
         match self {
             Self::New { attach_to, .. } => *attach_to,
@@ -316,6 +336,7 @@ pub struct UploadedFileResult {
 pub struct CommitUploadParams {
     pub place: UploadPlace,
     pub filename: String,
+    /// Not used for a new version, which keeps the description of the file.
     pub description: String,
     pub mime_type: String,
 }
@@ -340,9 +361,12 @@ pub async fn commit_multipart_upload(
     staged: BlobPutResult,
     version: VersionUuid,
 ) -> Result<UploadedFileResult, UploadError> {
+    let keys = pools.keys().clone();
     let published = pools
         .with_user_tx_err(write_ctx, move |tx| {
-            Box::pin(publish_multipart_upload(tx, params, staged, version))
+            Box::pin(
+                async move { publish_multipart_upload(tx, params, staged, version, &keys).await },
+            )
         })
         .await?;
     pools.wake_file_indexing();
@@ -361,9 +385,10 @@ pub(crate) async fn commit_upload(
     staged: BlobPutResult,
     origin: UploadOrigin,
 ) -> Result<UploadedFileResult, AppError> {
+    let keys = pools.keys().clone();
     let published = pools
         .with_user_tx(write_ctx, move |tx| {
-            Box::pin(publish_upload(tx, params, staged, origin))
+            Box::pin(async move { publish_upload(tx, params, staged, origin, &keys).await })
         })
         .await?;
     pools.wake_file_indexing();
@@ -375,6 +400,7 @@ async fn publish_multipart_upload(
     params: CommitUploadParams,
     staged: BlobPutResult,
     version: VersionUuid,
+    keys: &Keys,
 ) -> Result<UploadedFileResult, UploadError> {
     acquire_upload_advisory_lock(tx, version).await?;
     let publishable: bool = sqlx::query_scalar("SELECT context.assert_upload_publishable($1, $2)")
@@ -388,7 +414,7 @@ async fn publish_multipart_upload(
             "Upload session is no longer publishable.",
         ));
     }
-    publish_version(tx, params, staged, version)
+    publish_version(tx, params, staged, version, keys)
         .await
         .map_err(UploadError::App)
 }
@@ -398,6 +424,7 @@ async fn publish_upload(
     params: CommitUploadParams,
     staged: BlobPutResult,
     origin: UploadOrigin,
+    keys: &Keys,
 ) -> Result<UploadedFileResult, AppError> {
     let version = match origin {
         UploadOrigin::Direct => VersionUuid::now_v7(),
@@ -406,7 +433,7 @@ async fn publish_upload(
             VersionUuid::now_v7()
         }
     };
-    publish_version(tx, params, staged, version).await
+    publish_version(tx, params, staged, version, keys).await
 }
 
 async fn publish_version(
@@ -414,6 +441,7 @@ async fn publish_version(
     params: CommitUploadParams,
     staged: BlobPutResult,
     version: VersionUuid,
+    keys: &Keys,
 ) -> Result<UploadedFileResult, AppError> {
     let CommitUploadParams {
         place,
@@ -430,19 +458,25 @@ async fn publish_version(
             sensitive,
             attach_to,
         } => {
+            // The encrypted text belongs to its record, so choose the ID here.
+            let id = RecordUuid::now_v7();
+            let (body, sealed) = keys.stored_text(id, sensitive, &description)?;
             sqlx::query(
                 "SELECT context.add_record('file', coalesce($1, context.acting_user()), $2, $3, p_prefix => $4,
-                   p_sensitive => $5, p_mime => $6, p_checksum => $7, p_version => $8, p_attach_to => $9)",
+                   p_sensitive => $5, p_mime => $6, p_checksum => $7, p_version => $8, p_attach_to => $9,
+                   p_id => $10, p_sealed => $11)",
             )
             .bind(space.as_ref().map(SpaceName::as_str))
             .bind(filename)
-            .bind(&description)
+            .bind(body)
             .bind(prefix.as_str())
             .bind(sensitive)
             .bind(&mime_type)
             .bind(staged.sha256_hex.as_str())
             .bind(version.as_uuid())
             .bind(attach_to.map(RecordUuid::into_uuid))
+            .bind(id.as_uuid())
+            .bind(sealed.as_ref().map(SealedValue::as_bytes))
             .execute(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?;
@@ -477,6 +511,7 @@ async fn publish_version(
         mime_type,
         staged.size_bytes,
         staged.sha256_hex,
+        keys,
     )
     .await
 }
@@ -490,10 +525,11 @@ pub(crate) async fn uploaded_file(
     mime_type: String,
     size_bytes: u64,
     checksum: Sha256Hex,
+    keys: &Keys,
 ) -> Result<UploadedFileResult, AppError> {
     let file = current_file(tx, version.into_uuid()).await?;
     let row = sqlx::query(
-        "SELECT r.space, r.prefix, r.sensitive, r.title, r.revision, v.version, t.body,
+        "SELECT r.space, r.prefix, r.sensitive, r.title, r.revision, v.version, t.body, t.sealed,
                 coalesce(v.created_at, r.updated_at) AS saved_at,
                 context.person_name(coalesce(v.created_by, r.updated_by)) AS saved_by
          FROM context.records r LEFT JOIN context.record_versions v ON v.id = $2
@@ -519,7 +555,7 @@ pub(crate) async fn uploaded_file(
         prefix: row.validated("prefix")?,
         sensitive: row.get("sensitive"),
         filename: row.get("title"),
-        description: row.get::<Option<String>, _>("body").unwrap_or_default(),
+        description: keys.text(file.id, &row)?.unwrap_or_default(),
         mime_type,
         size_bytes,
         checksum,

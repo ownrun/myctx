@@ -45,6 +45,9 @@ CREATE TABLE mcp.blob_uploads (
   agent_id context.agent_id,
   sensitive boolean DEFAULT FALSE NOT NULL,
   declaration_digest bytea,
+  -- The description for a sensitive file, encrypted. Then description is empty.
+  sealed_description context.sealed_value,
+  CONSTRAINT blob_uploads_sealed CHECK (CASE WHEN sensitive THEN description = '' ELSE sealed_description IS NULL END),
   CONSTRAINT blob_uploads_check CHECK (part_size_bytes = (chunks_per_part::bigint * 1048576)),
   CONSTRAINT blob_uploads_check1 CHECK (total_parts = ((total_size_bytes - 1) / part_size_bytes + 1)::integer),
   CONSTRAINT blob_uploads_check2 CHECK (next_part_number >= 1 AND next_part_number <= (total_parts + 1)),

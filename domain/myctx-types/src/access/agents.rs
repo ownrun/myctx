@@ -96,6 +96,35 @@ impl EncryptedValue {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the value is not encrypted")]
+pub struct SealedValueError;
+
+/// An encrypted text or login: one byte for the format, 8 for the ID of the key, 24 for the nonce, and the encrypted
+/// bytes with 16 more that show a change. The check only keeps readable text out.
+#[nutype(
+    validate(with = SealedValue::validate, error = SealedValueError),
+    derive(Debug, Clone, PartialEq, Eq, AsRef)
+)]
+pub struct SealedValue(Vec<u8>);
+
+impl SealedValue {
+    pub const FORMAT: u8 = 2;
+    /// How much longer it is than the readable value.
+    pub const EXTRA_BYTES: usize = 49;
+
+    fn validate(bytes: &[u8]) -> Result<(), SealedValueError> {
+        if bytes.len() < Self::EXTRA_BYTES || bytes.first() != Some(&Self::FORMAT) {
+            return Err(SealedValueError);
+        }
+        Ok(())
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        self.as_ref()
+    }
+}
+
 /// Verified MCP client identity passed to `context.observe_agent(client, valid_until)`.
 /// Structurally omits `binding`, which `context.observe_agent` explicitly forbids.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

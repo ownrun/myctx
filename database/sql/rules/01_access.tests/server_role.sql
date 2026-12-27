@@ -269,38 +269,36 @@ BEGIN
     pg_catalog.set_config('role', 'myctx_user', true),
     pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true),
     pg_catalog.set_config('myctx.scopes', 'console:full', true);
-  INSERT INTO ingest.sources (owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce)
+  INSERT INTO ingest.sources (owner_user_id, name, kind, config, login)
   VALUES (
     v_alice_uid,
-    v_alice_uid::text,
     'Personal Gmail',
     'imap',
     '{"host":"imap.gmail.com","port":993,"folders":["INBOX"]}'::jsonb,
-    '\x0102030405060708'::bytea,
-    '\x000102030405060708090a0b'::bytea
+    decode('02' || repeat('00', 48), 'hex')
   )
   RETURNING id INTO v_source_id;
 
   INSERT INTO ingest.imap_cursors (source_id, folder, uidvalidity, last_uid)
   VALUES (v_source_id, 'INBOX', 42, 100);
 
-  -- Invalid nonce length rejected by CHECK constraint
+  -- A readable login is refused.
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO ingest.sources (owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce)
-    VALUES (v_alice_uid, v_alice_uid::text, 'Bad Nonce', 'imap', '{}'::jsonb, '\x0102'::bytea, '\x0102'::bytea);
+    INSERT INTO ingest.sources (owner_user_id, name, kind, config, login)
+    VALUES (v_alice_uid, 'Readable', 'imap', '{}'::jsonb, convert_to(repeat('password', 9), 'UTF8'));
   EXCEPTION WHEN check_violation THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: short credentials_nonce was accepted into ingest.sources';
+    RAISE EXCEPTION 'FAIL: a readable login was accepted into ingest.sources';
   END IF;
 
   -- Invalid kind slug rejected by CHECK constraint
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO ingest.sources (owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce)
-    VALUES (v_alice_uid, v_alice_uid::text, 'Bad Kind', 'IMAP-Bad!', '{}'::jsonb, '\x0102'::bytea, '\x000102030405060708090a0b'::bytea);
+    INSERT INTO ingest.sources (owner_user_id, name, kind, config, login)
+    VALUES (v_alice_uid, 'Bad Kind', 'IMAP-Bad!', '{}'::jsonb, decode('02' || repeat('00', 48), 'hex'));
   EXCEPTION WHEN check_violation THEN
     v_blocked := TRUE;
   END;
@@ -369,15 +367,13 @@ BEGIN
   END IF;
 
   -- ON DELETE CASCADE removes triage rows when parent source is deleted
-  INSERT INTO ingest.sources (owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce)
+  INSERT INTO ingest.sources (owner_user_id, name, kind, config, login)
   VALUES (
     v_alice_uid,
-    v_alice_uid::text,
     'Cascade Test Mailbox',
     'imap',
     '{"host":"imap.example.com","port":993,"folders":["INBOX"]}'::jsonb,
-    '\x0102030405060708'::bytea,
-    '\x000102030405060708090a0b'::bytea
+    decode('02' || repeat('00', 48), 'hex')
   )
   RETURNING id INTO v_source_id_2;
 

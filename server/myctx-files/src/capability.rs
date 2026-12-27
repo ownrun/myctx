@@ -6,10 +6,10 @@ use jiff::Timestamp;
 use myctx_config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
-use myctx_core::{RowEntityUuid, RowValidated};
+use myctx_core::{Keys, RowEntityUuid, RowValidated};
 use myctx_types::{
-    AgentId, AuditReason, AuthScope, EffectiveScopes, FileLinkKind, RecordUuid, ShortDescription,
-    TokenHash, UploadOutcome, UserId, VersionUuid,
+    AgentId, AuditReason, AuthScope, EffectiveScopes, FileLinkKind, RecordUuid, SealedValue,
+    ShortDescription, TokenHash, UploadOutcome, UserId, VersionUuid,
 };
 use rand::Rng;
 use secrecy::{ExposeSecret, SecretString};
@@ -138,10 +138,33 @@ impl Identity {
 }
 
 #[derive(Serialize, Deserialize)]
+struct SealedDescription {
+    /// Stands for the file, which has no ID yet.
+    id: VersionUuid,
+    value: String,
+}
+
+impl SealedDescription {
+    fn open(&self, keys: &Keys) -> Result<ShortDescription, AppError> {
+        let bytes = URL_SAFE_NO_PAD
+            .decode(&self.value)
+            .map_err(|err| AppError::Internal(err.into()))?;
+        let sealed = SealedValue::try_new(bytes).map_err(|err| AppError::Internal(err.into()))?;
+        Ok(ShortDescription::try_new(
+            keys.open_upload(self.id, &sealed)?,
+        )?)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 struct Upload {
     identity: Identity,
     place: UploadPlace,
+    #[serde(default)]
     description: ShortDescription,
+    /// The description for a sensitive file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sealed: Option<SealedDescription>,
     reason: Option<AuditReason>,
 }
 
@@ -149,6 +172,7 @@ struct Upload {
 pub struct FileLinks<'a> {
     pool: &'a PgPool,
     config: &'a FilesConfig,
+    keys: &'a Keys,
 }
 
 impl<'a> FileLinks<'a> {
@@ -160,6 +184,7 @@ impl<'a> FileLinks<'a> {
         Self {
             pool: pools.main_pool(),
             config,
+            keys: pools.keys(),
         }
     }
 
@@ -231,6 +256,10 @@ impl<'a> FileLinks<'a> {
             &[AuthScope::VaultRead, AuthScope::VaultWrite]
         };
         let target = link_target(&req.place);
+        let id = VersionUuid::now_v7();
+        let (description, sealed) = req
+            .place
+            .store_description(req.description, id, self.keys)?;
         let payload = Upload {
             identity: Identity::new(
                 req.db_role,
@@ -240,7 +269,11 @@ impl<'a> FileLinks<'a> {
                 allowed,
             ),
             place: req.place,
-            description: req.description,
+            description,
+            sealed: sealed.map(|sealed| SealedDescription {
+                id,
+                value: URL_SAFE_NO_PAD.encode(sealed.as_bytes()),
+            }),
             reason: req.reason,
         };
         self.issue(
@@ -294,6 +327,10 @@ impl<'a> FileLinks<'a> {
             return Ok(None);
         };
         let Json(payload): Json<Upload> = row.try_get("payload")?;
+        let description = match payload.sealed {
+            Some(sealed) => sealed.open(self.keys)?,
+            None => payload.description,
+        };
         let failed_attempts = row.try_get::<i16, _>("failures")? as u8;
         Ok(Some(UploadCap {
             scopes: payload.identity.scopes()?,
@@ -302,7 +339,7 @@ impl<'a> FileLinks<'a> {
             user_id: row.entity_uuid("owner_id")?,
             client: payload.identity.client.map(Into::into),
             place: payload.place,
-            description: payload.description,
+            description,
             reason: payload.reason,
             issued_at: row
                 .try_get::<jiff_sqlx::Timestamp, _>("issued_at")?

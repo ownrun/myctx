@@ -2849,6 +2849,7 @@ dependencies = [
  "myctx-database-tests",
  "myctx-files",
  "myctx-http",
+ "myctx-keys",
  "myctx-mcp",
  "myctx-oauth",
  "myctx-sources",
@@ -3010,7 +3011,9 @@ dependencies = [
  "anyhow",
  "jiff",
  "jiff-sqlx",
+ "myctx-blobs",
  "myctx-config",
+ "myctx-keys",
  "myctx-types",
  "secrecy",
  "serde",
@@ -3021,6 +3024,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -3029,21 +3033,29 @@ version = "0.1.10"
 dependencies = [
  "anyhow",
  "hex",
+ "myctx-keys",
  "myctx-types",
+ "rand 0.10.5",
+ "serde_json",
  "sha2 0.11.3",
  "sqlx",
+ "zeroize",
 ]
 
 [[package]]
 name = "myctx-database-tests"
 version = "0.1.10"
 dependencies = [
+ "age",
  "anyhow",
  "futures-util",
  "myctx",
+ "myctx-blobs",
  "myctx-config",
  "myctx-core",
  "myctx-database",
+ "myctx-keys",
+ "myctx-types",
  "percent-encoding",
  "rstest",
  "sqlx",
@@ -3121,6 +3133,7 @@ dependencies = [
  "myctx-config",
  "myctx-core",
  "myctx-files",
+ "myctx-keys",
  "myctx-oauth",
  "myctx-sources",
  "myctx-store",
@@ -3146,6 +3159,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "myctx-keys"
+version = "0.1.10"
+dependencies = [
+ "age",
+ "anyhow",
+ "base64 0.23.1",
+ "chacha20poly1305",
+ "hex",
+ "hkdf",
+ "hmac",
+ "jiff",
+ "myctx-blobs",
+ "myctx-types",
+ "rand 0.10.5",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.24",
+ "zeroize",
+]
+
+[[package]]
 name = "myctx-mcp"
 version = "0.1.10"
 dependencies = [
@@ -3157,13 +3192,13 @@ dependencies = [
  "myctx-config",
  "myctx-core",
  "myctx-files",
+ "myctx-keys",
  "myctx-sources",
  "myctx-store",
  "myctx-types",
  "rmcp",
  "rstest",
  "schemars",
- "secrecy",
  "serde",
  "serde_json",
  "sqlx",
@@ -3223,6 +3258,7 @@ dependencies = [
  "myctx-config",
  "myctx-core",
  "myctx-database-tests",
+ "myctx-keys",
  "myctx-types",
  "rand 0.10.5",
  "reqwest",
@@ -3253,6 +3289,7 @@ dependencies = [
  "myctx-config",
  "myctx-core",
  "myctx-database-tests",
+ "myctx-keys",
  "myctx-types",
  "reqwest",
  "rstest",
@@ -3285,6 +3322,7 @@ dependencies = [
  "myctx-database-tests",
  "myctx-files",
  "myctx-http",
+ "myctx-keys",
  "myctx-mcp",
  "myctx-oauth",
  "myctx-sources",

@@ -19,16 +19,19 @@ async fn a_model_is_ready_when_it_has_all_that_it_may_have() -> Result<()> {
         let contents = store_blob(&db.admin, "contents").await?;
         let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
         sqlx::query(
-            "SELECT context.add_record('document', 'mom', 'Note', p_sensitive => s),
-                    context.add_record('file', 'mom', 'scan.pdf', p_sensitive => s, p_mime => 'application/pdf', p_checksum => $1)
+            "SELECT context.add_record('document', 'mom', 'Note', p_sensitive => s, p_sealed => CASE WHEN s THEN $2 END),
+                    context.add_record('file', 'mom', 'scan.pdf', p_sensitive => s, p_mime => 'application/pdf',
+                                       p_checksum => $1, p_sealed => CASE WHEN s THEN $2 END)
              FROM unnest(ARRAY[false, true]) s",
         )
         .bind(contents)
+        // Nobody opens it here.
+        .bind([&[2_u8][..], &[0; 48]].concat())
         .execute(&mut *tx)
         .await?;
         sqlx::query(
             "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
-             SELECT id, record_id, $1, 1, 'text' FROM context.record_versions WHERE kind = 'file'",
+             SELECT id, record_id, $1, 1, 'text' FROM context.record_versions WHERE kind = 'file' AND sealed IS NULL",
         )
         .bind(FILE_EXTRACTOR_VERSION)
         .execute(&mut *tx)
@@ -57,14 +60,14 @@ async fn a_model_is_ready_when_it_has_all_that_it_may_have() -> Result<()> {
             manage(ModelAction::Add { name: name.clone() }).await?;
         }
         let status = || cli_with(db, &[], &["embeddings", "models", "status"], None);
-        // Two documents, and two files with a name and a page. The outside model may have half of it.
+        // A document, and a file with a name and a page. No model may have the sensitive ones.
         let before = status()?;
-        assert!(before.contains("covered=0/6 pending=6") && before.contains("covered=0/3 pending=3"), "{before}");
+        assert!(before.matches("covered=0/3 pending=3").count() == 2, "{before}");
         let activate = || ModelAction::Activate { name: outside.clone() };
         let refused = manage(activate()).await;
         assert!(refused.is_err_and(|e| e.to_string().contains("3 eligible sources")));
 
-        // Only what the outside model may have is saved.
+        // Only what a model may have is saved.
         sqlx::query(
             "INSERT INTO context.record_chunks
                (version_id, record_id, model, extractor, page_no, chunk_no, start_char, end_char, embedding)
@@ -76,12 +79,12 @@ async fn a_model_is_ready_when_it_has_all_that_it_may_have() -> Result<()> {
         .await?;
         // Each page has four letters and vectors for three of them, so it is not ready.
         let partly = status()?;
-        assert!(partly.contains("covered=4/6 pending=2") && partly.contains("covered=2/3 pending=1"), "{partly}");
+        assert!(partly.matches("covered=2/3 pending=1").count() == 2, "{partly}");
         sqlx::query("UPDATE context.record_chunks SET end_char = 4 * page_no")
             .execute(&db.admin)
             .await?;
         let after = status()?;
-        assert!(after.contains("covered=6/6 pending=0") && after.contains("covered=3/3 pending=0"), "{after}");
+        assert!(after.matches("covered=3/3 pending=0").count() == 2, "{after}");
         manage(activate()).await?;
 
         manage(ModelAction::Retire { name: default.clone() }).await?;

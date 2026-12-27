@@ -25,7 +25,7 @@ BEGIN
   doc := context.add_record('document', 'of_mom', 'Passport');
   FOREACH got IN ARRAY ARRAY['alone', 'archived', 'bob', 'home', 'secret'] LOOP
     PERFORM context.add_record('file', 'of_mom', got, p_mime => 'text/plain', p_checksum => sha, p_attach_to => doc,
-      p_sensitive => got = 'secret');
+      p_sensitive => got = 'secret', p_sealed => CASE WHEN got = 'secret' THEN pg_temp.seal('') END);
   END LOOP;
   UPDATE context.records SET archived_at = now() WHERE title = 'archived';
   INSERT INTO context.record_members (record_id, user_id, role) SELECT id, bob, 'read' FROM context.records WHERE title = 'bob';

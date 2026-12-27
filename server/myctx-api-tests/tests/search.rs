@@ -501,7 +501,7 @@ async fn recover_indexing(env: &TestServer, backend: EmbeddingBackend) -> Result
     while let Some(ticket) = claim().fetch_optional(&mut worker).await? {
         tickets.push(ticket);
     }
-    assert_eq!(tickets.len(), 4, "one for each record");
+    assert_eq!(tickets.len(), 2, "one for each ordinary record");
     worker.close().await?;
 
     let replacement = DbPools::connect(&env.config).await?;
@@ -517,7 +517,7 @@ async fn recover_indexing(env: &TestServer, backend: EmbeddingBackend) -> Result
             .bind(tickets)
             .execute(&env.ephemeral_admin_pool)
             .await?;
-    assert_eq!(expired.rows_affected(), 4);
+    assert_eq!(expired.rows_affected(), 2);
 
     let (_shutdown, stop) = watch::channel(false);
     run_until(
@@ -539,19 +539,14 @@ async fn recover_indexing(env: &TestServer, backend: EmbeddingBackend) -> Result
 async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     let mut tx = env.begin_user_tx(env.alice_id).await?;
-    let mut documents = Vec::with_capacity(2);
-    for (title, sensitive) in [("Records", false), ("door_code", true)] {
-        let id: Uuid = sqlx::query_scalar(
-            "SELECT context.add_record('document',context.acting_user(),$1,p_sensitive=>$2)",
-        )
-        .bind(title)
-        .bind(sensitive)
-        .fetch_one(&mut *tx)
-        .await?;
-        documents.push(id);
-    }
+    let doc: Uuid =
+        sqlx::query_scalar("SELECT context.add_record('document',context.acting_user(),'Records')")
+            .fetch_one(&mut *tx)
+            .await?;
     tx.commit().await?;
-    let (doc, code) = (documents[0], documents[1]);
+    let code = env
+        .add_document(env.alice_id, &env.alice_space, "door_code", true)
+        .await?;
     let add = async |filename, sensitive, text: &str| {
         let file = NewFile {
             space: &env.alice_space,
@@ -574,14 +569,13 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
         env,
         extractor.run(env.pools.clone(), blobs, stop.clone()),
         "SELECT count(*) FROM context.record_pages",
-        2,
+        1,
     )
     .await?;
 
     env.check_indexing_wakeups(true, false)?;
 
-    // Both configurations use the same endpoint. Loopback alone must not
-    // opt the service into encoding protected inputs.
+    // No service gets sensitive inputs, trusted or not.
     let trusted = env
         .config
         .secrets
@@ -615,14 +609,11 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     run_until(
         env,
         index(trusted),
-        "SELECT count(*) FROM context.record_chunks",
-        6,
+        "SELECT count(*) FROM context.embedding_queue_state WHERE protected",
+        1,
     )
     .await?;
-    assert_eq!(
-        take_inputs(inputs).await,
-        ["boarding pass", "door_code", "private.txt"]
-    );
+    assert!(take_inputs(inputs).await.is_empty());
 
     let alice = env.alice_web().await?;
     let jwt = env.alice_jwt()?;
@@ -671,16 +662,14 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
         .await?;
     assert_eq!(limited_result["documents"], json!([]));
 
-    // The person finds sensitive records by their meaning. An assistant does not, also not with an approval, which
-    // opens the record and changes no search.
+    // Nobody finds sensitive records by their meaning. An approval opens the record and changes no search.
     let ask = json!({"read_ids":[code, protected],"reason":"test search"});
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
     alice.answer(&asked, Some(ApprovalTime::UntilEnded)).await?;
     let console = alice
         .get_json("/api/content/documents?q=combination")
         .await?;
-    assert_eq!(console["documents"][0]["id"], json!(code));
-    assert_eq!(console["documents"][0]["snippet"], "");
+    assert_eq!(console["documents"], json!([]));
     for query in ["combination", "airfare"] {
         assert_eq!(search(query).await?["documents"], json!([]));
     }
@@ -722,7 +711,7 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
         env,
         workers(),
         "SELECT count(*) FROM context.record_chunks",
-        9,
+        6,
     )
     .await?;
     assert_eq!(
@@ -789,7 +778,7 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
         env,
         workers(),
         "SELECT count(*) FROM context.record_chunks",
-        9,
+        6,
     )
     .await?;
     assert_eq!(take_inputs(inputs).await, ["Updated", "green Updated"]);
@@ -803,7 +792,7 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM context.record_chunks")
             .fetch_one(db)
             .await?,
-        6
+        3
     );
     // Simulate publication after a delayed HTTP response to a retired worker.
     let result = sqlx::query("INSERT INTO context.record_chunks
@@ -1069,7 +1058,7 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     sqlx::query(
         "SELECT context.add_record('file',context.acting_user(),name,p_mime=>'text/plain',p_checksum=>sha256,
-                                   p_sensitive=>sensitive)
+                                   p_sensitive=>sensitive,p_sealed=>CASE WHEN sensitive THEN $3 END)
          FROM (VALUES
            ('database.txt',$1,false), ('folder.txt',$2,false),
            ('sensitive.txt',$1,true), ('encrypted.txt',repeat('e',64),false)
@@ -1077,6 +1066,8 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
     )
     .bind(database)
     .bind(folder.sha256_hex.as_str())
+    // Nobody opens it here.
+    .bind([&[2_u8][..], &[0; 48]].concat())
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -1112,10 +1103,10 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
     assert_eq!(read_all(false).await?, (unencrypted.clone(), 0));
     // Semantic search is off on the server, so being enrolled changes nothing.
     enroll_embeddings(admin, env.alice_id.as_uuid()).await?;
-    assert_eq!(read_all(false).await?, (unencrypted, 0));
-    // The worker also tries the encrypted file. Its store does not exist here, so that fails.
-    let all_but_encrypted = names(&["database.txt", "folder.txt", "sensitive.txt"]);
-    assert_eq!(read_all(true).await?, (all_but_encrypted, 1));
+    assert_eq!(read_all(false).await?, (unencrypted.clone(), 0));
+    // The worker also tries the file in an encrypted store, which does not exist here, so that fails. It never reads
+    // the sensitive one.
+    assert_eq!(read_all(true).await?, (unencrypted, 1));
     Ok(())
 }
 

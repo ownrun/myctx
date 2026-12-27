@@ -14,6 +14,7 @@ SELECT
   a.changed_fields,
   v.title,
   v.body,
+  v.sealed,
   v.tags,
   v.starts_on,
   v.ends_on,

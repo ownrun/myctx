@@ -105,12 +105,31 @@ BEGIN
     UPDATE context.embedding_users SET include_files=true WHERE user_id=owner_id;
     PERFORM pg_temp.take_jobs(ARRAY[personal,shared,other_doc]);
     DELETE FROM context.embedding_queue_state;
+    CREATE DOMAIN public.vector AS text; -- A backfill needs a type of this name.
     SET LOCAL ROLE myctx_mcp;
     PERFORM mcp.claim_embedding_work('default','v1',true,true,'{1,2}');
     RESET ROLE;
     IF EXISTS (SELECT FROM context.embedding_work WHERE record_id=attachment) THEN RAISE EXCEPTION 'A backfill queued the trash'; END IF;
     DELETE FROM context.embedding_work;
     UPDATE context.records SET deleted_at=NULL,purge_at=NULL WHERE id=attachment;
+    -- Nor what is sensitive.
+    SET LOCAL ROLE myctx_user;
+    PERFORM pg_temp.sensitive(other_doc);
+    RESET ROLE;
+    DELETE FROM context.embedding_work;
+    DELETE FROM context.embedding_queue_state;
+    SET LOCAL ROLE myctx_mcp;
+    PERFORM mcp.claim_embedding_work('default','v1',true,true,'{1,2}');
+    RESET ROLE;
+    IF NOT EXISTS (SELECT FROM context.embedding_work WHERE record_id=shared)
+       OR EXISTS (SELECT FROM context.embedding_work WHERE record_id=other_doc) THEN
+        RAISE EXCEPTION 'A backfill queued a sensitive text';
+    END IF;
+    SET LOCAL ROLE myctx_user;
+    PERFORM pg_temp.sensitive(other_doc,false);
+    RESET ROLE;
+    DELETE FROM context.embedding_work;
+    INSERT INTO context.embedding_work(profile,record_id) VALUES ('default',attachment);
     PERFORM pg_temp.take_jobs(ARRAY[attachment]);
 
     INSERT INTO context.embedding_models(name,model,dimensions,trusted_local,state)

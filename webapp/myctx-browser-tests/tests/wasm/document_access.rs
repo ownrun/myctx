@@ -422,6 +422,10 @@ async fn a_document_becomes_sensitive_and_shows_who_opened_it() -> Result<()> {
         .await?;
     assert_eq!(dialog.locator("input").count().await?, 1);
     assert_eq!(dialog.locator("input:checked").count().await?, 0);
+    dialog
+        .get_by_text("Whoever runs this server can read it.")
+        .wait_for()
+        .await?;
     page.screenshots("access-sensitive").await?;
 
     doc.sensitive = true;

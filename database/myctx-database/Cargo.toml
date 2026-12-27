@@ -8,9 +8,13 @@ description = "The SQL files of myctx, and how to load them and run migrations"
 [dependencies]
 anyhow = { workspace = true }
 hex = { workspace = true }
+myctx-keys = { workspace = true }
 myctx-types = { workspace = true }
+rand = { workspace = true }
+serde_json = { workspace = true }
 sha2 = { workspace = true }
-sqlx = { workspace = true, features = ["migrate", "macros", "uuid"] }
+sqlx = { workspace = true, features = ["migrate", "macros", "uuid", "json"] }
+zeroize = { workspace = true }
 
 [lints]
 workspace = true

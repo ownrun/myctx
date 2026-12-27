@@ -482,10 +482,11 @@ pub async fn get_document(
     if rec.text.is_none() {
         let id = RecordOrVersionUuid::from(rec.id);
         let ctx = rw_ctx(deps, auth, "Read an approved record".to_string());
+        let keys = deps.pools.keys().clone();
         let approved = deps
             .pools
             .with_user_tx(&ctx, move |tx| {
-                Box::pin(read_approved(tx, id, requested_version))
+                Box::pin(async move { read_approved(tx, id, requested_version, &keys).await })
             })
             .await?;
         if let Some(approved) = approved {

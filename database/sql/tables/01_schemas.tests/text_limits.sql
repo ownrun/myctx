@@ -70,8 +70,8 @@ BEGIN
 
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
 
-  INSERT INTO ingest.sources (owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce)
-  VALUES (v_alice_uid, v_alice_uid::text, 'Constraint Mail', 'imap', '{}'::jsonb, '\x0102'::bytea, '012345678901'::bytea)
+  INSERT INTO ingest.sources (owner_user_id, name, kind, config, login)
+  VALUES (v_alice_uid, 'Constraint Mail', 'imap', '{}'::jsonb, decode('02' || repeat('00', 48), 'hex'))
   RETURNING id INTO v_source_id;
   v_src_hex := replace(v_source_id::text, '-', '');
 

@@ -5,7 +5,7 @@ use myctx_store::documents::{
     BrowseDocumentsQuery, DocumentSortOrder, catalog, query_browse_documents,
 };
 use myctx_store::files::{FileFilter, FileSearch, browse_files, load_file};
-use myctx_test_support::fixtures::{NewFile, TestServer, json_arr, json_str};
+use myctx_test_support::fixtures::{NewFile, TestServer, json_arr, json_str, protect};
 use myctx_types::{FILE_EXTRACTOR_VERSION, RecordKind, RecordUuid, UserId};
 use serde_json::{Value, json};
 use sqlx::Executor;
@@ -44,14 +44,17 @@ impl<'a> Seed<'a> {
 async fn add(env: &TestServer, user: UserId, seed: Seed<'_>) -> Result<RecordUuid> {
     let is_file = seed.kind == RecordKind::File;
     let mut tx = env.begin_user_tx(user).await?;
-    let id: Uuid = sqlx::query_scalar(
+    let id = RecordUuid::now_v7();
+    let (body, sealed) = protect(env.pools.keys(), id, seed.text, seed.sensitive)?;
+    sqlx::query(
         "SELECT context.add_record($1, $2, $3, p_body => $4, p_tags => $5, p_prefix => $6, p_sensitive => $7,
-                p_ends => now() + make_interval(days => $8), p_mime => $9, p_uri => $10, p_attach_to => $11)",
+                p_ends => now() + make_interval(days => $8), p_mime => $9, p_uri => $10, p_attach_to => $11,
+                p_id => $12, p_sealed => $13)",
     )
     .bind(seed.kind.as_str())
     .bind(seed.space)
     .bind(seed.title)
-    .bind(seed.text)
+    .bind(body)
     .bind(seed.tags)
     .bind(seed.prefix)
     .bind(seed.sensitive)
@@ -59,10 +62,12 @@ async fn add(env: &TestServer, user: UserId, seed: Seed<'_>) -> Result<RecordUui
     .bind(is_file.then_some("application/pdf"))
     .bind(is_file.then_some("paperless:doc/7"))
     .bind(seed.attach_to.map(RecordUuid::into_uuid))
-    .fetch_one(&mut *tx)
+    .bind(id.as_uuid())
+    .bind(sealed)
+    .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(RecordUuid::from_non_nil(id)?)
+    Ok(id)
 }
 
 fn has(list: &[Value], key: &str, id: RecordUuid) -> bool {
@@ -324,12 +329,11 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
                 );
             }
 
-            // The person finds it by its text, and sees the text of a sensitive one only after opening it.
+            // The person finds it by its text too, unless that is encrypted.
             let (page, rows) = web_list(kind);
             let found = alice.get_json(&format!("{page}?q={word}")).await?;
-            assert!(has(json_arr(&found, rows)?, "id", id), "{case}");
+            assert_eq!(has(json_arr(&found, rows)?, "id", id), !sensitive, "{case}");
             if kind == RecordKind::Document {
-                assert_eq!(found["documents"][0]["snippet"] == "", sensitive, "{found}");
                 let browsed = alice.get_json(page).await?;
                 assert_eq!(browsed.to_string().contains(&word), !sensitive, "{browsed}");
             }
@@ -408,7 +412,7 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
     // The server asks for `context:read` at sign-in unless it is configured otherwise.
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     tx.execute("SET LOCAL myctx.scopes = 'vault:read'").await?;
-    let opened = load_file(&mut tx, file.into(), None)
+    let opened = load_file(&mut tx, file.into(), None, env.pools.keys())
         .await?
         .context("the file")?;
     assert_eq!(
@@ -678,13 +682,9 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
     let found = alice
         .get_json("/api/content/search?q=verificationphrase")
         .await?;
-    let hit = &found["documents"][0];
-    assert_eq!(hit["id"], json!(file));
-    assert!(hit.get("excerpt").is_none(), "{hit}");
+    assert_eq!(found["documents"], json!([]));
     let [web, assistant] = search("verificationphrase").await?;
-    let hit = &web["files"][0];
-    assert_eq!((&hit["id"], &hit["page"]), (&json!(file), &json!(2)));
-    assert!(hit["excerpt"].is_null(), "{hit}");
+    assert_eq!(web["files"], json!([]));
     assert_eq!(assistant["files"], json!([]));
     // What kind of file it is belongs to its contents, so the assistant finds it only by the name.
     assert_eq!(search("solo-proof.pdf").await?[1]["files"], json!([]));

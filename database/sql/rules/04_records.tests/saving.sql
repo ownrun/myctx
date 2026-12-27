@@ -155,8 +155,8 @@ BEGIN
 
   -- One active record has an import key. A second one gives NULL, so that the caller can look for the first.
   RESET ROLE;
-  INSERT INTO ingest.sources (id, owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce) VALUES
-    ('00000000-0000-7000-8000-0000000000aa', dad, dad::text, 'Mail', 'imap', '{}', '\x00', '\x000102030405060708090a0b');
+  INSERT INTO ingest.sources (id, owner_user_id, name, kind, config, login) VALUES
+    ('00000000-0000-7000-8000-0000000000aa', dad, 'Mail', 'imap', '{}', pg_temp.seal(''));
   SET LOCAL ROLE myctx_user;
   got := 'email:000000000000700080000000000000aa:1';
   before := context.add_record('document', 'w_dad', 'Mail', p_key => got);

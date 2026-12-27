@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 use jiff::Timestamp;
 use myctx_core::error::AppError;
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
 use myctx_types::{
     DocumentLinkDirection, LinkRelation, RecordKind, RecordUuid, RelatedDocumentKind, SpaceName,
 };
@@ -74,9 +74,10 @@ const MAX_SHARED_TAGS_CANDIDATES: i64 = 24;
 pub async fn load(
     tx: &mut Transaction<'_, Postgres>,
     document_id: RecordUuid,
+    keys: &Keys,
 ) -> Result<Option<DocumentRelations>, AppError> {
     let target = sqlx::query(
-        "SELECT r.id, r.space, t.body, r.tags,
+        "SELECT r.id, r.space, t.body, t.sealed, r.tags,
                 COALESCE(r.external_key, (
                   SELECT key FROM context.record_keys WHERE record_id = $1::uuid
                 )) AS external_key
@@ -96,7 +97,7 @@ pub async fn load(
     check_access_once(tx).await?;
     let target_space: String = target.get("space");
     // Only someone who may read the text learns what it refers to.
-    let target_body: Option<String> = target.get("body");
+    let target_body = keys.text(document_id, &target)?;
     let target_tags: Vec<String> = target.get("tags");
     let target_external_key: Option<String> = target.get("external_key");
 

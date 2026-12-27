@@ -196,6 +196,7 @@ pub fn empty_overview() -> Result<ContentOverviewResponse> {
         archived_count: 0,
         archived_file_count: 0,
         expiring_soon_count: 0,
+        has_sensitive: false,
         circles: Vec::new(),
         spaces: Vec::new(),
         prefixes: Vec::new(),

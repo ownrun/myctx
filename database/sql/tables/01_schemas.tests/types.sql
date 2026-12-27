@@ -92,7 +92,8 @@ BEGIN
   ),
   ('imap_uid', ARRAY['1', '4294967295'], ARRAY['0', '-1', '4294967296']),
   ('imap_uid_validity', ARRAY['1', '4294967295'], ARRAY['0', '-1', '4294967296']),
-  ('credential_key_version', ARRAY['1', '2'], ARRAY['0', '3']),
+  ('sealed_value', ARRAY['\x02' || repeat('00', 48), '\x02' || repeat('ff', 60)],
+    ARRAY['\x02' || repeat('00', 47), '\x03' || repeat('00', 48), '', repeat('readable ', 9)]),
   ('page_number', ARRAY['1', '100'], ARRAY['0', '-1', '101']);
 
   SELECT string_agg(typname, ', ') INTO untested FROM pg_type

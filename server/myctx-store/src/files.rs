@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_core::keys::sealed;
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
     AclRole, FILE_EXTRACTOR_VERSION, FileKind, FileStorageKind, PageNumber, RecordOrVersionUuid,
     RecordPrefix, RecordUuid, Sha256Hex, SpaceName, UploadFilename, VersionUuid,
@@ -112,6 +113,8 @@ macro_rules! file_columns {
     };
 }
 
+/// A file in a list of files or of a document. A sensitive one has no description there, because nobody writes down who
+/// saw it.
 fn map_file(row: &PgRow) -> Result<FileRow, AppError> {
     let version_id: Option<VersionUuid> = row.opt_entity_uuid("version_id")?;
     Ok(FileRow {
@@ -151,29 +154,20 @@ fn map_file(row: &PgRow) -> Result<FileRow, AppError> {
     })
 }
 
-/// A file in a list of files or of a document. The description is its text, and a list never shows a sensitive one,
-/// because nobody writes down who saw it there.
-fn map_listed_file(row: &PgRow) -> Result<FileRow, AppError> {
-    let mut file = map_file(row)?;
-    if file.sensitive
-        && let Some(contents) = &mut file.contents
-    {
-        contents.description.clear();
-    }
-    Ok(file)
-}
-
 /// Load a file, also an archived one, by its own ID or by the ID of one of its versions. A version that is not there
 /// is `None`, like a file.
 pub async fn load_file(
     tx: &mut Transaction<'_, Postgres>,
     id: RecordOrVersionUuid,
     version: Option<i32>,
+    keys: &Keys,
 ) -> Result<Option<FileRow>, AppError> {
     let row = sqlx::query(concat!(
         "SELECT ",
         file_columns!(),
-        " FROM context.records r
+        ", CASE WHEN v.replaced_at IS NULL
+             THEN (SELECT t.sealed FROM context.record_texts t WHERE t.record_id = r.id) ELSE v.sealed END AS sealed
+          FROM context.records r
           LEFT JOIN context.record_versions v ON v.record_id = r.id AND v.purge_at IS NULL AND CASE
             WHEN $2::integer IS NOT NULL THEN v.version = $2
             WHEN r.id = $1 THEN v.replaced_at IS NULL
@@ -185,9 +179,13 @@ pub async fn load_file(
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
-    let Some(file) = row.as_ref().map(map_file).transpose()? else {
+    let Some(row) = row else {
         return Ok(None);
     };
+    let mut file = map_file(&row)?;
+    if let (Some(contents), Some(sealed)) = (&mut file.contents, sealed(&row)?) {
+        contents.description = keys.open_text(file.id, &sealed)?;
+    }
     if version.is_some() && file.contents.is_none() && may_read(tx, file.id).await? {
         return Ok(None);
     }
@@ -224,7 +222,7 @@ pub async fn load_document_files(
     .await
     .map_err(AppError::from_sqlx)?
     .iter()
-    .map(map_listed_file)
+    .map(map_file)
     .collect()
 }
 
@@ -409,7 +407,7 @@ pub async fn browse_files(
         .iter()
         .map(|row| {
             Ok(FileMatch {
-                file: map_listed_file(row)?,
+                file: map_file(row)?,
                 page: shown_page(row.get("page"), row.get("extractor"))?,
                 excerpt: excerpts.remove(&row.get::<uuid::Uuid, _>("id")).flatten(),
             })

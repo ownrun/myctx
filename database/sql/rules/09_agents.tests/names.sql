@@ -46,7 +46,7 @@ DECLARE
 BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM pg_temp.console(mom);
-  doc := context.add_record('document', 'names_mom', 'Passport', p_sensitive => true);
+  doc := context.add_record('document', 'names_mom', 'Passport', p_sensitive => true, p_sealed => pg_temp.seal(''));
   PERFORM pg_temp.same('direct access to reported names',
     has_table_privilege(current_user, 'context.agent_hints', 'SELECT,INSERT,UPDATE,DELETE')::text, 'false');
   PERFORM pg_temp.report('dyn$one', 'first', 'pi');

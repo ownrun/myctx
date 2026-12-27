@@ -197,8 +197,8 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
     // An imported email of Alice with one attachment.
     let source = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO ingest.sources (id, owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce)
-         VALUES ($1, $2, $2::text, 'Mail', 'imap', '{}', '\\x00', '\\x000102030405060708090a0b')",
+        "INSERT INTO ingest.sources (id, owner_user_id, name, kind, config, login)
+         VALUES ($1, $2, 'Mail', 'imap', '{}', '\\x02' || decode(repeat('00', 48), 'hex'))",
     )
     .bind(source)
     .bind(env.alice_id.as_uuid())
@@ -295,6 +295,7 @@ async fn verify_preview_overview_documents_and_detail(
             .context("total_documents")?
             >= 2
     );
+    assert_eq!(alice_ov["has_sensitive"], true);
     assert!(alice_ov["email_count"].as_i64().context("email_count")? >= 1);
     assert!(
         alice_ov["archived_count"]
@@ -1660,14 +1661,12 @@ async fn verify_preview_disabled_sources_and_triage_check(
     let cross_pl_key = format!("paperless:{}:418", other_source_id.simple());
     let bad_pl_key = format!("paperless:{}:notanumber", pl_source_id.simple());
     sqlx::query(
-        "INSERT INTO ingest.sources (id, owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce, key_version)
-         VALUES ($1, $2, $3, 'E2E Paperless Triage Check', 'paperless', '{\"base_url\":\"https://paperless.example.com\"}'::jsonb, $4, $5, 2)",
+        "INSERT INTO ingest.sources (id, owner_user_id, name, kind, config, login)
+         VALUES ($1, $2, 'E2E Paperless Triage Check', 'paperless', '{\"base_url\":\"https://paperless.example.com\"}'::jsonb,
+                 '\\x02' || decode(repeat('00', 48), 'hex'))",
     )
     .bind(pl_source_id)
     .bind(env.alice_id.as_uuid())
-    .bind(env.alice_id.to_string())
-    .bind(b"cipher".as_slice())
-    .bind([1u8; 12].as_slice())
     .execute(&env.ephemeral_admin_pool)
     .await?;
 

@@ -6,10 +6,10 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::db::{DbPools, TxContext, UploadTarget, add_blob};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
     AuditReason, AuthScope, BlobPutResult, ExternalKey, ImapFolder, ImapUid, RecordLevel,
-    RecordPrefix, RecordUuid, SourceUuid, SpaceName,
+    RecordPrefix, RecordUuid, SealedValue, SourceUuid, SpaceName,
 };
 use sqlx::Row;
 use sqlx::types::Uuid;
@@ -363,6 +363,7 @@ impl SourceSyncEngine {
                     attachments_not_allowed,
                     link: common.link_spec,
                     messages_imported: message_count,
+                    keys: self.pools.keys().clone(),
                 };
                 let outcome = self
                     .run_write_tx(
@@ -480,6 +481,7 @@ impl SourceSyncEngine {
             attachments: staged,
             attachments_not_allowed,
             link: common.link_spec,
+            keys: self.pools.keys().clone(),
         };
         let outcome = self
             .run_write_tx(
@@ -538,11 +540,12 @@ pub async fn preflight_import(
     let pf_key = external_key.clone();
     let pf_space = common.target_space.clone();
     let link_to_id = common.link_spec.as_ref().map(|link| link.to_id);
+    let keys = engine.pools.keys().clone();
     engine.pools
         .with_user_tx(&preflight_ctx, move |tx| {
             Box::pin(async move {
                 if let Some(existing) =
-                    query_existing_document_in_tx(tx, &pf_key, thread_member_keys.is_some()).await?
+                    query_existing_document_in_tx(tx, &pf_key, thread_member_keys.is_some().then_some(&keys)).await?
                 {
                     if existing.archived {
                         return Ok(ImportPreflight::Archived {
@@ -896,7 +899,7 @@ impl CommonImportParams {
 async fn query_existing_document_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     external_key: &ExternalKey,
-    include_thread_header: bool,
+    thread_header_with: Option<&Keys>,
 ) -> Result<Option<ExistingDocumentRow>, AppError> {
     let row = sqlx::query(
         "SELECT
@@ -907,33 +910,48 @@ async fn query_existing_document_in_tx(
            (r.archived_at IS NOT NULL) AS archived,
            context.my_record_access(r.id) AS my_access,
            context.may_edit(r.id) AS may_edit,
-           CASE WHEN $2 THEN
-             coalesce(left(t.body, 4096), (SELECT left(a.body, 4096) FROM context.read_approved(r.id) a))
-           END AS thread_header
+           CASE WHEN $2 THEN left(t.body, 4096) END AS body,
+           CASE WHEN $2 THEN t.sealed END AS sealed
          FROM context.records r LEFT JOIN context.record_texts t ON t.record_id = r.id
          WHERE r.external_key = $1
          ORDER BY r.archived_at NULLS FIRST, r.updated_at DESC
          LIMIT 1",
     )
     .bind(external_key.as_str())
-    .bind(include_thread_header)
+    .bind(thread_header_with.is_some())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
 
-    row.map(|r| {
-        Ok(ExistingDocumentRow {
-            id: r.entity_uuid("id")?,
-            revision: r.get("revision"),
-            space: r.validated("space")?,
-            title: r.get("title"),
-            archived: r.get("archived"),
-            my_access: r.get("my_access"),
-            may_edit: r.get("may_edit"),
-            thread_header: r.get("thread_header"),
-        })
-    })
-    .transpose()
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let id: RecordUuid = row.entity_uuid("id")?;
+    let mut thread_header = None;
+    if let Some(keys) = thread_header_with {
+        thread_header = keys.text(id, &row)?;
+    }
+    if let (Some(keys), None) = (thread_header_with, &thread_header) {
+        let approved =
+            sqlx::query("SELECT left(body, 4096) AS body, sealed FROM context.read_approved($1)")
+                .bind(id.as_uuid())
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+        if let Some(approved) = approved {
+            thread_header = keys.text(id, &approved)?;
+        }
+    }
+    Ok(Some(ExistingDocumentRow {
+        id,
+        revision: row.get("revision"),
+        space: row.validated("space")?,
+        title: row.get("title"),
+        archived: row.get("archived"),
+        my_access: row.get("my_access"),
+        may_edit: row.get("may_edit"),
+        thread_header,
+    }))
 }
 
 /// True when someone who cannot read `target_space` can read the document: a link to another
@@ -1008,7 +1026,7 @@ pub async fn upsert_on_demand_document_in_tx(
     meta: &OnDemandDocumentMeta<'_>,
 ) -> Result<OnDemandDocumentUpsert, AppError> {
     // Re-check across all visible spaces inside the write tx to handle concurrent imports cleanly.
-    if let Some(existing) = query_existing_document_in_tx(tx, meta.external_key, false).await? {
+    if let Some(existing) = query_existing_document_in_tx(tx, meta.external_key, None).await? {
         if existing.archived {
             return Ok(OnDemandDocumentUpsert::ArchivedSkip {
                 id: existing.id,
@@ -1035,7 +1053,7 @@ pub async fn upsert_on_demand_document_in_tx(
 
     let Some(inserted) = inserted else {
         // A concurrent import or the background sync was first. Use its document.
-        return match query_existing_document_in_tx(tx, meta.external_key, false).await? {
+        return match query_existing_document_in_tx(tx, meta.external_key, None).await? {
             Some(existing) if !existing.archived => existing_with_link(tx, existing, meta).await,
             _ => Err(AppError::Conflict(meta.concurrent_conflict_msg.to_string())),
         };
@@ -1059,6 +1077,7 @@ struct OnDemandEmailInsert {
     attachments: Vec<StagedAttachment>,
     attachments_not_allowed: Vec<String>,
     link: Option<ImportLink>,
+    keys: Keys,
 }
 
 pub async fn upsert_document_link_in_tx(
@@ -1148,7 +1167,9 @@ async fn insert_on_demand_email_in_tx(
         OnDemandDocumentUpsert::Created { id, space, title } => (id, space, title),
     };
 
-    let file_ids = insert_staged_attachments_in_tx(tx, document_id, payload.attachments).await?;
+    let file_ids =
+        insert_staged_attachments_in_tx(tx, document_id, payload.attachments, &payload.keys)
+            .await?;
 
     let link_added = if let Some(ref link) = payload.link {
         upsert_document_link_in_tx(tx, document_id, link).await?
@@ -1180,6 +1201,7 @@ struct ExistingThreadUpdate {
     attachments_not_allowed: Vec<String>,
     link: Option<ImportLink>,
     messages_imported: usize,
+    keys: Keys,
 }
 
 /// Whether the caller may add the attachments of an imported document to the space where it is.
@@ -1209,24 +1231,47 @@ pub async fn add_attachment_blobs(
     Ok(())
 }
 
-/// Attach files whose contents [`add_attachment_blobs`] has recorded.
+async fn is_sensitive(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    document: RecordUuid,
+) -> Result<Option<bool>, AppError> {
+    sqlx::query_scalar(
+        "SELECT sensitive FROM context.records WHERE id = $1 AND archived_at IS NULL",
+    )
+    .bind(document.as_uuid())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)
+}
+
+/// Attach files whose contents [`add_attachment_blobs`] has recorded. The transaction has added or saved the document,
+/// so nobody else can change it until the end.
 pub async fn insert_staged_attachments_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     document_id: RecordUuid,
     attachments: Vec<StagedAttachment>,
+    keys: &Keys,
 ) -> Result<Vec<RecordUuid>, AppError> {
     let mut file_ids = Vec::with_capacity(attachments.len());
+    // The document may be an older one that was moved or made sensitive since.
+    let sensitive = is_sensitive(tx, document_id).await?.unwrap_or(false);
     for att in attachments {
-        // The document may be an older one that was moved or made sensitive since.
+        const DESCRIPTION: &str = "Email attachment";
+        let id = RecordUuid::now_v7();
+        let (description, sealed) = keys.stored_text(id, sensitive, DESCRIPTION)?;
         let file: Option<Uuid> = sqlx::query_scalar(
-            "SELECT context.add_record('file', d.space, $2, 'Email attachment', p_prefix => d.prefix,
-                      p_sensitive => d.sensitive, p_mime => $3, p_checksum => $4, p_attach_to => d.id)
+            "SELECT context.add_record('file', d.space, $2, $5, p_prefix => d.prefix, p_sensitive => $8, p_mime => $3,
+                      p_checksum => $4, p_attach_to => d.id, p_id => $6, p_sealed => $7)
              FROM context.records d WHERE d.id = $1 AND NOT context.has_contents(d.id, $4)",
         )
         .bind(document_id.as_uuid())
         .bind(&att.filename)
         .bind(att.mime_type)
         .bind(att.blob.sha256_hex.as_str())
+        .bind(description)
+        .bind(id.as_uuid())
+        .bind(sealed.as_ref().map(SealedValue::as_bytes))
+        .bind(sensitive)
         .fetch_optional(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -1243,31 +1288,42 @@ async fn update_existing_thread_in_tx(
     payload: ExistingThreadUpdate,
 ) -> Result<ImportEmailThreadOutcome, AppError> {
     add_attachment_blobs(tx, &payload.attachments).await?;
+    let conflict = || {
+        AppError::Conflict(
+            "Email thread was archived or modified concurrently; refresh and retry.".to_string(),
+        )
+    };
+    // If this changes before the save, the revision does not fit any more.
+    let sensitive = is_sensitive(tx, payload.document_id)
+        .await?
+        .ok_or_else(conflict)?;
+    let (body, sealed) = payload
+        .keys
+        .stored_text(payload.document_id, sensitive, &payload.body)?;
     // The end date and the prefix stay as they are.
     let row = sqlx::query(
-        "SELECT r.id, r.space, context.save_record(r.id, $6, $5, r.ends_on, $2, $3, $4) AS revision
+        "SELECT r.id, r.space, context.save_record(r.id, $6, $5, r.ends_on, $2, $3, $4, p_sealed => $7) AS revision
          FROM context.records r WHERE r.id = $1 AND r.archived_at IS NULL",
     )
     .bind(payload.document_id.as_uuid())
     .bind(&payload.title)
-    .bind(&payload.body)
+    .bind(body)
     .bind(&payload.tags)
     .bind(payload.starts_on.map(ToSqlx::to_sqlx))
     .bind(payload.revision)
+    .bind(sealed.as_ref().map(SealedValue::as_bytes))
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
 
-    let Some(row) = row else {
-        return Err(AppError::Conflict(
-            "Email thread was archived or modified concurrently; refresh and retry.".to_string(),
-        ));
-    };
+    let row = row.ok_or_else(conflict)?;
     let document_id: RecordUuid = row.entity_uuid("id")?;
     let space: SpaceName = row.validated("space")?;
     let title = payload.title;
 
-    let file_ids = insert_staged_attachments_in_tx(tx, document_id, payload.attachments).await?;
+    let file_ids =
+        insert_staged_attachments_in_tx(tx, document_id, payload.attachments, &payload.keys)
+            .await?;
 
     let link_added = if let Some(ref link) = payload.link {
         upsert_document_link_in_tx(tx, document_id, link).await?
@@ -1349,8 +1405,8 @@ mod tests {
             let mom = db.create_user("mom").await?;
             let dad = db.create_user("dad").await?;
             let source: Uuid = sqlx::query_scalar(
-                "INSERT INTO ingest.sources (owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce)
-                 VALUES ($1, 'dad', 'Mail', 'imap', '{}', 'x', '012345678901') RETURNING id",
+                "INSERT INTO ingest.sources (owner_user_id, name, kind, config, login)
+                 VALUES ($1, 'Mail', 'imap', '{}', '\\x02' || decode(repeat('00', 48), 'hex')) RETURNING id",
             )
             .bind(dad)
             .fetch_one(&db.admin)
@@ -1377,6 +1433,7 @@ mod tests {
                 }],
                 attachments_not_allowed: Vec::new(),
                 link: None,
+                keys: Keys::default(),
             };
 
             let mut upload = begin_role_tx(&db.admin, "myctx_user", mom).await?;

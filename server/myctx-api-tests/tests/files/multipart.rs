@@ -23,8 +23,8 @@ use myctx_test_support::fixtures::{
     sha256_hex,
 };
 use myctx_types::{
-    BlobPutResult, BlobRef, EffectiveScopes, LCB2_FULL_RECORD_BYTES, StoreName, TokenHash,
-    lcb2_ciphertext_len,
+    BlobPutResult, BlobRef, EffectiveScopes, LCB2_FULL_RECORD_BYTES, SealedValue, StoreName,
+    TokenHash, VersionUuid, lcb2_ciphertext_len,
 };
 use rstest::rstest;
 use secrecy::SecretString;
@@ -182,7 +182,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let mut cfg_mut = Config::from_toml_and_secrets(&toml, secrets)?;
     cfg_mut.verify_runtime_prereqs()?;
     let registry = Arc::new(StoreRegistry::open_from_config(&cfg_mut).await?);
-    cfg_mut.secrets.drop_store_identities();
+    cfg_mut.secrets.drop_private_keys();
     let config = Arc::new(cfg_mut);
 
     let blobs: Arc<dyn BlobStore> = registry.clone();
@@ -520,12 +520,22 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     assert_eq!(init_12m_resp.status(), StatusCode::CREATED);
     let init_12m: Value = init_12m_resp.json().await?;
     let up_12m = Uuid::parse_str(init_12m["upload_id"].as_str().context("upload_id")?)?;
-    let (stored_reason, stored_description): (String, String) =
-        sqlx::query_as("SELECT reason, description FROM mcp.blob_uploads WHERE id=$1")
-            .bind(up_12m)
-            .fetch_one(&env.ephemeral_admin_pool)
-            .await?;
+    let (stored_reason, readable, sealed, file): (String, String, Vec<u8>, Uuid) = sqlx::query_as(
+        "SELECT reason, description, sealed_description, file_id FROM mcp.blob_uploads WHERE id=$1",
+    )
+    .bind(up_12m)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
     assert_eq!(stored_reason, full_reason);
+    assert_eq!(readable, "");
+    let stored_description = env
+        .pools
+        .keys()
+        .open_upload(
+            VersionUuid::from_non_nil(file)?,
+            &SealedValue::try_new(sealed)?,
+        )
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     assert_eq!(stored_description, full_description);
     assert_eq!(init_12m["part_size_bytes"], PART_PLAINTEXT_BYTES as u64);
     assert_eq!(init_12m["total_parts"], 3);
@@ -2953,7 +2963,8 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         .connect(&env.proxy_url)
         .await?;
     let timeout = Duration::from_secs(10);
-    let pools = DbPools::from_pools(one.clone(), one, timeout, timeout);
+    let pools =
+        DbPools::from_pools(one.clone(), one, timeout, timeout).with_keys(env.pools.keys().clone());
     let files = FilesState::with_registry(srv.config.clone(), pools, srv.registry.clone());
     let caller = MultipartCaller {
         user_id: env.alice_id,

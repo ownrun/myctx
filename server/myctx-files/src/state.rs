@@ -146,9 +146,12 @@ impl FilesState {
         token: &str,
         req: LinkMultipartInput,
     ) -> Result<MultipartInitResponse, UploadError> {
-        let declaration: [u8; 32] =
-            Sha256::digest(serde_json::to_vec(&req).map_err(|e| AppError::Internal(e.into()))?)
-                .into();
+        // PostgreSQL keeps this. The token, which it does not know, keeps others from guessing a short description.
+        let declaration: [u8; 32] = Sha256::new()
+            .chain_update(token)
+            .chain_update(serde_json::to_vec(&req).map_err(|e| AppError::Internal(e.into()))?)
+            .finalize()
+            .into();
         let reservation = match self.links().get_upload(token).await? {
             None
             | Some(UploadCap {

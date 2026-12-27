@@ -8,7 +8,7 @@ use myctx_database_tests::enroll_embeddings;
 use myctx_files::text::{Extractor, UnreadableFiles};
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, build_multipart_body, count_disk_blobs,
-    json_str,
+    json_str, protect,
 };
 use myctx_types::{ApprovalTime, RecordUuid};
 use reqwest::Response;
@@ -394,11 +394,14 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
         .await?;
     assert!(!missing.to_string().contains("scan"));
 
-    // The worker reads the text only if semantic search with files is on. It acts for the person, not the assistant.
+    // The worker never reads the text of a sensitive file. It acts for the person, not the assistant.
     let blobs: Arc<dyn BlobStore> = env.blobs.clone();
-    for (embeddings, pages) in [(false, None), (true, Some("by a person"))] {
+    for (sensitive, pages) in [(true, None), (false, Some("by a person"))] {
+        if !sensitive {
+            alice.set_sensitive(&file.to_string(), false).await?;
+        }
         let (mut cursor, mut unreadable) = (None, UnreadableFiles::new());
-        while (Extractor { embeddings })
+        while (Extractor { embeddings: true })
             .index_one(
                 &env.pools,
                 &blobs,
@@ -478,18 +481,19 @@ pub async fn download_links_stop(env: &TestServer) -> Result<()> {
     let passport = sensitive_file(env, "passport.txt", "number 1").await?;
     let old = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "number 2").await?;
     let mut tx = env.begin_user_tx(env.alice_id).await?;
-    let visa: uuid::Uuid = sqlx::query_scalar(
+    let visa = RecordUuid::now_v7();
+    let (_, sealed) = protect(env.pools.keys(), visa, "", true)?;
+    sqlx::query(
         "SELECT context.add_record('file', context.acting_user(), 'visa.txt', p_sensitive => true,
-                                   p_mime => 'text/plain', p_checksum => $1)",
+                                   p_mime => 'text/plain', p_checksum => $1, p_id => $2, p_sealed => $3)",
     )
     .bind(old)
-    .fetch_one(&mut *tx)
+    .bind(visa.as_uuid())
+    .bind(sealed)
+    .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    for (file, text) in [
-        (passport, "number 1"),
-        (RecordUuid::from_non_nil(visa)?, "number 2"),
-    ] {
+    for (file, text) in [(passport, "number 1"), (visa, "number 2")] {
         allow(&alice, &jwt, "read_ids", file).await?;
         let token = link(&json!(file)).await?;
         let whole = open(&token, None).await?;

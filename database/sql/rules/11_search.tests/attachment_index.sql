@@ -103,8 +103,8 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   IF NOT context.set_agent_access(agent,1,false,'read','read','{}','{}') THEN RAISE EXCEPTION 'agent setup failed'; END IF;
   PERFORM pg_temp.sensitive(pdf);
-  IF NOT EXISTS (SELECT FROM pg_temp.hits('needle') WHERE id=pdf AND page=7 AND excerpt='Extra needle 7') THEN
-    RAISE EXCEPTION 'a person lost the page of their sensitive file';
+  IF EXISTS (SELECT FROM pg_temp.hits('needle')) OR NOT EXISTS (SELECT FROM pg_temp.hits('"notes 1 pdf"') WHERE id=pdf) THEN
+    RAISE EXCEPTION 'a person finds a sensitive file by its name only';
   END IF;
   PERFORM set_config('myctx.agent_id',agent,true);
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);

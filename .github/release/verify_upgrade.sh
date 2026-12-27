@@ -43,7 +43,8 @@ sandbox=(--network "container:$pg" --user 65532:65532 --read-only)
 # myctx BINARY DATABASE ARGUMENTS...
 myctx() {
   docker run --rm "${sandbox[@]}" -v "$1:/myctx:ro" \
-    -e "DATABASE_URL=postgresql://context:context@127.0.0.1/$2" ${key:+-e "MYCTX_SECRETS_KEY=$key"} \
+    -e "DATABASE_URL=postgresql://context:context@127.0.0.1/$2" -e MYCTX_SERVER_KEY -e MYCTX_RECOVERY_RECIPIENT \
+    ${key:+-e "MYCTX_SECRETS_KEY=$key"} \
     "$debian" /myctx "${@:3}"
 }
 
@@ -61,6 +62,11 @@ sql installed -v seed=true < .github/release/persistence.sql
 sql recovered -c 'CREATE EXTENSION pg_trgm; CREATE EXTENSION unaccent'
 docker exec "$pg" pg_dump -U postgres -Fc installed | bash .github/release/restore_pg.sh "$pg" recovered
 
+MYCTX_SERVER_KEY=$(myctx "$binary" installed db key new | tail -n 1)
+myctx "$binary" installed db key new > "$scratch/recovery_key"
+MYCTX_RECOVERY_RECIPIENT=$(sed -n 's/^# public key: //p' "$scratch/recovery_key")
+export MYCTX_SERVER_KEY MYCTX_RECOVERY_RECIPIENT
+
 for db in installed recovered; do
   echo "Upgrading the $db database"
   myctx "$binary" "$db" db setup-sql | sql "$db"
@@ -73,12 +79,13 @@ for db in installed recovered; do
   # The public key of the demo, which encrypted the field in persistence.sql.
   key=$(printf 'de%.0s' {1..32}) myctx "$binary" "$db" db migrate
   myctx "$binary" "$db" db check
+  myctx "$binary" "$db" db key show
   sql "$db" -v seed=false < .github/release/persistence.sql
 
   server=$(docker run -d "${sandbox[@]}" --tmpfs /var/lib/myctx:uid=65532,gid=65532,mode=0700 \
     -v "$binary:/myctx:ro" -v "$scratch/config.toml:/config.toml:ro" \
     -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
-    -e MYCTX_CONFIG=/config.toml -e "MYCTX_DB_URL=postgresql://myctx_mcp:runtime@127.0.0.1/$db" \
+    -e MYCTX_SERVER_KEY -e MYCTX_CONFIG=/config.toml -e "MYCTX_DB_URL=postgresql://myctx_mcp:runtime@127.0.0.1/$db" \
     "$debian" /myctx serve)
   attempts=0
   until docker exec "$server" /myctx healthcheck 2>/dev/null; do

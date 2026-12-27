@@ -101,15 +101,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.active_embedding_model() TO myctx_user;
 
--- Whether a model runs on the same server, so it may have the text of sensitive records. Without a registry, the
--- worker says it for the one model of the configuration.
-CREATE FUNCTION context.is_local_model(model_key text) RETURNS boolean
-LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT CASE WHEN EXISTS (SELECT FROM context.embedding_models)
-        THEN EXISTS (SELECT FROM context.embedding_models m WHERE m.model=model_key AND m.trusted_local)
-        ELSE EXISTS (SELECT FROM context.embedding_queue_state s WHERE s.model=model_key AND s.protected) END
-$$;
-
 CREATE FUNCTION mcp.embedding_worker_enabled(profile text, model_key text, local_only boolean) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT EXISTS (SELECT FROM context.embedding_models
@@ -144,7 +135,7 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
         SELECT name AS profile FROM context.embedding_models WHERE state<>'retired'
         UNION ALL SELECT 'default' WHERE NOT EXISTS (SELECT FROM context.embedding_models)
     ) profiles CROSS JOIN (
-        SELECT d.id AS doc FROM context.records d WHERE d.id=ANY(parents) AND d.deleted_at IS NULL
+        SELECT d.id AS doc FROM context.records d WHERE d.id=ANY(parents) AND d.deleted_at IS NULL AND NOT d.sensitive
           AND (d.kind='document' OR d.space IN (SELECT s.space FROM context.embedding_spaces() s WHERE s.files))
     ) docs
     WHERE EXISTS (SELECT FROM context.embedding_users)
@@ -198,7 +189,7 @@ BEGIN
         IF NOT FOUND THEN RETURN; END IF;
         INSERT INTO context.embedding_work(profile,record_id)
         SELECT p_profile,d.id FROM context.records d JOIN context.embedding_spaces() s ON s.space=d.space
-        WHERE d.deleted_at IS NULL AND NOT ('no-embed'=ANY(d.tags)) AND (d.kind='document' OR s.files)
+        WHERE d.deleted_at IS NULL AND NOT d.sensitive AND NOT ('no-embed'=ANY(d.tags)) AND (d.kind='document' OR s.files)
         ORDER BY d.id
         ON CONFLICT (profile,record_id) DO UPDATE SET ready_at=excluded.ready_at,lease=NULL,writer=NULL;
     ELSE
@@ -238,15 +229,13 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION mcp.finish_embedding_work(uuid, integer) TO myctx_mcp;
 
--- The record of a lease. The worker reads the text for a model only through this, so a sensitive one never goes to
--- an outside service.
+-- The record of a lease. A sensitive one has no text and no pages to read, so it never goes to a model.
 CREATE FUNCTION context.embedding_work_record(ticket uuid) RETURNS uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT w.record_id FROM context.embedding_work w JOIN context.records r ON r.id=w.record_id
     WHERE w.lease=ticket AND current_setting('myctx.actor',true)='embedding-worker'
       AND context.has_scope('context:read') AND context.my_record_access(w.record_id)>=2
-      AND (NOT r.sensitive OR EXISTS (SELECT FROM context.embedding_queue_state s
-          WHERE s.profile=w.profile AND context.is_local_model(s.model)))
+      AND NOT r.sensitive
 $$;
 GRANT EXECUTE ON FUNCTION context.embedding_work_record(uuid) TO myctx_user;
 
@@ -369,8 +358,7 @@ BEGIN
     DELETE FROM context.record_chunks c WHERE c.record_id=NEW.id AND (
       NEW.space<>OLD.space OR NEW.archived_at IS DISTINCT FROM OLD.archived_at OR 'no-embed'=ANY(NEW.tags)
       OR NEW.title<>OLD.title AND c.page_no=0
-      -- Only a model on the same server may have a sensitive text.
-      OR NEW.sensitive AND NOT context.is_local_model(c.model)
+      OR NEW.sensitive
     );
   END IF;
   RETURN NULL;
@@ -409,7 +397,7 @@ BEGIN
     SELECT r.sensitive INTO protected FROM context.records r WHERE r.id=NEW.record_id FOR SHARE;
     PERFORM FROM context.embedding_models WHERE model=NEW.model AND state<>'retired' FOR SHARE;
     IF (FOUND OR NOT EXISTS (SELECT FROM context.embedding_models))
-       AND (NOT protected OR context.is_local_model(NEW.model)) THEN
+       AND NOT protected THEN
         RETURN NEW;
     END IF;
     RETURN NULL;

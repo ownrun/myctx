@@ -17,17 +17,17 @@ DECLARE
 BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM pg_temp.console(dad);
-  hidden := context.add_record('document', 'q_dad', 'Hidden', p_sensitive => true);
-  shared := context.add_record('document', 'q_dad', 'Shared', p_sensitive => true);
+  hidden := context.add_record('document', 'q_dad', 'Hidden', p_sensitive => true, p_sealed => pg_temp.seal(''));
+  shared := context.add_record('document', 'q_dad', 'Shared', p_sensitive => true, p_sealed => pg_temp.seal(''));
   INSERT INTO context.record_members (record_id, user_id, role) VALUES (shared, mom, 'read');
   PERFORM pg_temp.console(mom);
-  passport := context.add_record('document', 'q_mom', 'Passport', 'Number 123', p_sensitive => true);
-  visa := context.add_record('document', 'q_mom', 'Visa', 'Form', p_sensitive => true);
-  scan := context.add_record('file', 'q_mom', 'Scan', p_sensitive => true, p_mime => 'text/plain', p_checksum => pg_temp.blob('x'));
-  old := context.add_record('document', 'q_mom', 'Old', p_sensitive => true);
+  passport := context.add_record('document', 'q_mom', 'Passport', p_sensitive => true, p_sealed => pg_temp.seal('Number 123'));
+  visa := context.add_record('document', 'q_mom', 'Visa', p_sensitive => true, p_sealed => pg_temp.seal('Form'));
+  scan := context.add_record('file', 'q_mom', 'Scan', p_sensitive => true, p_sealed => pg_temp.seal(''), p_mime => 'text/plain', p_checksum => pg_temp.blob('x'));
+  old := context.add_record('document', 'q_mom', 'Old', p_sensitive => true, p_sealed => pg_temp.seal(''));
   UPDATE context.records SET archived_at = now() WHERE id = old;
   shopping := context.add_record('document', 'q_mom', 'Shopping');
-  many := ARRAY(SELECT context.add_record('document', 'q_mom', 'Many ' || n, p_sensitive => true) FROM generate_series(1, 21) n);
+  many := ARRAY(SELECT context.add_record('document', 'q_mom', 'Many ' || n, p_sensitive => true, p_sealed => pg_temp.seal('')) FROM generate_series(1, 21) n);
 
   -- Only an assistant asks, and for 1 to 20 records.
   PERFORM pg_temp.same('the console asks', pg_temp.refusal(format('SELECT context.ask_access(ARRAY[%L::uuid], NULL)', visa)), '42501');

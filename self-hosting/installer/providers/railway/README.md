@@ -36,7 +36,7 @@ For maintainers only. Wait for a published myctx image with inline configuration
 
 From this directory, run `node composer.mjs` to list the service settings. Open [New Template](https://railway.com/workspace/templates) and [create the services from Docker images](https://docs.railway.com/templates/create#starting-from-scratch) with those exact names. Attach the listed volume paths and enable HTTP networking only on the app.
 
-For each service, run `node composer.mjs SERVICE` with its name and copy the JSON values to the Variables editor. For example, `node composer.mjs bootstrap` shows private host references and password generators. This command reads local files only. Preserve the multiline TOML. Mark the blank OIDC inputs required and `MYCTX_SECRETS_KEY` optional. Save the template as an unpublished draft.
+For each service, run `node composer.mjs SERVICE` with its name and copy the JSON values to the Variables editor. For example, `node composer.mjs bootstrap` shows private host references and password generators. This command reads local files only. Preserve the multiline TOML. Mark the blank OIDC inputs required and the other blank ones optional. Save the template as an unpublished draft.
 
 ### 3.2 Generate a draft from a live project instead
 

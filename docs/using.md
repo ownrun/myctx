@@ -75,7 +75,7 @@ The main search box looks for documents and files. It searches titles, filenames
 
 You can search by title, filename and every word of a note as soon as you save, however long the note is. With results sorted by relevance, `review repo` puts "Review repo" ahead of "How to review a repository", even while indexing is in progress. Searching inside files and finding matches by meaning can take longer. If you just uploaded a file, try its name first.
 
-[Your access](sharing.md#two-locks) determines what can match by content. A [sensitive](sharing.md#sensitive) note or file matches an assistant's search only by title, tags and prefix.
+[Your access](sharing.md#two-locks) determines what can match by content. A [sensitive](sharing.md#sensitive) note or file is found only by title, tags and prefix, also by you.
 
 **Prefixes** sort the documents and files of a space, like folders: `Travel/2026/Rome`. Set one in the details of a document or file, or ask your assistant. The sidebar lists them, and a search or list can be limited to one and everything below it. A prefix gives no access. Everyone who can see the record sees it, so keep private names out of it.
 
@@ -95,7 +95,7 @@ Put it in the text of a note and mark the note as sensitive. Your assistants can
 2. In the web console, open the note, choose **Access and sharing** and then **Mark as sensitive**.
 3. Choose **Edit** and type the code into the text. Keep it out of the title and tags.
 
-The code is stored readable in the database and its backups, so [protect both](../SECURITY.md#what-the-server-protects). [Approvals](sharing.md#vault-access-and-attachments) explains what happens when an assistant asks. Try it with [a fictional door code](agent-setup.md#studio-vault).
+The code is [encrypted](operations/secrets.md#what-is-encrypted) in the database and its backups. The title and tags are not. [Approvals](sharing.md#vault-access-and-attachments) explains what happens when an assistant asks. Try it with [a fictional door code](agent-setup.md#studio-vault).
 
 If a password was in an ordinary note before, assistants may have read it. Change the password, and [delete the earlier versions](#delete-and-restore) of the note if you like.
 

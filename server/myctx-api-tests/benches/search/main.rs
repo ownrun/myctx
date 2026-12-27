@@ -48,7 +48,7 @@ const MODES: &[(&str, &[Case])] = &[
             (Mcp, "repo review", 10, "fts"),
             (Selected, "repo review", 6, "fts"),
             (Console, "files?q=log", 15, ""),
-            (Console, "files?q=boarding", 30, ""),
+            (Console, "files?q=safe", 30, ""),
             (Console, "documents", 30, ""),
             (Console, "records/FIRST/relations", 12, ""),
             (Console, "files?q=moonquartz", 1, ""),

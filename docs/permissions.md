@@ -201,7 +201,7 @@ flowchart LR
 - A transaction with scopes must also have an assistant ID, the console scope or the label for [background work](#73-work-without-a-request). Otherwise PostgreSQL stops it with an error when it reads or changes a record or source. Registering an assistant at sign-in is the exception, because that creates its ID.
 - At startup the server checks the roles and rights in the database and refuses to run if they are wrong. `myctx db check` does [the same check](../database/sql/check.sql). The server also [tries](../server/myctx/src/self_check.rs) to read and write without a person.
 
-Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records and sources, including sensitive ones. Only source passwords are encrypted in the database. The database owner can read everything too. Protect both passwords like the data itself.
+Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records and sources, including sensitive ones. Sensitive texts and the logins of sources are [encrypted](operations/secrets.md#what-is-encrypted), so they also need the server key to read those. The database owner can read everything else too. Protect both passwords like the data itself.
 
 <a name="tables-without-row-rules"></a>
 
@@ -472,7 +472,9 @@ A document or a file can be marked as sensitive. This changes nothing for people
 
 <a name="what-is-visible-without-an-approval"></a>
 
-A sensitive record is stored like any other. It is not encrypted in the database. A file is encrypted if [its store is](operations/storage.md). Its text and name go to a model for semantic search only if that model runs on [the same server](operations/search.md#optional-semantic-search).
+The text of a sensitive record is [encrypted in the database](operations/secrets.md#what-is-encrypted). So PostgreSQL cannot search in it, and people do not find it by its text either. A file is encrypted if [its store is](operations/storage.md). No model for semantic search gets its text or name.
+
+The key gives no access. The server opens a text only after PostgreSQL allowed the read.
 
 <a name="approvals"></a>
 <a name="53-approvals"></a>
@@ -672,7 +674,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 | --- | --- | --- | --- |
 | Mail sync | The source's owner | Read and write for `context`, `vault` and `sources` | Own personal space only, by server. Row rules limit it to the owner's sources. Function checks that the source is unchanged |
 | Reading text out of files | Each enabled person | `console:full` | Row rule: active files they can edit. Only the server leaves out sensitive files and encrypted stores that semantic search does not cover |
-| Indexing for semantic search | An enrolled person who can edit the record | `console:full` | Function and row rule. A sensitive record goes only to a model on the same server |
+| Indexing for semantic search | An enrolled person who can edit the record | `console:full` | Function and row rule. No model gets a sensitive record |
 | Cleaning up old sessions, links and uploads | No one: runs as the server login | - | Expired or stale entries |
 
 **Semantic search** covers only people and circles that an operator has enrolled, and never records tagged `no-embed`. Files need a separate enrolment. PostgreSQL checks this when indexing and again when searching.
@@ -690,7 +692,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 | Access | What it allows | Row rules apply |
 | --- | --- | --- |
 | Database administrator (`postgres`) | Setting up the database. `myctx` commands for the database owner refuse it | No |
-| Database owner (`context`) | Migrations, accounts, invites, sign-ins, merging, assigning owners, enrolment, blob maintenance and removing what is due in the trash. It can read every text, including sensitive ones | No |
+| Database owner (`context`) | Migrations, accounts, invites, sign-ins, merging, assigning owners, enrolment, blob maintenance and removing what is due in the trash. It can read every text, but sensitive ones only encrypted | No |
 | Server login and the key for source passwords | `sync-sources` and `upsert-source`: syncing, creating or changing the mail sources of any enabled person | Yes, as the owner of the source |
 | Encryption keys and the blob store | Creating keys and decrypting any file in an encrypted store, without the database. Moving stored files to a new key also needs the database owner | No database involved |
 

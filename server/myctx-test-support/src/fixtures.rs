@@ -12,20 +12,24 @@ use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
 use myctx_blobs::test_helpers::TestTempDir;
-use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, StoreRegistry, encode_hex_lower};
+use myctx_blobs::{
+    BlobStore, LocalPlaintextBlobStore, ParsedIdentities, StoreRegistry, encode_hex_lower,
+};
 use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
+use myctx_core::Keys;
 use myctx_core::db::DbPools;
 use myctx_database_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_files::FilesState;
+use myctx_keys::{SealedKey, new_identity};
 use myctx_oauth::db::{NewWebSession, create_web_session};
 use myctx_oauth::{OAuthState, generate_random_token};
-use myctx_sources::{SourceCipher, SourceSyncEngine};
+use myctx_sources::SourceSyncEngine;
 use myctx_types::{
-    BlobPutResult, EmbeddingProfile, RecordUuid, StoreId, StoreName, TokenHash, UserId,
+    BlobPutResult, EmbeddingProfile, RecordUuid, SealedValue, StoreId, StoreName, TokenHash, UserId,
 };
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use sqlx::{Executor, PgConnection, PgPool, Postgres, Transaction};
@@ -361,9 +365,8 @@ max_initial_messages = 25
             blob_dir = blob_dir.display(),
         );
 
-        let sources_key_hex = "a5".repeat(32);
         let mut secrets = default_test_runtime_secrets(proxy_url.clone(), HashMap::new());
-        secrets.sources_key = Some(SecretString::from(sources_key_hex));
+        secrets.server_key = Some(add_database_key(&ephemeral_admin_pool).await?);
         secrets.embedding_profiles = profiles;
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         config.verify_runtime_prereqs()?;
@@ -376,17 +379,10 @@ max_initial_messages = 25
             pools.clone(),
             registry,
         ));
-        let cipher = Arc::new(SourceCipher::new(
-            &*config
-                .secrets
-                .parse_sources_key()?
-                .context("expected sources encryption key")?,
-        )?);
         let sync_engine = Arc::new(SourceSyncEngine::with_transports(
             config.clone(),
             pools.clone(),
             blobs.clone(),
-            cipher,
             Arc::new(MockImapTransport),
             Arc::new(MockPaperlessTransport),
         ));
@@ -521,16 +517,21 @@ max_initial_messages = 25
         sensitive: bool,
     ) -> Result<RecordUuid> {
         let mut tx = self.begin_user_tx(user).await?;
-        let id: Uuid = sqlx::query_scalar(
-            "SELECT context.add_record('document', $1, $2, p_body => $2, p_sensitive => $3)",
+        let id = RecordUuid::now_v7();
+        let (body, sealed) = protect(self.pools.keys(), id, title, sensitive)?;
+        sqlx::query(
+            "SELECT context.add_record('document', $1, $2, p_body => $3, p_sensitive => $4, p_id => $5, p_sealed => $6)",
         )
         .bind(space)
         .bind(title)
+        .bind(body)
         .bind(sensitive)
-        .fetch_one(&mut *tx)
+        .bind(id.as_uuid())
+        .bind(sealed)
+        .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(RecordUuid::from_non_nil(id)?)
+        Ok(id)
     }
 
     /// Store `bytes` and add them as a file.
@@ -544,7 +545,14 @@ max_initial_messages = 25
         let reader = Box::pin(Cursor::new(bytes.to_vec()));
         let put = self.blobs.put(reader, max).await?;
         let mut tx = self.begin_user_tx(user).await?;
-        let id = add_file(&mut tx, Uuid::now_v7(), file, StoredBlob::from(&put)).await?;
+        let id = add_file(
+            &mut tx,
+            Uuid::now_v7(),
+            file,
+            StoredBlob::from(&put),
+            self.pools.keys(),
+        )
+        .await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -833,12 +841,45 @@ pub struct NewFile<'a> {
     pub attach_to: Option<Uuid>,
 }
 
+/// Give the database a key, and return the server key that opens it.
+pub async fn add_database_key(admin: &PgPool) -> Result<SecretString> {
+    let (private, server) = new_identity()?;
+    let (_, recovery) = new_identity()?;
+    let (key, _) = SealedKey::generate(
+        &[server, recovery],
+        &ParsedIdentities::parse(private.expose_secret(), false)?,
+    )?;
+    sqlx::query("INSERT INTO mcp.database_key (sealed, proof) VALUES ($1, $2)")
+        .bind(key.sealed)
+        .bind(key.proof)
+        .execute(admin)
+        .await?;
+    Ok(private)
+}
+
+/// What the database gets as the text and the encrypted text of a record.
+pub fn protect<'a>(
+    keys: &Keys,
+    record: RecordUuid,
+    text: &'a str,
+    sensitive: bool,
+) -> Result<(&'a str, Option<Vec<u8>>)> {
+    if !sensitive {
+        return Ok((text, None));
+    }
+    let sealed = keys
+        .seal_text(record, text)
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    Ok(("", Some(SealedValue::into_inner(sealed))))
+}
+
 /// Add a file through the functions of the database. `version` is the ID of its first version.
 pub async fn add_file(
     conn: &mut PgConnection,
     version: Uuid,
     file: NewFile<'_>,
     blob: StoredBlob<'_>,
+    keys: &Keys,
 ) -> Result<RecordUuid> {
     sqlx::query("SELECT context.add_blob($1, $2, $3)")
         .bind(blob.checksum)
@@ -846,9 +887,11 @@ pub async fn add_file(
         .bind(blob.uri)
         .execute(&mut *conn)
         .await?;
-    let id: Uuid = sqlx::query_scalar(
+    let id = RecordUuid::now_v7();
+    let (_, sealed) = protect(keys, id, "", file.sensitive)?;
+    sqlx::query(
         "SELECT context.add_record('file', $1, $2, p_sensitive => $3, p_mime => $4, p_checksum => $5,
-                                   p_version => $6, p_attach_to => $7)",
+                                   p_version => $6, p_attach_to => $7, p_id => $8, p_sealed => $9)",
     )
     .bind(file.space)
     .bind(file.filename)
@@ -857,9 +900,11 @@ pub async fn add_file(
     .bind(blob.checksum)
     .bind(version)
     .bind(file.attach_to)
-    .fetch_one(conn)
+    .bind(id.as_uuid())
+    .bind(sealed)
+    .execute(conn)
     .await?;
-    Ok(RecordUuid::from_non_nil(id)?)
+    Ok(id)
 }
 
 /// Attach a file to a document as the person who saved it last, and perhaps archive the file.
@@ -893,7 +938,7 @@ pub async fn attach_stored_file(
         sensitive: false,
         attach_to: Some(document_id),
     };
-    let id = add_file(&mut tx, version, file, blob).await?;
+    let id = add_file(&mut tx, version, file, blob, &Keys::default()).await?;
     if archived {
         archive_file(&mut tx, id).await?;
     }

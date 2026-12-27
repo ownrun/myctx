@@ -449,13 +449,13 @@ On a fresh installation, continue with [database migrations](#prepare-postgresql
 
 ### 7.4 Enroll and verify
 
-After [sign-in](#first-sign-in), choose who can use embeddings. Nobody is enrolled automatically. The encoder receives eligible queries, record titles and passages, including archived documents and imported content. [Sensitive](sharing.md#sensitive) records are left out, unless the encoder runs [on the same server](#local-encoder). Before enrolling, tag everything else that the provider should not get `no-embed`, and consider an [embedding budget](operations/quotas.md#set-limits).
+After [sign-in](#first-sign-in), choose who can use embeddings. Nobody is enrolled automatically. The encoder receives eligible queries, record titles and passages, including archived documents and imported content. [Sensitive](sharing.md#sensitive) records are left out. Before enrolling, tag everything else that the provider should not get `no-embed`, and consider an [embedding budget](operations/quotas.md#set-limits).
 
 New enrollments include ordinary filenames and [indexed file text](operations/search.md#index-pdf-text-and-scans). Existing notes-only enrollments keep their coverage until the operator [upgrades them](operations/search.md#manage-enrollment). Never put passwords or codes in queries, titles or filenames.
 
 <a name="local-encoder"></a>
 
-To include sensitive notes and files, use a trusted local encoder. Set `MYCTX_LOCAL_EMBEDDING_URL` in place of `MYCTX_EMBEDDING_URL` in the provider configuration. In Compose, replace the variable name on both sides of the mapping in the overlay and in your environment file. The server requires a loopback address and bypasses proxies and redirects. Verify the encoder keeps inputs on the host before designating it local. A loopback address can point at a forwarding service. An encoder set with `MYCTX_EMBEDDING_URL` gets nothing sensitive, even on loopback.
+To make sure that no text leaves the server, use a local encoder. Set `MYCTX_LOCAL_EMBEDDING_URL` in place of `MYCTX_EMBEDDING_URL` in the provider configuration. In Compose, replace the variable name on both sides of the mapping in the overlay and in your environment file. The server requires a loopback address and bypasses proxies and redirects. Verify the encoder keeps inputs on the host before designating it local. A loopback address can point at a forwarding service.
 
 Replace `alice` with your username. For shared content, also enroll the circle and its participating users. Skip the circle command for personal use.
 

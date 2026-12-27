@@ -6,7 +6,8 @@ BEGIN;
 
 INSERT INTO context.users (username) VALUES ('l_mom'), ('l_dad'), ('l_lee');
 
--- d is an ordinary document and f a file. D and F are the same but sensitive.
+-- d is an ordinary document and f a file. D and F are the same but sensitive, so there are no words, pages and
+-- vectors of their texts for anybody.
 CREATE TEMP TABLE made (letter text PRIMARY KEY, id uuid) ON COMMIT DROP;
 GRANT SELECT, INSERT ON made TO myctx_user;
 
@@ -30,11 +31,11 @@ BEGIN
         OR reads IS DISTINCT FROM EXISTS (SELECT FROM context.record_words WHERE record_id = m.id)
         OR reads IS DISTINCT FROM ((SELECT count(*) FROM context.record_versions WHERE record_id = m.id) = 2)
         OR reads IS DISTINCT FROM EXISTS (SELECT FROM context.record_versions WHERE record_id = m.id)
-        OR reads IS DISTINCT FROM EXISTS (SELECT FROM context.record_chunks WHERE record_id = m.id)
+        OR (reads AND m.letter IN ('d', 'f')) IS DISTINCT FROM EXISTS (SELECT FROM context.record_chunks WHERE record_id = m.id)
         OR reads IS DISTINCT FROM EXISTS (SELECT FROM context.audit_log WHERE record_id = m.id)
-        OR reads IS DISTINCT FROM EXISTS (SELECT FROM context.preview_passages WHERE record_id = m.id)
+        OR (reads AND m.letter IN ('d', 'f')) IS DISTINCT FROM EXISTS (SELECT FROM context.preview_passages WHERE record_id = m.id)
         OR lower(m.letter) = 'f' AND (
-          reads IS DISTINCT FROM EXISTS (SELECT FROM context.record_pages WHERE record_id = m.id)
+          (reads AND m.letter = 'f') IS DISTINCT FROM EXISTS (SELECT FROM context.record_pages WHERE record_id = m.id)
           OR reads IS DISTINCT FROM EXISTS (SELECT FROM context.blobs WHERE sha256 = encode(sha256(m.letter::bytea), 'hex')))
       THEN
         RAISE EXCEPTION 'FAIL: the tables and functions differ for % with myctx.keyword_search=%', m.letter, form;
@@ -69,18 +70,21 @@ BEGIN
   INSERT INTO context.embedding_circles (circle, include_files) VALUES ('l_home', true);
   SET LOCAL ROLE myctx_user;
   FOR item IN SELECT * FROM (VALUES ('d', false), ('D', true)) x (letter, sensitive) LOOP
-    id := context.add_record('document', 'l_home', 'Plan ' || item.letter, long, p_sensitive => item.sensitive);
+    id := context.add_record('document', 'l_home', 'Plan ' || item.letter, CASE WHEN item.sensitive THEN '' ELSE long END,
+      p_sensitive => item.sensitive, p_sealed => CASE WHEN item.sensitive THEN pg_temp.seal(long) END);
     PERFORM pg_temp.save(id, p_body => long || 'Second.');
     INSERT INTO made VALUES (item.letter, id);
   END LOOP;
   FOR item IN SELECT * FROM (VALUES ('f', false), ('F', true)) x (letter, sensitive) LOOP
-    id := context.add_record('file', 'l_home', item.letter || '.txt', long, p_sensitive => item.sensitive,
+    id := context.add_record('file', 'l_home', item.letter || '.txt', CASE WHEN item.sensitive THEN '' ELSE long END,
+      p_sensitive => item.sensitive, p_sealed => CASE WHEN item.sensitive THEN pg_temp.seal(long) END,
       p_mime => 'text/plain', p_checksum => pg_temp.blob(('first ' || item.letter)::bytea));
-    PERFORM pg_temp.replace_file(id, 'text/plain', pg_temp.blob(item.letter::bytea)), pg_temp.page(id, 1, 'Tent');
+    PERFORM pg_temp.replace_file(id, 'text/plain', pg_temp.blob(item.letter::bytea));
+    IF NOT item.sensitive THEN PERFORM pg_temp.page(id, 1, 'Tent'); END IF;
     INSERT INTO made VALUES (item.letter, id);
   END LOOP;
   RESET ROLE;
-  -- Only a local model may have the text of a sensitive record.
+  -- This stores nothing for a sensitive record.
   INSERT INTO context.embedding_models (name, model, dimensions, trusted_local, state) VALUES ('default', 'compatible/v1/2/m', 2, true, 'active');
   INSERT INTO context.record_chunks (version_id, record_id, model, extractor, page_no, chunk_no, start_char, end_char, embedding)
     SELECT v.id, v.record_id, 'compatible/v1/2/m', 0, 0, 0, 0, 4, ARRAY[1,0]::real[]

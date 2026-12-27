@@ -5,12 +5,13 @@ use myctx_blobs::s3::{CompletedPart, S3Error};
 use myctx_blobs::s3_store::S3EncryptedBlobStore;
 use myctx_config::{FilesConfig, S3StoreConfig};
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::keys::sealed;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
     BlobId, EffectiveScopes, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
     LCB2_MAX_PLAINTEXT_BYTES, LCB2_RECORD_OVERHEAD_BYTES, MultipartUploadStatus, RecordUuid,
-    Sha256Hex, StoreId, StoreName, TokenHash, UploadUuid, UserId, Username, VersionUuid,
-    lcb2_ciphertext_len,
+    SealedValue, Sha256Hex, StoreId, StoreName, TokenHash, UploadUuid, UserId, Username,
+    VersionUuid, lcb2_ciphertext_len,
 };
 use sqlx::Row as _;
 use uuid::Uuid;
@@ -416,6 +417,8 @@ pub struct UploadSessionRow {
     pub encrypted_dek: Option<Vec<u8>>,
     pub filename: String,
     pub description: String,
+    /// The description for a sensitive file.
+    pub sealed_description: Option<SealedValue>,
     pub declared_mime_type: Option<String>,
     pub resolved_mime_type: Option<String>,
     pub reason: String,
@@ -535,6 +538,7 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
         encrypted_dek: row.get("encrypted_dek"),
         filename: row.get("filename"),
         description: row.get("description"),
+        sealed_description: sealed(row)?,
         declared_mime_type: row.get("declared_mime_type"),
         resolved_mime_type: row.get("resolved_mime_type"),
         reason: row.get("reason"),

@@ -130,7 +130,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.user_id', mom::text, true);
   SET LOCAL ROLE myctx_user;
-  doc := context.add_record('document', 'long_mom', 'Bank codes', repeat('quiet garden path ', 5000) || 'heron', p_sensitive => true);
+  doc := context.add_record('document', 'long_mom', 'Bank codes', repeat('quiet garden path ', 5000) || 'heron');
   PERFORM set_config('myctx.scopes', 'context:read', true);
   SELECT id INTO agent FROM context.observe_agent(
     '{"client_id":"app","issuer":"https://example.test","subject":"user"}', extract(epoch FROM now())::bigint + 600);
@@ -139,6 +139,11 @@ BEGIN
     OR NOT EXISTS (SELECT FROM context.search('heron') WHERE id = doc)
     OR NOT context.set_agent_access(agent, 0, false, 'read', 'read', '{}', '{}') THEN
     RAISE EXCEPTION 'FAIL: the setup of the sensitive text';
+  END IF;
+  PERFORM pg_temp.sensitive(doc);
+  IF (SELECT array_agg(terms @@ 'bank' AND NOT terms @@ 'garden') FROM context.record_words WHERE record_id = doc) <> '{true}'
+    OR EXISTS (SELECT FROM context.search('heron')) THEN
+    RAISE EXCEPTION 'FAIL: the words of a sensitive text are left';
   END IF;
   PERFORM set_config('myctx.agent_id', agent, true);
   PERFORM set_config('myctx.scopes', 'context:read', true);

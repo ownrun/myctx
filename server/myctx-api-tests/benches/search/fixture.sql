@@ -29,10 +29,12 @@ FROM docs CROSS JOIN LATERAL (
     SELECT id UNION ALL SELECT to_id FROM context.record_links WHERE from_id=id AND relation='attachment') x(r)
 WHERE direct AND NOT theirs;
 
--- One document in five has a sensitive document next to it, and one a sensitive file. No agent may match their text.
-SELECT count(context.add_record('document',context.acting_user(),'Door '||n,'The code is DEMO-'||n,p_sensitive=>true))
+-- One document in five has a sensitive document next to it, and one a sensitive file. Nobody opens their texts here.
+SELECT count(context.add_record('document',context.acting_user(),'Door '||n,p_sensitive=>true,
+       p_sealed=>'\x02'||decode(repeat('00',48),'hex')))
 FROM docs WHERE NOT theirs AND n%5=0;
-SELECT count(context.add_record('file',context.acting_user(),'safe-'||n||'.txt',p_sensitive=>true,p_mime=>'text/plain',
+SELECT count(context.add_record('file',context.acting_user(),'safe-'||n||'.txt',p_sensitive=>true,
+       p_sealed=>'\x02'||decode(repeat('00',48),'hex'),p_mime=>'text/plain',
        p_checksum=>encode(sha256('sample'),'hex'),p_version=>md5('safe'||n)::uuid))
 FROM docs WHERE NOT theirs AND n%5=2;
 SELECT set_config('myctx.user_id',current_setting('bench.other'),true);
@@ -52,10 +54,7 @@ SELECT version_id,record_id,current_setting('bench.extractor')::int,1,
        CASE WHEN n<=400 THEN 'Expedition log. ' ELSE '' END
        ||repeat('Field notes for the winter survey. ',chunks*41)
        ||CASE WHEN n=1 AND j=1 THEN 'moonquartz' ELSE '' END
-FROM pages
-UNION ALL
-SELECT f.id,f.record_id,current_setting('bench.extractor')::int,1,'Boarding pass. '||repeat('Travel notes. ',100)
-FROM docs d JOIN context.record_versions f ON f.id=md5('safe'||n)::uuid;
+FROM pages;
 
 -- Unit vectors. Most queries point along the first axis. The second axis
 -- matches hundreds of passages of the files of document 1 alone.
@@ -71,7 +70,7 @@ SELECT v.id,v.record_id,current_setting('bench.model'),0,0,k,k*1440,k*1440+800,
 FROM docs JOIN context.record_versions v ON v.record_id=docs.id CROSS JOIN LATERAL generate_series(0,chunks-1) k
 UNION ALL
 SELECT id,record_id,current_setting('bench.model'),0,0,0,0,0,pg_temp.embedding(0.05)
-FROM context.record_versions WHERE kind='file'
+FROM context.record_versions WHERE kind='file' AND sealed IS NULL
 UNION ALL
 SELECT version_id,record_id,current_setting('bench.model'),current_setting('bench.extractor')::int,1,
        k,k*1440,k*1440+800,

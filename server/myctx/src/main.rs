@@ -10,6 +10,7 @@ use myctx::admin_cli::database::{
     self, DatabaseUrlArg, MigrateArgs, RevertArgs, SearchLanguagesArgs, connect,
     connect_same_version, resolve_owner_database_url,
 };
+use myctx::admin_cli::database_key::{KeyArgs, cmd_key};
 use myctx::admin_cli::embeddings::{EmbeddingsArgs, cmd_embeddings};
 use myctx::admin_cli::gc::{empty_trash, overdue};
 use myctx::admin_cli::provision::{BootstrapArgs, cmd_bootstrap};
@@ -43,8 +44,8 @@ use myctx_sources::store::{
 };
 use myctx_sources::{
     CredentialUpdate, ImapCredentials, ImapSourceConfig, ImapTlsMode, ImapTransport as _,
-    LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceCipher, SourceConfig,
-    SourceSyncEngine, SourcesHandle, SyncMode,
+    LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceConfig, SourceSyncEngine,
+    SourcesHandle, SyncMode,
 };
 use myctx_types::{BlobId, EffectiveScopes, S3Prefix, SourceName, StoreId, StoreName, UserId};
 use tokio::sync::{Notify, watch};
@@ -161,6 +162,8 @@ enum DbCommand {
     SetupSql,
     /// Show applied and pending sqlx migrations
     Status(DatabaseUrlArg),
+    /// Make, show, test or reseal the key for sensitive records and logins
+    Key(KeyArgs),
     /// Check database setup and exit nonzero on missing roles, missing users table or identity issues
     Check(DatabaseUrlArg),
 }
@@ -175,10 +178,11 @@ impl DbCommand {
             }
             Self::Migrate(args) => {
                 with_owner_pool(args.database.database_url.as_deref(), async |pool| {
-                    database::cmd_migrate(pool, &args.old_key).await
+                    database::cmd_migrate(pool, &args.keys).await
                 })
                 .await
             }
+            Self::Key(args) => cmd_key(args).await,
             Self::Status(arg) => {
                 with_owner_pool(arg.database_url.as_deref(), database::cmd_status).await
             }
@@ -726,7 +730,12 @@ impl Runtime {
         let store_registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
         let blobs: Arc<dyn BlobStore> = store_registry.clone();
         // Drop and zeroize all raw age private identities immediately after eager boot validation.
-        config.secrets.drop_store_identities();
+        config.secrets.drop_private_keys();
+        if pools.keys().id().is_none() {
+            tracing::warn!(
+                "the database has no key, so sensitive records and new connected services are refused. `myctx db migrate` makes one"
+            );
+        }
         let config = Arc::new(config);
         let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
         let files = Arc::new(FilesState::with_registry(
@@ -735,15 +744,10 @@ impl Runtime {
             store_registry,
         ));
         let sync = if config.sources.enabled {
-            let key = config.secrets.parse_sources_key()?.context(
-                "sources.enabled = true requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY",
-            )?;
-            let cipher = Arc::new(SourceCipher::new(&key)?);
             Some(Arc::new(SourceSyncEngine::new(
                 config.clone(),
                 pools.clone(),
                 blobs.clone(),
-                cipher,
             )))
         } else {
             None
@@ -1092,7 +1096,7 @@ async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
     let mut config = Config::load_for_blobs_cli(&url, true, None)?;
     let registry = open_registry_for_migrate_blobs(&config, &opts).await?;
     // Drop and zeroize all raw age private identities immediately after opening stores.
-    config.secrets.drop_store_identities();
+    config.secrets.drop_private_keys();
 
     let pool = connect_same_version(&url).await?;
     let report = run_migrate_blobs(&registry, &config, &pool, opts).await;
@@ -1523,7 +1527,7 @@ async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
     // in deterministic sorted order.
     let mut config = Config::load_for_blobs_cli(&db_url, true, None)?;
     let opened = StoreRegistry::open_encrypted_stores_from_config(&config).await?;
-    config.secrets.drop_store_identities();
+    config.secrets.drop_private_keys();
 
     let pool = connect_same_version(&db_url).await?;
     if let Err(err) = validate_all_referenced_encrypted_stores(&config.files, &pool).await {
@@ -1633,19 +1637,14 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
     init_tracing();
 
     let mut config = Config::load_from_env()?;
-    let key = config
-        .secrets
-        .parse_sources_key()?
-        .context("sync-sources requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY")?;
     config.verify_runtime_prereqs()?;
     let (pools, _enabled_users) = connect_database(&config).await?;
 
     let blobs: Arc<dyn BlobStore> = Arc::new(StoreRegistry::open_from_config(&config).await?);
     // Drop and zeroize all raw age private identities immediately after eager boot validation.
-    config.secrets.drop_store_identities();
+    config.secrets.drop_private_keys();
     let config = Arc::new(config);
-    let cipher = Arc::new(SourceCipher::new(&key)?);
-    let engine = SourceSyncEngine::new(config.clone(), pools.clone(), blobs, cipher);
+    let engine = SourceSyncEngine::new(config.clone(), pools.clone(), blobs);
 
     let mut failed = 0usize;
     if let Some(source_id) = args.source {
@@ -1759,12 +1758,10 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
             "sources.enabled is false in config.toml; enable [sources] before adding sources"
         );
     }
-    let key = config
-        .secrets
-        .parse_sources_key()?
-        .context("upsert-source requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY")?;
     config.verify_runtime_prereqs()?;
     let (pools, enabled_users) = connect_database(&config).await?;
+    // Before the login goes to the other server.
+    pools.keys().require()?;
 
     let Some(owner_user) = enabled_users.iter().find(|u| {
         if let Some(uid) = parsed_uid {
@@ -1819,12 +1816,12 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
             .context("IMAP connectivity test failed (pass --no-test to skip)")?;
     }
 
-    let cipher = SourceCipher::new(&key)?;
+    let key_id = pools.keys().id();
     let audit_meta = SourceAuditMeta {
         actor: SourceAuditActor::Cli,
         auth_key_id: None,
         session_jti: None,
-        enc_key_id: Some(cipher.key_id()),
+        enc_key_id: key_id.as_deref(),
     };
 
     let ctx = TxContext::read_write(
@@ -1863,7 +1860,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
                 .begin_user_tx(&ctx)
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))?,
-            &cipher,
+            pools.keys(),
             owner,
             prev.id,
             SourceChange {
@@ -1884,7 +1881,6 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         let inserted = create_source_with_limit(
             &pools,
             &ctx,
-            &cipher,
             owner,
             config.sources.max_sources_per_user,
             SourceChange {

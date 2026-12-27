@@ -24,7 +24,7 @@ use tokio::sync::Notify;
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
-use super::{StoreFixture, with_store};
+use super::{StoreFixture, protect, with_store};
 
 #[derive(Default)]
 struct EncoderGate {
@@ -179,8 +179,8 @@ async fn assistant(env: &StoreFixture) -> Result<(String, TxContext)> {
     Ok((agent, ctx))
 }
 
-/// Four files that only their vectors find, closest first.
-async fn seed_files(env: &StoreFixture, model: &str) -> Result<[Uuid; 4]> {
+/// Three files that only their vectors find, closest first. A sensitive one gets no vector.
+async fn seed_files(env: &StoreFixture, model: &str) -> Result<[Uuid; 3]> {
     let report = env
         .add_file("report.pdf", &["zircon page 1", "other page 2"])
         .await?;
@@ -188,10 +188,7 @@ async fn seed_files(env: &StoreFixture, model: &str) -> Result<[Uuid; 4]> {
     let scan = env.add_file("scan.pdf", &[]).await?;
     let name = env.add_file("name.pdf", &[]).await?;
     let mut tx = env.begin_vault_tx().await?;
-    sqlx::query("SELECT context.set_sensitive($1, 1, true)")
-        .bind(secret)
-        .execute(&mut *tx)
-        .await?;
+    protect(&mut tx, secret, 1).await?;
     // Imported text has no pages of its own.
     sqlx::query(
         "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
@@ -202,7 +199,6 @@ async fn seed_files(env: &StoreFixture, model: &str) -> Result<[Uuid; 4]> {
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    // The fixture runs on this server, so it may have the sensitive file.
     env.ephemeral_admin_pool
         .execute("DELETE FROM context.record_chunks")
         .await?;
@@ -228,14 +224,14 @@ async fn seed_files(env: &StoreFixture, model: &str) -> Result<[Uuid; 4]> {
     )
     .await?;
     chunk(env, model, name, (0, 0), [0.0, 0.0, 1.0, 1.0]).await?;
-    Ok([report, secret, scan, name])
+    Ok([report, scan, name])
 }
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
 async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
     with_search(async |env, config, _, model, _| {
-        let files @ [report, _, scan, name] = seed_files(env, model).await?;
+        let files @ [report, scan, name] = seed_files(env, model).await?;
         let ctx = console_context(env);
         let search = |text: &str| {
             query_search_documents(&env.pools, &ctx, config, search_query(text, 9), 0..9)
@@ -244,8 +240,7 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
             |hits: &[DocumentListRow]| hits.iter().map(|hit| hit.id.as_uuid()).collect::<Vec<_>>();
         let page = |number| PageNumber::try_new(number).ok();
 
-        // The person finds the sensitive file too, but opens it to read it, so that its log says so. The closest
-        // page of a file counts.
+        // The closest page of a file counts. Nobody finds the sensitive file by its meaning.
         sqlx::query(
             "UPDATE context.records SET ends_on = now() + interval '2 days 1 hour' WHERE id = $1",
         )
@@ -259,12 +254,11 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
             (hits[0].page, hits[0].excerpt.as_deref()),
             (page(2), Some("other "))
         );
-        assert_eq!((hits[1].page, hits[1].excerpt.as_deref()), (page(1), None));
         assert_eq!(
-            (hits[2].page, hits[2].excerpt.as_deref()),
+            (hits[1].page, hits[1].excerpt.as_deref()),
             (None, Some("import"))
         );
-        assert_eq!((hits[3].page, hits[3].excerpt.as_deref()), (None, None));
+        assert_eq!((hits[2].page, hits[2].excerpt.as_deref()), (None, None));
 
         // The page with the word counts before a page that is only similar.
         let hits = search("zircon").await?;
@@ -274,7 +268,6 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
             (page(1), Some("zircon page 1"))
         );
 
-        // An assistant has to ask for the text of a sensitive file, so similarity does not reveal it.
         let (_, reader) = assistant(env).await?;
         let mut hits =
             query_search_documents(&env.pools, &reader, config, search_query("nebula", 9), 0..0)
@@ -283,10 +276,7 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
 
         // The passage is read later than the vector. A change in between leaves it out.
         let mut tx = env.begin_vault_tx().await?;
-        sqlx::query("SELECT context.set_sensitive($1, 1, true)")
-            .bind(scan)
-            .execute(&mut *tx)
-            .await?;
+        protect(&mut tx, scan, 1).await?;
         sqlx::query("SELECT context.save_record($1, 1, NULL, NULL, p_title => 'other.pdf')")
             .bind(name)
             .execute(&mut *tx)

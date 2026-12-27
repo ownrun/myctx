@@ -27,10 +27,10 @@ BEGIN
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.user_id', mom::text, true);
   SET LOCAL ROLE myctx_user;
   doc := context.add_record('document', 'at_mom', 'Passport');
-  locked := context.add_record('document', 'at_mom', 'Bank', p_sensitive => true);
+  locked := context.add_record('document', 'at_mom', 'Bank', p_sensitive => true, p_sealed => pg_temp.seal(''));
   other := context.add_record('document', 'at_mom', 'Visa');
   scan := context.add_record('file', 'at_mom', 'front.pdf', p_mime => 'application/pdf', p_checksum => sha);
-  secret := context.add_record('file', 'at_mom', 'pin.txt', p_mime => 'text/plain', p_checksum => sha, p_sensitive => true);
+  secret := context.add_record('file', 'at_mom', 'pin.txt', p_mime => 'text/plain', p_checksum => sha, p_sensitive => true, p_sealed => pg_temp.seal(''));
   INSERT INTO context.record_members (record_id, user_id, role) VALUES (doc, dad, 'read'), (doc, lee, 'write');
 
   -- Mom attaches one file twice. Dad sees one of the documents and learns nothing about the file.

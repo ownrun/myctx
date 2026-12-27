@@ -236,6 +236,7 @@ CREATE FUNCTION context.read_approved(p_id uuid, p_version integer DEFAULT null)
   version integer,
   title text,
   body text,
+  sealed bytea,
   tags text[],
   starts_on timestamp with time zone,
   ends_on timestamp with time zone,
@@ -283,6 +284,7 @@ BEGIN
       -- A file has one name and description for all versions, and a version only those of its day.
       CASE WHEN v.replaced_at IS NULL THEN r.title::text ELSE v.title END,
       CASE WHEN v.replaced_at IS NULL THEN t.body::text ELSE v.body END,
+      CASE WHEN v.replaced_at IS NULL THEN t.sealed::bytea ELSE v.sealed::bytea END,
       v.tags, v.starts_on, v.ends_on, v.mime_type::text, v.external_uri, v.size_bytes, v.checksum::text, b.uri, b.data,
       v.created_at, context.person_name(v.created_by), v.actor_app, v.change_reason::text, v.replaced_at
     FROM context.record_versions v JOIN context.records r ON r.id = v.record_id

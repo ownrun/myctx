@@ -133,8 +133,8 @@ BEGIN
     ASSERT mcp.take_setup_draft(other,b) IS NOT NULL;
     ASSERT mcp.take_setup_draft(other,b) IS NULL;
 
-    INSERT INTO ingest.sources(owner_user_id,aad_owner,name,kind,config,credentials_enc,credentials_nonce)
-        VALUES (a,a::text,'Mail','imap','{}','x','012345678901') RETURNING id,updated_at INTO src,revision;
+    INSERT INTO ingest.sources(owner_user_id,name,kind,config,login)
+        VALUES (a,'Mail','imap','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id,updated_at INTO src,revision;
     SET LOCAL myctx.actor='email-sync';
     SET LOCAL myctx.scopes='sources:read,sources:write';
     SET LOCAL ROLE myctx_user;

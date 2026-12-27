@@ -16,7 +16,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 
-use super::StoreFixture;
+use super::{StoreFixture, protect};
 
 #[expect(
     clippy::disallowed_methods,
@@ -127,7 +127,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
     }
 }
 
-/// Sensitive texts go only to a model on the same server, also if a record becomes sensitive while the model works.
+/// Not even a model on the same server gets a sensitive text, also if a record becomes sensitive while it works.
 pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
     let db = &env.ephemeral_admin_pool;
     enroll_embeddings(db, env.alice_id.as_uuid()).await?;
@@ -139,15 +139,14 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
         dimensions: 3,
         token_file: None,
     };
-    let secret = env.add_document("Diary", "hidden").await?;
-    let secret_file = env.add_file("diary.pdf", &["hidden page"]).await?;
+    env.add_document("Diary", "hidden").await?;
+    env.add_file("diary.pdf", &["hidden page"]).await?;
     set_sensitive(db, env.alice_id, "Diary").await?;
     set_sensitive(db, env.alice_id, "diary.pdf").await?;
     // Ten chunks need two requests. The text becomes sensitive during the first one.
-    let late = env
-        .add_document("Late", &format!("{:14000} the end", "text"))
+    env.add_document("Late", &format!("{:14000} the end", "text"))
         .await?;
-    let late_file = env.add_file("Late.pdf", &["late page"]).await?;
+    env.add_file("Late.pdf", &["late page"]).await?;
     let plain = env.add_document("Plain", "text").await?;
     let plain_file = env.add_file("plain.pdf", &["plain page"]).await?;
 
@@ -207,30 +206,17 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
     )
     .fetch_all(db)
     .await?;
-    let expected = if local {
-        vec![
-            (secret, 0),
-            (secret_file, 0),
-            (secret_file, 1),
-            (late, 0),
-            (late_file, 0),
-            (late_file, 1),
-            (plain, 0),
-            (plain_file, 0),
-            (plain_file, 1),
-        ]
-    } else {
-        vec![(plain, 0), (plain_file, 0), (plain_file, 1)]
-    };
+    let expected = [(plain, 0), (plain_file, 0), (plain_file, 1)];
     assert_eq!(indexed, expected);
     let sent = sent.lock().await;
-    assert_eq!(
-        sent.iter()
-            .any(|text| text.contains("hidden") || text.contains("iary")),
-        local
+    assert!(
+        !sent
+            .iter()
+            .any(|text| ["hidden", "iary", "late page", "the end"]
+                .iter()
+                .any(|secret| text.contains(secret))),
+        "{sent:?}"
     );
-    assert_eq!(sent.iter().any(|text| text.contains("late page")), local);
-    assert_eq!(sent.iter().any(|text| text.contains("the end")), local);
     Ok(())
 }
 
@@ -347,12 +333,15 @@ pub async fn long_text(env: &StoreFixture) -> Result<()> {
 
 async fn set_sensitive(db: &PgPool, user: UserId, title: &str) -> Result<()> {
     let mut tx = begin_role_tx(db, "myctx_user", user).await?;
-    sqlx::query(
-        "SELECT context.set_sensitive(id, revision, true) FROM context.records WHERE title = $1 AND NOT sensitive",
+    let found: Option<(Uuid, i32)> = sqlx::query_as(
+        "SELECT id, revision FROM context.records WHERE title = $1 AND NOT sensitive",
     )
     .bind(title)
-    .execute(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
+    if let Some((id, revision)) = found {
+        protect(&mut tx, id, revision).await?;
+    }
     Ok(tx.commit().await?)
 }
 

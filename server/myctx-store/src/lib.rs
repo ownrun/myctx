@@ -9,7 +9,7 @@ pub mod trash;
 
 use jiff::Timestamp;
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, keys, to_raw_uuids};
 use myctx_types::{
     AclRole, AuthScope, CircleAccess, CircleName, RecordLevel, RecordUuid, SpaceName, UserId,
     Username,
@@ -207,6 +207,7 @@ pub async fn set_sensitive(
     expected_revision: i32,
     sensitive: bool,
     also: &[(RecordUuid, i32)],
+    keys: &Keys,
 ) -> Result<i32, AppError> {
     circles::require_document_owner(tx, record_id, "Only an owner can do this.", None).await?;
     // This also checks that they are attached.
@@ -215,12 +216,44 @@ pub async fn set_sensitive(
             .await?
             .into_iter()
             .unzip();
-    sqlx::query_scalar("SELECT context.set_sensitive($1, $2, $3, $4, $5)")
+    if sensitive {
+        keys.require()?;
+    }
+    // PostgreSQL has no key, so the server converts the current texts and those of all versions. This locks them.
+    let texts = sqlx::query(
+        "SELECT record_id, body, sealed FROM context.texts_to_convert($1 || $2, $3 || $4, $5)",
+    )
+    .bind(to_raw_uuids(&ids))
+    .bind(record_id.as_uuid())
+    .bind(&revisions)
+    .bind(expected_revision)
+    .bind(sensitive)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .iter()
+    .map(|row| {
+        let id: RecordUuid = row.entity_uuid("record_id")?;
+        let body = keys.text(id, row)?.unwrap_or_default();
+        let sealed = match keys::sealed(row)? {
+            Some(sealed) => sealed,
+            None => keys.seal_text(id, &body)?,
+        };
+        Ok((id, body, sealed))
+    })
+    .collect::<Result<Vec<_>, AppError>>()?;
+    let records: Vec<_> = texts.iter().map(|(id, ..)| id.into_uuid()).collect();
+    let bodies: Vec<_> = texts.iter().map(|(_, body, _)| body.as_str()).collect();
+    let sealed: Vec<_> = texts.iter().map(|(.., sealed)| sealed.as_bytes()).collect();
+    sqlx::query_scalar("SELECT context.set_sensitive($1, $2, $3, $4, $5, $6, $7, $8)")
         .bind(record_id.as_uuid())
         .bind(expected_revision)
         .bind(sensitive)
         .bind(to_raw_uuids(&ids))
         .bind(revisions)
+        .bind(records)
+        .bind(bodies)
+        .bind(sealed)
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)

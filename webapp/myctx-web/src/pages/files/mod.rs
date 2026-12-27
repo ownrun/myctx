@@ -29,7 +29,8 @@ use crate::pages::documents::access::{SharingOffer, SharingOfferDialog};
 use crate::pages::documents::attachments::UploadController;
 use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
-    AliveGuard, FileDropTracker, FilePreviewModal, FlashError, GenCounter, PreviewTarget, TimerSlot,
+    AliveGuard, FileDropTracker, FilePreviewModal, FlashError, GenCounter, PreviewTarget,
+    SensitiveSearchNote, TimerSlot,
 };
 
 #[component]
@@ -396,6 +397,10 @@ pub fn FilesView(
                         on_retry=Callback::new(move |()| set_retry_nonce.update(|n| *n = n.saturating_add(1)))
                     />
                 })}
+
+                <Show when=move || filter.with(|now| now.query.is_some())>
+                    <SensitiveSearchNote overview=overview />
+                </Show>
 
                 <FilesTable
                     items=items

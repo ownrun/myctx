@@ -37,6 +37,12 @@ CHECK (value !~ '^/|/$|//|/ | /');
 -- Any text of any length.
 CREATE DOMAIN context.document_body AS text;
 
+-- An encrypted text or login. It is 49 bytes longer than the readable one. The first byte names the format, so
+-- readable text does not fit.
+CREATE DOMAIN context.sealed_value AS bytea
+CHECK (octet_length(value) >= 49)
+CHECK (substring(value FROM 1 FOR 1) = '\x02');
+
 -- Names that start with a letter.
 CREATE DOMAIN context.username AS text CHECK (value ~ '^[a-z][a-z0-9_]{0,62}$');
 CREATE DOMAIN context.space_name AS text CHECK (value ~ '^[a-z][a-z0-9_-]{0,62}$');
@@ -86,7 +92,6 @@ CREATE DOMAIN context.token_hash AS bytea CHECK (octet_length(value) = 32);
 -- Numbers.
 CREATE DOMAIN context.imap_uid AS bigint CHECK (value BETWEEN 1 AND 4294967295);
 CREATE DOMAIN context.imap_uid_validity AS bigint CHECK (value BETWEEN 1 AND 4294967295);
-CREATE DOMAIN context.credential_key_version AS smallint CHECK (value IN (1, 2));
 CREATE DOMAIN context.page_number AS integer CHECK (value BETWEEN 1 AND 100);
 
 CREATE FUNCTION context.valid_tags(p_tags text[]) RETURNS boolean

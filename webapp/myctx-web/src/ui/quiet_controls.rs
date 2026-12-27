@@ -107,7 +107,7 @@ pub fn SensitiveFileOption(
             </label>
             <Show when=move || checked.get()>
                 <small>
-                    "Assistants see its name and have to ask you before they read it. People it is shared with can open it."
+                    "Assistants see its name and have to ask you before they read it. People it is shared with can open it. Whoever runs this server can read it."
                 </small>
             </Show>
         </>

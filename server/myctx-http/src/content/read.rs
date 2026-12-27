@@ -282,6 +282,7 @@ async fn get_api_content_document_version(
     let query = parse_query(query)?;
     let params = parse_version_detail_params(&query);
     let tx_ctx = state.write_tx(session.user_id, "Opened version in web console".to_string());
+    let keys = state.pools.keys().clone();
 
     let res = state
         .pools
@@ -293,6 +294,7 @@ async fn get_api_content_document_version(
                     version,
                     params.body_offset,
                     params.max_body_chars,
+                    &keys,
                 )
                 .await?;
                 if let Some(found) = &found {
@@ -348,11 +350,12 @@ async fn get_api_content_document_relations(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let tx_ctx = state.read_tx(session.user_id);
+    let keys = state.pools.keys().clone();
 
     let res = state
         .pools
         .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(relations::load(tx, document_id))
+            Box::pin(async move { relations::load(tx, document_id, &keys).await })
         })
         .await;
     match res {

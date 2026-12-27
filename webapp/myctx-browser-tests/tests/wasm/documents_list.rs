@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error, document_summary, empty_documents_response, empty_overview, signed_in_me,
-    signed_in_me_builder, tag_summary,
+    api_error, document_summary, empty_documents_response, empty_files_response, empty_overview,
+    signed_in_me, signed_in_me_builder, tag_summary,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::RecordUuid;
@@ -636,5 +636,52 @@ async fn documents_capability_empty_state_reflects_sources_enabled() -> Result<(
         "expected btn-primary class on MCP setup button, got: {mcp_class}"
     );
 
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_search_says_that_it_leaves_out_sensitive_texts() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let note = "The texts of sensitive documents and files are not searched.";
+    let open = async |has_sensitive: bool, path: &str| {
+        let page = env.new_page().await?;
+        page.route_json("**/api/me", signed_in_me_builder().build()?)
+            .await?;
+        let mut overview = empty_overview()?;
+        overview.has_sensitive = has_sensitive;
+        page.route_json("**/api/content/overview*", overview)
+            .await?;
+        page.route_json(
+            "**/api/content/{documents,search}*",
+            empty_documents_response(),
+        )
+        .await?;
+        page.route_json("**/api/content/files*", empty_files_response())
+            .await?;
+        page.goto(&env.url(path)).await?;
+        anyhow::Ok(page)
+    };
+
+    let page = open(true, "/?q=heron").await?;
+    page.get_by_text("No matches").wait_for().await?;
+    page.get_by_text(note).wait_for().await?;
+    page.screenshots("search-sensitive-note").await?;
+    page.close().await?;
+
+    let page = open(true, "/?tab=files&q=heron").await?;
+    page.get_by_text("No matching files").wait_for().await?;
+    page.get_by_text(note).wait_for().await?;
+    page.close().await?;
+
+    // Not without a search, and not for someone who can find no sensitive record.
+    let page = open(true, "/").await?;
+    page.get_by_text("No documents saved yet")
+        .wait_for()
+        .await?;
+    assert_eq!(page.get_by_text(note).count().await?, 0);
+    page.close().await?;
+    let page = open(false, "/?q=heron").await?;
+    page.get_by_text("No matches").wait_for().await?;
+    assert_eq!(page.get_by_text(note).count().await?, 0);
     page.close().await
 }

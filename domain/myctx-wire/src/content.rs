@@ -162,6 +162,8 @@ pub struct ContentOverviewResponse {
     pub archived_file_count: i64,
     /// Documents that end soon.
     pub expiring_soon_count: i64,
+    /// The person can find a sensitive record. A search does not look into its text.
+    pub has_sensitive: bool,
     pub circles: Vec<CircleSummary>,
     pub spaces: Vec<SpaceSummary>,
     pub prefixes: Vec<PrefixSummary>,
@@ -718,6 +720,7 @@ pub struct ContentVersionSummary {
     pub tags: Vec<String>,
     pub starts_on: Option<Timestamp>,
     pub ends_on: Option<Timestamp>,
+    /// Zero for a sensitive text, because PostgreSQL cannot count its characters.
     pub body_chars: i32,
     pub contents: Option<VersionContentsView>,
 }

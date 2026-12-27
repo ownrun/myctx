@@ -1,4 +1,4 @@
--- The text of a sensitive record goes only to a model on the same server, and its chunks only to people.
+-- No model gets a sensitive text, also not one on the same server, and nothing about the text stays.
 BEGIN;
 \ir ../../helpers/records.sql
 \ir ../../helpers/blob.sql
@@ -28,7 +28,6 @@ DO $$
 DECLARE
   doc uuid;
   file uuid;
-  agent text;
   v real[] := array_fill(0.1::real,ARRAY[1024]);
 BEGIN
   -- Without a registry, the worker says whether its model is local. This one is not.
@@ -54,9 +53,9 @@ BEGIN
   RESET ROLE;
   UPDATE context.embedding_queue_state SET protected=true;
   SET LOCAL ROLE myctx_user;
-  IF NOT pg_temp.taken(doc) THEN RAISE EXCEPTION 'a local model does not get a sensitive text'; END IF;
+  IF pg_temp.taken(doc) THEN RAISE EXCEPTION 'a local model gets a sensitive text'; END IF;
   PERFORM pg_temp.chunk(doc,6,0,0,'m1',v);
-  IF pg_temp.models(doc) IS DISTINCT FROM 'm1 0' THEN RAISE EXCEPTION 'a person cannot search their sensitive record'; END IF;
+  IF pg_temp.models(doc) IS NOT NULL THEN RAISE EXCEPTION 'stored a vector of a sensitive text'; END IF;
 
   -- With a registry, each model counts on its own.
   RESET ROLE;
@@ -75,18 +74,11 @@ BEGIN
   PERFORM pg_temp.save(file,p_body=>'simple');
   IF pg_temp.models(file) IS DISTINCT FROM 'm1 1, m2 1' THEN RAISE EXCEPTION 'a new description left the wrong chunks'; END IF;
   PERFORM pg_temp.sensitive(file);
-  IF pg_temp.models(file) IS DISTINCT FROM 'm1 1' THEN RAISE EXCEPTION 'the wrong model kept a sensitive page'; END IF;
+  IF pg_temp.models(file) IS NOT NULL THEN RAISE EXCEPTION 'a model kept a sensitive page'; END IF;
 
-  PERFORM set_config('myctx.scopes','context:read,vault:read',true);
-  SELECT id INTO agent FROM context.observe_agent(
-    '{"client_id":"app","issuer":"https://example.test","subject":"user"}',extract(epoch FROM now())::bigint+600);
-  PERFORM set_config('myctx.agent_id',agent,true);
-  IF EXISTS (SELECT FROM context.record_chunks) THEN RAISE EXCEPTION 'an assistant sees chunks of sensitive records'; END IF;
-  PERFORM set_config('myctx.keyword_search','on',true);
-  IF EXISTS (SELECT FROM context.record_chunks) THEN RAISE EXCEPTION 'an assistant searches chunks of sensitive records'; END IF;
-  PERFORM set_config('myctx.agent_id','',true);
-  PERFORM set_config('myctx.keyword_search','',true);
-  PERFORM set_config('myctx.scopes','console:full',true);
+  PERFORM pg_temp.sensitive(file,false);
+  PERFORM pg_temp.chunk(file,6,0,0,'m1',v);
+  IF pg_temp.models(file) IS DISTINCT FROM 'm1 0' THEN RAISE EXCEPTION 'an ordinary file is not indexed again'; END IF;
   PERFORM pg_temp.replace_file(file,'application/pdf',pg_temp.blob('b'));
   RESET ROLE;
   IF EXISTS (SELECT FROM context.record_chunks WHERE record_id=file) THEN RAISE EXCEPTION 'chunks of the old content are left'; END IF;

@@ -1,5 +1,15 @@
 -- Short forms of the functions that save records. Only tests need them.
 
+-- Looks like an encrypted text. PostgreSQL cannot tell the difference.
+CREATE FUNCTION pg_temp.seal(p_text text) RETURNS bytea
+LANGUAGE sql IMMUTABLE STRICT AS $$
+  SELECT '\x02'::bytea || decode(repeat('00', 32), 'hex') || convert_to(p_text, 'UTF8') || decode(repeat('00', 16), 'hex')
+$$;
+CREATE FUNCTION pg_temp.unseal(p_sealed bytea) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT AS $$
+  SELECT convert_from(substring(p_sealed FROM 34 FOR octet_length(p_sealed) - 49), 'UTF8')
+$$;
+
 -- Save a record as it is now. Dates stay unless they are given.
 CREATE FUNCTION pg_temp.save(
   p_id uuid,
@@ -12,13 +22,28 @@ CREATE FUNCTION pg_temp.save(
 LANGUAGE sql AS $$
   SELECT context.save_record(
     r.id, r.revision, CASE WHEN p_starts = '-infinity' THEN r.starts_on ELSE p_starts END,
-    CASE WHEN p_ends = '-infinity' THEN r.ends_on ELSE p_ends END, p_title, p_body, p_tags, p_prefix, p_aliases)
+    CASE WHEN p_ends = '-infinity' THEN r.ends_on ELSE p_ends END, p_title,
+    CASE WHEN NOT r.sensitive THEN p_body END, p_tags, p_prefix, p_aliases,
+    CASE WHEN r.sensitive THEN pg_temp.seal(p_body) END)
   FROM context.records r WHERE r.id = p_id
+$$;
+
+-- Make records sensitive or ordinary, and convert their texts like the server.
+CREATE FUNCTION pg_temp.sensitive(
+  p_id uuid, p_revision integer, p_sensitive boolean,
+  p_also uuid[] DEFAULT '{}', p_also_revisions integer[] DEFAULT '{}'
+) RETURNS integer
+LANGUAGE sql AS $$
+  SELECT context.set_sensitive(p_id, p_revision, p_sensitive, p_also, p_also_revisions,
+    coalesce(array_agg(t.record_id), '{}'),
+    coalesce(array_agg(coalesce(pg_temp.unseal(t.sealed), t.body)), '{}'),
+    coalesce(array_agg(coalesce(t.sealed, pg_temp.seal(t.body))), '{}'))
+  FROM context.texts_to_convert(p_also || p_id, p_also_revisions || p_revision, p_sensitive) t
 $$;
 
 CREATE FUNCTION pg_temp.sensitive(p_id uuid, p_sensitive boolean DEFAULT true) RETURNS integer
 LANGUAGE sql AS $$
-  SELECT context.set_sensitive(r.id, r.revision, p_sensitive) FROM context.records r WHERE r.id = p_id
+  SELECT pg_temp.sensitive(r.id, r.revision, p_sensitive) FROM context.records r WHERE r.id = p_id
 $$;
 
 -- Add a file to a document, in the same space. Returns the ID of the file.
@@ -32,7 +57,8 @@ CREATE FUNCTION pg_temp.file(
   p_uri text DEFAULT null
 ) RETURNS uuid
 LANGUAGE sql AS $$
-  SELECT context.add_record('file', r.space, p_name, p_description, p_sensitive => p_sensitive, p_mime => p_mime,
+  SELECT context.add_record('file', r.space, p_name, CASE WHEN p_sensitive THEN '' ELSE p_description END, p_sensitive => p_sensitive,
+    p_sealed => CASE WHEN p_sensitive THEN pg_temp.seal(p_description) END, p_mime => p_mime,
     p_checksum => p_checksum, p_uri => p_uri, p_attach_to => r.id)
   FROM context.records r WHERE r.id = p_document
 $$;

@@ -5,15 +5,21 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
+use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
-use myctx_database::{OpenField, SecretField};
+use myctx_blobs::ParsedIdentities;
+use myctx_database::{OldLogin, OpenField, SecretField, Secrets};
 use myctx_database_tests::{TestDatabase, describe, exclusive};
+use myctx_keys::{DatabaseKey, LoginPlace, SealedKey, new_identity};
+use myctx_types::{RecordUuid, SealedValue, SourceUuid};
 use rstest::rstest;
+use sqlx::types::Uuid;
 use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection};
 
 /// The last commit with the rules from before the records, and its last migration.
 const OLD_RULES: &str = "090e3521";
 const OLD_TABLES: i64 = 20261231000006;
+const NEW_TABLES: i64 = 20270101000001;
 
 fn git(args: &[&str]) -> Result<String> {
     let output = Command::new("git")
@@ -89,7 +95,58 @@ async fn differences(db: &TestDatabase, old: &str, new: &str) -> Result<Vec<Stri
         .await?)
 }
 
-async fn upgrade(db: &TestDatabase) -> Result<()> {
+/// A key for the database, and the server key that opens it.
+fn new_key() -> Result<((SealedKey, DatabaseKey), ParsedIdentities)> {
+    let (secret, server) = new_identity()?;
+    let (_, recovery) = new_identity()?;
+    let opens = ParsedIdentities::parse(secret.expose_secret(), false)?;
+    Ok((SealedKey::generate(&[server, recovery], &opens)?, opens))
+}
+
+fn login_place(old: &OldLogin) -> Result<LoginPlace<'static>> {
+    Ok(LoginPlace {
+        source: SourceUuid::from_non_nil(old.id)?,
+        owner: "",
+        endpoint: "imap.example.com:993",
+    })
+}
+
+/// Encrypts the bytes that the old column has, instead of decrypting them first.
+fn seal_login(key: &DatabaseKey, old: &OldLogin) -> Result<SealedValue> {
+    Ok(key.seal_login(&login_place(old)?, &old.credentials_enc)?)
+}
+
+/// What the server reads from the database after the upgrade.
+async fn open_texts(db: &TestDatabase, server_key: &ParsedIdentities) -> Result<()> {
+    let (sealed, proof) = sqlx::query_as("SELECT sealed, proof FROM mcp.sealed_database_key()")
+        .fetch_one(&db.admin)
+        .await?;
+    let (key, _) = SealedKey { sealed, proof }.open(server_key)?;
+    db.admin
+        .execute("CREATE TABLE test.opened (sealed bytea PRIMARY KEY, body text)")
+        .await?;
+    let rows: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(
+        "SELECT record_id, sealed FROM context.record_texts WHERE sealed IS NOT NULL
+         UNION SELECT record_id, sealed FROM context.record_versions WHERE sealed IS NOT NULL",
+    )
+    .fetch_all(&db.admin)
+    .await?;
+    for (record, sealed) in rows {
+        let text = key.open_text(
+            RecordUuid::from_non_nil(record)?,
+            &SealedValue::try_new(sealed.clone())?,
+        )?;
+        sqlx::query("INSERT INTO test.opened VALUES ($1, $2)")
+            .bind(sealed)
+            .bind(text)
+            .execute(&db.admin)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Returns the server key.
+async fn upgrade(db: &TestDatabase) -> Result<ParsedIdentities> {
     let values: HashMap<(String, String, String), String> =
         sqlx::query_as::<_, (String, String, String, String)>(
             "SELECT e.document_id::text, e.name::text, x.stored, x.value FROM test.field_values x
@@ -111,7 +168,14 @@ async fn upgrade(db: &TestDatabase) -> Result<()> {
             .cloned()
             .context("the value, name and document do not belong together")
     };
-    myctx_database::migrate(PgConnection::connect(&db.owner_url).await?, Some(&open)).await
+    let (new_key, server_key) = new_key()?;
+    let secrets = Secrets {
+        open_field: Some(&open),
+        seal_login: Some(&seal_login),
+        new_key: Some(new_key),
+    };
+    myctx_database::migrate(PgConnection::connect(&db.owner_url).await?, &secrets).await?;
+    Ok(server_key)
 }
 
 #[tokio::test]
@@ -120,7 +184,12 @@ async fn everyone_keeps_what_they_had() -> Result<()> {
         old_family(db, true).await?;
         db.admin.execute(include_str!("upgrade/before.sql")).await?;
         look(db, "old", "old").await?;
-        upgrade(db).await?;
+        db.admin.execute(include_str!("upgrade/traps.sql")).await?;
+        let server_key = upgrade(db).await?;
+        db.admin
+            .execute("DROP EVENT TRIGGER traps; DROP FUNCTION test.trap() CASCADE")
+            .await?;
+        open_texts(db, &server_key).await?;
         db.admin.execute(include_str!("upgrade/after.sql")).await?;
         look(db, "new", "new").await?;
         for check in [
@@ -137,6 +206,16 @@ async fn everyone_keeps_what_they_had() -> Result<()> {
         expected.sort_unstable();
         let found = differences(db, "old", "new").await?;
         assert!(found == expected, "{}", found.join("\n"));
+
+        let conn = PgConnection::connect(&db.owner_url).await?;
+        let error = myctx_database::revert(conn, NEW_TABLES)
+            .await
+            .err()
+            .context("nobody can undo the encryption")?;
+        assert!(
+            format!("{error:#}").contains("Restore the backup"),
+            "{error:#}"
+        );
         Ok(())
     })
     .await
@@ -156,7 +235,12 @@ async fn an_upgrade_without_the_values_of_the_fields_changes_nothing() -> Result
         ];
         for (open_field, reason) in attempts {
             let conn = PgConnection::connect(&db.owner_url).await?;
-            let error = myctx_database::migrate(conn, open_field)
+            let secrets = Secrets {
+                open_field,
+                seal_login: Some(&seal_login),
+                new_key: Some(new_key()?.0),
+            };
+            let error = myctx_database::migrate(conn, &secrets)
                 .await
                 .err()
                 .context("the upgrade must fail")?;
@@ -200,7 +284,16 @@ async fn the_upgrade_can_be_undone_while_the_old_tables_can_hold_everything(
             .await?;
         db.admin.execute(include_str!("upgrade/before.sql")).await?;
         look(db, "old", "old").await?;
-        upgrade(db).await?;
+        let server_key = upgrade(db).await?;
+        // Encrypted texts cannot go back either, so somebody with the key has to open them first.
+        open_texts(db, &server_key).await?;
+        db.admin
+            .execute(
+                "SET LOCAL session_replication_role = replica;
+                 UPDATE context.record_texts t SET body = o.body, sealed = NULL FROM test.opened o WHERE o.sealed = t.sealed;
+                 UPDATE context.record_versions v SET body = o.body, sealed = NULL FROM test.opened o WHERE o.sealed = v.sealed",
+            )
+            .await?;
 
         // Everything that the old tables cannot hold must stop it.
         // A failed migration can leave a lock on its connection.
@@ -251,8 +344,14 @@ async fn the_upgrade_can_be_undone_while_the_old_tables_can_hold_everything(
                 "gained: opened dad (dad)",
                 // The worker makes the vector of a name with a description again.
                 "lost: meaning front-sharp.pdf 0 (dad, dad-home, dad-unknown)",
+                // The upgrade deletes the text of a sensitive file. The server reads it again from the file.
+                "lost: meaning front-sharp.pdf 1 (dad, dad-home)",
                 "lost: meaning lease.pdf 0 (mom, mom-home, mom-selected)",
                 "lost: opened Passport dad (dad)",
+                "lost: page front-sharp.pdf 1 1 (bob, dad, lee, mom)",
+                "lost: search Passport zqfrontpage (bob, dad, dad-home, lee, mom, mom-selected)",
+                "lost: search front-sharp.pdf passport (bob, dad, dad-home, lee, mom, mom-selected)",
+                "lost: search front-sharp.pdf zqfrontpage (bob, dad, dad-home, lee, mom, mom-selected)",
             ]
         );
         Ok(())
