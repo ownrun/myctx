@@ -33,12 +33,7 @@ updates:
 
   - package-ecosystem: "docker-compose"
     directories:
-      [
-        "/e2e",
-        "/examples",
-        "/examples/integrations/rauthy-external-as",
-        "/one-click-deploy",
-      ]
+      ["/e2e", "/examples", "/examples/integrations/rauthy-external-as", "/one-click-deploy"]
     schedule:
       interval: "weekly"
     allow:
