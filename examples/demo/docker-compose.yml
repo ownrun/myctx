@@ -1,4 +1,6 @@
 # Local demo only. Keep the public test accounts and credentials on loopback.
+name: myctx-demo
+
 x-myctx: &myctx
   image: ${MYCTX_IMAGE:-ghcr.io/ownrun/myctx:latest}
   networks: [internal]
@@ -6,7 +8,7 @@ x-myctx: &myctx
 services:
   postgres:
     extends:
-      file: ../../compose.postgres.yaml
+      file: ../compose.postgres.yaml
       service: postgres
     restart: unless-stopped
     environment:

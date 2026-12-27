@@ -36,4 +36,4 @@ provider = "pocket-id"
 
 ## 3. Verify access
 
-[Sign in](../../../docs/setup.md#first-sign-in) as an allowed-group member. MCP: [`orient` check](../../../docs/agent-setup.md#check-the-connection); local test: [Local MCP agent demo](../rauthy-external-as/README.md).
+[Sign in](../../../docs/setup.md#first-sign-in) as an allowed-group member. MCP: [`orient` check](../../../docs/agent-setup.md#check-the-connection); local test: [Local MCP agent demo](../../demo/README.md).

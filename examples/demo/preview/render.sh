@@ -4,5 +4,5 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 image=$(docker compose -f examples/compose.postgres.yaml config --images postgres)
 docker run --rm --network none --user postgres --volume "$PWD:/src:ro" \
-  --workdir /src --entrypoint bash "$image" examples/demo/run.sh |
+  --workdir /src --entrypoint bash "$image" examples/demo/preview/run.sh |
   python3 examples/demo/preview/build.py

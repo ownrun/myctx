@@ -26,7 +26,7 @@ jobs:
         uses: kjanat/actionlint@1a9278318c43b72cdf644214128fb0786d210147 # v1.17
 
       - name: Check packaging scripts
-        run: shellcheck .github/release/*.sh examples/demo/run.sh examples/demo/preview/render.sh
+        run: shellcheck .github/release/*.sh examples/demo/preview/*.sh
 
       - name: Install Biome
         uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8

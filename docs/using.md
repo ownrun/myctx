@@ -1,6 +1,6 @@
 # Using myctx
 
-[Connect your agent](agent-setup.md) to a server or [try the local demo](../examples/integrations/rauthy-external-as/README.md). These examples use fictional data.
+[Connect your agent](agent-setup.md) to a server or [try the local demo](../examples/demo/README.md). These examples use fictional data.
 
 <a name="save-a-note"></a>
 <a name="3-multi-agent-continuity-and-conflict-safety"></a>

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Print what each person of the stories sees, from a fresh local cluster. preview/build.py makes a page of it.
+# Print what each person of the stories sees, from a fresh local cluster. build.py makes a page of it.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 export LC_ALL=C
 if ! command -v initdb >/dev/null || [[ $(initdb --version) != *" 18."* ]]; then
   echo 'Put the PostgreSQL 18 bin directory on PATH.' >&2
