@@ -27,7 +27,7 @@ use crate::store::{
 };
 
 /// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
-/// reads/writes context documents, attaches vault files, and tracks source state
+/// writes documents, attaches files, and tracks source state
 /// (never `sharing:write` or `console:full`).
 fn background_sync_scopes() -> Result<EffectiveScopes> {
     Ok(EffectiveScopes::from_scopes([
