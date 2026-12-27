@@ -26,7 +26,7 @@ Documents and files are now managed the same way. A file has its own readers and
 - **You can mark a document or a file as sensitive.** Assistants still find it by its title, tags and prefix, but have to ask before they read or change it. For people nothing changes. Secret files became sensitive files. See [sensitive records](docs/sharing.md#sensitive).
 - **One question can cover all records of a task.** You choose for each one whether the assistant may only read or also edit, and whether for 10 minutes, one day or until you end it. After a denial it cannot ask for that record again for one day.
 - An approval covers the whole record, also after it changes. Before, each change ended it.
-- For each assistant you choose what it may do with ordinary documents and files without asking: find, read or edit. This replaces **Allow ordinary files**.
+- For each assistant you choose what it may do with ordinary documents and files without asking: find, read or edit. This replaces **Allow ordinary files**. An assistant that could not use files before can now find them by name and ask for them, but not read them.
 - An assistant can never share, move, archive or delete something sensitive, or make it ordinary.
 - **Assistants** (before: **Agents**) shows everything an assistant is allowed to open, what you denied, and what it opened last.
 
@@ -119,6 +119,8 @@ A source no longer reports "already in progress in another process" for a while 
 These steps go with the [upgrade commands](docs/operations.md#upgrade) for your setup.
 
 **1. Tell people.** After the upgrade, someone who can read a document can also see the secret values that were current when they got access, even if you replaced them since. If somebody should not see such a value, remove their access before the upgrade.
+
+An assistant without **Allow ordinary files** also finds the names of all files that its person can open. To hide them, limit it to chosen documents or circles before the upgrade.
 
 **2. Back up.** Stop myctx, then back up the database, the file stores, the configuration and, separately, the key for secrets. [Test that you can restore it](docs/operations/backup-and-restore.md#restore-a-backup). This is usually the only [way back](#go-back-to-v0110).
 
