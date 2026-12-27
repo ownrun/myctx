@@ -427,7 +427,35 @@ Compared with today:
 | `record_versions` | `file_versions`, and a row for each version of a document. Earlier texts are in the change log today. The name and description of a file move to `records` |
 | `record_pages` | `file_pages` with a new name |
 | `record_chunks` | The two tables for vectors, `document_embeddings` and `target_embeddings`, in one |
+| `blobs` | Stays as it is |
 | `vault.entries`, `field_versions` | Go away |
+
+**The schema `vault` goes away.** It is no longer a border: the same database role reads `context` and
+`vault`, and the row rules protect both. Its other tables, for assistants and approvals, move to
+`context` with their contents. Two names stay:
+
+- The rights `vault:read` and `vault:write` in the tokens of assistants. Another name would disconnect
+  every assistant.
+- `vault.files` and similar names in old entries of the change log.
+
+### 2.8 Access rules
+
+The roles of the database stay: the server works as `myctx_user`, and PostgreSQL checks each row.
+**The rules for people stay too**: read, write or owner, given to a person or through a circle. They
+now look at the record itself, also for a file.
+
+| Rule | Today | New |
+| --- | --- | --- |
+| Who sees a file | Everybody who sees its document | Everybody the file is shared with |
+| An assistant without `vault:read` | Sees no files, only names of secret ones | Finds each file by name and can ask for it |
+| A sensitive document | Does not exist | An assistant reads it only with an approval |
+| A sensitive file | The console, or an approval | The same |
+| In the trash | Does not exist | Only owners, and nobody after the last day |
+| Earlier versions of a document | Rules of the change log | The same rule as for files |
+| Deleting rows for good | Nobody | Only the database owner, with `myctx gc` |
+
+Each rule gets a test that allows and one that denies. [Permissions](../permissions.md) changes in the
+same pull request.
 
 ## 3. Building and upgrading
 
