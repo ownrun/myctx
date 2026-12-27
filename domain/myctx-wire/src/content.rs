@@ -8,8 +8,8 @@ pub use myctx_types::{
 };
 use myctx_types::{
     AgentName, ApprovalUuid, AuditReason, CircleName, DocumentBody, DocumentTitle, DocumentUuid,
-    FileUuid, LinkRelation, PageNumber, SecretFieldKey, Sha256Hex, ShortDescription, SourcePrefix,
-    SpaceName, StoreName, UploadFilename, UploadUuid, Username,
+    FieldVersionUuid, FileUuid, LinkRelation, PageNumber, SecretFieldKey, Sha256Hex,
+    ShortDescription, SourcePrefix, SpaceName, StoreName, UploadFilename, UploadUuid, Username,
 };
 use serde::{Deserialize, Serialize};
 
@@ -236,7 +236,8 @@ pub struct ContentDocumentDetailResponse {
     pub updated_at: Timestamp,
     pub archived_at: Option<Timestamp>,
     pub has_secret: bool,
-    pub secret_version: Option<i32>,
+    /// The current secret fields. A change of a field changes its ID.
+    pub secret_fields: Vec<FieldVersionUuid>,
     pub can_reveal_secret: bool,
     pub can_manage_secret: bool,
     pub my_access: AclRole,
@@ -330,51 +331,58 @@ pub struct DeleteDocumentLinkResponse {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecretRevealRequest {
+    /// One version of a field. Without it, all current fields.
     #[serde(default)]
-    pub version: Option<i32>,
+    pub version_id: Option<FieldVersionUuid>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub struct SecretRevealResponse {
-    pub document_id: DocumentUuid,
-    pub space: SpaceName,
-    pub version: i32,
-    pub latest_version: i32,
-    pub is_historical: bool,
-    pub updated_by: String,
-    pub updated_at: Timestamp,
-    pub data: serde_json::Value,
+pub struct RevealedFieldView {
+    pub id: FieldVersionUuid,
+    pub name: String,
+    pub value: serde_json::Value,
+    pub created_by: String,
+    pub created_at: Timestamp,
 }
 
-impl fmt::Debug for SecretRevealResponse {
+impl fmt::Debug for RevealedFieldView {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SecretRevealResponse")
-            .field("document_id", &self.document_id)
-            .field("space", &self.space)
-            .field("version", &self.version)
-            .field("latest_version", &self.latest_version)
-            .field("is_historical", &self.is_historical)
-            .field("updated_by", &self.updated_by)
-            .field("updated_at", &self.updated_at)
-            .field("data", &"[REDACTED]")
+        f.debug_struct("RevealedFieldView")
+            .field("id", &self.id)
+            .field("name", &"[REDACTED]")
+            .field("value", &"[REDACTED]")
+            .field("created_by", &self.created_by)
+            .field("created_at", &self.created_at)
             .finish()
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SecretVersionSummary {
-    pub version: i32,
-    pub changed_by: String,
-    pub changed_at: Timestamp,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SecretRevealResponse {
+    pub document_id: DocumentUuid,
+    /// The version that was asked for. Missing for all current fields.
+    pub version_id: Option<FieldVersionUuid>,
+    pub fields: Vec<RevealedFieldView>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretVersionState {
+    Current,
+    Replaced,
+    Removed,
+}
+
+/// One version of a secret field, without its value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SecretVersionsResponse {
-    pub document_id: DocumentUuid,
-    pub latest_version: Option<i32>,
-    pub versions: Vec<SecretVersionSummary>,
+pub struct SecretVersionView {
+    pub id: FieldVersionUuid,
+    pub name: String,
+    pub state: SecretVersionState,
+    pub created_by: String,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -406,31 +414,39 @@ pub struct SecretReadView {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PutSecretRequest {
-    pub data: serde_json::Value,
+pub struct SecretFieldInput {
+    pub name: SecretFieldKey,
+    pub value: serde_json::Value,
+    /// The current version that this value replaces. Missing for a new field.
     #[serde(default)]
-    pub expected_version: Option<i32>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub reason: Option<AuditReason>,
+    pub replaces: Option<FieldVersionUuid>,
 }
 
-impl fmt::Debug for PutSecretRequest {
+impl fmt::Debug for SecretFieldInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PutSecretRequest")
-            .field("data", &"[REDACTED]")
-            .field("expected_version", &self.expected_version)
-            .field("reason", &self.reason)
+        f.debug_struct("SecretFieldInput")
+            .field("name", &"[REDACTED]")
+            .field("value", &"[REDACTED]")
+            .field("replaces", &self.replaces)
             .finish()
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Save all listed changes or none. Fields that are not listed stay as they are.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PutSecretRequest {
+    #[serde(default)]
+    pub fields: Vec<SecretFieldInput>,
+    #[serde(default)]
+    pub remove: Vec<FieldVersionUuid>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PutSecretResponse {
-    pub document_id: DocumentUuid,
-    pub version: i32,
     pub outcome: SecretUpsertOutcome,
-    pub updated_by: String,
-    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

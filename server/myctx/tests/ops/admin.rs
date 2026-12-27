@@ -160,8 +160,8 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query(
-        "INSERT INTO context.document_members (document_id, user_id, role, from_version, from_secret_version, added_by)
-         VALUES ($1, $2, 'read', 2, 2, context.resolve_user_id('dave_old'))",
+        "INSERT INTO context.document_members (document_id, user_id, role, from_version, added_by)
+         VALUES ($1, $2, 'read', 2, context.resolve_user_id('dave_old'))",
     )
     .bind(shared_document_id)
     .bind(dst_uid.as_uuid())

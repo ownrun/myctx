@@ -150,5 +150,5 @@ END;
 $$;
 CREATE TRIGGER track_document_quota AFTER INSERT OR DELETE OR UPDATE OF title, body ON context.documents
 FOR EACH ROW EXECUTE FUNCTION context.track_storage_quota('content_bytes');
-CREATE TRIGGER track_file_quota AFTER INSERT OR DELETE OR UPDATE OF size_bytes ON vault.files
+CREATE TRIGGER track_file_quota AFTER INSERT OR DELETE OR UPDATE OF size_bytes ON vault.file_versions
 FOR EACH ROW EXECUTE FUNCTION context.track_storage_quota('file_bytes');

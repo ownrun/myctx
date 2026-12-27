@@ -502,7 +502,7 @@ impl FileTransfers {
                     }
                 }
                 Ok(Some(true)) => {
-                    // File is published in vault.files -> NEVER delete S3 object!
+                    // File is published in vault.file_versions -> NEVER delete S3 object!
                     stats.object_committed_published += 1;
                     return;
                 }

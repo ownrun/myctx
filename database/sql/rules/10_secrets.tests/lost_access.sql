@@ -1,5 +1,6 @@
 -- An approval ends with the access or the secret it was given for, and only then.
 BEGIN;
+\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 INSERT INTO context.users (username) VALUES ('la_owner'), ('la_reader');
 
@@ -28,10 +29,8 @@ BEGIN
   INSERT INTO context.documents (space, title) VALUES ('la_owner', 'direct') RETURNING id INTO direct;
   INSERT INTO context.documents (space, title) VALUES ('la_owner', 'linked') RETURNING id INTO linked;
   INSERT INTO context.documents (space, title) VALUES ('la_owner', 'both') RETURNING id INTO both_ways;
-  INSERT INTO vault.secrets (document_id, data)
-    SELECT id, '{"pin":"v1:0000000000000000:a","note":"v1:0000000000000000:b"}' FROM context.documents WHERE space = 'la_owner';
-  INSERT INTO vault.files (document_id, filename, mime_type, checksum, is_secret)
-    VALUES (direct, 'scan', 'text/plain', pg_temp.blob('x'), true) RETURNING id INTO secret_file;
+  PERFORM pg_temp.field(id, 'pin', 'a'), pg_temp.field(id, 'note', 'b') FROM context.documents WHERE space = 'la_owner';
+  secret_file := vault.save_file(direct, 'scan', 'text/plain', pg_temp.blob('x'), true);
   INSERT INTO context.document_members (document_id, user_id, role)
     VALUES (direct, reader_id, 'read'), (both_ways, reader_id, 'read');
   INSERT INTO context.document_circles (document_id, circle, access)
@@ -67,16 +66,19 @@ BEGIN
     ('archive a circle', 'both, direct, file',
       $q$UPDATE context.circles SET archived_at = now() WHERE name = 'la_circle'$q$),
     ('change the field', 'both, file, linked',
-      $q$UPDATE vault.secrets SET data = data || '{"pin":"v1:0000000000000000:c"}' WHERE document_id = $1$q$),
+      $q$SELECT pg_temp.field($1, 'pin', 'c')$q$),
     ('change another field', everything,
-      $q$UPDATE vault.secrets SET data = data || '{"note":"v1:0000000000000000:c"}' WHERE document_id = $1$q$),
-    ('delete the fields', 'both, file, linked', $q$DELETE FROM vault.secrets WHERE document_id = $1$q$),
-    ('delete the file', 'both, direct, linked', $q$DELETE FROM vault.files WHERE id = $4$q$)
+      $q$SELECT pg_temp.field($1, 'note', 'c')$q$),
+    ('remove the field', 'both, file, linked',
+      $q$UPDATE vault.entries SET archived_at = now() WHERE document_id = $1 AND name = 'pin'$q$),
+    ('delete the fields', 'both, file, linked', 
+      $q$DELETE FROM vault.field_versions WHERE entry_id IN (SELECT id FROM vault.entries WHERE document_id = $1)$q$),
+    ('delete the file', 'both, direct, linked', $q$DELETE FROM vault.file_versions WHERE id = $4$q$)
   ) t(name, expected, query) LOOP
     BEGIN
       EXECUTE change.query USING direct, linked, both_ways, secret_file, reader_id;
       SELECT string_agg(label, ', ' ORDER BY label) INTO remaining FROM (
-        SELECT CASE WHEN a.file_id IS NULL THEN d.title ELSE 'file' END AS label
+        SELECT CASE WHEN a.key_name IS NOT NULL THEN d.title ELSE 'file' END AS label
         FROM vault.secret_approvals AS a JOIN context.documents AS d ON d.id = a.document_id
         WHERE a.user_id = reader_id AND a.decision = 'always') AS approvals;
       -- Undo it, so that every change starts from the same state.

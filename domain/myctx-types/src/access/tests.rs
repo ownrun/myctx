@@ -178,6 +178,23 @@ fn agent_name_digest_ids_and_secret_keys_enforce_rules() -> Result<(), Validatio
 }
 
 #[test]
+fn only_encrypted_values_can_be_stored() {
+    assert!(
+        "v1:0123456789abcdef:aZ9_-"
+            .parse::<EncryptedValue>()
+            .is_ok()
+    );
+    [
+        "a password that is long enough",
+        "v1:0123456789abcdef:",
+        "v2:0123456789abcdef:x",
+        "v1:0123456789abcdef:a b",
+    ]
+    .iter()
+    .for_each(|text| assert!(text.parse::<EncryptedValue>().is_err(), "accepted {text}"));
+}
+
+#[test]
 fn agent_client_identity_roundtrips_without_binding() -> anyhow::Result<()> {
     let identity = AgentClientIdentity {
         issuer: StoredOidcIssuer::try_new("https://idp.example.com")?,

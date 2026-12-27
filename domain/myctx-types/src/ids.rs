@@ -147,10 +147,17 @@ non_nil_uuid_type! {
 }
 
 non_nil_uuid_type! {
-    /// Validated non-nil file primary key (`vault.files.id`).
+    /// Validated non-nil file primary key (`vault.file_versions.id`).
     pub struct FileUuid,
     error = FileUuidError,
     field = "file_id"
+}
+
+non_nil_uuid_type! {
+    /// Validated non-nil ID of one version of a secret field (`vault.field_versions.id`).
+    pub struct FieldVersionUuid,
+    error = FieldVersionUuidError,
+    field = "version_id"
 }
 
 non_nil_uuid_type! {
@@ -202,6 +209,7 @@ impl_json_schema_delegate! {
     UserId => String,
     DocumentUuid => String,
     FileUuid => String,
+    FieldVersionUuid => String,
     UploadUuid => String,
     SourceUuid => String,
     SessionUuid => String,

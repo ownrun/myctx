@@ -1,5 +1,6 @@
 -- Exercise the database boundary independently of HTTP and MCP.
 BEGIN;
+\ir ../../helpers/field.sql
 DO $$
 BEGIN
   IF NOT has_table_privilege('myctx_mcp','mcp.approval_binding_key','SELECT') OR
@@ -13,7 +14,7 @@ INSERT INTO context.users (username) VALUES ('approval_owner'), ('approval_reade
 
 CREATE FUNCTION pg_temp.fail_secret_audit() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF NEW.table_name = 'vault.secrets' AND NEW.action = 'READ'
+  IF NEW.table_name = 'vault.entries' AND NEW.action = 'READ'
      AND current_setting('test.block_audit',true) = 'yes' THEN
     RAISE EXCEPTION 'test audit failure' USING ERRCODE = 'P1234';
   END IF;
@@ -45,11 +46,11 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.documents(space,title) VALUES ('approval_owner','Document') RETURNING id INTO doc;
   INSERT INTO context.documents(space,title) VALUES ('approval_owner','Other') RETURNING id INTO other;
-  INSERT INTO vault.secrets(document_id,data) VALUES (doc,'{"pin":"v1:0000000000000000:123","other":"v1:0000000000000000:hidden"}');
+  PERFORM pg_temp.field(doc,'pin','123'), pg_temp.field(doc,'other','hidden');
   INSERT INTO context.document_members(document_id,user_id,role) VALUES (doc,reader_id,'read');
 
   PERFORM set_config('myctx.scopes','vault:read,vault:write',true);
-  IF EXISTS (SELECT data FROM vault.secrets) OR EXISTS (SELECT data FROM vault.secret_versions) THEN
+  IF EXISTS (SELECT FROM vault.entries) THEN
     RAISE EXCEPTION 'MCP saw direct values';
   END IF;
   BEGIN
@@ -59,7 +60,7 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
   BEGIN
-    INSERT INTO vault.secrets(document_id,data) VALUES (other,'{"pin":"v1:0000000000000000:456"}');
+    PERFORM pg_temp.field(other,'pin','456');
     RAISE EXCEPTION 'MCP wrote secrets';
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
@@ -138,11 +139,11 @@ BEGIN
      OR NOT vault.decide_secret_request(review,'always') THEN
     RAISE EXCEPTION 'OAuth client approval failed';
   END IF;
-  UPDATE vault.secrets SET data = data WHERE document_id = doc;
+  PERFORM pg_temp.field(doc,'other','changed');
   IF EXISTS (SELECT FROM vault.secret_approvals WHERE id = (sibling->>'review_id')::uuid)
      OR NOT EXISTS (SELECT FROM vault.secret_approvals WHERE id = (linked->>'review_id')::uuid)
      OR NOT EXISTS (SELECT FROM vault.secret_approvals WHERE id = review AND decision = 'always') THEN
-    RAISE EXCEPTION 'incorrect sibling cleanup or unchanged save invalidated access';
+    RAISE EXCEPTION 'incorrect sibling cleanup or another field invalidated access';
   END IF;
   SET LOCAL myctx.scopes = 'vault:read';
   PERFORM set_config('myctx.secret_client',(client || '{"binding":"second-token"}')::text,true);
@@ -289,11 +290,21 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   SET LOCAL myctx.scopes = 'console:full';
-  UPDATE vault.secrets SET data = '{"pin":"v1:0000000000000000:rotated"}' WHERE document_id = doc;
+  PERFORM pg_temp.field(doc,'pin','rotated');
   PERFORM set_config('myctx.scopes','vault:read',true);
   IF vault.request_secret_key(doc,'pin',req)->>'status' <> 'denied' OR
      vault.request_secret_key(doc,'pin',NULL)->>'status' <> 'pending' THEN
     RAISE EXCEPTION 'grant survived secret edit';
+  END IF;
+  -- Nobody can approve a field that does not exist. Adding it lets the agent ask again.
+  pending := vault.request_secret_key(doc,'later',NULL);
+  SET LOCAL myctx.scopes = 'console:full';
+  IF vault.decide_secret_request((pending->>'review_id')::uuid,'once') THEN RAISE EXCEPTION 'approved a missing field'; END IF;
+  PERFORM pg_temp.field(doc,'later','1');
+  SET LOCAL myctx.scopes = 'vault:read';
+  sibling := vault.request_secret_key(doc,'later',NULL);
+  IF sibling->>'status' IS DISTINCT FROM 'pending' OR sibling->>'review_id' = pending->>'review_id' THEN
+    RAISE EXCEPTION 'the request for a missing field stayed';
   END IF;
   FOR k IN 1..21 LOOP
     answer := vault.request_secret_key(doc,'field_'||k,NULL);

@@ -13,12 +13,12 @@ use myctx_oauth::WebSessionUser;
 use myctx_store::agents::{self, AgentDocumentsFilter, AgentLimits};
 use myctx_store::documents as documents_domain;
 use myctx_store::secrets::{
-    self as secrets_domain, MAX_SECRET_DATA_BYTES, RevokeScope, SecretRead, SingleApprovalAction,
-    UpsertSecretParams,
+    self as secrets_domain, FieldChange, MAX_SECRET_DATA_BYTES, RevokeScope, SecretRead,
+    SingleApprovalAction,
 };
 use myctx_types::{
-    AgentId, AgentName, ApprovalUuid, AuditReason, DocumentUuid, FileUuid, MAX_BULK_ARCHIVE_IDS,
-    SecretFieldKey, UploadFilename,
+    AgentId, AgentName, ApprovalUuid, AuditReason, DocumentUuid, FieldVersionUuid, FileUuid,
+    MAX_BULK_ARCHIVE_IDS, SecretFieldKey, UploadFilename,
 };
 use myctx_wire::OkResponse;
 use myctx_wire::agents::{AgentDocumentsQuery, AgentLimitsRequest, NewAgentDefaults};
@@ -30,8 +30,8 @@ use super::dto::{
     ContentBulkArchiveRequest, ContentBulkArchiveResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationRequest, ContentDocumentMutationResponse, CreateDocumentLinkRequest,
     DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, FileProtectionRequest, PutSecretRequest,
-    PutSecretResponse, RestoreFileVersionResponse, SecretRevealRequest, SecretRevealResponse,
-    SecretVersionSummary, SecretVersionsResponse,
+    PutSecretResponse, RestoreFileVersionResponse, RevealedFieldView, SecretRevealRequest,
+    SecretRevealResponse, SecretVersionState, SecretVersionView,
 };
 use super::parsing::parse_file_id;
 use crate::ConsoleState;
@@ -102,7 +102,8 @@ pub fn router() -> ConsoleRouter {
         )
 }
 
-const MAX_SECRET_VERSIONS_LIST_LIMIT: i64 = 50;
+/// How many earlier values the history shows. The current ones are always there.
+const MAX_SECRET_VERSIONS_LIST_LIMIT: i64 = 200;
 
 // ============================================================================
 // 8. POST /api/content/documents/{id}/archive
@@ -122,23 +123,13 @@ enum MutationError {
     TooManyIds,
     #[error("Invalid JSON request body: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("version must be >= 1.")]
-    Version,
-    #[error("expected_version must be >= 0.")]
-    ExpectedVersion,
-    #[error(transparent)]
-    Key(#[from] myctx_types::SecretFieldKeyError),
-    #[error("`data` must be a JSON object.")]
-    NotObject,
-    #[error("`data` must contain at least one field.")]
-    EmptyObject,
-    #[error("Duplicate secret field key after trimming.")]
-    DuplicateKey,
+    #[error("`fields` or `remove` must contain at least one field.")]
+    NoSecretChange,
+    #[error("Each secret field can be listed only once.")]
+    DuplicateField,
     #[error("Secret values must not contain NUL bytes.")]
     NullByte,
-    #[error("Secret payload could not be serialized.")]
-    Serialize(#[source] serde_json::Error),
-    #[error("`data` exceeds maximum serialized size of {MAX_SECRET_DATA_BYTES} bytes.")]
+    #[error("The secret values are larger than {MAX_SECRET_DATA_BYTES} bytes together.")]
     PayloadSize,
     #[error("Cannot link a document to itself.")]
     SelfLink,
@@ -241,19 +232,16 @@ async fn post_api_content_bulk_archive(
 // 11. POST /api/content/documents/{id}/secret/reveal (audited vault read)
 // ============================================================================
 
-fn parse_secret_reveal_body(body: &Bytes) -> Result<(Option<i32>, String), MutationError> {
+fn parse_secret_reveal_body(
+    body: &Bytes,
+) -> Result<(Option<FieldVersionUuid>, String), serde_json::Error> {
     let req = if body.iter().all(u8::is_ascii_whitespace) {
         SecretRevealRequest::default()
     } else {
         serde_json::from_slice::<SecretRevealRequest>(body)?
     };
-    if let Some(v) = req.version
-        && v < 1
-    {
-        return Err(MutationError::Version);
-    }
     let reason = reason_or_default(req.reason.as_ref(), "Revealed secret in web console");
-    Ok((req.version, reason))
+    Ok((req.version_id, reason))
 }
 
 async fn post_api_content_document_secret_reveal(
@@ -264,33 +252,31 @@ async fn post_api_content_document_secret_reveal(
 ) -> ApiResult {
     let cipher = secret_cipher(&state)?;
     let document_id = parse_document_id(&raw_id)?;
-    let (requested_version, reason) = parse_secret_reveal_body(&body).map_err(bad_request)?;
-    let tx_ctx = state.write_tx(session.user_id, reason);
-
-    let revealed = secrets_domain::reveal_secret(
-        &state.pools,
-        cipher,
-        &tx_ctx,
-        document_id,
-        requested_version,
-        false,
-    )
-    .await?;
+    let (entry, reason) = parse_secret_reveal_body(&body)
+        .map_err(MutationError::from)
+        .map_err(bad_request)?;
+    let ctx = state.write_tx(session.user_id, reason);
+    let fields = secrets_domain::reveal_fields(&state.pools, cipher, &ctx, document_id, entry)
+        .await?
+        .into_iter()
+        .map(|field| RevealedFieldView {
+            id: field.id,
+            name: field.name,
+            value: field.value,
+            created_by: field.created_by,
+            created_at: field.created_at,
+        })
+        .collect();
     Ok(no_cache_json(&SecretRevealResponse {
-        document_id: revealed.document_id,
-        space: revealed.space,
-        version: revealed.version,
-        latest_version: revealed.latest_version,
-        is_historical: revealed.is_historical,
-        updated_by: revealed.updated_by,
-        updated_at: revealed.updated_at,
-        data: revealed.data,
+        document_id,
+        version_id: entry,
+        fields,
     }))
 }
 
 // ============================================================================
 // 12. GET /api/content/documents/{id}/secret/versions (metadata-only version list)
-// 13. PUT /api/content/documents/{id}/secret (create/update secret)
+// 13. PUT /api/content/documents/{id}/secret (add, change and remove secret fields)
 // ============================================================================
 
 fn json_contains_nul(val: &serde_json::Value) -> bool {
@@ -307,46 +293,45 @@ fn json_contains_nul(val: &serde_json::Value) -> bool {
 }
 
 fn validate_put_secret_payload(
-    req: &PutSecretRequest,
-) -> Result<(serde_json::Value, Option<i32>, String), MutationError> {
-    if let Some(exp) = req.expected_version
-        && exp < 0
-    {
-        return Err(MutationError::ExpectedVersion);
-    }
+    req: PutSecretRequest,
+) -> Result<(Vec<FieldChange>, Vec<FieldVersionUuid>, String), MutationError> {
     let reason = reason_or_default(req.reason.as_ref(), "Updated secret in web console");
-
-    let Some(map) = req.data.as_object() else {
-        return Err(MutationError::NotObject);
-    };
-    if map.is_empty() {
-        return Err(MutationError::EmptyObject);
+    if req.fields.is_empty() && req.remove.is_empty() {
+        return Err(MutationError::NoSecretChange);
     }
-
-    let normalized = map.iter().try_fold(
-        serde_json::Map::with_capacity(map.len()),
-        |mut normalized, (raw_key, val)| {
-            let key = SecretFieldKey::try_new(raw_key.trim())?;
-            if normalized.contains_key(key.as_str()) {
-                return Err(MutationError::DuplicateKey);
-            }
-            if json_contains_nul(val) {
-                return Err(MutationError::NullByte);
-            }
-            normalized.insert(key.into_inner(), val.clone());
-            Ok(normalized)
-        },
-    )?;
-
-    let normalized_value = serde_json::Value::Object(normalized);
-    let serialized_len = serde_json::to_vec(&normalized_value)
-        .map_err(MutationError::Serialize)?
-        .len();
-    if serialized_len > MAX_SECRET_DATA_BYTES {
+    let mut names = HashSet::new();
+    let mut ids = HashSet::new();
+    if !req.fields.iter().all(|field| {
+        names.insert(field.name.as_str()) && field.replaces.is_none_or(|id| ids.insert(id))
+    }) || !req.remove.iter().all(|id| ids.insert(*id))
+    {
+        return Err(MutationError::DuplicateField);
+    }
+    if req
+        .fields
+        .iter()
+        .any(|field| json_contains_nul(&field.value))
+    {
+        return Err(MutationError::NullByte);
+    }
+    let bytes: usize = req
+        .fields
+        .iter()
+        .map(|field| field.name.as_str().len() + field.value.to_string().len())
+        .sum();
+    if bytes > MAX_SECRET_DATA_BYTES {
         return Err(MutationError::PayloadSize);
     }
-
-    Ok((normalized_value, req.expected_version, reason))
+    let changes = req
+        .fields
+        .into_iter()
+        .map(|field| FieldChange {
+            name: field.name,
+            value: field.value,
+            replaces: field.replaces,
+        })
+        .collect();
+    Ok((changes, req.remove, reason))
 }
 
 async fn get_api_content_document_secret_versions(
@@ -355,28 +340,28 @@ async fn get_api_content_document_secret_versions(
     Session(session): Session,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
-    let tx_ctx = state.read_tx(session.user_id);
-
-    let list = secrets_domain::list_secret_versions(
+    let ctx = state.read_tx(session.user_id);
+    let versions: Vec<_> = secrets_domain::field_versions(
         &state.pools,
-        &tx_ctx,
+        &ctx,
         document_id,
         MAX_SECRET_VERSIONS_LIST_LIMIT,
     )
-    .await?;
-    Ok(no_cache_json(&SecretVersionsResponse {
-        document_id: list.document_id,
-        latest_version: list.latest_version,
-        versions: list
-            .versions
-            .into_iter()
-            .map(|v| SecretVersionSummary {
-                version: v.version,
-                changed_by: v.changed_by,
-                changed_at: v.changed_at,
-            })
-            .collect(),
-    }))
+    .await?
+    .into_iter()
+    .map(|version| SecretVersionView {
+        id: version.id,
+        name: version.name,
+        state: match (version.archived, version.replaced) {
+            (false, _) => SecretVersionState::Current,
+            (true, true) => SecretVersionState::Replaced,
+            (true, false) => SecretVersionState::Removed,
+        },
+        created_by: version.created_by,
+        created_at: version.created_at,
+    })
+    .collect();
+    Ok(no_cache_json(&versions))
 }
 
 async fn get_api_content_document_secret_reads(
@@ -441,30 +426,13 @@ async fn put_api_content_document_secret(
 ) -> ApiResult {
     let cipher = secret_cipher(&state)?;
     let document_id = parse_document_id(&raw_id)?;
-    let req = parse_json(payload)?;
-    let (secret_value, expected_version, reason) =
-        validate_put_secret_payload(&req).map_err(bad_request)?;
-    let tx_ctx = state.write_tx(session.user_id, reason);
-
-    let saved = secrets_domain::upsert_secret(
-        &state.pools,
-        cipher,
-        &tx_ctx,
-        UpsertSecretParams {
-            document_id,
-            secret_value,
-            merge: false,
-            expected_version,
-        },
-    )
-    .await?;
-    Ok(no_cache_json(&PutSecretResponse {
-        document_id: saved.document_id,
-        version: saved.version,
-        outcome: saved.outcome,
-        updated_by: saved.updated_by,
-        updated_at: saved.updated_at,
-    }))
+    let (changes, remove, reason) =
+        validate_put_secret_payload(parse_json(payload)?).map_err(bad_request)?;
+    let ctx = state.write_tx(session.user_id, reason);
+    let outcome =
+        secrets_domain::save_fields(&state.pools, cipher, &ctx, document_id, changes, remove)
+            .await?;
+    Ok(no_cache_json(&PutSecretResponse { outcome }))
 }
 
 // ============================================================================

@@ -28,21 +28,19 @@ CREATE TABLE context.title_terms (
 ALTER TABLE context.title_terms ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE vault.file_terms (
-  file_id uuid PRIMARY KEY REFERENCES vault.files (id) ON DELETE CASCADE,
+  file_id uuid PRIMARY KEY REFERENCES vault.file_versions (id) ON DELETE CASCADE,
   filename text NOT NULL,
   description text NOT NULL
 );
 ALTER TABLE vault.file_terms ENABLE ROW LEVEL SECURITY;
 
--- Only search reads this table, as its owner. No policy lets anyone else in.
--- Names can be too long for an index entry, so only the document is indexed.
+-- The words in the names of fields. Only search reads this table, as its owner. No policy lets
+-- anyone else in.
 CREATE TABLE vault.field_terms (
-  document_id uuid NOT NULL REFERENCES vault.secrets (document_id) ON DELETE CASCADE,
-  name text NOT NULL,
+  entry_id uuid PRIMARY KEY REFERENCES vault.entries (id) ON DELETE CASCADE,
   normalized text NOT NULL,
   terms tsvector NOT NULL
 );
-CREATE INDEX field_terms_document ON vault.field_terms (document_id);
 ALTER TABLE vault.field_terms ENABLE ROW LEVEL SECURITY;
 
 -- Only the final page of results needs this map. Word sets disclose document content and follow the

@@ -145,7 +145,7 @@ pub async fn run_keys_drain_uploads(
             | MultipartUploadStatus::ObjectCommitted
             | MultipartUploadStatus::Completing
             | MultipartUploadStatus::AbortRequested => {
-                // Reconcile against `vault.files` under the advisory lock for ALL states that
+                // Reconcile against `vault.file_versions` under the advisory lock for ALL states that
                 // could have completed S3 assembly or published a row (matching Phase 2 sweeper).
                 let may_have_assembled = !matches!(
                     status,

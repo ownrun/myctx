@@ -306,7 +306,7 @@ pub async fn tools_and_rls(
     let key = "passport_number";
     let args = json!({"id":document_id,"key":key,"reason":"mcp form fill"});
     alice
-        .put_secret(&document_id, 0, json!({"passport_number":"first"}))
+        .put_secret(&document_id, json!({"passport_number":"first"}))
         .await?;
     // Initialize and first read are allowed to land on different replicas.
     let pending = env.retry_on_replica(alice_jwt, args.clone()).await?;
@@ -399,12 +399,12 @@ pub async fn tools_and_rls(
     assert_eq!(pair.iter().filter(|v| v["status"] == "denied").count(), 1);
 
     alice
-        .put_secret(&document_id, 1, json!({"passport_number":"second"}))
+        .put_secret(&document_id, json!({"passport_number":"second"}))
         .await?;
     let pending = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
     alice.decide_secret(&pending, "always").await?;
     alice
-        .put_secret(&document_id, 2, json!({"passport_number":"second"}))
+        .put_secret(&document_id, json!({"passport_number":"second"}))
         .await?;
     assert_eq!(
         env.tool_ok(&fresh, "get_secret", args.clone()).await?["status"],
@@ -417,7 +417,6 @@ pub async fn tools_and_rls(
     alice
         .put_secret(
             &document_id,
-            2,
             json!({"passport_number":"RAW-SECRET-999994821","mrz_line1":"P<USAALICE<<<"}),
         )
         .await?;
@@ -814,7 +813,6 @@ pub async fn tools_and_rls(
     {
         type SecretAuditRow = (
             String,
-            Option<i32>,
             Option<String>,
             Option<String>,
             Option<Value>,
@@ -822,19 +820,17 @@ pub async fn tools_and_rls(
             Vec<String>,
         );
         let audit_rows: Vec<SecretAuditRow> = sqlx::query_as(
-            "SELECT action, document_version, actor_app, change_reason, old_data, new_data, changed_fields
+            "SELECT action, actor_app, change_reason, old_data, new_data, changed_fields
              FROM context.audit_log
-             WHERE table_name = 'vault.secrets' AND document_id = $1
+             WHERE table_name = 'vault.entries' AND document_id = $1
              ORDER BY id",
         )
         .bind(document_uuid)
         .fetch_all(&env.ephemeral_admin_pool)
         .await?;
-        assert_eq!(
-            audit_rows.len(),
-            9,
-            "expected 3 writes + 6 reads in vault.secrets audit_log"
-        );
+        let count = |action: &str| audit_rows.iter().filter(|row| row.0 == action).count();
+        // Two new names and two new values. The save without a change left no record.
+        assert_eq!((count("INSERT"), count("UPDATE"), count("READ")), (4, 0, 6));
         let dump = format!("{audit_rows:?}");
         assert!(!dump.contains("RAW-SECRET-999994821"));
         assert!(!dump.contains("P<USAALICE<<<"));
@@ -843,19 +839,18 @@ pub async fn tools_and_rls(
 
         let form_read = audit_rows
             .iter()
-            .find(|r| r.0 == "READ" && r.1 == Some(3) && r.3.as_deref() == Some("mcp form fill"))
+            .find(|r| r.0 == "READ" && r.2.as_deref() == Some("mcp form fill"))
             .context("missing MCP secret READ audit row")?;
-        assert_eq!(form_read.1, Some(3));
         assert!(
             form_read
-                .2
+                .1
                 .as_deref()
                 .unwrap_or_default()
                 .contains("claude-myctx"),
             "MCP actor_app must include client id, got {:?}",
-            form_read.2
+            form_read.1
         );
-        assert_eq!(form_read.6, vec!["passport_number".to_string()]);
+        assert_eq!(form_read.5, vec!["passport_number".to_string()]);
     }
 
     // get_document exposes has_secret: true and never leaks raw secret values
@@ -971,22 +966,35 @@ pub async fn tools_and_rls(
         env.tool_ok(bob_jwt, "get_secret", retry).await?["value"],
         "RAW-SECRET-999994821"
     );
-    let versions = bob
-        .get_json(&format!(
-            "/api/content/documents/{document_id}/secret/versions"
-        ))
+    // Bob sees what is current since he got access, and keeps seeing it after a change. The value
+    // from before stays hidden.
+    let path = format!("/api/content/documents/{document_id}/secret/versions");
+    let seen = async || -> Result<Vec<(Value, Value)>> {
+        let versions = bob.get_json(&path).await?;
+        let versions = versions.as_array().context("versions")?.iter();
+        Ok(versions
+            .map(|version| (version["name"].clone(), version["state"].clone()))
+            .collect())
+    };
+    let pair = |name: &str, state: &str| (json!(name), json!(state));
+    assert_eq!(
+        seen().await?,
+        [
+            pair("mrz_line1", "current"),
+            pair("passport_number", "current")
+        ]
+    );
+    alice
+        .put_secret(&document_id, json!({"issue_country":"USA"}))
         .await?;
-    assert_eq!(versions["versions"], json!([]));
-    let sec_v4 = alice
-        .put_secret(&document_id, 3, json!({"issue_country":"USA"}))
-        .await?;
-    assert_eq!(sec_v4["version"], 4);
-    let versions = bob
-        .get_json(&format!(
-            "/api/content/documents/{document_id}/secret/versions"
-        ))
-        .await?;
-    assert_eq!(versions["versions"][0]["version"], 4);
+    assert_eq!(
+        seen().await?,
+        [
+            pair("issue_country", "current"),
+            pair("mrz_line1", "removed"),
+            pair("passport_number", "removed"),
+        ]
+    );
 
     Ok(())
 }
@@ -1422,7 +1430,7 @@ pub async fn file_transfers(
     Ok((priv_document_id, priv_document_uuid))
 }
 
-// Legacy Inline vault.files.data (No Accept-Ranges) + XSS Guard + Inline Image
+// Legacy Inline inline data (No Accept-Ranges) + XSS Guard + Inline Image
 pub async fn inline_files_and_archive(
     env: &TestServer,
     alice_jwt: &str,
@@ -1503,11 +1511,7 @@ pub async fn inline_files_and_archive(
 
     env.alice_web()
         .await?
-        .put_secret(
-            priv_document_id,
-            0,
-            json!({"door_code":"RAW-SECRET-ARCHIVED"}),
-        )
+        .put_secret(priv_document_id, json!({"door_code":"RAW-SECRET-ARCHIVED"}))
         .await?;
     let get = json!({"id":priv_document_id,"include_archived":true});
     let shown = env.tool_ok(alice_jwt, "get_document", get.clone()).await?;
@@ -1563,17 +1567,15 @@ async fn seed_flow5_inline_files(
         ("tiny.png", "Tiny PNG", "image/png", TINY_PNG),
     ] {
         let checksum = myctx_database_tests::store_blob(pool, data).await?;
-        let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO vault.files (document_id, filename, description, mime_type, checksum)
-             VALUES ($1, $2, $3, $4, $5) RETURNING id",
-        )
-        .bind(priv_document_uuid)
-        .bind(filename)
-        .bind(desc)
-        .bind(mime)
-        .bind(checksum)
-        .fetch_one(&mut *tx)
-        .await?;
+        let id: Uuid =
+            sqlx::query_scalar("SELECT vault.save_file($1, $2, $4, $5, p_description => $3)")
+                .bind(priv_document_uuid)
+                .bind(filename)
+                .bind(desc)
+                .bind(mime)
+                .bind(checksum)
+                .fetch_one(&mut *tx)
+                .await?;
         ids.push(id);
     }
     tx.commit().await?;

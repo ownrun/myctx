@@ -30,7 +30,7 @@ fn sample_doc(
         updated_at: Timestamp::UNIX_EPOCH,
         archived_at: None,
         has_secret: false,
-        secret_version: None,
+        secret_fields: Vec::new(),
         can_reveal_secret: true,
         can_manage_secret: true,
         my_access: AclRole::Owner,

@@ -1,5 +1,27 @@
 -- Who can read secret fields and files, and how an assistant gets approval.
 
+-- Lock the current version of a secret, so that nobody can replace, remove or unprotect it until the
+-- end of the transaction. Returns its document, or NULL if this person cannot ask for it.
+-- Everyone locks the document, then the version, then the entry, so nobody waits in a circle.
+CREATE FUNCTION vault.lock_secret(p_version uuid, uid uuid) RETURNS uuid
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE doc uuid;
+BEGIN
+  SELECT i.id INTO doc FROM vault.file_versions v JOIN vault.entries e ON e.id = v.entry_id
+    JOIN context.documents i ON i.id = e.document_id
+    WHERE v.id = p_version AND v.replaced_at IS NULL AND e.is_secret AND e.archived_at IS NULL
+      AND i.archived_at IS NULL AND context._document_access_for_user(i.id,uid) >= 1
+    FOR SHARE OF i,v,e;
+  IF FOUND THEN RETURN doc; END IF;
+  SELECT i.id INTO doc FROM vault.field_versions v JOIN vault.entries e ON e.id = v.entry_id
+    JOIN context.documents i ON i.id = e.document_id
+    WHERE v.id = p_version AND v.replaced_at IS NULL AND e.archived_at IS NULL
+      AND i.archived_at IS NULL AND context._document_access_for_user(i.id,uid) >= 1
+    FOR SHARE OF i,v,e;
+  RETURN doc;
+END;
+$$;
+
 CREATE FUNCTION vault.decide_secret_request(p_id uuid, p_action text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -8,23 +30,11 @@ DECLARE
 BEGIN
   IF uid IS NULL OR NOT context.has_scope('console:full') THEN RETURN false; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(uid::text, 507));
-  -- Acquire document and secret locks before the approval row, matching
-  -- invalidation and consumption. Denial and revocation need no live document.
-  IF p_action IN ('once','always') THEN
-    PERFORM 1 FROM vault.secret_approvals r JOIN context.documents i ON i.id = r.document_id
-      JOIN vault.secrets s ON s.document_id = i.id AND coalesce((s.key_versions ->> r.key_name)::integer,s.version) = r.secret_version
-      WHERE r.id = p_id AND r.user_id = uid AND i.archived_at IS NULL
-        AND s.data ? r.key_name AND context._document_access_for_user(i.id,uid) >= 1
-      FOR SHARE OF i,s;
-    IF NOT FOUND THEN
-      PERFORM 1 FROM vault.secret_approvals r JOIN context.documents i ON i.id=r.document_id
-        JOIN vault.files f ON f.document_id=i.id AND f.id=r.file_id
-        WHERE r.id=p_id AND r.user_id=uid AND i.archived_at IS NULL
-          AND f.is_secret AND f.archived_at IS NULL AND context._document_access_for_user(i.id,uid) >= 1
-        FOR SHARE OF i,f;
-      IF NOT FOUND THEN RETURN false; END IF;
-    END IF;
-  END IF;
+  -- Lock the secret before the approval row, like invalidation and consumption. Denial and
+  -- revocation need no live document.
+  IF p_action IN ('once','always') AND vault.lock_secret(
+    (SELECT coalesce(file_id,field_id) FROM vault.secret_approvals WHERE id = p_id AND user_id = uid), uid) IS NULL
+  THEN RETURN false; END IF;
   SELECT * INTO a FROM vault.secret_approvals WHERE id = p_id AND user_id = uid FOR UPDATE;
   IF NOT FOUND THEN RETURN false; END IF;
   IF (p_action = 'revoke' AND a.decision <> 'pending') OR
@@ -41,10 +51,8 @@ BEGIN
                 AND client_id <> 'external-as')
     OR EXISTS (
       SELECT FROM vault.secret_approvals g
-      WHERE g.user_id = uid AND g.document_id = a.document_id AND g.key_name IS NOT DISTINCT FROM a.key_name
-        AND g.file_id IS NOT DISTINCT FROM a.file_id
-        AND g.secret_version IS NOT DISTINCT FROM a.secret_version AND g.decision = 'always'
-        AND g.agent_id = a.agent_id
+      WHERE g.user_id = uid AND (g.file_id = a.file_id OR g.field_id = a.field_id)
+        AND g.decision = 'always' AND g.agent_id = a.agent_id
     )
   ) THEN RETURN false; END IF;
   IF a.request_until <= clock_timestamp() THEN RETURN false; END IF;
@@ -64,7 +72,7 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
   SELECT clock_timestamp(), a.user_id, 'secret.' || event,
     CASE WHEN event IN ('request','read') THEN 'mcp'
          WHEN event = 'invalidate' THEN 'system' ELSE 'console' END,
-    jsonb_build_object('document_id',a.document_id,'key',a.key_name,'file_id',a.file_id,'version',a.secret_version,
+    jsonb_build_object('document_id',a.document_id,'key',a.key_name,'field_id',a.field_id,'file_id',a.file_id,
       'issuer',g.issuer,'client_id',g.client_id,'audit_id',a.audit_id,
       'agent_id',CASE WHEN g.client_id <> 'external-as' THEN a.agent_id END,
       'expires_at',CASE WHEN a.decision <> 'always' THEN a.request_until END)
@@ -76,8 +84,8 @@ CREATE FUNCTION context.secret_file_names(doc uuid) RETURNS jsonb
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT coalesce(jsonb_agg(jsonb_build_object('file_id',f.id,'filename',f.filename)
                             ORDER BY f.filename,f.id),'[]'::jsonb)
-  FROM vault.files f JOIN context.documents i ON i.id=f.document_id
-  WHERE i.id=doc AND i.archived_at IS NULL AND f.is_secret AND f.archived_at IS NULL
+  FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id JOIN context.documents i ON i.id=e.document_id
+  WHERE i.id=doc AND i.archived_at IS NULL AND e.is_secret AND e.archived_at IS NULL AND f.replaced_at IS NULL
     AND context.has_scope('context:read') AND context.my_is_enabled()
     AND context._document_access_for_user(doc,context.acting_user_id()) >= 1
 $$;
@@ -94,19 +102,17 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   uid uuid := context._acting_enabled_user_id();
   client jsonb := nullif(current_setting('myctx.secret_client',true),'')::jsonb;
+  doc uuid;
   a vault.secret_approvals;
 BEGIN
   IF uid IS NULL OR NOT (context.has_scope('context:read') OR context.has_scope('vault:read'))
      OR to_timestamp((client->>'connection_until')::bigint) <= clock_timestamp()
      OR coalesce(client->>'binding','')='' THEN RETURN; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(uid::text,507));
-  PERFORM 1 FROM context.documents i JOIN vault.files f ON f.document_id=i.id
-    WHERE f.id=p_file AND f.is_secret AND f.archived_at IS NULL AND i.archived_at IS NULL
-      AND context._document_access_for_user(i.id,uid) >= 1 FOR SHARE OF i,f;
-  IF NOT FOUND THEN RETURN; END IF;
+  doc := vault.lock_secret(p_file,uid);
+  IF doc IS NULL THEN RETURN; END IF;
   SELECT r.* INTO a FROM vault.secret_approvals r JOIN vault.agents g USING(user_id,agent_id)
-    JOIN vault.files f ON f.id=r.file_id AND f.document_id=r.document_id
-    WHERE r.id=p_grant AND r.file_id=p_file AND r.user_id=uid AND r.agent_id=vault.secret_agent_id(uid,client)
+    WHERE r.id=p_grant AND r.file_id=p_file AND r.document_id=doc AND r.user_id=uid AND r.agent_id=vault.secret_agent_id(uid,client)
       AND g.issuer=client->>'issuer' AND g.subject=client->>'subject' AND g.client_id=client->>'client_id'
       AND ((r.decision='always' AND g.client_id <> 'external-as') OR
            (r.decision='once' AND r.binding=client->>'binding'
@@ -115,8 +121,8 @@ BEGIN
   IF NOT FOUND THEN RETURN; END IF;
   IF a.decision='once' THEN DELETE FROM vault.secret_approvals WHERE id=a.id; END IF;
   PERFORM vault.audit_secret_access(a,'read');
-  RETURN QUERY SELECT f.filename,f.mime_type,f.size_bytes,f.checksum,b.uri,b.data
-    FROM vault.files f JOIN vault.blobs b ON b.sha256=f.blob_sha256 WHERE f.id=p_file;
+  RETURN QUERY SELECT f.filename,f.mime_type,f.size_bytes,f.checksum::text,b.uri,b.data
+    FROM vault.file_versions f JOIN vault.blobs b ON b.sha256=f.checksum WHERE f.id=p_file;
 END;
 $$;
 GRANT EXECUTE ON FUNCTION vault.redeem_secret_file(uuid, uuid) TO myctx_user;
@@ -133,106 +139,87 @@ BEGIN
     RETURN FALSE;
   END IF;
 
-  RETURN EXISTS (
-    SELECT 1
-    FROM vault.secrets s
-    WHERE s.document_id = p_document_id
-  ) OR EXISTS (
-    SELECT FROM vault.files WHERE document_id = p_document_id AND is_secret
-  );
+  RETURN EXISTS (SELECT FROM vault.entries WHERE document_id = p_document_id AND is_secret AND archived_at IS NULL);
 END;
 $$;
 GRANT EXECUTE ON FUNCTION context.document_has_secret(uuid) TO myctx_user;
 
-CREATE FUNCTION vault.log_approved_field(
-  p_document_id uuid, p_version integer, p_space text, p_keys text[]
-) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, vault AS $$
+-- Record in the history of a document that someone opened versions of secrets. Never the values.
+CREATE FUNCTION vault.log_opened(p_versions uuid[]) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-  v_caller_id UUID := context._acting_enabled_user_id();
-  v_app       TEXT := NULLIF(COALESCE(NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.actor', true), '')), ''), NULLIF(btrim(COALESCE(pg_catalog.current_setting('application_name', true), '')), '')), '');
-  v_reason    TEXT := NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.reason', true), '')), '');
-  v_keys      TEXT[];
-  v_valid     BOOLEAN;
+  uid uuid := context._acting_enabled_user_id();
+  app text := coalesce(nullif(btrim(current_setting('myctx.actor', true)), ''),
+                       nullif(btrim(current_setting('application_name', true)), ''));
+  reason text := nullif(btrim(current_setting('myctx.reason', true)), '');
+  doc uuid;
+  doc_space text;
+  names text[];
 BEGIN
-  IF p_document_id IS NULL
-     OR p_space IS NULL
-     OR p_version IS NULL
-     OR v_caller_id IS NULL
-     OR NOT context.my_is_enabled()
-     OR NOT (context.has_scope('context:read') OR context.has_scope('vault:read'))
-     OR context._document_access_for_user(p_document_id, v_caller_id) < 1 THEN
+  SELECT d.id, d.space, coalesce(array_agg(e.name ORDER BY e.name) FILTER (WHERE e.kind = 'field'), '{}')
+    INTO doc, doc_space, names
+    FROM (
+      SELECT entry_id, replaced_at FROM vault.file_versions WHERE id = ANY(p_versions)
+      UNION ALL
+      SELECT entry_id, replaced_at FROM vault.field_versions WHERE id = ANY(p_versions)
+    ) v JOIN vault.entries e ON e.id = v.entry_id JOIN context.documents d ON d.id = e.document_id
+    WHERE e.is_secret
+      AND (context.has_scope('context:read') OR context.has_scope('vault:read'))
+      AND context._document_access_for_user(d.id, uid) >= 1
+      -- NULL if the version is current and the entry was not removed.
+      AND coalesce(least(v.replaced_at, e.archived_at) >= context._document_added_at_for_user(d.id, uid), true)
+    GROUP BY d.id, d.space HAVING count(*) = cardinality(p_versions);
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'permission denied for vault secret read audit'
       USING ERRCODE = '42501', DETAIL = 'vault_access_denied';
   END IF;
-
-  SELECT (
-    EXISTS (
-      SELECT 1
-      FROM context.documents i
-      JOIN vault.secrets s ON s.document_id = i.id
-      WHERE i.id = p_document_id AND s.version = p_version AND i.space = p_space
-    )
-    OR EXISTS (
-      SELECT 1
-      FROM vault.secret_versions sv
-      WHERE sv.document_id = p_document_id
-        AND sv.version = p_version
-        AND sv.space = p_space
-        AND sv.version >= context._secret_from_version_for_user(p_document_id, v_caller_id)
-    )
-  ) INTO v_valid;
-
-  IF NOT COALESCE(v_valid, FALSE) THEN
-    RAISE EXCEPTION 'permission denied for vault secret read audit'
-      USING ERRCODE = '42501', DETAIL = 'vault_access_denied';
-  END IF;
-
-  v_keys := COALESCE(
-    ARRAY(
-      SELECT DISTINCT left(k, 128)
-      FROM unnest(COALESCE(p_keys, '{}'::TEXT[])) AS k
-      WHERE k IS NOT NULL
-      ORDER BY left(k, 128)
-      LIMIT 64
-    ),
-    '{}'::TEXT[]
-  );
-
   INSERT INTO context.audit_log (
-    table_name, action, document_id, document_version, space,
-    changed_by, actor_app, change_reason, changed_fields, old_data, new_data
+    table_name, action, document_id, space, changed_by, actor_app, change_reason, changed_fields, new_data
   )
-  VALUES (
-    'vault.secrets',
-    'READ',
-    p_document_id,
-    p_version,
-    p_space,
-    v_caller_id,
-    v_app,
-    v_reason,
-    v_keys,
-    NULL,
-    jsonb_build_object('keys', COALESCE(to_jsonb(v_keys), '[]'::jsonb))
-  );
+  VALUES ('vault.entries', 'READ', doc, doc_space, uid, app, reason, names, jsonb_build_object('versions', p_versions));
 END;
 $$;
 
--- Only the approval function can call the inner writer on a notes-only
--- transaction. Keep the original Console audit API behind its vault gate.
-CREATE FUNCTION vault.log_secret_read(
-  p_document_id uuid, p_version integer, p_space text, p_keys text[]
-) RETURNS void
+-- Only the function that checks approvals can call the inner writer for an assistant.
+CREATE FUNCTION vault.log_secret_read(p_versions uuid[]) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-  IF NOT context.has_scope('vault:read') THEN
+  IF NOT context.has_scope('console:full') THEN
     RAISE EXCEPTION 'permission denied for vault secret read audit' USING ERRCODE = '42501', DETAIL = 'vault_access_denied';
   END IF;
-  PERFORM vault.log_approved_field(p_document_id,p_version,p_space,p_keys);
+  PERFORM vault.log_opened(p_versions);
 END;
 $$;
-GRANT EXECUTE ON FUNCTION vault.log_secret_read(uuid, integer, text, text[]) TO myctx_user;
+GRANT EXECUTE ON FUNCTION vault.log_secret_read(uuid[]) TO myctx_user;
+
+-- A viewer loads one file with many requests, so count those of 10 minutes as one. Other files
+-- are not recorded. This runs as the caller, so it does not tell whether a hidden file exists.
+CREATE FUNCTION vault.log_secret_file_read(p_file uuid) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  uid uuid := context.acting_user_id();
+  doc uuid;
+  secret boolean;
+BEGIN
+  SELECT e.document_id, e.is_secret INTO doc, secret
+    FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id WHERE f.id = p_file;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'permission denied for vault secret read audit' USING ERRCODE = '42501', DETAIL = 'vault_access_denied';
+  ELSIF NOT secret THEN
+    RETURN;
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended(concat(uid, p_file), 508));
+  IF NOT EXISTS (
+    SELECT FROM context.audit_log
+    WHERE document_id = doc AND changed_at > clock_timestamp() - interval '10 minutes'
+      AND table_name = 'vault.entries' AND action = 'READ' AND changed_by = uid
+      AND new_data -> 'versions' ? p_file::text
+  ) THEN
+    PERFORM vault.log_secret_read(ARRAY[p_file]);
+  END IF;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION vault.log_secret_file_read(uuid) TO myctx_user;
 
 -- A retry can never create a request or pick up a different grant. Untrusted
 -- clients include a token MAC in the identity. No secret data is stored here.
@@ -254,8 +241,7 @@ DECLARE
   token_binding text := identity_json->>'binding';
   token_until bigint := (identity_json->>'connection_until')::bigint;
   hint text := nullif(current_setting('myctx.reported_name', true),'');
-  v integer; snapshot integer;
-  space_name text;
+  field uuid;
   deadline timestamptz;
   result jsonb;
   denied CONSTANT jsonb := '{"status":"denied"}';
@@ -273,17 +259,18 @@ BEGIN
 
   -- Serialize the per-user request budget, deduplication and consumption.
   PERFORM pg_advisory_xact_lock(hashtextextended(uid::text, 507));
-  SELECT space INTO space_name FROM context.documents
+  PERFORM 1 FROM context.documents
     WHERE id = p_document AND archived_at IS NULL FOR SHARE;
   IF NOT FOUND OR NOT coalesce(context._document_access_for_user(p_document, uid) >= 1,false) THEN
     RETURN denied;
   END IF;
-  IF p_file IS NULL THEN
-    SELECT coalesce((key_versions ->> p_key)::integer,version),version INTO v,snapshot FROM vault.secrets WHERE document_id = p_document FOR SHARE;
+  IF p_file IS NOT NULL THEN
+    IF vault.lock_secret(p_file, uid) IS DISTINCT FROM p_document THEN RETURN denied; END IF;
   ELSE
-    PERFORM 1 FROM vault.files WHERE id=p_file AND document_id=p_document AND is_secret
-      AND archived_at IS NULL FOR SHARE;
-    IF NOT FOUND THEN RETURN denied; END IF;
+    -- A field that does not exist gets the same answer as one that does. Saves lock the document too.
+    SELECT v.id INTO field FROM vault.field_versions v JOIN vault.entries e ON e.id = v.entry_id
+      WHERE e.document_id = p_document AND e.name = p_key AND e.archived_at IS NULL AND v.replaced_at IS NULL
+      FOR SHARE OF v,e;
   END IF;
 
   -- Only a fresh read can reuse an installation grant. A retry nonce can
@@ -291,10 +278,9 @@ BEGIN
   SELECT r.* INTO a FROM vault.secret_approvals r
     JOIN vault.agents g USING (user_id,agent_id)
     WHERE r.user_id = uid AND r.agent_id = aid AND r.document_id = p_document AND r.key_name IS NOT DISTINCT FROM p_key
-      AND r.file_id IS NOT DISTINCT FROM p_file
+      AND r.file_id IS NOT DISTINCT FROM p_file AND r.field_id IS NOT DISTINCT FROM field
       AND g.issuer = identity_json->>'issuer' AND g.subject = identity_json->>'subject'
       AND g.client_id = identity_json->>'client_id'
-      AND r.secret_version IS NOT DISTINCT FROM v
       AND CASE WHEN p_request IS NULL AND r.decision = 'always' THEN g.client_id <> 'external-as'
         ELSE r.binding = token_binding AND r.connection_until IS NOT DISTINCT FROM token_until
           AND r.request_until > clock_timestamp()
@@ -318,8 +304,8 @@ BEGIN
     IF deadline <= clock_timestamp() THEN RETURN denied; END IF;
     PERFORM vault.ensure_agent(uid,identity_json,hint);
     INSERT INTO vault.secret_approvals(user_id,document_id,agent_id,binding,connection_until,
-      key_name,secret_version,request_until,file_id)
-    VALUES (uid,p_document,aid,token_binding,token_until,p_key,v,deadline,p_file) RETURNING * INTO a;
+      key_name,file_id,field_id,request_until)
+    VALUES (uid,p_document,aid,token_binding,token_until,p_key,p_file,field,deadline) RETURNING * INTO a;
     PERFORM vault.audit_secret_access(a,'request');
   END IF;
   IF a.decision = 'pending' THEN
@@ -331,13 +317,12 @@ BEGIN
   IF p_file IS NOT NULL THEN
     RETURN jsonb_build_object('status','approved','grant_id',a.id);
   END IF;
-  IF v IS NULL OR (a.decision <> 'always' AND a.request_until <= clock_timestamp()) THEN RETURN denied; END IF;
-  SELECT data -> p_key INTO result FROM vault.secrets WHERE document_id = p_document AND version = snapshot;
-  IF result IS NULL THEN RETURN denied; END IF;
+  IF field IS NULL OR (a.decision <> 'always' AND a.request_until <= clock_timestamp()) THEN RETURN denied; END IF;
+  SELECT to_jsonb(value) INTO result FROM vault.field_versions WHERE id = field;
   IF a.decision = 'once' THEN
     DELETE FROM vault.secret_approvals WHERE id = a.id;
   END IF;
-  PERFORM vault.log_approved_field(p_document,snapshot,space_name,ARRAY[p_key]);
+  PERFORM vault.log_opened(ARRAY[field]);
   PERFORM vault.audit_secret_access(a,'read');
   RETURN jsonb_build_object('status','approved','key',p_key,'value',result);
 END;
@@ -362,9 +347,11 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     WHERE context.has_scope('console:full') AND context._document_access_for_user(p_document,uid) = 3
   )
   SELECT * FROM (
-    (SELECT l.changed_at, context.person_name(l.changed_by), l.changed_fields, NULL::text, true, NULL::text, NULL::text
+    (SELECT l.changed_at, context.person_name(l.changed_by), nullif(l.changed_fields,'{}'), f.filename,
+       true, NULL::text, NULL::text
      FROM me JOIN context.audit_log l ON l.changed_at >= me.since
-     WHERE l.document_id = p_document AND l.table_name = 'vault.secrets' AND l.action = 'READ'
+     LEFT JOIN vault.file_versions f ON f.id = (l.new_data -> 'versions' ->> 0)::uuid AND l.changed_fields = '{}'
+     WHERE l.document_id = p_document AND l.table_name IN ('vault.secrets','vault.entries') AND l.action = 'READ'
        AND l.actor_app = p_console
      ORDER BY l.changed_at DESC LIMIT 50)
     UNION ALL
@@ -373,7 +360,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
      FROM me JOIN mcp.auth_audit_log e ON e.occurred_at >= me.since
      JOIN context.users u ON u.id = e.user_id
      LEFT JOIN vault.agents g ON g.user_id = e.user_id AND g.agent_id = e.details->>'agent_id'
-     LEFT JOIN vault.files f ON f.id = (e.details->>'file_id')::uuid AND f.document_id = p_document
+     LEFT JOIN vault.file_versions f ON f.id = (e.details->>'file_id')::uuid
      WHERE e.action = 'secret.read' AND coalesce(e.details->>'document_id', e.details->>'item_id') = p_document::text
        AND NOT EXISTS (SELECT FROM mcp.approval_audit_corrections c WHERE c.event_id = e.id)
      ORDER BY e.occurred_at DESC LIMIT 50)
@@ -381,75 +368,22 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION vault.secret_reads(uuid, text) TO myctx_user;
 
--- The server checks its key before it knows any person. NULL stands for a value that is not encrypted.
+-- The server checks its key before it knows any person.
 CREATE FUNCTION mcp.secret_key_ids() RETURNS SETOF text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT DISTINCT substring(f.value #>> '{}' FROM '^v1:([0-9a-f]{16}):[A-Za-z0-9_-]+$')
-  FROM (SELECT data FROM vault.secrets UNION ALL SELECT data FROM vault.secret_versions) s
-  CROSS JOIN LATERAL jsonb_each(s.data) f;
+  SELECT DISTINCT split_part(value, ':', 2) FROM vault.field_versions;
 $$;
 GRANT EXECUTE ON FUNCTION mcp.secret_key_ids() TO myctx_mcp;
 
 CREATE FUNCTION context.secret_field_names(doc uuid) RETURNS text[]
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT coalesce(array_agg(k ORDER BY k),'{}')
-  FROM vault.secrets s JOIN context.documents i ON i.id=s.document_id
-  CROSS JOIN LATERAL jsonb_object_keys(s.data) AS k
-  WHERE i.id=doc AND i.archived_at IS NULL
+  SELECT coalesce(array_agg(e.name ORDER BY e.name),'{}')
+  FROM vault.entries e JOIN context.documents i ON i.id=e.document_id
+  WHERE i.id=doc AND i.archived_at IS NULL AND e.kind='field' AND e.archived_at IS NULL
     AND context.has_scope('context:read') AND context.my_is_enabled()
     AND context._document_access_for_user(doc,context.acting_user_id()) >= 1
 $$;
 GRANT EXECUTE ON FUNCTION context.secret_field_names(uuid) TO myctx_user;
-
--- vault.secrets
-GRANT SELECT, INSERT, UPDATE ON vault.secrets TO myctx_user;
-CREATE POLICY rls_vault_secrets_insert ON vault.secrets FOR INSERT
-WITH CHECK (
-  context.my_is_enabled()
-  AND context.my_document_access(document_id) >= 2
-);
-CREATE POLICY rls_vault_secrets_scope_insert ON vault.secrets AS RESTRICTIVE FOR INSERT
-WITH CHECK (context.has_scope('vault:write'));
-CREATE POLICY rls_vault_secrets_scope_select ON vault.secrets AS RESTRICTIVE FOR SELECT
-USING (context.has_scope('vault:read'));
-CREATE POLICY rls_vault_secrets_scope_update ON vault.secrets AS RESTRICTIVE FOR UPDATE
-USING (context.has_scope('vault:write'))
-WITH CHECK (context.has_scope('vault:write'));
-CREATE POLICY rls_vault_secrets_select ON vault.secrets FOR SELECT
-USING (
-  context.my_is_enabled()
-  AND context.my_document_access(document_id) >= 1
-);
-CREATE POLICY rls_vault_secrets_update ON vault.secrets FOR UPDATE
-USING (
-  context.my_is_enabled()
-  AND context.my_document_access(document_id) >= 2
-)
-WITH CHECK (
-  context.my_is_enabled()
-  AND context.my_document_access(document_id) >= 2
-);
--- Keep file permissions intact. Direct secret access belongs to the Console.
-CREATE POLICY secrets_console ON vault.secrets AS RESTRICTIVE
-USING (context.has_scope('console:full'))
-WITH CHECK (context.has_scope('console:full'));
-
--- vault.secret_versions
-GRANT SELECT ON vault.secret_versions TO myctx_user;
-CREATE POLICY rls_vault_secret_versions_scope_select ON vault.secret_versions AS RESTRICTIVE FOR SELECT
-USING (context.has_scope('vault:read'));
-CREATE POLICY rls_vault_secret_versions_select ON vault.secret_versions FOR SELECT
-USING (
-  context.my_is_enabled()
-  AND context.my_document_access(document_id) >= 1
-  AND version >= context.my_secret_from_version(document_id)
-);
-CREATE POLICY history_console ON vault.secret_versions AS RESTRICTIVE
-USING (context.has_scope('console:full'));
--- my_document_added_at takes the earliest surviving grant, using the later
--- of membership and link time for each circle. Keep the version floors too.
-CREATE POLICY history_start ON vault.secret_versions AS RESTRICTIVE FOR SELECT
-USING (changed_at >= context.my_document_added_at(document_id));
 
 -- vault.secret_approvals
 GRANT SELECT ON vault.secret_approvals TO myctx_user;
@@ -461,33 +395,6 @@ GRANT SELECT ON mcp.approval_binding_key TO myctx_mcp;
 
 -- mcp.approval_audit_corrections
 GRANT SELECT ON mcp.approval_audit_corrections TO myctx_mcp;
-
-CREATE FUNCTION context.trg_vault_secrets_before_write() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, context AS $$
-DECLARE
-  v_actor   UUID := context.acting_person();
-BEGIN
-  IF TG_OP = 'INSERT' THEN
-    NEW.version    := 1;
-    NEW.updated_by := v_actor;
-    NEW.updated_at := now();
-  ELSE
-    NEW.document_id := OLD.document_id;
-    IF NEW.data IS DISTINCT FROM OLD.data THEN
-      NEW.version    := OLD.version + 1;
-      NEW.updated_by := v_actor;
-      NEW.updated_at := now();
-    ELSE
-      NEW.version    := OLD.version;
-      NEW.updated_by := OLD.updated_by;
-      NEW.updated_at := OLD.updated_at;
-    END IF;
-  END IF;
-  RETURN NEW;
-END;
-$$;
-CREATE TRIGGER trg_vault_secrets_before_write BEFORE INSERT OR UPDATE ON vault.secrets
-FOR EACH ROW EXECUTE FUNCTION context.trg_vault_secrets_before_write();
 
 -- Lock the document before evaluating access, in the same order as reads.
 -- Losing one of several direct or circle paths must preserve the decision.
@@ -504,19 +411,18 @@ BEGIN
     WHEN 'document_circles' THEN doc := OLD.document_id;
     WHEN 'circle_members' THEN group_name := OLD.circle; member := OLD.user_id;
     WHEN 'circles' THEN group_name := OLD.name;
-    WHEN 'secrets' THEN doc := OLD.document_id;
   END CASE;
   IF doc IS NULL THEN
     PERFORM i.id FROM context.documents i JOIN context.document_circles ic ON ic.document_id = i.id
       WHERE ic.circle = group_name ORDER BY i.id FOR UPDATE OF i;
-  ELSIF TG_TABLE_NAME <> 'secrets' THEN
+  ELSE
     PERFORM 1 FROM context.documents WHERE id = doc FOR UPDATE;
   END IF;
   FOR a IN DELETE FROM vault.secret_approvals r
     WHERE (r.document_id = doc OR (group_name IS NOT NULL AND EXISTS (
         SELECT FROM context.document_circles ic WHERE ic.document_id = r.document_id AND ic.circle = group_name)))
       AND (member IS NULL OR r.user_id = member)
-      AND ((TG_TABLE_NAME = 'secrets' AND r.file_id IS NULL) OR vault.agent_lost_document(r.user_id,r.agent_id,r.document_id))
+      AND vault.agent_lost_document(r.user_id,r.agent_id,r.document_id)
     RETURNING *
   LOOP
     PERFORM vault.audit_secret_access(a,'invalidate');
@@ -534,8 +440,6 @@ CREATE TRIGGER retire_secret_access AFTER UPDATE OF archived_at ON context.circl
 FOR EACH ROW
 WHEN (old.archived_at IS NULL AND new.archived_at IS NOT NULL)
 EXECUTE FUNCTION vault.retire_secret_access();
-CREATE TRIGGER retire_deleted_secret_access AFTER DELETE ON vault.secrets
-FOR EACH ROW EXECUTE FUNCTION vault.retire_secret_access();
 
 -- A persistent decision resolves pending requests from other tokens of
 -- this exact account and client. Their nonces must fail, never redeem it.
@@ -545,9 +449,7 @@ DECLARE a vault.secret_approvals;
 BEGIN
   FOR a IN DELETE FROM vault.secret_approvals p
     WHERE p.decision = 'pending' AND p.user_id = NEW.user_id AND p.agent_id = NEW.agent_id
-      AND p.document_id = NEW.document_id AND p.key_name IS NOT DISTINCT FROM NEW.key_name
-      AND p.file_id IS NOT DISTINCT FROM NEW.file_id
-      AND p.secret_version IS NOT DISTINCT FROM NEW.secret_version
+      AND (p.file_id = NEW.file_id OR p.field_id = NEW.field_id)
     RETURNING *
   LOOP
     PERFORM vault.audit_secret_access(a,'invalidate');
@@ -560,66 +462,51 @@ FOR EACH ROW
 WHEN (new.decision = 'always')
 EXECUTE FUNCTION vault.close_pending_siblings();
 
-CREATE FUNCTION vault.retire_file_access() RETURNS trigger
+-- An approval ends with its version, and when the entry is removed, restored or no longer secret.
+CREATE FUNCTION vault.retire_entry_access() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE a vault.secret_approvals;
+DECLARE
+  versions uuid[] := ARRAY[OLD.id];
+  a vault.secret_approvals;
 BEGIN
-  FOR a IN DELETE FROM vault.secret_approvals WHERE file_id = OLD.id RETURNING *
+  IF TG_TABLE_NAME = 'entries' THEN
+    versions := ARRAY(SELECT id FROM vault.file_versions WHERE entry_id = OLD.id
+                      UNION ALL SELECT id FROM vault.field_versions WHERE entry_id = OLD.id);
+  END IF;
+  FOR a IN DELETE FROM vault.secret_approvals WHERE file_id = ANY(versions) OR field_id = ANY(versions) RETURNING *
   LOOP
     PERFORM vault.audit_secret_access(a,'invalidate');
   END LOOP;
   RETURN OLD;
 END;
 $$;
-CREATE TRIGGER retire_file_access BEFORE DELETE ON vault.files
+CREATE TRIGGER retire_entry_access AFTER UPDATE ON vault.entries
 FOR EACH ROW
 WHEN (old.is_secret)
-EXECUTE FUNCTION vault.retire_file_access();
--- Learning the size of a file does not change the file.
-CREATE TRIGGER retire_updated_file_access AFTER UPDATE ON vault.files
-FOR EACH ROW
-WHEN (old.is_secret AND old.size_bytes IS NOT DISTINCT FROM new.size_bytes)
-EXECUTE FUNCTION vault.retire_file_access();
+EXECUTE FUNCTION vault.retire_entry_access();
+CREATE TRIGGER retire_replaced_access AFTER UPDATE OF replaced_at ON vault.file_versions
+FOR EACH ROW EXECUTE FUNCTION vault.retire_entry_access();
+CREATE TRIGGER retire_replaced_access AFTER UPDATE OF replaced_at ON vault.field_versions
+FOR EACH ROW EXECUTE FUNCTION vault.retire_entry_access();
+CREATE TRIGGER retire_deleted_access BEFORE DELETE ON vault.file_versions
+FOR EACH ROW EXECUTE FUNCTION vault.retire_entry_access();
+CREATE TRIGGER retire_deleted_access BEFORE DELETE ON vault.field_versions
+FOR EACH ROW EXECUTE FUNCTION vault.retire_entry_access();
 
-CREATE FUNCTION vault.track_key_versions() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
-BEGIN
-  IF TG_OP = 'INSERT' OR NEW.version <> OLD.version THEN NEW.updated_at := clock_timestamp(); END IF;
-  IF TG_OP = 'INSERT' THEN
-    NEW.key_versions := NULL;
-  ELSIF NEW.version = OLD.version THEN
-    NEW.key_versions := OLD.key_versions;
-  ELSE
-    SELECT jsonb_object_agg(k, CASE
-      WHEN (OLD.data -> k) IS NOT DISTINCT FROM (NEW.data -> k)
-        THEN coalesce((OLD.key_versions ->> k)::integer, OLD.version)
-      ELSE NEW.version END)
-    INTO NEW.key_versions FROM jsonb_object_keys(NEW.data) AS k;
-  END IF;
-  RETURN NEW;
-END;
-$$;
--- Runs after trg_vault_secrets_before_write assigns the snapshot version.
-CREATE TRIGGER version_secret_keys BEFORE INSERT OR UPDATE ON vault.secrets
-FOR EACH ROW EXECUTE FUNCTION vault.track_key_versions();
-
--- Whole-object deletion and ACL changes still retire access as before.
--- An edit only retires the keys that changed, including pending requests.
-CREATE FUNCTION vault.retire_changed_keys() RETURNS trigger
+-- Nobody can approve a request for a field that did not exist. Now the assistant can ask again.
+CREATE FUNCTION vault.retire_requests_for_missing_field() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE a vault.secret_approvals;
 BEGIN
-  FOR a IN DELETE FROM vault.secret_approvals r
-    WHERE r.document_id = OLD.document_id AND r.file_id IS NULL
-      AND (OLD.data -> r.key_name) IS DISTINCT FROM (NEW.data -> r.key_name)
-    RETURNING *
+  FOR a IN DELETE FROM vault.secret_approvals
+    WHERE document_id = NEW.document_id AND key_name = NEW.name AND field_id IS NULL RETURNING *
   LOOP
     PERFORM vault.audit_secret_access(a,'invalidate');
   END LOOP;
   RETURN NULL;
 END;
 $$;
-CREATE TRIGGER retire_secret_access AFTER UPDATE ON vault.secrets
+CREATE TRIGGER retire_requests_for_missing_field AFTER INSERT OR UPDATE OF archived_at ON vault.entries
 FOR EACH ROW
-WHEN (old.version IS DISTINCT FROM new.version)
-EXECUTE FUNCTION vault.retire_changed_keys();
+WHEN (new.kind = 'field' AND new.archived_at IS NULL)
+EXECUTE FUNCTION vault.retire_requests_for_missing_field();

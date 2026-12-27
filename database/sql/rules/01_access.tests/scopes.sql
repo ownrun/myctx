@@ -4,6 +4,8 @@
 -- Session & Auth Tables, and Legacy Object Removal Verification.
 
 BEGIN;
+\ir ../../helpers/files.sql
+\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 
 INSERT INTO context.users (username) VALUES ('sc_alice'), ('sc_bob'), ('sc_carol');
@@ -52,10 +54,8 @@ BEGIN
   INSERT INTO context.documents (space, title, body, tags)
   VALUES ('sc_alice', 'Alice Vaulted Note', 'Has secret and file', ARRAY['vault'])
   RETURNING id INTO v_priv_secret_id;
-  INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_priv_secret_id, '{"api_key":"v1:0000000000000000:top-secret-1"}'::jsonb);
-  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
-  VALUES (v_priv_secret_id, 'id.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
+  PERFORM pg_temp.field(v_priv_secret_id, 'api_key', 'top-secret-1');
+  PERFORM vault.save_file(v_priv_secret_id, 'id.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
 
   -- Alice private document WITHOUT secret
   INSERT INTO context.documents (space, title, body, tags)
@@ -70,8 +70,7 @@ BEGIN
   INSERT INTO context.documents (space, title, body)
   VALUES ('sc_alice', 'Shared RO Doc', 'Bob can read only')
   RETURNING id INTO v_shared_ro_id;
-  INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_shared_ro_id, '{"code":"v1:0000000000000000:RO-SECRET"}'::jsonb);
+  PERFORM pg_temp.field(v_shared_ro_id, 'code', 'RO-SECRET');
   INSERT INTO context.document_members (document_id, user_id, role)
   VALUES (v_shared_ro_id, v_bob_uid, 'read');
 
@@ -80,8 +79,7 @@ BEGIN
   INSERT INTO context.documents (space, title, body)
   VALUES ('sc_bob', 'Bob Private Secret Doc', 'Alice must never see')
   RETURNING id INTO v_bob_priv_id;
-  INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_bob_priv_id, '{"pin":"v1:0000000000000000:9999"}'::jsonb);
+  PERFORM pg_temp.field(v_bob_priv_id, 'pin', '9999');
 
   -- ==========================================================================
   -- 2. acting_scopes() & has_scope(TEXT) Write-Requires-Read Lattice
@@ -162,12 +160,10 @@ BEGIN
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.document_members', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM context.document_circles;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.document_circles', v_cnt; END IF;
-  SELECT count(*) INTO v_cnt FROM vault.secrets;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % vault.secrets', v_cnt; END IF;
-  SELECT count(*) INTO v_cnt FROM vault.files;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % vault.files', v_cnt; END IF;
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % vault.secret_versions', v_cnt; END IF;
+  SELECT count(*) INTO v_cnt FROM vault.entries;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % vault.entries', v_cnt; END IF;
+  SELECT count(*) INTO v_cnt FROM pg_temp.files;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % vault.file_versions', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM context.audit_log;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.audit_log', v_cnt; END IF;
   SELECT count(*) INTO v_cnt FROM context.user_directory;
@@ -190,7 +186,7 @@ BEGIN
   IF v_cnt < 3 THEN RAISE EXCEPTION 'FAIL: context:read could not read user_directory'; END IF;
   SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name = 'context.documents';
   IF v_cnt < 3 THEN RAISE EXCEPTION 'FAIL: context:read could not read context.documents audit rows'; END IF;
-  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name IN ('vault.secrets', 'vault.files', 'context.users');
+  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name IN ('vault.entries', 'context.users');
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: context:read saw vault/users audit_log rows (%)', v_cnt; END IF;
 
   -- All writes blocked under context:read alone
@@ -331,16 +327,14 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'vault:read', true);
 
-  SELECT count(*) INTO v_cnt FROM vault.secrets WHERE document_id = v_priv_secret_id;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read leaked vault.secrets'; END IF;
-  SELECT count(*) INTO v_cnt FROM vault.files WHERE document_id = v_priv_secret_id;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault:read could not read vault.files'; END IF;
-  SELECT count(*) INTO v_cnt FROM vault.active_files WHERE document_id = v_priv_secret_id;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault:read could not read vault.active_files'; END IF;
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE document_id = v_priv_secret_id;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read leaked vault.secret_versions'; END IF;
+  SELECT count(*) INTO v_cnt FROM vault.entries WHERE document_id = v_priv_secret_id AND kind = 'field';
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read leaked a secret field'; END IF;
+  SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE document_id = v_priv_secret_id;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault:read could not read vault.file_versions'; END IF;
+  SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE archived_at IS NULL AND document_id = v_priv_secret_id;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault:read could not read active files'; END IF;
 
-  IF EXISTS (SELECT FROM context.audit_log WHERE table_name = 'vault.secrets') THEN RAISE EXCEPTION 'secret audit leaked'; END IF;
+  IF EXISTS (SELECT FROM context.audit_log WHERE table_name = 'vault.entries' AND new_data ->> 'kind' = 'field') THEN RAISE EXCEPTION 'secret audit leaked'; END IF;
 
   -- Context tables & user_directory MUST return 0 rows!
   SELECT count(*) INTO v_cnt FROM context.documents;
@@ -358,36 +352,35 @@ BEGIN
   END IF;
 
   -- Branch-aware audit_log: vault:read sees file rows ONLY, ZERO context.* rows!
-  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name IN ('vault.secrets', 'vault.files');
+  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name = 'vault.entries';
   IF v_cnt < 1 THEN RAISE EXCEPTION 'FAIL: vault:read could not see file audit_log rows'; END IF;
-  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name NOT IN ('vault.secrets', 'vault.files');
+  SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name <> 'vault.entries';
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read saw non-vault audit_log rows (%)', v_cnt; END IF;
 
   -- Vault writes blocked under vault:read alone AND under bare vault:write!
-  UPDATE vault.secrets SET data = '{"api_key":"v1:0000000000000000:blocked"}'::jsonb WHERE document_id = v_priv_secret_id;
+  UPDATE vault.entries SET archived_at = now() WHERE document_id = v_priv_secret_id AND kind = 'field';
   GET DIAGNOSTICS v_rows = ROW_COUNT;
-  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read updated vault.secrets'; END IF;
+  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read updated a secret field'; END IF;
 
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO vault.files (document_id, filename, mime_type, checksum)
-    VALUES (v_priv_secret_id, 'nope.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
+    PERFORM vault.save_file(v_priv_secret_id, 'nope.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
   EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: vault:read inserted vault.files'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: vault:read inserted vault.file_versions'; END IF;
 
   PERFORM pg_catalog.set_config('myctx.scopes', 'vault:write', true);
-  SELECT count(*) INTO v_cnt FROM vault.secrets WHERE document_id = v_priv_secret_id;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bare vault:write read vault.secrets without vault:read'; END IF;
-  UPDATE vault.secrets SET data = '{"api_key":"v1:0000000000000000:blocked"}'::jsonb WHERE document_id = v_priv_secret_id;
+  SELECT count(*) INTO v_cnt FROM vault.entries WHERE document_id = v_priv_secret_id AND kind = 'field';
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bare vault:write read a secret field without vault:read'; END IF;
+  UPDATE vault.entries SET archived_at = now() WHERE document_id = v_priv_secret_id AND kind = 'field';
   GET DIAGNOSTICS v_rows = ROW_COUNT;
-  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: bare vault:write updated vault.secrets without vault:read'; END IF;
+  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: bare vault:write updated a secret field without vault:read'; END IF;
 
   -- 3f. vault:read,vault:write -> CAN write files only, STILL sees 0 context.documents!
   PERFORM pg_catalog.set_config('myctx.scopes', 'vault:read,vault:write', true);
-  UPDATE vault.secrets SET data = '{"api_key":"v1:0000000000000000:rotated-v2"}'::jsonb WHERE document_id = v_priv_secret_id;
+  UPDATE vault.entries SET archived_at = now() WHERE document_id = v_priv_secret_id AND kind = 'field';
   GET DIAGNOSTICS v_rows = ROW_COUNT;
-  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read,vault:write updated vault.secrets'; END IF;
+  IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read,vault:write updated a secret field'; END IF;
   SELECT count(*) INTO v_cnt FROM context.documents;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: vault:read,vault:write saw % context.documents', v_cnt; END IF;
 

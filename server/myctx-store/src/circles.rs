@@ -1582,7 +1582,8 @@ pub async fn move_document_space(
                         let file_cnt = if params.include_move_summary && can_access_vault {
                             Some(
                                 sqlx::query_scalar::<_, i32>(
-                                    "SELECT COUNT(*)::integer FROM vault.active_files WHERE document_id = $1::uuid",
+                                    "SELECT COUNT(*)::integer FROM vault.entries
+                                     WHERE document_id = $1::uuid AND kind = 'file' AND archived_at IS NULL",
                                 )
                                 .bind(params.document_id.as_uuid())
                                 .fetch_one(&mut **tx)

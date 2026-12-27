@@ -3,8 +3,9 @@ WITH docs AS MATERIALIZED (
     AND context.file_embedding_access(i.space)>=2 AND context.my_document_access(i.id)>=2
     AND NOT ('no-embed'=ANY(i.tags)) AND to_regtype('public.vector') IS NOT NULL
 ), files AS MATERIALIZED (
-    SELECT f.id,f.document_id,f.filename,f.checksum FROM vault.files f JOIN docs d ON d.id=f.document_id
-    WHERE f.archived_at IS NULL AND (NOT f.is_secret OR $1)
+    SELECT f.id,e.document_id,f.filename,f.checksum FROM vault.entries e JOIN docs d ON d.id=e.document_id
+    JOIN vault.file_versions f ON f.entry_id=e.id AND f.replaced_at IS NULL
+    WHERE e.archived_at IS NULL AND (NOT e.is_secret OR $1)
 ), targets AS (
     SELECT f.document_id, f.id AS file_id, f.filename AS label, 0 AS page_no, 0 AS extractor, f.checksum FROM files f
     UNION ALL
@@ -12,8 +13,8 @@ WITH docs AS MATERIALIZED (
     JOIN vault.file_pages p ON p.file_id=f.id AND p.checksum=f.checksum AND p.extractor IN ($2,$5)
     WHERE p.body<>''
     UNION ALL
-    SELECT s.document_id,NULL,k,0,0,NULL FROM vault.secrets s JOIN docs d ON d.id=s.document_id
-    CROSS JOIN LATERAL jsonb_object_keys(s.data) k WHERE $1
+    SELECT e.document_id,NULL,e.name,0,0,NULL FROM vault.entries e JOIN docs d ON d.id=e.document_id
+    WHERE e.kind='field' AND e.archived_at IS NULL AND $1
 ), candidate AS (
     SELECT * FROM targets t
     -- A job has one parent. Bind that ID directly so a generic plan can

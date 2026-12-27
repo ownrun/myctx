@@ -10,8 +10,8 @@ use crate::content::{
 };
 use crate::embeddings::EmbeddingProfileError;
 use crate::ids::{
-    ApprovalUuidError, AuthTxUuidError, DocumentUuidError, FileUuidError, SecretRequestUuidError,
-    SessionUuidError, SourceUuidError, UploadUuidError, UserIdError,
+    ApprovalUuidError, AuthTxUuidError, DocumentUuidError, FieldVersionUuidError, FileUuidError,
+    SecretRequestUuidError, SessionUuidError, SourceUuidError, UploadUuidError, UserIdError,
 };
 use crate::mime::MimeTypeError;
 use crate::sources::{
@@ -33,6 +33,8 @@ pub enum ValidationError {
     DocumentUuid(#[from] DocumentUuidError),
     #[error(transparent)]
     FileUuid(#[from] FileUuidError),
+    #[error(transparent)]
+    FieldVersionUuid(#[from] FieldVersionUuidError),
     #[error(transparent)]
     UploadUuid(#[from] UploadUuidError),
     #[error(transparent)]

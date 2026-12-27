@@ -1227,7 +1227,7 @@ impl FileTransfers {
         caller: &MultipartCaller,
         session: &UploadSessionRow,
     ) -> Result<(UploadCompletion, UploadedFileResult), AppError> {
-        // Check under advisory lock whether a prior attempt already committed `vault.files`.
+        // Check under advisory lock whether a prior attempt already committed `vault.file_versions`.
         {
             let mut tx = self
                 .pools
@@ -1362,13 +1362,13 @@ impl FileTransfers {
                 .execute(self.pools.main_pool())
                 .await
                 {
-                    // `vault.files` is already committed; sweeper / next retry will reconcile via
+                    // `vault.file_versions` is already committed; sweeper / next retry will reconcile via
                     // `mcp.check_file_published == true` and never delete the blob.
                     tracing::warn!(
                         upload_id = %session.id,
                         file_id = %session.file_id,
                         error = %err,
-                        "failed marking published after vault.files commit; sweeper will reconcile"
+                        "failed marking published after vault.file_versions commit; sweeper will reconcile"
                     );
                 }
                 tracing::info!(
@@ -1453,7 +1453,7 @@ impl FileTransfers {
                     let row = sqlx::query(
                         "SELECT
                            f.id,
-                           f.document_id,
+                           e.document_id,
                            m.space,
                            f.filename,
                            f.description,
@@ -1462,8 +1462,8 @@ impl FileTransfers {
                            f.checksum,
                            context.person_name(f.created_by) AS created_by,
                            f.created_at
-                         FROM vault.files f
-                         CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, false) m
+                         FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
+                         CROSS JOIN LATERAL context.vault_parent_document_meta(e.document_id, false) m
                          WHERE f.id = $1",
                     )
                     .bind(file_id.as_uuid())

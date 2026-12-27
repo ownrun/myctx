@@ -1,6 +1,8 @@
 -- Versioning, Google Docs Restore, Diff-Only Audit, Redaction & Vault Hygiene
 
 BEGIN;
+\ir ../../helpers/files.sql
+\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 
 INSERT INTO context.users (username) VALUES ('v_alice'), ('v_bob');
@@ -23,6 +25,11 @@ DECLARE
   v_audit_before  INTEGER;
   v_audit_after   INTEGER;
   v_sha           TEXT;
+  v_ssn UUID;
+  v_pin UUID;
+  v_new_pin UUID;
+  v_shared_pin UUID;
+  v_query TEXT;
   v_blocked       BOOLEAN;
   v_leaked        BOOLEAN;
 BEGIN
@@ -133,115 +140,76 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: direct DELETE on audit_log allowed'; END IF;
 
-  -- Vault secrets versioning & audit hygiene (no secret values logged in audit_log; full snapshots in vault.secret_versions)
+  -- Each value of a secret field is one version. The audit log never keeps a value.
   PERFORM pg_catalog.set_config('myctx.reason', 'initial secret', true);
-  INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_id, '{"ssn":"v1:0000000000000000:123-45-6789","pin":"v1:0000000000000000:9988"}'::jsonb)
-  RETURNING version INTO v_ver;
-  IF v_ver <> 1 THEN RAISE EXCEPTION 'FAIL: expected vault.secrets v1, got %', v_ver; END IF;
-
+  v_ssn := pg_temp.field(v_id, 'ssn', '123-45-6789');
+  v_pin := pg_temp.field(v_id, 'pin', '9988');
   PERFORM pg_catalog.set_config('myctx.reason', 'rotate pin', true);
-  UPDATE vault.secrets
-  SET data = '{"ssn":"v1:0000000000000000:123-45-6789","pin":"v1:0000000000000000:4455"}'::jsonb
-  WHERE document_id = v_id
-  RETURNING version INTO v_ver;
-  IF v_ver <> 2 THEN RAISE EXCEPTION 'FAIL: expected vault.secrets v2, got %', v_ver; END IF;
+  v_new_pin := pg_temp.field(v_id, 'pin', '4455');
+  IF NOT EXISTS (SELECT FROM pg_temp.fields WHERE id = v_pin AND value LIKE '%:9988' AND replaced AND archived_at IS NOT NULL)
+    OR NOT EXISTS (
+      SELECT FROM pg_temp.fields WHERE id = v_new_pin AND value LIKE '%:4455' AND archived_at IS NULL
+        AND revision = 2 AND created_by = v_alice_uid
+        AND entry_id = (SELECT entry_id FROM vault.field_versions WHERE id = v_pin)
+    ) THEN RAISE EXCEPTION 'FAIL: wrong history of a replaced field'; END IF;
 
-  -- No-op UPDATE on vault.secrets must NOT bump version or write audit/secret_versions rows
-  SELECT count(*) INTO v_audit_before FROM context.audit_log WHERE document_id = v_id AND table_name = 'vault.secrets';
-  UPDATE vault.secrets
-  SET data = '{"pin":"v1:0000000000000000:4455","ssn":"v1:0000000000000000:123-45-6789"}'::jsonb
-  WHERE document_id = v_id
-  RETURNING version INTO v_ver;
-  SELECT count(*) INTO v_audit_after FROM context.audit_log WHERE document_id = v_id AND table_name = 'vault.secrets';
-  IF v_ver <> 2 OR v_audit_before <> 2 OR v_audit_after <> v_audit_before THEN
-    RAISE EXCEPTION 'FAIL: vault.secrets no-op bumped version (%) or wrote audit row', v_ver;
-  END IF;
-
-  -- Verify vault.secret_versions contains v1 & v2 snapshots with exact metadata
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE document_id = v_id;
-  IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: expected 2 rows in vault.secret_versions, got %', v_cnt; END IF;
-
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions
-  WHERE document_id = v_id AND version = 1 AND data->>'pin' = 'v1:0000000000000000:9988' AND space = 'v_alice';
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault.secret_versions v1 snapshot mismatch'; END IF;
-
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions
-  WHERE document_id = v_id AND version = 2 AND data->>'pin' = 'v1:0000000000000000:4455'
-    AND changed_fields = ARRAY['pin'] AND actor_app = 'ci-test-agent' AND change_reason = 'rotate pin';
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault.secret_versions v2 snapshot mismatch'; END IF;
-
-  -- Tamper-proof vault.secret_versions: INSERT, UPDATE, DELETE all rejected (42501)
-  v_blocked := FALSE;
-  BEGIN
-    INSERT INTO vault.secret_versions (document_id, version, space, data, changed_by)
-    VALUES (v_id, 99, 'v_alice', '{"fake":"v1:0000000000000000:1"}'::jsonb, NULL);
-  EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: direct INSERT into vault.secret_versions allowed'; END IF;
-
-  v_blocked := FALSE;
-  BEGIN
-    UPDATE vault.secret_versions SET change_reason = 'tampered' WHERE document_id = v_id;
-  EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: direct UPDATE on vault.secret_versions allowed'; END IF;
-
-  v_blocked := FALSE;
-  BEGIN
-    DELETE FROM vault.secret_versions WHERE document_id = v_id;
-  EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: direct DELETE on vault.secret_versions allowed'; END IF;
-
-  -- Secret writes must log only key names, including the previous snapshot on rotation.
-  SELECT count(*) INTO v_cnt FROM context.audit_log
-  WHERE document_id = v_id AND table_name = 'vault.secrets' AND action = 'INSERT'
-    AND changed_fields = ARRAY['pin', 'ssn'] AND old_data IS NULL
-    AND new_data = '{"keys":["pin","ssn"]}'::jsonb;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: expected a keys-only vault.secrets INSERT audit row'; END IF;
+  -- A version never changes. Nobody can rewrite or delete history.
+  FOREACH v_query IN ARRAY ARRAY[
+    $q$UPDATE vault.field_versions SET value = 'v1:0000000000000000:x' WHERE id = $1$q$,
+    $q$UPDATE vault.field_versions SET revision = 9 WHERE id = $1$q$,
+    $q$UPDATE vault.field_versions SET replaced_at = NULL WHERE id = $2$q$,
+    $q$DELETE FROM vault.field_versions WHERE id = $1$q$,
+    $q$UPDATE vault.entries SET name = 'other' WHERE document_id = $3$q$,
+    $q$UPDATE vault.entries SET is_secret = false WHERE document_id = $3$q$,
+    $q$DELETE FROM vault.entries WHERE document_id = $3$q$,
+    $q$SELECT vault.save_field($3, chr(10), 'v1:0000000000000000:x')$q$
+  ] LOOP
+    v_blocked := FALSE;
+    BEGIN
+      EXECUTE v_query USING v_new_pin, v_pin, v_id;
+    EXCEPTION WHEN insufficient_privilege OR check_violation THEN v_blocked := TRUE;
+    END;
+    IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: allowed %', v_query; END IF;
+  END LOOP;
 
   SELECT count(*) INTO v_cnt FROM context.audit_log
-  WHERE document_id = v_id AND table_name = 'vault.secrets' AND action = 'UPDATE'
-    AND changed_fields = ARRAY['pin'] AND old_data = '{"keys":["pin","ssn"]}'::jsonb
-    AND new_data = '{"keys":["pin","ssn"]}'::jsonb;
-  IF v_cnt <> 1 THEN
-    RAISE EXCEPTION 'FAIL: expected a keys-only vault.secrets UPDATE audit row for pin';
-  END IF;
-
-  -- Secret read auditing via vault.log_secret_read() (key names only, zero secret values, space enforced)
+  WHERE document_id = v_id AND table_name = 'vault.entries' AND action = 'INSERT'
+    AND changed_fields = ARRAY['name', 'value'] AND old_data IS NULL
+    AND new_data ->> 'name' = 'pin' AND new_data ->> 'version_id' IN (v_pin::text, v_new_pin::text);
+  IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: expected a record of each new value, got %', v_cnt; END IF;
   PERFORM pg_catalog.set_config('myctx.reason', 'populate tax form', true);
-  PERFORM vault.log_secret_read(v_id, 2, 'v_alice', ARRAY['ssn', 'pin']);
-
+  PERFORM vault.log_secret_read(ARRAY[v_ssn, v_new_pin]);
   SELECT count(*) INTO v_cnt FROM context.audit_log
-  WHERE document_id = v_id AND table_name = 'vault.secrets' AND action = 'READ'
-    AND document_version = 2 AND space = 'v_alice' AND context.person_name(changed_by) = 'v_alice'
+  WHERE document_id = v_id AND table_name = 'vault.entries' AND action = 'READ'
+    AND space = 'v_alice' AND context.person_name(changed_by) = 'v_alice'
     AND actor_app = 'ci-test-agent' AND change_reason = 'populate tax form'
     AND changed_fields = ARRAY['pin', 'ssn'] AND old_data IS NULL
-    AND new_data = '{"keys":["pin","ssn"]}'::jsonb;
+    AND new_data = jsonb_build_object('versions', ARRAY[v_ssn, v_new_pin]);
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault.log_secret_read did not record expected READ audit row'; END IF;
+  IF EXISTS (
+    SELECT FROM context.audit_log WHERE document_id = v_id AND concat(old_data, new_data) LIKE '%v1:0000000000000000%'
+  ) THEN RAISE EXCEPTION 'FAIL: the audit log holds a value'; END IF;
 
-  -- Non-member calling vault.log_secret_read for another user's space fails with 42501
+  -- Nobody records a read of a version that does not exist.
   v_blocked := FALSE;
   BEGIN
-    PERFORM vault.log_secret_read(v_id, 2, 'v_bob', ARRAY['pin']);
+    PERFORM vault.log_secret_read(ARRAY[v_ssn, uuidv7()]);
   EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: vault.log_secret_read allowed logging for unauthorized space'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: vault.log_secret_read accepted an unknown version'; END IF;
 
   -- Vault files: the checksum of the contents
-  INSERT INTO vault.files (document_id, filename, description, mime_type, checksum)
-  VALUES (v_id, 'scan.pdf', 'Front', 'application/pdf', pg_temp.blob(convert_to('SUPER_BINARY_PAYLOAD', 'UTF8')))
-  RETURNING checksum INTO v_sha;
+  v_file_id := vault.save_file(
+    v_id, 'scan.pdf', 'application/pdf', pg_temp.blob(convert_to('SUPER_BINARY_PAYLOAD', 'UTF8')), p_description => 'Front');
+  SELECT checksum INTO v_sha FROM vault.file_versions WHERE id = v_file_id;
   IF v_sha IS DISTINCT FROM encode(sha256(convert_to('SUPER_BINARY_PAYLOAD', 'UTF8')), 'hex') THEN
-    RAISE EXCEPTION 'FAIL: vault.files checksum sha256 mismatch';
+    RAISE EXCEPTION 'FAIL: vault.file_versions checksum sha256 mismatch';
   END IF;
 
   -- Invalid mime_type rejected
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO vault.files (document_id, filename, mime_type, external_uri)
-    VALUES (v_id, 'bad.jpg', 'JPG', 'immich:asset/0195a800-0000-7000-8000-000000000001');
+    PERFORM vault.save_file(v_id, 'bad.jpg', 'JPG', NULL, p_external_uri => 'immich:asset/0195a800-0000-7000-8000-000000000001');
   EXCEPTION WHEN check_violation THEN v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: invalid mime_type JPG was allowed'; END IF;
@@ -249,34 +217,23 @@ BEGIN
   -- Row with neither contents nor external_uri rejected
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO vault.files (document_id, filename, mime_type)
-    VALUES (v_id, 'empty.pdf', 'application/pdf');
+    PERFORM vault.save_file(v_id, 'empty.pdf', 'application/pdf', NULL);
   EXCEPTION WHEN check_violation THEN v_blocked := TRUE;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: vault.files row without contents or external_uri allowed'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: vault.file_versions row without contents or external_uri allowed'; END IF;
 
   -- A link to another system has no contents
-  INSERT INTO vault.files (document_id, filename, description, mime_type, external_uri)
-  VALUES (v_id, 'passport-paperless.pdf', 'Paperless scan', 'application/pdf', 'paperless:doc/142');
+  PERFORM vault.save_file(v_id, 'passport-paperless.pdf', 'application/pdf', NULL, p_description => 'Paperless scan', p_external_uri => 'paperless:doc/142');
 
-  -- Duplicate active (document_id, external_uri) rejected
-  v_blocked := FALSE;
-  BEGIN
-    INSERT INTO vault.files (document_id, filename, mime_type, external_uri)
-    VALUES (v_id, 'dup.pdf', 'application/pdf', 'paperless:doc/142');
-  EXCEPTION WHEN unique_violation THEN v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: duplicate (document_id, external_uri) was allowed'; END IF;
-
-  SELECT count(*) INTO v_cnt FROM vault.active_files WHERE document_id = v_id;
-  IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: expected a stored file and a link in vault.active_files, got %', v_cnt; END IF;
+  SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE archived_at IS NULL AND document_id = v_id;
+  IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: expected a stored file and a link in active files, got %', v_cnt; END IF;
 
   SELECT EXISTS (
     SELECT 1 FROM context.audit_log
-    WHERE document_id = v_id AND table_name = 'vault.files'
+    WHERE document_id = v_id AND table_name = 'vault.entries'
       AND (old_data::text LIKE '%SUPER_BINARY_PAYLOAD%' OR new_data::text LIKE '%SUPER_BINARY_PAYLOAD%')
   ) INTO v_leaked;
-  IF v_leaked THEN RAISE EXCEPTION 'FAIL: vault.files binary data leaked into audit_log'; END IF;
+  IF v_leaked THEN RAISE EXCEPTION 'FAIL: vault.file_versions binary data leaked into audit_log'; END IF;
 
   -- Space transitions: v_alice -> v_family redacts old_data dynamically for ANY circle;
   -- v_family -> v_alice revokes v_bob's access (zero post-unshare leak!)
@@ -292,25 +249,21 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM context.document_versions WHERE document_id = v_id;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob saw pre-share versions in document_versions (got %)', v_cnt; END IF;
 
-  -- Bob must NOT see pre-share secret versions (v1..v2 written in v_alice), even though he can read current vault.secrets
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE document_id = v_id;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw pre-share secret_versions from v_alice (got %)', v_cnt; END IF;
+  -- Bob sees the secret fields that are current now, and no earlier value.
+  IF (SELECT array_agg(id ORDER BY id) FROM pg_temp.fields WHERE document_id = v_id)
+    IS DISTINCT FROM ARRAY[v_ssn, v_new_pin] THEN RAISE EXCEPTION 'FAIL: bob must see only the current values'; END IF;
+  IF EXISTS (
+    SELECT FROM context.audit_log WHERE document_id = v_id AND table_name = 'vault.entries'
+      AND coalesce(new_data, old_data) ->> 'version_id' = v_pin::text
+  ) THEN RAISE EXCEPTION 'FAIL: bob saw the record of an earlier value'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.secrets WHERE document_id = v_id AND version = 2;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob could not read current v_family vault.secrets row'; END IF;
-
-  -- Alice updates the secret while in v_family -> creates v3; bob sees ONLY v3
+  -- When Alice replaces a value, bob sees the new one and keeps the one that he could see.
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.reason', 'shared pin update', true);
-  UPDATE vault.secrets SET data = '{"ssn":"v1:0000000000000000:123-45-6789","pin":"v1:0000000000000000:7788"}'::jsonb WHERE document_id = v_id
-  RETURNING version INTO v_ver;
-  IF v_ver <> 3 THEN RAISE EXCEPTION 'FAIL: expected vault.secrets v3, got %', v_ver; END IF;
-
+  v_shared_pin := pg_temp.field(v_id, 'pin', '7788');
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE document_id = v_id;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob should see only v3 in vault.secret_versions, got %', v_cnt; END IF;
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE document_id = v_id AND version = 3 AND data->>'pin' = 'v1:0000000000000000:7788';
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob did not see v3 snapshot in vault.secret_versions'; END IF;
+  IF (SELECT array_agg(id ORDER BY id) FROM pg_temp.fields WHERE document_id = v_id)
+    IS DISTINCT FROM ARRAY[v_ssn, v_new_pin, v_shared_pin] THEN RAISE EXCEPTION 'FAIL: bob lost a value or saw too much'; END IF;
 
   -- Alice moves it back to v_alice: detaches v_family, redacts new_data in audit_log, AND immediately revokes bob's access!
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
@@ -327,8 +280,8 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM context.document_versions WHERE document_id = v_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob still saw document_versions after move back to v_alice'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE document_id = v_id;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob still saw vault.secret_versions after move back to v_alice'; END IF;
+  SELECT count(*) INTO v_cnt FROM vault.entries WHERE document_id = v_id;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob still saw vault.entries after move back to v_alice'; END IF;
 
 END $$;
 

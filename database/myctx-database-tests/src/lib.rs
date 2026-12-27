@@ -338,7 +338,7 @@ pub async fn enroll_embeddings(admin: &PgPool, user_id: Uuid) -> Result<()> {
 }
 
 /// Keep contents in the database, as older versions did, and return their checksum for
-/// `vault.files`. Needs the owner or an administrator.
+/// `vault.save_file`. Needs the owner or an administrator.
 pub async fn store_blob(admin: &PgPool, contents: impl AsRef<[u8]>) -> Result<String> {
     Ok(sqlx::query_scalar(
         "INSERT INTO vault.blobs AS b (sha256, size_bytes, data)

@@ -33,7 +33,7 @@ pub async fn requests_and_reads(env: &TestServer) -> Result<()> {
     };
     // A rename before the secret exists does not count.
     rename(&alice_jwt, 1, "Bank login").await?;
-    alice.put_secret(id, 0, json!({ "pin": "4821" })).await?;
+    alice.put_secret(id, json!({ "pin": "4821" })).await?;
     let ask = json!({ "id": id, "key": "pin", "reason": "test" });
     let own = env.tool_ok(&alice_jwt, "get_secret", ask.clone()).await?;
     assert_eq!(earlier_title(&alice).await?, Value::Null);
@@ -91,6 +91,53 @@ pub async fn requests_and_reads(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
+/// The console records a secret file that it opens or previews, but not a request for its headers.
+pub async fn opened_files_are_recorded(env: &TestServer) -> Result<()> {
+    let jwt = env.alice_jwt()?;
+    let alice = env.alice_web().await?;
+    let args = json!({ "title": "Bank login", "body": "Account.", "reason": "test" });
+    let document = env.tool_ok(&jwt, "save_document", args).await?;
+    let id = json_str(&document, "id")?;
+    let secret_file = async |name: &str| -> Result<String> {
+        let args = json!({
+            "document_id": id, "filename": name, "content_text": "4821", "reason": "test"
+        });
+        let file = env.tool_ok(&jwt, "upload_file", args).await?;
+        let path = format!("/api/content/files/{}", json_str(&file, "id")?);
+        alice
+            .put_status(
+                &format!("{path}/protection"),
+                json!({ "is_secret": true }),
+                StatusCode::OK,
+            )
+            .await?;
+        Ok(path)
+    };
+    let opened = secret_file("opened.txt").await?;
+    let previewed = secret_file("previewed.txt").await?;
+    let reads_path = format!("/api/content/documents/{id}/secret/reads");
+
+    alice
+        .req_status(Method::HEAD, &opened, None, StatusCode::OK)
+        .await?;
+    assert_eq!(alice.get_json(&reads_path).await?, json!([]));
+
+    alice.get_status(&opened, StatusCode::OK).await?;
+    let reads = alice.get_json(&reads_path).await?;
+    assert_eq!(reads.as_array().map(Vec::len), Some(1), "{reads:?}");
+    assert_eq!(reads[0]["target"], json!({ "file": "opened.txt" }));
+    assert_eq!(reads[0]["person"], env.alice_role);
+    assert_eq!(reads[0]["reader"], "console");
+
+    alice
+        .get_status(&format!("{previewed}/text"), StatusCode::OK)
+        .await?;
+    let reads = alice.get_json(&reads_path).await?;
+    assert_eq!(reads.as_array().map(Vec::len), Some(2), "{reads:?}");
+    assert_eq!(reads[0]["target"], json!({ "file": "previewed.txt" }));
+    Ok(())
+}
+
 /// PostgreSQL never gets a readable value, and still knows which approvals a save ends.
 pub async fn values_are_encrypted(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
@@ -100,7 +147,7 @@ pub async fn values_are_encrypted(env: &TestServer) -> Result<()> {
     let id = json_str(&document, "id")?;
     let reveal = format!("/api/content/documents/{id}/secret/reveal");
     let first = json!({ "pin": "first-pin", "code": { "digits": [4, 2.5] } });
-    let saved = alice.put_secret(id, 0, first.clone()).await?;
+    let saved = alice.put_secret(id, first.clone()).await?;
     assert_eq!(saved["outcome"], "created");
 
     let ask = json!({ "id": id, "key": "code", "reason": "test" });
@@ -112,25 +159,39 @@ pub async fn values_are_encrypted(env: &TestServer) -> Result<()> {
     alice.decide_secret(&pending, "always").await?;
 
     // Neither saving the same values nor changing another field ends the approval.
-    let saved = alice.put_secret(id, 1, first.clone()).await?;
-    assert_eq!(saved["version"], 1);
+    let saved = alice.put_secret(id, first.clone()).await?;
     assert_eq!(saved["outcome"], "unchanged");
     let second = json!({ "pin": "second-pin", "code": { "digits": [4, 2.5] } });
-    let saved = alice.put_secret(id, 1, second.clone()).await?;
-    assert_eq!(saved["version"], 2);
+    let saved = alice.put_secret(id, second.clone()).await?;
     assert_eq!(saved["outcome"], "updated");
+    let versions = alice
+        .get_json(&format!("/api/content/documents/{id}/secret/versions"))
+        .await?;
+    let states: Vec<_> = versions
+        .as_array()
+        .context("versions")?
+        .iter()
+        .map(|version| (&version["name"], &version["state"]))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (&json!("pin"), &json!("current")),
+            (&json!("code"), &json!("current")),
+            (&json!("pin"), &json!("replaced")),
+        ]
+    );
     let read = env.tool_ok(&jwt, "get_secret", ask.clone()).await?;
     assert_eq!(read["value"], json!({ "digits": [4, 2.5] }));
 
     let revealed = alice.post_json(&reveal, json!({}), StatusCode::OK).await?;
-    assert_eq!(revealed["data"], second);
-    let old = json!({ "version": 1 });
+    assert_eq!(fields(&revealed)?, second);
+    let old = json!({ "version_id": versions[2]["id"] });
     let revealed = alice.post_json(&reveal, old, StatusCode::OK).await?;
-    assert_eq!(revealed["data"], first);
+    assert_eq!(fields(&revealed)?, json!({ "pin": "first-pin" }));
 
     let stored: Vec<String> = sqlx::query_scalar(
-        "SELECT to_jsonb(s)::text FROM vault.secrets s
-         UNION ALL SELECT to_jsonb(v)::text FROM vault.secret_versions v
+        "SELECT to_jsonb(v)::text FROM vault.field_versions v
          UNION ALL SELECT to_jsonb(a)::text FROM context.audit_log a
          UNION ALL SELECT to_jsonb(l)::text FROM mcp.auth_audit_log l",
     )
@@ -144,12 +205,22 @@ pub async fn values_are_encrypted(env: &TestServer) -> Result<()> {
     // Someone who can write to the database moves one value to another field.
     let ask = json!({ "id": id, "key": "pin", "reason": "test" });
     let mut retry = ask.clone();
-    sqlx::query(
-        "UPDATE vault.secrets SET data = data || jsonb_build_object('pin', data->'code') WHERE document_id = $1::uuid",
+    let mut tx = env.ephemeral_admin_pool.begin().await?;
+    sqlx::query("SET LOCAL session_replication_role = replica")
+        .execute(&mut *tx)
+        .await?;
+    let moved = sqlx::query(
+        "UPDATE vault.field_versions pin SET value = code.value
+         FROM vault.field_versions code JOIN vault.entries c ON c.id = code.entry_id
+         JOIN vault.entries p USING (document_id)
+         WHERE c.document_id = $1::uuid AND c.name = 'code' AND p.name = 'pin'
+           AND pin.entry_id = p.id AND pin.replaced_at IS NULL AND code.replaced_at IS NULL",
     )
     .bind(id)
-    .execute(&env.ephemeral_admin_pool)
+    .execute(&mut *tx)
     .await?;
+    assert_eq!(moved.rows_affected(), 1);
+    tx.commit().await?;
     alice
         .post_status(&reveal, json!({}), StatusCode::INTERNAL_SERVER_ERROR)
         .await?;
@@ -169,13 +240,52 @@ pub async fn values_are_encrypted(env: &TestServer) -> Result<()> {
         "{approvals}"
     );
     // The person can save the damaged field again.
-    alice.put_secret(id, 3, second.clone()).await?;
+    alice.put_secret(id, second.clone()).await?;
     let revealed = alice.post_json(&reveal, json!({}), StatusCode::OK).await?;
-    assert_eq!(revealed["data"], second);
+    assert_eq!(fields(&revealed)?, second);
     // Encrypted text is longer. The largest accepted value must still fit.
-    let largest = json!({ "note": "x".repeat(65_536 - r#"{"note":""}"#.len()) });
-    alice.put_secret(id, 4, largest).await?;
+    let largest = json!({ "note": "x".repeat(65_536 - r#"note"""#.len()) });
+    alice.put_secret(id, largest).await?;
+
+    // A second one does not. The limit is for the whole document.
+    let path = format!("/api/content/documents/{id}/secret");
+    let more = json!({ "fields": [{ "name": "more", "value": "x".repeat(60_000) }] });
+    alice
+        .expect_err(
+            Method::PUT,
+            &path,
+            Some(more),
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+        )
+        .await?;
+    // The last field can go too.
+    alice.put_secret(id, json!({})).await?;
+    alice
+        .post_status(&reveal, json!({}), StatusCode::NOT_FOUND)
+        .await?;
+
+    // Many current fields do not push the earlier values out of the history.
+    let many: serde_json::Map<_, _> = (0..250).map(|i| (format!("k{i}"), json!("v"))).collect();
+    alice.put_secret(id, json!(many)).await?;
+    let versions = alice.get_json(&format!("{path}/versions")).await?;
+    let versions = versions.as_array().context("versions")?;
+    let current = versions.iter().filter(|row| row["state"] == "current");
+    assert_eq!(current.count(), 250);
+    assert!(
+        versions
+            .iter()
+            .any(|row| row["name"] == "note" && row["state"] == "removed")
+    );
     Ok(())
+}
+
+fn fields(revealed: &Value) -> Result<Value> {
+    Ok(json_arr(revealed, "fields")?
+        .iter()
+        .map(|field| Ok((json_str(field, "name")?.to_owned(), field["value"].clone())))
+        .collect::<Result<serde_json::Map<_, _>>>()?
+        .into())
 }
 
 fn rows_skipped(plan: &Value) -> u64 {
@@ -205,7 +315,7 @@ pub async fn requests_skip_old_history(env: &TestServer) -> Result<()> {
     .bind(id)
     .execute(&env.ephemeral_admin_pool)
     .await?;
-    alice.put_secret(id, 0, json!({ "pin": "4821" })).await?;
+    alice.put_secret(id, json!({ "pin": "4821" })).await?;
     let ask = json!({ "id": id, "key": "pin", "reason": "test" });
     env.tool_ok(&jwt, "get_secret", ask).await?;
 

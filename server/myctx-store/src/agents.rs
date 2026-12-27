@@ -190,7 +190,8 @@ pub async fn documents(
                 SELECT jsonb_build_object('id',i.id,'title',i.title,'space',i.space,
                   'archived',i.archived_at IS NOT NULL,'role',context.my_document_access_name(i.id),
                   'has_secret',context.document_has_secret(i.id),
-                  'files',ARRAY(SELECT f.filename FROM vault.files f WHERE f.document_id=i.id AND f.archived_at IS NULL AND NOT f.is_secret ORDER BY f.filename),
+                  'files',ARRAY(SELECT f.filename FROM vault.entries e JOIN vault.file_versions f ON f.entry_id=e.id
+                    WHERE e.document_id=i.id AND e.archived_at IS NULL AND NOT e.is_secret AND f.replaced_at IS NULL ORDER BY f.filename),
                   'circles',ARRAY(SELECT ic.circle FROM context.document_circles ic WHERE ic.document_id=i.id))
                 FROM context.documents i WHERE ($2 OR vault.agent_includes(g.agent_id,i.id))
                   AND ($3='' OR strpos(lower(i.title),lower($3))>0 OR strpos(lower(i.space),lower($3))>0)

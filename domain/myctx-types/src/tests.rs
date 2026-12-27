@@ -54,6 +54,7 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 #[case::user_id(ValidationError::from(UserIdError::NilUuid))]
 #[case::document_uuid(ValidationError::from(DocumentUuidError::NilUuid))]
 #[case::file_uuid(ValidationError::from(FileUuidError::NilUuid))]
+#[case::field_version_uuid(ValidationError::from(FieldVersionUuidError::NilUuid))]
 #[case::upload_uuid(ValidationError::from(UploadUuidError::NilUuid))]
 #[case::source_uuid(ValidationError::from(SourceUuidError::NilUuid))]
 #[case::session_uuid(ValidationError::from(SessionUuidError::NilUuid))]

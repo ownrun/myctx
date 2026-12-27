@@ -2,6 +2,7 @@
 -- context.acting_user_id()/acting_user() Attribution, mcp.* / ingest.* Mutual Isolation & Instant Kill-Switch
 
 BEGIN;
+\ir ../../helpers/files.sql
 
 -- Seed SQL-managed test users, identity & circle as owner/superuser before switching to proxy
 INSERT INTO context.users (username) VALUES ('t_mcp_alice'), ('t_mcp_bob');
@@ -89,22 +90,22 @@ BEGIN
 
   v_blocked := FALSE;
   BEGIN
-    PERFORM count(*) FROM vault.secrets;
+    PERFORM count(*) FROM vault.entries;
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp read vault.secrets without switching role';
+    RAISE EXCEPTION 'FAIL: myctx_mcp read vault.entries without switching role';
   END IF;
 
   v_blocked := FALSE;
   BEGIN
-    PERFORM count(*) FROM vault.files;
+    PERFORM count(*) FROM vault.file_versions;
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp read vault.files without switching role';
+    RAISE EXCEPTION 'FAIL: myctx_mcp read vault.file_versions without switching role';
   END IF;
 
   -- 2. Proxy CAN manage mcp.web_sessions, mcp.auth_transactions, mcp.logout_token_jtis
@@ -495,12 +496,11 @@ BEGIN
     RAISE EXCEPTION 'FAIL: audit actor/reason mismatch: actor=% reason=%', v_app, v_reason;
   END IF;
 
-  -- Two-statement vault.files insert succeeds under switched role
+  -- Two-statement vault.file_versions insert succeeds under switched role
   PERFORM vault.add_blob(
     encode(sha256('dummy'::bytea), 'hex'), 5, 'blob:sha256/' || encode(sha256('dummy'::bytea), 'hex')
   );
-  INSERT INTO vault.files (document_id, filename, description, mime_type, checksum)
-  VALUES (v_document_id, 'scan.pdf', 'Server blob test', 'application/pdf', encode(sha256('dummy'::bytea), 'hex'));
+  PERFORM vault.save_file(v_document_id, 'scan.pdf', 'application/pdf', encode(sha256('dummy'::bytea), 'hex'), p_description => 'Server blob test');
 
   -- 4. Switch to t_mcp_bob: cannot see alice's document, files, or mcp.web_sessions
   RESET ROLE;
@@ -515,7 +515,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: t_mcp_bob saw t_mcp_alice document through proxy';
   END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.active_files WHERE document_id = v_document_id;
+  SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE archived_at IS NULL AND document_id = v_document_id;
   IF v_cnt <> 0 THEN
     RAISE EXCEPTION 'FAIL: t_mcp_bob saw t_mcp_alice file through proxy';
   END IF;
@@ -580,9 +580,9 @@ BEGIN
   IF v_cnt <> 0 THEN
     RAISE EXCEPTION 'FAIL: disabled user could still read context.user_directory';
   END IF;
-  SELECT count(*) INTO v_cnt FROM vault.files WHERE document_id = v_document_id;
+  SELECT count(*) INTO v_cnt FROM vault.file_versions;
   IF v_cnt <> 0 THEN
-    RAISE EXCEPTION 'FAIL: disabled user could still read vault.files under RLS';
+    RAISE EXCEPTION 'FAIL: disabled user could still read vault.file_versions under RLS';
   END IF;
 
 END $$;

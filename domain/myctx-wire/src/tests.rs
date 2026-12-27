@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use myctx_types::{
-    AgentId, CircleName, ConnectionId, DocumentTitle, DocumentUuid, ExternalKey, FileUuid, ImapUid,
-    ImapUidValidity, LinkRelation, PaperlessDocId, SecretFieldId, Sha256Hex, ShortDescription,
-    SpaceName, UserId, Username,
+    AgentId, CircleName, ConnectionId, DocumentTitle, DocumentUuid, ExternalKey, FieldVersionUuid,
+    FileUuid, ImapUid, ImapUidValidity, LinkRelation, PaperlessDocId, SecretFieldId,
+    SecretFieldKey, Sha256Hex, ShortDescription, SpaceName, UserId, Username,
 };
 use uuid::Uuid;
 
@@ -17,8 +17,8 @@ use crate::circles::{
 };
 use crate::content::{
     AgentNameRequest, ApprovalAction, ApprovalDecisionRequest, CreateDocumentLinkRequest,
-    FileStorageKind, MultipartInitRequest, PutSecretRequest, SecretRevealResponse,
-    UpdateContentDocumentRequest, UploadedFileView,
+    FileStorageKind, MultipartInitRequest, PutSecretRequest, RevealedFieldView, SecretFieldInput,
+    SecretRevealResponse, UpdateContentDocumentRequest, UploadedFileView,
 };
 use crate::sources::{EmailImportStatusWire, ImapTlsModeWire, SourcePayload, SyncModeWire};
 use crate::{ApiErrorBody, ApiErrorEnvelope, DeletedResponse, OkResponse};
@@ -47,21 +47,27 @@ fn error_envelope_roundtrips_with_optional_fields() -> TestResult {
 fn secret_and_source_debug_redacts_sensitive_fields() -> TestResult {
     let reveal = SecretRevealResponse {
         document_id: DocumentUuid::now_v7(),
-        space: SpaceName::try_new("personal")?,
-        version: 1,
-        latest_version: 1,
-        is_historical: false,
-        updated_by: "alice".to_string(),
-        updated_at: "2026-01-01T00:00:00Z".parse()?,
-        data: serde_json::json!({ "password": "super-secret-value" }),
+        version_id: None,
+        fields: vec![RevealedFieldView {
+            id: FieldVersionUuid::now_v7(),
+            name: "bank_password".to_string(),
+            value: "super-secret-value".into(),
+            created_by: "alice".to_string(),
+            created_at: "2026-01-01T00:00:00Z".parse()?,
+        }],
     };
     let debug = format!("{reveal:?}");
     assert!(debug.contains("[REDACTED]"));
     assert!(!debug.contains("super-secret-value"));
+    assert!(!debug.contains("bank_password"));
 
     let put = PutSecretRequest {
-        data: serde_json::json!({ "pin": "998877" }),
-        expected_version: Some(1),
+        fields: vec![SecretFieldInput {
+            name: SecretFieldKey::try_new("pin")?,
+            value: "998877".into(),
+            replaces: None,
+        }],
+        remove: Vec::new(),
         reason: None,
     };
     let put_debug = format!("{put:?}");
@@ -913,13 +919,13 @@ fn wire_timestamps_and_dates_roundtrip_and_reject_invalid_values() -> TestResult
     assert!(
         serde_json::from_value::<SecretRevealResponse>(serde_json::json!({
             "document_id": id,
-            "space": "alice",
-            "version": 1,
-            "latest_version": 1,
-            "is_historical": false,
-            "updated_by": "alice",
-            "updated_at": "not-a-timestamp",
-            "data": {}
+            "fields": [{
+                "id": FieldVersionUuid::now_v7(),
+                "name": "pin",
+                "value": "1234",
+                "created_by": "alice",
+                "created_at": "not-a-timestamp"
+            }]
         }))
         .is_err()
     );
@@ -927,18 +933,19 @@ fn wire_timestamps_and_dates_roundtrip_and_reject_invalid_values() -> TestResult
     let ts: Timestamp = "2026-12-20T12:34:56Z".parse()?;
     let reveal = SecretRevealResponse {
         document_id: id,
-        space: SpaceName::try_new("alice")?,
-        version: 1,
-        latest_version: 1,
-        is_historical: false,
-        updated_by: "alice".to_string(),
-        updated_at: ts,
-        data: serde_json::json!({}),
+        version_id: None,
+        fields: vec![RevealedFieldView {
+            id: FieldVersionUuid::now_v7(),
+            name: "pin".to_string(),
+            value: "1234".into(),
+            created_by: "alice".to_string(),
+            created_at: ts,
+        }],
     };
     let encoded = serde_json::to_value(&reveal)?;
-    assert_eq!(encoded["updated_at"], "2026-12-20T12:34:56Z");
+    assert_eq!(encoded["fields"][0]["created_at"], "2026-12-20T12:34:56Z");
     let decoded: SecretRevealResponse = serde_json::from_value(encoded)?;
-    assert_eq!(decoded.updated_at, ts);
+    assert_eq!(decoded, reveal);
     Ok(())
 }
 

@@ -257,7 +257,7 @@ async fn get_api_content_document_file_multipart_status(
 }
 
 /// `POST /api/content/documents/{id}/files/multipart/{upload_id}/complete`:
-/// Finalize the S3 multipart upload and publish the encrypted attachment row into `vault.files`.
+/// Finalize the S3 multipart upload and publish the encrypted attachment row into `vault.file_versions`.
 async fn post_api_content_document_file_multipart_complete(
     State(state): State<Arc<ConsoleState>>,
     Path((raw_id, raw_upload_id)): Path<(String, String)>,
@@ -391,7 +391,7 @@ async fn commit_single_shot_upload(
     // Intentionally do NOT delete `parsed.staged` on `commit_staged_upload` errors:
     // a lost PostgreSQL commit acknowledgement returns through the same error path
     // as a rollback, so eager deletion could destroy live ciphertext referenced by a
-    // committed `vault.files` row. Reference-aware GC reclaims genuinely uncommitted
+    // committed `vault.file_versions` row. Reference-aware GC reclaims genuinely uncommitted
     // blobs (matching `myctx-files/src/routes.rs`).
     let ParsedSingleShotUpload {
         filename,

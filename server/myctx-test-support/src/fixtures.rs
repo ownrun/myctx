@@ -26,7 +26,7 @@ use reqwest::{Client, Method, Response};
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use sqlx::{Executor, PgPool, Postgres, Transaction};
+use sqlx::{Executor, PgConnection, PgPool, Postgres, Transaction};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
@@ -785,6 +785,17 @@ impl<'a> From<&'a BlobPutResult> for VaultBlob<'a> {
     }
 }
 
+pub async fn archive_vault_file_owner(conn: &mut PgConnection, file_id: Uuid) -> Result<()> {
+    sqlx::query(
+        "UPDATE vault.entries SET archived_at = now()
+         WHERE id = (SELECT entry_id FROM vault.file_versions WHERE id = $1)",
+    )
+    .bind(file_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 pub async fn insert_vault_file_owner(
     pool: &PgPool,
     file_id: Uuid,
@@ -805,22 +816,18 @@ pub async fn insert_vault_file_owner(
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "INSERT INTO vault.files (
-           id, document_id, filename, description, mime_type,
-           checksum, archived_at
-         ) VALUES (
-           $1, $2, $3, 'e2e seeded file', $4,
-           $5, CASE WHEN $6 THEN now() ELSE NULL END
-         )",
+        "SELECT vault.save_file($1, $2, $3, $4, p_description => 'e2e seeded file', p_id => $5)",
     )
-    .bind(file_id)
     .bind(document_id)
     .bind(filename)
     .bind(mime_type)
     .bind(blob.checksum)
-    .bind(archived)
+    .bind(file_id)
     .execute(&mut *tx)
     .await?;
+    if archived {
+        archive_vault_file_owner(&mut tx, file_id).await?;
+    }
     tx.commit().await?;
     Ok(())
 }

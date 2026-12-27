@@ -1,13 +1,15 @@
-use myctx_types::{AgentId, ApprovalUuid, ConnectionId, DocumentUuid, FileUuid, SecretFieldId};
+use myctx_types::{
+    AgentId, ApprovalUuid, ConnectionId, DocumentUuid, FieldVersionUuid, FileUuid, SecretFieldId,
+};
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
-use myctx_wire::content::SecretUpsertOutcome;
-use serde_json::json;
+use myctx_wire::content::{RevealedFieldView, SecretUpsertOutcome};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::model::{
     MAX_KEY_CHARS, SecretFieldRow, SecretFieldsError, extract_secret_entries, format_secret_val,
-    granted_agents_by_field, restored_message, saved_message, secret_data_to_rows,
-    validate_secret_rows,
+    granted_agents_by_field, restored_message, saved_message, secret_changes,
+    secret_fields_to_rows,
 };
 
 const AGENT_A: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -58,7 +60,7 @@ fn text_row(id: u64, key: impl Into<String>, value: impl Into<String>) -> Secret
 #[test]
 fn duplicate_secret_keys_report_the_trimmed_name_without_the_value() {
     let rows = [" label ", "label"].map(|key| text_row(0, key, "private contents"));
-    let result = validate_secret_rows(&rows);
+    let result = secret_changes(&rows, &[]);
     assert!(matches!(&result, Err(SecretFieldsError::DuplicateKey(key)) if key == "label"));
     assert!(result.is_err_and(|err| !err.to_string().contains("private contents")));
 }
@@ -76,204 +78,120 @@ fn formats_secret_values_across_json_types() {
     assert_eq!(format_secret_val(&json!({"a": 1})), r#"{"a":1}"#);
 }
 
+/// Fields with the ids 1, 2 and so on.
+fn fields<const N: usize>(values: [(&str, Value); N]) -> anyhow::Result<Vec<RevealedFieldView>> {
+    values
+        .into_iter()
+        .zip(1..)
+        .map(|((name, value), id)| {
+            Ok(RevealedFieldView {
+                id: entry(id)?,
+                name: name.to_string(),
+                value,
+                created_by: "alice".to_string(),
+                created_at: "2026-12-20T00:00:00Z".parse()?,
+            })
+        })
+        .collect()
+}
+
+fn entry(id: u128) -> anyhow::Result<FieldVersionUuid> {
+    Ok(FieldVersionUuid::from_non_nil(Uuid::from_u128(id))?)
+}
+
 #[test]
-fn extracts_secret_entries_for_objects_null_and_scalars() {
-    let obj = json!({
-        "pin": 1234,
-        "note": "  padded  ",
-        "empty": null,
-    });
-    let entries = extract_secret_entries(&obj);
+fn rows_get_new_ids_and_an_empty_secret_gets_a_blank_row() -> anyhow::Result<()> {
+    let shown = fields([("note", json!("  padded  ")), ("pin", json!(1234))])?;
     assert_eq!(
-        entries,
-        vec![
-            ("empty".to_string(), String::new()),
+        extract_secret_entries(&shown),
+        [
             ("note".to_string(), "  padded  ".to_string()),
             ("pin".to_string(), "1234".to_string()),
         ]
     );
-
-    assert!(extract_secret_entries(&serde_json::Value::Null).is_empty());
-    assert!(extract_secret_entries(&json!({})).is_empty());
-    assert_eq!(
-        extract_secret_entries(&json!("single-secret")),
-        vec![("value".to_string(), "single-secret".to_string())]
-    );
-    assert_eq!(
-        extract_secret_entries(&json!(9001)),
-        vec![("value".to_string(), "9001".to_string())]
-    );
-}
-
-#[test]
-fn secret_data_to_rows_assigns_monotonic_ids_and_seeds_blank_row_when_empty() {
     let mut next_id = 10;
-    let rows = secret_data_to_rows(&json!({"b": "two", "a": "one"}), &mut next_id);
-    assert_eq!(next_id, 12);
+    let rows = secret_fields_to_rows(&shown, &mut next_id);
     assert_eq!(
-        rows,
-        vec![
-            SecretFieldRow::from_value(11, "a".to_string(), json!("one")),
-            SecretFieldRow::from_value(12, "b".to_string(), json!("two")),
-        ]
+        rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [11_u64, 12]
     );
-
-    let empty_rows = secret_data_to_rows(&serde_json::Value::Null, &mut next_id);
-    assert_eq!(next_id, 13);
-    assert_eq!(empty_rows, vec![SecretFieldRow::blank(13)]);
-
-    let empty_obj_rows = secret_data_to_rows(&json!({}), &mut next_id);
-    assert_eq!(next_id, 14);
-    assert_eq!(empty_obj_rows.len(), 1);
-    assert_eq!(empty_obj_rows[0], SecretFieldRow::blank(14));
+    assert_eq!(
+        secret_fields_to_rows(&[], &mut next_id),
+        [SecretFieldRow::blank(13)]
+    );
+    Ok(())
 }
 
 #[test]
-fn secret_rows_round_trip_preserves_non_string_types_when_editing_another_field() {
+fn a_save_sends_only_what_changed() -> anyhow::Result<()> {
+    let shown = fields([
+        ("changed", json!("old")),
+        ("deleted", json!("x")),
+        ("reverted", json!(8080)),
+        ("same", json!({"host": "db.example"})),
+        ("port", json!(5432)),
+        (" spaced ", json!("old")),
+    ])?;
+    let ids: Vec<FieldVersionUuid> = shown.iter().map(|field| field.id).collect();
     let mut next_id = 0;
-    let initial = json!({
-        "port": 5432,
-        "ratio": 1.5,
-        "tls": true,
-        "verify_peer": false,
-        "empty": null,
-        "tags": ["prod", "db"],
-        "nested": {"host": "db.example", "retries": 3},
-        "password": "old",
-    });
+    let mut rows = secret_fields_to_rows(&shown, &mut next_id);
+    assert!(matches!(
+        secret_changes(&rows, &ids),
+        Err(SecretFieldsError::NoChange)
+    ));
 
-    let mut rows = secret_data_to_rows(&initial, &mut next_id);
-    if let Some(password_row) = rows.iter_mut().find(|r| r.key == "password") {
-        password_row.value = "new".to_string();
-    }
-
-    let saved = validate_secret_rows(&rows);
-    assert_eq!(
-        saved.ok(),
-        Some(json!({
-            "port": 5432,
-            "ratio": 1.5,
-            "tls": true,
-            "verify_peer": false,
-            "empty": null,
-            "tags": ["prod", "db"],
-            "nested": {"host": "db.example", "retries": 3},
-            "password": "new",
-        }))
-    );
-}
-
-#[test]
-fn secret_rows_preserve_types_on_key_rename_and_stringify_edited_or_added_rows() {
-    let mut next_id = 0;
-    let initial = json!({
-        "port": 5432,
-        "reverted": 8080,
-        "timeout": 30,
-        "tls": true,
-        "still_null": null,
-        "edited_null": null,
-        "nested": {"host": "db.example"},
-        "items": [1, 2],
-    });
-
-    let mut rows = secret_data_to_rows(&initial, &mut next_id);
+    rows.retain(|row| row.key != "deleted");
     rows.iter_mut().for_each(|row| match row.key.as_str() {
-        "port" => row.key = "  db_port  ".to_string(),
+        "changed" | " spaced " => row.value = "  new \n ".to_string(),
         "reverted" => {
             row.value = "8081".to_string();
             row.value = "8080".to_string();
         }
-        "timeout" => row.value = "60".to_string(),
-        "tls" => row.value = "false".to_string(),
-        "edited_null" => row.value = "foo".to_string(),
-        "nested" => row.value = r#"{"host":"alt.example"}"#.to_string(),
-        "items" => row.value = "[1,2,3]".to_string(),
+        "port" => row.key = "  db_port  ".to_string(),
         _ => {}
     });
+    rows.push(text_row(100, "added", "5432"));
+    rows.push(text_row(101, "   ", "ignored value"));
 
-    // Newly added rows have no original typed value and always serialize as strings.
-    let mut added_number = SecretFieldRow::blank(100);
-    added_number.key = "new_port".to_string();
-    added_number.value = "5432".to_string();
-    rows.push(added_number);
-
-    let mut added_bool = SecretFieldRow::blank(101);
-    added_bool.key = "new_flag".to_string();
-    added_bool.value = "true".to_string();
-    rows.push(added_bool);
-
-    let mut added_empty = SecretFieldRow::blank(102);
-    added_empty.key = "new_empty".to_string();
-    rows.push(added_empty);
-
-    let saved = validate_secret_rows(&rows);
+    let changes = secret_changes(&rows, &ids)?;
+    let sent: Vec<_> = changes
+        .fields
+        .iter()
+        .map(|field| (field.name.as_str(), &field.value, field.replaces))
+        .collect();
     assert_eq!(
-        saved.ok(),
-        Some(json!({
-            "db_port": 5432,
-            "reverted": 8080,
-            "timeout": "60",
-            "tls": "false",
-            "still_null": null,
-            "edited_null": "foo",
-            "nested": r#"{"host":"alt.example"}"#,
-            "items": "[1,2,3]",
-            "new_port": "5432",
-            "new_flag": "true",
-            "new_empty": "",
-        }))
+        sent,
+        [
+            ("changed", &json!("  new \n "), Some(entry(1)?)),
+            // A new name is a new field. Its value keeps the type.
+            ("db_port", &json!(5432), None),
+            (" spaced ", &json!("  new \n "), Some(entry(6)?)),
+            ("added", &json!("5432"), None),
+        ]
     );
+    assert_eq!(changes.remove, [entry(2)?, entry(5)?]);
+    Ok(())
 }
 
 #[test]
-fn secret_data_to_rows_preserves_scalar_root_type() {
-    let mut next_id = 0;
-    let rows = secret_data_to_rows(&json!(9001), &mut next_id);
-    assert_eq!(
-        validate_secret_rows(&rows).ok(),
-        Some(json!({"value": 9001}))
-    );
-}
-
-#[test]
-fn validate_secret_rows_skips_blank_keys_and_preserves_value_whitespace() {
-    let rows = [
-        text_row(1, "   ", "ignored value"),
-        text_row(2, "  wifi_pass  ", "  leading and trailing \n "),
-        SecretFieldRow::blank(3),
-    ];
-    let parsed = validate_secret_rows(&rows);
-    assert!(parsed.is_ok());
-    assert_eq!(
-        parsed.ok(),
-        Some(json!({ "wifi_pass": "  leading and trailing \n " }))
-    );
-}
-
-#[test]
-fn validate_secret_rows_enforces_empty_key_length_and_field_count_limits() {
+fn the_last_field_can_be_removed() -> anyhow::Result<()> {
+    let changes = secret_changes(&[SecretFieldRow::blank(1)], &[entry(1)?])?;
+    assert!(changes.fields.is_empty());
+    assert_eq!(changes.remove, [entry(1)?]);
     assert!(matches!(
-        validate_secret_rows(&[]),
-        Err(SecretFieldsError::Empty)
+        secret_changes(&[SecretFieldRow::blank(1)], &[]),
+        Err(SecretFieldsError::NoChange)
     ));
-    let only_blank = [text_row(1, " \t ", "orphan")];
-    assert!(matches!(
-        validate_secret_rows(&only_blank),
-        Err(SecretFieldsError::Empty)
-    ));
+    Ok(())
+}
 
-    let exact_max_key = [text_row(
-        1,
-        format!(" {} ", "k".repeat(MAX_KEY_CHARS)),
-        "ok",
-    )];
-    assert!(validate_secret_rows(&exact_max_key).is_ok());
-
-    let too_long_key = [text_row(1, "k".repeat(MAX_KEY_CHARS + 1), "nope")];
+#[test]
+fn names_are_limited() {
+    let named = |length| [text_row(1, format!(" {} ", "k".repeat(length)), "ok")];
+    assert!(secret_changes(&named(MAX_KEY_CHARS), &[]).is_ok());
     assert!(matches!(
-        validate_secret_rows(&too_long_key),
-        Err(SecretFieldsError::KeyTooLong)
+        secret_changes(&named(MAX_KEY_CHARS + 1), &[]),
+        Err(SecretFieldsError::Name(_))
     ));
 }
 
@@ -344,21 +262,18 @@ fn granted_agents_by_field_filters_fallbacks_and_deduplicates() -> anyhow::Resul
 }
 
 #[test]
-fn messages_say_whether_a_save_made_a_new_version() {
+fn messages_say_whether_a_save_changed_anything() {
     use SecretUpsertOutcome::{Created, Unchanged, Updated};
 
-    assert_eq!(saved_message(Created, 1), "Added vault secret (v1).");
-    assert_eq!(saved_message(Updated, 2), "Saved vault secret (v2).");
+    assert_eq!(saved_message(Created), "Added vault secret.");
+    assert_eq!(saved_message(Updated), "Saved vault secret.");
+    assert_eq!(saved_message(Unchanged), "Nothing changed.");
     assert_eq!(
-        saved_message(Unchanged, 2),
-        "Nothing changed. The vault secret is still v2."
+        restored_message(Updated, "pin"),
+        "Restored an earlier value of \"pin\"."
     );
     assert_eq!(
-        restored_message(Updated, 1, 3),
-        "Restored vault secret from v1 as v3."
-    );
-    assert_eq!(
-        restored_message(Unchanged, 1, 2),
-        "Nothing changed. v2 already has the values of v1."
+        restored_message(Unchanged, "pin"),
+        "Nothing changed. \"pin\" already has this value."
     );
 }

@@ -116,7 +116,6 @@ pub struct ActiveFileMeta {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VaultSecretPrivileges {
     pub can_select_secrets: bool,
-    pub can_select_versions: bool,
     pub can_write_secrets: bool,
 }
 
@@ -230,24 +229,19 @@ pub async fn require_vault_read(
     Ok(())
 }
 
-/// Check `vault.secrets` / `vault.secret_versions` table privileges AND Console access.
+/// Check the table privileges on secret fields AND Console access.
 pub async fn vault_secret_privileges(
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<VaultSecretPrivileges, AppError> {
     let row = sqlx::query(
         "SELECT
            (
-             pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT')
+             pg_catalog.has_table_privilege(current_user, 'vault.field_versions', 'SELECT')
              AND context.has_scope('console:full')
            ) AS can_select_secrets,
            (
-             pg_catalog.has_table_privilege(current_user, 'vault.secret_versions', 'SELECT')
-             AND context.has_scope('console:full')
-           ) AS can_select_versions,
-           (
-             pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'SELECT')
-             AND pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'INSERT')
-             AND pg_catalog.has_table_privilege(current_user, 'vault.secrets', 'UPDATE')
+             pg_catalog.has_table_privilege(current_user, 'vault.field_versions', 'SELECT')
+             AND pg_catalog.has_table_privilege(current_user, 'vault.field_versions', 'INSERT')
              AND context.has_scope('console:full')
            ) AS can_write_secrets",
     )
@@ -257,14 +251,13 @@ pub async fn vault_secret_privileges(
 
     Ok(VaultSecretPrivileges {
         can_select_secrets: row.get("can_select_secrets"),
-        can_select_versions: row.get("can_select_versions"),
         can_write_secrets: row.get("can_write_secrets"),
     })
 }
 
 /// Existence-only check for an attached vault secret via `context.document_has_secret(uuid)`.
 /// Works for any caller with read access to the document even without `vault:read` scope,
-/// and never touches `vault.secrets.data`.
+/// and never touches a value.
 pub async fn check_document_has_secret(
     tx: &mut Transaction<'_, Postgres>,
     document_id: DocumentUuid,
@@ -369,7 +362,7 @@ pub async fn load_my_circles(
         .collect()
 }
 
-/// Load direct member and circle ACL rows for a document (strictly omits `from_secret_version`).
+/// Load direct member and circle ACL rows for a document.
 pub async fn load_document_acl_rows(
     tx: &mut Transaction<'_, Postgres>,
     document_id: DocumentUuid,
@@ -446,7 +439,7 @@ fn map_raw_file_row(r: &sqlx::postgres::PgRow) -> Result<RawFileRow, AppError> {
         mime_type: r.get("mime_type"),
         external_uri: r.get("external_uri"),
         size_bytes: r.get("size_bytes"),
-        checksum: r.get("checksum"),
+        checksum: r.get::<Option<String>, _>("checksum").unwrap_or_default(),
         created_by: r.get("created_by"),
         created_at: r.timestamp("created_at"),
     })
@@ -533,15 +526,16 @@ impl FileSearch {
 // A listing never needs to know where the contents are.
 macro_rules! active_files_sql {
     ($sql:literal $(,)?) => {
-        active_files_sql!("archived_at IS NULL", $sql)
+        active_files_sql!("f.replaced_at IS NULL", $sql)
     };
     ($filter:literal, $sql:literal $(,)?) => {
         concat!(
             "WITH active_files AS (
-                SELECT id, document_id, revision, filename, description, mime_type, external_uri,
-                       size_bytes, checksum,
-                       context.person_name(created_by) AS created_by, created_at, is_secret
-                  FROM vault.files WHERE ",
+                SELECT f.id, e.document_id, f.revision, f.filename, f.description, f.mime_type, f.external_uri,
+                       f.size_bytes, f.checksum,
+                       context.person_name(f.created_by) AS created_by, f.created_at, e.is_secret
+                  FROM vault.entries e JOIN vault.file_versions f ON f.entry_id = e.id
+                 WHERE e.archived_at IS NULL AND ",
             $filter,
             ") ",
             $sql
@@ -671,10 +665,10 @@ pub async fn file_history(
         return Ok(Vec::new());
     }
     let rows = sqlx::query(active_files_sql!(
-        "superseded AND context.has_scope('console:full')
-         AND coalesce(attachment_id,id) = (
-             SELECT coalesce(h.attachment_id,h.id) FROM vault.files h
-             WHERE h.id=$1 AND h.archived_at IS NULL
+        "f.replaced_at IS NOT NULL AND context.has_scope('console:full')
+         AND f.entry_id = (
+             SELECT h.entry_id FROM vault.file_versions h
+             WHERE h.id=$1 AND h.replaced_at IS NULL
          )",
         "SELECT * FROM active_files
          WHERE ($2::uuid IS NULL OR id=$2) AND ($3::integer IS NULL OR revision<$3)
@@ -690,8 +684,7 @@ pub async fn file_history(
     rows.iter().map(map_raw_file_row).collect()
 }
 
-/// Copy a visible older version, retiring exactly the head the user reviewed.
-/// An inaccessible version or failed quota charge rolls back the retirement.
+/// Copy a visible older version, replacing exactly the version the user reviewed.
 pub async fn restore_file_revision(
     tx: &mut Transaction<'_, Postgres>,
     current: FileUuid,
@@ -700,8 +693,9 @@ pub async fn restore_file_revision(
     let conflict =
         || AppError::Conflict("File changed or version unavailable. Refresh and retry.".into());
     let document: DocumentUuid = sqlx::query(
-        "SELECT document_id FROM vault.files WHERE id=$1 AND archived_at IS NULL
-           AND context.has_scope('console:full') AND context.my_document_access(document_id)>=2",
+        "SELECT e.document_id FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id
+          WHERE f.id=$1 AND f.replaced_at IS NULL AND e.archived_at IS NULL
+            AND context.has_scope('console:full') AND context.my_document_access(e.document_id)>=2",
     )
     .bind(current.as_uuid())
     .fetch_optional(&mut **tx)
@@ -710,28 +704,15 @@ pub async fn restore_file_revision(
     .ok_or_else(conflict)?
     .entity_uuid("document_id")?;
     lock_active_document_for_share(tx, document, "Restore the document first.").await?;
-    let root: FileUuid = sqlx::query(
-        "UPDATE vault.files SET archived_at=now(), superseded=true
-          WHERE id=$1 AND archived_at IS NULL RETURNING coalesce(attachment_id,id) AS root_id",
-    )
-    .bind(current.as_uuid())
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?
-    .ok_or_else(conflict)?
-    .entity_uuid("root_id")?;
     sqlx::query(
-        "INSERT INTO vault.files (attachment_id,document_id,filename,description,mime_type,
-                                  external_uri,checksum)
-         SELECT $1,document_id,filename,description,mime_type,external_uri,checksum
-           FROM vault.files WHERE id=$2 AND id<>$3 AND superseded
-             AND coalesce(attachment_id,id)=$1 AND document_id=$4
-         RETURNING id",
+        "SELECT vault.save_file($1, old.filename, old.mime_type, old.checksum, false, old.description,
+                                old.external_uri, p_replaces => new.id) AS id
+           FROM vault.file_versions old JOIN vault.file_versions new USING (entry_id)
+          WHERE old.id=$2 AND old.replaced_at IS NOT NULL AND new.id=$3",
     )
-    .bind(root.as_uuid())
+    .bind(document.as_uuid())
     .bind(source.as_uuid())
     .bind(current.as_uuid())
-    .bind(document.as_uuid())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?

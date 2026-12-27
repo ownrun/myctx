@@ -1,15 +1,12 @@
 use std::io::Cursor;
 
 use jiff::Timestamp;
-use myctx_core::RowEntityUuid as _;
 use myctx_core::db::add_blob;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_types::{
-    BlobPutResult, ExternalKey, FileUuid, IMPORTED_OCR_VERSION, PaperlessDocId, SourceUuid,
-    SpaceName,
+    BlobPutResult, ExternalKey, IMPORTED_OCR_VERSION, PaperlessDocId, SourceUuid, SpaceName,
 };
-use sqlx::Row as _;
 
 use super::feed::{classify_email_status, resolve_email_statuses, truncate_preview_body};
 use super::import::{
@@ -112,7 +109,7 @@ impl SourceSyncEngine {
     }
 
     /// Import a single Paperless-ngx document into `context.documents` under `SET LOCAL ROLE <auth.db_role>`,
-    /// attaching a `vault.files` row (`external_uri = "paperless:doc/<id>"`, plus optional inline PDF
+    /// attaching a `vault.file_versions` row (`external_uri = "paperless:doc/<id>"`, plus optional inline PDF
     /// bytes when `save_pdf == true`), optional `context.document_links` link, and auto-clearing any
     /// dismissed triage row in `ingest.email_triage`.
     pub async fn import_paperless_document(
@@ -369,41 +366,36 @@ async fn insert_on_demand_paperless_in_tx(
         } else {
             "Paperless-ngx document reference"
         };
-        let inserted = sqlx::query(
-            "INSERT INTO vault.files (document_id, filename, description, mime_type, external_uri, checksum)
-             VALUES ($1, $2, $3, $4, $5, $6)
-             ON CONFLICT (document_id, external_uri)
-               WHERE external_uri IS NOT NULL AND archived_at IS NULL
-             DO NOTHING RETURNING id, checksum",
+        let checksum = payload.pdf.as_ref().map(|pdf| pdf.sha256_hex.as_str());
+        let file: sqlx::types::Uuid = sqlx::query_scalar(
+            "SELECT vault.save_file($1, $2, 'application/pdf', $3, p_description => $4, p_external_uri => $5)",
         )
         .bind(document_id.as_uuid())
         .bind(&payload.filename)
+        .bind(checksum)
         .bind(description)
-        .bind("application/pdf")
         .bind(&payload.external_uri)
-        .bind(payload.pdf.as_ref().map_or("", |pdf| pdf.sha256_hex.as_str()))
-        .fetch_optional(&mut **tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
-        if let Some(row) = inserted {
-            let file: FileUuid = row.entity_uuid("id")?;
-            let checksum: String = row.try_get("checksum").map_err(AppError::from_sqlx)?;
-            if !payload.ocr.is_empty() {
-                sqlx::query(
-                    "INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-                             VALUES ($1,$2,$3,1,$4)",
-                )
-                .bind(file.as_uuid())
-                .bind(checksum)
-                .bind(IMPORTED_OCR_VERSION)
-                .bind(payload.ocr)
-                .execute(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-            }
-            attachments_saved = 1;
-            pdf_saved = payload.pdf.is_some();
+        // Page text belongs to stored contents, and a reference has none.
+        if let Some(checksum) = checksum
+            && !payload.ocr.is_empty()
+        {
+            sqlx::query(
+                "INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+                 VALUES ($1,$2,$3,1,$4)",
+            )
+            .bind(file)
+            .bind(checksum)
+            .bind(IMPORTED_OCR_VERSION)
+            .bind(payload.ocr)
+            .execute(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
         }
+        attachments_saved = 1;
+        pdf_saved = payload.pdf.is_some();
     }
 
     let link_added = if let Some(ref link) = payload.link {

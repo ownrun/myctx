@@ -66,6 +66,16 @@ CREATE DOMAIN context.mime_type AS text
 CHECK (char_length(value) <= 128)
 CHECK (value ~ '^[a-z0-9][a-z0-9.+_-]*/[a-z0-9][a-z0-9.+_-]*$');
 
+-- The server encrypts each field before it saves it: v1:<key ID>:<nonce and ciphertext>. The rule
+-- only keeps plain text out. The size of all fields of a document is limited when they are saved.
+CREATE DOMAIN context.encrypted_value AS text
+CHECK (value LIKE 'v1:%')
+CHECK (value !~ '[^A-Za-z0-9_:-]')
+CHECK (char_length(value) >= 21);
+
+-- vault.entries says which kinds there are, together with the rule for the name of each.
+CREATE DOMAIN context.entry_kind AS text;
+
 -- Closed lists.
 CREATE DOMAIN context.acl_role AS text CHECK (value IN ('read', 'write', 'owner'));
 CREATE DOMAIN context.circle_access AS text CHECK (value IN ('read', 'write'));

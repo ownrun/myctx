@@ -149,11 +149,6 @@ enum DbCommand {
     /// Print the SQL that an administrator runs to prepare an empty database
     #[command(alias = "roles-sql")]
     SetupSql,
-    /// Encrypt secret values saved by versions without encryption (must run as DB owner `context`)
-    ///
-    /// Stop the server and back up the database and the key first. Supply the key through
-    /// MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY.
-    EncryptSecrets(DatabaseUrlArg),
     /// Show applied and pending sqlx migrations
     Status(DatabaseUrlArg),
     /// Check database setup and exit nonzero on missing roles, missing users table or identity issues
@@ -170,9 +165,6 @@ impl DbCommand {
             }
             Self::Migrate(arg) => {
                 with_owner_pool(arg.database_url.as_deref(), database::cmd_migrate).await
-            }
-            Self::EncryptSecrets(arg) => {
-                with_owner_pool(arg.database_url.as_deref(), database::cmd_encrypt_secrets).await
             }
             Self::Status(arg) => {
                 with_owner_pool(arg.database_url.as_deref(), database::cmd_status).await
@@ -500,7 +492,7 @@ struct UpsertSourceArgs {
     /// Sync mode: `manual` (default - on-demand search/read/import only) or `auto`
     #[arg(long, default_value = "manual")]
     sync_mode: String,
-    /// Whether to save safe PDF & image attachments into `vault.files`
+    /// Whether to save safe PDF & image attachments into `vault.file_versions`
     #[arg(long, default_value_t = true, action = ArgAction::Set)]
     save_attachments: bool,
     /// Skip the pre-save live IMAP connectivity & login test

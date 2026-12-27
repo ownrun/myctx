@@ -53,7 +53,7 @@ pub fn format_paperless_external_key(source_id: SourceUuid, doc_id: PaperlessDoc
     format!("paperless:{}:{doc_id}", source_id.as_uuid().simple())
 }
 
-/// Format the canonical Paperless `vault.files.external_uri`: `paperless:doc/<doc_id>`.
+/// Format the canonical Paperless `vault.file_versions.external_uri`: `paperless:doc/<doc_id>`.
 pub fn format_paperless_external_uri(doc_id: PaperlessDocId) -> String {
     format!("paperless:doc/{doc_id}")
 }

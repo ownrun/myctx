@@ -15,7 +15,7 @@ a protected attachment again as an ordinary file
 ## 2. Decision
 
 `vault.blobs` has one row for each SHA-256 checksum, with the size and the place of
-the contents. A file in `vault.files` points to it by checksum.
+the contents. A version in `vault.file_versions` points to it by checksum.
 
 - **A file is still a person's own record.** Name, description, protection, versions
   and access belong to the file. Changing one file never changes another.

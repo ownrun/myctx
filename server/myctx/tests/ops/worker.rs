@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_database_tests::isolated;
-use sqlx::PgPool;
+use sqlx::{Executor as _, PgPool};
 use tokio::process::Command;
 
 async fn wait_for(what: &str, mut done: impl AsyncFnMut() -> Result<bool>) -> Result<()> {
@@ -211,9 +211,11 @@ async fn the_worker_saves_the_text_of_files_in_the_storage_folder() -> Result<()
              ), blob AS (
                INSERT INTO vault.blobs (sha256, size_bytes, uri)
                VALUES ($1, octet_length($2), $3) RETURNING sha256
+             ), entry AS (
+               INSERT INTO vault.entries (document_id, kind) SELECT id, 'file' FROM document RETURNING id
              )
-             INSERT INTO vault.files (document_id, filename, mime_type, checksum)
-             SELECT id, 'poles.txt', 'text/plain', sha256 FROM document, blob",
+             INSERT INTO vault.file_versions (entry_id, revision, filename, mime_type, checksum)
+             SELECT id, 1, 'poles.txt', 'text/plain', sha256 FROM entry, blob",
         )
         .bind(stored.sha256_hex.as_str())
         .bind(contents)
@@ -236,7 +238,38 @@ async fn the_worker_saves_the_text_of_files_in_the_storage_folder() -> Result<()
                 .await
             },
         )
-        .await
+        .await?;
+
+        // Someone removes the file while the worker reads it. Its text must not stay.
+        db.admin.execute("DELETE FROM vault.file_pages").await?;
+        let mut removing = db.admin.begin().await?;
+        removing
+            .execute("UPDATE vault.entries SET archived_at = now()")
+            .await?;
+        while_running(
+            dir.path(),
+            &url,
+            &["worker"],
+            "myctx worker started",
+            async |_log| {
+                wait_for("the worker to wait for the removal", async || {
+                    let waits = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT FROM pg_stat_activity
+                         WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
+                    );
+                    Ok(waits.fetch_one(&db.admin).await?)
+                })
+                .await?;
+                Ok(removing.commit().await?)
+            },
+        )
+        .await?;
+        // The worker has stopped, so its last write is done.
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM vault.file_pages")
+            .fetch_one(&db.admin)
+            .await?;
+        assert_eq!(left, 0, "the text of a removed file stayed");
+        Ok(())
     })
     .await
 }

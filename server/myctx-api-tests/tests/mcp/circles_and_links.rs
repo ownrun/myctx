@@ -429,10 +429,10 @@ pub async fn circles_and_acls(
     let owner = env.alice_web().await?;
     let reader = env.bob_web().await?;
     owner
-        .put_secret(&acl_document_id, 0, json!({"code":"PRE-SHARE-V1"}))
+        .put_secret(&acl_document_id, json!({"code":"PRE-SHARE-V1"}))
         .await?;
     owner
-        .put_secret(&acl_document_id, 1, json!({"code":"CURRENT-V2"}))
+        .put_secret(&acl_document_id, json!({"code":"CURRENT-V2"}))
         .await?;
 
     let boundary = "----lc-e2e-boundary";
@@ -534,17 +534,17 @@ pub async fn circles_and_acls(
         "CURRENT-V2"
     );
     let secret_path = format!("/api/content/documents/{acl_document_id}/secret");
+    // The value from before the share stays hidden.
+    let before = owner.get_json(&format!("{secret_path}/versions")).await?;
+    let old = json!({ "version_id": before[1]["id"] });
+    let reveal = format!("{secret_path}/reveal");
     reader
-        .post_status(
-            &format!("{secret_path}/reveal"),
-            json!({"version":1}),
-            StatusCode::NOT_FOUND,
-        )
+        .post_status(&reveal, old, StatusCode::NOT_FOUND)
         .await?;
 
     let bob_sec_read_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::bigint FROM context.audit_log
-         WHERE table_name = 'vault.secrets' AND action = 'READ'
+         WHERE table_name = 'vault.entries' AND action = 'READ'
            AND document_id = $1 AND changed_by = context.resolve_user_id($2)",
     )
     .bind(acl_document_uuid)
@@ -557,8 +557,12 @@ pub async fn circles_and_acls(
     );
 
     owner
-        .put_secret(&acl_document_id, 2, json!({"code":"POST-SHARE-V3"}))
+        .put_secret(&acl_document_id, json!({"code":"POST-SHARE-V3"}))
         .await?;
+    // The value that was current at the time of the share does not.
+    let shared = json!({ "version_id": before[0]["id"] });
+    let revealed = reader.post_json(&reveal, shared, StatusCode::OK).await?;
+    assert_eq!(revealed["fields"][0]["value"], "CURRENT-V2");
     let pending = env.tool_ok(bob_jwt, "get_secret", args.clone()).await?;
     reader.decide_secret(&pending, "always").await?;
     assert_eq!(
@@ -586,7 +590,7 @@ pub async fn circles_and_acls(
     reader
         .put_status(
             &secret_path,
-            json!({"expected_version":3,"data":{"code":"blocked"}}),
+            json!({"fields":[{"name":"code","value":"blocked"}]}),
             StatusCode::FORBIDDEN,
         )
         .await?;
@@ -1144,14 +1148,11 @@ pub async fn mcp_uploads(
     assert!(!active_names.contains(&"scan-v1.pdf"));
 
     let v1_archived: bool =
-        sqlx::query_scalar("SELECT archived_at IS NOT NULL FROM vault.files WHERE id = $1")
+        sqlx::query_scalar("SELECT replaced_at IS NOT NULL FROM vault.file_versions WHERE id = $1")
             .bind(pdf_v1_uuid)
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
-    assert!(
-        v1_archived,
-        "replaced file must be soft-archived in vault.files"
-    );
+    assert!(v1_archived, "the earlier version must stay and end");
 
     let pdf_v2_dl = env.download_raw(alice_jwt, pdf_v2_uuid).await?;
     assert_eq!(pdf_v2_dl.status(), StatusCode::OK);

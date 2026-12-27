@@ -195,7 +195,7 @@ flowchart LR
 
 - `context` owns the tables, so the row rules do not apply to it. The same is true inside the functions it owns. Those functions must check access themselves.
 - Files and secrets need their own scopes. Without them `myctx_user` finds none. [A test](../database/sql/rules/01_access.tests/notes_only.sql) checks every table and function of the `vault` schema.
-- No server role can delete documents, circles, files or a document's set of secret fields. Documents, circles and files can be archived. A writer can remove single secret fields in the console, but not the last one. Earlier values stay in the history.
+- No server role can delete documents, circles, files or secret fields. Documents, circles and files can be archived. Removing a secret field in the console archives it too. Its values stay in the history and can be restored.
 - A transaction without a person or without scopes finds no documents, circles, files, secrets or sources and cannot write. A few helper functions still answer, for example whether a username exists.
 - A transaction with scopes must also have an assistant ID, the console scope or the label for [background work](#73-work-without-a-request). Otherwise PostgreSQL stops it with an error when it reads or changes a record or source. Registering an assistant at sign-in is the exception, because that creates its ID.
 - At startup the server checks the roles and rights in the database and refuses to run if they are wrong. `myctx db check` does [the same check](../database/sql/check.sql). The server also [tries](../server/myctx/src/self_check.rs) to read and write without a person.
@@ -353,7 +353,7 @@ A link gives no access. Reading one needs `read` on both documents. Adding, chan
 
 ### 4.8 History
 
-A person sees versions of documents and secret fields written since they got access. For files they also see the version that was current at that moment. This applies to every role, so an owner added later does not see older versions either. Row rules enforce it.
+A person sees versions of documents written since they got access. For files and secret fields they also see the version that was current at that moment. This applies to every role, so an owner added later does not see older versions either. Row rules enforce it.
 
 - [What new members can see](sharing.md#what-new-members-can-see) explains when access starts. Removing a share and adding it again restarts its date.
 - When a document moves into a circle, the entry for the move does not show what the document said before. When it moves from a circle to a personal space, the version made by the move is missing from the history, also for owners.
@@ -382,9 +382,9 @@ Files and secrets use the role on their document. A smaller audience needs a sep
 | Archive or restore one file | `write` | Assistant | `context:write` + `vault:write` | Row rule. `context:write` by server |
 | Open an earlier version | `read` | Console | Not for assistants | Row rule for the date. Console-only by server |
 | Restore an earlier version | `write` | Console | Not for assistants | Row rule. Console-only by server |
-| Change the contents of a file | Nobody. A replacement is a new file | - | - | Trigger |
+| Change the contents of a file | Nobody. A replacement is a new version | - | - | No right in the database |
 | Find or read stored contents without a file | Nobody. Uploading the same contents does not show that someone else has them | - | - | Row rule. The upload by server |
-| Change an earlier version | Nobody. When the current file is made secret or unprotected, its earlier versions follow | - | - | Trigger |
+| Change an earlier version | Nobody. When the current file is made secret or unprotected, its earlier versions follow | - | - | No right in the database |
 
 ### 5.2 Secret files and fields
 
@@ -396,7 +396,8 @@ An assistant's scopes never open a secret. It needs an approval, described below
 | Upload a new secret file, or replace one | `write` | Console | Row rule |
 | Mark a file secret or remove protection, on an active document | `owner` | Console | Trigger |
 | See the current fields | `read` | Console | Row rule |
-| Change fields | `write` | Console | Row rule |
+| Add, change or remove fields, or restore an earlier value | `write` | Console | Row rule |
+| Change an earlier version | Nobody. A change is a new version | - | No right in the database |
 | See earlier values, from the start of your access | `read` | Console | Row rule |
 | Read one field or secret file with an approval | `read` | Assistant | Function |
 | See [who read the secrets](#audit-logs), from the start of your access | `owner` | Console | Function |
@@ -418,7 +419,7 @@ Do not put sensitive information in names.
 
 Without [a key](operations/secrets.md#enable-secrets), the server refuses to show, change or hand out the value of a secret field. Names of saved fields stay visible as above. Secret files, their approvals and the list of assistants work without a key. Only the server checks this.
 
-The server encrypts secret values before it stores them, and PostgreSQL refuses a value that is not encrypted. [What is encrypted](operations/secrets.md#what-is-encrypted) lists what stays readable in the database.
+The server encrypts secret values before it stores them, and PostgreSQL refuses a value without the form of an encrypted one. [What is encrypted](operations/secrets.md#what-is-encrypted) lists what stays readable in the database.
 
 ### 5.3 Approvals
 
@@ -523,7 +524,7 @@ Every tool also needs the person's role from the tables above.
 | `import_source_document` | `sources:write` + `context:write`. Without `vault:write` the attachments are left out |
 | `manage_source` | `sources:write`. To sync or turn on automatic sync, also `context:write`, and `vault:write` if the source saves attachments |
 
-Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: `get_secret` and the source tools are hidden only when the server has them turned off.
+Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the source tools are hidden only when the server has them turned off.
 
 ### 6.4 Where the console and assistants differ
 
@@ -581,7 +582,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 | Work | Acts as | Scopes | Limited by |
 | --- | --- | --- | --- |
 | Mail sync | The source's owner | Read and write for `context`, `vault` and `sources` | Own personal space only, by server. Row rules limit it to the owner's sources. Function checks that the source is unchanged |
-| Reading text out of files | Each enabled person | `console:full` if secrets are allowed. Otherwise `context:read`, `vault:read` and `vault:write` | Row rule: files on active documents they can edit |
+| Reading text out of files | Each enabled person | `console:full` | Row rule: files on active documents they can edit |
 | Indexing documents for semantic search | An enrolled person who can edit the document | `context:read` and `context:write` | Function and row rule |
 | Indexing files and names | The same | `console:full` | Function and row rule. Only the server leaves out secret files and names |
 | Cleaning up old sessions, links and uploads | No one: runs as the server login | - | Expired or stale entries |
@@ -602,7 +603,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 | Database administrator (`postgres`) | Setting up the database. `myctx` commands for the database owner refuse it | No |
 | Database owner (`context`) | Migrations, accounts, invites, sign-ins, merging, assigning owners, enrolment and blob maintenance | No |
 | Server login and the key for source passwords | `sync-sources` and `upsert-source`: syncing, creating or changing the mail sources of any enabled person | Yes, as the owner of the source |
-| Database owner and the key for secrets | `db encrypt-secrets`, and decrypting every secret value | No |
+| Database owner and the key for secrets | Decrypting every secret value | No |
 | Encryption keys and the blob store | Creating keys and decrypting any file in an encrypted store, without the database. Moving stored files to a new key also needs the database owner | No database involved |
 
 Assigning an owner adds one. It does not remove the previous owner. See `myctx --help` for the commands.
@@ -619,7 +620,7 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 
 - Server roles cannot change or delete entries in any of the three. The database owner can.
 - The document **History** view shows document versions only. No screen shows the other entries in `context.audit_log`, such as shares, circles, links between documents and files.
-- Reading a secret field in the console is recorded in `context.audit_log`. An approved field read is recorded there and in the person's own log. An approved file download is recorded only in the person's own log. Opening a secret file in the console, or any ordinary file, is not recorded in the database.
+- Reading a secret field or opening a secret file in the console is recorded in `context.audit_log`. A viewer loads one file with many requests, so opening the same file again within 10 minutes is not recorded again. An approved field read is recorded there and in the person's own log. An approved file download is recorded only in the person's own log. Opening an ordinary file is not recorded in the database.
 - A document's owners see the latest reads of its secrets under **Vault secret**: who, which field or file, when, and whether it was the console or an assistant, by its default name. A function reads the other person's log for this. The name that person gave the assistant stays private. An assistant that the person has forgotten appears without a name.
 - If writing a sign-in entry fails, the sign-in still goes ahead.
 - Each person who becomes a joint owner has an entry. The creator's own share and the link to the home circle do not.
@@ -628,7 +629,7 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 
 ### 8.1 Who can read context.audit_log
 
-Row rules decide this. Only document versions and, for owners, reads of secret fields are shown anywhere today.
+Row rules decide this. Only document versions and, for owners, reads of secret fields and files are shown anywhere today.
 
 | Entry | Who | From when |
 | --- | --- | --- |
@@ -638,6 +639,7 @@ Row rules decide this. Only document versions and, for owners, reads of secret f
 | Circles and their members | Members, with `context:read` | All |
 | Files | Readers, with `vault:read`. Secret files only in the console | Since access started |
 | Secret fields | Readers, only in the console | Since access started |
+| Reads of secrets | Owners, and each person their own, only in the console | Since access started |
 | Accounts, invites and sign-ins | The person, only in the console | All |
 
 <a name="checked-only-by-the-server"></a>

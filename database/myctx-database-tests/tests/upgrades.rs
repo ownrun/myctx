@@ -164,7 +164,7 @@ async fn migrator_and_revert() -> Result<()> {
             .execute(
                 "CREATE ROLE myctx_vault;
                  GRANT USAGE ON SCHEMA vault TO myctx_vault;
-                 GRANT SELECT, INSERT ON vault.files TO myctx_vault;
+                 GRANT SELECT, INSERT ON vault.entries TO myctx_vault;
                  GRANT EXECUTE ON FUNCTION vault.forget_agent(text) TO myctx_vault;
                  COMMENT ON SCHEMA context IS 'other rules'",
             )
@@ -301,13 +301,13 @@ const EMBEDDINGS: &str = "
     INSERT INTO context.users(username) VALUES ('ana');
     INSERT INTO context.documents(space,title) VALUES ('ana','Plan');
     INSERT INTO vault.blobs(sha256,size_bytes,data) VALUES (encode(sha256('text'),'hex'),4,'text');
-    INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-      SELECT id,'plan.txt','text/plain',encode(sha256('text'),'hex') FROM context.documents;
+    SELECT vault.save_file(id,'plan.txt','text/plain',encode(sha256('text'),'hex')) FROM context.documents;
     INSERT INTO context.document_embeddings(document_id,model,chunk_no,start_char,end_char,embedding)
       SELECT id,'compatible/v1/3/upgrade',0,0,5,ARRAY[0.25,-1,2]::real[] FROM context.documents;
     INSERT INTO context.target_embeddings
       (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
-      SELECT document_id,'compatible/v1/2/upgrade',id,filename,0,0,0,0,0,ARRAY[-0.5,3]::real[] FROM vault.files";
+      SELECT e.document_id,'compatible/v1/2/upgrade',f.id,f.filename,0,0,0,0,0,ARRAY[-0.5,3]::real[]
+      FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id";
 
 // Before, every file had its own copy: in the database, in a local folder or in an encrypted store.
 #[tokio::test]
@@ -346,8 +346,8 @@ async fn files_with_the_same_contents_share_them_after_an_upgrade() -> Result<()
         type File = (String, String, Option<String>, Option<i64>, Option<String>, Option<Vec<u8>>);
         let files: Vec<File> = sqlx::query_as(
             "SELECT d.title, f.filename, f.external_uri, f.size_bytes, b.uri, b.data
-             FROM vault.files f JOIN context.documents d ON d.id = f.document_id
-             LEFT JOIN vault.blobs b ON b.sha256 = f.blob_sha256
+             FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
+             JOIN context.documents d ON d.id = e.document_id LEFT JOIN vault.blobs b ON b.sha256 = f.checksum
              ORDER BY d.title, f.filename",
         )
         .fetch_all(&owner)
@@ -379,7 +379,8 @@ async fn files_with_the_same_contents_share_them_after_an_upgrade() -> Result<()
             .context("reverted shared contents")?;
         assert!(format!("{error:#}").contains("same contents twice"), "{error:#}");
         owner
-            .execute("UPDATE vault.files SET archived_at = now() WHERE filename = 'old.pdf'")
+            .execute("UPDATE vault.entries SET archived_at = now()
+                 WHERE id = (SELECT entry_id FROM vault.file_versions WHERE filename = 'old.pdf')")
             .await?;
         cmd_revert(&owner, &to_separate_copies).await?;
         let kept: i64 = sqlx::query_scalar(
@@ -432,6 +433,270 @@ async fn missing_emails_and_mail_positions_have_no_value_after_an_upgrade() -> R
         cmd_revert(&owner, &to_text).await?;
         let before: String = sqlx::query_scalar(values).fetch_one(&owner).await?;
         assert_eq!(before, ",Alice@example.com 5/12,0/0");
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
+// Before, one row held all fields of a document, and each save copied all of them.
+const FIELDS: &str = "
+    CREATE FUNCTION pg_temp.v(value text) RETURNS text LANGUAGE sql AS
+      $$SELECT 'v1:0123456789abcdef:' || value$$;
+    INSERT INTO context.users(username) VALUES ('ana'), ('ben');
+    INSERT INTO context.documents(space,title) VALUES ('ana','Home');
+    -- ana sets a pin and a code, changes the pin, removes the code, adds it again, and changes the
+    -- pin once more. The unchanged code has other text in version 2, as after encrypt-secrets.
+    INSERT INTO vault.secret_versions(document_id,version,space,data,changed_fields,changed_at,changed_by)
+      SELECT d.id, s.version, 'ana', s.data, s.changed, timestamptz '2026-01-01' + s.version * interval '1 day', u.id
+      FROM context.documents d, context.users u, (VALUES
+        (1, jsonb_build_object('pin',pg_temp.v('a'),'code',pg_temp.v('b')), ARRAY['code','pin']),
+        (2, jsonb_build_object('pin',pg_temp.v('c'),'code',pg_temp.v('bb')), ARRAY['pin']),
+        (3, jsonb_build_object('pin',pg_temp.v('c')), ARRAY['code']),
+        (4, jsonb_build_object('pin',pg_temp.v('c'),'code',pg_temp.v('d')), ARRAY['code']),
+        (5, jsonb_build_object('pin',pg_temp.v('e'),'code',pg_temp.v('dd')), ARRAY['pin'])
+      ) s(version,data,changed) WHERE u.username = 'ana';
+    INSERT INTO vault.secrets(document_id,data,updated_by,updated_at,version,key_versions)
+      SELECT document_id,data,changed_by,changed_at,version,'{\"pin\":5,\"code\":4}'
+      FROM vault.secret_versions WHERE version = 5;
+    INSERT INTO context.document_members(document_id,user_id,role,from_secret_version,added_at)
+      SELECT d.id,u.id,'read',3,'2026-01-03 12:00' FROM context.documents d, context.users u WHERE u.username = 'ben';
+    INSERT INTO vault.agents(user_id,agent_id,default_name)
+      SELECT id,repeat('a',64),'Helper' FROM context.users WHERE username = 'ana';
+    -- The first is for the current code, the second for a pin that is gone.
+    INSERT INTO vault.secret_approvals(user_id,document_id,agent_id,binding,key_name,secret_version,decision,reported_name)
+      SELECT u.id,d.id,repeat('a',64),'token',a.name,a.version,a.decision,NULL
+      FROM context.users u, context.documents d,
+        (VALUES ('code',4,'always'),('pin',2,'always'),('pin',5,'once')) a(name,version,decision)
+      WHERE u.username = 'ana'";
+
+#[tokio::test]
+async fn each_version_of_a_secret_field_becomes_a_row() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect(&db.owner_url).await?;
+        let to_old_tables = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20261230000001),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &to_old_tables).await?;
+        sqlx::raw_sql(FIELDS).execute(&owner).await?;
+
+        // Old versions kept readable values. Only they can encrypt them.
+        let mut plain = owner.begin().await?;
+        plain
+            .execute(
+                "ALTER TABLE vault.secret_versions DROP CONSTRAINT secret_versions_encrypted;
+                 UPDATE vault.secret_versions SET data = '{\"pin\":\"1234\",\"code\":\"5\"}' WHERE version = 1",
+            )
+            .await?;
+        let up = myctx_database::up_migrations()
+            .find(|migration| migration.version == 20261231000006)
+            .context("migration")?;
+        let refused = plain.execute(up.sql.clone()).await;
+        assert!(refused.is_err_and(|error| error.to_string().contains("encrypt-secrets")));
+        plain.rollback().await?;
+
+        // An administrator can have deleted the fields of a document. Then none may come back, and
+        // people who got access after that must not see them. The log has the time, but it can be missing.
+        for (logged, expected) in [
+            (true, "code 01-04, code 02-01, pin 02-01"),
+            (false, "code 01-04, code 01-05, pin 01-06"),
+        ] {
+            let mut deleted = owner.begin().await?;
+            deleted.execute("DELETE FROM vault.secrets").await?;
+            sqlx::query(
+                "INSERT INTO context.audit_log(changed_at,table_name,action,document_id,space)
+                 SELECT '2026-02-01', 'vault.secrets', 'DELETE', id, 'ana' FROM context.documents WHERE $1",
+            )
+            .bind(logged)
+            .execute(&mut *deleted)
+            .await?;
+            deleted.execute(up.sql.clone()).await?;
+            let kept: (i64, String) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM vault.field_versions),
+                   string_agg(concat_ws(' ', name, to_char(archived_at,'MM-DD')), ', ' ORDER BY name, archived_at)
+                 FROM vault.entries",
+            )
+            .fetch_one(&mut *deleted)
+            .await?;
+            assert_eq!(kept, (5, expected.to_owned()));
+            deleted.rollback().await?;
+        }
+
+        cmd_migrate(&owner).await?;
+        let rows = "SELECT concat_ws(' ', e.name, v.revision, split_part(v.value,':',3),
+                      CASE WHEN v.replaced_at IS NOT NULL THEN 'replaced' WHEN e.archived_at IS NULL THEN 'current'
+                        ELSE 'removed' END,
+                      to_char(v.created_at,'DD'), to_char(coalesce(v.replaced_at,e.archived_at),'DD'))
+                    FROM vault.field_versions v JOIN vault.entries e ON e.id = v.entry_id
+                    ORDER BY e.name, v.created_at";
+        let entries: Vec<String> = sqlx::query_scalar(rows).fetch_all(&owner).await?;
+        let expected = [
+            "code 1 b removed 02 04",
+            "code 1 dd current 05",
+            "pin 1 a replaced 02 03",
+            "pin 2 c replaced 03 06",
+            "pin 3 e current 06",
+        ];
+        assert_eq!(entries, expected);
+        let approved = "SELECT a.decision || ' ' || e.name FROM vault.secret_approvals a
+                        JOIN vault.field_versions v ON v.id = a.field_id AND v.replaced_at IS NULL
+                        JOIN vault.entries e ON e.id = v.entry_id AND e.archived_at IS NULL";
+        let approvals: Vec<String> = sqlx::query_scalar(approved).fetch_all(&owner).await?;
+        assert_eq!(approvals, ["always code"]);
+
+        // ben got access on the 3rd. He sees what was current then and everything after that.
+        let mut ben = db.admin.begin().await?;
+        ben.execute(
+            "SELECT set_config('myctx.user_id', id::text, true), set_config('myctx.scopes', 'console:full', true)
+               FROM context.users WHERE username = 'ben';
+             SET LOCAL ROLE myctx_user",
+        )
+        .await?;
+        let seen: Vec<String> = sqlx::query_scalar(rows).fetch_all(&mut *ben).await?;
+        assert_eq!(seen, [expected[0], expected[1], expected[3], expected[4]]);
+        ben.rollback().await?;
+
+        cmd_revert(&owner, &to_old_tables).await?;
+        let versions: Vec<String> = sqlx::query_scalar(
+            "SELECT concat_ws(' ', version, changed_fields, data->>'code', data->>'pin')
+             FROM vault.secret_versions ORDER BY version",
+        )
+        .fetch_all(&owner)
+        .await?;
+        let v = "v1:0123456789abcdef:";
+        assert_eq!(
+            versions,
+            [
+                format!("1 {{code,pin}} {v}b {v}a"),
+                format!("2 {{pin}} {v}b {v}c"),
+                format!("3 {{code}} {v}c"),
+                format!("4 {{code}} {v}dd {v}c"),
+                format!("5 {{pin}} {v}dd {v}e"),
+            ]
+        );
+        let kept: bool = sqlx::query_scalar(
+            "SELECT s.version = 5 AND s.key_versions = '{\"pin\":5,\"code\":4}'
+                AND a.key_name = 'code' AND a.secret_version = 4 AND m.from_secret_version = 3
+             FROM vault.secrets s, vault.secret_approvals a, context.document_members m
+             JOIN context.users u ON u.id = m.user_id WHERE u.username = 'ben'",
+        )
+        .fetch_one(&owner)
+        .await?;
+        assert!(kept, "the revert lost an approval or the start of access");
+
+        cmd_migrate(&owner).await?;
+        let again: Vec<String> = sqlx::query_scalar(rows).fetch_all(&owner).await?;
+        assert_eq!(again, expected);
+
+        // One save can remove a field and add another with its name.
+        let mut ana = db.admin.begin().await?;
+        ana.execute(
+            "SELECT set_config('myctx.user_id', id::text, true), set_config('myctx.scopes', 'console:full', true)
+               FROM context.users WHERE username = 'ana';
+             UPDATE vault.entries SET archived_at = now() WHERE name = 'code' AND archived_at IS NULL;
+             SELECT vault.save_field(id, 'code', 'v1:0123456789abcdef:new') FROM context.documents",
+        )
+        .await?;
+        ana.commit().await?;
+        cmd_revert(&owner, &to_old_tables).await?;
+        let codes: Vec<String> = sqlx::query_scalar(
+            "SELECT concat_ws(' ', version, split_part(data->>'code', ':', 3))
+             FROM vault.secret_versions WHERE version > 4 ORDER BY version",
+        )
+        .fetch_all(&owner)
+        .await?;
+        assert_eq!(codes, ["5 dd", "6 new"]);
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
+// Before, each version of a file was a row that also had its document, protection and place in the series.
+#[tokio::test]
+async fn files_keep_their_ids_and_versions_after_an_upgrade() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect(&db.owner_url).await?;
+        let to_one_table = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20261230000001),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &to_one_table).await?;
+        sqlx::raw_sql(
+            "INSERT INTO context.users(username) VALUES ('ana');
+             INSERT INTO context.documents(space,title) VALUES ('ana','Trip');
+             INSERT INTO vault.blobs(sha256,size_bytes,data) VALUES
+               (encode(sha256('one'),'hex'),3,'one'), (encode(sha256('two'),'hex'),3,'two');
+             -- A secret file with three versions, a removed one with two, one file and one link.
+             INSERT INTO vault.files(id,document_id,filename,mime_type,checksum,size_bytes,is_secret,external_uri,
+                                     attachment_id,revision,superseded,archived_at)
+             SELECT ('00000000-0000-7000-8000-00000000000'||n)::uuid, d.id, name, 'text/plain',
+                    CASE WHEN contents IS NULL THEN '' ELSE encode(sha256(contents::bytea),'hex') END, length(contents), secret, link,
+                    ('00000000-0000-7000-8000-00000000000'||first)::uuid, revision, old,
+                    timestamptz '2026-01-01' + ended * interval '1 day'
+             FROM context.documents d, (VALUES
+               (1, 'a.txt', 'one', true, NULL, NULL::int, 1, true, 1),
+               (2, 'b.txt', 'two', true, NULL, 1, 2, true, 2),
+               (3, 'a.txt', 'one', true, NULL, 1, 3, false, NULL),
+               (4, 'gone-1.txt', 'one', false, NULL, NULL, 1, true, 3),
+               (5, 'gone-2.txt', 'two', false, NULL, 4, 2, false, 4),
+               (6, 'plain.txt', 'one', false, NULL, NULL, 1, false, NULL),
+               (7, 'link.txt', NULL, false, 'paperless:doc/7', NULL, 1, false, NULL)
+             ) f(n,name,contents,secret,link,first,revision,old,ended);
+             INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+               SELECT id,checksum,1,1,'page' FROM vault.files WHERE filename = 'plain.txt';
+             INSERT INTO vault.agents(user_id,agent_id,default_name)
+               SELECT id,repeat('a',64),'Helper' FROM context.users;
+             INSERT INTO vault.secret_approvals(user_id,document_id,agent_id,binding,file_id,decision,reported_name)
+               SELECT u.id,f.document_id,repeat('a',64),'token',f.id,'always',NULL
+               FROM context.users u, vault.files f WHERE f.revision = 3",
+        )
+        .execute(&owner)
+        .await?;
+        let before = "SELECT string_agg(to_jsonb(f)::text, E'\\n' ORDER BY f.id) FROM vault.files f";
+        let old: String = sqlx::query_scalar(before).fetch_one(&owner).await?;
+
+        cmd_migrate(&owner).await?;
+        let files: Vec<String> = sqlx::query_scalar(
+            "SELECT concat_ws(' ', right(f.id::text,1), right(e.id::text,1), f.revision, f.filename,
+                      CASE WHEN e.is_secret THEN 'secret' END, coalesce(f.external_uri, f.size_bytes::text),
+                      'replaced ' || to_char(f.replaced_at,'DD'), 'removed ' || to_char(e.archived_at,'DD'))
+             FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id ORDER BY f.id",
+        )
+        .fetch_all(&owner)
+        .await?;
+        assert_eq!(
+            files,
+            [
+                "1 1 1 a.txt secret 3 replaced 02",
+                "2 1 2 b.txt secret 3 replaced 03",
+                "3 1 3 a.txt secret 3",
+                "4 4 1 gone-1.txt 3 replaced 04 removed 05",
+                "5 4 2 gone-2.txt 3 removed 05",
+                "6 6 1 plain.txt 3",
+                "7 7 1 link.txt paperless:doc/7",
+            ]
+        );
+        let linked: bool = sqlx::query_scalar(
+            "SELECT right(a.file_id::text,1) = '3' AND right(p.file_id::text,1) = '6'
+             FROM vault.secret_approvals a, vault.file_pages p",
+        )
+        .fetch_one(&owner)
+        .await?;
+        assert!(linked, "an approval or page text lost its file");
+
+        cmd_revert(&owner, &to_one_table).await?;
+        let back: String = sqlx::query_scalar(before).fetch_one(&owner).await?;
+        assert_eq!(back, old);
         owner.close().await;
         Ok(())
     })

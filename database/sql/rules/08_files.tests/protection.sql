@@ -1,6 +1,7 @@
 -- Only an owner in the console can protect a file or remove its protection.
 BEGIN;
 \ir ../../helpers/blob.sql
+\ir ../../helpers/files.sql
 INSERT INTO context.users (username) VALUES ('fp_owner'), ('fp_writer'), ('fp_reader');
 
 DO $$
@@ -16,8 +17,8 @@ BEGIN
   INSERT INTO context.documents (space, title) VALUES ('fp_owner', 'Files') RETURNING id INTO doc;
   INSERT INTO context.document_members (document_id, user_id, role) VALUES
     (doc, context.resolve_user_id('fp_writer'), 'write'), (doc, context.resolve_user_id('fp_reader'), 'read');
-  INSERT INTO vault.files (document_id, filename, mime_type, checksum, is_secret) VALUES
-    (doc, 'plain', 'text/plain', pg_temp.blob('x'), false), (doc, 'secret', 'text/plain', pg_temp.blob('x'), true);
+  PERFORM vault.save_file(doc, 'plain', 'text/plain', pg_temp.blob('x'), false),
+    vault.save_file(doc, 'secret', 'text/plain', pg_temp.blob('x'), true);
 
   FOR attempt IN SELECT * FROM (VALUES
     ('fp_owner', 'console:full', false, 1),
@@ -30,7 +31,8 @@ BEGIN
       IF attempt.archived THEN UPDATE context.documents SET archived_at = now() WHERE id = doc; END IF;
       PERFORM set_config('myctx.user_id', context.resolve_user_id(attempt.person)::text, true);
       PERFORM set_config('myctx.scopes', attempt.scopes, true);
-      UPDATE vault.files SET is_secret = NOT is_secret WHERE document_id = doc AND filename = attempt.file;
+      UPDATE vault.entries SET is_secret = NOT is_secret
+        WHERE id = (SELECT entry_id FROM pg_temp.files WHERE document_id = doc AND filename = attempt.file);
       GET DIAGNOSTICS n = ROW_COUNT;
       -- Undo it, so that everyone starts from the same state.
       RAISE EXCEPTION USING ERRCODE = 'UNDO0';

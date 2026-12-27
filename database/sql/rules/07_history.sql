@@ -1,18 +1,20 @@
 -- Who can see earlier versions, and what is recorded.
 
--- Old attachment audit entries include checksums and storage references.
--- Check current file visibility even for entries predating protection.
-CREATE FUNCTION context.file_history_visible(file_id uuid) RETURNS boolean
+-- Records of files include checksums, and old ones storage references. Check who can see the
+-- entry now, also for records from before it was made secret. Records up to v0.1.10 have the ID of
+-- a version instead of the ID of the entry.
+CREATE FUNCTION context.entry_history_visible(p_entry uuid, p_file uuid) RETURNS boolean
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF context.has_scope('console:full') THEN RETURN true; END IF;
   IF NOT context.has_scope('vault:read') THEN
     RETURN false;
   END IF;
-  RETURN EXISTS (SELECT FROM vault.files f WHERE f.id=file_id);
+  RETURN EXISTS (SELECT FROM vault.entries e WHERE e.id = p_entry)
+    OR EXISTS (SELECT FROM vault.file_versions f WHERE f.id = p_file);
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.file_history_visible(uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.entry_history_visible(uuid, uuid) TO myctx_user;
 
 -- Old versions come from the audit log, which can still hold such dates.
 CREATE VIEW context.document_versions WITH (security_invoker = true) AS
@@ -85,7 +87,7 @@ USING (CASE
       'context.document_members', 'context.document_circles', 'context.document_links'
     )
     THEN context.has_scope('context:read')
-  WHEN table_name IN ('vault.secrets', 'vault.files') THEN context.has_scope('vault:read')
+  WHEN table_name IN ('vault.secrets', 'vault.files', 'vault.entries') THEN context.has_scope('vault:read')
   WHEN table_name IN ('context.users', 'mcp.user_invites', 'mcp.user_identities')
     THEN context.has_scope('console:full')
   ELSE false
@@ -103,17 +105,7 @@ USING (CASE
         OR document_version = context.my_document_from_version(document_id)
         AND (old_data IS null OR COALESCE((old_data ->> 'redacted')::boolean, false) = true)
       )
-  WHEN table_name = 'vault.secrets'
-    THEN
-      context.my_is_enabled()
-      AND HAS_SCHEMA_PRIVILEGE(CURRENT_USER, 'vault', 'USAGE')
-      AND context.my_document_access(document_id) >= 1
-      AND (
-        context.my_secret_from_version(document_id) = 1
-        OR COALESCE(document_version, 0) >= context.my_secret_from_version(document_id)
-        OR action = 'READ' AND changed_at >= context.my_document_added_at(document_id)
-      )
-  WHEN table_name = 'vault.files'
+  WHEN table_name IN ('vault.secrets', 'vault.files', 'vault.entries')
     THEN
       context.my_is_enabled()
       AND HAS_SCHEMA_PRIVILEGE(CURRENT_USER, 'vault', 'USAGE')
@@ -150,15 +142,26 @@ USING (CASE
   ELSE false
 END);
 CREATE POLICY secret_audit_console ON context.audit_log AS RESTRICTIVE FOR SELECT
-USING (table_name <> 'vault.secrets' OR context.has_scope('console:full'));
-CREATE POLICY file_history ON context.audit_log AS RESTRICTIVE FOR SELECT
 USING (
-  table_name <> 'vault.files'
-  OR context.file_history_visible(COALESCE(new_data ->> 'file_id', old_data ->> 'file_id')::uuid)
+  (table_name <> 'vault.secrets' AND (table_name <> 'vault.entries' OR action <> 'READ'))
+  OR context.has_scope('console:full')
+);
+-- Only owners see who else opened a secret.
+CREATE POLICY secret_reads ON context.audit_log AS RESTRICTIVE FOR SELECT
+USING (
+  action <> 'READ' OR changed_by = context.acting_user_id() OR context.my_document_access(document_id) >= 3
+);
+CREATE POLICY entry_history ON context.audit_log AS RESTRICTIVE FOR SELECT
+USING (
+  table_name NOT IN ('vault.files', 'vault.entries')
+  OR context.entry_history_visible(
+    COALESCE(new_data ->> 'entry_id', old_data ->> 'entry_id')::uuid,
+    COALESCE(new_data ->> 'file_id', old_data ->> 'file_id')::uuid
+  )
 );
 CREATE POLICY history_start ON context.audit_log AS RESTRICTIVE FOR SELECT
 USING (
-  (table_name NOT IN ('vault.files', 'vault.secrets', 'context.documents'))
+  (table_name NOT IN ('vault.files', 'vault.secrets', 'vault.entries', 'context.documents'))
   OR changed_at >= context.my_document_added_at(document_id)
 );
 
@@ -441,84 +444,71 @@ $$;
 CREATE TRIGGER trg_audit_users AFTER INSERT OR UPDATE ON context.users
 FOR EACH ROW EXECUTE FUNCTION context.trg_audit_users();
 
+-- Record each new version, and each change of an entry. Name each column, so that a value can never
+-- get into the log.
+CREATE FUNCTION vault.version_record(e vault.entries, f vault.file_versions) RETURNS jsonb
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT jsonb_build_object('entry_id', e.id, 'version_id', f.id, 'kind', e.kind, 'is_secret', e.is_secret,
+    'revision', f.revision, 'filename', f.filename, 'description', f.description, 'mime_type', f.mime_type,
+    'external_uri', f.external_uri, 'size_bytes', f.size_bytes, 'checksum', f.checksum)
+$$;
+
 CREATE FUNCTION context.trg_audit_vault() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, vault AS $$
 DECLARE
-  v_table   TEXT := TG_TABLE_SCHEMA || '.' || TG_TABLE_NAME;
   v_actor   UUID := context.acting_person();
   v_app     TEXT := NULLIF(COALESCE(NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.actor', true), '')), ''), NULLIF(btrim(COALESCE(pg_catalog.current_setting('application_name', true), '')), '')), '');
   v_reason  TEXT := NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.reason', true), '')), '');
-  v_document_id UUID := COALESCE(NEW.document_id, OLD.document_id);
-  v_ver     INTEGER := NULL;
+  v_entry   vault.entries;
   v_space   TEXT;
-  v_changed TEXT[] := '{}';
+  v_changed TEXT[];
   v_old     JSONB;
   v_new     JSONB;
 BEGIN
-  SELECT i.space INTO v_space FROM context.documents i WHERE i.id = v_document_id;
-  IF v_space IS NULL THEN RETURN COALESCE(NEW, OLD); END IF;
-
-  IF TG_TABLE_NAME = 'secrets' THEN
-    IF TG_OP IN ('UPDATE', 'DELETE') THEN
-      v_old := jsonb_build_object('keys', COALESCE((SELECT jsonb_agg(k ORDER BY k) FROM jsonb_object_keys(OLD.data) AS k), '[]'::jsonb));
-    END IF;
-    IF TG_OP IN ('INSERT', 'UPDATE') THEN
-      v_ver := NEW.version;
-      v_new := jsonb_build_object('keys', COALESCE((SELECT jsonb_agg(k ORDER BY k) FROM jsonb_object_keys(NEW.data) AS k), '[]'::jsonb));
-    END IF;
-    IF TG_OP = 'INSERT' THEN
-      v_changed := COALESCE(ARRAY(SELECT k FROM jsonb_object_keys(NEW.data) AS k ORDER BY k), '{}');
-    ELSIF TG_OP = 'UPDATE' THEN
-      v_changed := COALESCE(ARRAY(
-        SELECT k FROM (SELECT jsonb_object_keys(OLD.data) AS k UNION SELECT jsonb_object_keys(NEW.data) AS k) u
-        WHERE (OLD.data -> k) IS DISTINCT FROM (NEW.data -> k) OR (OLD.data ? k) IS DISTINCT FROM (NEW.data ? k)
-        ORDER BY k
-      ), '{}');
-      IF cardinality(v_changed) = 0 THEN RETURN NEW; END IF;
-    END IF;
+  IF TG_TABLE_NAME = 'entries' THEN
+    v_entry := NEW;
+    v_changed := ARRAY[CASE WHEN NEW.archived_at IS DISTINCT FROM OLD.archived_at THEN 'archived_at' END,
+                       CASE WHEN NEW.is_secret <> OLD.is_secret THEN 'is_secret' END];
+    v_changed := array_remove(v_changed, NULL);
+    IF cardinality(v_changed) = 0 THEN RETURN NULL; END IF;
+    v_old := jsonb_build_object('entry_id', OLD.id, 'archived_at', OLD.archived_at, 'is_secret', OLD.is_secret);
+    v_new := jsonb_build_object('entry_id', NEW.id, 'archived_at', NEW.archived_at, 'is_secret', NEW.is_secret);
   ELSE
-    IF TG_OP IN ('UPDATE', 'DELETE') THEN
-      v_old := (to_jsonb(OLD) - ARRAY['blob_sha256', 'document_id', 'created_by', 'created_at', 'id']) || jsonb_build_object('file_id', OLD.id);
-    END IF;
-    IF TG_OP IN ('INSERT', 'UPDATE') THEN
-      v_new := (to_jsonb(NEW) - ARRAY['blob_sha256', 'document_id', 'created_by', 'created_at', 'id']) || jsonb_build_object('file_id', NEW.id);
-    END IF;
-    IF TG_OP = 'INSERT' THEN
-      v_changed := ARRAY['filename', 'description', 'mime_type', 'external_uri', 'size_bytes', 'checksum'];
-    ELSIF TG_OP = 'UPDATE' THEN
-      SELECT
-        COALESCE(array_agg(k ORDER BY k), '{}'),
-        jsonb_build_object('file_id', OLD.id) || COALESCE(jsonb_object_agg(k, v_old -> k), '{}'::jsonb),
-        jsonb_build_object('file_id', NEW.id) || COALESCE(jsonb_object_agg(k, v_new -> k), '{}'::jsonb)
-      INTO v_changed, v_old, v_new
-      FROM jsonb_object_keys(v_new) AS k
-      WHERE k <> 'file_id' AND (v_old -> k) IS DISTINCT FROM (v_new -> k);
-      IF cardinality(v_changed) = 0 THEN RETURN NEW; END IF;
+    SELECT * INTO v_entry FROM vault.entries WHERE id = CASE TG_OP WHEN 'DELETE' THEN OLD.entry_id ELSE NEW.entry_id END;
+    IF TG_TABLE_NAME = 'file_versions' THEN
+      v_changed := CASE TG_OP WHEN 'UPDATE' THEN ARRAY['size_bytes']
+        ELSE ARRAY['filename', 'description', 'mime_type', 'external_uri', 'size_bytes', 'checksum'] END;
+      IF TG_OP <> 'INSERT' THEN v_old := vault.version_record(v_entry, OLD); END IF;
+      IF TG_OP <> 'DELETE' THEN v_new := vault.version_record(v_entry, NEW); END IF;
+      -- This version can be older than someone's access, who can read the new record. Name only the size.
+      IF TG_OP = 'UPDATE' THEN
+        v_old := jsonb_build_object('entry_id', v_entry.id, 'version_id', OLD.id, 'size_bytes', OLD.size_bytes);
+        v_new := jsonb_build_object('entry_id', v_entry.id, 'version_id', NEW.id, 'size_bytes', NEW.size_bytes);
+      END IF;
+    ELSE
+      v_changed := ARRAY['name', 'value'];
+      v_new := jsonb_build_object('entry_id', v_entry.id, 'version_id', CASE TG_OP WHEN 'DELETE' THEN OLD.id ELSE NEW.id END,
+        'kind', 'field', 'is_secret', true, 'name', v_entry.name,
+        'revision', CASE TG_OP WHEN 'DELETE' THEN OLD.revision ELSE NEW.revision END);
+      IF TG_OP = 'DELETE' THEN v_old := v_new; v_new := NULL; END IF;
     END IF;
   END IF;
-
+  SELECT i.space INTO v_space FROM context.documents i WHERE i.id = v_entry.document_id;
   INSERT INTO context.audit_log (
-    table_name, action, document_id, document_version, space, changed_by, actor_app, change_reason, changed_fields, old_data, new_data
+    table_name, action, document_id, space, changed_by, actor_app, change_reason, changed_fields, old_data, new_data
   )
   VALUES (
-    v_table, TG_OP, v_document_id, v_ver, v_space, v_actor, v_app, v_reason, v_changed, v_old, v_new
+    'vault.entries', TG_OP, v_entry.document_id, v_space, v_actor, v_app, v_reason, v_changed, v_old, v_new
   );
-
-  IF TG_TABLE_NAME = 'secrets' AND TG_OP IN ('INSERT', 'UPDATE') THEN
-    INSERT INTO vault.secret_versions (
-      document_id, version, space, data, changed_fields, changed_at, changed_by, actor_app, change_reason
-    )
-    VALUES (
-      v_document_id, v_ver, v_space, NEW.data, v_changed, NEW.updated_at, v_actor, v_app, v_reason
-    );
-  END IF;
-
-  RETURN COALESCE(NEW, OLD);
+  RETURN NULL;
 END;
 $$;
-CREATE TRIGGER trg_audit_vault_files AFTER INSERT OR DELETE OR UPDATE ON vault.files
+CREATE TRIGGER trg_audit_vault AFTER UPDATE ON vault.entries
 FOR EACH ROW EXECUTE FUNCTION context.trg_audit_vault();
-CREATE TRIGGER trg_audit_vault_secrets AFTER INSERT OR DELETE OR UPDATE ON vault.secrets
+-- The new version already tells that it replaced the one before it.
+CREATE TRIGGER trg_audit_vault AFTER INSERT OR DELETE OR UPDATE OF size_bytes ON vault.file_versions
+FOR EACH ROW EXECUTE FUNCTION context.trg_audit_vault();
+CREATE TRIGGER trg_audit_vault AFTER INSERT OR DELETE ON vault.field_versions
 FOR EACH ROW EXECUTE FUNCTION context.trg_audit_vault();
 
 -- Membership, sharing and edits can happen in the same transaction. now()

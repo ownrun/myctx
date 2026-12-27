@@ -10,17 +10,17 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::DocumentUuid;
+use myctx_types::{DocumentUuid, FieldVersionUuid, SecretFieldKey};
 use myctx_wire::agents::SecretApprovalView;
 use myctx_wire::content::{
-    ContentDocumentDetailResponse, PutSecretRequest, SecretRevealRequest, SecretRevealResponse,
-    SecretVersionsResponse,
+    ContentDocumentDetailResponse, PutSecretRequest, SecretFieldInput, SecretRevealRequest,
+    SecretRevealResponse, SecretVersionState, SecretVersionView,
 };
 
 pub(in crate::pages::documents) use self::model::extract_secret_entries;
 use self::model::{
     MAX_KEY_CHARS, SecretFieldRow, granted_agents_by_field, restored_message, saved_message,
-    secret_data_to_rows, validate_secret_rows,
+    secret_changes, secret_fields_to_rows,
 };
 use self::reads::SecretReads;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -62,19 +62,21 @@ pub fn SecretPanel(
     let (_unmasked_keys, set_unmasked_keys) = signal(BTreeSet::<String>::new());
 
     let (versions, set_versions) =
-        signal(Option::<Result<SecretVersionsResponse, ApiClientError>>::None);
+        signal(Option::<Result<Vec<SecretVersionView>, ApiClientError>>::None);
     let (approvals, set_approvals) = signal(Vec::<SecretApprovalView>::new());
 
     let (editing, set_editing) = signal(false);
     let (edit_rows, set_edit_rows) = signal(Vec::<SecretFieldRow>::new());
+    // The fields that the form showed when it was opened.
+    let edited_ids = StoredValue::new(Vec::<FieldVersionUuid>::new());
     let (reason, set_reason) = signal(String::new());
     let (save_error, set_save_error) = signal(Option::<String>::None);
     let (busy, set_busy) = signal(false);
-    let (revealing_version, set_revealing_version) = signal(Option::<i32>::None);
+    let (revealing_version, set_revealing_version) = signal(Option::<FieldVersionUuid>::None);
     let (reveal_error, set_reveal_error) = signal(Option::<String>::None);
     let last_doc_key =
-        StoredValue::new_local(Option::<(DocumentUuid, bool, Option<i32>, bool)>::None);
-    let (confirm_restore_ver, set_confirm_restore_ver) = signal(Option::<i32>::None);
+        StoredValue::new_local(Option::<(DocumentUuid, bool, Vec<FieldVersionUuid>, bool)>::None);
+    let (confirm_restore, set_confirm_restore) = signal(Option::<SecretVersionView>::None);
 
     let clear_revealed = move || {
         if let Some(cb) = on_clear_shared_revealed {
@@ -152,7 +154,7 @@ pub fn SecretPanel(
 
     let load_versions = move || {
         let d = doc.get_untracked();
-        if d.secret_version.is_none() || !d.can_reveal_secret {
+        if !d.can_reveal_secret {
             versions_gen.bump();
             set_versions.set(None);
             return;
@@ -190,7 +192,7 @@ pub fn SecretPanel(
     // Auto-load secret version history and agent secret approvals whenever the document's secret key changes.
     Effect::new(move || {
         let d = doc.get();
-        let next_key = (d.id, d.has_secret, d.secret_version, d.can_reveal_secret);
+        let next_key = (d.id, d.has_secret, d.secret_fields, d.can_reveal_secret);
         let key_changed = last_doc_key
             .try_with_value(|prev| prev.as_ref() != Some(&next_key))
             .unwrap_or(true);
@@ -203,10 +205,9 @@ pub fn SecretPanel(
         set_reason.set(String::new());
         set_save_error.set(None);
         set_reveal_error.set(None);
-        if d.secret_version.is_some() {
+        if d.can_reveal_secret {
             load_versions();
-            if d.can_reveal_secret
-                && let Some(client) = api_store.try_get_value()
+            if let Some(client) = api_store.try_get_value()
                 && let Some(alive_tok) = alive.token()
                 && let Some((req_gen, gen_arc)) = approvals_gen.next_token()
             {
@@ -255,12 +256,24 @@ pub fn SecretPanel(
     let owned_secret = Memo::new(move |_| {
         let read_here = reads_made.get();
         doc.with(|d| {
-            (d.has_secret && d.can_reveal_secret && d.my_access.is_owner())
+            // can_reveal_secret is only about fields. A document can have just a secret file.
+            ((d.can_reveal_secret || d.has_secret) && d.my_access.is_owner())
                 .then_some((d.id, read_here))
         })
     });
 
-    let do_reveal = move |version: Option<i32>, open_editor_after: bool| {
+    let open_editor = move |sec: &SecretRevealResponse| {
+        let mut id_counter = next_row_id.get_value();
+        let rows = secret_fields_to_rows(&sec.fields, &mut id_counter);
+        next_row_id.set_value(id_counter);
+        edited_ids.set_value(sec.fields.iter().map(|field| field.id).collect());
+        let _ = set_edit_rows.try_set(rows);
+        let _ = set_reason.try_set(String::new());
+        let _ = set_save_error.try_set(None);
+        let _ = set_editing.try_set(true);
+    };
+
+    let do_reveal = move |version_id: Option<FieldVersionUuid>, open_editor_after: bool| {
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -272,14 +285,14 @@ pub fn SecretPanel(
         };
         let doc_id = doc.get_untracked().id;
         set_busy.set(true);
-        set_revealing_version.set(version);
+        set_revealing_version.set(version_id);
         set_reveal_error.set(None);
         spawn_local(async move {
             let res = client
                 .reveal_document_secret(
                     doc_id,
                     &SecretRevealRequest {
-                        version,
+                        version_id,
                         reason: myctx_types::AuditReason::try_new("Console secret reveal").ok(),
                     },
                 )
@@ -292,13 +305,7 @@ pub fn SecretPanel(
             match res {
                 Ok(resp) => {
                     if open_editor_after {
-                        let mut id_counter = next_row_id.get_value();
-                        let rows = secret_data_to_rows(&resp.data, &mut id_counter);
-                        next_row_id.set_value(id_counter);
-                        let _ = set_edit_rows.try_set(rows);
-                        let _ = set_reason.try_set(String::new());
-                        let _ = set_save_error.try_set(None);
-                        let _ = set_editing.try_set(true);
+                        open_editor(&resp);
                     }
                     apply_revealed_secret(resp);
                 }
@@ -318,9 +325,10 @@ pub fn SecretPanel(
         if !d.can_manage_secret {
             return;
         }
-        if d.secret_version.is_none() {
+        if d.secret_fields.is_empty() {
             let id = next_row_id.get_value() + 1;
             next_row_id.set_value(id);
+            edited_ids.set_value(Vec::new());
             set_edit_rows.set(vec![SecretFieldRow::blank(id)]);
             set_reason.set(String::new());
             set_save_error.set(None);
@@ -328,15 +336,9 @@ pub fn SecretPanel(
             return;
         }
         if let Some(sec) = revealed.get_untracked()
-            && !sec.is_historical
+            && sec.version_id.is_none()
         {
-            let mut id_counter = next_row_id.get_value();
-            let rows = secret_data_to_rows(&sec.data, &mut id_counter);
-            next_row_id.set_value(id_counter);
-            set_edit_rows.set(rows);
-            set_reason.set(String::new());
-            set_save_error.set(None);
-            set_editing.set(true);
+            open_editor(&sec);
         } else {
             do_reveal(None, true);
         }
@@ -352,8 +354,8 @@ pub fn SecretPanel(
     let save_secret = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
         set_save_error.set(None);
-        let data = match validate_secret_rows(&edit_rows.get_untracked()) {
-            Ok(v) => v,
+        let changes = match secret_changes(&edit_rows.get_untracked(), &edited_ids.get_value()) {
+            Ok(changes) => changes,
             Err(err) => {
                 set_save_error.set(Some(err.to_string()));
                 return;
@@ -366,12 +368,6 @@ pub fn SecretPanel(
             return;
         };
         let d = doc.get_untracked();
-        let latest_ver = versions
-            .get_untracked()
-            .and_then(Result::ok)
-            .and_then(|v| v.latest_version)
-            .or(d.secret_version)
-            .unwrap_or(0);
         let r = reason.get_untracked();
         let audit_reason = match myctx_types::AuditReason::try_optional(Some(&r)) {
             Ok(reason) => reason,
@@ -381,8 +377,8 @@ pub fn SecretPanel(
             }
         };
         let req = PutSecretRequest {
-            data,
-            expected_version: Some(latest_ver),
+            fields: changes.fields,
+            remove: changes.remove,
             reason: audit_reason,
         };
         set_busy.set(true);
@@ -400,8 +396,7 @@ pub fn SecretPanel(
                     let _ = set_edit_rows.try_set(Vec::new());
                     let _ = set_reason.try_set(String::new());
                     let _ = set_save_error.try_set(None);
-                    let _ = on_flash
-                        .try_run(FlashMessage::ok(saved_message(resp.outcome, resp.version)));
+                    let _ = on_flash.try_run(FlashMessage::ok(saved_message(resp.outcome)));
                     let _ = on_reload_doc.try_run(());
                     load_versions();
                 }
@@ -410,6 +405,8 @@ pub fn SecretPanel(
                         let _ = on_auth_err.try_run(err);
                     } else {
                         if err.is_version_conflict() {
+                            // Edit must start from the new values.
+                            clear_revealed();
                             load_versions();
                         }
                         let _ = set_save_error.try_set(Some(err.message));
@@ -419,8 +416,8 @@ pub fn SecretPanel(
         });
     };
 
-    let execute_restore_version = Callback::new(move |()| {
-        let Some(ver) = confirm_restore_ver.get_untracked() else {
+    let execute_restore = Callback::new(move |()| {
+        let Some(version) = confirm_restore.get_untracked() else {
             return;
         };
         let Some(client) = api_store.try_get_value() else {
@@ -429,96 +426,111 @@ pub fn SecretPanel(
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        let d = doc.get_untracked();
-        let latest_ver = versions
+        let document_id = doc.get_untracked().id;
+        let replaces = versions
             .get_untracked()
             .and_then(Result::ok)
-            .and_then(|v| v.latest_version)
-            .or(d.secret_version)
-            .unwrap_or(0);
+            .and_then(|all| {
+                all.into_iter()
+                    .find(|other| {
+                        other.state == SecretVersionState::Current && other.name == version.name
+                    })
+                    .map(|current| current.id)
+            });
         set_busy.set(true);
         spawn_local(async move {
-            let target_data = if let Some(sec) = revealed.get_untracked()
-                && sec.version == ver
-            {
-                Ok(sec.data)
-            } else {
-                client
-                    .reveal_document_secret(
-                        d.id,
-                        &SecretRevealRequest {
-                            version: Some(ver),
-                            reason: myctx_types::AuditReason::try_new(format!(
-                                "Console restore preview from v{ver}"
-                            ))
-                            .ok(),
-                        },
-                    )
-                    .await
-                    .map(|r| {
-                        let _ = set_reads_made.try_update(|n| *n += 1);
-                        r.data
-                    })
+            let shown = revealed
+                .get_untracked()
+                .filter(|sec| sec.version_id == Some(version.id));
+            let opened = match shown {
+                Some(sec) => Ok(sec),
+                None => {
+                    let request = SecretRevealRequest {
+                        version_id: Some(version.id),
+                        reason: myctx_types::AuditReason::try_new("Console restore").ok(),
+                    };
+                    client
+                        .reveal_document_secret(document_id, &request)
+                        .await
+                        .inspect(|_| {
+                            let _ = set_reads_made.try_update(|n| *n += 1);
+                        })
+                }
             };
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
-            let data = match target_data {
-                Ok(val) => val,
+            let fail = move |err: ApiClientError| {
+                let _ = set_busy.try_set(false);
+                let _ = set_confirm_restore.try_set(None);
+                if err.requires_auth_redirect() {
+                    let _ = on_auth_err.try_run(err);
+                } else {
+                    let _ = on_flash.try_run(FlashMessage::err(err.message));
+                }
+            };
+            let fields = match opened {
+                Ok(sec) => sec
+                    .fields
+                    .into_iter()
+                    .map(|field| {
+                        Ok(SecretFieldInput {
+                            name: SecretFieldKey::try_new(field.name)?,
+                            value: field.value,
+                            replaces,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, myctx_types::SecretFieldKeyError>>(),
+                Err(err) => return fail(err),
+            };
+            let fields = match fields {
+                Ok(fields) => fields,
                 Err(err) => {
                     let _ = set_busy.try_set(false);
-                    let _ = set_confirm_restore_ver.try_set(None);
-                    if err.requires_auth_redirect() {
-                        let _ = on_auth_err.try_run(err);
-                    } else {
-                        let _ = on_flash.try_run(FlashMessage::err(err.message));
-                    }
+                    let _ = set_confirm_restore.try_set(None);
+                    let _ = on_flash.try_run(FlashMessage::err(err.to_string()));
                     return;
                 }
             };
             let req = PutSecretRequest {
-                data,
-                expected_version: Some(latest_ver),
-                reason: myctx_types::AuditReason::try_new(format!("Restored secret from v{ver}"))
-                    .ok(),
+                fields,
+                remove: Vec::new(),
+                reason: myctx_types::AuditReason::try_new("Restored an earlier value").ok(),
             };
-            let res = client.put_document_secret(d.id, &req).await;
+            let res = client.put_document_secret(document_id, &req).await;
             if !alive_tok.load(Ordering::Acquire) {
                 crate::ui::report_browser_error(res, "restore document secret");
                 return;
             }
-            let _ = set_busy.try_set(false);
-            let _ = set_confirm_restore_ver.try_set(None);
             match res {
                 Ok(resp) => {
+                    let _ = set_busy.try_set(false);
+                    let _ = set_confirm_restore.try_set(None);
                     reveal_gen.bump();
                     clear_revealed();
                     let _ = on_flash.try_run(FlashMessage::ok(restored_message(
                         resp.outcome,
-                        ver,
-                        resp.version,
+                        &version.name,
                     )));
                     let _ = on_reload_doc.try_run(());
                     load_versions();
                 }
                 Err(err) => {
-                    if err.requires_auth_redirect() {
-                        let _ = on_auth_err.try_run(err);
-                    } else {
-                        let _ = on_flash.try_run(FlashMessage::err(err.message));
+                    if err.is_version_conflict() {
+                        load_versions();
                     }
+                    fail(err);
                 }
             }
         });
     });
 
     let restore_modal_spec = Signal::derive(move || {
-        confirm_restore_ver.get().map(|ver| ConfirmDialogSpec {
-            title: format!("Restore secret from v{ver}?"),
-            body: format!(
-                "Creates a new version from v{ver}. Changed fields require fresh agent approval."
-            ),
-            confirm_label: format!("Restore v{ver}"),
+        confirm_restore.get().map(|version| ConfirmDialogSpec {
+            title: format!("Restore this value of \"{}\"?", version.name),
+            body: "It becomes the current value. Agents need a new approval for this field."
+                .to_string(),
+            confirm_label: "Restore value".to_string(),
             danger: false,
         })
     });
@@ -541,7 +553,7 @@ pub fn SecretPanel(
             })}
 
             {move || if editing.get() && doc.get().can_manage_secret {
-                let has_existing = doc.get().secret_version.is_some();
+                let has_existing = !doc.get().secret_fields.is_empty();
                 view! {
                     <section class="flush-vault-section" aria-label="Edit vault secret">
                         <div class="vault-revealed-head">
@@ -689,13 +701,7 @@ pub fn SecretPanel(
                                         {move || if busy.get() {
                                             "Saving...".to_string()
                                         } else if has_existing {
-                                            let latest_v = versions
-                                                .get()
-                                                .and_then(Result::ok)
-                                                .and_then(|v| v.latest_version)
-                                                .or_else(|| doc.get().secret_version)
-                                                .unwrap_or(0);
-                                            format!("Save v{}", latest_v + 1)
+                                            "Save changes".to_string()
                                         } else {
                                             "Save secret".to_string()
                                         }}
@@ -705,31 +711,12 @@ pub fn SecretPanel(
                         </form>
                     </section>
                 }.into_any()
-            } else if doc.get().secret_version.is_none() {
-                let can_manage = doc.get().can_manage_secret;
-                view! {
-                    <section class="flush-empty-action" aria-label="No vault secret">
-                        <div class="flush-empty-copy">
-                            <span class="row-title">"No vault secret"</span>
-                        </div>
-                        {can_manage.then(|| view! {
-                            <button
-                                type="button"
-                                class="btn btn-primary btn-sm"
-                                disabled=move || busy.get()
-                                on:click=open_new_or_edit
-                            >
-                                <Icon name=IconName::Plus size=IconSize::Sm />
-                                <span>"Add secret"</span>
-                            </button>
-                        })}
-                    </section>
-                }.into_any()
             } else if let Some(sec) = revealed.get().filter(|s| s.document_id == doc.get().id) {
-                let fields = extract_secret_entries(&sec.data);
+                let fields = extract_secret_entries(&sec.fields);
                 let matched_hl = highlight_secret_key.get();
                 let agents_map = shared_agents_map.get();
                 let can_manage = doc.get().can_manage_secret;
+                let past = sec.version_id.is_some();
                 view! {
                     <section class="flush-vault-section" aria-label="Revealed vault secret">
                         <div class="vault-revealed-head">
@@ -738,13 +725,9 @@ pub fn SecretPanel(
                                     <Icon name=IconName::Lock size=IconSize::Sm />
                                     <span class="vault-bar-title">
                                         "Vault secret "
-                                        <span class="micro-label tabular">
-                                            {if sec.is_historical {
-                                                format!("v{} (historical)", sec.version)
-                                            } else {
-                                                format!("v{}", sec.version)
-                                            }}
-                                        </span>
+                                        {past.then(|| view! {
+                                            <span class="micro-label">"Earlier value"</span>
+                                        })}
                                     </span>
                                 </span>
                                 <button
@@ -802,7 +785,7 @@ pub fn SecretPanel(
                                             <div class="vault-kv-row" class:row-highlight=is_hl>
                                                 <div class="vault-kv-key">
                                                     <code>{k}</code>
-                                                    {(!sec.is_historical && !granted_to.is_empty()).then(|| {
+                                                    {(!past && !granted_to.is_empty()).then(|| {
                                                         let label = if granted_to.len() == 1 {
                                                             format!("Agent: {}", granted_to[0])
                                                         } else {
@@ -831,9 +814,28 @@ pub fn SecretPanel(
                         }}
                     </section>
                 }.into_any()
+            } else if doc.get().secret_fields.is_empty() {
+                let can_manage = doc.get().can_manage_secret;
+                view! {
+                    <section class="flush-empty-action" aria-label="No vault secret">
+                        <div class="flush-empty-copy">
+                            <span class="row-title">"No vault secret"</span>
+                        </div>
+                        {can_manage.then(|| view! {
+                            <button
+                                type="button"
+                                class="btn btn-primary btn-sm"
+                                disabled=move || busy.get()
+                                on:click=open_new_or_edit
+                            >
+                                <Icon name=IconName::Plus size=IconSize::Sm />
+                                <span>"Add secret"</span>
+                            </button>
+                        })}
+                    </section>
+                }.into_any()
             } else {
                 let d = doc.get();
-                let ver = d.secret_version.unwrap_or(1);
                 let can_reveal = d.can_reveal_secret;
                 let can_manage = d.can_manage_secret;
                 view! {
@@ -845,12 +847,8 @@ pub fn SecretPanel(
                                 </span>
                                 <div class="vault-bar-copy">
                                     <span class="vault-bar-title">"Vault secret locked"</span>
-                                    <span class="vault-bar-sub tabular">
-                                        {if can_reveal {
-                                            format!("v{ver} \u{00B7} Audited read")
-                                        } else {
-                                            format!("v{ver} \u{00B7} Reveal unavailable")
-                                        }}
+                                    <span class="vault-bar-sub">
+                                        {if can_reveal { "Audited read" } else { "Reveal unavailable" }}
                                     </span>
                                 </div>
                             </div>
@@ -882,7 +880,7 @@ pub fn SecretPanel(
             }}
 
             {move || {
-                let viewing_latest = revealed.get().is_some_and(|s| !s.is_historical);
+                let viewing_latest = revealed.get().is_some_and(|s| s.version_id.is_none());
                 let map = shared_agents_map.get();
                 ((!viewing_latest || editing.get()) && !map.is_empty()).then(|| view! {
                     <div class="shared-fields">
@@ -901,16 +899,15 @@ pub fn SecretPanel(
 
             {move || {
                 let d = doc.get();
-                if d.secret_version.is_none() {
+                if !d.can_reveal_secret {
                     return view! { <span class="u-hidden"></span> }.into_any();
                 }
                 let can_manage = d.can_manage_secret;
-                let can_reveal = d.can_reveal_secret;
                 view! {
                     <section class="section-block" aria-label="Secret versions">
                         <SectionHead title="Secret versions" />
                         {match versions.get() {
-                            None if can_reveal => view! {
+                            None => view! {
                                 <LoadingBox message="Loading secret history..." />
                             }.into_any(),
                             Some(Err(err)) => view! {
@@ -919,71 +916,68 @@ pub fn SecretPanel(
                                     on_retry=Callback::new(move |()| load_versions())
                                 />
                             }.into_any(),
-                            Some(Ok(vresp)) if !vresp.versions.is_empty() => {
-                                let current_v = vresp.latest_version;
-                                view! {
-                                    <div class="flush-list">
-                                        {vresp.versions.into_iter().map(|v| {
-                                            let ver = v.version;
-                                            let is_current = Some(ver) == current_v;
-                                            let when_rel = format_relative_past_ts(v.changed_at);
-                                            let when_iso = format_ts_iso(v.changed_at);
-                                            view! {
-                                                <div class="flush-row">
-                                                    <div class="row-main">
-                                                        <div class="row-title-line">
-                                                            <span class="row-title tabular">{format!("v{ver}")}</span>
-                                                            {is_current.then(|| view! {
-                                                                <span class="micro-label">"Current"</span>
-                                                            })}
-                                                        </div>
-                                                        <div class="row-sub tabular" title=when_iso>
-                                                            {format!("{when_rel} \u{00B7} {}", format_person(&v.changed_by))}
-                                                        </div>
+                            Some(Ok(versions)) if !versions.is_empty() => view! {
+                                <div class="flush-list">
+                                    {versions.into_iter().map(|version| {
+                                        let id = version.id;
+                                        let past = version.state != SecretVersionState::Current;
+                                        let when_rel = format_relative_past_ts(version.created_at);
+                                        let when_iso = format_ts_iso(version.created_at);
+                                        let to_restore = version.clone();
+                                        view! {
+                                            <div class="flush-row">
+                                                <div class="row-main">
+                                                    <div class="row-title-line">
+                                                        <code class="row-title">{version.name.clone()}</code>
+                                                        <span class="micro-label">
+                                                            {match version.state {
+                                                                SecretVersionState::Current => "Current",
+                                                                SecretVersionState::Replaced => "Replaced",
+                                                                SecretVersionState::Removed => "Removed",
+                                                            }}
+                                                        </span>
                                                     </div>
+                                                    <div class="row-sub tabular" title=when_iso>
+                                                        {format!("{when_rel} \u{00B7} {}", format_person(&version.created_by))}
+                                                    </div>
+                                                </div>
+                                                {past.then(|| view! {
                                                     <div class="vault-bar-actions">
-                                                        {move || {
-                                                            let is_viewing = revealed
-                                                                .get()
-                                                                .is_some_and(|s| s.document_id == doc.get().id && s.version == ver);
-                                                            if is_viewing {
-                                                                view! { <span class="role-static">"Viewing"</span> }.into_any()
-                                                            } else if can_reveal {
-                                                                view! {
-                                                                    <button
-                                                                        type="button"
-                                                                        class="btn btn-sm"
-                                                                        disabled=move || busy.get()
-                                                                        on:click=move |_| do_reveal(Some(ver), false)
-                                                                    >
-                                                                        {move || if revealing_version.get() == Some(ver) {
-                                                                            "Revealing..."
-                                                                        } else {
-                                                                            "Reveal"
-                                                                        }}
-                                                                    </button>
-                                                                }.into_any()
-                                                            } else {
-                                                                ().into_any()
-                                                            }
+                                                        {move || if revealed.get().is_some_and(|s| s.version_id == Some(id)) {
+                                                            view! { <span class="role-static">"Viewing"</span> }.into_any()
+                                                        } else {
+                                                            view! {
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn btn-sm"
+                                                                    disabled=move || busy.get()
+                                                                    on:click=move |_| do_reveal(Some(id), false)
+                                                                >
+                                                                    {move || if revealing_version.get() == Some(id) {
+                                                                        "Revealing..."
+                                                                    } else {
+                                                                        "Reveal"
+                                                                    }}
+                                                                </button>
+                                                            }.into_any()
                                                         }}
-                                                        {(can_manage && !is_current && can_reveal).then(|| view! {
+                                                        {can_manage.then(|| view! {
                                                             <button
                                                                 type="button"
                                                                 class="btn btn-sm"
                                                                 disabled=move || busy.get()
-                                                                on:click=move |_| set_confirm_restore_ver.set(Some(ver))
+                                                                on:click=move |_| set_confirm_restore.set(Some(to_restore.clone()))
                                                             >
                                                                 "Restore"
                                                             </button>
                                                         })}
                                                     </div>
-                                                </div>
-                                            }
-                                        }).collect_view()}
-                                    </div>
-                                }.into_any()
-                            }
+                                                })}
+                                            </div>
+                                        }
+                                    }).collect_view()}
+                                </div>
+                            }.into_any(),
                             _ => view! {
                                 <div class="flush-empty">"No previous versions."</div>
                             }.into_any(),
@@ -1000,8 +994,8 @@ pub fn SecretPanel(
                 <ConfirmModal
                     spec=spec
                     busy=Signal::derive(move || busy.get())
-                    on_confirm=execute_restore_version
-                    on_cancel=Callback::new(move |()| set_confirm_restore_ver.set(None))
+                    on_confirm=execute_restore
+                    on_cancel=Callback::new(move |()| set_confirm_restore.set(None))
                 />
             })}
         </div>

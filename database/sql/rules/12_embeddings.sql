@@ -27,12 +27,14 @@ BEGIN
      OR NOT EXISTS (SELECT FROM context.documents WHERE id=doc AND archived_at IS NULL)
   THEN RETURN NULL; END IF;
   IF attachment IS NULL THEN
-    IF page=0 AND EXISTS (SELECT FROM vault.secrets WHERE document_id=doc AND data ? name)
-    THEN RETURN 'secret_field'; END IF;
+    IF page=0 AND EXISTS (
+      SELECT FROM vault.entries e
+      WHERE e.document_id=doc AND e.kind='field' AND e.name=search_target_kind.name AND e.archived_at IS NULL
+    ) THEN RETURN 'secret_field'; END IF;
     RETURN NULL;
   END IF;
-  SELECT f.is_secret INTO protected FROM vault.files f
-    WHERE f.id=attachment AND f.document_id=doc AND f.filename=name AND f.archived_at IS NULL;
+  SELECT e.is_secret INTO protected FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id
+    WHERE f.id=attachment AND e.document_id=doc AND f.filename=search_target_kind.name AND f.replaced_at IS NULL AND e.archived_at IS NULL;
   IF NOT FOUND THEN RETURN NULL; END IF;
   IF NOT protected THEN
     IF context.has_scope('vault:read') THEN RETURN 'file'; END IF;
@@ -98,17 +100,19 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       AND a.decision='always' AND g.client_id<>'external-as'
   )
   SELECT s.document_id,s.file_id,s.label,s.passage
-  FROM sources s JOIN vault.files f ON f.id=s.file_id AND f.document_id=s.document_id AND f.filename=s.label
+  FROM sources s JOIN vault.file_versions f ON f.id=s.file_id AND f.filename=s.label
+  JOIN vault.entries e ON e.id=f.entry_id AND e.document_id=s.document_id
   CROSS JOIN request r
-  WHERE f.archived_at IS NULL AND (
-    (NOT f.is_secret AND r.can_read) OR
-    (f.is_secret AND coalesce((r.opts->>'protected')::boolean,true) AND
+  WHERE f.replaced_at IS NULL AND e.archived_at IS NULL AND (
+    (NOT e.is_secret AND r.can_read) OR
+    (e.is_secret AND coalesce((r.opts->>'protected')::boolean,true) AND
       (NOT s.passage OR r.console OR (s.document_id,s.file_id) IN (SELECT document_id,file_id FROM approved)))
   )
   UNION ALL
   SELECT s.document_id,s.file_id,s.label,s.passage
-  FROM sources s JOIN vault.secrets v ON v.document_id=s.document_id CROSS JOIN request r
-  WHERE s.file_id IS NULL AND NOT s.passage AND v.data ? s.label AND coalesce((r.opts->>'protected')::boolean,true)
+  FROM sources s JOIN vault.entries e ON e.document_id=s.document_id AND e.kind='field' AND e.name=s.label
+  CROSS JOIN request r
+  WHERE s.file_id IS NULL AND NOT s.passage AND e.archived_at IS NULL AND coalesce((r.opts->>'protected')::boolean,true)
 $$;
 GRANT EXECUTE ON FUNCTION context.visible_embedding_targets() TO myctx_user;
 
@@ -325,9 +329,10 @@ BEGIN
     IF NOT context.has_scope('console:full') OR nullif(current_setting('myctx.agent_id',true),'') IS NOT NULL
         THEN RETURN false; END IF;
     PERFORM 1 FROM vault.file_pages p
-    JOIN vault.files f ON f.id=p.file_id AND f.checksum=p.checksum
-    JOIN context.documents d ON d.id=f.document_id
-    WHERE d.id=context.embedding_work_document(ticket) AND d.archived_at IS NULL AND f.archived_at IS NULL
+    JOIN vault.file_versions f ON f.id=p.file_id AND f.checksum=p.checksum
+    JOIN vault.entries e ON e.id=f.entry_id JOIN context.documents d ON d.id=e.document_id
+    WHERE d.id=context.embedding_work_document(ticket) AND d.archived_at IS NULL
+      AND f.replaced_at IS NULL AND e.archived_at IS NULL
       AND context.file_embedding_access(d.space)>=2 AND NOT ('no-embed'=ANY(d.tags))
       AND f.id=attachment AND p.extractor=ver AND p.page_no=page
     FOR SHARE OF p;
@@ -431,7 +436,7 @@ WITH CHECK (
   AND context.search_target_kind(document_id, file_id, label, page_no) IS NOT null
   AND (page_no = 0 OR EXISTS (
     SELECT FROM vault.file_pages p
-    JOIN vault.files f ON f.id = p.file_id AND f.checksum = p.checksum
+    JOIN vault.file_versions f ON f.id = p.file_id AND f.checksum = p.checksum
     WHERE
       p.file_id = target_embeddings.file_id
       AND p.page_no = target_embeddings.page_no
@@ -483,14 +488,17 @@ BEGIN
     DELETE FROM context.target_embeddings WHERE page_no>0;
   ELSIF TG_TABLE_NAME='documents' THEN
     DELETE FROM context.target_embeddings WHERE document_id=OLD.id;
-  ELSIF TG_TABLE_NAME='files' THEN
+  ELSIF TG_TABLE_NAME='entries' THEN
+    IF OLD.kind='file' THEN
+      DELETE FROM context.target_embeddings t USING vault.file_versions f WHERE f.entry_id=OLD.id AND t.file_id=f.id;
+    ELSE
+      DELETE FROM context.target_embeddings WHERE document_id=OLD.document_id AND file_id IS NULL AND label=OLD.name;
+    END IF;
+  ELSIF TG_TABLE_NAME='file_versions' THEN
     DELETE FROM context.target_embeddings WHERE file_id=OLD.id;
-  ELSIF TG_TABLE_NAME='file_pages' THEN
+  ELSE
     DELETE FROM context.target_embeddings WHERE file_id=OLD.file_id
       AND page_no=OLD.page_no AND extractor=OLD.extractor;
-  ELSE
-    DELETE FROM context.target_embeddings WHERE document_id=OLD.document_id AND file_id IS NULL
-      AND (TG_OP='DELETE' OR NOT (NEW.data ? label));
   END IF;
   RETURN NULL;
 END;
@@ -503,19 +511,13 @@ WHEN (
   OR ('no-embed' = ANY(old.tags)) IS DISTINCT FROM ('no-embed' = ANY(new.tags))
 )
 EXECUTE FUNCTION context.clear_target_embeddings();
-CREATE TRIGGER clear_file_targets AFTER UPDATE ON vault.files
-FOR EACH ROW
-WHEN (
-  old.checksum IS DISTINCT FROM new.checksum
-  OR old.filename IS DISTINCT FROM new.filename
-  OR old.archived_at IS DISTINCT FROM new.archived_at
-  OR old.document_id IS DISTINCT FROM new.document_id
-)
-EXECUTE FUNCTION context.clear_target_embeddings();
+-- Only the name of a field is indexed, so a new value changes nothing.
+CREATE TRIGGER clear_entry_targets AFTER UPDATE OF archived_at ON vault.entries
+FOR EACH ROW EXECUTE FUNCTION context.clear_target_embeddings();
+CREATE TRIGGER clear_replaced_targets AFTER UPDATE OF replaced_at ON vault.file_versions
+FOR EACH ROW EXECUTE FUNCTION context.clear_target_embeddings();
 CREATE TRIGGER purge_page_targets AFTER TRUNCATE ON vault.file_pages
 FOR EACH STATEMENT EXECUTE FUNCTION context.clear_target_embeddings();
-CREATE TRIGGER clear_field_targets AFTER DELETE OR UPDATE ON vault.secrets
-FOR EACH ROW EXECUTE FUNCTION context.clear_target_embeddings();
 CREATE TRIGGER clear_page_targets AFTER DELETE OR UPDATE OF file_id,
 checksum,
 extractor,
@@ -543,15 +545,15 @@ FOR EACH ROW EXECUTE FUNCTION context.guard_embedding_publication();
 CREATE FUNCTION context.queue_embedding() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    IF TG_TABLE_NAME='secrets' AND TG_OP='UPDATE' THEN
-        IF OLD.data ?& ARRAY(SELECT jsonb_object_keys(NEW.data)) THEN RETURN NULL; END IF;
-    END IF;
     IF TG_TABLE_NAME='documents' THEN
         PERFORM context.enqueue_parents(ARRAY[NEW.id]);
     ELSIF TG_TABLE_NAME='file_pages' THEN
         PERFORM context.enqueue_parents(ARRAY(
-            SELECT DISTINCT f.document_id FROM changed_pages p JOIN vault.files f ON f.id=p.file_id
+            SELECT DISTINCT e.document_id FROM changed_pages p JOIN vault.file_versions f ON f.id=p.file_id
+            JOIN vault.entries e ON e.id=f.entry_id
         ));
+    ELSIF TG_TABLE_NAME='file_versions' THEN
+        PERFORM context.enqueue_parents(ARRAY(SELECT document_id FROM vault.entries WHERE id=NEW.entry_id));
     ELSE
         PERFORM context.enqueue_parents(ARRAY[NEW.document_id]);
     END IF;
@@ -570,20 +572,20 @@ WHEN (
   OR ('no-embed' = ANY(old.tags)) IS DISTINCT FROM ('no-embed' = ANY(new.tags))
 )
 EXECUTE FUNCTION context.queue_embedding();
-CREATE TRIGGER queue_file AFTER INSERT OR UPDATE OF filename,
-checksum,
-is_secret,
-document_id,
-archived_at ON vault.files
+CREATE TRIGGER queue_new_file AFTER INSERT ON vault.file_versions
 FOR EACH ROW EXECUTE FUNCTION context.queue_embedding();
+CREATE TRIGGER queue_new_field AFTER INSERT ON vault.entries
+FOR EACH ROW
+WHEN (new.kind = 'field')
+EXECUTE FUNCTION context.queue_embedding();
+CREATE TRIGGER queue_changed_entry AFTER UPDATE OF is_secret, archived_at ON vault.entries
+FOR EACH ROW
+WHEN (new.kind = 'file' OR new.archived_at IS null)
+EXECUTE FUNCTION context.queue_embedding();
 CREATE TRIGGER queue_page AFTER INSERT ON vault.file_pages
 REFERENCING NEW TABLE AS changed_pages FOR EACH STATEMENT EXECUTE FUNCTION context.queue_embedding();
 CREATE TRIGGER queue_page_update AFTER UPDATE ON vault.file_pages
 REFERENCING NEW TABLE AS changed_pages FOR EACH STATEMENT EXECUTE FUNCTION context.queue_embedding();
-CREATE TRIGGER queue_new_keys AFTER INSERT ON vault.secrets
-FOR EACH ROW EXECUTE FUNCTION context.queue_embedding();
-CREATE TRIGGER queue_changed_keys AFTER UPDATE ON vault.secrets
-FOR EACH ROW EXECUTE FUNCTION context.queue_embedding();
 CREATE TRIGGER queue_document_writer AFTER INSERT OR UPDATE ON context.document_members
 FOR EACH ROW EXECUTE FUNCTION context.queue_embedding();
 CREATE TRIGGER queue_document_circle AFTER INSERT OR UPDATE ON context.document_circles
