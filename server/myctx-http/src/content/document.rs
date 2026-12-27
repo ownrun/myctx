@@ -6,21 +6,24 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
+use jiff::Timestamp;
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_store::documents::save::patch_document_in_tx;
+use myctx_store::documents::save::{RecordPatch, patch_record_in_tx};
 use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams,
 };
 use myctx_store::{MemberOrder, compute_body_pagination};
-use myctx_types::{AclRole, AuditReason, DocumentBody, DocumentTitle, DocumentUuid, FileUuid, Tag};
-use serde::Deserialize;
+use myctx_types::{
+    AuditReason, DocumentBody, RecordPrefix, RecordTitle, RecordUuid, Tag,
+};
+use serde::{Deserialize, Deserializer};
 
 use super::dto::{
     ContentDocumentDetailResponse, DocumentDetailQuery, UpdateContentDocumentRequest,
     document_circle_view, document_member_view,
 };
-use super::file_view;
 use super::parsing::parse_detail_params;
+use super::{file_view, record_ref};
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
 use crate::http::{
@@ -30,7 +33,7 @@ use crate::session::Session;
 
 pub fn router(body_limit: usize) -> ConsoleRouter {
     ConsoleRouter::new().route(
-        "/api/content/documents/{id}",
+        "/api/content/records/{id}",
         get(get_api_content_document)
             .patch(patch_api_content_document)
             .layer(DefaultBodyLimit::max(body_limit)),
@@ -38,11 +41,10 @@ pub fn router(body_limit: usize) -> ConsoleRouter {
 }
 
 fn detail_params(
-    document_id: DocumentUuid,
+    document_id: RecordUuid,
     body_offset: i32,
     max_body_chars: i32,
     include_archived: bool,
-    focus_file: Option<FileUuid>,
 ) -> GetDocumentParams {
     GetDocumentParams {
         lookup: DocumentLookup::ById {
@@ -55,35 +57,24 @@ fn detail_params(
         member_order: MemberOrder::RoleThenUsername,
         include_links: false,
         files_newest_first: false,
-        focus_file,
-        include_secret_privileges: true,
     }
 }
 
-fn render_detail(
-    state: &ConsoleState,
-    raw: DocumentDetailRecord,
-    body_offset: i32,
-) -> ContentDocumentDetailResponse {
-    let files = raw.files.into_iter().map(file_view).collect();
-
+fn render_detail(raw: DocumentDetailRecord, body_offset: i32) -> ContentDocumentDetailResponse {
     let returned_chars = raw.body.chars().count();
     let (body_total_chars, body_offset, body_truncated, next_body_offset) =
         compute_body_pagination(body_offset, raw.body_total_chars, returned_chars);
-    let has_secret = raw.has_secret.unwrap_or(false);
-    let (can_reveal_secret, can_manage_secret) = compute_secret_capabilities(
-        state.config.secrets.secrets_key.is_some(),
-        raw.can_access_vault,
-        raw.secret_privileges.can_select_secrets,
-        raw.secret_privileges.can_write_secrets,
-        raw.field_entries.any,
-        raw.my_access,
-        raw.archived_at.is_some(),
-    );
+    let attached_to = raw
+        .file
+        .iter()
+        .flat_map(|file| file.attached_to.iter().cloned().map(record_ref))
+        .collect();
 
     ContentDocumentDetailResponse {
         id: raw.id,
+        kind: raw.kind,
         space: raw.space,
+        prefix: raw.prefix,
         title: raw.title,
         body: raw.body,
         body_total_chars,
@@ -96,37 +87,18 @@ fn render_detail(
         ends_on: raw.ends_on,
         days_left: raw.days_left,
         version: raw.version,
+        revision: raw.revision,
         created_at: raw.created_at,
         updated_at: raw.updated_at,
         archived_at: raw.archived_at,
-        has_secret,
-        secret_fields: raw.field_entries.current,
-        can_reveal_secret,
-        can_manage_secret,
+        sensitive: raw.sensitive,
         my_access: raw.my_access,
         members: raw.members.into_iter().map(document_member_view).collect(),
         circles: raw.circles.into_iter().map(document_circle_view).collect(),
-        files,
+        files: raw.files.into_iter().filter_map(file_view).collect(),
+        contents: raw.file.and_then(file_view),
+        attached_to,
     }
-}
-
-fn compute_secret_capabilities(
-    has_key: bool,
-    can_access_vault: bool,
-    can_select_secrets: bool,
-    can_write_secrets: bool,
-    has_secret: bool,
-    my_access: AclRole,
-    is_archived: bool,
-) -> (bool, bool) {
-    let can_reveal_secret = has_key && can_access_vault && can_select_secrets && has_secret;
-    let can_manage_secret = has_key
-        && can_access_vault
-        && can_select_secrets
-        && can_write_secrets
-        && my_access.can_write()
-        && !is_archived;
-    (can_reveal_secret, can_manage_secret)
 }
 
 async fn get_api_content_document(
@@ -147,7 +119,6 @@ async fn get_api_content_document(
             params.body_offset,
             params.max_body_chars,
             params.include_archived,
-            query.focus_file,
         ),
     )
     .await
@@ -166,32 +137,43 @@ async fn get_api_content_document(
         Err(err) => return Err(ApiErr::from(err)),
     };
 
-    let detail = render_detail(&state, raw, params.body_offset);
+    let detail = render_detail(raw, params.body_offset);
     Ok(api_json(StatusCode::OK, &detail))
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct ValidatedUpdateDocument {
-    expected_version: i32,
-    title: Option<String>,
-    body: Option<String>,
-    tags: Option<Vec<String>>,
+    expected_revision: i32,
+    patch: RecordPatch,
     reason: String,
 }
 
-/// Raw HTTP body for `PATCH /api/content/documents/{id}` so JSON syntax/unknown-field
-/// rejections stay HTTP 400 while semantic domain validation (`DocumentTitle`, `DocumentBody`,
+/// Tell a key with `null` apart from a missing key.
+fn present<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<Timestamp>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
+/// Raw HTTP body for `PATCH /api/content/records/{id}` so JSON syntax/unknown-field
+/// rejections stay HTTP 400 while semantic domain validation (`RecordTitle`, `DocumentBody`,
 /// `AuditReason`, `Tag`) returns HTTP 422 `invalid_input`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawUpdateContentDocumentInput {
-    expected_version: i32,
+    expected_revision: i32,
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
     body: Option<String>,
     #[serde(default)]
     tags: Option<Vec<String>>,
+    #[serde(default)]
+    prefix: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    starts_on: Option<Option<Timestamp>>,
+    #[serde(default, deserialize_with = "present")]
+    ends_on: Option<Option<Timestamp>>,
     #[serde(default)]
     reason: Option<String>,
 }
@@ -201,10 +183,13 @@ impl TryFrom<RawUpdateContentDocumentInput> for UpdateContentDocumentRequest {
 
     fn try_from(raw: RawUpdateContentDocumentInput) -> Result<Self, Self::Error> {
         Ok(Self {
-            expected_version: raw.expected_version,
-            title: raw.title.map(DocumentTitle::try_new).transpose()?,
+            expected_revision: raw.expected_revision,
+            title: raw.title.map(RecordTitle::try_new).transpose()?,
             body: raw.body.map(DocumentBody::try_new).transpose()?,
             tags: raw.tags,
+            prefix: raw.prefix.map(RecordPrefix::try_new).transpose()?,
+            starts_on: raw.starts_on,
+            ends_on: raw.ends_on,
             reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
@@ -213,35 +198,38 @@ impl TryFrom<RawUpdateContentDocumentInput> for UpdateContentDocumentRequest {
 fn validate_update_document_request(
     req: UpdateContentDocumentRequest,
 ) -> Result<ValidatedUpdateDocument, AppError> {
-    if req.expected_version < 1 {
+    if req.expected_revision < 1 {
         return Err(AppError::UnprocessableEntity(
-            "expected_version must be >= 1.".to_string(),
+            "expected_revision must be >= 1.".to_string(),
         ));
     }
-    if req.title.is_none() && req.body.is_none() && req.tags.is_none() {
-        return Err(AppError::UnprocessableEntity(
-            "Provide at least one of title, body, or tags to update.".to_string(),
-        ));
-    }
-
-    let title = req.title.map(DocumentTitle::into_inner);
-
     let tags = req
         .tags
         .as_deref()
         .map(Tag::normalize_document_tags)
         .transpose()?;
-
+    let patch = RecordPatch {
+        title: req.title,
+        body: req.body,
+        tags,
+        prefix: req.prefix,
+        starts_on: req.starts_on,
+        ends_on: req.ends_on,
+    };
+    if patch == RecordPatch::default() {
+        return Err(AppError::UnprocessableEntity(
+            "Provide at least one of title, body, tags, prefix, starts_on or ends_on to update."
+                .to_string(),
+        ));
+    }
     let reason = req.reason.map_or_else(
         || "Edited in web console".to_string(),
         AuditReason::into_inner,
     );
 
     Ok(ValidatedUpdateDocument {
-        expected_version: req.expected_version,
-        title,
-        body: req.body.map(DocumentBody::into_inner),
-        tags,
+        expected_revision: req.expected_revision,
+        patch,
         reason,
     })
 }
@@ -282,26 +270,19 @@ async fn patch_api_content_document(
     let req = UpdateContentDocumentRequest::try_from(raw).map_err(unprocessable_entity)?;
     let validated = validate_update_document_request(req).map_err(unprocessable_entity)?;
     let tx_ctx = state.write_tx(session.user_id, validated.reason);
-    let params = detail_params(document_id, 0, DocumentBody::MAX_CHARS as i32, true, None);
+    let params = detail_params(document_id, 0, DocumentBody::MAX_CHARS as i32, true);
     let raw = state
         .pools
         .with_user_tx(&tx_ctx, move |tx| {
             Box::pin(async move {
-                patch_document_in_tx(
-                    tx,
-                    document_id,
-                    validated.expected_version,
-                    validated.title.as_deref(),
-                    validated.body.as_deref(),
-                    validated.tags.as_deref(),
-                )
-                .await?;
+                let revision = validated.expected_revision;
+                patch_record_in_tx(tx, document_id, revision, validated.patch).await?;
                 // Return the exact version saved. A later writer may commit as soon as we release the row.
                 documents_domain::get_document_detail_in_tx(tx, params).await
             })
         })
         .await?;
-    let detail = render_detail(&state, raw, 0);
+    let detail = render_detail(raw, 0);
     Ok(api_json(StatusCode::OK, &detail))
 }
 

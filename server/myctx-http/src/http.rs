@@ -7,7 +7,7 @@ use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_types::{BlobError, DocumentUuid};
+use myctx_types::{BlobError, RecordUuid};
 use myctx_wire::auth::ConsoleFlashError;
 use myctx_wire::{ApiErrorBody, ApiErrorEnvelope};
 use serde::Serialize;
@@ -132,7 +132,7 @@ pub fn validate_reason(raw: Option<&str>, default: &'static str) -> Result<Strin
         .map_err(AppError::from)
 }
 
-pub fn parse_document_id(raw: &str) -> Result<DocumentUuid, ApiErr> {
+pub fn parse_document_id(raw: &str) -> Result<RecordUuid, ApiErr> {
     parse_uuid(raw, "document")
 }
 

@@ -162,13 +162,13 @@ fn content_inline_headers_and_magic_byte_fail_closed() -> anyhow::Result<()> {
 #[test]
 fn content_file_etag_revalidation_and_headers() -> anyhow::Result<()> {
     let sha = "a".repeat(64);
-    let etag_inline = build_content_file_etag(&sha, true).context("expected inline etag")?;
-    let etag_dl = build_content_file_etag(&sha, false).context("expected dl etag")?;
-    assert_eq!(etag_inline, format!("\"sha256:{sha}-inline\""));
-    assert_eq!(etag_dl, format!("\"sha256:{sha}-dl\""));
+    let sum = Sha256Hex::try_new(&sha)?;
+    let etag_inline = build_content_file_etag(&sum, 1, true);
+    let etag_dl = build_content_file_etag(&sum, 1, false);
+    assert_eq!(etag_inline, format!("\"sha256:{sha}-1-inline\""));
+    assert_eq!(etag_dl, format!("\"sha256:{sha}-1-dl\""));
     assert_ne!(etag_inline, etag_dl);
-    assert!(build_content_file_etag("", true).is_none());
-    assert!(build_content_file_etag("not-a-sha256", true).is_none());
+    assert_ne!(etag_dl, build_content_file_etag(&sum, 2, false));
 
     // If-None-Match matching: exact, weak prefix, comma list, wildcard, mismatch.
     [

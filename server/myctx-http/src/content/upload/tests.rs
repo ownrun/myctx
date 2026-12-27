@@ -27,22 +27,28 @@ fn single_shot_body_limit_and_query_parsing() -> anyhow::Result<()> {
     assert_eq!(single_shot_body_limit(0), 256 * 1024);
     assert_eq!(single_shot_body_limit(u64::MAX), usize::MAX);
 
-    let empty_q = SingleShotUploadQuery::default();
-    assert_eq!(parse_single_shot_replace_file_id(&empty_q)?, None);
+    let place = parse_single_shot_place(SingleShotUploadQuery::default())?;
+    assert!(place.attach_to.is_none() && place.replace_file_id.is_none() && place.space.is_none());
 
-    let target = FileUuid::now_v7();
-    let valid_q = SingleShotUploadQuery {
-        is_secret: false,
-        replace_file_id: Some(format!("  {target}  ")),
-    };
-    assert_eq!(parse_single_shot_replace_file_id(&valid_q)?, Some(target));
+    let target = RecordUuid::now_v7();
+    let place = parse_single_shot_place(SingleShotUploadQuery {
+        space: Some(" Family ".into()),
+        prefix: Some("  ".into()),
+        attach_to: Some(format!("  {target}  ")),
+        sensitive: true,
+        ..Default::default()
+    })?;
+    assert_eq!(place.space.as_ref().map(SpaceName::as_str), Some("family"));
+    assert_eq!(place.prefix, None);
+    assert_eq!(place.attach_to, Some(target));
+    assert!(place.sensitive);
 
     ["", "   ", "not-a-uuid", &Uuid::nil().to_string()]
         .into_iter()
         .try_for_each(|bad| {
-            let Err(err) = parse_single_shot_replace_file_id(&SingleShotUploadQuery {
-                is_secret: false,
+            let Err(err) = parse_single_shot_place(SingleShotUploadQuery {
                 replace_file_id: Some(bad.to_string()),
+                ..Default::default()
             }) else {
                 anyhow::bail!("invalid replace_file_id `{bad}` must fail");
             };
@@ -737,9 +743,12 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     let commit_err = commit_single_shot_upload(
         failing_pools,
         write_ctx,
-        myctx_files::UploadDestination::Existing(myctx_types::DocumentUuid::now_v7()),
-        None,
-        false,
+        UploadPlace::New {
+            space: SpaceName::try_new("alice")?,
+            prefix: RecordPrefix::default(),
+            sensitive: false,
+            attach_to: None,
+        },
         parsed_for_commit_err,
     )
     .await;

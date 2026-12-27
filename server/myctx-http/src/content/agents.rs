@@ -4,22 +4,21 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post, put};
-use myctx_store::agents::{self, AgentDocumentsFilter, AgentLimits};
+use myctx_store::agents::{self, AgentLimits, AgentRecordsFilter};
 use myctx_store::approvals;
 use myctx_types::AgentId;
 use myctx_wire::OkResponse;
-use myctx_wire::agents::{AgentDocumentsQuery, AgentLimitsRequest, NewAgentDefaults};
+use myctx_wire::agents::{AgentLimitsRequest, AgentRecordsQuery, NewAgentDefaults};
 
-use super::dto::{AgentNameRequest, agent_documents_view, agent_view, inactive_agent_view};
+use super::dto::{AgentNameRequest, agent_records_view, agent_view, inactive_agent_view};
 use crate::ConsoleState;
 use crate::http::{ApiErr, ApiResult, ConsoleRouter, bad_request, no_cache_json, parse_json};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
-        .route("/api/secret-agents/{agent}/name", put(put_agent_name))
-        .route("/api/secret-agents/inactive", get(get_inactive_agents))
-        .route("/api/secret-agents/{agent}/forget", post(forget_agent))
+        .route("/api/agents/inactive", get(get_inactive_agents))
+        .route("/api/agents/{agent}/forget", post(forget_agent))
         .route("/api/agents/{agent}/name", put(put_agent_name))
         .route("/api/agents", get(get_agents))
         .route(
@@ -28,7 +27,7 @@ pub fn router() -> ConsoleRouter {
         )
         .route(
             "/api/agents/{agent}",
-            get(get_agent_documents).put(put_agent_access),
+            get(get_agent_records).put(put_agent_access),
         )
 }
 
@@ -65,28 +64,28 @@ async fn put_agent_defaults(
     Ok(no_cache_json(&NewAgentDefaults { limited }))
 }
 
-fn parse_agent_id(raw: String) -> Result<AgentId, ApiErr> {
+pub(super) fn parse_agent_id(raw: String) -> Result<AgentId, ApiErr> {
     let Ok(id) = AgentId::try_new(raw) else {
         return Err(bad_request("Unknown agent."));
     };
     Ok(id)
 }
 
-async fn get_agent_documents(
+async fn get_agent_records(
     State(state): State<Arc<ConsoleState>>,
     Path(agent): Path<String>,
-    Query(page): Query<AgentDocumentsQuery>,
+    Query(page): Query<AgentRecordsQuery>,
     Session(session): Session,
 ) -> ApiResult {
     let agent = parse_agent_id(agent)?;
     let ctx = state.read_tx(session.user_id);
-    let filter = AgentDocumentsFilter {
+    let filter = AgentRecordsFilter {
         q: page.q,
         offset: page.offset,
         edit: page.edit,
     };
-    let page = agents::documents(&state.pools, &ctx, agent, filter).await?;
-    Ok(no_cache_json(&agent_documents_view(page)))
+    let page = agents::records(&state.pools, &ctx, agent, filter).await?;
+    Ok(no_cache_json(&agent_records_view(page)))
 }
 
 async fn put_agent_access(
@@ -101,8 +100,9 @@ async fn put_agent_access(
     let limits = AgentLimits {
         revision: req.revision,
         selected: req.selected,
-        files: req.files,
         documents: req.documents,
+        files: req.files,
+        records: req.records,
         circles: req.circles,
     };
     agents::save(&state.pools, &ctx, agent, limits).await?;

@@ -162,14 +162,13 @@ async fn single_shot_upload_route_auth_and_capabilities() -> anyhow::Result<()> 
     assert!(!ro_caps.multipart_enabled);
     assert!(!ro_caps.single_shot_enabled);
 
-    // 2. Unauthenticated POST /api/content/documents/{id}/files (with and without ?replace_file_id)
+    // 2. Unauthenticated POST /api/content/files (with and without ?replace_file_id)
     //    fails fast with 401 + security headers + JSON error envelope.
     let app = router(state.clone());
-    let document_id = Uuid::now_v7();
     let replace_id = Uuid::now_v7();
     for uri in [
-        format!("/api/content/documents/{document_id}/files"),
-        format!("/api/content/documents/{document_id}/files?replace_file_id={replace_id}"),
+        "/api/content/files".to_string(),
+        format!("/api/content/files?replace_file_id={replace_id}"),
     ] {
         let resp = app
             .clone()

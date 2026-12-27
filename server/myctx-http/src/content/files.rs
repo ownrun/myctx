@@ -6,14 +6,13 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_files::download::find_contents;
 use myctx_files::security::{is_inline_preview_allowed, sniff_mime};
-use myctx_oauth::ConsoleSessionError;
-use myctx_store::secrets::record_file_read;
-use myctx_store::files::{file_history, load_active_file_meta};
-use myctx_types::{FileUuid, UserId, is_valid_sha256_hex};
+use myctx_oauth::{ConsoleSessionError, WebSessionUser};
+use myctx_store::approvals::log_opened;
+use myctx_store::files::{FileContents, FileRow, load_file};
+use myctx_types::{RecordOrVersionUuid, Sha256Hex};
 use myctx_wire::auth::ConsoleFlashError;
 
 use super::dto::{ContentFileTextResponse, FileDownloadQuery};
@@ -105,14 +104,11 @@ fn resolve_content_file_mode(
 }
 
 /// Build a strong ETag for `GET /api/content/files/{id}` bound to the immutable plaintext
-/// SHA-256 checksum and requested disposition mode (`inline` vs `dl`).
-fn build_content_file_etag(checksum: &str, inline_requested: bool) -> Option<String> {
-    let trimmed = checksum.trim();
-    if !is_valid_sha256_hex(trimmed) {
-        return None;
-    }
+/// SHA-256 checksum, the version, since versions can differ in name and type only, and the
+/// requested disposition mode (`inline` vs `dl`).
+fn build_content_file_etag(checksum: &Sha256Hex, version: i32, inline_requested: bool) -> String {
     let mode = if inline_requested { "inline" } else { "dl" };
-    Some(format!("\"sha256:{trimmed}-{mode}\""))
+    format!("\"sha256:{checksum}-{version}-{mode}\"")
 }
 
 /// Evaluate RFC 9110 Section 13.1.2 `If-None-Match` against a strong `etag` using weak comparison.
@@ -170,7 +166,7 @@ pub(super) async fn open_file(
             "This file does not exist or you do not have access to it.",
         )
     };
-    let Ok(file_id) = raw_id.parse::<FileUuid>() else {
+    let Ok(file_id) = raw_id.parse::<RecordOrVersionUuid>() else {
         return unavailable();
     };
     let session = match AuthCookie::WebSession.read(&state.config, &headers) {
@@ -197,7 +193,7 @@ pub(super) async fn open_file(
     let found = state
         .pools
         .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(async move { load_active_file_meta(tx, file_id, None).await })
+            Box::pin(load_file(tx, file_id, None))
         })
         .await;
     match found {
@@ -242,8 +238,41 @@ fn apply_content_file_headers(
     disposition.apply_framing(headers);
 }
 
-fn secret_file_ctx(state: &ConsoleState, user: UserId) -> TxContext {
-    state.write_tx(user, "Opened secret file in web console".to_string())
+/// Load a file with its contents. If they will be `shown` and the file is sensitive, write down who opened it.
+async fn open_contents(
+    state: &ConsoleState,
+    session: &WebSessionUser,
+    id: RecordOrVersionUuid,
+    version: Option<i32>,
+    shown: impl FnOnce(&FileContents) -> bool + Send + 'static,
+) -> Result<(FileRow, FileContents), ApiErr> {
+    let ctx = state.write_tx(session.user_id, "Opened file in web console".to_string());
+    let found = state
+        .pools
+        .with_user_tx(&ctx, move |tx| {
+            Box::pin(async move {
+                let Some(mut file) = load_file(tx, id, version).await? else {
+                    return Ok(None);
+                };
+                let Some(contents) = file.contents.take() else {
+                    return Ok(None);
+                };
+                if file.sensitive && shown(&contents) {
+                    log_opened(tx, contents.version_id).await?;
+                }
+                Ok(Some((file, contents)))
+            })
+        })
+        .await;
+    match found {
+        Ok(Some(found)) => Ok(found),
+        // Uniform 404 across nonexistent files, tokens without file access, and other users' spaces.
+        Ok(None) | Err(AppError::Tool { .. }) => Err(ApiErr::from(api_error(
+            StatusCode::NOT_FOUND,
+            "File not found.",
+        ))),
+        Err(err) => Err(ApiErr::from(err)),
+    }
 }
 
 // ============================================================================
@@ -264,41 +293,12 @@ async fn get_api_content_file(
     let inline_requested = query.inline.unwrap_or(false);
 
     let tx_ctx = state.read_tx(session.user_id);
-
-    let history_of = query.history_of;
-    let meta_res = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                if let Some(current) = history_of {
-                    Ok(file_history(tx, current, Some(file_id), None).await?.pop())
-                } else {
-                    Ok(load_active_file_meta(tx, file_id, None)
-                        .await?
-                        .map(|m| m.raw))
-                }
-            })
-        })
-        .await;
-
-    let file_meta = match meta_res {
-        Ok(Some(m)) => m,
-        // Uniform 404 across nonexistent files, tokens without file access, and other users' spaces.
-        Ok(None) | Err(AppError::Tool { .. }) => {
-            return Err(ApiErr::from(api_error(
-                StatusCode::NOT_FOUND,
-                "File not found.",
-            )));
-        }
-        Err(err) => return Err(ApiErr::from(err)),
-    };
-
-    if file_meta.is_secret && !is_head {
-        let ctx = secret_file_ctx(&state, session.user_id);
-        record_file_read(&state.pools, &ctx, file_id).await?;
-    }
-
-    let etag = build_content_file_etag(&file_meta.checksum, inline_requested);
+    let (file, contents) =
+        open_contents(&state, &session, file_id, query.version, move |_| !is_head).await?;
+    let etag = contents
+        .checksum
+        .as_ref()
+        .map(|sum| build_content_file_etag(sum, contents.version, inline_requested));
 
     // Fast 304 Not Modified after PostgreSQL RLS authorization (0 S3 calls, 0 decryption).
     if !headers.contains_key(header::RANGE)
@@ -318,16 +318,16 @@ async fn get_api_content_file(
     }
 
     // A link to another system has no contents to send.
-    let contents = find_contents(&state.pools, &state.blobs, &tx_ctx, file_id)
+    let stored = find_contents(&state.pools, &state.blobs, &tx_ctx, contents.version_id)
         .await?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
-    let blob = ManagedBlob::of(&contents);
+    let blob = ManagedBlob::of(&stored);
     let request = blob
         .request(
             &state.transfers,
             &headers,
             is_head,
-            inline_requested && is_inline_preview_allowed(&file_meta.mime_type),
+            inline_requested && is_inline_preview_allowed(&contents.mime_type),
         )
         .await?;
     let mut resp = blob
@@ -335,12 +335,12 @@ async fn get_api_content_file(
             // Metadata-only HEAD cannot establish a safe inline disposition.
             let (disposition, mime) = resolve_content_file_mode(
                 !is_head && inline_requested,
-                &file_meta.mime_type,
+                &contents.mime_type,
                 prefix,
             );
             apply_content_file_headers(
                 headers,
-                &file_meta.filename,
+                &file.filename,
                 &mime,
                 disposition,
                 len,
@@ -370,46 +370,29 @@ async fn get_api_content_file(
 async fn get_api_content_file_text(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
+    query: Result<Query<FileDownloadQuery>, QueryRejection>,
     Session(session): Session,
 ) -> ApiResult {
     let file_id = parse_file_id(&raw_id)?;
+    let version = parse_query(query)?.version;
+    let (file, contents) = open_contents(&state, &session, file_id, version, |contents| {
+        is_text_preview_allowed(&contents.mime_type)
+    })
+    .await?;
     let tx_ctx = state.read_tx(session.user_id);
-
-    let meta_res = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move { load_active_file_meta(tx, file_id, None).await })
-        })
-        .await;
-
-    let file_meta = match meta_res {
-        Ok(Some(m)) => m.raw,
-        Ok(None) | Err(AppError::Tool { .. }) => {
-            return Err(ApiErr::from(api_error(
-                StatusCode::NOT_FOUND,
-                "File not found.",
-            )));
-        }
-        Err(err) => return Err(ApiErr::from(err)),
-    };
-
-    let contents = find_contents(&state.pools, &state.blobs, &tx_ctx, file_id)
+    let stored = find_contents(&state.pools, &state.blobs, &tx_ctx, contents.version_id)
         .await?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
-    if !is_text_preview_allowed(&file_meta.mime_type) {
+    if !is_text_preview_allowed(&contents.mime_type) {
         return Err(ApiErr::from(api_error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "Text preview is not supported for this file type.",
         )));
     }
-    if file_meta.is_secret {
-        let ctx = secret_file_ctx(&state, session.user_id);
-        record_file_read(&state.pools, &ctx, file_id).await?;
-    }
 
     let permit = state.transfers.acquire().await?;
 
-    let (raw_bytes, total_bytes) = ManagedBlob::of(&contents)
+    let (raw_bytes, total_bytes) = ManagedBlob::of(&stored)
         .preview(MAX_TEXT_PREVIEW_BYTES)
         .await?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
@@ -429,9 +412,10 @@ async fn get_api_content_file_text(
     Ok(api_json(
         StatusCode::OK,
         &ContentFileTextResponse {
-            id: file_id,
-            filename: file_meta.filename,
-            mime_type: file_meta.mime_type,
+            id: file.id,
+            version: contents.version,
+            filename: file.filename,
+            mime_type: contents.mime_type,
             text,
             truncated,
             total_bytes,

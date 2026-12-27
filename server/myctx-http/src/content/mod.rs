@@ -6,16 +6,18 @@ mod files;
 mod mutations;
 mod parsing;
 mod read;
+mod trash;
 mod upload;
 
 use std::sync::Arc;
 
 use axum::routing::get;
-use myctx_store::files::RawFileRow;
+use myctx_store::files::{FileRow, RecordName};
 use myctx_types::FileStorageKind;
 
-use self::dto::ContentFileView;
+use self::dto::{ContentFileView, RecordRef};
 pub use self::dto::{document_circle_view, document_member_view};
+pub use self::mutations::refuse_files;
 use self::parsing::classify_preview_kind;
 use crate::ConsoleState;
 use crate::http::{ConsoleRouter, limited};
@@ -27,6 +29,7 @@ pub fn router(body_limit: usize) -> ConsoleRouter {
         .merge(mutations::router())
         .merge(agents::router())
         .merge(approvals::router())
+        .merge(trash::router())
 }
 
 /// Pages that handle a missing sign-in themselves instead of answering `401`.
@@ -39,21 +42,31 @@ pub fn transfers(state: &Arc<ConsoleState>) -> ConsoleRouter {
     limited(protected(files::router(), state), 16, timeout).merge(upload::router(state, timeout))
 }
 
-fn file_view(f: RawFileRow) -> ContentFileView {
-    let downloadable = f.storage() == FileStorageKind::Blob;
-    let size_bytes = f.size_bytes();
-    let preview_kind = classify_preview_kind(downloadable, &f.mime_type);
-    ContentFileView {
-        revision: f.revision,
-        is_secret: f.is_secret,
+/// `None` for a file that the reader can only find.
+fn file_view(f: FileRow) -> Option<ContentFileView> {
+    let contents = f.contents?;
+    let downloadable = contents.storage() == FileStorageKind::Blob;
+    Some(ContentFileView {
         id: f.id,
+        version_id: contents.version_id,
+        version: contents.version,
+        revision: f.revision,
+        sensitive: f.sensitive,
         filename: f.filename,
-        description: f.description,
-        mime_type: f.mime_type,
-        external_uri: f.external_uri,
-        size_bytes,
+        size_bytes: contents.size_bytes(),
         downloadable,
-        preview_kind,
-        created_at: f.created_at,
+        preview_kind: classify_preview_kind(downloadable, &contents.mime_type),
+        description: contents.description,
+        mime_type: contents.mime_type,
+        external_uri: contents.external_uri,
+        created_at: contents.created_at,
+    })
+}
+
+fn record_ref(record: RecordName) -> RecordRef {
+    RecordRef {
+        id: record.id,
+        title: record.title,
+        sensitive: record.sensitive,
     }
 }

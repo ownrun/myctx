@@ -6,7 +6,7 @@ use jiff::civil::date;
 use myctx_sources::store::{ImapSourceConfig, ImapTlsMode, SourceKind, SyncMode};
 use myctx_types::{
     AuditReason, DocumentTitle, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
-    ShortDescription, SourceName, SpaceName, Tag,
+    RecordUuid, ShortDescription, SourceName, SpaceName, Tag,
 };
 
 use super::*;
@@ -406,7 +406,7 @@ fn parse_email_preview_payload_validates_and_clamps() -> anyhow::Result<()> {
 #[test]
 fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Result<()> {
     let source_id = SourceUuid::now_v7();
-    let target_id = DocumentUuid::now_v7();
+    let target_id = RecordUuid::now_v7();
 
     let minimal: EmailImportPayload =
         serde_json::from_str(r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"tags":null}"#)?;
@@ -446,6 +446,7 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
         uid: ImapUid::try_new(8)?,
         uidvalidity: ImapUidValidity::try_new(456)?,
         space: Some(SpaceName::try_new("  Family ")?),
+        prefix: None,
         title: Some(DocumentTitle::try_new("  Flight Confirmation ")?),
         tags: vec![
             " Travel ".to_string(),
@@ -488,6 +489,7 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
         uid: ImapUid::try_new(1)?,
         uidvalidity: ImapUidValidity::try_new(1)?,
         space: None,
+        prefix: None,
         title: None,
         tags: vec![],
         save_attachments: None,
@@ -566,6 +568,7 @@ fn parse_email_import_payload_validates_attachment_indices_and_limit() -> anyhow
         uid: ImapUid::try_new(1)?,
         uidvalidity: ImapUidValidity::try_new(1)?,
         space: None,
+        prefix: None,
         title: None,
         tags: vec![],
         save_attachments: None,
@@ -587,6 +590,7 @@ fn parse_email_import_payload_validates_attachment_indices_and_limit() -> anyhow
         uid: ImapUid::try_new(1)?,
         uidvalidity: ImapUidValidity::try_new(1)?,
         space: None,
+        prefix: None,
         title: None,
         tags: vec![],
         save_attachments: None,
@@ -606,7 +610,7 @@ fn parse_email_import_payload_validates_attachment_indices_and_limit() -> anyhow
 #[test]
 fn paperless_feed_kind_and_import_payload_validation() -> anyhow::Result<()> {
     let src_id = SourceUuid::now_v7();
-    let target_id = DocumentUuid::now_v7();
+    let target_id = RecordUuid::now_v7();
     // Feed payload accepts optional `kind` ("imap", "paperless", omitted) and rejects unknown kinds
     let pl_feed: EmailFeedPayload = serde_json::from_str(r#"{"kind":"paperless","limit":15}"#)?;
     let req = parse_email_feed_payload(&pl_feed)?;
@@ -654,7 +658,7 @@ fn paperless_feed_kind_and_import_payload_validation() -> anyhow::Result<()> {
 #[test]
 fn parse_email_thread_import_payload_validates_bounds_dedup_and_fields() -> anyhow::Result<()> {
     let source_id = SourceUuid::now_v7();
-    let target_id = DocumentUuid::now_v7();
+    let target_id = RecordUuid::now_v7();
 
     // 0 messages rejected with 400
     let empty: EmailThreadImportPayload = serde_json::from_str(r#"{"messages":[]}"#)?;
@@ -676,6 +680,7 @@ fn parse_email_thread_import_payload_validates_bounds_dedup_and_fields() -> anyh
             })
             .collect::<anyhow::Result<Vec<_>>>()?,
         space: None,
+        prefix: None,
         title: None,
         tags: vec![],
         save_attachments: None,

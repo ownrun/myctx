@@ -87,7 +87,7 @@ async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
 }
 
 #[tokio::test]
-async fn secret_and_space_routes_require_auth_and_error_details_serialize() -> anyhow::Result<()> {
+async fn write_routes_require_auth_and_error_details_serialize() -> anyhow::Result<()> {
     use axum::body::{Body, to_bytes};
     use tower::ServiceExt as _;
 
@@ -98,43 +98,43 @@ async fn secret_and_space_routes_require_auth_and_error_details_serialize() -> a
     for (method, path) in [
         (
             axum::http::Method::POST,
-            format!("/api/content/documents/{document_id}/files/multipart/init"),
+            "/api/content/files/multipart/init".to_string(),
         ),
         (
             axum::http::Method::PUT,
-            format!("/api/content/documents/{document_id}/files/multipart/{upload_id}/parts/1"),
+            format!("/api/content/files/multipart/{upload_id}/parts/1"),
         ),
         (
             axum::http::Method::GET,
-            format!("/api/content/documents/{document_id}/files/multipart/{upload_id}/status"),
+            format!("/api/content/files/multipart/{upload_id}/status"),
         ),
         (
             axum::http::Method::POST,
-            format!("/api/content/documents/{document_id}/files/multipart/{upload_id}/complete"),
+            format!("/api/content/files/multipart/{upload_id}/complete"),
         ),
         (
             axum::http::Method::DELETE,
-            format!("/api/content/documents/{document_id}/files/multipart/{upload_id}"),
-        ),
-        (
-            axum::http::Method::GET,
-            format!("/api/content/documents/{document_id}/secret/versions"),
-        ),
-        (
-            axum::http::Method::PUT,
-            format!("/api/content/documents/{document_id}/secret"),
-        ),
-        (
-            axum::http::Method::PUT,
-            format!("/api/content/documents/{document_id}/space"),
+            format!("/api/content/files/multipart/{upload_id}"),
         ),
         (
             axum::http::Method::POST,
-            format!("/api/content/documents/{document_id}/links"),
+            format!("/api/content/records/{document_id}/delete"),
+        ),
+        (
+            axum::http::Method::PUT,
+            format!("/api/content/records/{document_id}/sensitive"),
+        ),
+        (
+            axum::http::Method::PUT,
+            format!("/api/content/records/{document_id}/space"),
+        ),
+        (
+            axum::http::Method::POST,
+            format!("/api/content/records/{document_id}/links"),
         ),
         (
             axum::http::Method::DELETE,
-            format!("/api/content/documents/{document_id}/links"),
+            format!("/api/content/records/{document_id}/links"),
         ),
     ] {
         let resp = app
@@ -154,14 +154,14 @@ async fn secret_and_space_routes_require_auth_and_error_details_serialize() -> a
         );
     }
 
-    // Verify `app_error_response` preserves `details` (e.g. `has_secret: true`) on 409 confirmation errors.
+    // Verify `app_error_response` preserves `details` (e.g. `sensitive: true`) on 409 confirmation errors.
     let confirm_resp = app_error_response(AppError::tool_with_details(
-        ErrorCode::SecretShareConfirmationRequired,
-        "Confirm sharing secret.",
+        ErrorCode::SensitiveShareConfirmationRequired,
+        "Confirm sharing.",
         serde_json::json!({
             "document_id": document_id,
             "space": "family",
-            "has_secret": true,
+            "sensitive": true,
         }),
     ));
     assert_eq!(confirm_resp.status(), StatusCode::CONFLICT);
@@ -174,14 +174,14 @@ async fn secret_and_space_routes_require_auth_and_error_details_serialize() -> a
     );
     let bytes = to_bytes(confirm_resp.into_body(), 4096).await?;
     let json: serde_json::Value = serde_json::from_slice(&bytes)?;
-    assert_eq!(json["code"], "secret_share_confirmation_required");
-    assert_eq!(json["error"]["code"], "secret_share_confirmation_required");
-    assert_eq!(json["error"]["details"]["has_secret"], true);
+    assert_eq!(json["code"], "sensitive_share_confirmation_required");
+    assert_eq!(json["error"]["code"], "sensitive_share_confirmation_required");
+    assert_eq!(json["error"]["details"]["sensitive"], true);
 
     // Verify `VersionConflict` maps to 409 `version_conflict` without stray `details`.
     let conflict_resp = app_error_response(AppError::tool(
         ErrorCode::VersionConflict,
-        "Secret was modified concurrently; refresh and try again.",
+        "The document was modified concurrently; refresh and try again.",
     ));
     assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);
     let c_bytes = to_bytes(conflict_resp.into_body(), 4096).await?;
@@ -458,19 +458,19 @@ async fn patch_document_requires_session_before_reading_body() -> anyhow::Result
 
     let state = Arc::new(test_state(test_config()?)?);
 
-    // 1. Unauthenticated PATCH /api/content/documents/{id} fails fast with 401 + no-store + JSON envelope
+    // 1. Unauthenticated PATCH /api/content/records/{id} fails fast with 401 + no-store + JSON envelope
     //    even with a >64 KiB body (pre-body session middleware).
     let app = router(state.clone());
     let document_id = Uuid::now_v7();
     let large_body = format!(
-        r#"{{"expected_version":1,"body":"{}"}}"#,
+        r#"{{"expected_revision":1,"body":"{}"}}"#,
         "a".repeat(80 * 1024)
     );
     let unauth_resp = app
         .oneshot(
             axum::http::Request::builder()
                 .method(axum::http::Method::PATCH)
-                .uri(format!("/api/content/documents/{document_id}"))
+                .uri(format!("/api/content/records/{document_id}"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(large_body))?,
         )

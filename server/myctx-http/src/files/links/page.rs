@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use jiff::{SignedDuration, Timestamp};
 use myctx_core::error::AppError;
-use myctx_files::{UploadLinkTarget, UploadState, format_bytes};
+use myctx_files::{UploadPlace, UploadState, format_bytes};
 use myctx_oauth::generate_random_token;
 use myctx_types::ShortDescription;
 
@@ -75,7 +75,7 @@ pub async fn get_upload_page(
             return html_error_page(
                 StatusCode::GONE,
                 "Already uploaded",
-                "This upload is complete. Ask your assistant for a new link to attach another file.",
+                "This upload is complete. Ask your assistant for a new link to add another file.",
             );
         }
         UploadState::Multipart => {
@@ -95,14 +95,14 @@ pub async fn get_upload_page(
         UploadState::Idle { .. } | UploadState::InFlight { .. } => {}
     }
 
-    // Check access again before rendering, without including document metadata in the page.
+    // Check access again before rendering, without naming the document or file in the page.
     match state.preflight_upload_link(&cap).await {
         Ok(_) => {}
         Err(AppError::NotFound(_)) => {
             return html_error_page(
                 StatusCode::NOT_FOUND,
-                "Document unavailable",
-                "The target document is archived or no longer accessible.",
+                "Upload no longer possible",
+                "The document or file for this upload is archived or no longer accessible.",
             );
         }
         Err(err) => return upload_error_response(err),
@@ -118,11 +118,11 @@ pub async fn get_upload_page(
 
     let escaped_tok = escape_html(&tok);
 
-    let replace_notice = match cap.target {
-        UploadLinkTarget::ReplaceExisting { .. } => {
-            r#"<div class="notice">Replacing an existing attachment (the previous file stays archived).</div>"#
+    let replace_notice = match cap.place {
+        UploadPlace::Replace { .. } => {
+            r#"<div class="notice">This adds a new version of an existing file. The previous one stays in its history.</div>"#
         }
-        UploadLinkTarget::AttachNew => "",
+        UploadPlace::New { .. } => "",
     };
 
     let (accept_attr, format_hint) = if multipart_enabled && !strict_mime {

@@ -61,6 +61,7 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
     let empties = parse_documents_params(&RawDocumentsQuery {
         q: Some("   ".into()),
         space: Some("".into()),
+        prefix: Some(" ".into()),
         tag: Some("  ".into()),
         tags: Some(" , , ".into()),
         origin: Some("  ".into()),
@@ -77,6 +78,7 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
     let clamped_hi = parse_documents_params(&RawDocumentsQuery {
         q: Some("  Passport  ".into()),
         space: Some(" Family ".into()),
+        prefix: Some(" Taxes/2026 ".into()),
         tag: Some(" Travel ".into()),
         tags: Some("Школа, travel , Kid1 ".into()),
         origin: Some("EMAIL".into()),
@@ -89,6 +91,10 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
     })?;
     assert_eq!(clamped_hi.query.as_deref(), Some("Passport"));
     assert_eq!(clamped_hi.space.as_deref(), Some("family"));
+    assert_eq!(
+        clamped_hi.prefix.as_ref().map(RecordPrefix::as_str),
+        Some("Taxes/2026")
+    );
     assert_eq!(clamped_hi.tags, vec!["школа", "travel", "kid1"]);
     assert_eq!(clamped_hi.origin, Some(OriginFilter::Email));
     assert_eq!(
@@ -256,7 +262,7 @@ fn documents_query_rejects_oversized_q_and_malformed_numbers() -> anyhow::Result
 #[case::version(Some("VERSION"), Ok(Some(SortOrder::Version)))]
 #[case::relevance(Some("relevance"), Ok(Some(SortOrder::Relevance)))]
 #[case::rejects_unknown(Some("drop_table"), Err(QueryError::Sort))]
-#[case::rejects_sql_injection(Some("updated; DROP TABLE context.documents"), Err(QueryError::Sort))]
+#[case::rejects_sql_injection(Some("updated; DROP TABLE context.records"), Err(QueryError::Sort))]
 #[case::rejects_desc_suffix(Some("updated_desc"), Err(QueryError::Sort))]
 fn parse_sort_param_cases(
     #[case] raw: Option<&str>,
@@ -428,15 +434,15 @@ fn axum_query_extractors_preserve_empty_string_and_truthy_bool_semantics() -> an
     assert_eq!(det.include_archived, Some(true));
 
     let Query(ver) = Query::<VersionDetailQuery>::try_from_uri(&uri(
-        "/api/content/documents/x/versions/1?body_offset=&max_body_chars=2000",
+        "/api/content/records/x/versions/1?body_offset=&max_body_chars=2000",
     )?)?;
     assert_eq!(ver.body_offset, None);
     assert_eq!(ver.max_body_chars, Some(2000));
 
     let Query(dl) = Query::<FileDownloadQuery>::try_from_uri(&uri(
-        "/api/content/files/x?history_of=&inline=1",
+        "/api/content/files/x?version=&inline=1",
     )?)?;
-    assert_eq!(dl.history_of, None);
+    assert_eq!(dl.version, None);
     assert_eq!(dl.inline, Some(true));
     assert!(
         Query::<FileDownloadQuery>::try_from_uri(&uri("/api/content/files/x?inline=maybe")?)

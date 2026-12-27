@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use myctx_files::security::is_inline_preview_allowed;
 use myctx_store::documents::catalog::{ListingParams, OriginFilter};
 use myctx_store::documents::{DocumentSortOrder as SortOrder, MAX_EXPIRING_FILTER_DAYS};
-use myctx_types::{FileUuid, MAX_QUERY_CHARS, PreviewKind, SourcePrefix, Tag};
+use myctx_types::{
+    MAX_QUERY_CHARS, PreviewKind, RecordOrVersionUuid, RecordPrefix, SourcePrefix, Tag,
+};
 use serde::Deserialize;
 
 use super::dto::{
@@ -21,6 +23,8 @@ pub struct RawDocumentsQuery {
     pub q: Option<String>,
     #[serde(default)]
     pub space: Option<String>,
+    #[serde(default)]
+    pub prefix: Option<String>,
     #[serde(default)]
     pub tag: Option<String>,
     #[serde(default)]
@@ -83,6 +87,8 @@ pub enum QueryError {
     Origin,
     #[error("Invalid `source_prefix`: expected 8 to 32 hexadecimal characters.")]
     SourcePrefix,
+    #[error("Invalid `prefix`.")]
+    Prefix(#[source] <RecordPrefix as std::str::FromStr>::Err),
     #[error("Invalid sort parameter.")]
     Sort,
     #[error("Search query exceeds maximum length of {MAX_QUERY_CHARS} characters.")]
@@ -157,6 +163,14 @@ pub fn parse_documents_params(q: &RawDocumentsQuery) -> Result<ListingParams, Qu
     }
 
     let space = normalize_opt_filter(q.space.as_deref());
+    let prefix = q
+        .prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::parse::<RecordPrefix>)
+        .transpose()
+        .map_err(QueryError::Prefix)?;
     let tags = parse_tags_filter(q.tags.as_deref(), q.tag.as_deref())?;
     let origin = parse_origin_filter(q.origin.as_deref())?;
     let source_prefix = parse_source_prefix(q.source_prefix.as_deref())?;
@@ -176,6 +190,7 @@ pub fn parse_documents_params(q: &RawDocumentsQuery) -> Result<ListingParams, Qu
     Ok(ListingParams {
         query,
         space,
+        prefix,
         tags,
         origin,
         source_prefix,
@@ -288,8 +303,9 @@ pub fn clean_browse_snippet(raw: &str) -> String {
         .join(" ")
 }
 
-pub fn parse_file_id(raw: &str) -> Result<FileUuid, ApiErr> {
-    raw.parse::<FileUuid>()
+/// The ID of a file, or of one of its versions, as in links from before files had an ID of their own.
+pub fn parse_file_id(raw: &str) -> Result<RecordOrVersionUuid, ApiErr> {
+    raw.parse()
         .map_err(|_not_a_uuid| bad_request("Invalid file ID."))
 }
 
