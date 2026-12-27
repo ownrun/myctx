@@ -1081,9 +1081,7 @@ and unused space in its files, until they are written over. **A password that le
 
 ### 8.4 Three things that must come with it
 
-A lost note is worse than a readable one. **Encryption is not released without all three.** A command to test the
-recovery key, the notes in the guide and the hints in the console are there. The
-[test on an empty server](https://github.com/ownrun/myctx/issues/377) is not.
+A lost note is worse than a readable one. **Encryption is not released without all three.** All of them are there.
 
 1. **The recovery is tested, not assumed.** A database key cannot be made without a recovery key, and `myctx db key show`
    lists the public halves to compare with the paper copy. `myctx doctor` does the same later for file stores. Neither
