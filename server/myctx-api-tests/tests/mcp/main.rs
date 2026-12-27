@@ -59,6 +59,11 @@ async fn saving_sensitive_records() -> Result<()> {
 }
 
 #[tokio::test]
+async fn import_keys() -> Result<()> {
+    with_server(async |env| saving::import_keys(env).await).await
+}
+
+#[tokio::test]
 async fn console_edits() -> Result<()> {
     with_server(async |env| saving::console_edits(env).await).await
 }

@@ -244,6 +244,99 @@ pub async fn sensitive_records_need_an_approval(env: &TestServer) -> Result<()> 
     Ok(())
 }
 
+/// Only the owner of a source labels documents with its keys. Such a key belongs to the document, not to a person.
+pub async fn import_keys(env: &TestServer) -> Result<()> {
+    let (alice_jwt, bob_jwt) = (env.alice_jwt()?, env.bob_jwt()?);
+    // The page after the sign-in reads the settings of the source, which this one does not have.
+    let alice = env.alice_web().await?;
+    let source = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO ingest.sources (id, owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce)
+         VALUES ($1, $2, $2::text, 'Mail', 'imap', '{}', '\\x00', '\\x000102030405060708090a0b')",
+    )
+    .bind(source)
+    .bind(env.alice_id.as_uuid())
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    let thread_key = format!("thread:{}:0123456789abcdef01234567", source.simple());
+    let bob_note = env
+        .tool_ok(
+            &bob_jwt,
+            "save_document",
+            json!({ "title": "Relabel Target", "body": "plain", "reason": "relabel target" }),
+        )
+        .await?;
+    let relabel_err = env
+        .tool_err(
+            &bob_jwt,
+            "save_document",
+            json!({
+                "id": bob_note["id"],
+                "expected_revision": 1,
+                "external_key": thread_key,
+                "reason": "non-owner must not set an importer key"
+            }),
+            "INVALID_INPUT",
+        )
+        .await?;
+    assert!(json_str(&relabel_err["error"], "message")?.contains("reserved"));
+    let owner_keyed = env
+        .tool_ok(
+            &alice_jwt,
+            "save_document",
+            json!({
+                "title": "Owner Key",
+                "body": "plain",
+                "external_key": thread_key,
+                "reason": "source owner may set an importer key"
+            }),
+        )
+        .await?;
+    assert_eq!(owner_keyed["outcome"], "created");
+    // Import keys stay on the document, so an archived one cannot come back beside its replacement.
+    let archived = env
+        .tool_ok(
+            &alice_jwt,
+            "manage_document",
+            json!({ "action": "archive", "id": owner_keyed["id"], "expected_revision": 1, "reason": "replace" }),
+        )
+        .await?;
+    let mut again = json!({
+        "title": "Replacement",
+        "external_key": thread_key,
+        "reason": "same importer key"
+    });
+    let replacement = env
+        .tool_ok(&alice_jwt, "save_document", again.clone())
+        .await?;
+    assert_eq!(replacement["outcome"], "created");
+    env.tool_err(
+        &alice_jwt,
+        "manage_document",
+        json!({
+            "action": "restore",
+            "id": owner_keyed["id"],
+            "expected_revision": archived["revision"],
+            "reason": "importer key is taken"
+        }),
+        "EXTERNAL_KEY_CONFLICT",
+    )
+    .await?;
+    again["body"] = json!("upserted");
+    let upserted = env.tool_ok(&alice_jwt, "save_document", again).await?;
+    assert_eq!(upserted["id"], replacement["id"]);
+    assert_eq!(upserted["outcome"], "updated");
+
+    // The person must allow a save under the key of a sensitive document too.
+    alice
+        .set_sensitive(json_str(&replacement, "id")?, true)
+        .await?;
+    let again = json!({ "title": "Replacement", "external_key": thread_key, "reason": "test" });
+    env.tool_err(&alice_jwt, "save_document", again, "APPROVAL_REQUIRED")
+        .await?;
+    Ok(())
+}
+
 /// Changes in the console, and what they answer.
 pub async fn console_edits(env: &TestServer) -> Result<()> {
     let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;
