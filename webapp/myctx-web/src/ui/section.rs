@@ -15,6 +15,16 @@ pub fn SensitiveSearchNote(overview: Signal<Option<ContentOverviewResponse>>) ->
     }
 }
 
+/// Beside a reason or a note on a link. Always there, because the record can become sensitive later.
+#[component]
+pub fn NotEncryptedHint(id: &'static str) -> impl IntoView {
+    view! {
+        <span id=id class="hint hint-row">
+            "This is not encrypted, also for sensitive documents. Write nothing secret here."
+        </span>
+    }
+}
+
 /// Inline status loading box (`<div class="loading-box" role="status">`).
 #[component]
 pub fn LoadingBox(#[prop(into)] message: String) -> impl IntoView {

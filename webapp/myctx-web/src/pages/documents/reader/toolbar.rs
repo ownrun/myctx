@@ -15,7 +15,9 @@ use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
 use crate::pages::documents::history::HistoryMode;
 use crate::routes::{ConsoleRoute, FlashMessage};
-use crate::ui::{AliveGuard, CopyButton, CopyFeedback, GenCounter, Icon, IconName, IconSize};
+use crate::ui::{
+    AliveGuard, CopyButton, CopyFeedback, GenCounter, Icon, IconName, IconSize, NotEncryptedHint,
+};
 
 #[component]
 pub(super) fn ReaderTopbarAndConfirm(
@@ -560,10 +562,12 @@ pub(super) fn ReaderTopbarAndConfirm(
                             maxlength="500"
                             placeholder="Reason (optional)"
                             aria-label="Audit reason (optional)"
+                            aria-describedby="archive-reason-note"
                             disabled=move || lifecycle_busy.get()
                             prop:value=move || archive_reason.get()
                             on:input=move |ev| set_archive_reason.set(event_target_value(&ev))
                         />
+                        <NotEncryptedHint id="archive-reason-note" />
                         {move || {
                             let doc = doc_state.get_untracked().and_then(Result::ok)?;
                             let archived = doc.archived_at.is_some();

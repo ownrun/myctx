@@ -427,6 +427,9 @@ async fn a_document_becomes_sensitive_and_shows_who_opened_it() -> Result<()> {
         .wait_for()
         .await?;
     page.screenshots("access-sensitive").await?;
+    // Only a file can lose text, so the warning comes with the tick.
+    let lost = dialog.get_by_text("Text that Paperless recognized in a scan is deleted for good.");
+    assert_eq!(lost.count().await?, 0);
 
     doc.sensitive = true;
     doc.revision += 1;
@@ -465,6 +468,7 @@ async fn a_document_becomes_sensitive_and_shows_who_opened_it() -> Result<()> {
         )
         .await?;
     dialog.get_by_label("policy.pdf").check().await?;
+    lost.wait_for().await?;
     dialog
         .get_by_role("button", Some(NameMatch::exact("Mark as sensitive")))
         .click()

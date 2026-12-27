@@ -383,6 +383,17 @@ async fn attachments_panel_changes_whether_a_file_is_sensitive() -> Result<()> {
         .wait_for()
         .await?;
 
+    // The other way, the person hears first what is lost.
+    first
+        .get_by_role("button", Some(NameMatch::exact("Mark as sensitive")))
+        .click()
+        .await?;
+    page.get_by_role("dialog", None)
+        .get_by_text("Text that Paperless recognized in a scan is deleted for good.")
+        .wait_for()
+        .await?;
+    page.screenshots("file-sensitive").await?;
+
     page.close().await
 }
 

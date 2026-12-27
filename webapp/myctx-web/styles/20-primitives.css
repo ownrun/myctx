@@ -344,6 +344,7 @@ select:disabled { background: var(--surface-subtle); color: var(--muted); }
 textarea { height: auto; min-height: 76px; padding: 8px 10px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .hint { margin: 0; font-size: 12px; color: var(--muted); }
 .hint-warn { color: var(--warn); }
+.hint-row { flex: 1 0 100%; }
 
 .check-label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--fg); cursor: pointer; }
 .check-label input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--fg); }

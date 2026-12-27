@@ -837,7 +837,7 @@ The rule: **PostgreSQL never gets a readable text of a sensitive record.**
 | Content of a sensitive file | Not in the database. In an [encrypted file store](0003-blob-encryption.md) it is encrypted. **In the normal local store it is readable** |
 | What is made from a sensitive text or file: words for the search, previews, the text of pages, vectors | Not kept |
 | Title, prefix, tags, dates and file name of every record | Readable, because they are how a record is found |
-| Reason of a change and note on a link | Readable. They can hold something private, so the console [will say it](#three-things) where they are written |
+| Reason of a change and note on a link | Readable. They can hold something private, so the console says it where they are written |
 | Texts of ordinary records | Readable |
 | Logins of connected services | Encrypted, with the [same key](#keys) |
 
@@ -862,7 +862,7 @@ The rule: **PostgreSQL never gets a readable text of a sensitive record.**
   versions from before they got access. So a function of its own gives the server all of them, only for this,
   and the server never shows them. To compare, PostgreSQL gets each text readable and encrypted. If the record becomes
   sensitive, it had the readable text before. Text that came with an import is gone after that, also if the record
-  becomes ordinary again. The console [will say so](#three-things) before.
+  becomes ordinary again. The console says so before.
 - **The upgrade never gives PostgreSQL a readable field.** The server decrypts the fields, puts them into the texts
   and sends only encrypted ones.
 - A server without the keys has no sensitive records and no connected sources. The upgrade stops if there are secret
@@ -1082,10 +1082,8 @@ and unused space in its files, until they are written over. **A password that le
 ### 8.4 Three things that must come with it
 
 A lost note is worse than a readable one. **Encryption is not released without all three.** A command to test the
-recovery key, the notes in the guide and the hints in the console of 2 and 3 are there. The
-[test on an empty server](https://github.com/ownrun/myctx/issues/377) is not. Two smaller hints in the console are also
-missing: that reasons and notes on links stay readable, and that making a record sensitive deletes text that came with
-an import.
+recovery key, the notes in the guide and the hints in the console are there. The
+[test on an empty server](https://github.com/ownrun/myctx/issues/377) is not.
 
 1. **The recovery is tested, not assumed.** A database key cannot be made without a recovery key, and `myctx db key show`
    lists the public halves to compare with the paper copy. `myctx doctor` does the same later for file stores. Neither
@@ -1126,8 +1124,8 @@ server can then encrypt the texts again with new keys. Old backups would still o
 
 - A dump of a database with a known sensitive text does not contain it: not in versions, pages, search
   words, vectors, the change log or after the upgrade.
-- PostgreSQL refuses a readable text for a sensitive record, and the upgrade sends it none, not even for a
-  temporary table.
+- PostgreSQL refuses a readable text for a sensitive record, and the upgrade never sends it the value of a secret
+  field, not even for a temporary table.
 - An owner who was added later makes a record sensitive, and all its versions are encrypted.
 - A save that changes only the title, and going back to an earlier version, keep the text readable for people.
 - Without the keys, or with other ones, no text is lost and no readable text is saved.

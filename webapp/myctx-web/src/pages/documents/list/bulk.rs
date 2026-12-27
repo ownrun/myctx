@@ -10,7 +10,7 @@ use myctx_wire::content::{ContentBulkArchiveRequest, ContentDocumentSummary};
 use super::model::is_archivable_row;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
-use crate::ui::{AliveGuard, FlashError, Icon, IconName, IconSize};
+use crate::ui::{AliveGuard, FlashError, Icon, IconName, IconSize, NotEncryptedHint};
 
 #[derive(Clone, Copy)]
 pub(super) struct BulkSelectState {
@@ -245,10 +245,12 @@ pub(super) fn BulkActionBar(
                                 maxlength="500"
                                 placeholder="Reason (optional)"
                                 aria-label="Bulk archive reason (optional)"
+                                aria-describedby="bulk-reason-note"
                                 disabled=move || bulk.bulk_busy.get()
                                 prop:value=move || bulk.bulk_reason.get()
                                 on:input=move |ev| bulk.set_bulk_reason.set(event_target_value(&ev))
                             />
+                            <NotEncryptedHint id="bulk-reason-note" />
                             <div class="bulk-actions-row">
                                 <button
                                     type="button"
