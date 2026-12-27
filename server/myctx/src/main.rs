@@ -545,6 +545,8 @@ struct SyncSourcesArgs {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    #[cfg(unix)]
+    disable_core_dumps()?;
     let cli = Cli::parse();
     if !matches!(
         cli.command,
@@ -586,6 +588,23 @@ async fn main() -> Result<()> {
         Command::SyncSources(args) => cmd_sync_sources(args).await,
         Command::UpsertSource(args) => cmd_upsert_source(args).await,
     }
+}
+
+/// Memory holds private keys, which a crash must not write to disk.
+#[cfg(unix)]
+fn disable_core_dumps() -> Result<()> {
+    use rustix::process::{Resource, Rlimit, setrlimit};
+
+    let none = Rlimit {
+        current: Some(0),
+        maximum: Some(0),
+    };
+    setrlimit(Resource::Core, none).context("could not set the core dump limit to 0")?;
+    // Linux ignores that limit when a program such as systemd-coredump collects the dumps.
+    #[cfg(target_os = "linux")]
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
+        .context("could not turn off core dumps")?;
+    Ok(())
 }
 
 /// One-shot commands print results on stdout, so their warnings go to stderr.

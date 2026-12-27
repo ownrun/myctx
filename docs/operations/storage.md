@@ -10,6 +10,7 @@ Server-side `LCB2` file encryption for local and S3-compatible stores. To limit 
 
 - Generate separate server and offline recovery identities (`age-keygen -pq -o blobs-pq.key`); put both public recipients in `config.toml`. Never keep private keys in `blob_dir` or beside encrypted backups.
 - Deliver identities and S3 credentials as owner-only (`0400`/`0600`) `*_FILE` paths; keep `config.toml` read-only.
+- The memory of a running myctx holds keys. myctx turns off its own core dumps, and the [systemd unit](../../examples/integrations/systemd/myctx.service) keeps the service out of swap. Compose does not, so turn off swap on a Docker host or encrypt it.
 - Set `default_store` to an encrypted store; check with `myctx doctor`. If older versions kept small files in the database, [move them](#migrate-verify-and-collect-blobs) into the store.
 - `default_store` only directs new uploads; keep old stores configured until you [migrate and verify](#migrate-verify-and-collect-blobs).
 

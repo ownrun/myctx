@@ -120,6 +120,11 @@ A source no longer reports "already in progress in another process" for a while 
 - The database now refuses a document text of more than 250,000 characters. The console and the MCP tools already did. `myctx db migrate` stops without changing anything if a stored text is longer.
 - Every reason for a change can have up to 500 characters. Before, the MCP tools and imports allowed 200.
 
+### Keys in memory
+
+- Every myctx command turns off its own core dumps, because its memory can hold keys. On Linux, only root can attach a debugger to it.
+- The systemd units keep myctx out of swap. If you have your own copies, add `MemorySwapMax=0` and `LimitCORE=0` to them, then [make the unit of the worker again](docs/setup.md#systemd-worker). On a Docker host, [turn off swap or encrypt it](docs/operations/storage.md#protect-store-credentials).
+
 ### Sign-in
 
 - If the sign-in service starts after myctx, as in the one-click installation, people can sign in about 5 seconds after it is ready. Before, sign-in could fail for a minute after every start.

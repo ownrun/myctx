@@ -44,6 +44,9 @@ SystemCallArchitectures=native
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 ReadWritePaths=/var/lib/myctx /run/postgresql
 MemoryMax=512M
+# Memory holds keys and must not reach the disk.
+MemorySwapMax=0
+LimitCORE=0
 UMask=0077
 
 [Install]

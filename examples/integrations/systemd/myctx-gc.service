@@ -36,4 +36,7 @@ LockPersonality=yes
 SystemCallArchitectures=native
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 ReadWritePaths=/var/lib/myctx /run/postgresql /var/backups/myctx
+# Memory holds passwords and must not reach the disk.
+MemorySwapMax=0
+LimitCORE=0
 UMask=0077
