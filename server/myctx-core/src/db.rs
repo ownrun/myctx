@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use jiff::Timestamp;
 use myctx_config::Config;
 use myctx_types::{
-    BlobPutResult, BoxFuture, DbRole, DisplayName, DocumentUuid, EffectiveScopes, QuotaResource,
+    BlobPutResult, BoxFuture, DbRole, DisplayName, EffectiveScopes, QuotaResource, RecordUuid,
     UserId,
 };
 use secrecy::ExposeSecret;
@@ -92,12 +92,13 @@ impl TxContext {
     }
 }
 
-/// What will be published alongside the uploaded files.
+/// What an upload will publish.
 #[derive(Clone, Copy)]
 pub enum UploadTarget {
-    Attachment,
+    /// A new file or a new version of one. It counts by its contents, attached or not.
+    File,
     NewDocument,
-    Edit(DocumentUuid),
+    Edit(RecordUuid),
 }
 
 /// Snapshot for early rejection. Publication rechecks the actual deltas in SQL.
@@ -250,7 +251,7 @@ impl DbPools {
     }
 
     /// Raw main pool - ONLY for `mcp.*` queries, `ingest.sources_to_sync()` and `/readyz`.
-    /// Never use this directly for `context.*`, `vault.*` or `ingest.*` tables; use `with_user_tx`.
+    /// Never use this directly for `context.*` or `ingest.*` tables; use `with_user_tx`.
     pub fn main_pool(&self) -> &PgPool {
         &self.main
     }
@@ -292,7 +293,7 @@ impl DbPools {
     pub async fn reserve_embedding_bytes(
         &self,
         ctx: &TxContext,
-        document: Option<DocumentUuid>,
+        record: Option<RecordUuid>,
         bytes: usize,
     ) -> Result<bool, AppError> {
         if !self.limit_embeddings {
@@ -307,7 +308,7 @@ impl DbPools {
                 Box::pin(async move {
                     sqlx::query("SELECT context.reserve_embedding_bytes($1, $2)")
                         .bind(bytes)
-                        .bind(document.map(DocumentUuid::into_uuid))
+                        .bind(record.map(RecordUuid::into_uuid))
                         .execute(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -337,7 +338,7 @@ impl DbPools {
         target: UploadTarget,
     ) -> Result<UploadBudget, AppError> {
         if self.quota_policy.is_empty()
-            || (!self.limit_files && matches!(target, UploadTarget::Attachment))
+            || (!self.limit_files && matches!(target, UploadTarget::File))
         {
             return Ok(UploadBudget::default());
         }
@@ -369,7 +370,7 @@ impl DbPools {
     }
 
     pub async fn check_file_size(&self, ctx: &TxContext, bytes: u64) -> Result<(), AppError> {
-        self.upload_budget(ctx, UploadTarget::Attachment)
+        self.upload_budget(ctx, UploadTarget::File)
             .await?
             .check_size(bytes)
     }
@@ -447,14 +448,14 @@ impl DbPools {
 }
 
 /// Record contents that a store has just written, before the files that use them. Lock the
-/// document first. With several blobs, go in the order of their checksums.
+/// record first. With several blobs, go in the order of their checksums.
 pub async fn add_blob(
     tx: &mut Transaction<'_, Postgres>,
     blob: &BlobPutResult,
 ) -> Result<(), AppError> {
     let size = i64::try_from(blob.size_bytes)
         .map_err(|_out_of_range| AppError::PayloadTooLarge("File is too large.".into()))?;
-    sqlx::query("SELECT vault.add_blob($1, $2, $3)")
+    sqlx::query("SELECT context.add_blob($1, $2, $3)")
         .bind(blob.sha256_hex.as_str())
         .bind(size)
         .bind(blob.blob_ref.to_uri())

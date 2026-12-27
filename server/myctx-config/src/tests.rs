@@ -22,8 +22,6 @@ fn minimal_secrets() -> RuntimeSecrets {
         introspection_client_secret_path: None,
         sources_key: None,
         sources_key_path: None,
-        secrets_key: None,
-        secrets_key_path: None,
         embedding_profiles: Default::default(),
         store_secrets: HashMap::new(),
     }
@@ -2401,6 +2399,7 @@ db_statement_timeout = "1500ms"
 db_file_statement_timeout = "45s"
 mcp_request_timeout = "PT45S"
 file_request_timeout = "3m"
+trash_days = 7
 
 [auth.provider]
 issuer = "https://auth.example.com/auth/v1"
@@ -2430,6 +2429,7 @@ default_poll_interval = "10m"
     );
     assert_eq!(cfg.server.mcp_request_timeout, Duration::from_secs(45));
     assert_eq!(cfg.server.file_request_timeout, Duration::from_secs(180));
+    assert_eq!(cfg.server.trash_days, 7);
     assert_eq!(cfg.auth.sessions.idle_ttl, Duration::from_secs(604_800));
     assert_eq!(
         cfg.auth.sessions.absolute_ttl,
@@ -2509,33 +2509,5 @@ required_scopes = ["openid"]
             .map(url::Url::as_str),
         Some("http://127.0.0.1:8080/oauth/introspect")
     );
-    Ok(())
-}
-
-#[test]
-fn a_malformed_secrets_key_is_refused() -> Result<()> {
-    let blob_dir = tempfile::tempdir()?;
-    let config = |key: Option<&str>| {
-        let toml = format!(
-            r#"
-[server]
-public_base_url = "https://ctx.example.com"
-
-[auth.provider]
-issuer = "https://auth.example.com/auth/v1"
-client_id = "myctx-console"
-
-[files]
-blob_dir = "{}"
-"#,
-            blob_dir.path().display()
-        );
-        let mut secrets = minimal_secrets();
-        secrets.secrets_key = key.map(SecretString::from);
-        Config::from_toml_and_secrets(&toml, secrets)?.verify_runtime_prereqs()
-    };
-    config(None)?;
-    config(Some(&"a5".repeat(32)))?;
-    assert!(config(Some("too-short")).is_err());
     Ok(())
 }

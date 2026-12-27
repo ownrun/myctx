@@ -40,6 +40,9 @@ pub fn default_mcp_request_timeout() -> Duration {
 pub fn default_file_request_timeout() -> Duration {
     Duration::from_secs(120)
 }
+pub fn default_trash_days() -> u16 {
+    30
+}
 pub fn default_oidc_display_name() -> String {
     "SSO".to_string()
 }

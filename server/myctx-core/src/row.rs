@@ -77,8 +77,7 @@ where
 #[cfg(test)]
 mod tests {
     use myctx_types::{
-        AclRole, ApprovalDecision, CircleName, DocumentTitle, ExternalKey, SecretFieldKey,
-        SpaceName, Tag, Username,
+        AclRole, CircleName, DocumentTitle, ExternalKey, RecordLevel, SpaceName, Tag, Username,
     };
 
     use super::*;
@@ -97,12 +96,8 @@ mod tests {
         let roles = collect_validated::<AclRole>(vec!["read".into(), "owner".into()])?;
         assert_eq!(roles, vec![AclRole::Read, AclRole::Owner]);
 
-        let decisions =
-            collect_validated::<ApprovalDecision>(vec!["pending".into(), "always".into()])?;
-        assert_eq!(
-            decisions,
-            vec![ApprovalDecision::Pending, ApprovalDecision::Always]
-        );
+        let levels = collect_validated::<RecordLevel>(vec!["find".into(), "edit".into()])?;
+        assert_eq!(levels, vec![RecordLevel::Find, RecordLevel::Edit]);
         Ok(())
     }
 
@@ -121,9 +116,8 @@ mod tests {
             let _space: SpaceName = row.validated("space")?;
             let _member: Username = row.validated("member")?;
             let _title: DocumentTitle = row.validated("title")?;
-            let _key: SecretFieldKey = row.validated("key")?;
             let _role: AclRole = row.validated("role")?;
-            let _decision: ApprovalDecision = row.validated("decision")?;
+            let _level: RecordLevel = row.validated("level")?;
             let _ext: Option<ExternalKey> = row.opt_validated("external_key")?;
             let _tags: Vec<Tag> = row.validated_vec("tags")?;
             let _circles: Vec<CircleName> = row.validated_vec("circles")?;
