@@ -243,10 +243,10 @@ These are three different numbers. For example, `lease.pdf` was replaced once:
 ```mermaid
 flowchart LR
     accTitle: From an item to a chunk
-    accDescr: The file lease.pdf has two versions. Version 1 is replaced. It keeps its pages, but its chunks are deleted. Version 2 is current and has page 1, which is cut into two chunks, and page 2, which is one chunk. Search uses only the chunks of version 2.
+    accDescr: The file lease.pdf has two versions. Version 1 is replaced. It keeps its stored contents, but its pages and chunks are deleted. Version 2 is current and has page 1, which is cut into two chunks, and page 2, which is one chunk. Search uses only the chunks of version 2.
     I(["File:<br>lease.pdf"]) --> V1["Version 1<br>replaced"]
     I --> V2["Version 2<br>current"]
-    V1 --> O["Its own pages,<br>no chunks,<br>not searched"]
+    V1 --> O["Stored contents only,<br>no pages or chunks,<br>not searched"]
     V2 --> P1["Page 1"]
     V2 --> P2["Page 2"]
     P1 --> C1["Chunk 1"]
@@ -265,7 +265,7 @@ flowchart LR
 | --- | --- | --- |
 | Version | How often the item was replaced or saved | Somebody replaces the file or saves the text |
 | Page | The pages inside one version of a file. A document has only page 0, its title and text. For a file, page 0 is its name and description | Never. A new version has its own pages |
-| Chunk | The pieces of one page, or of the title and text of an item. Each has one vector | The text it was cut from changes |
+| Chunk | The pieces of one page, or of the title and text of an item. Each has one vector for each model | The text it was cut from changes |
 
 - **Pages and chunks point to a version, and have no version of their own.** So a result always comes from exactly one
   version, and an old chunk cannot be taken for a new one.
@@ -274,12 +274,15 @@ flowchart LR
   sets both sizes. For a document, the title goes to the model with each chunk. The row keeps only the positions
   and the vector, not the text.
 - Chunks are made from the text and can be made again at any time. Nobody edits them.
-- **Only the current version has chunks.** The save that makes a new version deletes the chunks of the
-  old one, and the worker makes new ones shortly after. Until then the item is found by its words,
+- **Only the current version has pages and chunks**, as today. The save that makes a new version
+  deletes those of the old one, and the worker makes new ones shortly after. Until then the item is found by its words,
   but not by meaning.
 - If only tags or dates changed, the chunks move to the new version, and nothing is sent to the
   model. A new name or description of a file replaces only its page 0.
-- An earlier version that is restored gets new chunks.
+- An earlier version that is restored is read and cut again.
+- **A chunk can have a vector from several models**, one row for each. That is how a new model is
+  prepared while the old one still answers searches. One model is active at a time, because distances
+  of different models cannot be compared.
 - Long texts are cut like this already today. This stays, and becomes the same for every item. A result shows the page and the chunk that matched.
 - Sensitive items get vectors only from a model that runs on the same server, and assistants do not
   get matches from them.
@@ -349,6 +352,7 @@ erDiagram
     }
     item_chunks {
         uuid version_id FK
+        text model "one row for each model"
         integer page_no "0 is the title and text"
         integer chunk_no "piece of that page"
         integer start_char "where it starts"
