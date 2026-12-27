@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
-use myctx_types::{RecordLevel, RecordUuid, SpaceName};
+use myctx_types::{AuthScope, RecordKind, RecordLevel, RecordUuid, SpaceName};
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
 
@@ -32,26 +32,33 @@ pub struct BulkArchiveResult {
 
 /// Check that the caller may edit an active record at the revision they have seen, and return what it holds now.
 /// The change itself checks again under its lock.
-pub(super) async fn check_edit(
+pub(crate) async fn check_edit(
     tx: &mut Transaction<'_, Postgres>,
     id: RecordUuid,
     expected_revision: i32,
 ) -> Result<PgRow, AppError> {
-    let row = fetch_document_diag(tx, id).await?;
+    let row = lock_record(tx, id).await?;
     if row.get::<i16, _>("my_access") < 2 {
         return Err(AppError::tool(
             ErrorCode::WriteAccessDenied,
             "You only have read access and cannot edit it.",
         ));
     }
-    if !row.get::<bool, _>("may_edit") {
-        return Err(AppError::approval_required(&[id], RecordLevel::Edit));
+    if !row.get::<bool, _>("may_write") {
+        return Err(AppError::insufficient_scope(match row.validated("kind")? {
+            RecordKind::Document => &[AuthScope::ContextRead, AuthScope::ContextWrite],
+            RecordKind::File => &[AuthScope::VaultRead, AuthScope::VaultWrite],
+        }));
     }
+    // An approval does not work for it, so do not send the assistant to ask.
     if row.opt_timestamp("archived_at").is_some() {
         return Err(AppError::tool(
             ErrorCode::DocumentArchived,
             "It is archived and cannot be edited directly.",
         ));
+    }
+    if !row.get::<bool, _>("may_edit") {
+        return Err(AppError::approval_required(&[id], RecordLevel::Edit));
     }
     if row.get::<i32, _>("revision") != expected_revision {
         return Err(version_conflict_err(expected_revision, &row));
@@ -59,12 +66,27 @@ pub(super) async fn check_edit(
     Ok(row)
 }
 
+/// Wait for others who change the record, so that the answer still holds for the next statement. An assistant that needs
+/// an approval gets no lock here, only in the function that saves.
+pub(super) async fn lock_record(
+    tx: &mut Transaction<'_, Postgres>,
+    id: RecordUuid,
+) -> Result<PgRow, AppError> {
+    sqlx::query("SELECT FROM context.records WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(id.as_uuid())
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    fetch_document_diag(tx, id).await
+}
+
 async fn fetch_document_diag(
     tx: &mut Transaction<'_, Postgres>,
     document_id: RecordUuid,
 ) -> Result<PgRow, AppError> {
     sqlx::query(
-        "SELECT id, space, title, tags, starts_on, ends_on, revision, archived_at, updated_at,
+        "SELECT id, kind, space, title, tags, starts_on, ends_on, sensitive, revision, archived_at, updated_at,
+                context.has_scope(CASE kind WHEN 'file' THEN 'vault:write' ELSE 'context:write' END) AS may_write,
                 context.may_edit(id) AS may_edit,
                 context.person_name(updated_by) AS updated_by,
                 context.my_record_access(id) AS my_access

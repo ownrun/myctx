@@ -12,7 +12,7 @@ use myctx_store::documents::save::{RecordPatch, patch_record_in_tx};
 use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams, RecordText,
 };
-use myctx_store::{MemberOrder, compute_body_pagination};
+use myctx_store::{MemberOrder, VersionedMutationError, compute_body_pagination};
 use myctx_types::{
     AuditReason, DocumentBody, RecordPrefix, RecordTitle, RecordUuid, Tag,
 };
@@ -260,6 +260,11 @@ fn unprocessable_entity(msg: AppError) -> ApiErr {
     ))
 }
 
+/// Tell someone who changed an old state what to do.
+pub(super) fn reload_first(err: AppError) -> AppError {
+    VersionedMutationError::from_tx_error(err).into_app_error("Reload and try again.")
+}
+
 async fn patch_api_content_document(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
@@ -282,7 +287,8 @@ async fn patch_api_content_document(
                 documents_domain::open_document(tx, params).await
             })
         })
-        .await?;
+        .await
+        .map_err(reload_first)?;
     let detail = render_detail(raw, 0);
     Ok(api_json(StatusCode::OK, &detail))
 }

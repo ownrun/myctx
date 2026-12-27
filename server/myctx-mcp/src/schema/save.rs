@@ -73,7 +73,7 @@ pub struct SaveDocumentOutput {
     pub ends_on: Option<Timestamp>,
     pub prefix: RecordPrefix,
     pub sensitive: bool,
-    /// Missing if the person lets the assistant change it, but not read it.
+    /// Missing if the assistant needed an approval.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<i32>,
     pub revision: i32,

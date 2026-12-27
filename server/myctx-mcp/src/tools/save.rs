@@ -4,12 +4,12 @@ use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_store::documents::save::{
-    DocumentFields, SavedDocument, UpdateDocumentParams, UpsertDocumentParams, update_document,
-    upsert_document,
+    DocumentFields, RecordPatch, SavedDocument, UpdateDocumentParams, UpsertDocumentParams,
+    update_document, upsert_document,
 };
 use myctx_types::{
     AuditReason, AuthScope, CircleName, DocumentBody, DocumentTitle, ExternalKey, RecordPrefix,
-    RecordUuid, SpaceName, Tag, Username,
+    RecordTitle, RecordUuid, SpaceName, Tag, Username,
 };
 use rmcp::model::CallToolResult;
 
@@ -26,10 +26,13 @@ pub async fn save_document(
     auth: &AuthUser,
     mut input: SaveDocumentInput,
 ) -> Result<CallToolResult, AppError> {
-    require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
+    // A file needs the right to write files. Only the database knows what the ID is.
+    if input.id.is_none() || !auth.scopes.has(AuthScope::VaultWrite) {
+        require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
+    }
     let reason = AuditReason::try_new(&input.reason)?.into_inner();
 
-    let title = input.title.take().map(DocumentTitle::try_new).transpose()?;
+    let title = input.title.take();
     let fields = DocumentFields {
         body: input.body.take().map(DocumentBody::try_new).transpose()?,
         starts_on: parse_opt_timestamp(input.starts_on.as_deref(), "starts_on")?,
@@ -96,8 +99,8 @@ async fn update_existing_document(
     ctx: &TxContext,
     id: RecordUuid,
     input: SaveDocumentInput,
-    title: Option<DocumentTitle>,
-    mut fields: DocumentFields,
+    title: Option<String>,
+    fields: DocumentFields,
 ) -> Result<CallToolResult, AppError> {
     if input.space.is_some() {
         return Err(AppError::tool(
@@ -157,27 +160,33 @@ async fn update_existing_document(
         ));
     }
 
-    if clear_prefix {
-        fields.prefix = Some(RecordPrefix::default());
-    }
-
     let saved = update_document(
         &deps.pools,
         ctx,
         UpdateDocumentParams {
             document_id: id,
             expected_revision,
-            title,
-            fields,
-            clear_starts_on,
-            clear_ends_on,
-            clear_external_key,
+            patch: RecordPatch {
+                title: title.map(RecordTitle::try_new).transpose()?,
+                body: fields.body,
+                tags: fields.tags,
+                prefix: clear_or_set(clear_prefix, fields.prefix).map(Option::unwrap_or_default),
+                starts_on: clear_or_set(clear_starts_on, fields.starts_on),
+                ends_on: clear_or_set(clear_ends_on, fields.ends_on),
+            },
+            aliases: fields.aliases,
+            external_key: clear_or_set(clear_external_key, fields.external_key),
         },
     )
     .await
     .map_err(|e| e.into_app_error("Call `get_document` to reload before retrying."))?;
 
     saved_document(saved)
+}
+
+/// What changes in a field: `Some(None)` clears it, `None` keeps it.
+fn clear_or_set<T>(clear: bool, new: Option<T>) -> Option<Option<T>> {
+    if clear { Some(None) } else { new.map(Some) }
 }
 
 fn parse_create_circles(
@@ -237,7 +246,7 @@ async fn create_or_upsert_document(
     auth: &AuthUser,
     ctx: &TxContext,
     input: SaveDocumentInput,
-    title: Option<DocumentTitle>,
+    title: Option<String>,
     fields: DocumentFields,
 ) -> Result<CallToolResult, AppError> {
     if input.expected_revision.is_some() {
@@ -278,7 +287,7 @@ async fn create_or_upsert_document(
         )?;
     }
 
-    let Some(title) = title else {
+    let Some(title) = title.map(DocumentTitle::try_new).transpose()? else {
         return Err(AppError::tool(
             ErrorCode::InvalidInput,
             "`title` is required when creating a new document.",
