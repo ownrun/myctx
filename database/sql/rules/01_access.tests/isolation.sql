@@ -110,8 +110,8 @@ BEGIN
 
   PERFORM pg_temp.save(v_fam_id, p_body => 'Updated guest network');
   IF NOT EXISTS (
-    SELECT FROM context.recent_changes
-    WHERE record_id = v_fam_id AND table_name = 'context.records' AND action = 'UPDATE' AND changed_by = 't_bob'
+    SELECT FROM context.audit_log
+    WHERE record_id = v_fam_id AND table_name = 'context.records' AND action = 'UPDATE' AND changed_by = v_bob_uid
   ) THEN
     RAISE EXCEPTION 'FAIL: shared edit was not attributed to bob';
   END IF;

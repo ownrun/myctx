@@ -31,35 +31,6 @@ LEFT JOIN LATERAL (
 WHERE v.purge_at IS null;
 GRANT SELECT ON context.record_history TO myctx_user;
 
-CREATE VIEW context.recent_changes WITH (security_invoker = true) AS
-SELECT
-  a.id AS audit_id,
-  a.changed_at,
-  a.table_name,
-  a.action,
-  a.record_id,
-  a.revision,
-  a.version_id,
-  a.space,
-  COALESCE(
-    i.title, a.new_data ->> 'title', a.old_data ->> 'title',
-    CASE
-      WHEN a.table_name IN ('context.users', 'mcp.user_invites', 'mcp.user_identities') THEN 'user:' || a.space
-      ELSE 'circle:' || a.space
-    END
-  ) AS record_title,
-  context.person_name(a.changed_by) AS changed_by,
-  a.actor_app,
-  COALESCE(a.change_reason, v.change_reason) AS change_reason,
-  a.changed_fields,
-  a.old_data,
-  a.new_data
-FROM context.audit_log a
-LEFT JOIN context.records i ON i.id = a.record_id
-LEFT JOIN context.record_versions v ON v.id = a.version_id
-ORDER BY a.changed_at DESC, a.id DESC;
-GRANT SELECT ON context.recent_changes TO myctx_user;
-
 -- context.audit_log
 GRANT SELECT ON context.audit_log TO myctx_user;
 -- The log of a record belongs to the text, because a reason can hold something private. People see what
@@ -129,7 +100,7 @@ $$;
 CREATE TRIGGER trg_audit_records AFTER UPDATE ON context.records
 FOR EACH ROW EXECUTE FUNCTION context.trg_audit_records();
 
--- Besides direct changes, record each person who becomes a joint owner of a document.
+-- Besides direct changes, record each person who becomes a joint owner of a record.
 CREATE FUNCTION context.trg_audit_acl() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
@@ -144,7 +115,7 @@ DECLARE
   v_new     JSONB := NULL;
   v_changed TEXT[] := '{}';
 BEGIN
-  -- Skip redundant noise from automatic creator bootstrap inside document/circle creation. Still log
+  -- Skip redundant noise from automatic creator bootstrap inside record/circle creation. Still log
   -- links removed when a member leaves, and other people who become joint owners.
   IF pg_trigger_depth() > 1
       AND NOT (TG_TABLE_NAME = 'record_circles' AND TG_OP = 'DELETE')
@@ -160,11 +131,12 @@ BEGIN
     v_space := COALESCE(NEW.name, OLD.name);
   ELSIF TG_TABLE_NAME = 'circle_members' THEN
     v_space := COALESCE(NEW.circle, OLD.circle);
-  ELSIF TG_TABLE_NAME = 'record_members' THEN
+  ELSE
+    -- Nothing is found, and logged, if the record is being removed for good.
     v_record_id := COALESCE(NEW.record_id, OLD.record_id);
     SELECT i.space INTO v_space FROM context.records i WHERE i.id = v_record_id;
-  ELSIF TG_TABLE_NAME = 'record_circles' THEN
-    v_record_id := COALESCE(NEW.record_id, OLD.record_id);
+  END IF;
+  IF TG_TABLE_NAME = 'record_circles' AND v_space IS NOT NULL THEN
     v_space := COALESCE(NEW.circle, OLD.circle);
     IF pg_trigger_depth() > 1 AND TG_OP = 'DELETE' AND v_reason IS NULL THEN
       v_reason := 'Auto-detached after sole owner left circle';
@@ -211,68 +183,24 @@ FOR EACH ROW EXECUTE FUNCTION context.trg_audit_acl();
 CREATE TRIGGER trg_audit_record_members AFTER INSERT OR DELETE OR UPDATE ON context.record_members
 FOR EACH ROW EXECUTE FUNCTION context.trg_audit_acl();
 
+-- What a note says is not in the log, like every other text.
 CREATE FUNCTION context.trg_audit_record_links() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-  v_actor   UUID := context.acting_person();
-  v_app     TEXT := NULLIF(COALESCE(NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.actor', true), '')), ''), NULLIF(btrim(COALESCE(pg_catalog.current_setting('application_name', true), '')), '')), '');
-  v_reason  TEXT := NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.reason', true), '')), '');
-  v_from_id UUID := COALESCE(NEW.from_id, OLD.from_id);
-  v_space   TEXT;
-  v_old     JSONB := NULL;
-  v_new     JSONB := NULL;
-  v_changed TEXT[];
+  l       context.record_links := COALESCE(NEW, OLD);
+  v_link  jsonb := jsonb_build_object('to_id', l.to_id, 'relation', l.relation);
 BEGIN
-  IF TG_OP = 'UPDATE' AND OLD.note IS NOT DISTINCT FROM NEW.note THEN
-    RETURN NEW;
-  END IF;
-
-  SELECT i.space INTO v_space
-  FROM context.records i
-  WHERE i.id = v_from_id;
-
-  IF v_space IS NULL THEN
-    RETURN COALESCE(NEW, OLD);
-  END IF;
-
-  IF TG_OP = 'INSERT' THEN
-    v_new := jsonb_build_object(
-      'to_id',    NEW.to_id,
-      'relation', NEW.relation,
-      'note',     NEW.note
-    );
-    v_changed := ARRAY['note', 'relation', 'to_id'];
-  ELSIF TG_OP = 'UPDATE' THEN
-    v_old := jsonb_build_object(
-      'to_id',    OLD.to_id,
-      'relation', OLD.relation,
-      'note',     OLD.note
-    );
-    v_new := jsonb_build_object(
-      'to_id',    NEW.to_id,
-      'relation', NEW.relation,
-      'note',     NEW.note
-    );
-    v_changed := ARRAY['note'];
-  ELSE
-    v_old := jsonb_build_object(
-      'to_id',    OLD.to_id,
-      'relation', OLD.relation,
-      'note',     OLD.note
-    );
-    v_changed := ARRAY['note', 'relation', 'to_id'];
-  END IF;
-
+  IF TG_OP = 'UPDATE' AND NEW.note = OLD.note THEN RETURN NULL; END IF;
+  -- Nothing to tell if one of the records is being removed for good.
   INSERT INTO context.audit_log (
-    table_name, action, record_id, revision, space,
-    changed_by, actor_app, change_reason, changed_fields, old_data, new_data
+    table_name, action, record_id, space, changed_by, actor_app, change_reason, changed_fields, old_data, new_data
   )
-  VALUES (
-    'context.record_links', TG_OP, v_from_id, NULL, v_space,
-    v_actor, v_app, v_reason, v_changed, v_old, v_new
-  );
-
-  RETURN COALESCE(NEW, OLD);
+  SELECT 'context.record_links', TG_OP, f.id, f.space, context.acting_person(), context.acting_app(),
+    nullif(btrim(current_setting('myctx.reason', true)), ''),
+    CASE TG_OP WHEN 'UPDATE' THEN '{note}' ELSE '{note,relation,to_id}' END::text[],
+    CASE WHEN TG_OP <> 'INSERT' THEN v_link END, CASE WHEN TG_OP <> 'DELETE' THEN v_link END
+  FROM context.records f, context.records t WHERE f.id = l.from_id AND t.id = l.to_id;
+  RETURN NULL;
 END;
 $$;
 CREATE TRIGGER trg_audit_record_links AFTER INSERT OR DELETE OR UPDATE ON context.record_links
