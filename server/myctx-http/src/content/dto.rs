@@ -5,7 +5,7 @@ use myctx_store::{
 use myctx_types::AUDIT_ACTOR_UI;
 use myctx_wire::agents::{
     AgentApprovalView, AgentApprovalsResponse, AgentRecordView, AgentRecordsView, AgentTokenView,
-    AgentView, InactiveAgentView, QuestionRecordView, QuestionView,
+    AgentView, InactiveAgentView, OpenQuestionView, QuestionRecordView, QuestionView,
 };
 pub use myctx_wire::content::*;
 pub use myctx_wire::{DocumentCircleView, DocumentMemberView};
@@ -227,6 +227,17 @@ pub fn inactive_agent_view(row: approvals::InactiveAgent) -> InactiveAgentView {
     InactiveAgentView {
         agent_id: row.agent_id,
         name: row.name,
+    }
+}
+
+pub fn open_question_view(row: approvals::OpenQuestion) -> OpenQuestionView {
+    OpenQuestionView {
+        id: row.id,
+        agent_id: row.agent_id,
+        agent_name: row.agent_name,
+        records: row.records,
+        asked_at: row.asked_at,
+        answer_until: row.answer_until,
     }
 }
 

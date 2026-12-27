@@ -89,6 +89,18 @@ pub struct InactiveAgentView {
     pub name: String,
 }
 
+/// A question that waits for the person, for lists and the badge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenQuestionView {
+    pub id: QuestionUuid,
+    pub agent_id: AgentId,
+    pub agent_name: String,
+    /// How many records it is still about.
+    pub records: i64,
+    pub asked_at: Timestamp,
+    pub answer_until: Timestamp,
+}
+
 /// A record in a question, for the person who decides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestionRecordView {

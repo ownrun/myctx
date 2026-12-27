@@ -4,7 +4,7 @@ use myctx_files::security::is_inline_preview_allowed;
 use myctx_store::documents::catalog::{ListingParams, OriginFilter};
 use myctx_store::documents::{DocumentSortOrder as SortOrder, MAX_EXPIRING_FILTER_DAYS};
 use myctx_types::{
-    MAX_QUERY_CHARS, PreviewKind, RecordOrVersionUuid, RecordPrefix, SourcePrefix, Tag,
+    MAX_QUERY_CHARS, PreviewKind, RecordKind, RecordOrVersionUuid, RecordPrefix, SourcePrefix, Tag,
 };
 use serde::Deserialize;
 
@@ -21,6 +21,9 @@ use crate::http::{ApiErr, bad_request, parse_opt_bool};
 pub struct RawDocumentsQuery {
     #[serde(default)]
     pub q: Option<String>,
+    /// Only read by the search.
+    #[serde(default)]
+    pub kind: Option<String>,
     #[serde(default)]
     pub space: Option<String>,
     #[serde(default)]
@@ -91,6 +94,10 @@ pub enum QueryError {
     Prefix(#[source] <RecordPrefix as std::str::FromStr>::Err),
     #[error("Invalid sort parameter.")]
     Sort,
+    #[error("Invalid value for `kind`. Expected `document` or `file`.")]
+    Kind,
+    #[error("Missing search words in `q`.")]
+    NoWords,
     #[error("Search query exceeds maximum length of {MAX_QUERY_CHARS} characters.")]
     TooLong,
 }
@@ -189,6 +196,7 @@ pub fn parse_documents_params(q: &RawDocumentsQuery) -> Result<ListingParams, Qu
 
     Ok(ListingParams {
         query,
+        kind: Some(RecordKind::Document),
         space,
         prefix,
         tags,
@@ -200,6 +208,26 @@ pub fn parse_documents_params(q: &RawDocumentsQuery) -> Result<ListingParams, Qu
         limit,
         offset,
     })
+}
+
+/// Documents and files together, or only one kind.
+pub fn parse_search_params(q: &RawDocumentsQuery) -> Result<ListingParams, QueryError> {
+    let params = parse_documents_params(q)?;
+    if params.query.is_none() {
+        return Err(QueryError::NoWords);
+    }
+    let kind = q
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::parse)
+        .transpose()
+        .map_err(|_unknown| QueryError::Kind)?
+        // A file comes from no mailbox, so these filters are only about documents.
+        .or((params.origin.is_some() || params.source_prefix.is_some())
+            .then_some(RecordKind::Document));
+    Ok(ListingParams { kind, ..params })
 }
 
 fn clamp_body_page(offset: Option<i64>, size: Option<i64>) -> (i32, i32) {

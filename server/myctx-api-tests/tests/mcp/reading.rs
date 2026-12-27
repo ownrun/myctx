@@ -607,9 +607,28 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
             .get_json(&format!("/api/content/documents?q={query}"))
             .await?;
         assert_eq!(documents["documents"], json!([]));
+        // A search of both kinds finds the file with its page. Somebody else does not find it.
+        let path = format!("/api/content/search?q={query}");
+        let hit = &alice.get_json(&path).await?["documents"][0];
+        assert_eq!((&hit["id"], &hit["kind"]), (&json!(file), &json!("file")));
+        assert_eq!(hit["page"], json!(page));
+        assert!(json_str(hit, "excerpt")?.ends_with(excerpt), "{hit}");
+        assert_eq!(bob.get_json(&path).await?["documents"], json!([]));
     }
+    let named = alice.get_json("/api/content/search?q=proofs").await?;
+    assert_eq!(named["documents"][0]["id"], json!(document));
+    let without_words = "/api/content/search?kind=file";
+    alice
+        .get_status(without_words, StatusCode::BAD_REQUEST)
+        .await?;
 
     alice.set_sensitive(&file.to_string(), true).await?;
+    let found = alice
+        .get_json("/api/content/search?q=verificationphrase")
+        .await?;
+    let hit = &found["documents"][0];
+    assert_eq!(hit["id"], json!(file));
+    assert!(hit.get("excerpt").is_none(), "{hit}");
     let [web, assistant] = search("verificationphrase").await?;
     let hit = &web["files"][0];
     assert_eq!((&hit["id"], &hit["page"]), (&json!(file), &json!(2)));

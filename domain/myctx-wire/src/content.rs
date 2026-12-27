@@ -36,6 +36,9 @@ pub struct OverviewQuery {
 pub struct DocumentsQuery {
     #[serde(default)]
     pub q: Option<String>,
+    /// Only for `GET /api/content/search`, which finds both kinds without it.
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub kind: Option<RecordKind>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub space: Option<SpaceName>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
@@ -251,6 +254,11 @@ pub struct ContentDocumentSummary {
     pub my_access: AclRole,
     pub score: Option<f64>,
     pub match_type: Option<String>,
+    /// The page of a file that matches a search, and the words on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<PageNumber>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
 }
 
 impl ContentDocumentSummary {

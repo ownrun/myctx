@@ -14,7 +14,7 @@ use myctx_wire::agents::{
 };
 
 use super::agents::parse_agent_id;
-use super::dto::{approvals_view, question_view, record_agent_view};
+use super::dto::{approvals_view, open_question_view, question_view, record_agent_view};
 use crate::ConsoleState;
 use crate::http::{
     ApiErr, ApiResult, ConsoleRouter, api_error, no_cache_json, parse_document_id, parse_json,
@@ -24,6 +24,7 @@ use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
+        .route("/api/questions", get(get_open_questions))
         .route("/api/questions/{id}", get(get_question).post(post_answer))
         .route(
             "/api/agents/{agent}/approvals",
@@ -42,6 +43,22 @@ pub fn router() -> ConsoleRouter {
 
 fn no_question() -> ApiErr {
     ApiErr::from(api_error(StatusCode::NOT_FOUND, "Request not found."))
+}
+
+async fn get_open_questions(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
+) -> ApiResult {
+    let questions: Vec<_> = state
+        .pools
+        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
+            Box::pin(approvals::open_questions(tx))
+        })
+        .await?
+        .into_iter()
+        .map(open_question_view)
+        .collect();
+    Ok(no_cache_json(&questions))
 }
 
 async fn get_question(

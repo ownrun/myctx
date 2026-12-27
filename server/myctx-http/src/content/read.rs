@@ -5,6 +5,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use myctx_core::error::AppError;
+use myctx_oauth::WebSessionUser;
+use myctx_store::documents::catalog::ListingParams;
 use myctx_store::documents::{
     DocumentListRow, catalog, history, load_document_version_detail, relations,
 };
@@ -21,7 +23,8 @@ use super::dto::{
 use super::mutations::parse_version;
 use super::parsing::{
     DEFAULT_PAGE_SIZE, MAX_DOCUMENTS_OFFSET, RawDocumentsQuery, clean_browse_snippet,
-    parse_documents_params, parse_search_snippet, parse_tags_filter, parse_version_detail_params,
+    parse_documents_params, parse_search_params, parse_search_snippet, parse_tags_filter,
+    parse_version_detail_params,
 };
 use super::{file_view, record_ref};
 use crate::ConsoleState;
@@ -37,6 +40,7 @@ pub fn router() -> ConsoleRouter {
         .route("/api/content/files", get(get_api_content_files))
         .route("/api/content/prefixes", get(get_prefixes))
         .route("/api/content/documents", get(get_api_content_documents))
+        .route("/api/content/search", get(search_records))
         .route(
             "/api/content/records/{id}/versions",
             get(get_api_content_document_versions),
@@ -133,6 +137,8 @@ pub(super) fn document_list_row_to_summary(
         my_access: row.my_access.unwrap_or(AclRole::Read),
         score: row.score,
         match_type: row.match_type,
+        page: row.page,
+        excerpt: row.excerpt,
     }
 }
 
@@ -143,6 +149,25 @@ async fn get_api_content_documents(
 ) -> ApiResult {
     let query = parse_query(query)?;
     let params = parse_documents_params(&query).map_err(bad_request)?;
+    list_records(&state, &session, params).await
+}
+
+/// Search documents and files by words and by meaning, as `search_documents` does for assistants.
+async fn search_records(
+    State(state): State<Arc<ConsoleState>>,
+    query: Result<Query<RawDocumentsQuery>, QueryRejection>,
+    Session(session): Session,
+) -> ApiResult {
+    let query = parse_query(query)?;
+    let params = parse_search_params(&query).map_err(bad_request)?;
+    list_records(&state, &session, params).await
+}
+
+async fn list_records(
+    state: &ConsoleState,
+    session: &WebSessionUser,
+    params: ListingParams,
+) -> ApiResult {
     let tx_ctx = state.read_tx(session.user_id);
 
     let next_offset = params.offset.saturating_add(params.limit);

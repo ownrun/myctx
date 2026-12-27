@@ -234,6 +234,49 @@ pub struct QuestionRecord {
     pub circles: Vec<DocumentCircleRow>,
 }
 
+/// A question that waits for the person, without its records.
+#[derive(Debug, Clone)]
+pub struct OpenQuestion {
+    pub id: QuestionUuid,
+    pub agent_id: AgentId,
+    pub agent_name: String,
+    /// How many records it is still about.
+    pub records: i64,
+    pub asked_at: Timestamp,
+    pub answer_until: Timestamp,
+}
+
+/// All questions that wait for the person, the newest first.
+pub async fn open_questions(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<Vec<OpenQuestion>, AppError> {
+    sqlx::query(
+        "SELECT q.question_id, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
+                count(*) AS records, max(q.asked_at) AS asked_at, min(q.answer_until) AS answer_until
+         FROM context.record_grants q
+         JOIN context.agents g USING (user_id, agent_id)
+         JOIN context.records r ON r.id = q.record_id
+         WHERE q.level IS NULL AND q.denied_at IS NULL AND r.archived_at IS NULL
+         GROUP BY q.question_id, g.agent_id, agent_name
+         ORDER BY asked_at DESC, q.question_id",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .into_iter()
+    .map(|row| {
+        Ok(OpenQuestion {
+            id: row.entity_uuid("question_id")?,
+            agent_id: row.validated("agent_id")?,
+            agent_name: row.get("agent_name"),
+            records: row.get("records"),
+            asked_at: row.timestamp("asked_at"),
+            answer_until: row.timestamp("answer_until"),
+        })
+    })
+    .collect()
+}
+
 /// A question that waits for the person, with the records that they can still see. `None` once it is answered, its
 /// time is over, or it belongs to somebody else.
 pub async fn question(

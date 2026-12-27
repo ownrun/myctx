@@ -106,8 +106,12 @@ pub async fn questions_and_approvals(env: &TestServer) -> Result<()> {
     };
     assert_eq!(asked_level(records.attached), Some(json!("edit")));
     assert_eq!(asked_level(records.alone), Some(json!("read")));
+    let open = alice.get_json("/api/questions").await?;
+    assert_eq!(json_arr(&json!({ "open": open }), "open")?.len(), 1);
+    assert_eq!((&open[0]["id"], &open[0]["records"]), (&json!(id), &json!(3)));
     // Another person can neither see nor answer it.
     bob.get_status(&path, StatusCode::NOT_FOUND).await?;
+    assert_eq!(bob.get_json("/api/questions").await?, json!([]));
     let nothing = json!({ "allow": [] });
     let refused = bob
         .api(Method::POST, &path, Some(nothing.clone()))
@@ -127,6 +131,7 @@ pub async fn questions_and_approvals(env: &TestServer) -> Result<()> {
 
     let answered = alice.answer(&asked, Some(ApprovalTime::UntilEnded)).await?;
     assert_eq!(json_arr(&answered, "allowed")?.len(), 3);
+    assert_eq!(alice.get_json("/api/questions").await?, json!([]));
     let asked = env
         .tool_ok(&jwt, "create_approval_link", args.clone())
         .await?;

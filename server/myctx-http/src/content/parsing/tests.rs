@@ -60,6 +60,7 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
     // Empty strings treated cleanly as omitted
     let empties = parse_documents_params(&RawDocumentsQuery {
         q: Some("   ".into()),
+        kind: None,
         space: Some("".into()),
         prefix: Some(" ".into()),
         tag: Some("  ".into()),
@@ -77,6 +78,7 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
     // Out-of-range values clamp cleanly; multi-tag merges legacy `tag` + `tags` with Unicode folding & dedup
     let clamped_hi = parse_documents_params(&RawDocumentsQuery {
         q: Some("  Passport  ".into()),
+        kind: None,
         space: Some(" Family ".into()),
         prefix: Some(" Taxes/2026 ".into()),
         tag: Some(" Travel ".into()),
@@ -127,6 +129,27 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
     assert_eq!(clamped_lo.limit, 1);
     assert_eq!(clamped_lo.offset, 0);
     Ok(())
+}
+
+#[rstest]
+#[case::both(None, None, Some(None))]
+#[case::files(Some("file"), None, Some(Some(RecordKind::File)))]
+#[case::mail_is_a_document(None, Some("email"), Some(Some(RecordKind::Document)))]
+#[case::unknown(Some("folder"), None, None)]
+fn search_kinds(
+    #[case] kind: Option<&str>,
+    #[case] origin: Option<&str>,
+    #[case] expected: Option<Option<RecordKind>>,
+) {
+    let query = RawDocumentsQuery {
+        q: Some("lease".into()),
+        kind: kind.map(str::to_string),
+        origin: origin.map(str::to_string),
+        ..Default::default()
+    };
+    let found = parse_search_params(&query).ok();
+    assert_eq!(found.map(|params| params.kind), expected);
+    assert!(parse_search_params(&RawDocumentsQuery { q: None, ..query }).is_err());
 }
 
 #[test]

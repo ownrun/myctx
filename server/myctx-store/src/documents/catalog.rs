@@ -62,6 +62,8 @@ pub struct TagSummary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListingParams {
     pub query: Option<String>,
+    /// Only for a search. Lists without words hold documents.
+    pub kind: Option<RecordKind>,
     pub space: Option<String>,
     pub prefix: Option<RecordPrefix>,
     pub tags: Vec<String>,
@@ -467,7 +469,7 @@ pub async fn list(
             config,
             SearchDocumentsQuery {
                 query: Some(query),
-                kind: Some(RecordKind::Document),
+                kind: params.kind,
                 space: params.space,
                 prefix: params.prefix,
                 tags: tags.clone(),
