@@ -309,6 +309,12 @@ ADD COLUMN prefix context.record_prefix DEFAULT '' NOT NULL;
 UPDATE mcp.blob_uploads u SET space = d.space FROM context.documents d
 WHERE d.id = u.document_id;
 ALTER TABLE mcp.blob_uploads ALTER COLUMN space SET NOT NULL;
+-- Open links to upload name the document, also to replace a file. People make a new one.
+DELETE FROM mcp.file_links
+WHERE kind = 'upload';
+ALTER TABLE mcp.file_links
+ALTER COLUMN target_id DROP NOT NULL,
+ADD CONSTRAINT file_links_target CHECK (target_id IS NOT null OR kind = 'upload');
 
 -- 3. Rows. The old tables still have their names.
 

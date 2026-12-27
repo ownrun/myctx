@@ -13,6 +13,7 @@ DECLARE
     token bytea;
     src uuid;
     revision timestamptz;
+    item record;
 BEGIN
     SET LOCAL ROLE myctx_mcp;
     ASSERT NOT has_table_privilege(current_user,'mcp.file_links','SELECT');
@@ -86,6 +87,43 @@ BEGIN
     ASSERT mcp.claim_upload(sha256('idle')) IS NULL;
     PERFORM mcp.prune_links();
     ASSERT NOT EXISTS (SELECT FROM mcp.file_links WHERE digest IN (other,sha256('idle')));
+
+    -- A file on its own has no target. An upload in parts must fit what its link is for.
+    DELETE FROM mcp.link_issues;
+    DELETE FROM mcp.file_links;
+    FOR item IN SELECT * FROM (VALUES
+        ('nothing',NULL::uuid,NULL::uuid,NULL::uuid,true),
+        ('a document',target,target,NULL,true),
+        ('a version',target,NULL,target,true),
+        ('nothing, but the link has a target',target,NULL,NULL,false),
+        ('a document, but the link has no target',NULL,target,NULL,false)
+    ) x (what,link_for,document,replaced,fits) LOOP
+        SET LOCAL ROLE myctx_mcp;
+        token := sha256(convert_to(item.what,'utf8'));
+        ASSERT mcp.issue_file_link(token,a,'upload',item.link_for,'{}',600,9) IS NOT NULL, item.what;
+        ticket := mcp.claim_upload(token);
+        INSERT INTO mcp.blob_uploads (user_id,actor,space,prefix,document_id,replace_file_id,capability_token_hash,store_name,
+            store_id,blob_id,s3_key,chunks_per_part,gen_id,gen_commitment,encrypted_dek,filename,reason,total_size_bytes,
+            part_size_bytes,total_parts,expires_at)
+          VALUES (a,'agent','links_a','House',item.document,item.replaced,token,'store',gen_random_uuid(),gen_random_uuid(),'key',
+            16,1,repeat('a',64),sha256('1')||sha256('2')||'\x0000000000000000','lease.pdf','Upload',1000,16777216,1,now()+interval '1 day')
+          RETURNING id INTO src;
+        ASSERT coalesce(mcp.spend_multipart_link(token,ticket,src),false) = item.fits, item.what;
+        RESET ROLE;
+    END LOOP;
+    PERFORM set_config('myctx.user_id',a::text,true);
+    DELETE FROM mcp.link_issues;
+    SET LOCAL ROLE myctx_mcp;
+    ASSERT mcp.issue_file_link(first,a,'upload',NULL,'{}',600,9) IS NOT NULL;
+    ticket := mcp.claim_upload(first);
+    SET LOCAL ROLE myctx_user;
+    ASSERT NOT context.spend_file_link(target,ticket,NULL), 'the link was for something else';
+    ASSERT context.spend_file_link(NULL,ticket,NULL), 'upload a file on its own';
+    RESET ROLE;
+    BEGIN
+        PERFORM mcp.issue_file_link(other,a,'download',NULL,'{}',600,9);
+        RAISE EXCEPTION 'a download of nothing' USING ERRCODE = 'P0002';
+    EXCEPTION WHEN check_violation THEN NULL; END;
 
     ASSERT mcp.issue_setup_draft(first,a,'{}') IS NOT NULL;
     FOR i IN 1..20 LOOP

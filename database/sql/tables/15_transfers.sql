@@ -112,7 +112,8 @@ CREATE TABLE mcp.file_links (
   digest context.token_hash PRIMARY KEY,
   owner_id uuid NOT NULL REFERENCES context.users (id) ON DELETE CASCADE,
   kind context.file_link_kind NOT NULL,
-  target_id uuid NOT NULL,
+  -- A version to download or to replace, or a document to attach a new file to. Empty for a file on its own.
+  target_id uuid,
   payload jsonb NOT NULL,
   issued_at timestamptz NOT NULL,
   expires_at timestamptz NOT NULL,
@@ -125,7 +126,8 @@ CREATE TABLE mcp.file_links (
   CONSTRAINT file_links_check1 CHECK (kind = 'download' AND octet_length(activation) = 32 OR activation IS NULL),
   CONSTRAINT file_links_check2 CHECK (outcome IS NULL OR kind = 'upload' AND attempt IS NULL),
   CONSTRAINT file_links_check3 CHECK ((attempt IS NULL) = (lease_until IS NULL)),
-  CONSTRAINT file_links_check4 CHECK (attempt IS NULL OR kind = 'upload')
+  CONSTRAINT file_links_check4 CHECK (attempt IS NULL OR kind = 'upload'),
+  CONSTRAINT file_links_target CHECK (target_id IS NOT NULL OR kind = 'upload')
 );
 CREATE INDEX file_links_owner ON mcp.file_links (owner_id, issued_at);
 CREATE INDEX file_links_expiry ON mcp.file_links (expires_at);

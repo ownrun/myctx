@@ -131,7 +131,7 @@ BEGIN
     IF ticket IS NOT NULL AND secret_hash IS NULL THEN
         -- A receipt lasts until link expiry, without counting against capacity.
         UPDATE mcp.file_links SET outcome='published', attempt=NULL, lease_until=NULL
-            WHERE owner_id=uid AND kind='upload' AND target_id=target AND attempt=ticket
+            WHERE owner_id=uid AND kind='upload' AND target_id IS NOT DISTINCT FROM target AND attempt=ticket
                 AND lease_until>clock_timestamp() AND (cutoff IS NULL OR issued_at>=cutoff);
     ELSIF ticket IS NULL AND secret_hash IS NOT NULL THEN
         DELETE FROM mcp.file_links WHERE owner_id=uid AND kind='secret'
@@ -152,7 +152,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     WHERE l.digest=token_hash AND l.attempt=ticket AND l.lease_until>clock_timestamp()
         AND l.kind='upload'
         AND b.id=session_id AND b.status='initializing' AND b.capability_token_hash=l.digest
-        AND b.document_id=l.target_id AND b.user_id=l.owner_id AND u.id=l.owner_id AND u.enabled
+        AND coalesce(b.replace_file_id,b.document_id) IS NOT DISTINCT FROM l.target_id AND b.user_id=l.owner_id AND u.id=l.owner_id AND u.enabled
         AND (u.tokens_valid_after IS NULL OR l.issued_at>=u.tokens_valid_after) RETURNING true
 $$;
 GRANT EXECUTE ON FUNCTION mcp.spend_multipart_link(bytea, uuid, uuid) TO myctx_mcp;

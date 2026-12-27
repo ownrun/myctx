@@ -383,7 +383,8 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.reason', 'publish multipart upload', true);
 
   PERFORM context.add_blob(v_sha256, 25000000, v_ext_uri);
-  PERFORM pg_temp.file(v_record_id, 'archive.pdf', 'application/pdf', v_sha256, p_id => v_file_id);
+  v_record_id := context.add_record('file', 'u_alice', 'archive.pdf', p_mime => 'application/pdf', p_checksum => v_sha256,
+    p_version => v_file_id, p_attach_to => v_record_id);
 
   -- Check active row as myctx_mcp (no user GUC, bypassing user RLS)
   SET LOCAL ROLE myctx_mcp;
@@ -394,7 +395,7 @@ BEGIN
   -- Soft-archive context.record_versions row and verify mcp.check_file_published STILL returns TRUE
   SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
-  UPDATE context.records SET archived_at = now() WHERE id = v_file_id;
+  UPDATE context.records SET archived_at = now() WHERE id = v_record_id;
 
   SET LOCAL ROLE myctx_mcp;
   SELECT mcp.check_file_published(v_file_id) INTO v_res;

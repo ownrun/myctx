@@ -332,6 +332,9 @@ $$;
 ALTER TABLE vault.agents DROP COLUMN documents_level, DROP COLUMN files_level;
 ALTER TABLE mcp.blob_uploads RENAME COLUMN sensitive TO is_secret;
 ALTER TABLE mcp.blob_uploads ALTER COLUMN document_id SET NOT NULL, DROP COLUMN space, DROP COLUMN prefix;
+DELETE FROM mcp.file_links
+WHERE kind = 'upload';
+ALTER TABLE mcp.file_links DROP CONSTRAINT file_links_target, ALTER COLUMN target_id SET NOT NULL;
 ALTER TABLE context.audit_log
 DROP COLUMN version_id,
 DROP CONSTRAINT audit_log_record,
