@@ -1,0 +1,39 @@
+[Unit]
+Description=myctx Clean-up (empty the trash, delete contents that nothing uses)
+Documentation=https://github.com/ownrun/myctx/blob/main/docs/operations/storage.md
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Only the database owner may delete, and signs in with Unix-socket `peer` auth like `myctx_mcp`.
+User=context
+Group=context
+# The files belong to `myctx_mcp`. This capability opens them, and ReadWritePaths limits what can change.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+AmbientCapabilities=CAP_DAC_OVERRIDE
+Environment="MYCTX_CONFIG=/etc/myctx/config.toml"
+Environment="DATABASE_URL=postgresql:///context?host=/run/postgresql"
+Environment="RUST_LOG=info,myctx=info,sqlx=warn"
+# For S3 stores: MYCTX_STORE_<NAME>_ACCESS_KEY_ID_FILE and MYCTX_STORE_<NAME>_SECRET_ACCESS_KEY_FILE.
+EnvironmentFile=-/etc/myctx/env
+# Never clean up during a backup. This is the BACKUP_LOCK_FILE of ../restic/backup.sh, and flock waits for it.
+ExecStartPre=+/usr/bin/mkdir -p -m 0700 /var/backups/myctx
+ExecStart=/usr/bin/flock /var/backups/myctx/.backup-maintenance.lock /usr/local/bin/myctx gc
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/myctx /run/postgresql /var/backups/myctx
+UMask=0077
