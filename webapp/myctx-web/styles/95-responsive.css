@@ -95,6 +95,7 @@
   input[type="text"],
   input[type="password"],
   input[type="number"],
+  input[type="date"],
   select,
   .rail-account-trigger {
     height: 40px;

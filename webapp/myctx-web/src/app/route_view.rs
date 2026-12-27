@@ -253,8 +253,14 @@ pub(super) fn SignedInRouteView(
                         api
                         id
                         view=file_view
+                        user_id=session.user_id
+                        username=session.username.clone()
+                        uploads=session.uploads.clone()
+                        home=session.target_space.clone()
+                        spaces=allowed_spaces
                         on_navigate
                         on_replace_route=Callback::new(move |next| state.replace_route(next))
+                        on_unsaved=app_on_unsaved
                         on_flash=app_on_flash
                         on_auth_err=app_on_auth_err
                     />

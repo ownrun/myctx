@@ -1,35 +1,132 @@
-use leptos::prelude::*;
-use myctx_types::{RecordKind, RecordUuid};
-use myctx_wire::content::{ContentDocumentDetailResponse, DocumentDetailQuery};
+mod details;
+mod documents;
+mod versions;
 
-use crate::api::{ApiClientError, ConsoleApi, build_file_download_url};
+use std::sync::atomic::Ordering;
+
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use myctx_types::{RecordKind, RecordUuid, SpaceName, UserId, Username};
+use myctx_wire::auth::UploadCapabilitiesView;
+use myctx_wire::content::{
+    ContentDocumentDetailResponse, ContentDocumentMutationRequest, DeleteRecordRequest,
+    DocumentDetailQuery,
+};
+use wasm_bindgen::JsCast;
+
+use self::details::DetailsForm;
+use self::documents::DocumentsSection;
+use self::versions::VersionsSection;
+use crate::api::upload::UploadPhase;
+use crate::api::{ApiCall, ApiClientError, ConsoleApi, build_file_download_url};
 use crate::components::{Loaded, PageFrame, RouteLink};
+use crate::pages::documents::access::AccessPanel;
+use crate::pages::documents::attachments::{
+    ReplaceTarget, UploadController, UploadStagingAndProgress,
+};
 use crate::routes::{ConsoleRoute, DocPanel, FlashMessage};
 use crate::ui::{
-    CopyButton, CopyFeedback, FilePreviewModal, IconName, PreviewTarget, format_bytes,
-    format_relative_past_ts, format_ts_iso,
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, CopyFeedback, FilePreviewModal,
+    GenCounter, IconName, PreviewTarget, date_text, format_bytes, format_place,
 };
 
-/// One file: what it is, the documents it is on, and its versions.
+const AFTER_DELETING: &str = "An owner can restore it from there until its days are over. Backups keep a copy until they expire, and people or assistants may have copied it. A password that leaked must still be changed.";
+
+/// The open file, and how its page changes it.
+#[derive(Clone, Copy)]
+struct FilePage {
+    api: StoredValue<ConsoleApi>,
+    record: RwSignal<ContentDocumentDetailResponse>,
+    /// One change at a time.
+    busy: RwSignal<bool>,
+    alive: AliveGuard,
+    reload: Callback<()>,
+    on_navigate: Callback<ConsoleRoute>,
+    on_flash: Callback<FlashMessage>,
+    on_auth_err: Callback<ApiClientError>,
+}
+
+impl FilePage {
+    fn can_change(self) -> bool {
+        self.record
+            .with(|record| record.my_access.can_write() && record.archived_at.is_none())
+    }
+
+    /// Send one change. After an error the page shows the file as it is now.
+    fn run<T: 'static>(
+        self,
+        send: impl FnOnce(&ConsoleApi) -> ApiCall<T>,
+        success: &'static str,
+        done: impl FnOnce(T) + 'static,
+    ) {
+        let (Some(api), Some(alive)) = (self.api.try_get_value(), self.alive.token()) else {
+            return;
+        };
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.busy.set(true);
+        let call = send(&api);
+        spawn_local(async move {
+            let res = call.await;
+            let still_here = alive.load(Ordering::Acquire);
+            if still_here {
+                self.busy.set(false);
+            }
+            match res {
+                Ok(value) => {
+                    let _ = self.on_flash.try_run(FlashMessage::ok(success));
+                    if still_here {
+                        done(value);
+                    }
+                }
+                Err(err) if err.requires_auth_redirect() => {
+                    let _ = self.on_auth_err.try_run(err);
+                }
+                Err(err) => {
+                    let message = if err.is_version_conflict() {
+                        "Somebody changed this file in the meantime. It is shown as it is now. Try again if you still want to.".to_string()
+                    } else {
+                        err.message
+                    };
+                    let _ = self.on_flash.try_run(FlashMessage::err(message));
+                    if still_here {
+                        self.reload.run(());
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// One file: what it is, the documents it is on, its versions, and who can see it.
 #[component]
 pub fn FilePageView(
     api: ConsoleApi,
     id: RecordUuid,
     view: Signal<DocPanel>,
+    user_id: UserId,
+    username: Username,
+    uploads: UploadCapabilitiesView,
+    /// The personal space.
+    home: SpaceName,
+    /// Where the person can add records.
+    spaces: Signal<Vec<SpaceName>>,
     on_navigate: Callback<ConsoleRoute>,
     on_replace_route: Callback<ConsoleRoute>,
+    on_unsaved: Callback<bool>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
-    let load_api = api.clone();
-    let query = DocumentDetailQuery {
-        include_archived: Some(true),
-        ..DocumentDetailQuery::default()
-    };
+    let api = StoredValue::new(api);
+    let gone = RwSignal::new(0u32);
     view! {
         <PageFrame title=Signal::stored("File".to_string())>
             <Loaded
-                load=move || load_api.document(id, &query)
+                load=move || {
+                    gone.track();
+                    load_file(&api.get_value(), id)
+                }
                 missing="This file does not exist, or you have no access to it."
                 on_auth_err=on_auth_err
                 show=move |record| {
@@ -37,8 +134,53 @@ pub fn FilePageView(
                         let _ = on_replace_route.try_run(ConsoleRoute::document(id));
                         return ().into_any();
                     }
+                    let record = RwSignal::new(record);
+                    let alive = AliveGuard::new();
+                    let latest = GenCounter::new();
+                    let reload = Callback::new(move |()| {
+                        let (Some(alive), Some((seq, latest))) = (alive.token(), latest.next_token()) else {
+                            return;
+                        };
+                        let call = load_file(&api.get_value(), id);
+                        spawn_local(async move {
+                            let res = call.await;
+                            if !alive.load(Ordering::Acquire) || latest.load(Ordering::Acquire) != seq {
+                                return;
+                            }
+                            match res {
+                                Ok(now) => record.set(now),
+                                // Show the same page as for a file that never existed.
+                                Err(err) if err.status == 404 => gone.update(|n| *n += 1),
+                                Err(err) if err.requires_auth_redirect() => {
+                                    let _ = on_auth_err.try_run(err);
+                                }
+                                Err(err) => {
+                                    let _ = on_flash.try_run(FlashMessage::err(err.message));
+                                }
+                            }
+                        });
+                    });
+                    let file = FilePage {
+                        api,
+                        record,
+                        busy: RwSignal::new(false),
+                        alive,
+                        reload,
+                        on_navigate,
+                        on_flash,
+                        on_auth_err,
+                    };
                     view! {
-                        <FileDetails api=api.clone() record view on_navigate on_flash on_auth_err />
+                        <FileDetails
+                            file
+                            view
+                            user_id
+                            username=username.clone()
+                            uploads=uploads.clone()
+                            home=home.clone()
+                            spaces
+                            on_unsaved
+                        />
                     }
                     .into_any()
                 }
@@ -47,17 +189,80 @@ pub fn FilePageView(
     }
 }
 
+fn load_file(api: &ConsoleApi, id: RecordUuid) -> ApiCall<ContentDocumentDetailResponse> {
+    let query = DocumentDetailQuery {
+        include_archived: Some(true),
+        ..DocumentDetailQuery::default()
+    };
+    api.document(id, &query)
+}
+
 #[component]
 fn FileDetails(
-    api: ConsoleApi,
-    record: ContentDocumentDetailResponse,
+    file: FilePage,
     view: Signal<DocPanel>,
-    on_navigate: Callback<ConsoleRoute>,
-    on_flash: Callback<FlashMessage>,
-    on_auth_err: Callback<ApiClientError>,
+    user_id: UserId,
+    username: Username,
+    uploads: UploadCapabilitiesView,
+    home: SpaceName,
+    spaces: Signal<Vec<SpaceName>>,
+    on_unsaved: Callback<bool>,
 ) -> impl IntoView {
-    let id = record.id;
-    let previewing = RwSignal::new(false);
+    let record = file.record;
+    let id = record.with_untracked(|record| record.id);
+    let editing = RwSignal::new(false);
+    let deleting = RwSignal::new(false);
+    let preview = RwSignal::new(Option::<PreviewTarget>::None);
+    let can_change = Memo::new(move |_| file.can_change());
+    let is_owner = Memo::new(move |_| record.with(|record| record.my_access.is_owner()));
+    let archived = Memo::new(move |_| record.with(|record| record.archived_at.is_some()));
+    let mutation = move || ContentDocumentMutationRequest {
+        expected_revision: record.with_untracked(|record| record.revision),
+        also: Vec::new(),
+        reason: None,
+    };
+
+    let upload = UploadController::new(
+        file.api,
+        file.alive,
+        Some(id),
+        Signal::stored(None),
+        home,
+        user_id,
+        can_change.into(),
+        uploads,
+        Callback::new(|_| ()),
+        file.reload,
+        file.on_flash,
+        file.on_auth_err,
+    );
+    // The next try needs the revision that somebody else made.
+    let failed = Memo::new(move |_| upload.upload_state.with(|state| state.phase == UploadPhase::Error));
+    Effect::new(move || {
+        if failed.get() {
+            file.reload.run(());
+        }
+    });
+    let chooser = NodeRef::<leptos::html::Input>::new();
+    let choose_replacement = move |ev: leptos::ev::Event| {
+        let Some(input) = ev
+            .target()
+            .and_then(|target| target.dyn_into::<web_sys::HtmlInputElement>().ok())
+        else {
+            return;
+        };
+        if let Some(chosen) = input.files().and_then(|files| files.get(0)) {
+            let replaces = record.with_untracked(|record| ReplaceTarget {
+                id,
+                filename: record.title.clone(),
+                revision: record.revision,
+            });
+            upload.stage_choice(chosen, Some(replaces), None);
+        }
+        // The same file can be chosen again.
+        input.set_value("");
+    };
+
     let link_copy = CopyFeedback::new();
     let copy_link = Callback::new(move |()| {
         let origin = web_sys::window()
@@ -65,104 +270,229 @@ fn FileDetails(
             .unwrap_or_default();
         let link = format!("{origin}{}", ConsoleRoute::file(id).to_href());
         link_copy.copy(&link, move || {
-            let _ = on_flash.try_run(FlashMessage::err("Could not copy the link."));
+            let _ = file.on_flash.try_run(FlashMessage::err("Could not copy the link."));
         });
     });
-    let place = if record.prefix.as_str().is_empty() {
-        record.space.to_string()
-    } else {
-        format!("{} / {}", record.space, record.prefix.as_str())
+    let archive = move |_| {
+        let req = mutation();
+        file.run(
+            move |api| api.archive_document(id, &req),
+            "Archived. You find it among the archived files.",
+            move |_| file.reload.run(()),
+        );
     };
-    let contents = record.contents;
-    let size = contents.as_ref().and_then(|file| file.size_bytes).map(format_bytes);
-    let download = contents.as_ref().is_some_and(|file| file.downloadable);
-    let preview = contents.filter(|file| file.downloadable && file.preview_kind.is_some());
-    let versions_api = api.clone();
+    let restore = move |_| {
+        let req = mutation();
+        file.run(
+            move |api| api.restore_document(id, &req),
+            "Restored.",
+            move |_| file.reload.run(()),
+        );
+    };
+    let delete = Callback::new(move |()| {
+        let req = DeleteRecordRequest {
+            expected_revision: record.with_untracked(|record| record.revision),
+            also: Vec::new(),
+            reason: None,
+        };
+        file.run(
+            move |api| api.delete_record(id, &req),
+            "Moved the file to the trash.",
+            move |_| {
+                let _ = file.on_navigate.try_run(ConsoleRoute::files_all());
+            },
+        );
+    });
+    let shown = Memo::new(move |_| {
+        record.with(|record| record.contents.clone()).filter(|contents| contents.downloadable)
+    });
 
     view! {
-        <h2>{record.title}</h2>
-        <p class="muted">
-            {place}
-            {size.map(|size| format!(" \u{00B7} {size}"))}
-            {format!(" \u{00B7} v{}", record.version)}
-            {record.sensitive.then_some(" \u{00B7} Sensitive")}
-            {record.archived_at.map(|_| " \u{00B7} Archived")}
-        </p>
-        <div class="row">
-            {preview.is_some().then(|| view! {
-                <button type="button" class="btn btn-primary" on:click=move |_| previewing.set(true)>
-                    "Preview"
-                </button>
-            })}
-            {download.then(|| view! {
-                <a class="btn" href=build_file_download_url(id, false, None) download="">
-                    "Download"
-                </a>
-            })}
-            <CopyButton
-                copied=link_copy.signal()
-                icon=IconName::Share
-                class="btn"
-                label="Copy link"
-                copied_label="Link copied"
-                on_click=copy_link
+        <div class="file-page">
+            <h2 class="file-title mono-wrap">{move || record.with(|record| record.title.clone())}</h2>
+            <p class="file-facts">
+                {move || record.with(|record| view! {
+                    <span>{format_place(&record.space, &record.prefix)}</span>
+                    {record
+                        .contents
+                        .as_ref()
+                        .and_then(|contents| contents.size_bytes)
+                        .map(|size| view! { <span>{format_bytes(size)}</span> })}
+                    <span>{format!("Version {}", record.version)}</span>
+                    {record.sensitive.then(|| view! { <span class="badge badge-warn">"Sensitive"</span> })}
+                    {record.archived_at.map(|_| view! { <span class="badge">"Archived"</span> })}
+                })}
+            </p>
+            <div class="file-actions">
+                <Show when=move || shown.with(|c| c.as_ref().is_some_and(|c| c.preview_kind.is_some()))>
+                    <button
+                        type="button"
+                        class="btn btn-primary"
+                        on:click=move |_| preview.set(shown.get_untracked().map(PreviewTarget::new))
+                    >
+                        "Preview"
+                    </button>
+                </Show>
+                <Show when=move || shown.with(Option::is_some)>
+                    <a class="btn" href=build_file_download_url(id, false, None) download="">
+                        "Download"
+                    </a>
+                </Show>
+                <CopyButton
+                    copied=link_copy.signal()
+                    icon=IconName::Share
+                    class="btn"
+                    label="Copy link"
+                    copied_label="Link copied"
+                    on_click=copy_link
+                />
+                <Show when=move || can_change.get()>
+                    <button
+                        type="button"
+                        class="btn"
+                        disabled=move || editing.get()
+                        on:click=move |_| editing.set(true)
+                    >
+                        "Edit details"
+                    </button>
+                </Show>
+                <Show when=move || upload.can_upload()>
+                    <button
+                        type="button"
+                        class="btn"
+                        disabled=move || upload.upload_state.with(|state| state.phase.is_busy())
+                        on:click=move |_| {
+                            if let Some(input) = chooser.get_untracked() {
+                                input.click();
+                            }
+                        }
+                    >
+                        "Replace"
+                    </button>
+                    <input
+                        node_ref=chooser
+                        type="file"
+                        class="u-hidden"
+                        aria-label="Choose the new contents"
+                        on:change=choose_replacement
+                    />
+                </Show>
+                <Show when=move || is_owner.get()>
+                    <Show
+                        when=move || archived.get()
+                        fallback=move || view! {
+                            <button type="button" class="btn" disabled=move || file.busy.get() on:click=archive>
+                                "Archive"
+                            </button>
+                        }
+                    >
+                        <button type="button" class="btn" disabled=move || file.busy.get() on:click=restore>
+                            "Restore"
+                        </button>
+                    </Show>
+                    <button
+                        type="button"
+                        class="btn btn-danger"
+                        disabled=move || file.busy.get()
+                        on:click=move |_| deleting.set(true)
+                    >
+                        "Delete"
+                    </button>
+                </Show>
+            </div>
+
+            <UploadStagingAndProgress upload spaces />
+
+            <Show
+                when=move || editing.get()
+                fallback=move || view! { <Properties file /> }
+            >
+                <DetailsForm
+                    file
+                    on_unsaved
+                    on_close=Callback::new(move |()| editing.set(false))
+                />
+            </Show>
+
+            <DocumentsSection file />
+
+            <Show
+                when=move || view.get() == DocPanel::History
+                fallback=move || view! {
+                    <p class="file-versions-link">
+                        <RouteLink
+                            route=ConsoleRoute::File { id, view: DocPanel::History }
+                            on_navigate=file.on_navigate
+                            class="inline-link"
+                        >
+                            "Versions"
+                        </RouteLink>
+                    </p>
+                }
+            >
+                <VersionsSection file preview />
+            </Show>
+
+            <AccessPanel
+                api=file.api.get_value()
+                doc=record.into()
+                current_username=username
+                allowed_spaces=spaces
+                on_navigate=file.on_navigate
+                on_reload_doc=file.reload
+                on_flash=file.on_flash
+                on_auth_err=file.on_auth_err
             />
         </div>
-        {(!record.attached_to.is_empty()).then(|| view! {
-            <h3>"On these documents"</h3>
-            <div class="flush-list">
-                {record.attached_to.into_iter().map(|document| view! {
-                    <div class="flush-row">
-                        <RouteLink route=ConsoleRoute::document(document.id) on_navigate=on_navigate>
-                            {document.title}
-                        </RouteLink>
-                    </div>
-                }).collect_view()}
-            </div>
-        })}
-        <Show
-            when=move || view.get() == DocPanel::History
-            fallback=move || view! {
-                <p>
-                    <RouteLink
-                        route=ConsoleRoute::File { id, view: DocPanel::History }
-                        on_navigate=on_navigate
-                    >
-                        "Versions"
-                    </RouteLink>
-                </p>
-            }
-        >
-            <h3>"Versions"</h3>
-            <Loaded
-                load={
-                    let api = versions_api.clone();
-                    move || api.document_versions(id)
-                }
-                on_auth_err=on_auth_err
-                show=move |history| view! {
-                    <div class="flush-list">
-                        {history.versions.into_iter().map(|version| view! {
-                            <div class="flush-row">
-                                <a href=build_file_download_url(id, false, Some(version.version)) download="">
-                                    {format!("v{} \u{00B7} {}", version.version, version.title)}
-                                </a>
-                                <span class="row-sub" title=format_ts_iso(version.changed_at)>
-                                    {format_relative_past_ts(version.changed_at)}
-                                </span>
-                            </div>
-                        }).collect_view()}
-                    </div>
-                }
-            />
-        </Show>
-        {move || previewing.get().then(|| preview.clone()).flatten().map(|file| view! {
+        {move || preview.get().map(|target| view! {
             <FilePreviewModal
-                api=api.clone()
-                target=PreviewTarget::new(file)
-                on_close=Callback::new(move |()| previewing.set(false))
-                on_auth_err=on_auth_err
+                api=file.api.get_value()
+                target=target
+                on_close=Callback::new(move |()| preview.set(None))
+                on_auth_err=file.on_auth_err
             />
         })}
+        {move || deleting.get().then(|| view! {
+            <ConfirmModal
+                spec=ConfirmDialogSpec {
+                    title: record.with_untracked(|record| format!("Delete {}?", record.title)),
+                    body: format!(
+                        "It goes to the trash with all versions, and the documents that it is on lose it. {AFTER_DELETING}"
+                    ),
+                    confirm_label: "Delete".to_string(),
+                    danger: true,
+                }
+                busy=file.busy.into()
+                on_confirm=delete
+                on_cancel=Callback::new(move |()| deleting.set(false))
+            />
+        })}
+    }
+}
+
+#[component]
+fn Properties(file: FilePage) -> impl IntoView {
+    move || {
+        file.record.with(|record| {
+            let rows: Vec<_> = [
+                ("Description", record.body.clone()),
+                ("Tags", record.tags.join(", ")),
+                ("Starts on", date_text(record.starts_on)),
+                ("Ends on", date_text(record.ends_on)),
+            ]
+            .into_iter()
+            .filter(|(_, value)| !value.is_empty())
+            .collect();
+            (!rows.is_empty()).then(|| view! {
+                <dl class="file-properties">
+                    {rows.into_iter().map(|(name, value)| view! {
+                        <div>
+                            <dt>{name}</dt>
+                            <dd>{value}</dd>
+                        </div>
+                    }).collect_view()}
+                </dl>
+            })
+        })
     }
 }

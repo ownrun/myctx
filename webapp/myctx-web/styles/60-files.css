@@ -614,9 +614,30 @@
 .place-picker { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin: 12px 0; }
 .place-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; width: 100%; }
 .place-label { font-size: 12px; font-weight: 500; color: var(--muted); }
-.place-suggestion { max-width: 100%; white-space: normal; height: auto; min-height: 28px; text-align: left; }
+.btn.place-suggestion { max-width: 100%; height: auto; min-height: 28px; padding: 5px 10px; white-space: normal; line-height: 1.35; text-align: left; }
 @media (max-width: 639px) {
   .place-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* -- The page of one file -- */
+.file-page { display: flex; flex-direction: column; gap: 20px; max-width: 760px; }
+.file-page .section-block + .section-block { margin-top: 0; }
+.file-title { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
+.file-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: -12px 0 0; font-size: 13px; color: var(--muted); }
+.file-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.file-properties { display: flex; flex-direction: column; gap: 6px; margin: 0; font-size: 13.5px; }
+.file-properties > div { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; }
+.file-properties dt { color: var(--muted); }
+.file-properties dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.file-details-form { display: flex; flex-direction: column; gap: 12px; }
+.file-details-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+.file-attach { margin-bottom: 12px; }
+.file-versions-link { margin: 0; }
+.file-versions-link .inline-link { font-size: 13.5px; text-decoration: underline; }
+.file-details-form textarea { font: inherit; font-size: 13px; }
+.file-page .record-row-actions { padding-left: 0; }
+@media (max-width: 639px) {
+  .file-details-fields { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* -- FilesView -- */
@@ -691,6 +712,8 @@
 }
 @media (max-width: 639px) {
   .files-lib-grid { grid-template-columns: minmax(0, 1fr) auto; }
+  .files-collection-table .doc-table-row { display: grid; align-items: center; }
+  .files-menus { flex-wrap: wrap; }
   .files-collection-table .doc-table-head { display: none; }
   .files-collection-table .doc-col-space, .files-col-size { display: none; }
 }

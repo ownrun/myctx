@@ -128,7 +128,7 @@ pub(crate) fn UploadStagingAndProgress(
                                         )}
                                     </strong>
                                     <div class="muted u-mt-4">
-                                        "Earlier versions are kept."
+                                        "It keeps its name and description. Earlier versions are kept."
                                     </div>
                                 </div>
                             }

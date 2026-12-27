@@ -14,7 +14,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::{SpaceName, UserId};
 use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::{ContentOverviewResponse, FileListEntry};
+use myctx_wire::content::{ContentOverviewResponse, FileListEntry, RecordRef};
 
 pub use self::model::FilesFilter;
 pub use self::page::FilePageView;
@@ -25,6 +25,7 @@ use self::toolbar::{
 use self::upload_picker::{AttachDocument, FilesUploadPicker, UploadPickerState};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{KnownPrefixes, ResolvedShellTopbar};
+use crate::pages::documents::access::{SharingOffer, SharingOfferDialog};
 use crate::pages::documents::attachments::UploadController;
 use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
@@ -211,6 +212,19 @@ pub fn FilesView(
         on_flash,
         Callback::new(on_auth_err),
     );
+    let offer = RwSignal::new(Option::<SharingOffer>::None);
+    Effect::new(move || {
+        if let Some(done) = upload.uploaded.get()
+            && let Some(cannot_see) = done.cannot_see
+        {
+            let file = RecordRef {
+                id: done.file_id,
+                title: done.filename,
+                sensitive: upload.choice_sensitive.get_untracked(),
+            };
+            offer.set(SharingOffer::share_file(&file, cannot_see));
+        }
+    });
     let upload_state = UploadPickerState::new(upload, attach_to, max_blob_bytes);
 
     on_cleanup(move || {
@@ -399,6 +413,14 @@ pub fn FilesView(
                     })
                     on_preview=Callback::new(move |target| set_preview_target.set(Some(target)))
                     on_load_more=Callback::new(move |cursor| fetch_page(Some(cursor), true))
+                />
+
+                <SharingOfferDialog
+                    api_store=api_store
+                    offer=offer
+                    on_done=Callback::new(|()| ())
+                    on_flash=on_flash
+                    on_auth_err=Callback::new(on_auth_err)
                 />
 
                 {move || preview_target.get().map(|target| view! {

@@ -2,6 +2,7 @@
 
 mod confirm_modal;
 mod copy_button;
+mod date_field;
 mod dest_split_button;
 mod diff_view;
 mod doc_search_picker;
@@ -21,6 +22,7 @@ mod tick_list;
 
 pub(crate) use confirm_modal::{ConfirmDialogSpec, ConfirmModal, PendingConfirm};
 pub(crate) use copy_button::{CopyButton, CopyFeedback};
+pub(crate) use date_field::{DateField, date_text};
 pub(crate) use dest_split_button::DestSplitButton;
 pub(crate) use diff_view::DiffView;
 pub(crate) use doc_search_picker::{DocPickerOption, DocumentSearchPicker};

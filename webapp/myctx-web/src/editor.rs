@@ -3,6 +3,8 @@ use myctx_wire::Timestamp;
 use myctx_wire::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 use serde::{Deserialize, Serialize};
 
+use crate::ui::date_text;
+
 /// The prefix and dates as the fields show them. A date is `2026-12-31`, or empty if there is none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaceAndDates {
@@ -13,19 +15,16 @@ pub struct PlaceAndDates {
 
 impl PlaceAndDates {
     fn of(doc: &ContentDocumentDetailResponse) -> Self {
-        let day = |ts: Option<Timestamp>| {
-            ts.map_or_else(String::new, |ts| ts.strftime("%Y-%m-%d").to_string())
-        };
         Self {
             prefix: doc.prefix.to_string(),
-            starts_on: day(doc.starts_on),
-            ends_on: day(doc.ends_on),
+            starts_on: date_text(doc.starts_on),
+            ends_on: date_text(doc.ends_on),
         }
     }
 }
 
 /// The change of a date, if there is one. The day begins at midnight UTC, as everywhere else.
-fn date_change(
+pub(crate) fn date_change(
     draft: &str,
     acked: &str,
 ) -> Result<Option<Option<Timestamp>>, EditorInputError> {

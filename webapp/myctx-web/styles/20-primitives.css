@@ -333,6 +333,7 @@ input[type="text"], input[type="password"], input[type="number"], input[type="da
 input[type="text"]:hover,
 input[type="password"]:hover,
 input[type="number"]:hover,
+input[type="date"]:hover,
 select:hover:not(:disabled),
 textarea:hover,
 .space-chip-btn:hover {

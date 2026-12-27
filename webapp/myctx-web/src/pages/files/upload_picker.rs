@@ -352,7 +352,7 @@ pub(super) fn FilesUploadPicker(
                                                 }
                                             }
                                         >
-                                            "Replace"
+                                            "Choose another"
                                         </button>
                                         <button
                                             type="button"

@@ -253,7 +253,7 @@ pub(super) fn FilesMobileFilterbar(
                 && (show_file_filters.get() || show_space_picker.get() || toolbar.can_upload.get())
         }>
             <div class="collection-filterbar">
-                <div class="collection-menus collection-menus-mobile">
+                <div class="collection-menus collection-menus-mobile files-menus">
                     <Show when=move || show_space_picker.get()>
                         <DropdownMenu
                             label=toolbar.space_label

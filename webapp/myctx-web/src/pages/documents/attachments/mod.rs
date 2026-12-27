@@ -17,6 +17,7 @@ pub(crate) use self::engine::UploadController;
 use self::attach::{AttachExisting, DetachDialog};
 use self::list::{AttachmentFilterToolbar, AttachmentsTable};
 use self::model::AttachmentKind;
+pub(crate) use self::model::ReplaceTarget;
 use self::upload_ui::UploadHeaderSection;
 pub(crate) use self::upload_ui::UploadStagingAndProgress;
 use super::access::{SensitiveDialog, SharingOffer, SharingOfferDialog};
