@@ -547,7 +547,7 @@ person who works with ordinary records is never asked.
 | **One day**, preselected | A task, such as filling in a visa application |
 | Until I end it | Something the assistant needs again and again |
 
-The assistant asks for the level it needs. The person can give less.
+The assistant asks for the level it needs. The person decides.
 
 - **An approval is for the whole record, not for a version.** Another title, a new version or a
   replaced file does not end it. It covers the earlier versions that the person can see too.
@@ -567,15 +567,19 @@ with its own level and time:
 
 > **home-agent asks for 3 records**
 >
-> The assistant says: "I need the passport and the scan to fill in your visa application."
+> The assistant says: "I will fill in your visa application, and replace the blurred scan with the new
+> one you sent me."
 >
-> - [x] **Dad's passport.** It may: Read. For: 10 minutes | **One day** | Until I end it
-> - [x] **scan-front.pdf.** It may: Read. For: 10 minutes | **One day** | Until I end it
-> - [x] **Visa application.** It may: **Read and edit** | Only read. For: 10 minutes | **One day** | Until I end it
+> - [x] **Dad's passport.** It may: **Only read** | Read and edit. For: 10 minutes | **One day** | Until I end it
+> - [x] **scan-front.pdf.** It may: Only read | **Read and replace**. For: 10 minutes | **One day** | Until I end it
+> - [x] **Visa application.** It may: Only read | **Read and edit**. For: 10 minutes | **One day** | Until I end it
 >
 > **Allow all 3** | Deny all
 
-- What the assistant asked for is chosen already, so most questions need one click.
+- What the assistant asked for is chosen already, so most questions need one click. The person can
+  choose the other level for each record.
+- For a file, **Edit** is called **Read and replace**. An assistant can replace a sensitive file too,
+  which only the console can today. The file before it stays as an earlier version.
 - A record that is not ticked counts as denied.
 - A question for one record is the same screen, without the box to tick.
 - The words of the assistant are marked as its own, because myctx cannot check them.
