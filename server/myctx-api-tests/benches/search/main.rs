@@ -317,7 +317,7 @@ async fn selected_client(env: &TestServer, web: &WebClient<'_>) -> Result<String
         .and_then(|rows| rows.iter().find(|a| a["client"] == "bench-selected"))
         .context("missing MCP client")?;
     let documents: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM context.documents WHERE title LIKE 'Field%' ORDER BY id LIMIT 16",
+        "SELECT id FROM context.records WHERE title LIKE 'Field%' ORDER BY id LIMIT 16",
     )
     .fetch_all(&env.ephemeral_admin_pool)
     .await?;

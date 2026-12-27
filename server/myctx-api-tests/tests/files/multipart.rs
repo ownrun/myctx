@@ -14,8 +14,7 @@ use myctx_config::{Config, S3Credentials, StoreSecrets};
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_files::{
-    CommitUploadParams, FileTransfers, FilesState, MultipartCaller,
-    commit_staged_upload_with_file_id,
+    CommitUploadParams, FileTransfers, FilesState, MultipartCaller, commit_staged_upload,
 };
 use myctx_oauth::OAuthState;
 use myctx_test_support::fixtures::with_fixture;
@@ -297,7 +296,6 @@ struct UploadFixture {
     alice_jwt: String,
     bob_jwt: String,
     document_a: Uuid,
-    document_b: Uuid,
     bob_document: Uuid,
 }
 
@@ -377,7 +375,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         FULL_MCP_SCOPES,
     )?;
 
-    // Create two documents for Alice (document_a + document_b for document-scoping tests) and one for Bob.
+    // Create a document for Alice and one for Bob.
     let (is_err, document_a_json) = mcp_call(
         &env.http,
         &srv.base_url,
@@ -400,30 +398,6 @@ recipients = ["{pub1}", "{pub_recovery}"]
         document_a_json["id"]
             .as_str()
             .context("missing document_a id")?,
-    )?;
-
-    let (is_err, document_b_json) = mcp_call(
-        &env.http,
-        &srv.base_url,
-        &alice_jwt,
-        "save_document",
-        json!({
-            "space": env.alice_space,
-            "title": "Phase 2 Secondary Dossier",
-            "body": "Used to verify upload_id document scoping.",
-            "tags": ["s3"],
-            "reason": "e2e phase2 setup b"
-        }),
-    )
-    .await?;
-    assert!(
-        !is_err,
-        "save_document document_b failed: {document_b_json}"
-    );
-    let document_b = Uuid::parse_str(
-        document_b_json["id"]
-            .as_str()
-            .context("missing document_b id")?,
     )?;
 
     let (is_err, bob_document_json) = mcp_call(
@@ -461,7 +435,6 @@ recipients = ["{pub1}", "{pub_recovery}"]
         alice_jwt,
         bob_jwt,
         document_a,
-        document_b,
         bob_document,
     })
 }
@@ -496,7 +469,6 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         alice_csrf,
         alice_jwt,
         document_a,
-        document_b,
         ..
     } = fixture;
     let payload_12m = make_pdf_payload(12 * MIB, 0x11);
@@ -505,15 +477,16 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     let init_request = |reason: &str, description: &str| {
         env.http
             .post(format!(
-                "{}/api/content/documents/{document_a}/files/multipart/init",
+                "{}/api/content/files/multipart/init",
                 srv.base_url
             ))
             .header(header::COOKIE, &alice_cookie)
             .header(header::ORIGIN, &srv.base_url)
             .header("x-csrf-token", &alice_csrf)
             .json(&json!({
+                "attach_to": document_a,
                 "filename": "archive-12m.pdf",
-                "is_secret": true,
+                "sensitive": true,
                 "total_size_bytes": payload_12m.len(),
                 "mime_type": "application/pdf",
                 "expected_sha256": sha_12m,
@@ -558,17 +531,17 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     assert_eq!(init_12m["chunks_per_part"], PART_CHUNKS);
     assert_eq!(init_12m["next_part_number"], 1);
 
-    // Verify document scoping (`assert_upload_belongs_to_document`): wrong document_id must return 404.
-    let wrong_document_status = env
+    // Nobody else can see the upload.
+    let status_for_bob = env
         .http
         .get(format!(
-            "{}/api/content/documents/{document_b}/files/multipart/{up_12m}/status",
+            "{}/api/content/files/multipart/{up_12m}/status",
             srv.base_url
         ))
-        .header(header::COOKIE, &alice_cookie)
+        .header(header::COOKIE, env.web_cookie(env.bob_id, "rauthy-sub-bob").await?)
         .send()
         .await?;
-    assert_eq!(wrong_document_status.status(), StatusCode::NOT_FOUND);
+    assert_eq!(status_for_bob.status(), StatusCode::NOT_FOUND);
 
     let mut non_final_ct_sizes = Vec::new();
     for part_num in 1u32..=3 {
@@ -577,7 +550,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         let resp = env
             .http
             .put(format!(
-                "{}/api/content/documents/{document_a}/files/multipart/{up_12m}/parts/{part_num}",
+                "{}/api/content/files/multipart/{up_12m}/parts/{part_num}",
                 srv.base_url
             ))
             .header(header::COOKIE, &alice_cookie)
@@ -614,7 +587,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     let comp_12m_resp = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_12m}/complete",
+            "{}/api/content/files/multipart/{up_12m}/complete",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -633,7 +606,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     let comp_12m_again = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_12m}/complete",
+            "{}/api/content/files/multipart/{up_12m}/complete",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -644,16 +617,16 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     assert_eq!(comp_12m_again.status(), StatusCode::OK);
     env.check_indexing_wakeups(false, false)?;
 
-    // Verify DB state (`vault.file_versions` + cleared `encrypted_dek` on published `mcp.blob_uploads`).
+    // Verify DB state (`context.record_versions` + cleared `encrypted_dek` on published `mcp.blob_uploads`).
     let vf_row = sqlx::query(
-        "SELECT b.uri, f.size_bytes, f.checksum, e.is_secret
-         FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum
-         JOIN vault.entries e ON e.id = f.entry_id WHERE f.id = $1",
+        "SELECT b.uri, f.size_bytes, f.checksum, r.sensitive
+         FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
+         JOIN context.records r ON r.id = f.record_id WHERE f.id = $1",
     )
     .bind(file_12m_id)
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
-    assert!(vf_row.get::<bool, _>("is_secret"));
+    assert!(vf_row.get::<bool, _>("sensitive"));
     let uri_12m: String = vf_row.get("uri");
     let ext_sz_12m: i64 = vf_row.get("size_bytes");
     let db_sha_12m: String = vf_row.get("checksum");
@@ -699,13 +672,14 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     let init_10m: Value = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/init",
+            "{}/api/content/files/multipart/init",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
         .json(&json!({
+            "attach_to": document_a,
             "filename": "exact-10m.pdf",
             "total_size_bytes": payload_10m.len(),
             "mime_type": "application/pdf"
@@ -722,7 +696,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         let r = env
             .http
             .put(format!(
-                "{}/api/content/documents/{document_a}/files/multipart/{up_10m}/parts/{part_num}",
+                "{}/api/content/files/multipart/{up_10m}/parts/{part_num}",
                 srv.base_url
             ))
             .header(header::COOKIE, &alice_cookie)
@@ -737,7 +711,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     let comp_10m_resp = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_10m}/complete",
+            "{}/api/content/files/multipart/{up_10m}/complete",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -916,13 +890,14 @@ async fn retry_after_interrupted_part(env: &TestServer, fixture: UploadFixture) 
     let init_sp: Value = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/init",
+            "{}/api/content/files/multipart/init",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
         .json(&json!({
+            "attach_to": document_a,
             "filename": "retry-splice-12m.pdf",
             "total_size_bytes": payload_splice.len(),
             "mime_type": "application/pdf"
@@ -937,7 +912,7 @@ async fn retry_after_interrupted_part(env: &TestServer, fixture: UploadFixture) 
     let p1_sp = env
         .http
         .put(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_sp}/parts/1",
+            "{}/api/content/files/multipart/{up_sp}/parts/1",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -958,7 +933,7 @@ async fn retry_after_interrupted_part(env: &TestServer, fixture: UploadFixture) 
     let p2_fail = env
         .http
         .put(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_sp}/parts/2",
+            "{}/api/content/files/multipart/{up_sp}/parts/2",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -981,7 +956,7 @@ async fn retry_after_interrupted_part(env: &TestServer, fixture: UploadFixture) 
     let p2_ok = env
         .http
         .put(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_sp}/parts/2",
+            "{}/api/content/files/multipart/{up_sp}/parts/2",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -1024,7 +999,7 @@ async fn retry_after_interrupted_part(env: &TestServer, fixture: UploadFixture) 
     let p3_sp = env
         .http
         .put(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_sp}/parts/3",
+            "{}/api/content/files/multipart/{up_sp}/parts/3",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -1039,7 +1014,7 @@ async fn retry_after_interrupted_part(env: &TestServer, fixture: UploadFixture) 
     let comp_sp: Value = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_sp}/complete",
+            "{}/api/content/files/multipart/{up_sp}/complete",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -1115,13 +1090,14 @@ async fn resume_after_restart(env: &TestServer, fixture: UploadFixture) -> Resul
     let init_rc: Value = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/init",
+            "{}/api/content/files/multipart/init",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
         .json(&json!({
+            "attach_to": document_a,
             "filename": "restart-console-10m.pdf",
             "total_size_bytes": payload_res_console.len(),
             "mime_type": "application/pdf"
@@ -1134,7 +1110,7 @@ async fn resume_after_restart(env: &TestServer, fixture: UploadFixture) -> Resul
     let p1_rc = env
         .http
         .put(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_rc}/parts/1",
+            "{}/api/content/files/multipart/{up_rc}/parts/1",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -1203,7 +1179,7 @@ async fn resume_after_restart(env: &TestServer, fixture: UploadFixture) -> Resul
     let st_rc: Value = env
         .http
         .get(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_rc}/status",
+            "{}/api/content/files/multipart/{up_rc}/status",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -1217,7 +1193,7 @@ async fn resume_after_restart(env: &TestServer, fixture: UploadFixture) -> Resul
     let p2_rc = env
         .http
         .put(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_rc}/parts/2",
+            "{}/api/content/files/multipart/{up_rc}/parts/2",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -1232,7 +1208,7 @@ async fn resume_after_restart(env: &TestServer, fixture: UploadFixture) -> Resul
     let comp_rc: Value = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_rc}/complete",
+            "{}/api/content/files/multipart/{up_rc}/complete",
             srv2.base_url
         ))
         .header(header::COOKIE, &alice_cookie2)
@@ -1324,13 +1300,14 @@ async fn concurrent_parts(env: &TestServer, fixture: UploadFixture) -> Result<()
     let init_ls: Value = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/init",
+            "{}/api/content/files/multipart/init",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
         .json(&json!({
+            "attach_to": document_a,
             "filename": "lease-race-12m.pdf",
             "total_size_bytes": payload_lease.len(),
             "mime_type": "application/pdf"
@@ -1345,7 +1322,7 @@ async fn concurrent_parts(env: &TestServer, fixture: UploadFixture) -> Result<()
     mock_s3.delay_next_upload_part(Duration::from_millis(600));
     let http_a = env.http.clone();
     let url_p1 = format!(
-        "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/1",
+        "{}/api/content/files/multipart/{up_ls}/parts/1",
         srv.base_url
     );
     let ck_a = alice_cookie.clone();
@@ -1369,7 +1346,7 @@ async fn concurrent_parts(env: &TestServer, fixture: UploadFixture) -> Result<()
     let dup_inflight = env
         .http
         .put(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/1",
+            "{}/api/content/files/multipart/{up_ls}/parts/1",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -1390,7 +1367,7 @@ async fn concurrent_parts(env: &TestServer, fixture: UploadFixture) -> Result<()
     let dup_done = env
         .http
         .put(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/1",
+            "{}/api/content/files/multipart/{up_ls}/parts/1",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -1409,7 +1386,7 @@ async fn concurrent_parts(env: &TestServer, fixture: UploadFixture) -> Result<()
     let ooo_resp = env
         .http
         .put(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/3",
+            "{}/api/content/files/multipart/{up_ls}/parts/3",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -1427,7 +1404,7 @@ async fn concurrent_parts(env: &TestServer, fixture: UploadFixture) -> Result<()
     mock_s3.delay_next_upload_part(Duration::from_millis(600));
     let http_c = env.http.clone();
     let url_p2 = format!(
-        "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/2",
+        "{}/api/content/files/multipart/{up_ls}/parts/2",
         srv.base_url
     );
     let ck_c = alice_cookie.clone();
@@ -1470,7 +1447,7 @@ async fn concurrent_parts(env: &TestServer, fixture: UploadFixture) -> Result<()
     mock_s3.delay_next_upload_part(Duration::from_millis(600));
     let http_d = env.http.clone();
     let url_p2_d = format!(
-        "{}/api/content/documents/{document_a}/files/multipart/{up_ls}/parts/2",
+        "{}/api/content/files/multipart/{up_ls}/parts/2",
         srv.base_url
     );
     let ck_d = alice_cookie.clone();
@@ -1493,7 +1470,7 @@ async fn concurrent_parts(env: &TestServer, fixture: UploadFixture) -> Result<()
     let del_resp = env
         .http
         .delete(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_ls}",
+            "{}/api/content/files/multipart/{up_ls}",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -1535,20 +1512,21 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
     } = fixture;
     let (bob_cookie, bob_csrf, _) =
         console_session(env, &srv, env.bob_id, "rauthy-sub-bob").await?;
-    // 5a. Publisher-first + user disabled right after `vault.file_versions` commits while row is `object_committed`:
+    // 5a. Publisher-first + user disabled right after `context.record_versions` commits while row is `object_committed`:
     // sweeper sees `mcp.check_file_published == true`, transitions `published`, clears `encrypted_dek`,
     // and PRESERVES the S3 object!
     let payload_5a = make_pdf_payload(5 * MIB, 0x81);
     let init_5a: Value = env
         .http
         .post(format!(
-            "{}/api/content/documents/{bob_document}/files/multipart/init",
+            "{}/api/content/files/multipart/init",
             srv.base_url
         ))
         .header(header::COOKIE, &bob_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &bob_csrf)
         .json(&json!({
+            "attach_to": bob_document,
             "filename": "bob-rls-preserve.pdf",
             "total_size_bytes": payload_5a.len(),
             "mime_type": "application/pdf"
@@ -1561,7 +1539,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
     let p1_5a = env
         .http
         .put(format!(
-            "{}/api/content/documents/{bob_document}/files/multipart/{up_5a}/parts/1",
+            "{}/api/content/files/multipart/{up_5a}/parts/1",
             srv.base_url
         ))
         .header(header::COOKIE, &bob_cookie)
@@ -1575,7 +1553,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
     let comp_5a = env
         .http
         .post(format!(
-            "{}/api/content/documents/{bob_document}/files/multipart/{up_5a}/complete",
+            "{}/api/content/files/multipart/{up_5a}/complete",
             srv.base_url
         ))
         .header(header::COOKIE, &bob_cookie)
@@ -1591,8 +1569,8 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         .await?;
     assert!(mock_s3.get_raw_object(&s3_key_5a).is_some());
 
-    // Simulate crash right after vault.file_versions committed while upload row remained expired `object_committed`,
-    // AND disable Bob so RLS hides Bob's vault.file_versions rows!
+    // Simulate crash right after context.record_versions committed while upload row remained expired `object_committed`,
+    // AND disable Bob so RLS hides Bob's context.record_versions rows!
     sqlx::query(
         "UPDATE mcp.blob_uploads
          SET status = 'object_committed',
@@ -1626,7 +1604,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
     assert!(row_5a.get::<bool, _>("dek_cleared"));
     assert!(
         mock_s3.get_raw_object(&s3_key_5a).is_some(),
-        "S3 object MUST be preserved when vault.file_versions already published!"
+        "S3 object MUST be preserved when context.record_versions already published!"
     );
 
     // Re-enable Bob for subsequent scenarios.
@@ -1636,19 +1614,20 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         .await?;
 
     // 5b. Sweeper commits `abort_requested` on expired `object_committed` -> late publisher calling
-    // `commit_staged_upload_with_file_id` sees `context.assert_upload_publishable == false` -> rolls back
+    // `commit_staged_upload` sees `context.assert_upload_publishable == false` -> rolls back
     // INSERT with `409 UPLOAD_ABORTED` -> sweeper deletes S3 object cleanly!
     let payload_5b = make_pdf_payload(5 * MIB, 0x82);
     let init_5b: Value = env
         .http
         .post(format!(
-            "{}/api/content/documents/{bob_document}/files/multipart/init",
+            "{}/api/content/files/multipart/init",
             srv.base_url
         ))
         .header(header::COOKIE, &bob_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &bob_csrf)
         .json(&json!({
+            "attach_to": bob_document,
             "filename": "bob-sweeper-first.pdf",
             "total_size_bytes": payload_5b.len(),
             "mime_type": "application/pdf"
@@ -1662,7 +1641,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
     let p1_5b = env
         .http
         .put(format!(
-            "{}/api/content/documents/{bob_document}/files/multipart/{up_5b}/parts/1",
+            "{}/api/content/files/multipart/{up_5b}/parts/1",
             srv.base_url
         ))
         .header(header::COOKIE, &bob_cookie)
@@ -1724,7 +1703,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         .await?;
     assert_eq!(status_5b, "abort_requested");
 
-    // Late publisher tries to commit `vault.file_versions` with `preallocated_file_id = Some(file_5b_id)` ->
+    // Late publisher tries to commit `context.record_versions` with `preallocated_file_id = Some(file_5b_id)` ->
     // `context.assert_upload_publishable` returns false -> `409 UPLOAD_ABORTED` & INSERT rolled back!
     let write_ctx = TxContext::read_write(
         env.bob_id,
@@ -1733,18 +1712,19 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         Some("late publisher race test".to_string()),
         env.pools.default_statement_timeout(),
     );
-    let late_res = commit_staged_upload_with_file_id(
+    let late_res = commit_staged_upload(
         &env.pools,
         &write_ctx,
         CommitUploadParams {
-            is_secret: false,
-            destination: myctx_files::UploadDestination::Existing(
-                myctx_types::DocumentUuid::from_non_nil(bob_document)?,
-            ),
+            place: myctx_files::UploadPlace::New {
+                space: myctx_types::SpaceName::try_new(&env.bob_role)?,
+                prefix: myctx_types::RecordPrefix::default(),
+                sensitive: false,
+                attach_to: Some(myctx_types::RecordUuid::from_non_nil(bob_document)?),
+            },
             filename: "bob-sweeper-first.pdf".to_string(),
             description: String::new(),
             mime_type: "application/pdf".to_string(),
-            replace_file_id: None,
         },
         BlobPutResult {
             blob_ref: BlobRef::parse(&uri_5b).context("invalid uri_5b")?,
@@ -1752,7 +1732,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
             size_bytes: payload_5b.len() as u64,
             stored_size_bytes: None,
         },
-        Some(myctx_types::FileUuid::from_non_nil(file_5b_id)?),
+        Some(myctx_types::VersionUuid::from_non_nil(file_5b_id)?),
     )
     .await;
     match late_res {
@@ -1762,7 +1742,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         other => anyhow::bail!("expected 409 UPLOAD_ABORTED for late publisher, got: {other:?}"),
     }
     let vf_count_5b: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM vault.file_versions WHERE id = $1")
+        sqlx::query_scalar("SELECT count(*) FROM context.record_versions WHERE id = $1")
             .bind(file_5b_id)
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
@@ -1931,7 +1911,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     let share = || {
         env.http
             .post(format!(
-                "{}/api/content/documents/{document_a}/members",
+                "{}/api/content/records/{document_a}/members",
                 srv.base_url
             ))
             .header(header::COOKIE, &alice_cookie)
@@ -1944,7 +1924,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
         .await?;
     assert_eq!(grant_resp.status(), StatusCode::CONFLICT);
     let grant_resp = share()
-        .json(&json!({ "member": env.bob_role, "role": "write", "confirm_share_secret":true }))
+        .json(&json!({ "member": env.bob_role, "role": "write", "confirm_share_sensitive":true }))
         .send()
         .await?;
     assert!(
@@ -1956,13 +1936,14 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     let init_6b_part: Value = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/init",
+            "{}/api/content/files/multipart/init",
             srv.base_url
         ))
         .header(header::COOKIE, &bob_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &bob_csrf)
         .json(&json!({
+            "attach_to": document_a,
             "filename": "bob-revoke-part.pdf",
             "total_size_bytes": payload_6a.len(),
             "mime_type": "application/pdf"
@@ -1975,7 +1956,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     assert_eq!(
         env.http
             .put(format!(
-                "{}/api/content/documents/{document_a}/files/multipart/{up_6b_part}/parts/1",
+                "{}/api/content/files/multipart/{up_6b_part}/parts/1",
                 srv.base_url
             ))
             .header(header::COOKIE, &bob_cookie)
@@ -1992,13 +1973,14 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     let init_6b_comp: Value = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/init",
+            "{}/api/content/files/multipart/init",
             srv.base_url
         ))
         .header(header::COOKIE, &bob_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &bob_csrf)
         .json(&json!({
+            "attach_to": document_a,
             "filename": "bob-revoke-complete.pdf",
             "total_size_bytes": payload_6a_comp.len(),
             "mime_type": "application/pdf"
@@ -2011,7 +1993,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     assert_eq!(
         env.http
             .put(format!(
-                "{}/api/content/documents/{document_a}/files/multipart/{up_6b_comp}/parts/1",
+                "{}/api/content/files/multipart/{up_6b_comp}/parts/1",
                 srv.base_url
             ))
             .header(header::COOKIE, &bob_cookie)
@@ -2029,7 +2011,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     let demote_resp = env
         .http
         .put(format!(
-            "{}/api/content/documents/{document_a}/members/{}",
+            "{}/api/content/records/{document_a}/members/{}",
             srv.base_url, env.bob_role
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -2047,7 +2029,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     let revoked_part_resp = env
         .http
         .put(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_6b_part}/parts/2",
+            "{}/api/content/files/multipart/{up_6b_part}/parts/2",
             srv.base_url
         ))
         .header(header::COOKIE, &bob_cookie)
@@ -2062,7 +2044,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     let revoked_comp_resp = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_6b_comp}/complete",
+            "{}/api/content/files/multipart/{up_6b_comp}/complete",
             srv.base_url
         ))
         .header(header::COOKIE, &bob_cookie)
@@ -2087,13 +2069,14 @@ async fn completion_reconciliation(env: &TestServer, fixture: UploadFixture) -> 
     let init_7: Value = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/init",
+            "{}/api/content/files/multipart/init",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
         .json(&json!({
+            "attach_to": document_a,
             "filename": "reconcile-footer-5m.pdf",
             "total_size_bytes": payload_7.len(),
             "mime_type": "application/pdf"
@@ -2106,7 +2089,7 @@ async fn completion_reconciliation(env: &TestServer, fixture: UploadFixture) -> 
     assert_eq!(
         env.http
             .put(format!(
-                "{}/api/content/documents/{document_a}/files/multipart/{up_7}/parts/1",
+                "{}/api/content/files/multipart/{up_7}/parts/1",
                 srv.base_url
             ))
             .header(header::COOKIE, &alice_cookie)
@@ -2129,7 +2112,7 @@ async fn completion_reconciliation(env: &TestServer, fixture: UploadFixture) -> 
     let comp_7_503 = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_7}/complete",
+            "{}/api/content/files/multipart/{up_7}/complete",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -2184,11 +2167,11 @@ async fn completion_reconciliation(env: &TestServer, fixture: UploadFixture) -> 
             .await?;
     assert_eq!(status_7_reconciled, "object_committed");
 
-    // Retrying POST .../complete now publishes cleanly into vault.file_versions and decrypts identically!
+    // Retrying POST .../complete now publishes cleanly into context.record_versions and decrypts identically!
     let comp_7_ok = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_7}/complete",
+            "{}/api/content/files/multipart/{up_7}/complete",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -2389,13 +2372,14 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     let init_r1: Value = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/init",
+            "{}/api/content/files/multipart/init",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
         .json(&json!({
+            "attach_to": document_a,
             "filename": "p1-1-complete-classify.pdf",
             "total_size_bytes": payload_r1.len(),
             "mime_type": "application/pdf"
@@ -2408,7 +2392,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     assert_eq!(
         env.http
             .put(format!(
-                "{}/api/content/documents/{document_a}/files/multipart/{up_r1}/parts/1",
+                "{}/api/content/files/multipart/{up_r1}/parts/1",
                 srv.base_url
             ))
             .header(header::COOKIE, &alice_cookie)
@@ -2427,7 +2411,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     let ambig_resp = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_r1}/complete",
+            "{}/api/content/files/multipart/{up_r1}/complete",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -2465,7 +2449,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     let definite_resp = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_r1}/complete",
+            "{}/api/content/files/multipart/{up_r1}/complete",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
@@ -2487,13 +2471,14 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     let init_r2: Value = env
         .http
         .post(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/init",
+            "{}/api/content/files/multipart/init",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
         .json(&json!({
+            "attach_to": document_a,
             "filename": "p1-2-lease-guard.pdf",
             "total_size_bytes": payload_r1.len(),
             "mime_type": "application/pdf"
@@ -2508,6 +2493,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
         username: myctx_types::Username::parse(&env.alice_role)?,
         actor: "console".to_string(),
         scopes: EffectiveScopes::console_full(),
+        client: None,
         capability_token_hash: None,
     };
     let up_r2_typed = myctx_types::UploadUuid::from_non_nil(up_r2)?;
@@ -2627,7 +2613,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     let over_limit_resp = env
         .http
         .put(format!(
-            "{}/api/content/documents/{document_a}/files/multipart/{up_r2}/parts/1",
+            "{}/api/content/files/multipart/{up_r2}/parts/1",
             srv.base_url
         ))
         .header(header::COOKIE, &alice_cookie)

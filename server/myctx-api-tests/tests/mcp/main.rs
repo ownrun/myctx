@@ -1,9 +1,9 @@
+mod approvals;
 mod circles_and_links;
 mod console_circles_api;
 mod core_flows;
 mod email_and_archive;
 mod protocol;
-mod secret_visibility;
 mod sources_and_preview;
 
 use anyhow::Result;
@@ -26,7 +26,7 @@ async fn archived_document(env: &TestServer, token: &str) -> Result<String> {
         token,
         "manage_document",
         json!({
-            "id":id, "action":"archive", "expected_version":1, "reason":"archive fixture"
+            "id":id, "action":"archive", "expected_revision":1, "reason":"archive fixture"
         }),
     )
     .await?;
@@ -34,36 +34,55 @@ async fn archived_document(env: &TestServer, token: &str) -> Result<String> {
 }
 
 #[tokio::test]
-async fn tools_and_row_level_access() -> Result<()> {
+async fn tools_and_orient() -> Result<()> {
+    with_server(async |env| core_flows::tools_and_orient(env, &env.alice_jwt()?).await).await
+}
+
+#[tokio::test]
+async fn saving_a_document() -> Result<()> {
     with_server(async |env| {
-        core_flows::tools_and_rls(env, &env.alice_jwt()?, &env.bob_jwt()?, &env.kid_jwt()?).await
+        core_flows::saving_a_document(env, &env.alice_jwt()?, &env.bob_jwt()?).await
     })
     .await
 }
 
 #[tokio::test]
-async fn secret_requests_and_reads() -> Result<()> {
-    with_server(async |env| secret_visibility::requests_and_reads(env).await).await
+async fn moving_a_sensitive_document() -> Result<()> {
+    with_server(async |env| {
+        core_flows::moving_a_sensitive_document(
+            env,
+            &env.alice_jwt()?,
+            &env.bob_jwt()?,
+            &env.kid_jwt()?,
+        )
+        .await
+    })
+    .await
 }
 
 #[tokio::test]
-async fn opened_secret_files_are_recorded() -> Result<()> {
-    with_server(async |env| secret_visibility::opened_files_are_recorded(env).await).await
+async fn questions_and_approvals() -> Result<()> {
+    with_server(async |env| approvals::questions_and_approvals(env).await).await
 }
 
 #[tokio::test]
-async fn secret_values_are_encrypted() -> Result<()> {
-    with_server(async |env| secret_visibility::values_are_encrypted(env).await).await
+async fn approved_records_open() -> Result<()> {
+    with_server(async |env| approvals::approved_records_open(env).await).await
 }
 
 #[tokio::test]
-async fn secret_requests_skip_old_history() -> Result<()> {
-    with_server(async |env| secret_visibility::requests_skip_old_history(env).await).await
+async fn agent_names_and_limits() -> Result<()> {
+    with_server(async |env| approvals::agent_names_and_limits(env).await).await
+}
+
+#[tokio::test]
+async fn opened_sensitive_records_are_recorded() -> Result<()> {
+    with_server(async |env| approvals::opened_records_are_recorded(env).await).await
 }
 
 #[tokio::test]
 async fn new_agents_start_limited() -> Result<()> {
-    with_server(async |env| secret_visibility::new_agents_start_limited(env).await).await
+    with_server(async |env| approvals::new_agents_start_limited(env).await).await
 }
 
 #[tokio::test]

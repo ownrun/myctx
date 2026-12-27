@@ -74,12 +74,12 @@ pub async fn run(env: &TestServer) -> Result<()> {
 
     // Keep a document transaction open during the race. A shared lock across
     // resources would time out here. Rollback must free both storage counters.
-    let mut held = env.begin_vault_tx(env.bob_id).await?;
+    let mut held = env.begin_user_tx(env.bob_id).await?;
     sqlx::query("SELECT set_config('myctx.quotas', $1, true)")
         .bind(serde_json::to_string(&env.config.quotas)?)
         .execute(&mut *held)
         .await?;
-    sqlx::query("INSERT INTO context.documents(space,title) VALUES(context.acting_user(),'held')")
+    sqlx::query("INSERT INTO context.records(space,title) VALUES(context.acting_user(),'held')")
         .execute(&mut *held)
         .await?;
     let (left, right) = tokio::join!(

@@ -344,7 +344,7 @@ pub async fn circles_and_acls(
         "save_document",
         json!({
             "id": co_document_id,
-            "expected_version": 1,
+            "expected_revision": 1,
             "body": "updated",
             "co_owners": [env.kid_role],
             "reason": "must reject co_owners on update"
@@ -357,7 +357,7 @@ pub async fn circles_and_acls(
         "save_document",
         json!({
             "id": co_document_id,
-            "expected_version": 1,
+            "expected_revision": 1,
             "body": "updated",
             "circles": [{ "circle": "parents", "access": "read" }],
             "reason": "must reject circles on update"
@@ -410,7 +410,6 @@ pub async fn circles_and_acls(
         )
         .await?;
     let acl_document_id = json_str(&acl_v1, "id")?.to_string();
-    let acl_document_uuid = Uuid::parse_str(&acl_document_id)?;
 
     let acl_v2 = env
         .tool_ok(
@@ -418,7 +417,7 @@ pub async fn circles_and_acls(
             "save_document",
             json!({
                 "id": acl_document_id,
-                "expected_version": 1,
+                "expected_revision": 1,
                 "body": "Version 2 sanitized text ready to share.",
                 "reason": "acl v2 share-ready"
             }),
@@ -428,12 +427,7 @@ pub async fn circles_and_acls(
 
     let owner = env.alice_web().await?;
     let reader = env.bob_web().await?;
-    owner
-        .put_secret(&acl_document_id, json!({"code":"PRE-SHARE-V1"}))
-        .await?;
-    owner
-        .put_secret(&acl_document_id, json!({"code":"CURRENT-V2"}))
-        .await?;
+    owner.set_sensitive(&acl_document_id, true).await?;
 
     let boundary = "----lc-e2e-boundary";
     let acl_ul = env
@@ -462,7 +456,7 @@ pub async fn circles_and_acls(
     let acl_file_id = json_str(&acl_document_after_ul["files"][0], "id")?.to_string();
     let acl_file_uuid = Uuid::parse_str(&acl_file_id)?;
 
-    // Pre-commit confirm_share_secret gate on add_member and link_circle
+    // Pre-commit confirm_share_sensitive gate on add_member and link_circle
     env.tool_err(
         alice_jwt,
         "manage_document_access",
@@ -473,7 +467,7 @@ pub async fn circles_and_acls(
             "role": "read",
             "reason": "missing secret confirmation"
         }),
-        "SECRET_SHARE_CONFIRMATION_REQUIRED",
+        "SENSITIVE_SHARE_CONFIRMATION_REQUIRED",
     )
     .await?;
     env.tool_err(
@@ -486,7 +480,7 @@ pub async fn circles_and_acls(
             "access": "read",
             "reason": "missing secret confirmation"
         }),
-        "SECRET_SHARE_CONFIRMATION_REQUIRED",
+        "SENSITIVE_SHARE_CONFIRMATION_REQUIRED",
     )
     .await?;
     env.tool_err(
@@ -506,12 +500,12 @@ pub async fn circles_and_acls(
                 "action": "add_member",
                 "member": env.bob_role,
                 "role": "read",
-                "confirm_share_secret": true,
+                "confirm_share_sensitive": true,
                 "reason": "grant bob direct read"
             }),
         )
         .await?;
-    assert_eq!(shared_bob_read["has_attached_secret"], true);
+    assert_eq!(shared_bob_read["sensitive"], true);
 
     let bob_read_document = env
         .tool_ok(bob_jwt, "get_document", json!({ "id": acl_document_id }))
@@ -526,50 +520,6 @@ pub async fn circles_and_acls(
     )
     .await?;
 
-    let args = json!({"id":acl_document_id,"key":"code"});
-    let pending = env.tool_ok(bob_jwt, "get_secret", args.clone()).await?;
-    reader.decide_secret(&pending, "always").await?;
-    assert_eq!(
-        env.tool_ok(bob_jwt, "get_secret", args.clone()).await?["value"],
-        "CURRENT-V2"
-    );
-    let secret_path = format!("/api/content/documents/{acl_document_id}/secret");
-    // The value from before the share stays hidden.
-    let before = owner.get_json(&format!("{secret_path}/versions")).await?;
-    let old = json!({ "version_id": before[1]["id"] });
-    let reveal = format!("{secret_path}/reveal");
-    reader
-        .post_status(&reveal, old, StatusCode::NOT_FOUND)
-        .await?;
-
-    let bob_sec_read_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM context.audit_log
-         WHERE table_name = 'vault.entries' AND action = 'READ'
-           AND document_id = $1 AND changed_by = context.resolve_user_id($2)",
-    )
-    .bind(acl_document_uuid)
-    .bind(&env.bob_role)
-    .fetch_one(&env.ephemeral_admin_pool)
-    .await?;
-    assert_eq!(
-        bob_sec_read_count, 1,
-        "read-only user get_secret must record READ via vault.log_secret_read"
-    );
-
-    owner
-        .put_secret(&acl_document_id, json!({"code":"POST-SHARE-V3"}))
-        .await?;
-    // The value that was current at the time of the share does not.
-    let shared = json!({ "version_id": before[0]["id"] });
-    let revealed = reader.post_json(&reveal, shared, StatusCode::OK).await?;
-    assert_eq!(revealed["fields"][0]["value"], "CURRENT-V2");
-    let pending = env.tool_ok(bob_jwt, "get_secret", args.clone()).await?;
-    reader.decide_secret(&pending, "always").await?;
-    assert_eq!(
-        env.tool_ok(bob_jwt, "get_secret", args).await?["value"],
-        "POST-SHARE-V3"
-    );
-
     let bob_dl_resp = env.download_raw(bob_jwt, acl_file_uuid).await?;
     assert_eq!(bob_dl_resp.status(), StatusCode::OK);
     assert_eq!(bob_dl_resp.bytes().await?.as_ref(), acl_pdf_bytes);
@@ -580,7 +530,7 @@ pub async fn circles_and_acls(
         "save_document",
         json!({
             "id": acl_document_id,
-            "expected_version": 2,
+            "expected_revision": 2,
             "body": "unauthorized edit",
             "reason": "should fail"
         }),
@@ -589,8 +539,8 @@ pub async fn circles_and_acls(
     .await?;
     reader
         .put_status(
-            &secret_path,
-            json!({"fields":[{"name":"code","value":"blocked"}]}),
+            &format!("/api/content/records/{acl_document_id}/sensitive"),
+            json!({ "expected_revision": 3, "sensitive": false }),
             StatusCode::FORBIDDEN,
         )
         .await?;
@@ -600,7 +550,7 @@ pub async fn circles_and_acls(
         json!({
             "action": "archive",
             "id": acl_document_id,
-            "expected_version": 2,
+            "expected_revision": 2,
             "reason": "should fail"
         }),
         "OWNER_ACCESS_REQUIRED",
@@ -623,9 +573,9 @@ pub async fn circles_and_acls(
         json!({
             "action": "move_space",
             "id": acl_document_id,
-            "expected_version": 2,
+            "expected_revision": 2,
             "target_space": "family",
-            "confirm_share_secret": true,
+            "confirm_share_sensitive": true,
             "reason": "should fail"
         }),
         "OWNER_ACCESS_REQUIRED",
@@ -646,7 +596,7 @@ pub async fn circles_and_acls(
             "action": "add_member",
             "member": env.kid_role,
             "role": "read",
-            "confirm_share_secret": true,
+            "confirm_share_sensitive": true,
             "reason": "readonly cannot share"
         }),
         "OWNER_ACCESS_REQUIRED",
@@ -677,7 +627,7 @@ pub async fn circles_and_acls(
             "save_document",
             json!({
                 "id": acl_document_id,
-                "expected_version": shared["version"],
+                "expected_revision": shared["version"],
                 "external_key": "journal",
                 "reason": "set my own key"
             }),
@@ -778,7 +728,7 @@ pub async fn circles_and_acls(
             "action": "link_circle",
             "circle": "family",
             "access": "read",
-            "confirm_share_secret": true,
+            "confirm_share_sensitive": true,
             "reason": "link family read-only"
         }),
     )
@@ -793,7 +743,7 @@ pub async fn circles_and_acls(
         "save_document",
         json!({
             "id": acl_document_id,
-            "expected_version": 2,
+            "expected_revision": 2,
             "body": "blocked by circle read cap",
             "reason": "should fail"
         }),
@@ -819,7 +769,7 @@ pub async fn circles_and_acls(
             "save_document",
             json!({
                 "id": acl_document_id,
-                "expected_version": 2,
+                "expected_revision": 2,
                 "body": "Version 3 edited by bob via write circle link.",
                 "reason": "bob edit via circle"
             }),
@@ -1028,18 +978,16 @@ pub async fn mcp_uploads(
     // Count distinct prepared statements on the same connection. Full read scope
     // must not add a document title lookup to the privilege and parent checks.
     {
-        use myctx_files::upload::{ReplaceMissingBehavior, verify_upload_preflight};
+        use myctx_files::PlaceRequest;
         use sqlx::Connection as _;
 
-        let mut tx = env.begin_vault_tx(env.alice_id).await?;
+        let mut tx = env.begin_user_tx(env.alice_id).await?;
         tx.clear_cached_statements().await?;
-        verify_upload_preflight(
-            &mut tx,
-            myctx_types::DocumentUuid::parse(&up_document_id)?,
-            None,
-            ReplaceMissingBehavior::NotFound,
-        )
-        .await?;
+        let place = PlaceRequest {
+            attach_to: Some(myctx_types::RecordUuid::parse(&up_document_id)?),
+            ..PlaceRequest::default()
+        };
+        place.resolve(&mut tx).await?;
         let statements = tx.cached_statements_size();
         assert!(
             (1..=2).contains(&statements),
@@ -1148,7 +1096,7 @@ pub async fn mcp_uploads(
     assert!(!active_names.contains(&"scan-v1.pdf"));
 
     let v1_archived: bool =
-        sqlx::query_scalar("SELECT replaced_at IS NOT NULL FROM vault.file_versions WHERE id = $1")
+        sqlx::query_scalar("SELECT replaced_at IS NOT NULL FROM context.record_versions WHERE id = $1")
             .bind(pdf_v1_uuid)
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
@@ -1459,7 +1407,7 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
         "save_document",
         json!({
             "id": dossier_id,
-            "expected_version": 1,
+            "expected_revision": 1,
             "external_key": "e2e-dossier-i485",
             "reason": "use the same document"
         }),
@@ -1476,7 +1424,7 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
             "save_document",
             json!({
                 "id": dossier_id,
-                "expected_version": updated["version"],
+                "expected_revision": updated["version"],
                 "clear_fields": ["external_key"],
                 "reason": "stop using the key"
             }),
@@ -1530,7 +1478,7 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
         "save_document",
         json!({
             "id": shared["id"],
-            "expected_version": 1,
+            "expected_revision": 1,
             "external_key": "trip",
             "reason": "use my own key"
         }),
@@ -1579,7 +1527,7 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
         json!({
             "action": "archive",
             "id": old_doc_id,
-            "expected_version": 1,
+            "expected_revision": 1,
             "reason": "archive superseded lease"
         }),
     )
@@ -1940,7 +1888,7 @@ async fn verify_private_link_audit_visibility(
     alice_priv_link_uuid: Uuid,
 ) -> Result<()> {
     let query = "SELECT COUNT(*)::bigint FROM context.audit_log
-         WHERE table_name = 'context.document_links'
+         WHERE table_name = 'context.record_links'
            AND (document_id = $1
                 OR (new_data->>'to_id')::uuid = $1
                 OR (old_data->>'to_id')::uuid = $1)";

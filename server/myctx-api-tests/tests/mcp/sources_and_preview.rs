@@ -14,12 +14,12 @@ use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_core::db::TxContext;
 use myctx_files::FilesState;
 use myctx_sources::store::{get_user_source, list_sources_to_sync};
-use myctx_store::files::{FileSearch, browse_files};
+use myctx_store::files::{FileFilter, FileSearch, browse_files};
 use myctx_test_support::fixtures::{
     TestServer, WebClient, assert_no_store_headers, build_multipart_body, extract_location_url,
     extract_query_params, extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
 };
-use myctx_types::EffectiveScopes;
+use myctx_types::{ApprovalTime, EffectiveScopes};
 use reqwest::Method;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
@@ -1017,10 +1017,10 @@ async fn verify_content_preview_api(
         "/api/content/overview",
         "/api/content/files",
         "/api/content/documents",
-        &format!("/api/content/documents/{alice_private_email_id}"),
-        &format!("/api/content/documents/{alice_private_email_id}/versions"),
-        &format!("/api/content/documents/{alice_private_email_id}/versions/1"),
-        &format!("/api/content/documents/{alice_private_email_id}/relations"),
+        &format!("/api/content/records/{alice_private_email_id}"),
+        &format!("/api/content/records/{alice_private_email_id}/versions"),
+        &format!("/api/content/records/{alice_private_email_id}/versions/1"),
+        &format!("/api/content/records/{alice_private_email_id}/relations"),
         &format!("/api/content/files/{random_file_id}"),
         &format!("/api/content/files/{random_file_id}/text"),
     ] {
@@ -1089,14 +1089,13 @@ async fn verify_content_preview_api(
     );
 
     // A vault-only grant can discover the file but not the title, even as a search oracle.
-    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
     sqlx::query("SELECT set_config('myctx.scopes','vault:read',true)")
         .execute(&mut *tx)
         .await?;
-    let filter = |q: &str| FileSearch::new(Some(q.into()), None, None, None, 10);
+    let filter = |q: &str| FileSearch::new(Some(q.into()), FileFilter::default(), None, 10);
     let visible = browse_files(&mut tx, filter("family-dossier.pdf")?).await?;
     assert_eq!(visible.files.len(), 1);
-    assert!(visible.files[0].title.is_none());
     let hidden = browse_files(&mut tx, filter("Expiring Dossier")?).await?;
     assert!(hidden.files.is_empty());
     tx.rollback().await?;
@@ -1177,7 +1176,7 @@ async fn verify_content_preview_api(
     assert_eq!(long["filename"], long_name);
     let doc = alice
         .get_json(&format!(
-            "/api/content/documents/{}",
+            "/api/content/records/{}",
             json_uuid(&long, "document_id")?
         ))
         .await?;
@@ -1190,16 +1189,16 @@ async fn verify_content_preview_api(
     let file_id = json_uuid(&uploaded, "file_id")?;
     let doc = alice
         .get_json(&format!(
-            "/api/content/documents/{}",
+            "/api/content/records/{}",
             json_uuid(&uploaded, "document_id")?
         ))
         .await?;
     assert_eq!(doc["title"], "solo-proof.pdf");
     assert_eq!(doc["space"], env.alice_space);
     assert_eq!(doc["my_access"], "owner");
-    let mut tx = env.begin_vault_tx(env.alice_id).await?;
-    sqlx::query("INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
-                 SELECT id, checksum, $2, 2, 'A rare verificationphrase here' FROM vault.file_versions WHERE id = $1")
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
+    sqlx::query("INSERT INTO context.record_pages (file_id, checksum, extractor, page_no, body)
+                 SELECT id, checksum, $2, 2, 'A rare verificationphrase here' FROM context.record_versions WHERE id = $1")
         .bind(file_id).bind(myctx_types::FILE_EXTRACTOR_VERSION).execute(&mut *tx).await?;
     tx.commit().await?;
     let page_query = "/api/content/documents?q=verificationphrase";
@@ -1229,10 +1228,10 @@ async fn verify_content_preview_api(
     assert_eq!(hits["files"][0]["page"], 2);
     assert_eq!(hits["files"][0]["id"], file_id.to_string());
     // A long page shows the part with both words, not the first word.
-    let mut tx = env.begin_vault_tx(env.alice_id).await?;
-    sqlx::query("INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
+    sqlx::query("INSERT INTO context.record_pages (file_id, checksum, extractor, page_no, body)
                  SELECT id, checksum, $2, 3, 'longproof ' || repeat('filler ', 4000) || 'sectionproof of the longproof'
-                 FROM vault.file_versions WHERE id = $1")
+                 FROM context.record_versions WHERE id = $1")
         .bind(file_id).bind(myctx_types::FILE_EXTRACTOR_VERSION).execute(&mut *tx).await?;
     tx.commit().await?;
     let query = "q=longproof+sectionproof";
@@ -1297,7 +1296,7 @@ async fn verify_content_preview_api(
     assert_eq!(search().await?["documents"], json!([]));
     let args = json!({"id":uploaded["document_id"],"file_id":file_id});
     let pending = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
-    alice.decide_secret(&pending, "once").await?;
+    alice.answer(&pending, Some(ApprovalTime::TenMinutes)).await?;
     assert_eq!(search().await?["documents"], json!([]));
     let mut retry = args.clone();
     retry["request_id"] = pending["request_id"].clone();
@@ -1311,7 +1310,7 @@ async fn verify_content_preview_api(
     ));
     drop((a, b));
     let pending = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
-    alice.decide_secret(&pending, "always").await?;
+    alice.answer(&pending, Some(ApprovalTime::UntilEnded)).await?;
     let granted = env.tool_ok(alice_jwt, "get_secret", args).await?;
     let approved = search().await?;
     assert_eq!(&approved["documents"][0]["matches"][0], page);
@@ -1362,24 +1361,24 @@ async fn verify_content_preview_api(
     let private: Value = private.json().await?;
     let detail = alice
         .get_json(&format!(
-            "/api/content/documents/{}",
+            "/api/content/records/{}",
             json_uuid(&private, "document_id")?
         ))
         .await?;
     assert_eq!(detail["files"][0]["is_secret"], true);
-    assert_eq!(detail["has_secret"], true);
+    assert_eq!(detail["sensitive"], true);
     assert_eq!(detail["can_reveal_secret"], false);
     // An ordinary replacement inherits protection but never inherits the old approval.
     let document = json_uuid(&private, "document_id")?;
     let old = json_uuid(&private, "file_id")?;
     let args = json!({"id":document,"file_id":old});
     let pending = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
-    alice.decide_secret(&pending, "always").await?;
+    alice.answer(&pending, Some(ApprovalTime::UntilEnded)).await?;
     let approved = env.tool_ok(alice_jwt, "get_secret", args).await?;
     let replacement = upload(
         "solo-proof.pdf",
         fx.inline_pdf_bytes,
-        &format!("/api/content/documents/{document}/files?replace_file_id={old}"),
+        &format!("/api/content/records/{document}/files?replace_file_id={old}"),
     )
     .send()
     .await?;
@@ -1388,7 +1387,7 @@ async fn verify_content_preview_api(
     let new = json_uuid(&replacement, "file_id")?;
     assert_ne!(old, new);
     let doc = alice
-        .get_json(&format!("/api/content/documents/{document}"))
+        .get_json(&format!("/api/content/records/{document}"))
         .await?;
     assert_eq!(doc["files"].as_array().map(Vec::len), Some(1));
     assert_eq!(doc["files"][0]["is_secret"], true);
@@ -1408,7 +1407,7 @@ async fn verify_content_preview_api(
         )
         .await?;
     assert_eq!(fresh["status"], "pending");
-    alice.decide_secret(&fresh, "always").await?;
+    alice.answer(&fresh, Some(ApprovalTime::UntilEnded)).await?;
     let replacement_link = env
         .tool_ok(
             alice_jwt,
@@ -1441,7 +1440,7 @@ async fn verify_content_preview_api(
         .post_json(&restore, json!({}), StatusCode::CONFLICT)
         .await?;
     let doc = alice
-        .get_json(&format!("/api/content/documents/{document}"))
+        .get_json(&format!("/api/content/records/{document}"))
         .await?;
     assert_eq!(doc["files"].as_array().map(Vec::len), Some(1));
     assert_eq!(doc["files"][0]["revision"], 3);
@@ -1462,11 +1461,11 @@ async fn verify_content_preview_api(
         )
         .await?;
     assert_eq!(fresh["status"], "pending");
-    alice.decide_secret(&fresh, "deny").await?;
-    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    alice.answer(&fresh, None).await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
     sqlx::query(
         "UPDATE vault.entries SET archived_at = now()
-                 WHERE id = (SELECT entry_id FROM vault.file_versions WHERE id = $1)",
+                 WHERE id = (SELECT entry_id FROM context.record_versions WHERE id = $1)",
     )
     .bind(file_id)
     .execute(&mut *tx)
@@ -1483,7 +1482,7 @@ async fn verify_console_edits(
     id: Uuid,
     archived: Uuid,
 ) -> Result<()> {
-    let path = format!("/api/content/documents/{id}");
+    let path = format!("/api/content/records/{id}");
     let before = owner.get_json(&path).await?;
     let version = before["version"].as_i64().context("missing version")?;
     let patch = |value| owner.api(Method::PATCH, &path, Some(value));
@@ -1515,8 +1514,8 @@ async fn verify_console_edits(
         let response = client
             .req_status(
                 Method::PATCH,
-                &format!("/api/content/documents/{target}"),
-                Some(json!({"expected_version":1,"title":"Rejected edit"})),
+                &format!("/api/content/records/{target}"),
+                Some(json!({"expected_revision":1,"title":"Rejected edit"})),
                 status,
             )
             .await?;
@@ -1526,10 +1525,10 @@ async fn verify_console_edits(
         assert_eq!(error["error"]["code"], code);
     }
 
-    let invalid = patch(json!({"expected_version":version,"title":"  "})).await?;
+    let invalid = patch(json!({"expected_revision":version,"title":"  "})).await?;
     assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let body = "x".repeat(90 * 1024);
-    let edit = |title| patch(json!({"expected_version":version,"title":title,"body":body}));
+    let edit = |title| patch(json!({"expected_revision":version,"title":title,"body":body}));
     let (first, second) = tokio::try_join!(edit("First edit"), edit("Second edit"))?;
     let (success, conflict, title) = if first.status() == StatusCode::OK {
         (first, second, "First edit")
@@ -1550,7 +1549,7 @@ async fn verify_console_edits(
     assert_eq!(stale["error"]["code"], "version_conflict");
     assert!(json_str(&stale["error"], "message")?.contains("Reload and try again."));
     let details = &stale["error"]["details"];
-    assert_eq!(details["expected_version"], version);
+    assert_eq!(details["expected_revision"], version);
     assert_eq!(details["current_version"], version + 1);
     assert!(details["updated_by"].is_string());
     assert!(details["updated_at"].is_string());
@@ -1611,7 +1610,7 @@ async fn verify_successive_edits(
             .header("x-csrf-token", &owner.csrf)
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(
-                json!({"expected_version":version,"title":"First committed","body":"A"})
+                json!({"expected_revision":version,"title":"First committed","body":"A"})
                     .to_string(),
             ))?,
     );
@@ -1621,7 +1620,7 @@ async fn verify_successive_edits(
             .req_json(
                 Method::PATCH,
                 path,
-                Some(json!({"expected_version":version+1,"title":"Next committed","body":"B"})),
+                Some(json!({"expected_revision":version+1,"title":"Next committed","body":"B"})),
                 StatusCode::OK,
             )
             .await;
@@ -1651,7 +1650,7 @@ async fn verify_many_file_matches(
     alice_jwt: &str,
     document: Uuid,
 ) -> Result<()> {
-    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
     let sample = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "sample").await?;
     sqlx::query(
         "SELECT vault.save_file($1, 'manyhits-'||n||'.txt', 'text/plain', $2) FROM generate_series(1,60) n",
@@ -1669,7 +1668,7 @@ async fn verify_many_file_matches(
         .await?;
     assert_eq!(json_arr(&mcp["documents"][0], "matches")?, matches);
     let detail = alice
-        .get_json(&format!("/api/content/documents/{document}"))
+        .get_json(&format!("/api/content/records/{document}"))
         .await?;
     let files = json_arr(&detail, "files")?;
     let target = matches
@@ -1679,7 +1678,7 @@ async fn verify_many_file_matches(
     let id = json_uuid(target, "file_id")?;
     let focused = alice
         .get_json(&format!(
-            "/api/content/documents/{document}?focus_file={id}"
+            "/api/content/records/{document}?focus_file={id}"
         ))
         .await?;
     assert_eq!(focused["files"][0]["id"], id.to_string());
@@ -1718,15 +1717,12 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
 
     env.alice_web()
         .await?
-        .put_secret(
-            &fam_document_id.to_string(),
-            json!({secret_key_name:secret_value}),
-        )
+        .set_sensitive(&fam_document_id.to_string(), true)
         .await?;
 
     let inline_pdf_bytes: &'static [u8] = b"%PDF-1.4\n%Legacy inline preview bytes\n%%EOF\n";
     let (inline_file_id, paperless_file_id) = {
-        let mut tx = env.begin_vault_tx(env.alice_id).await?;
+        let mut tx = env.begin_user_tx(env.alice_id).await?;
         let inline =
             myctx_database_tests::store_blob(&env.ephemeral_admin_pool, inline_pdf_bytes).await?;
         let inline_id: Uuid = sqlx::query_scalar(
@@ -1767,7 +1763,7 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
         json!({
             "action": "archive",
             "id": archived_document_id.to_string(),
-            "expected_version": 1,
+            "expected_revision": 1,
             "reason": "Archive for preview test"
         }),
     )
@@ -1906,7 +1902,7 @@ async fn verify_preview_overview_documents_and_detail(
     let browse_documents = json_arr(&alice_browse, "documents")?;
     assert_eq!(browse_documents.len(), 1);
     assert_eq!(browse_documents[0]["id"], fx.fam_document_id.to_string());
-    assert_eq!(browse_documents[0]["has_secret"], true);
+    assert_eq!(browse_documents[0]["sensitive"], true);
     assert_eq!(browse_documents[0]["file_count"], 2);
     assert!(
         browse_documents[0]["days_left"]
@@ -1956,7 +1952,7 @@ async fn verify_preview_overview_documents_and_detail(
     let exp_documents = json_arr(&exp_resp, "documents")?;
     assert_eq!(exp_documents.len(), 1);
     assert_eq!(exp_documents[0]["id"], fx.fam_document_id.to_string());
-    assert_eq!(exp_documents[0]["has_secret"], true);
+    assert_eq!(exp_documents[0]["sensitive"], true);
 
     // Pagination
     let page1 = alice
@@ -1987,17 +1983,17 @@ async fn verify_preview_overview_documents_and_detail(
         .await?;
     assert_eq!(json_arr(&kid_documents, "documents")?.len(), 1);
     assert_eq!(kid_documents["documents"][0]["file_count"], 2);
-    assert_eq!(kid_documents["documents"][0]["has_secret"], true);
+    assert_eq!(kid_documents["documents"][0]["sensitive"], true);
 
-    // 4. GET /api/content/documents/{id}
+    // 4. GET /api/content/records/{id}
     alice
-        .get_status("/api/content/documents/not-a-uuid", StatusCode::BAD_REQUEST)
+        .get_status("/api/content/records/not-a-uuid", StatusCode::BAD_REQUEST)
         .await?;
 
     let chunk1_text = alice
         .get_status(
             &format!(
-                "/api/content/documents/{}?body_offset=0&max_body_chars=1000",
+                "/api/content/records/{}?body_offset=0&max_body_chars=1000",
                 fx.fam_document_id
             ),
             StatusCode::OK,
@@ -2011,7 +2007,7 @@ async fn verify_preview_overview_documents_and_detail(
     );
     let chunk1: Value = serde_json::from_str(&chunk1_text)?;
     assert_eq!(chunk1["id"], fx.fam_document_id.to_string());
-    assert_eq!(chunk1["has_secret"], true);
+    assert_eq!(chunk1["sensitive"], true);
     assert_eq!(chunk1["body_offset"], 0);
     assert_eq!(chunk1["body_total_chars"], fx.total_expected_chars);
     assert_eq!(chunk1["body_truncated"], true);
@@ -2039,7 +2035,7 @@ async fn verify_preview_overview_documents_and_detail(
 
     let chunk2 = alice
         .get_json(&format!(
-            "/api/content/documents/{}?body_offset=1000&max_body_chars=10000",
+            "/api/content/records/{}?body_offset=1000&max_body_chars=10000",
             fx.fam_document_id
         ))
         .await?;
@@ -2056,7 +2052,7 @@ async fn verify_preview_overview_documents_and_detail(
     );
 
     let alice_email_detail = alice
-        .get_json(&format!("/api/content/documents/{alice_private_email_id}"))
+        .get_json(&format!("/api/content/records/{alice_private_email_id}"))
         .await?;
     let blob_files = json_arr(&alice_email_detail, "files")?;
     assert_eq!(blob_files.len(), 1);
@@ -2073,9 +2069,9 @@ async fn verify_preview_overview_documents_and_detail(
     let alice_blob_file_id = json_str(&blob_files[0], "id")?.to_string();
 
     let kid_detail = kid
-        .get_json(&format!("/api/content/documents/{}", fx.fam_document_id))
+        .get_json(&format!("/api/content/records/{}", fx.fam_document_id))
         .await?;
-    assert_eq!(kid_detail["has_secret"], true);
+    assert_eq!(kid_detail["sensitive"], true);
     assert_eq!(json_arr(&kid_detail, "files")?.len(), 2);
 
     // List through the same RLS boundary as document detail. Both PDFs have the
@@ -2124,7 +2120,7 @@ async fn verify_preview_overview_documents_and_detail(
     // Uniform 404 across nonexistent UUID, Bob reading Alice's private document, and archived document
     let nonexistent_body: Value = alice
         .get_status(
-            &format!("/api/content/documents/{}", Uuid::now_v7()),
+            &format!("/api/content/records/{}", Uuid::now_v7()),
             StatusCode::NOT_FOUND,
         )
         .await?
@@ -2132,7 +2128,7 @@ async fn verify_preview_overview_documents_and_detail(
         .await?;
     let bob_private_body: Value = bob
         .get_status(
-            &format!("/api/content/documents/{alice_private_email_id}"),
+            &format!("/api/content/records/{alice_private_email_id}"),
             StatusCode::NOT_FOUND,
         )
         .await?
@@ -2141,7 +2137,7 @@ async fn verify_preview_overview_documents_and_detail(
     assert_eq!(bob_private_body, nonexistent_body);
     let archived_default_body: Value = alice
         .get_status(
-            &format!("/api/content/documents/{}", fx.archived_document_id),
+            &format!("/api/content/records/{}", fx.archived_document_id),
             StatusCode::NOT_FOUND,
         )
         .await?
@@ -2366,7 +2362,7 @@ async fn verify_preview_files_and_inline(
     let big_text_bytes: Vec<u8> = b"Line of preview text.\n".repeat(3_200);
     let mut seeded = Vec::with_capacity(4);
     {
-        let mut tx = env.begin_vault_tx(env.alice_id).await?;
+        let mut tx = env.begin_user_tx(env.alice_id).await?;
         for (fname, desc, mime, data) in [
             (
                 "spoof.pdf",
@@ -2549,7 +2545,7 @@ async fn verify_preview_facets_versions_and_relations(
         "save_document",
         json!({
             "id": ver_document_id.to_string(),
-            "expected_version": 1,
+            "expected_revision": 1,
             "title": "Shared Roadmap v2",
             "body": "Version 2 cleaned up for sharing with Bob.",
             "tags": ["roadmap", "rel-test"],
@@ -2559,9 +2555,9 @@ async fn verify_preview_facets_versions_and_relations(
     .await?;
 
     {
-        let mut tx = env.begin_vault_tx(env.alice_id).await?;
+        let mut tx = env.begin_user_tx(env.alice_id).await?;
         sqlx::query(
-            "INSERT INTO context.document_members (document_id, user_id, role, from_version)
+            "INSERT INTO context.record_members (record_id, user_id, role, from_version)
              VALUES ($1, $2, 'read', 2)",
         )
         .bind(ver_document_id)
@@ -2569,7 +2565,7 @@ async fn verify_preview_facets_versions_and_relations(
         .execute(&mut *tx)
         .await?;
         sqlx::query(
-            "INSERT INTO context.document_circles (document_id, circle, access, from_version)
+            "INSERT INTO context.record_circles (record_id, circle, access, from_version)
              VALUES ($1, 'family', 'read', 2)",
         )
         .bind(ver_document_id)
@@ -2595,7 +2591,7 @@ async fn verify_preview_facets_versions_and_relations(
         "save_document",
         json!({
             "id": ver_document_id.to_string(),
-            "expected_version": 2,
+            "expected_revision": 2,
             "title": "Shared Roadmap v3",
             "body": format!("Version 3 post-share revision. See related dossier {}.", fx.fam_document_id),
             "tags": ["roadmap", "rel-test"],
@@ -2606,7 +2602,7 @@ async fn verify_preview_facets_versions_and_relations(
 
     let alice_vers_txt = alice
         .get_status(
-            &format!("/api/content/documents/{ver_document_id}/versions"),
+            &format!("/api/content/records/{ver_document_id}/versions"),
             StatusCode::OK,
         )
         .await?
@@ -2628,7 +2624,7 @@ async fn verify_preview_facets_versions_and_relations(
     // Bob (shared at v2) gets hidden_earlier_versions=true and uniform 404 on v1
     let bob_vers_txt = bob
         .get_status(
-            &format!("/api/content/documents/{ver_document_id}/versions"),
+            &format!("/api/content/records/{ver_document_id}/versions"),
             StatusCode::OK,
         )
         .await?
@@ -2650,7 +2646,7 @@ async fn verify_preview_facets_versions_and_relations(
 
     let bob_v1_body: Value = bob
         .get_status(
-            &format!("/api/content/documents/{ver_document_id}/versions/1"),
+            &format!("/api/content/records/{ver_document_id}/versions/1"),
             StatusCode::NOT_FOUND,
         )
         .await?
@@ -2658,7 +2654,7 @@ async fn verify_preview_facets_versions_and_relations(
         .await?;
     let bob_missing_ver_body: Value = bob
         .get_status(
-            &format!("/api/content/documents/{}/versions/1", Uuid::now_v7()),
+            &format!("/api/content/records/{}/versions/1", Uuid::now_v7()),
             StatusCode::NOT_FOUND,
         )
         .await?
@@ -2672,7 +2668,7 @@ async fn verify_preview_facets_versions_and_relations(
     let bob_v3_txt = bob
         .get_status(
             &format!(
-                "/api/content/documents/{ver_document_id}/versions/3?body_offset=0&max_body_chars=1000"
+                "/api/content/records/{ver_document_id}/versions/3?body_offset=0&max_body_chars=1000"
             ),
             StatusCode::OK,
         )
@@ -2706,7 +2702,7 @@ async fn verify_preview_facets_versions_and_relations(
         json!({
             "action": "archive",
             "id": pred_document_id.to_string(),
-            "expected_version": 1,
+            "expected_revision": 1,
             "reason": "Archive predecessor"
         }),
     )
@@ -2796,7 +2792,7 @@ async fn verify_preview_facets_versions_and_relations(
 
     let rel_txt = bob
         .get_status(
-            &format!("/api/content/documents/{ver_document_id}/relations"),
+            &format!("/api/content/records/{ver_document_id}/relations"),
             StatusCode::OK,
         )
         .await?
@@ -2845,7 +2841,7 @@ async fn verify_preview_facets_versions_and_relations(
     assert!(!rel_txt.contains("shared-roadmap-key"), "{rel_txt}");
     let alice_rel = alice
         .get_json(&format!(
-            "/api/content/documents/{ver_document_id}/relations"
+            "/api/content/records/{ver_document_id}/relations"
         ))
         .await?;
     let predecessor = json_arr(&alice_rel, "related")?
@@ -2912,10 +2908,10 @@ async fn verify_preview_facets_versions_and_relations(
         "omitted note must serialize as empty string matching NOT NULL DEFAULT ''"
     );
 
-    // Two-sided privacy-safe RLS on `context.document_links`
+    // Two-sided privacy-safe RLS on `context.record_links`
     let alice_fam_rel = alice
         .get_json(&format!(
-            "/api/content/documents/{}/relations",
+            "/api/content/records/{}/relations",
             fx.fam_document_id
         ))
         .await?;
@@ -2943,7 +2939,7 @@ async fn verify_preview_facets_versions_and_relations(
 
     let bob_fam_rel_txt = bob
         .get_status(
-            &format!("/api/content/documents/{}/relations", fx.fam_document_id),
+            &format!("/api/content/records/{}/relations", fx.fam_document_id),
             StatusCode::OK,
         )
         .await?

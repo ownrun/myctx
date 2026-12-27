@@ -16,7 +16,7 @@ use myctx_database_tests::enroll_embeddings;
 use myctx_files::text::{Extractor, UnreadableFiles};
 use myctx_store::embeddings::{model_identity, run_indexer};
 use myctx_test_support::fixtures::{TestServer, WebClient, json_str, json_uuid};
-use myctx_types::{EmbeddingProfile, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
+use myctx_types::{ApprovalTime, EmbeddingProfile, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use rstest::rstest;
 use serde_json::{Value, json};
 use sqlx::{Connection as _, Executor as _, PgConnection};
@@ -61,17 +61,17 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
     ] {
         let mut args = patch;
         args["id"] = json!(id);
-        args["expected_version"] = version;
+        args["expected_revision"] = version;
         args["reason"] = json!("test indexing");
         version = env.tool_ok(&jwt, "save_document", args).await?["version"].clone();
         env.check_indexing_wakeups(embeddings, extraction)?;
     }
 
-    alice.put_secret(id, json!({"code":"first"})).await?;
+    alice.set_sensitive(id, true).await?;
     env.check_indexing_wakeups(true, false)?;
-    alice.put_secret(id, json!({"code":"second"})).await?;
+    alice.set_sensitive(id, true).await?;
     env.check_indexing_wakeups(false, false)?;
-    alice.put_secret(id, json!({"door_code":"second"})).await?;
+    alice.set_sensitive(id, true).await?;
     env.check_indexing_wakeups(true, false)?;
 
     let upload = |filename: &str, bytes: &str| {
@@ -114,9 +114,9 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
 
 // Exercise title ranking without pgvector or an encoder.
 pub async fn titles(env: &TestServer) -> Result<()> {
-    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
     sqlx::query(
-        "INSERT INTO context.documents(space,title,body) VALUES
+        "INSERT INTO context.records(space,title,body) VALUES
          (context.acting_user(),'Message','Review repo'),
          (context.acting_user(),'Review a repository',''),
          (context.acting_user(),'How to review repo changes',''),
@@ -351,9 +351,9 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
 
     // Full literal body hits can fill even the largest MCP page. Give the
     // last hit a weaker semantic match as well, so it competes in both lists.
-    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
     sqlx::query(
-        "INSERT INTO context.documents(space,title,body)
+        "INSERT INTO context.records(space,title,body)
          SELECT context.acting_user(),'Message '||n,'Please review repo changes'
          FROM generate_series(1,40) n",
     )
@@ -363,7 +363,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
     sqlx::query(
         "INSERT INTO context.document_embeddings(document_id,model,chunk_no,start_char,end_char,embedding)
          SELECT i.id,e.model,0,0,10,ARRAY[0,0,1,2]::real[]
-         FROM context.documents i CROSS JOIN context.document_embeddings e
+         FROM context.records i CROSS JOIN context.document_embeddings e
          WHERE i.title='Message 40' AND e.document_id=$1",
     )
     .bind(article)
@@ -534,9 +534,9 @@ async fn recover_indexing(env: &TestServer, doc: Uuid, backend: EmbeddingBackend
 
 async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
-    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
     let doc: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.documents(space,title) VALUES(context.acting_user(),'Records') RETURNING id")
+        "INSERT INTO context.records(space,title) VALUES(context.acting_user(),'Records') RETURNING id")
         .fetch_one(&mut *tx).await?;
     sqlx::query("SELECT vault.save_field($1, 'door_code', 'v1:0000000000000000:value-sentinel')")
         .bind(doc)
@@ -566,7 +566,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     run_until(
         env,
         extractor.run(env.pools.clone(), blobs, stop.clone()),
-        "SELECT count(*) FROM vault.file_pages",
+        "SELECT count(*) FROM context.record_pages",
         2,
     )
     .await?;
@@ -663,7 +663,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     let pending = env
         .tool_ok(&jwt, "get_secret", json!({"id":doc,"file_id":protected}))
         .await?;
-    alice.decide_secret(&pending, "always").await?;
+    alice.answer(&pending, Some(ApprovalTime::UntilEnded)).await?;
     let approved = search("airfare").await?;
     assert_eq!(&approved["documents"][0]["matches"][0], hit);
     assert!(!approved.to_string().contains("boarding pass"));
@@ -765,8 +765,8 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
     assert!(retire().await.is_err());
     assert!(purge().await.is_err());
 
-    let mut tx = env.begin_vault_tx(env.alice_id).await?;
-    sqlx::query("UPDATE context.documents SET title='Updated' WHERE id=$1")
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
+    sqlx::query("UPDATE context.records SET title='Updated' WHERE id=$1")
         .bind(doc)
         .execute(&mut *tx)
         .await?;
@@ -844,9 +844,9 @@ async fn run_until(
 /// Body matches beyond the relevance window must still participate when
 /// another sort or a more selective filter determines the winners.
 pub async fn filtered_search(env: &TestServer) -> Result<()> {
-    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
     tx.execute(
-        "INSERT INTO context.documents(space,title,body)
+        "INSERT INTO context.records(space,title,body)
         SELECT context.acting_user(),'Memo '||n,repeat('repo review ',4)
         FROM generate_series(1,160) n",
     )
@@ -855,9 +855,9 @@ pub async fn filtered_search(env: &TestServer) -> Result<()> {
 
     // All hits have version 1. Give the newest hit the lowest ID so version
     // sorting must use updated_at before cutting the candidate window.
-    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.documents(id,space,title,body,ends_on)
+        "INSERT INTO context.records(id,space,title,body,ends_on)
         VALUES($1,context.acting_user(),'Archive','repo review '||repeat('garden ',300),
             now()+interval '1 day') RETURNING id",
     )
@@ -868,10 +868,10 @@ pub async fn filtered_search(env: &TestServer) -> Result<()> {
     // The test has no such source, so set the key past the guard, without a new version.
     env.ephemeral_admin_pool
         .execute(
-            "ALTER TABLE context.documents DISABLE TRIGGER USER;
-             UPDATE context.documents SET external_key='email:'||repeat('abcdef12',4)||':1'
+            "ALTER TABLE context.records DISABLE TRIGGER USER;
+             UPDATE context.records SET external_key='email:'||repeat('abcdef12',4)||':1'
              WHERE title='Archive';
-             ALTER TABLE context.documents ENABLE TRIGGER USER",
+             ALTER TABLE context.records ENABLE TRIGGER USER",
         )
         .await?;
     let web = env.alice_web().await?;
@@ -905,9 +905,9 @@ pub async fn filtered_search(env: &TestServer) -> Result<()> {
 // Equal scores, case-folded titles, timestamps, versions and expiry dates
 // straddle page boundaries. Creation order differs from last edit order.
 async fn sorted_pages(env: &TestServer) -> Result<()> {
-    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
     sqlx::query(
-        "INSERT INTO context.documents(id,space,title,body,ends_on) VALUES
+        "INSERT INTO context.records(id,space,title,body,ends_on) VALUES
          ($1,context.acting_user(),'Draft','quartz',NULL),
          ($2,context.acting_user(),'Twin','quartz',now()+interval '1 day'),
          ($3,context.acting_user(),'twin','quartz',now()+interval '1 day')",
@@ -919,16 +919,16 @@ async fn sorted_pages(env: &TestServer) -> Result<()> {
     .await?;
     tx.commit().await?;
 
-    let mut tx = env.begin_vault_tx(env.alice_id).await?;
-    sqlx::query("UPDATE context.documents SET title='Zulu' WHERE id=$1")
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
+    sqlx::query("UPDATE context.records SET title='Zulu' WHERE id=$1")
         .bind(Uuid::from_u128(11))
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
 
-    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
     sqlx::query(
-        "INSERT INTO context.documents(id,space,title,body,ends_on)
+        "INSERT INTO context.records(id,space,title,body,ends_on)
          VALUES($1,context.acting_user(),'Beta','quartz',now()+interval '2 days')",
     )
     .bind(Uuid::from_u128(10))
@@ -973,9 +973,9 @@ async fn indexing_wakeups() -> Result<()> {
 
 async fn unreadable_files(env: &TestServer) -> Result<()> {
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
-    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
     let doc: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.documents(space,title) VALUES(context.acting_user(),'Records') RETURNING id",
+        "INSERT INTO context.records(space,title) VALUES(context.acting_user(),'Records') RETURNING id",
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -1009,7 +1009,7 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
         processed += 1;
     }
     assert_eq!((processed, unreadable.len()), (2, 1));
-    let pages: Vec<String> = sqlx::query_scalar("SELECT body FROM vault.file_pages")
+    let pages: Vec<String> = sqlx::query_scalar("SELECT body FROM context.record_pages")
         .fetch_all(&env.ephemeral_admin_pool)
         .await?;
     assert_eq!(pages, ["caf\u{fffd}"]);
@@ -1037,9 +1037,9 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
         .await?;
     sqlx::query(
         "WITH document AS (
-           INSERT INTO context.documents(space,title) VALUES ($4,'Records') RETURNING id
+           INSERT INTO context.records(space,title) VALUES ($4,'Records') RETURNING id
          ), stored AS (
-           INSERT INTO vault.blobs(sha256,size_bytes,uri) VALUES
+           INSERT INTO context.blobs(sha256,size_bytes,uri) VALUES
              ($2,13,$3), (repeat('e',64),9,'store:main/v1/'||gen_random_uuid())
          ), file AS MATERIALIZED (
            SELECT uuidv7() AS entry, * FROM (VALUES
@@ -1050,7 +1050,7 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
            INSERT INTO vault.entries(id,document_id,kind,is_secret)
            SELECT entry, id, 'file', secret FROM document, file
          )
-         INSERT INTO vault.file_versions(entry_id,revision,filename,mime_type,checksum)
+         INSERT INTO context.record_versions(entry_id,revision,filename,mime_type,checksum)
          SELECT entry, 1, name, 'text/plain', sha256 FROM file",
     )
     .bind(database)
@@ -1079,7 +1079,7 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
             }
         }
         let read = sqlx::query_scalar(
-            "SELECT f.filename FROM vault.file_pages p JOIN vault.file_versions f ON f.id = p.file_id
+            "SELECT f.filename FROM context.record_pages p JOIN context.record_versions f ON f.id = p.file_id
              ORDER BY f.filename",
         )
         .fetch_all(admin)

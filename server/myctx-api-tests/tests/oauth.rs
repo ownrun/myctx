@@ -480,8 +480,8 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     )?;
     let orient = srv.call_tool(&jit_read, "orient", json!({})).await?;
     assert!(!orient["is_error"].as_bool().unwrap_or(true));
-    assert_eq!(orient["payload"]["can_read_vault"], false);
-    assert_eq!(orient["payload"]["can_write_vault"], false);
+    assert_eq!(orient["payload"]["documents"], "read");
+    assert_eq!(orient["payload"]["files"], "find");
     let jit_username = orient["payload"]["db_user"]
         .as_str()
         .context("missing db_user on JIT orient")?
@@ -522,19 +522,10 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
         .context("saved document id")?
         .to_string();
 
-    let ask = srv
-        .call_tool(
-            &jit_read,
-            "get_secret",
-            json!({"id":document_id,"key":"number"}),
-        )
-        .await?;
-    assert_eq!(ask["payload"]["status"], "pending");
-    assert!(ask["payload"].get("value").is_none());
     let denied = srv.call_tool(&jit_read, "search_files", json!({})).await?;
     assert_eq!(denied["payload"]["error"]["code"], "INSUFFICIENT_SCOPE");
 
-    // 6. `context:read vault:read vault:write` requests a missing key & uploads file via capability URL.
+    // 6. `context:read vault:read vault:write` uploads a file via capability URL.
     let jit_vault = srv.idp.sign_access_token(
         &srv.mcp_url(),
         jit_sub,
@@ -542,16 +533,6 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
         "context:read vault:read vault:write",
         &["myctx"],
     )?;
-    let pending = srv
-        .call_tool(
-            &jit_vault,
-            "get_secret",
-            json!({"id":document_id,"key":"number"}),
-        )
-        .await?;
-    assert_eq!(pending["payload"]["status"], "pending");
-    assert!(pending["payload"].get("value").is_none());
-
     // Upload a PDF via `/u/{tok}/raw` and download via `/f/raw`.
     let up_link = srv
         .call_tool(

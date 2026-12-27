@@ -10,21 +10,21 @@ SELECT n,lpad(to_hex(n),32,'0')::uuid AS id,n%3=0 AS theirs,n%4=1 AS circle,n%8 
 FROM generate_series(1,current_setting('bench.docs')::int) n;
 GRANT SELECT ON docs TO myctx_user;
 
-INSERT INTO vault.blobs(sha256,size_bytes,data) VALUES (encode(sha256('sample'),'hex'),6,'sample');
+INSERT INTO context.blobs(sha256,size_bytes,data) VALUES (encode(sha256('sample'),'hex'),6,'sample');
 SET LOCAL ROLE myctx_user;
 INSERT INTO context.circles(name,auto_co_own) VALUES ('expedition',false);
 INSERT INTO context.circle_members(circle,user_id,role)
 VALUES ('expedition',current_setting('bench.reader')::uuid,'read');
-INSERT INTO context.documents(id,space,title,body,tags)
+INSERT INTO context.records(id,space,title,body,tags)
 SELECT id,CASE WHEN circle THEN 'expedition' ELSE context.acting_user() END,'Field journal '||n,
        terms||' '||repeat('project notes on the next survey. ',chunks*42-20),ARRAY['survey','group'||n%9]
 FROM docs WHERE NOT theirs;
-INSERT INTO context.document_members(document_id,user_id,role)
+INSERT INTO context.record_members(document_id,user_id,role)
 SELECT id,current_setting('bench.reader')::uuid,'read' FROM docs WHERE direct AND NOT theirs;
 SELECT vault.save_file(id, 'survey-'||n||'-'||j||'.pdf', 'application/pdf', encode(sha256('sample'),'hex'), p_id => md5(n||':'||j)::uuid)
     FROM docs CROSS JOIN LATERAL generate_series(1,files) j;
 SELECT set_config('myctx.user_id',current_setting('bench.other'),true);
-INSERT INTO context.documents(id,space,title,body)
+INSERT INTO context.records(id,space,title,body)
 SELECT id,context.acting_user(),'Archive journal '||n,terms||' '||repeat('project notes. ',chunks*90-40)
 FROM docs WHERE theirs;
 RESET ROLE;
@@ -33,9 +33,9 @@ RESET ROLE;
 CREATE TEMP TABLE pages ON COMMIT DROP AS
 SELECT d.n,d.id,f.id AS file_id,f.filename,f.checksum,j,
        CASE WHEN j>1 THEN 10 WHEN files=280 THEN 375 ELSE 35 END AS chunks
-FROM docs d CROSS JOIN generate_series(1,3) j JOIN vault.file_versions f ON f.id=md5(n||':'||j)::uuid
+FROM docs d CROSS JOIN generate_series(1,3) j JOIN context.record_versions f ON f.id=md5(n||':'||j)::uuid
 WHERE files>=56;
-INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+INSERT INTO context.record_pages(file_id,checksum,extractor,page_no,body)
 SELECT file_id,checksum,current_setting('bench.extractor')::int,1,
        CASE WHEN n<=400 THEN 'Expedition log. ' ELSE '' END
        ||repeat('Field notes for the winter survey. ',chunks*41)
@@ -56,7 +56,7 @@ FROM docs CROSS JOIN LATERAL generate_series(0,chunks-1) k;
 INSERT INTO context.target_embeddings
     (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
 SELECT e.document_id,current_setting('bench.model'),f.id,f.filename,0,0,0,0,length(f.filename),pg_temp.embedding(0.05)
-FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id
+FROM context.record_versions f JOIN vault.entries e ON e.id=f.entry_id
 UNION ALL
 SELECT id,current_setting('bench.model'),file_id,filename,1,current_setting('bench.extractor')::int,
        k,k*1440,k*1440+800,
@@ -69,6 +69,6 @@ SELECT vault.save_field(id,CASE WHEN n%2=0 THEN 'door_code' ELSE 'pin' END,'v1:0
 FROM docs WHERE NOT theirs AND n%5=0;
 SELECT vault.save_file(id, 'safe-'||n||'.txt', 'text/plain', encode(sha256('sample'),'hex'), true, p_id => md5('safe'||n)::uuid)
     FROM docs WHERE NOT theirs AND n%10=2;
-INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+INSERT INTO context.record_pages(file_id,checksum,extractor,page_no,body)
 SELECT f.id,f.checksum,current_setting('bench.extractor')::int,1,'Boarding pass. '||repeat('Travel notes. ',100)
-FROM docs d JOIN vault.file_versions f ON f.id=md5('safe'||n)::uuid;
+FROM docs d JOIN context.record_versions f ON f.id=md5('safe'||n)::uuid;
