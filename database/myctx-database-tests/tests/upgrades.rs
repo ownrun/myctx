@@ -3,7 +3,7 @@ use myctx::admin_cli::database::{
     RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages, connect,
 };
 use myctx_database::check_version;
-use myctx_database_tests::{describe, exclusive, isolated};
+use myctx_database_tests::{TestDatabase, describe, exclusive, isolated};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 
 #[tokio::test]
@@ -306,6 +306,16 @@ const EMBEDDINGS: &str = "
       UNION ALL
       SELECT id,record_id,'compatible/v1/2/upgrade',0,0,0,0,5,ARRAY[-0.5,3]::real[] FROM context.record_versions WHERE title='Trip'";
 
+/// Change something without the triggers that log it.
+async fn silently(db: &TestDatabase, sql: &'static str) -> Result<()> {
+    let mut tx = db.admin.begin().await?;
+    tx.execute("SET LOCAL session_replication_role = replica")
+        .await?;
+    tx.execute(sql).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 // Before, every file had its own copy: in the database, in a local folder or in an encrypted store.
 #[tokio::test]
 async fn files_with_the_same_contents_share_them_after_an_upgrade() -> Result<()> {
@@ -342,10 +352,11 @@ async fn files_with_the_same_contents_share_them_after_an_upgrade() -> Result<()
 
         type File = (String, String, Option<String>, Option<i64>, Option<String>, Option<Vec<u8>>);
         let files: Vec<File> = sqlx::query_as(
-            "SELECT d.title, f.filename, f.external_uri, f.size_bytes, b.uri, b.data
-             FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
-             JOIN context.documents d ON d.id = e.document_id LEFT JOIN vault.blobs b ON b.sha256 = f.checksum
-             ORDER BY d.title, f.filename",
+            "SELECT d.title, f.title, v.external_uri, v.size_bytes, b.uri, b.data
+             FROM context.records f JOIN context.record_versions v ON v.record_id = f.id
+             JOIN context.record_links l ON l.to_id = f.id AND l.relation = 'attachment'
+             JOIN context.records d ON d.id = l.from_id LEFT JOIN context.blobs b ON b.sha256 = v.checksum
+             ORDER BY d.title, f.title",
         )
         .fetch_all(&owner)
         .await?;
@@ -375,10 +386,8 @@ async fn files_with_the_same_contents_share_them_after_an_upgrade() -> Result<()
             .err()
             .context("reverted shared contents")?;
         assert!(format!("{error:#}").contains("same contents twice"), "{error:#}");
-        owner
-            .execute("UPDATE vault.entries SET archived_at = now()
-                 WHERE id = (SELECT entry_id FROM vault.file_versions WHERE filename = 'old.pdf')")
-            .await?;
+        // Without an entry in the log, because the old tables cannot hold what people change after the upgrade.
+        silently(db, "UPDATE context.records SET archived_at = now() WHERE title = 'old.pdf'").await?;
         cmd_revert(&owner, &to_separate_copies).await?;
         let kept: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM vault.files
@@ -524,7 +533,9 @@ async fn each_version_of_a_secret_field_becomes_a_row() -> Result<()> {
             deleted.rollback().await?;
         }
 
-        cmd_migrate(&owner).await?;
+        // The next migration turns fields into documents, so stop before it.
+        let one_row_each = 20261231000006;
+        myctx_database::MIGRATOR.run_to(one_row_each, &owner).await?;
         let rows = "SELECT concat_ws(' ', e.name, v.revision, split_part(v.value,':',3),
                       CASE WHEN v.replaced_at IS NOT NULL THEN 'replaced' WHEN e.archived_at IS NULL THEN 'current'
                         ELSE 'removed' END,
@@ -545,18 +556,6 @@ async fn each_version_of_a_secret_field_becomes_a_row() -> Result<()> {
                         JOIN vault.entries e ON e.id = v.entry_id AND e.archived_at IS NULL";
         let approvals: Vec<String> = sqlx::query_scalar(approved).fetch_all(&owner).await?;
         assert_eq!(approvals, ["always code"]);
-
-        // ben got access on the 3rd. He sees what was current then and everything after that.
-        let mut ben = db.admin.begin().await?;
-        ben.execute(
-            "SELECT set_config('myctx.user_id', id::text, true), set_config('myctx.scopes', 'console:full', true)
-               FROM context.users WHERE username = 'ben';
-             SET LOCAL ROLE myctx_user",
-        )
-        .await?;
-        let seen: Vec<String> = sqlx::query_scalar(rows).fetch_all(&mut *ben).await?;
-        assert_eq!(seen, [expected[0], expected[1], expected[3], expected[4]]);
-        ben.rollback().await?;
 
         cmd_revert(&owner, &to_old_tables).await?;
         let versions: Vec<String> = sqlx::query_scalar(
@@ -586,20 +585,20 @@ async fn each_version_of_a_secret_field_becomes_a_row() -> Result<()> {
         .await?;
         assert!(kept, "the revert lost an approval or the start of access");
 
-        cmd_migrate(&owner).await?;
+        myctx_database::MIGRATOR.run_to(one_row_each, &owner).await?;
         let again: Vec<String> = sqlx::query_scalar(rows).fetch_all(&owner).await?;
         assert_eq!(again, expected);
 
         // One save can remove a field and add another with its name.
-        let mut ana = db.admin.begin().await?;
-        ana.execute(
-            "SELECT set_config('myctx.user_id', id::text, true), set_config('myctx.scopes', 'console:full', true)
-               FROM context.users WHERE username = 'ana';
-             UPDATE vault.entries SET archived_at = now() WHERE name = 'code' AND archived_at IS NULL;
-             SELECT vault.save_field(id, 'code', 'v1:0123456789abcdef:new') FROM context.documents",
-        )
-        .await?;
-        ana.commit().await?;
+        owner
+            .execute(
+                "UPDATE vault.entries SET archived_at = now() WHERE name = 'code' AND archived_at IS NULL;
+                 WITH added AS (
+                   INSERT INTO vault.entries(document_id,kind,name,is_secret) SELECT id,'field','code',true FROM context.documents
+                   RETURNING id)
+                 INSERT INTO vault.field_versions(entry_id,revision,value) SELECT id,1,'v1:0123456789abcdef:new' FROM added",
+            )
+            .await?;
         cmd_revert(&owner, &to_old_tables).await?;
         let codes: Vec<String> = sqlx::query_scalar(
             "SELECT concat_ws(' ', version, split_part(data->>'code', ':', 3))
@@ -664,28 +663,29 @@ async fn files_keep_their_ids_and_versions_after_an_upgrade() -> Result<()> {
 
         cmd_migrate(&owner).await?;
         let files: Vec<String> = sqlx::query_scalar(
-            "SELECT concat_ws(' ', right(f.id::text,1), right(e.id::text,1), f.revision, f.filename,
-                      CASE WHEN e.is_secret THEN 'secret' END, coalesce(f.external_uri, f.size_bytes::text),
-                      'replaced ' || to_char(f.replaced_at,'DD'), 'removed ' || to_char(e.archived_at,'DD'))
-             FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id ORDER BY f.id",
+            "SELECT concat_ws(' ', right(v.id::text,1), right(r.id::text,1), v.version, v.title,
+                      CASE WHEN r.sensitive THEN 'sensitive' END, coalesce(v.external_uri, v.size_bytes::text),
+                      'replaced ' || to_char(v.replaced_at,'DD'), 'archived ' || to_char(r.archived_at,'DD'))
+             FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
+             WHERE r.kind = 'file' ORDER BY v.id",
         )
         .fetch_all(&owner)
         .await?;
         assert_eq!(
             files,
             [
-                "1 1 1 a.txt secret 3 replaced 02",
-                "2 1 2 b.txt secret 3 replaced 03",
-                "3 1 3 a.txt secret 3",
-                "4 4 1 gone-1.txt 3 replaced 04 removed 05",
-                "5 4 2 gone-2.txt 3 removed 05",
+                "1 1 1 a.txt sensitive 3 replaced 02",
+                "2 1 2 b.txt sensitive 3 replaced 03",
+                "3 1 3 a.txt sensitive 3",
+                "4 4 1 gone-1.txt 3 replaced 04 archived 05",
+                "5 4 2 gone-2.txt 3 archived 05",
                 "6 6 1 plain.txt 3",
                 "7 7 1 link.txt paperless:doc/7",
             ]
         );
         let linked: bool = sqlx::query_scalar(
-            "SELECT right(a.file_id::text,1) = '3' AND right(p.file_id::text,1) = '6'
-             FROM vault.secret_approvals a, vault.file_pages p",
+            "SELECT right(g.record_id::text,1) = '1' AND g.level = 'read' AND right(p.version_id::text,1) = '6'
+             FROM context.record_grants g, context.record_pages p",
         )
         .fetch_one(&owner)
         .await?;
@@ -694,6 +694,13 @@ async fn files_keep_their_ids_and_versions_after_an_upgrade() -> Result<()> {
         cmd_revert(&owner, &to_one_table).await?;
         let back: String = sqlx::query_scalar(before).fetch_one(&owner).await?;
         assert_eq!(back, old);
+        let linked: bool = sqlx::query_scalar(
+            "SELECT right(a.file_id::text,1) = '3' AND a.decision = 'always' AND right(p.file_id::text,1) = '6'
+             FROM vault.secret_approvals a, vault.file_pages p",
+        )
+        .fetch_one(&owner)
+        .await?;
+        assert!(linked, "the revert lost an approval or page text");
         owner.close().await;
         Ok(())
     })

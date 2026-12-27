@@ -108,7 +108,7 @@ pub(super) fn owner_pool_options() -> PgPoolOptions {
 }
 
 pub async fn cmd_migrate(pool: &PgPool) -> Result<()> {
-    myctx_database::migrate(pool.acquire().await?.detach()).await?;
+    myctx_database::migrate(pool.acquire().await?.detach(), None).await?;
     println!("Migrations and access rules are up to date.");
     cmd_status(pool).await
 }

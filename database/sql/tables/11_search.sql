@@ -15,7 +15,7 @@ CREATE INDEX idx_search_vocab_trgm ON context.search_vocab USING gin (word publi
 CREATE INDEX idx_search_vocab_word ON context.search_vocab (word);
 ALTER TABLE context.search_vocab ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE context.search_vocab IS
-'Every search lexeme of every text that is not sensitive. Global across users: read only through context.my_search_expansions. Insert-only; a stale word matches no visible record and is ignored.';
+'Every search lexeme of every text that is not sensitive. Global across users: only context._expand_readable reads it, for words of texts that the caller can read. A save adds words, and context.rebuild_vocabulary removes those that no text has.';
 
 -- What a record is found by without its text: normalized and words are the title, terms also has the tags
 -- and the prefix. Everybody who can see the record can see them.

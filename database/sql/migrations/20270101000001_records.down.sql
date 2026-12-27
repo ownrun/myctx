@@ -22,7 +22,6 @@ ALTER TABLE context.agent_hints SET SCHEMA vault;
 ALTER TABLE context.agent_scopes SET SCHEMA vault;
 ALTER TABLE context.agent_circles SET SCHEMA vault;
 
-SET LOCAL check_function_bodies = off;
 CREATE FUNCTION vault.request_reported_name() RETURNS text
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT coalesce(nullif(current_setting('myctx.reported_name',true),''),
@@ -313,22 +312,315 @@ ALTER INDEX context.embedding_work_record RENAME TO embedding_work_parent;
 COMMENT ON TABLE context.search_vocab IS
 'Every search lexeme of every document. Global across users: read only through context.my_search_expansions. Insert-only; a stale word matches no visible document and is ignored.';
 
--- 3. Rows. The new tables still have their names.
-
--- 4. Refuse if something has no place in the old tables. Then the new tables go.
+-- 3. Refuse if something has no place in the old tables. Every change since the upgrade is in the log under the
+-- new names, so the rest is for what the upgrade itself made and for changes that somebody made by hand.
 DO $$
 BEGIN
-  IF (SELECT count(*) FROM context.documents) + (SELECT count(*) FROM vault.entries WHERE kind = 'file')
-      <> (SELECT count(*) FROM context.records)
+  IF EXISTS (SELECT FROM context.audit_log WHERE starts_with(table_name, 'context.record'))
     OR EXISTS (SELECT FROM vault.agents WHERE documents_level <> 'edit' OR files_level = 'read')
-    OR EXISTS (SELECT FROM context.record_grants)
+    OR EXISTS (
+      SELECT FROM context.record_grants
+      WHERE level IS DISTINCT FROM 'read' OR ends_at IS NOT NULL OR binding IS NOT NULL
+    )
     OR EXISTS (SELECT FROM mcp.blob_uploads WHERE document_id IS NULL)
-    OR EXISTS (SELECT FROM context.audit_log WHERE starts_with(table_name, 'context.record')) THEN
-    RAISE EXCEPTION 'The old tables cannot hold what was saved since the upgrade. Use the backup from before it.'
+    OR EXISTS (SELECT FROM context.record_versions WHERE purge_at IS NOT NULL)
+    OR EXISTS (
+      SELECT FROM context.records WHERE deleted_at IS NOT NULL OR prefix <> ''
+        OR kind = 'document' AND sensitive
+        OR kind = 'file' AND num_nonnulls(starts_on, ends_on, external_key) > 0
+    )
+    -- Each file is on one document, and has its space, tag, people, circles and assistants.
+    OR EXISTS (
+      SELECT FROM context.records f
+      LEFT JOIN context.record_links l ON l.to_id = f.id AND l.relation = 'attachment'
+      LEFT JOIN context.records d ON d.id = l.from_id
+      WHERE f.kind = 'file' AND (
+        f.space IS DISTINCT FROM d.space
+        OR f.tags <> CASE WHEN 'no-embed' = ANY(d.tags) THEN '{no-embed}' ELSE '{}' END::text[]
+        OR (SELECT count(*) FROM context.record_links x WHERE x.to_id = f.id AND x.relation = 'attachment') <> 1
+        OR ARRAY(
+          SELECT (m.user_id, m.role, m.added_at)::text FROM context.record_members m WHERE m.record_id = f.id
+          UNION ALL SELECT (c.circle, c.access, c.added_at)::text FROM context.record_circles c WHERE c.record_id = f.id
+          UNION ALL SELECT (a.user_id, a.agent_id)::text FROM context.agent_records a WHERE a.record_id = f.id
+          ORDER BY 1
+        ) <> ARRAY(
+          SELECT (m.user_id, m.role, m.added_at)::text FROM context.record_members m WHERE m.record_id = d.id
+          UNION ALL SELECT (c.circle, c.access, c.added_at)::text FROM context.record_circles c WHERE c.record_id = d.id
+          UNION ALL SELECT (a.user_id, a.agent_id)::text FROM context.agent_records a WHERE a.record_id = d.id
+          ORDER BY 1
+        )
+      )
+    )
+    OR EXISTS (
+      SELECT FROM context.record_links l JOIN context.records t ON t.id = l.to_id
+      WHERE l.relation <> 'attachment' AND t.kind = 'file'
+    ) THEN
+    RAISE EXCEPTION 'The old tables cannot hold secret fields that became a document, or what was saved since the upgrade. Use the backup from before it.'
       USING ERRCODE = '55000';
   END IF;
 END;
 $$;
+
+-- 4. Rows. The new tables still have their names.
+INSERT INTO
+  context.documents (
+    id,
+    space,
+    title,
+    body,
+    tags,
+    starts_on,
+    ends_on,
+    external_key,
+    version,
+    archived_at,
+    search_tsv,
+    created_by,
+    updated_by,
+    created_at, updated_at, search_aliases
+  )
+SELECT
+  r.id,
+  r.space,
+  r.title,
+  t.body,
+  r.tags,
+  r.starts_on,
+  r.ends_on,
+  r.external_key,
+  r.revision,
+  r.archived_at,
+  t.search_tsv,
+  r.created_by,
+  r.updated_by,
+  r.created_at,
+  r.updated_at,
+  t.search_aliases
+FROM context.records r JOIN context.record_texts t ON t.record_id = r.id
+WHERE r.kind = 'document';
+INSERT INTO context.document_keys (document_id, user_id, space, key, current)
+SELECT
+  record_id,
+  user_id,
+  space,
+  key,
+  current
+FROM context.record_keys;
+-- The old rules also ask which version was current when somebody got access.
+INSERT INTO context.document_members (document_id, role, from_version, added_by, added_at, user_id)
+SELECT
+  m.record_id,
+  m.role,
+  coalesce(x.version, 1),
+  m.added_by,
+  m.added_at,
+  m.user_id
+FROM context.record_members m JOIN context.documents d ON d.id = m.record_id
+CROSS JOIN LATERAL (
+  SELECT max(a.document_version) AS version FROM context.audit_log a
+  WHERE a.document_id = d.id AND a.table_name = 'context.documents' AND a.changed_at <= m.added_at
+) x;
+INSERT INTO context.document_circles (document_id, circle, access, from_version, added_by, added_at)
+SELECT
+  c.record_id,
+  c.circle,
+  c.access,
+  coalesce(x.version, 1),
+  c.added_by,
+  c.added_at
+FROM context.record_circles c JOIN context.documents d ON d.id = c.record_id
+CROSS JOIN LATERAL (
+  SELECT max(a.document_version) AS version FROM context.audit_log a
+  WHERE a.document_id = d.id AND a.table_name = 'context.documents' AND a.changed_at <= c.added_at
+) x;
+INSERT INTO context.document_links (from_id, to_id, relation, note, created_by, created_at)
+SELECT
+  from_id,
+  to_id,
+  relation,
+  note,
+  created_by,
+  created_at
+FROM context.record_links
+WHERE relation <> 'attachment';
+INSERT INTO vault.agent_documents (user_id, agent_id, document_id)
+SELECT
+  a.user_id,
+  a.agent_id,
+  a.record_id
+FROM context.agent_records a JOIN context.documents d ON d.id = a.record_id;
+
+-- The upgrade archived the files of archived documents. The log has no entry about that.
+INSERT INTO vault.entries (id, document_id, kind, is_secret, archived_at)
+SELECT
+  r.id,
+  l.from_id,
+  'file',
+  r.sensitive,
+  CASE WHEN d.archived_at IS null OR EXISTS (
+    SELECT FROM context.audit_log a
+    WHERE a.document_id = r.id AND 'archived_at' = any(a.changed_fields)
+  ) THEN r.archived_at END
+FROM context.records r
+JOIN context.record_links l ON l.to_id = r.id AND l.relation = 'attachment'
+JOIN context.documents d ON d.id = l.from_id;
+INSERT INTO
+  vault.file_versions (
+    id,
+    entry_id,
+    revision,
+    filename,
+    description,
+    mime_type,
+    external_uri,
+    size_bytes,
+    checksum,
+    replaced_at,
+    created_by,
+    created_at
+  )
+SELECT
+  id,
+  record_id,
+  version,
+  title,
+  body,
+  mime_type,
+  external_uri,
+  size_bytes,
+  checksum,
+  replaced_at,
+  created_by,
+  created_at
+FROM context.record_versions
+WHERE kind = 'file';
+INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body, terms, sections)
+SELECT
+  p.version_id,
+  v.checksum,
+  p.extractor,
+  p.page_no,
+  p.body,
+  p.terms,
+  p.sections
+FROM context.record_pages p JOIN context.record_versions v ON v.id = p.version_id
+WHERE v.checksum IS NOT null;
+INSERT INTO
+  vault.secret_approvals (
+    id,
+    user_id,
+    document_id,
+    requested_at,
+    request_until,
+    decision,
+    reported_name,
+    agent_id,
+    binding,
+    granted_at,
+    file_id
+  )
+SELECT
+  g.id,
+  g.user_id,
+  e.document_id,
+  g.asked_at,
+  g.answer_until,
+  'always',
+  g.reported_name,
+  g.agent_id,
+  'upgrade',
+  g.granted_at,
+  v.id AS file_id
+FROM context.record_grants g JOIN vault.entries e ON e.id = g.record_id
+JOIN vault.file_versions v ON v.entry_id = e.id AND v.replaced_at IS null;
+
+-- The log had the texts, and the reasons of a save.
+DELETE FROM context.audit_log
+WHERE table_name = 'vault.entries' AND action = 'READ' AND new_data ? 'agent_id' AND NOT new_data ? 'versions';
+UPDATE context.audit_log SET new_data = new_data - 'agent_id'
+WHERE action = 'READ' AND new_data ? 'agent_id';
+UPDATE context.audit_log a SET
+  new_data = a.new_data || CASE v.kind
+    WHEN 'document'
+      THEN (
+        SELECT to_jsonb(x) FROM (
+          SELECT v.title, v.body, v.tags, v.starts_on, v.ends_on, r.external_key -- noqa: LT09, RF01
+        ) x
+      )
+    ELSE jsonb_build_object(
+      'filename', v.title, 'description', v.body, 'external_uri', v.external_uri, 'checksum', v.checksum
+    )
+  END,
+  change_reason = CASE WHEN a.version_id = v.id THEN v.change_reason ELSE a.change_reason END
+FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
+WHERE
+  a.document_id = v.record_id
+  AND a.new_data IS NOT null
+  AND a.new_data ->> 'redacted' IS null
+  AND a.action IN ('INSERT', 'UPDATE')
+  AND CASE v.kind
+    WHEN 'file' THEN a.version_id = v.id
+    -- An entry that changed no text had the text of that time too.
+    ELSE a.table_name = 'context.documents' AND v.version = (
+      SELECT max(n.version) FROM context.record_versions n
+      WHERE n.record_id = a.document_id AND n.version <= a.document_version
+    )
+  END;
+UPDATE context.audit_log a SET document_id = e.document_id FROM vault.entries e
+WHERE a.document_id = e.id;
+
+INSERT INTO context.title_terms (document_id, normalized, terms)
+SELECT
+  t.record_id,
+  t.normalized,
+  t.terms
+FROM context.record_titles t JOIN context.documents d ON d.id = t.record_id;
+INSERT INTO vault.file_terms (file_id, filename, description)
+SELECT
+  id,
+  btrim(regexp_replace(lower(public.unaccent(filename)), '[^[:alnum:]]+', ' ', 'g')),
+  btrim(regexp_replace(lower(public.unaccent(description)), '[^[:alnum:]]+', ' ', 'g'))
+FROM vault.file_versions;
+DELETE FROM context.preview_passages
+WHERE document_id IN (SELECT id FROM vault.entries);
+INSERT INTO context.embedding_work (profile, document_id)
+SELECT DISTINCT
+  w.profile,
+  e.document_id
+FROM context.embedding_work w JOIN vault.entries e ON e.id = w.document_id
+ON CONFLICT DO NOTHING;
+DELETE FROM context.embedding_work
+WHERE document_id IN (SELECT id FROM vault.entries);
+INSERT INTO context.document_embeddings (document_id, model, chunk_no, start_char, end_char, embedding)
+SELECT
+  c.record_id,
+  c.model,
+  c.chunk_no,
+  c.start_char,
+  c.end_char,
+  c.embedding::real[]
+FROM context.record_chunks c JOIN context.documents d ON d.id = c.record_id;
+INSERT INTO
+  context.target_embeddings (
+    document_id, model, chunk_no, start_char, end_char, embedding, file_id, label, page_no, extractor
+  )
+SELECT
+  e.document_id,
+  c.model,
+  c.chunk_no,
+  c.start_char,
+  c.end_char,
+  c.embedding::real[],
+  v.id,
+  v.filename,
+  c.page_no,
+  c.extractor
+FROM context.record_chunks c
+JOIN vault.entries e ON e.id = c.record_id
+JOIN vault.file_versions v ON v.id = c.version_id
+WHERE c.page_no > 0 OR v.description = '';
+
+-- 5. The new tables go.
 ALTER TABLE vault.agents DROP COLUMN documents_level, DROP COLUMN files_level;
 ALTER TABLE mcp.blob_uploads RENAME COLUMN sensitive TO is_secret;
 ALTER TABLE mcp.blob_uploads ALTER COLUMN document_id SET NOT NULL, DROP COLUMN space, DROP COLUMN prefix;
@@ -385,7 +677,7 @@ context.record_texts,
 context.records;
 DROP DOMAIN context.record_kind, context.record_level, context.record_title, context.record_prefix;
 
--- 5. Keys and indexes, after the rows.
+-- 6. Keys and indexes, after the rows.
 ALTER TABLE context.preview_passages
 ADD FOREIGN KEY (document_id) REFERENCES context.documents (id) ON DELETE CASCADE;
 ALTER TABLE context.embedding_work
@@ -420,3 +712,7 @@ CREATE UNIQUE INDEX target_embeddings_source ON context.target_embeddings (
 CREATE INDEX target_embeddings_file ON context.target_embeddings (file_id);
 CREATE INDEX idx_audit_log_document_version ON context.audit_log (document_id, document_version DESC)
 WHERE table_name = 'context.documents' AND document_version IS NOT null;
+CREATE INDEX idx_mcp_auth_audit_log_secret_reads ON mcp.auth_audit_log (
+  coalesce(details ->> 'document_id', details ->> 'item_id'), occurred_at DESC
+)
+WHERE action = 'secret.read';

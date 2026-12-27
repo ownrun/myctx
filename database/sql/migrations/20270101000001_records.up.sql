@@ -298,7 +298,7 @@ ALTER TABLE context.embedding_work RENAME COLUMN document_id TO record_id;
 ALTER TABLE context.embedding_work DROP CONSTRAINT embedding_work_document_id_fkey;
 ALTER INDEX context.embedding_work_parent RENAME TO embedding_work_record;
 COMMENT ON TABLE context.search_vocab IS
-'Every search lexeme of every text that is not sensitive. Global across users: read only through context.my_search_expansions. Insert-only; a stale word matches no visible record and is ignored.';
+'Every search lexeme of every text that is not sensitive. Global across users: only context._expand_readable reads it, for words of texts that the caller can read. A save adds words, and context.rebuild_vocabulary removes those that no text has.';
 
 -- An upload can be for no document, so it says where the file goes.
 ALTER TABLE mcp.blob_uploads RENAME COLUMN is_secret TO sensitive;
@@ -317,18 +317,791 @@ ALTER COLUMN target_id DROP NOT NULL,
 ADD CONSTRAINT file_links_target CHECK (target_id IS NOT null OR kind = 'upload');
 
 -- 3. Rows. The old tables still have their names.
+-- The program puts the values of all fields in this table before it runs this migration, because only it has
+-- the key. An older program does not know that, so stop.
+CREATE TEMP TABLE IF NOT EXISTS field_values (version_id uuid PRIMARY KEY, value text NOT NULL) ON COMMIT DROP;
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT FROM vault.field_versions v WHERE NOT EXISTS (SELECT FROM pg_temp.field_values f WHERE f.version_id = v.id)
+  ) THEN
+    RAISE EXCEPTION 'The database has secret fields, and their values were not read. Nothing was changed.' USING ERRCODE = '55000';
+  END IF;
+END;
+$$;
+
+-- 3.1 Documents, and each file as a record of its own. A file of an archived document is archived from now on,
+-- so the same people can still open it.
+INSERT INTO
+  context.records (
+    id,
+    kind,
+    space,
+    title,
+    tags,
+    starts_on,
+    ends_on,
+    external_key,
+    revision,
+    archived_at,
+    created_by,
+    updated_by,
+    created_at,
+    updated_at
+  )
+SELECT
+  id,
+  'document',
+  space,
+  title,
+  tags,
+  starts_on,
+  ends_on,
+  external_key,
+  version,
+  archived_at,
+  created_by,
+  updated_by,
+  created_at,
+  updated_at
+FROM context.documents;
+INSERT INTO context.record_texts (record_id, body, search_aliases)
+SELECT
+  id,
+  body,
+  search_aliases
+FROM context.documents;
+INSERT INTO context.record_keys (record_id, user_id, space, key, current)
+SELECT
+  document_id,
+  user_id,
+  space,
+  key,
+  current
+FROM context.document_keys;
+
+INSERT INTO
+  context.records (
+    id, kind, space, title, tags, sensitive, revision, archived_at, created_by, updated_by, created_at, updated_at
+  )
+SELECT
+  e.id,
+  'file',
+  d.space,
+  v.filename,
+  CASE WHEN 'no-embed' = any(d.tags) THEN '{no-embed}' ELSE '{}' END::text[],
+  e.is_secret,
+  v.revision,
+  coalesce(e.archived_at, CASE WHEN d.archived_at IS NOT null THEN clock_timestamp() END),
+  first.created_by AS added_by,
+  v.created_by,
+  first.created_at AS added_at,
+  v.created_at
+FROM vault.entries e
+JOIN context.documents d ON d.id = e.document_id
+JOIN vault.file_versions v ON v.entry_id = e.id AND v.replaced_at IS null
+JOIN vault.file_versions first
+  ON
+    first.entry_id = e.id
+    AND first.revision = (
+      SELECT min(f.revision) FROM vault.file_versions f
+      WHERE f.entry_id = e.id
+    );
+INSERT INTO context.record_texts (record_id, body)
+SELECT
+  entry_id,
+  description
+FROM vault.file_versions
+WHERE replaced_at IS null;
+
+-- 3.2 Which entry of the log made which version. The version then has the app and the reason.
+CREATE TEMP TABLE made (log_id bigint PRIMARY KEY, version_id uuid NOT NULL) ON COMMIT DROP;
+-- An entry that changed no text belongs to the text before it. The log leaves out the text when a save also
+-- moved the document out of a circle. Then a later entry can still have it.
+CREATE TEMP TABLE texts ON COMMIT DROP AS
+WITH log AS (
+  SELECT
+    id,
+    record_id,
+    revision,
+    changed_at,
+    coalesce((new_data ->> 'redacted')::boolean, false) AS hidden,
+    count(*) FILTER (WHERE action = 'INSERT' OR changed_fields && '{title,body,tags,starts_on,ends_on}')
+      OVER (PARTITION BY record_id ORDER BY revision, id) AS text_no
+  FROM context.audit_log
+  WHERE table_name = 'context.documents' AND action IN ('INSERT', 'UPDATE') AND new_data IS NOT null
+)
+
+SELECT
+  uuidv7() AS version_id,
+  record_id,
+  (array_agg(id ORDER BY revision, id))[1] AS log_id,
+  min(id) FILTER (WHERE NOT hidden) AS shown_by,
+  min(revision) AS version,
+  min(changed_at) AS since,
+  lead(min(changed_at)) OVER (PARTITION BY record_id ORDER BY text_no) AS until
+FROM log
+GROUP BY record_id, text_no;
+INSERT INTO made (log_id, version_id)
+SELECT
+  log_id,
+  version_id
+FROM texts
+WHERE until IS null OR shown_by IS NOT null;
+
+INSERT INTO made (log_id, version_id)
+SELECT
+  min(a.id),
+  v.id
+FROM context.audit_log a
+JOIN vault.file_versions v ON v.id = coalesce(a.new_data ->> 'version_id', a.new_data ->> 'file_id')::uuid
+WHERE a.table_name IN ('vault.entries', 'vault.files') AND a.action = 'INSERT'
+GROUP BY v.id;
+
+-- 3.3 The fields of a document become one sensitive document, with a version for each save and removal.
+CREATE TEMP TABLE moved ON COMMIT DROP AS
+SELECT
+  uuidv7() AS record_id,
+  document_id
+FROM vault.entries
+WHERE kind = 'field'
+GROUP BY document_id;
+
+-- From when until when each value was in use. Fields that were saved together change together, although the
+-- old table has times that are some microseconds apart. created_at is the start of a transaction, which can be
+-- before somebody got access, so a value begins when the one before it ended.
+CREATE TEMP TABLE spans ON COMMIT DROP AS
+WITH ended AS (
+  SELECT
+    e.document_id,
+    v.entry_id,
+    v.id,
+    v.revision,
+    e.name,
+    e.archived_at,
+    v.created_by,
+    v.created_at,
+    lag(v.replaced_at) OVER (PARTITION BY v.entry_id ORDER BY v.revision) AS before
+  FROM vault.field_versions v JOIN vault.entries e ON e.id = v.entry_id
+),
+
+began AS (
+  SELECT
+    *,
+    coalesce(min(before) OVER (PARTITION BY document_id, created_at), created_at) AS since
+  FROM ended
+)
+
+SELECT
+  document_id,
+  entry_id,
+  id,
+  name,
+  created_by,
+  since,
+  least(lead(since) OVER (PARTITION BY entry_id ORDER BY revision), archived_at) AS until
+FROM began;
+
+-- Each moment at which a field began or ended is one version.
+CREATE TEMP TABLE field_texts ON COMMIT DROP AS
+WITH moments AS (
+  SELECT
+    document_id,
+    since AS at
+  FROM spans
+  UNION
+  SELECT
+    document_id,
+    archived_at
+  FROM vault.entries
+  WHERE kind = 'field' AND archived_at IS NOT null
+)
+
+SELECT
+  m.document_id,
+  m.record_id,
+  t.at,
+  uuidv7() AS version_id,
+  row_number() OVER w AS version,
+  lead(t.at) OVER w AS until,
+  (
+    SELECT s.created_by FROM spans s
+    WHERE s.document_id = m.document_id AND s.since = t.at
+    ORDER BY s.id LIMIT 1
+  ) AS created_by
+FROM moved m JOIN moments t ON t.document_id = m.document_id
+WINDOW w AS (PARTITION BY m.document_id ORDER BY t.at);
+
+-- What the log says about them. Up to v0.1.10 an entry was about all fields of a document.
+CREATE TEMP TABLE field_log ON COMMIT DROP AS
+SELECT
+  a.id,
+  s.document_id,
+  s.since AS at
+FROM context.audit_log a JOIN spans s ON s.id = (a.new_data ->> 'version_id')::uuid
+WHERE a.table_name = 'vault.entries' AND a.action = 'INSERT'
+UNION ALL
+SELECT
+  a.id,
+  e.document_id,
+  e.archived_at
+FROM context.audit_log a
+JOIN vault.entries e
+  ON e.id = (a.new_data ->> 'entry_id')::uuid AND e.archived_at = (a.new_data ->> 'archived_at')::timestamptz
+WHERE
+  a.table_name = 'vault.entries' AND a.action = 'UPDATE' AND e.kind = 'field' AND 'archived_at' = any(a.changed_fields)
+UNION ALL
+-- The save is a moment older than its entry.
+SELECT
+  a.id,
+  t.document_id,
+  t.at
+FROM field_texts t CROSS JOIN LATERAL (
+  SELECT l.id FROM context.audit_log l
+  WHERE
+    l.record_id = t.document_id AND l.table_name = 'vault.secrets' AND l.action <> 'READ'
+    AND l.changed_at >= t.at AND (t.until IS null OR l.changed_at < t.until)
+  ORDER BY l.id LIMIT 1
+) a;
+
+INSERT INTO made (log_id, version_id)
+SELECT DISTINCT
+  l.id,
+  t.version_id
+FROM field_log l JOIN field_texts t USING (document_id, at);
+
+-- The first entry of a version says who made it and why.
+CREATE TEMP TABLE makers ON COMMIT DROP AS
+SELECT DISTINCT ON (m.version_id)
+  m.version_id,
+  a.changed_by,
+  a.actor_app,
+  a.change_reason
+FROM made m JOIN context.audit_log a ON a.id = m.log_id
+ORDER BY m.version_id, m.log_id;
+ALTER TABLE makers ADD PRIMARY KEY (version_id);
+
+INSERT INTO
+  context.records (
+    id, kind, space, title, tags, sensitive, revision, archived_at, created_by, updated_by, created_at, updated_at
+  )
+SELECT
+  m.record_id,
+  'document',
+  d.space,
+  rtrim(left(d.title, 280)) || ' (secret fields)',
+  CASE WHEN 'no-embed' = any(d.tags) THEN '{no-embed}' ELSE '{}' END::text[],
+  true,
+  last.version,
+  d.archived_at,
+  first.created_by,
+  coalesce(k.changed_by, last.created_by),
+  first.at,
+  last.at AS changed_at
+FROM moved m
+JOIN context.documents d ON d.id = m.document_id
+JOIN field_texts first ON first.document_id = m.document_id AND first.version = 1
+JOIN field_texts last ON last.document_id = m.document_id AND last.until IS null
+LEFT JOIN makers k ON k.version_id = last.version_id;
+
+-- A heading and a fence for each field. The fence is longer than any row of ~ in the value, so the value cannot
+-- end it, and characters like * and _ stay as they are.
+CREATE OR REPLACE FUNCTION pg_temp.field_text(p_name text, p_value text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT format(E'### %s\n\n%s\n%s\n%s\n', p_name, fence, p_value, fence) FROM (
+    SELECT repeat('~', greatest(3, 1 + max(length(m[1])))) AS fence FROM regexp_matches(p_value, '(~+)', 'g') m
+  ) x
+$$;
+INSERT INTO
+  context.record_versions (
+    id, record_id, kind, version, title, body, tags, created_by, actor_app, change_reason, created_at, replaced_at
+  )
+SELECT
+  t.version_id,
+  t.record_id,
+  'document',
+  t.version,
+  r.title,
+  coalesce((
+    SELECT string_agg(pg_temp.field_text(s.name, f.value), E'\n' ORDER BY s.name)
+    FROM spans s JOIN pg_temp.field_values f ON f.version_id = s.id
+    WHERE s.document_id = t.document_id AND s.since <= t.at AND (s.until IS null OR s.until > t.at)
+  ), ''),
+  r.tags,
+  coalesce(k.changed_by, t.created_by),
+  k.actor_app,
+  k.change_reason,
+  t.at,
+  t.until
+FROM field_texts t JOIN context.records r ON r.id = t.record_id LEFT JOIN makers k USING (version_id);
+INSERT INTO context.record_texts (record_id, body)
+SELECT
+  v.record_id,
+  v.body
+FROM context.record_versions v JOIN moved USING (record_id)
+WHERE v.replaced_at IS null;
+
+-- 3.4 The other versions. Old texts can break rules that came later, and the server cannot read an infinite date.
+INSERT INTO
+  context.record_versions (
+    id,
+    record_id,
+    kind,
+    version,
+    title,
+    body,
+    tags,
+    starts_on,
+    ends_on,
+    created_by,
+    actor_app,
+    change_reason,
+    created_at,
+    replaced_at
+  )
+SELECT
+  t.version_id,
+  t.record_id,
+  'document',
+  t.version,
+  coalesce(a.new_data ->> 'title', ''),
+  coalesce(a.new_data ->> 'body', ''),
+  array(SELECT jsonb_array_elements_text(coalesce(a.new_data -> 'tags', '[]'))),
+  CASE WHEN x.starts_on > '-infinity' AND x.starts_on < '9999-12-30 22:00:01+00' THEN x.starts_on END,
+  CASE WHEN x.ends_on > '-infinity' AND x.ends_on < '9999-12-30 22:00:01+00' THEN x.ends_on END,
+  k.changed_by,
+  k.actor_app,
+  k.change_reason,
+  t.since,
+  t.until
+FROM texts t
+JOIN context.audit_log a ON a.id = t.shown_by
+JOIN makers k ON k.version_id = t.version_id
+CROSS JOIN LATERAL jsonb_to_record(a.new_data) x (starts_on timestamptz, ends_on timestamptz)
+WHERE t.until IS NOT null AND t.record_id IN (SELECT id FROM context.documents);
+-- The current version is what the document says now.
+INSERT INTO
+  context.record_versions (
+    id,
+    record_id,
+    kind,
+    version,
+    title,
+    body,
+    tags,
+    starts_on,
+    ends_on,
+    created_by,
+    actor_app,
+    change_reason,
+    created_at
+  )
+SELECT
+  coalesce(t.version_id, uuidv7()),
+  d.id,
+  'document',
+  coalesce(t.version, d.version),
+  d.title,
+  d.body,
+  d.tags,
+  d.starts_on,
+  d.ends_on,
+  CASE WHEN t.version_id IS null THEN d.updated_by ELSE k.changed_by END,
+  k.actor_app,
+  k.change_reason,
+  coalesce(t.since, d.updated_at)
+FROM context.documents d
+LEFT JOIN texts t ON t.record_id = d.id AND t.until IS null
+LEFT JOIN makers k ON k.version_id = t.version_id;
+INSERT INTO
+  context.record_versions (
+    id,
+    record_id,
+    kind,
+    version,
+    title,
+    body,
+    checksum,
+    external_uri,
+    mime_type,
+    size_bytes,
+    created_by,
+    actor_app,
+    change_reason,
+    created_at,
+    replaced_at
+  )
+SELECT
+  v.id,
+  v.entry_id,
+  'file',
+  v.revision,
+  v.filename,
+  v.description,
+  v.checksum,
+  v.external_uri,
+  v.mime_type,
+  v.size_bytes,
+  v.created_by,
+  k.actor_app,
+  k.change_reason,
+  v.created_at,
+  v.replaced_at
+FROM vault.file_versions v LEFT JOIN makers k ON k.version_id = v.id;
+
+DO $$
+DECLARE n integer;
+BEGIN
+  -- Compare with the old tables once more, not with what was computed above.
+  IF EXISTS (
+    SELECT FROM moved m LEFT JOIN context.record_texts t USING (record_id)
+    WHERE t.body IS DISTINCT FROM coalesce((
+      SELECT string_agg(pg_temp.field_text(e.name, f.value), E'\n' ORDER BY e.name)
+      FROM vault.entries e JOIN vault.field_versions v ON v.entry_id = e.id AND v.replaced_at IS NULL
+      JOIN pg_temp.field_values f ON f.version_id = v.id
+      WHERE e.document_id = m.document_id AND e.archived_at IS NULL
+    ), '')
+  ) THEN
+    RAISE EXCEPTION 'The secret fields would differ. Nothing was changed.' USING ERRCODE = '55000';
+  END IF;
+  SELECT count(*) INTO n FROM texts WHERE shown_by IS NULL AND until IS NOT NULL;
+  IF n > 0 THEN
+    RAISE WARNING 'The change log did not have % earlier texts of documents, because their documents moved to another space in the same save.', n;
+  END IF;
+  SELECT count(*) INTO n FROM spans WHERE until <= since;
+  IF n > 0 THEN
+    RAISE WARNING '% earlier values of secret fields were replaced in the same save, so no version has them.', n;
+  END IF;
+END;
+$$;
+
+-- 3.5 Files and the new documents get the people, circles, dates and limits of their document.
+CREATE TEMP TABLE follows ON COMMIT DROP AS
+SELECT
+  id AS record_id,
+  document_id
+FROM vault.entries
+WHERE kind = 'file'
+UNION ALL
+TABLE moved
+UNION ALL
+SELECT
+  id,
+  id AS document_id
+FROM context.documents;
+INSERT INTO context.record_members (record_id, role, added_by, added_at, user_id)
+SELECT
+  f.record_id,
+  m.role,
+  m.added_by,
+  m.added_at,
+  m.user_id
+FROM follows f JOIN context.document_members m USING (document_id);
+INSERT INTO context.record_circles (record_id, circle, access, added_by, added_at)
+SELECT
+  f.record_id,
+  c.circle,
+  c.access,
+  c.added_by,
+  c.added_at
+FROM follows f JOIN context.document_circles c USING (document_id);
+INSERT INTO context.agent_records (user_id, agent_id, record_id)
+SELECT
+  a.user_id,
+  a.agent_id,
+  f.record_id
+FROM follows f JOIN vault.agent_documents a USING (document_id);
+
+-- Until now people could use the word "attachment" between documents. If two have the new word as well, keep
+-- one link, with its note.
+INSERT INTO context.record_links (from_id, to_id, relation, note, created_by, created_at)
+WITH renamed AS (
+  SELECT
+    from_id,
+    to_id,
+    CASE relation WHEN 'attachment' THEN 'attached_document' ELSE relation END AS relation,
+    note,
+    created_by,
+    created_at
+  FROM context.document_links
+)
+
+SELECT DISTINCT ON (from_id, to_id, relation) *
+FROM renamed
+ORDER BY from_id, to_id, relation, note = '', created_at;
+INSERT INTO context.record_links (from_id, to_id, relation, created_by, created_at)
+SELECT
+  f.document_id,
+  f.record_id,
+  CASE r.kind WHEN 'file' THEN 'attachment' ELSE 'secret_fields' END,
+  r.created_by,
+  r.created_at
+FROM follows f JOIN context.records r ON r.id = f.record_id
+WHERE f.record_id <> f.document_id;
+
+-- 3.6 "Always allow" stays for files that are in use, as reading until the person ends it. Everything else ends,
+-- and the sign-in log says so.
+INSERT INTO
+  context.record_grants (
+    id, user_id, agent_id, record_id, asked, level, reported_name, asked_at, answer_until, granted_at
+  )
+SELECT DISTINCT ON (a.user_id, a.agent_id, r.id)
+  a.id,
+  a.user_id,
+  a.agent_id,
+  r.id AS record_id,
+  'read',
+  'read',
+  a.reported_name,
+  a.requested_at,
+  a.request_until,
+  coalesce(a.granted_at, a.requested_at) AS granted_at
+FROM vault.secret_approvals a
+JOIN vault.file_versions v ON v.id = a.file_id AND v.replaced_at IS null
+JOIN context.records r ON r.id = v.entry_id AND r.sensitive AND r.archived_at IS null
+JOIN
+  context.agents g
+  ON g.user_id = a.user_id AND g.agent_id = a.agent_id AND g.client_id IS DISTINCT FROM 'external-as'
+WHERE a.decision = 'always'
+ORDER BY a.user_id, a.agent_id, r.id, a.granted_at DESC;
+INSERT INTO mcp.auth_audit_log (occurred_at, user_id, action, actor, details)
+SELECT
+  clock_timestamp(),
+  a.user_id,
+  'secret.invalidate',
+  'system',
+  jsonb_build_object(
+    'document_id', a.document_id, 'key', a.key_name, 'field_id', a.field_id, 'file_id', a.file_id,
+    'issuer', g.issuer, 'client_id', g.client_id, 'audit_id', a.audit_id,
+    'agent_id', CASE WHEN g.client_id IS DISTINCT FROM 'external-as' THEN a.agent_id END
+  )
+FROM vault.secret_approvals a JOIN context.agents g USING (user_id, agent_id)
+WHERE a.id NOT IN (SELECT id FROM context.record_grants);
+DELETE FROM vault.secret_approvals;
+-- Each of these belonged to one token and one approval, as in the rules until now.
+DELETE FROM context.agents
+WHERE client_id = 'external-as' AND last_seen IS null;
+
+-- 3.7 The logs. Entries of a file follow the file, and entries of fields the new document.
+WITH named AS (
+  SELECT
+    a.id,
+    a.changed_at,
+    coalesce((a.new_data ->> 'entry_id')::uuid, (a.old_data ->> 'entry_id')::uuid, f.entry_id, s.entry_id) AS entry_id,
+    f.id AS file_version
+  FROM context.audit_log a
+  LEFT JOIN vault.file_versions f
+    ON
+      a.table_name IN ('vault.entries', 'vault.files')
+      AND f.id = coalesce(a.new_data ->> 'file_id', a.old_data ->> 'file_id', a.new_data -> 'versions' ->> 0)::uuid
+  LEFT JOIN spans s ON a.table_name = 'vault.entries' AND s.id = (a.new_data -> 'versions' ->> 0)::uuid
+  WHERE a.table_name IN ('vault.entries', 'vault.files')
+),
+
+target AS (
+  SELECT
+    n.id,
+    n.changed_at,
+    n.file_version,
+    CASE e.kind WHEN 'file' THEN e.id ELSE m.record_id END AS record_id
+  FROM named n JOIN vault.entries e ON e.id = n.entry_id LEFT JOIN moved m ON m.document_id = e.document_id
+  UNION ALL
+  SELECT
+    a.id,
+    a.changed_at,
+    null,
+    m.record_id
+  FROM context.audit_log a JOIN moved m ON m.document_id = a.record_id
+  WHERE a.table_name = 'vault.secrets'
+)
+
+UPDATE context.audit_log a SET
+  record_id = t.record_id,
+  -- For an entry about opening fields, the version of the new document at that time.
+  version_id = CASE WHEN a.action = 'READ' THEN coalesce(t.file_version, (
+    SELECT v.id FROM context.record_versions v
+    WHERE v.record_id = t.record_id AND v.created_at <= a.changed_at -- noqa: RF01
+    ORDER BY v.version DESC LIMIT 1
+  )) END
+FROM target t
+WHERE a.id = t.id;
+UPDATE context.audit_log a SET version_id = m.version_id, change_reason = null
+FROM made m
+WHERE a.id = m.log_id AND EXISTS (
+  SELECT FROM context.record_versions v
+  WHERE v.id = m.version_id -- noqa: RF01
+);
+
+-- What an assistant opened was only in the sign-in log of its person. Name the record there, and copy it to the
+-- log of the record, where its owners look.
+UPDATE mcp.auth_audit_log l SET
+  details = l.details || jsonb_build_object('record_id', coalesce(f.entry_id, m.record_id))
+FROM mcp.auth_audit_log x
+LEFT JOIN vault.file_versions f ON f.id = (x.details ->> 'file_id')::uuid
+LEFT JOIN moved m ON m.document_id = coalesce(x.details ->> 'document_id', x.details ->> 'item_id')::uuid
+WHERE
+  l.id = x.id AND starts_with(x.action, 'secret.') AND coalesce(f.entry_id, m.record_id) IS NOT null
+  AND (x.details ->> 'file_id' IS NOT null OR x.details ->> 'key' IS NOT null);
+CREATE TEMP TABLE opened ON COMMIT DROP AS
+SELECT
+  l.id,
+  l.occurred_at,
+  l.user_id,
+  r.id AS record_id,
+  r.space,
+  jsonb_build_object('agent_id', l.details ->> 'agent_id') AS who,
+  (
+    SELECT v.id FROM context.record_versions v
+    WHERE
+      v.record_id = r.id
+      AND CASE r.kind WHEN 'file' THEN v.id = (l.details ->> 'file_id')::uuid ELSE v.created_at <= l.occurred_at END
+    ORDER BY v.version DESC LIMIT 1
+  ) AS version_id,
+  -- Opening a field also wrote an entry to the other log, without the assistant.
+  (
+    SELECT a.id FROM context.audit_log a
+    WHERE
+      a.record_id = r.id AND a.action = 'READ' AND a.changed_by = l.user_id
+      AND a.actor_app IS DISTINCT FROM 'sources-ui'
+      AND a.changed_at <= l.occurred_at AND a.changed_at > l.occurred_at - interval '1 second'
+    ORDER BY a.id DESC LIMIT 1
+  ) AS log_id
+FROM mcp.auth_audit_log l JOIN context.records r ON r.id = (l.details ->> 'record_id')::uuid
+WHERE l.action = 'secret.read' AND l.id NOT IN (SELECT event_id FROM mcp.approval_audit_corrections);
+UPDATE context.audit_log a SET new_data = coalesce(a.new_data, '{}') || o.who FROM opened o
+WHERE a.id = o.log_id;
+INSERT INTO context.audit_log (changed_at, table_name, action, record_id, version_id, space, changed_by, new_data)
+SELECT
+  occurred_at,
+  'vault.entries',
+  'READ',
+  record_id,
+  version_id,
+  space,
+  user_id,
+  who
+FROM opened
+WHERE log_id IS null
+ORDER BY id;
+DROP INDEX mcp.idx_mcp_auth_audit_log_secret_reads;
+
+-- The log keeps no titles, texts, descriptions, checksums and names of fields. A new type writes the table
+-- again. After an UPDATE the old texts would stay in its files for a while.
+CREATE OR REPLACE FUNCTION pg_temp.without_texts(p_table text, p_data jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE
+    WHEN p_table IN ('context.documents', 'vault.entries', 'vault.files', 'vault.secrets') THEN (
+      SELECT jsonb_object_agg(key, value) FROM jsonb_each(p_data) WHERE key IN (
+        'space', 'archived_at', 'redacted', 'entry_id', 'version_id', 'file_id', 'kind', 'is_secret', 'revision',
+        'size_bytes', 'mime_type', 'versions', 'agent_id'))
+    WHEN p_table = 'context.document_links' THEN p_data - 'note'
+    ELSE p_data END
+$$;
+ALTER TABLE context.audit_log
+ALTER COLUMN old_data TYPE jsonb USING pg_temp.without_texts(table_name, old_data),
+ALTER COLUMN new_data TYPE jsonb USING pg_temp.without_texts(table_name, new_data),
+ALTER COLUMN changed_fields TYPE text[] USING CASE
+  WHEN table_name = 'vault.secrets' OR action = 'READ' THEN '{}'::text[] ELSE changed_fields
+END;
+
+-- 3.8 Pages and vectors. A version never changes, so its ID says which contents a page is from. Archiving a
+-- file removes the pages that the server can read again.
+INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
+SELECT
+  v.id,
+  v.entry_id,
+  p.extractor,
+  p.page_no,
+  p.body
+FROM vault.file_pages p
+JOIN vault.file_versions v ON v.id = p.file_id AND v.checksum = p.checksum AND v.replaced_at IS null
+JOIN context.records r ON r.id = v.entry_id
+WHERE r.archived_at IS null OR p.extractor = 2;
+-- The vector of a name did not include the description, so those are made again. A sensitive text goes only to
+-- a model on the same server.
+INSERT INTO
+  context.record_chunks (version_id, record_id, model, extractor, page_no, chunk_no, start_char, end_char, embedding)
+SELECT
+  v.id,
+  r.id AS record_id,
+  c.model,
+  c.extractor,
+  c.page_no,
+  c.chunk_no,
+  c.start_char,
+  c.end_char,
+  c.embedding
+FROM (
+  SELECT
+    document_id AS record_id,
+    null::uuid AS file_id,
+    model,
+    0 AS extractor,
+    0 AS page_no,
+    chunk_no,
+    start_char,
+    end_char,
+    embedding::real[] AS embedding
+  FROM context.document_embeddings
+  UNION ALL
+  SELECT
+    f.entry_id,
+    f.id,
+    t.model,
+    t.extractor,
+    t.page_no,
+    t.chunk_no,
+    t.start_char,
+    t.end_char,
+    t.embedding::real[]
+  FROM context.target_embeddings t JOIN vault.file_versions f ON f.id = t.file_id
+  WHERE t.page_no > 0 OR f.description = ''
+) c
+JOIN context.records r ON r.id = c.record_id AND r.archived_at IS null AND 'no-embed' <> all(r.tags)
+JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS null AND v.id = coalesce(c.file_id, v.id)
+WHERE NOT r.sensitive OR CASE
+  WHEN EXISTS (SELECT FROM context.embedding_models)
+    THEN EXISTS (
+      SELECT FROM context.embedding_models m
+      WHERE m.model = c.model AND m.trusted_local
+    )
+  ELSE EXISTS (
+    SELECT FROM context.embedding_queue_state s
+    WHERE s.model = c.model AND s.protected
+  )
+END;
+
+-- 3.9 The new documents count for the person who pays for the old one. A file counts no more than before.
+INSERT INTO context.quota_objects (kind, object_id, user_id)
+SELECT
+  q.kind,
+  m.record_id,
+  q.user_id
+FROM moved m JOIN context.quota_objects q ON q.object_id = m.document_id AND q.kind = 'content_bytes';
+INSERT INTO context.quota_usage AS u (user_id, resource, used)
+SELECT
+  CASE WHEN NOT a.everybody THEN q.user_id END AS user_id,
+  x.resource,
+  sum(x.used)
+FROM moved m
+JOIN context.quota_objects q ON q.object_id = m.record_id AND q.kind = 'content_bytes'
+JOIN context.records r ON r.id = m.record_id
+JOIN context.record_texts t ON t.record_id = m.record_id
+JOIN (VALUES (true), (false)) a (everybody) ON a.everybody OR q.user_id IS NOT null
+CROSS JOIN
+  LATERAL (VALUES ('documents', 1), ('content_bytes', octet_length(r.title) + octet_length(t.body))) x (resource, used)
+GROUP BY 1, 2
+ON CONFLICT (user_id, resource) DO UPDATE SET used = u.used + excluded.used;
 
 -- 4. Every old row must have arrived. Then the old tables go.
 DO $$
 DECLARE missing text;
 BEGIN
   SELECT string_agg(what, ', ') INTO missing FROM (VALUES
-    ('documents and files', (SELECT count(*) FROM context.documents) + (SELECT count(*) FROM vault.entries WHERE kind = 'file'),
-      (SELECT count(*) FROM context.records)),
+    ('files', (SELECT count(*) FROM vault.entries WHERE kind = 'file'), (SELECT count(*) FROM context.records WHERE kind = 'file')),
     ('texts', (SELECT count(*) FROM context.records), (SELECT count(*) FROM context.record_texts)),
     ('current versions', (SELECT count(*) FROM context.records), (SELECT count(*) FROM context.record_versions WHERE replaced_at IS NULL)),
     ('versions of files', (SELECT count(*) FROM vault.file_versions), (SELECT count(*) FROM context.record_versions WHERE kind = 'file')),
-    ('secret fields', (SELECT count(*) FROM vault.field_versions), 0)
+    ('attachments', (SELECT count(*) FROM vault.entries WHERE kind = 'file'),
+      (SELECT count(*) FROM context.record_links WHERE relation = 'attachment'))
   ) x (what, old, new) WHERE old <> new;
   IF missing IS NOT NULL THEN
     RAISE EXCEPTION 'Rows would be lost: %. Nothing was changed.', missing USING ERRCODE = '55000';

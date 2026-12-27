@@ -3,8 +3,10 @@
 use std::ops::RangeInclusive;
 
 use anyhow::{Context as _, Result};
+use myctx_types::{DocumentUuid, EncryptedValue};
 use sha2::{Digest as _, Sha256};
 use sqlx::migrate::{Migration, Migrator};
+use sqlx::types::Uuid;
 use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection, PgExecutor, PgPool};
 
 /// Roles, extensions and owner of the database.
@@ -19,6 +21,27 @@ static RULES: Migrator = sqlx::migrate!("../sql/rules");
 const BASELINE: i64 = 20261227000001;
 /// The last migration before the baseline changed only rules, so the tables are the same without it.
 const LAST_BEFORE_BASELINE: RangeInclusive<i64> = 20261226000003..=20261226000004;
+
+/// Turns documents and files into records, and secret fields into documents.
+const RECORDS: i64 = 20270101000001;
+const LAST_BEFORE_RECORDS: i64 = 20261231000006;
+/// What the records need from the rules, which are not there during a migration.
+const FILL_RECORDS: &str = "
+    SELECT context.search_set_languages(languages) FROM context.search_settings;
+    SELECT context.enqueue_parents(ARRAY(SELECT id FROM context.records WHERE kind = 'file' OR sensitive));
+    ANALYZE context.records, context.record_texts, context.record_titles, context.record_keys, context.record_members,
+      context.record_circles, context.record_links, context.record_versions, context.record_pages, context.record_chunks,
+      context.agent_records, context.record_grants, context.audit_log";
+
+/// A secret field from before the records. Its value can be decrypted only with the document and the name.
+pub struct SecretField {
+    pub document: DocumentUuid,
+    pub name: String,
+    pub value: EncryptedValue,
+}
+
+/// Decrypts a field and returns the text that people see.
+pub type OpenField<'a> = dyn Fn(&SecretField) -> Result<String> + Send + Sync + 'a;
 
 /// Forward migrations only.
 pub fn up_migrations() -> impl Iterator<Item = &'static Migration> {
@@ -120,8 +143,10 @@ pub async fn check_access(db: impl PgExecutor<'_>) -> Result<()> {
 /// Bring the tables and rules to the version of this binary, or change nothing. Load the rules
 /// again if someone changed the rights.
 ///
+/// A database with secret fields needs `open_field` once, and refuses to upgrade without it.
+///
 /// This takes the connection because sqlx may still hold a lock on it after an error.
-pub async fn migrate(mut conn: PgConnection) -> Result<()> {
+pub async fn migrate(mut conn: PgConnection, open_field: Option<&OpenField<'_>>) -> Result<()> {
     let mut tx = conn.begin().await?;
     tx.execute("SELECT pg_advisory_xact_lock(hashtextextended('myctx.migrate', 0))")
         .await
@@ -140,6 +165,16 @@ pub async fn migrate(mut conn: PgConnection) -> Result<()> {
     // Rules use the tables, so they would block or run during a migration.
     if outdated && newest.is_some() {
         remove_rules(&mut tx).await?;
+    }
+    let makes_records = newest.is_none_or(|version| version < RECORDS);
+    if makes_records {
+        MIGRATOR
+            .run_to(LAST_BEFORE_RECORDS, &mut *tx)
+            .await
+            .context("failed to apply sqlx migrations")?;
+        if let Some(open_field) = open_field {
+            read_fields(&mut tx, open_field).await?;
+        }
     }
     MIGRATOR
         .run(&mut *tx)
@@ -166,8 +201,50 @@ pub async fn migrate(mut conn: PgConnection) -> Result<()> {
     tx.execute("SELECT context.enable_native_embeddings()")
         .await
         .context("failed to enable native embedding storage")?;
+    if makes_records {
+        tx.execute(FILL_RECORDS)
+            .await
+            .context("failed to make the search index")?;
+    }
     tx.commit().await?;
     conn.close().await?;
+    Ok(())
+}
+
+/// Put the text of every version of every field where the migration to records looks for it.
+async fn read_fields(conn: &mut PgConnection, open_field: &OpenField<'_>) -> Result<()> {
+    let rows: Vec<(Uuid, Uuid, String, String)> = sqlx::query_as(
+        "SELECT v.id, e.document_id, e.name, v.value::text
+         FROM vault.field_versions v JOIN vault.entries e ON e.id = v.entry_id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let (ids, texts): (Vec<Uuid>, Vec<String>) = rows
+        .into_iter()
+        .map(|(id, document, name, value)| {
+            let field = SecretField {
+                document: DocumentUuid::from_non_nil(document)?,
+                name,
+                value: value.parse()?,
+            };
+            let text = open_field(&field).with_context(|| {
+                format!("cannot read a secret field of the document {document}. Nothing was changed")
+            })?;
+            Ok((id, text))
+        })
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .unzip();
+    conn.execute(
+        "CREATE TEMP TABLE field_values (version_id uuid PRIMARY KEY, value text NOT NULL) ON COMMIT DROP",
+    )
+    .await?;
+    sqlx::query("INSERT INTO field_values SELECT * FROM unnest($1::uuid[], $2::text[])")
+        .bind(ids)
+        .bind(texts)
+        .execute(conn)
+        .await
+        .context("failed to keep the values of the secret fields for the upgrade")?;
     Ok(())
 }
 
