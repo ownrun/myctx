@@ -82,9 +82,6 @@ INSERT INTO allowed VALUES
   ('context.forget_agent(text)'),
   ('context.guard_embedding_publication()'),
   ('context.has_contents(uuid,text)'),
-  (
-    'context.keyword_window(text,text,text[],boolean,integer,integer,boolean,boolean,text,text,boolean,integer,boolean,text)' -- noqa: LT05
-  ),
   ('context.limit_new_agents(boolean)'),
   ('context.lock_embedding_claim(uuid,uuid,text)'),
   ('context.lock_embedding_page(uuid,uuid,integer,integer)'),
@@ -107,6 +104,9 @@ INSERT INTO allowed VALUES
   ('context.retire_imported_ocr()'),
   ('context.retire_record_access()'),
   ('context.revoke_my_sessions()'),
+  (
+    'context.search_records(text,text,text,text,text[],boolean,integer,text,integer,boolean,boolean,text,text,integer)' -- noqa: LT05
+  ),
   ('context.secret_reads(uuid,text)'),
   ('context.set_agent_access(text,bigint,boolean,text,text,uuid[],text[])'),
   ('context.set_record_key(uuid,text)'),
@@ -114,6 +114,7 @@ INSERT INTO allowed VALUES
   ('context.track_storage_quota()'),
   ('context.trg_circles_before_write()'),
   ('context.trg_record_texts_search_vocab()'),
+  ('context.trg_records_search_vocab()'),
   ('context.trg_records_source_key_guard()'),
   ('context.update_record_titles()'),
   ('context.upload_budget(boolean,uuid)'),

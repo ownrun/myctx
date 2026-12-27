@@ -1,4 +1,4 @@
--- Derived terms are searchable under document RLS, separate from tags and article history.
+-- Derived terms are searchable by everybody who can read the text, separate from tags and history.
 BEGIN;
 \ir ../../helpers/records.sql
 
@@ -21,7 +21,7 @@ BEGIN
 
   SELECT count(*) INTO audit_before FROM context.audit_log WHERE record_id = doc;
   PERFORM pg_temp.save(doc, p_aliases => ARRAY['braces', 'брекеты']);
-  IF NOT EXISTS (SELECT 1 FROM context.records
+  IF NOT EXISTS (SELECT 1 FROM context.records JOIN context.record_texts ON record_id = id
                  WHERE id = doc AND revision = 1 AND tags = ARRAY['benefits']
                    AND ts_filter(search_tsv, '{b}') @@ to_tsquery('simple', 'брекеты'))
      OR (SELECT count(*) FROM context.audit_log WHERE record_id = doc) <> audit_before

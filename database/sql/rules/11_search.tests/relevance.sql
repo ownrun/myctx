@@ -3,7 +3,6 @@
 -- the overall order, so all misses are reported together with what won.
 BEGIN;
 \ir ../../helpers/records.sql
-\ir ../../helpers/files.sql
 \ir ../../helpers/blob.sql
 SELECT context.search_set_languages(ARRAY['english', 'german']::regconfig[]);
 INSERT INTO context.users (username) VALUES ('relevance');
@@ -11,9 +10,7 @@ SELECT set_config('myctx.user_id', context.resolve_user_id('relevance')::text, t
 SET LOCAL ROLE myctx_user;
 SELECT set_config('myctx.scopes', 'console:full', true);
 
-INSERT INTO context.records (space, title, body, tags, search_aliases) SELECT
-  'relevance',
-  *
+SELECT context.add_record('document', 'relevance', title, body, p_tags => tags, p_aliases => search_aliases)
 FROM (
   VALUES
     (
@@ -79,23 +76,13 @@ FROM (
     ('Weekend ideas', 'Try the Café near the station and walk back along the river.', ARRAY['weekend'], '{}')
 ) v (title, body, tags, search_aliases);
 SELECT
-  pg_temp.file(
-    id,
-    'washing-machine-warranty.pdf',
-    'application/pdf',
-    pg_temp.blob('sample'),
-    p_description => 'Receipt for the kitchen appliance'
-  )
-FROM context.records
-WHERE title = 'Paper archive';
-INSERT INTO context.record_pages (version_id, checksum, extractor, page_no, body)
-SELECT
-  id,
-  checksum,
-  1,
-  2,
-  'The manufacturer repairs a broken drum motor free of charge for five years.'
-FROM pg_temp.files;
+  pg_temp.page(
+    context.add_record(
+      'file', 'relevance', 'washing-machine-warranty.pdf', 'Receipt for the kitchen appliance',
+      p_mime => 'application/pdf', p_checksum => pg_temp.blob('sample')
+    ),
+    2, 'The manufacturer repairs a broken drum motor free of charge for five years.'
+  );
 
 DO $$
 DECLARE
@@ -140,14 +127,14 @@ BEGIN
         ('phrase','"green card"','Green card'),
         ('exclusion','insurance -car -reminders','Home insurance'),
         ('exclusion','insurance -home -reminders','Car insurance'),
-        ('file name','washing machine warranty','Paper archive'),
-        ('file description','kitchen appliance','Paper archive'),
-        ('file text','broken drum motor','Paper archive')
+        ('file name','washing machine warranty','washing-machine-warranty.pdf'),
+        ('file description','kitchen appliance','washing-machine-warranty.pdf'),
+        ('file text','broken drum motor','washing-machine-warranty.pdf')
     ) c(kind,q,expected)
     LEFT JOIN LATERAL (
         SELECT string_agg(title,', ' ORDER BY n) AS won,min(title) FILTER (WHERE n=1) AS top
-        FROM context.search(c.q,p_limit=>3) WITH ORDINALITY s(id,space,title,snippet,tags,external_key,
-            starts_on,ends_on,version,updated_at,updated_by,score,match_type,n)
+        FROM context.search(c.q,p_limit=>3) WITH ORDINALITY s(id,kind,space,prefix,title,snippet,tags,external_key,
+            starts_on,ends_on,revision,updated_at,updated_by,score,match_type,n)
     ) r ON true
     -- Known miss. A common word in several titles beats a rare word in the
     -- text. When a ranking change fixes it, remove the exception.

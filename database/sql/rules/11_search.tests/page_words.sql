@@ -1,9 +1,8 @@
 -- Attachment pages match by words. Quoted phrases match as written.
 BEGIN;
 \ir ../../helpers/records.sql
-\ir ../../helpers/files.sql
 \ir ../../helpers/blob.sql
-\ir ../../helpers/search_targets.sql
+\ir ../../helpers/search_hits.sql
 SELECT context.search_set_languages('{}');
 INSERT INTO context.users (username) VALUES ('words_owner');
 CREATE TEMP TABLE expected (q text, wanted boolean);
@@ -23,29 +22,25 @@ BEGIN
   PERFORM set_config('myctx.actor','embedding-worker',true);
   PERFORM set_config('myctx.scopes','console:full',true);
   SET LOCAL ROLE myctx_user;
-  PERFORM context.add_record('document', 'words_owner', 'Holder');
-  SELECT pg_temp.file(id, 'scan.pdf', 'application/pdf', pg_temp.blob('sample')) INTO pdf
-    FROM context.records WHERE title='Holder';
-  INSERT INTO context.record_pages(version_id,checksum,extractor,page_no,body)
-    SELECT id,checksum,1,1,E'Annual rental\nagreement for the Café in Zürich. Total  amount due. Policy DEMO-1042. Invoices'
-    FROM pg_temp.files WHERE id=pdf;
-  IF EXISTS (SELECT FROM pg_temp.search_targets('invoice',true,1)) THEN
+  pdf := context.add_record('file', 'words_owner', 'scan.pdf', p_mime => 'application/pdf', p_checksum => pg_temp.blob('sample'));
+  PERFORM pg_temp.page(pdf, 1, E'Annual rental\nagreement for the Café in Zürich. Total  amount due. Policy DEMO-1042. Invoices');
+  IF EXISTS (SELECT FROM pg_temp.hits('invoice')) THEN
     RAISE EXCEPTION 'page matched a stem without a language';
   END IF;
   RESET ROLE;
 
   -- Changing languages updates pages without discarding their embeddings.
-  INSERT INTO context.target_embeddings
-    (record_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
-    SELECT record_id,'sample',id,filename,1,1,0,0,6,array_fill(0.5::real,ARRAY[1024]) FROM pg_temp.files WHERE id=pdf;
+  INSERT INTO context.record_chunks
+    (version_id,record_id,model,extractor,page_no,chunk_no,start_char,end_char,embedding)
+    VALUES (pg_temp.current_version(pdf),pdf,'compatible/v1/3/sample',1,1,0,0,6,ARRAY[1,0,0]::real[]);
   PERFORM context.search_set_languages(ARRAY['english']::regconfig[]);
-  IF NOT EXISTS (SELECT FROM context.target_embeddings WHERE file_id=pdf AND page_no=1) THEN
+  IF NOT EXISTS (SELECT FROM context.record_chunks WHERE record_id=pdf AND page_no=1) THEN
     RAISE EXCEPTION 'a language change discarded page embeddings';
   END IF;
   GRANT SELECT ON pg_temp.expected TO myctx_user;
   SET LOCAL ROLE myctx_user;
   SELECT string_agg(q,', ') INTO wrong FROM pg_temp.expected
-    WHERE wanted IS DISTINCT FROM EXISTS (SELECT FROM pg_temp.search_targets(q,true,1) WHERE file_id=pdf);
+    WHERE wanted IS DISTINCT FROM EXISTS (SELECT FROM pg_temp.hits(q) WHERE id=pdf AND page=1);
   IF wrong IS NOT NULL THEN RAISE EXCEPTION 'wrong page matches for: %',wrong; END IF;
 
   -- The excerpt keeps the original spelling and starts near the match,
@@ -81,16 +76,15 @@ BEGIN
     ('repo',repeat('filler ',30000)||'the repo is here','%the repo is here'),
     -- A match at the start of a part keeps the words before it.
     ('repo review',repeat('word ',1598)||'lead up to the repo '||repeat('filler ',100)||'review '||repeat('filler ',2000),'%lead up to the repo%');
-  INSERT INTO context.record_pages(version_id,checksum,extractor,page_no,body)
-    SELECT f.id,f.checksum,1,10+l.n,l.body FROM pg_temp.files f CROSS JOIN long_page l WHERE f.id=pdf;
+  PERFORM pg_temp.page(pdf,10+l.n,l.body) FROM long_page l;
   SELECT string_agg(l.n||': '||context.page_excerpt(p.body,l.q,p.sections),E'\n') INTO wrong
     FROM context.record_pages p JOIN long_page l ON p.page_no=10+l.n
-    WHERE p.version_id=pdf AND context.page_excerpt(p.body,l.q,p.sections) NOT LIKE l.wanted;
+    WHERE p.record_id=pdf AND context.page_excerpt(p.body,l.q,p.sections) NOT LIKE l.wanted;
   IF wrong IS NOT NULL THEN RAISE EXCEPTION 'long page excerpts missed: %',wrong; END IF;
 
   -- Only the chosen part is read. A match planted elsewhere stays unseen.
   IF (SELECT context.page_excerpt('repo review '||substr(body,13),'repo review',sections)
-      FROM context.record_pages WHERE version_id=pdf AND page_no=11) NOT LIKE '%one repo review here%' THEN
+      FROM context.record_pages WHERE record_id=pdf AND page_no=11) NOT LIKE '%one repo review here%' THEN
     RAISE EXCEPTION 'excerpt read more than the matching part';
   END IF;
   -- Short pages need no parts. New languages reach the parts too.
@@ -104,15 +98,15 @@ BEGIN
   PERFORM context.search_set_languages(ARRAY['english']::regconfig[]);
 
   -- New text replaces the parts.
-  UPDATE context.record_pages SET body=repeat('filler ',4000)||'fresh words' WHERE version_id=pdf AND page_no=11;
+  UPDATE context.record_pages SET body=repeat('filler ',4000)||'fresh words' WHERE record_id=pdf AND page_no=11;
   IF (SELECT context.page_excerpt(body,'fresh words',sections) FROM context.record_pages
-      WHERE version_id=pdf AND page_no=11) NOT LIKE '%fresh words' THEN
+      WHERE record_id=pdf AND page_no=11) NOT LIKE '%fresh words' THEN
     RAISE EXCEPTION 'changed page kept its old sections';
   END IF;
 
   -- New text makes the old embedding wrong.
-  UPDATE context.record_pages SET body='replacement' WHERE version_id=pdf;
-  IF EXISTS (SELECT FROM context.target_embeddings WHERE file_id=pdf AND page_no=1) THEN
+  UPDATE context.record_pages SET body='replacement' WHERE record_id=pdf;
+  IF EXISTS (SELECT FROM context.record_chunks WHERE record_id=pdf AND page_no=1) THEN
     RAISE EXCEPTION 'changed page kept its old embedding';
   END IF;
 

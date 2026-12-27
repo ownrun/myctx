@@ -204,7 +204,7 @@ BEGIN
   -- 2. myctx_mcp Firewall: ZERO USAGE on context + SELECT ONLY on mcp.users_ro
   -- ==========================================================================
   RESET ROLE;
-  IF pg_catalog.has_function_privilege('myctx_mcp', 'context.search(TEXT, TEXT, TEXT[], BOOLEAN, INTEGER)', 'EXECUTE') THEN
+  IF pg_catalog.has_function_privilege('myctx_mcp', 'context.search(TEXT, TEXT, TEXT[], BOOLEAN, INTEGER, TEXT, TEXT)', 'EXECUTE') THEN
     RAISE EXCEPTION 'FAIL: myctx_mcp has EXECUTE on context.search';
   END IF;
 

@@ -52,9 +52,8 @@ INSERT INTO open VALUES
   ('context.valid_tags(text[])'), ('context.whoami()'),
   -- These work on documents, or read files only through the tables above.
   ('context.embedding_work_record(uuid)'), ('context.find_record_by_key(text,text)'),
-  ('context.keyword_evidence(uuid,jsonb,text,integer)'),
-  ('context.keyword_window(text,text,text[],boolean,integer,integer,boolean,boolean,text,text,boolean,integer,boolean,text)'), -- noqa: LT05
-  ('context.search(text,text,text[],boolean,integer)'), ('context.set_record_key(uuid,text)'),
+  ('context.search_records(text,text,text,text,text[],boolean,integer,text,integer,boolean,boolean,text,text,integer)'), -- noqa: LT05
+  ('context.search(text,text,text[],boolean,integer,text,text)'), ('context.set_record_key(uuid,text)'),
   -- The server calls these with an identity or a claim of its own.
   ('context.assert_upload_publishable(uuid,text)'), ('context.lock_embedding_claim(uuid,uuid,text)'),
   ('context.lock_sync_source(uuid,timestamp with time zone,text,bigint,bigint)'), ('context.name_agent(text)'),
@@ -126,8 +125,7 @@ BEGIN
     ('context.my_grant(uuid)', format('SELECT context.my_grant(%L)', file)),
     ('context.my_current_versions()', format('SELECT v FROM context.my_current_versions() v WHERE v = %L', pg_temp.current_version(file))),
     ('context.embedding_search_records()', format('SELECT r::text FROM context.embedding_search_records() r WHERE r::text LIKE ''%%%s%%''', file)),
-    ('context.search_ordinary_files(uuid[])',
-      format('SELECT id FROM context.search_ordinary_files(ARRAY[%L::uuid])', pg_temp.current_version(file))),
+    ('context.page_match(uuid,integer,integer,text)', format('SELECT context.page_match(%L, 1, 1, ''tent'')', file)),
     ('context.add_blob(text,bigint,text)', format('SELECT ''added'' FROM context.add_blob(%L, 1, ''store:s/v1/x'')', sha)),
     ('context.has_contents(uuid,text)', format('SELECT context.has_contents(%L, %L)', doc, sha)),
     ('context.lock_embedding_page(uuid,uuid,integer,integer)',

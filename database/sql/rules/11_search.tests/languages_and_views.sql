@@ -44,8 +44,8 @@ BEGIN
   -- Untagged document + archived document
   PERFORM context.add_record('document', 's_family', 'Quick Scratchpad', 'Unlabeled reminder');
 
-  INSERT INTO context.records (space, title, body, archived_at)
-  VALUES ('s_family', 'Archived Secret Keyword XYZ987', 'Old archived text XYZ987', now());
+  v_doc_id := context.add_record('document', 's_family', 'Archived Secret Keyword XYZ987', 'Old archived text XYZ987');
+  UPDATE context.records SET archived_at = now() WHERE id = v_doc_id;
 
   -- 1. Title + FTS relevance: dedicated Widget doc must rank #1
   SELECT title, snippet INTO v_top_title, v_snippet
@@ -114,8 +114,9 @@ BEGIN
   END IF;
 
   PERFORM pg_temp.save(v_doc_id, p_body => 'Body 2');
-  SELECT count(*) INTO v_cnt FROM context.records WHERE id = v_doc_id AND version = 2 AND body = 'Body 2';
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: a changed body did not bump to v2'; END IF;
+  SELECT count(*) INTO v_cnt FROM context.records JOIN context.record_texts ON record_id = id
+  WHERE id = v_doc_id AND revision = 2 AND body = 'Body 2';
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: a changed body did not bump the revision'; END IF;
 
 END $$;
 

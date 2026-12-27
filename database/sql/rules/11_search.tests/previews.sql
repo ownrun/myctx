@@ -43,8 +43,7 @@ BEGIN
     SELECT ctid INTO STRICT tuple_id FROM context.preview_passages WHERE record_id=doc;
     IF m.starts[2] <> 1601 THEN RAISE EXCEPTION 'fixture lost phrase boundary'; END IF;
     FOREACH q IN ARRAY ARRAY['"repo review"','running','книга','cafe','wheelbarow','thunderstorm'] LOOP
-        SELECT c.terms INTO STRICT terms FROM (SELECT doc_id AS id,query_terms::tsquery AS terms FROM context.keyword_window(
-            q,NULL,NULL,false,100,NULL,true,false,NULL,NULL,false,1,false,'relevance')) c WHERE id=doc;
+        SELECT w.terms::tsquery INTO STRICT terms FROM context.search_records(q) w WHERE record_id=doc;
         expected := context.search_headline(original,terms,langs);
         SELECT snippet INTO STRICT actual FROM context.search(q) WHERE id=doc;
         IF actual IS DISTINCT FROM expected THEN
@@ -138,7 +137,7 @@ BEGIN
         '{"client_id":"app","issuer":"https://example.test","subject":"user"}',
         extract(epoch FROM now())::bigint+600);
     SET LOCAL myctx.scopes = 'console:full';
-    IF NOT context.set_agent_access(agent,0,true,true,ARRAY[doc],'{}') THEN
+    IF NOT context.set_agent_access(agent,0,true,'read','read',ARRAY[doc],'{}') THEN
         RAISE EXCEPTION 'agent setup failed';
     END IF;
     PERFORM set_config('myctx.agent_id',agent,true);
