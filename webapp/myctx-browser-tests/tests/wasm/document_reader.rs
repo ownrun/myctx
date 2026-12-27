@@ -305,6 +305,10 @@ async fn document_reader_owner_only_archive_confirms_with_reason() -> Result<()>
         .await?;
     let payloads_before = archive_payloads.lock().await.len();
     assert_eq!(payloads_before, 0);
+    page.get_by_text("This is not encrypted, also for sensitive documents.")
+        .wait_for()
+        .await?;
+    page.screenshots("reader-archive").await?;
     page.get_by_label("Audit reason (optional)")
         .fill("Replaced router")
         .await?;

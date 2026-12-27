@@ -10,6 +10,9 @@ use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal};
 
+/// The server reads other files again, but it cannot read scans.
+const LOST_TEXT: &str = "Text that Paperless recognized in a scan is deleted for good. It does not come back if you mark the file as not sensitive later.";
+
 /// The record that becomes sensitive, or ordinary if it is sensitive now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SensitiveChange {
@@ -94,9 +97,13 @@ pub(crate) fn SensitiveDialog(
                     danger: true,
                 }
             } else {
+                let lost = match record.kind {
+                    RecordKind::Document => String::new(),
+                    RecordKind::File => format!(" {LOST_TEXT}"),
+                };
                 ConfirmDialogSpec {
                     title: format!("Mark {} as sensitive?", record.title),
-                    body: "Assistants then have to ask you before they read it. People it is shared with can still open it. The database keeps the text encrypted, so nobody finds it by its text any more, only by its title and tags. Whoever runs this server can read it.".to_string(),
+                    body: format!("Assistants then have to ask you before they read it. People it is shared with can still open it. The database keeps the text encrypted, so nobody finds it by its text any more, only by its title and tags. Whoever runs this server can read it.{lost}"),
                     confirm_label: "Mark as sensitive".to_string(),
                     danger: false,
                 }
@@ -122,6 +129,9 @@ pub(crate) fn SensitiveDialog(
                             also=also
                             on_auth_err=on_auth_err
                         />
+                        <Show when=move || !was_sensitive && !also.with(Vec::is_empty)>
+                            <p class="hint" role="status">{LOST_TEXT}</p>
+                        </Show>
                     })}
                 </ConfirmModal>
             }

@@ -22,7 +22,7 @@ use crate::routes::{FlashMessage, LinkRelationPreset};
 use crate::ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, DocPickerOption, DocumentSearchPicker,
     DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError,
-    GenCounter, Icon, IconName, IconSize, LoadingBox, SectionHead, TimerSlot,
+    GenCounter, Icon, IconName, IconSize, LoadingBox, NotEncryptedHint, SectionHead, TimerSlot,
     format_relative_past_ts, format_ts_iso,
 };
 
@@ -499,12 +499,14 @@ pub fn RelationsPanel(
                                                 type="text"
                                                 placeholder="Note (optional)"
                                                 aria-label="Link note (optional)"
+                                                aria-describedby="link-note-hint"
                                                 maxlength="300"
                                                 class="link-note-input"
                                                 disabled=move || busy.get()
                                                 prop:value=move || note_input.get()
                                                 on:input=move |ev| set_note_input.set(event_target_value(&ev))
                                             />
+                                            <NotEncryptedHint id="link-note-hint" />
                                             <div class="link-form-actions">
                                                 <button
                                                     type="button"

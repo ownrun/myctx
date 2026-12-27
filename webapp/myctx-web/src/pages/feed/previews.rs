@@ -11,8 +11,9 @@ use crate::components::{PickedRecord, PrefixField, RecordPicker, parse_prefix};
 use crate::routes::{ConsoleRoute, FlashMessage, LinkRelationPreset};
 use crate::ui::{
     DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError,
-    FlushRadioRow, Icon, IconName, IconSize, MarkdownBodyView, QuietCheckbox, SectionHead,
-    format_bytes, format_email_date_ts, format_place, format_relative_past_ts, format_ts_iso,
+    FlushRadioRow, Icon, IconName, IconSize, MarkdownBodyView, NotEncryptedHint, QuietCheckbox,
+    SectionHead, format_bytes, format_email_date_ts, format_place, format_relative_past_ts,
+    format_ts_iso,
 };
 
 #[component]
@@ -122,11 +123,13 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                         type="text"
                                         class="link-note-input"
                                         aria-label="Link note"
+                                        aria-describedby="feed-link-note-hint"
                                         placeholder="Link note..."
                                         disabled=move || state.mutating.get()
                                         prop:value=move || state.link_note.get()
                                         on:input=move |ev| state.set_link_note.set(event_target_value(&ev))
                                     />
+                                    <NotEncryptedHint id="feed-link-note-hint" />
                                 </div>
                             </>
                         }

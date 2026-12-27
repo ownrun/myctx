@@ -282,6 +282,10 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
     page.get_by_role("option", Some(NameMatch::regex("Plumber Invoice")))
         .click()
         .await?;
+    page.get_by_text("This is not encrypted, also for sensitive documents.")
+        .wait_for()
+        .await?;
+    page.screenshots("link-form").await?;
     page.get_by_role("button", Some(NameMatch::exact("Link")))
         .click()
         .await?;
