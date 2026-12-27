@@ -265,16 +265,17 @@ each `/`.
 
 - **A record has one prefix or none.** For everything else there are tags.
 - **A prefix gives no access.** It sorts the records of one space. Someone who got a single record from
-  another space finds it under "Shared with me", without the prefix.
+  another space finds it under "Shared with me".
 - A prefix exists as long as a record has it.
 - **Each record has its own prefix**, and it is changed on that record, like its title. Nothing changes the
   prefix of several records at once.
-- Only people who belong to the space see the prefix. Otherwise `Medical` would tell Bob where the
-  record is that Mom shared with him. So it is in a small table with its own rule.
+- **Everybody who can see the record sees its prefix**, like its title. If Mom shares one blood test
+  from `Medical/Oncology`, Bob sees that name too. The console shows the prefix when she shares it.
+  People find only the prefixes of records they can see.
 - The console and the MCP tools suggest prefixes that exist, and `travel` finds `Travel`, so one
   prefix does not become two.
 - Moving a record to another space changes who can see it, and stays a separate action for owners. It
-  loses its prefix, unless they pick a new one.
+  keeps its prefix.
 - Search can be limited to a prefix and what is below it, and results show the prefix.
 
 ### 2.6 Versions, pages and chunks
@@ -341,11 +342,10 @@ rights needed to read them differ. The picture shows the important columns, not 
 ```mermaid
 erDiagram
     accTitle: Tables for records, sharing, versions, chunks and contents
-    accDescr: All documents and files are rows of the table records, which holds title, space, sensitivity, archive and trash. The prefix and the current text are in tables of their own. People, circles and links belong to a record. A record has versions. The version of a document holds its text, the version of a file points to stored contents. Pages and chunks belong to a version.
+    accDescr: All documents and files are rows of the table records, which holds title, space, sensitivity, archive and trash. The current text is in a table of its own. People, circles and links belong to a record. A record has versions. The version of a document holds its text, the version of a file points to stored contents. Pages and chunks belong to a version.
     records ||--o{ record_members : "shared with"
     records ||--o{ record_circles : "shared with"
     records ||--o{ record_links : "from and to"
-    records ||--o| record_prefixes : "place in the space"
     records ||--|| record_texts : "current text"
     records ||--|{ record_versions : "all versions"
     blobs |o--o{ record_versions : "contents of a file"
@@ -356,6 +356,7 @@ erDiagram
         text kind "document or file"
         text title "or file name"
         text space
+        text prefix "such as Travel/2026"
         text tags
         timestamp ends_on "for example expiry"
         boolean sensitive "assistants ask first"
@@ -363,10 +364,6 @@ erDiagram
         timestamp archived_at
         timestamp deleted_at "in the trash since"
         timestamp purge_at "gone from this day"
-    }
-    record_prefixes {
-        uuid record_id PK
-        text prefix "such as Travel/2026"
     }
     record_texts {
         uuid record_id PK
@@ -435,7 +432,7 @@ erDiagram
 | `records.title` | 300 characters for a document and 1024 for a file, as today |
 | `record_texts` | The text people see and search now. It is not in `records`, so finding a record never shows its text. For a document, the version keeps a copy, so versions never change |
 | `records.revision` | Finds two people who save at once, also when no version is made |
-| `record_prefixes` | Only for sorting, so nothing is decided by this name. A record that moves to another space loses its row |
+| `records.prefix` | The place in the space. Only for sorting, so nothing is decided by this name |
 | `record_versions.id` | One exact version. Pages and chunks point to it |
 | `replaced_at` | Empty for the current version. Only one version can be current |
 | `added_at` | When a person or circle got access. Versions replaced before that stay hidden |
@@ -450,7 +447,7 @@ Compared with today:
 | `records` | `documents` with a new name, and a row for each file |
 | `record_members`, `record_circles`, `record_links` | The tables of documents with a new name |
 | `record_versions` | `file_versions`, and a row for each version of a document. Earlier texts are in the change log today. The name of a file moves to `records` |
-| `record_texts`, `record_prefixes` | New. The current text is in `documents` today |
+| `record_texts` | New. The current text is in `documents` today |
 | `record_pages` | `file_pages` with a new name |
 | `record_chunks` | The two tables for vectors, `document_embeddings` and `target_embeddings`, in one |
 | `record_grants` | `secret_approvals`. A row is for a record and not for a version, and has a level and an end |
@@ -478,7 +475,7 @@ may be found and what may be read cannot be in one row.
 
 | Layer | Tables | An assistant gets a row if |
 | --- | --- | --- |
-| Find | `records` with its tags and links, and the search index of titles. `record_prefixes`, only for people who belong to the space | The person can see the record, and it is within the limits of the assistant |
+| Find | `records` with its prefix, tags and links, and the search index of titles | The person can see the record, and it is within the limits of the assistant |
 | Read | `record_texts`, `record_versions`, `record_pages`, `record_chunks`, `blobs`, and the search index of texts | It can find the record, **and** it may read this kind, the record is not sensitive, and the version was not replaced before the person got access |
 
 - The rules of the second layer ask the first one, so a mistake in a query cannot skip it.
@@ -564,6 +561,26 @@ The assistant asks for the level it needs. The person can give less.
   record ordinary.
 - Every edit of a text or of contents makes a version, so the person can go back.
 - An app that cannot be identified gets only 10 minutes, as it gets only single reads today.
+
+The question in the console says who asks, for what, and why in the words of the assistant:
+
+> **home-agent wants to read 2 records**
+>
+> The assistant says: "I need the passport number and the policy number for the visa application."
+>
+> - [x] Dad's passport
+> - [x] Travel insurance
+> - [ ] scan-front.pdf, attached to Dad's passport. Not asked for
+>
+> For how long: 10 minutes | **One day** | Until I end it
+>
+> **Allow 2 records** | Deny
+
+- Above the buttons, one sentence says what will happen: "home-agent can read 2 records until tomorrow,
+  14:20. This includes earlier versions and later changes."
+- The words of the assistant are marked as its own, because myctx cannot check them.
+- If it asks to edit, the person can choose **Only read** instead. If it asks to read, there is no
+  such choice. For a shared record, the question says with whom it is shared.
 
 **So that nobody is asked every minute:**
 
