@@ -30,7 +30,7 @@ jobs:
           shellcheck .github/release/*.sh examples/demo/run.sh examples/demo/preview/render.sh
 
       - name: Install Biome
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: biome
           fallback: none
@@ -107,7 +107,7 @@ jobs:
           toolchain: stable
 
       - name: Install cargo-machete and cargo-deny
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-machete@0.10.1, cargo-deny@0.22.3
 
