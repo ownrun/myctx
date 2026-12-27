@@ -1,55 +1,219 @@
 use leptos::prelude::*;
+use leptos::task::spawn_local;
 use myctx_types::RecordKind;
+use myctx_wire::content::{OverdueTrashView, TrashEntryView, TrashItemRequest};
 
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{Loaded, PageFrame};
+use crate::routes::FlashMessage;
 use crate::ui::{
-    EmptyState, Icon, IconName, IconSize, MascotScene, format_relative_future_ts, format_ts_iso,
+    ConfirmDialogSpec, ConfirmModal, EmptyState, Icon, IconName, IconSize, MascotScene,
+    format_person, format_place, format_relative_future_ts, format_relative_past_ts, format_ts_iso,
 };
 
-/// Deleted records and versions that the person can still restore.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Restore,
+    DeleteNow,
+}
+
+/// Deleted records and earlier versions that the person can still restore.
 #[component]
-pub fn TrashView(api: ConsoleApi, on_auth_err: Callback<ApiClientError>) -> impl IntoView {
+pub fn TrashView(
+    api: ConsoleApi,
+    /// Counts and prefixes change with a restored record.
+    on_changed: Callback<()>,
+    on_flash: Callback<FlashMessage>,
+    on_auth_err: Callback<ApiClientError>,
+) -> impl IntoView {
+    let api = StoredValue::new(api);
+    let reload = RwSignal::new(0u32);
+    let busy = RwSignal::new(false);
+    let confirming = RwSignal::new(Option::<TrashEntryView>::None);
+
+    let run = Callback::new(move |(action, entry): (Action, TrashEntryView)| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        let req = TrashItemRequest {
+            version_id: entry.version_id,
+        };
+        let call = api.with_value(|api| match action {
+            Action::Restore => api.restore_from_trash(entry.id, &req),
+            Action::DeleteNow => api.delete_now(entry.id, &req),
+        });
+        spawn_local(async move {
+            let res = call.await;
+            let _ = busy.try_set(false);
+            let _ = confirming.try_set(None);
+            match res {
+                Ok(_) => {
+                    let text = match (action, entry.version_id) {
+                        (Action::DeleteNow, _) => "Deleted for good.",
+                        (Action::Restore, Some(_)) => "Restored. It is in the history again.",
+                        (Action::Restore, None) => {
+                            "Restored. The people it was shared with can see it again."
+                        }
+                    };
+                    let _ = on_flash.try_run(FlashMessage::ok(text.to_string()));
+                    let _ = on_changed.try_run(());
+                }
+                Err(err) if err.requires_auth_redirect() => {
+                    let _ = on_auth_err.try_run(err);
+                }
+                Err(err) => {
+                    let _ = on_flash.try_run(FlashMessage::err(err.message));
+                }
+            }
+            // Also after an error: another tab may have restored or deleted it.
+            let _ = reload.try_update(|n| *n += 1);
+        });
+    });
+
     view! {
         <PageFrame title=Signal::stored("Trash".to_string())>
             <Loaded
-                load=move || api.trash()
+                load=move || {
+                    reload.track();
+                    api.with_value(ConsoleApi::trash)
+                }
                 on_auth_err=on_auth_err
-                show=|trash| {
-                    if trash.entries.is_empty() {
-                        return view! {
-                            <EmptyState scene=MascotScene::Empty title="The trash is empty" />
-                        }
-                        .into_any();
-                    }
+                show=move |trash| {
+                    let empty = trash.entries.is_empty();
                     view! {
-                        <div class="flush-list">
-                            {trash.entries.into_iter().map(|entry| {
-                                let icon = match entry.kind {
-                                    RecordKind::Document => IconName::FileText,
-                                    RecordKind::File => IconName::Paperclip,
-                                };
-                                view! {
-                                    <div class="flush-row">
-                                        <Icon name=icon size=IconSize::Sm />
-                                        <div class="row-main">
-                                            <span class="row-title">
-                                                {entry.title}
-                                                {entry.version.map(|n| format!(" \u{00B7} v{n}"))}
-                                            </span>
-                                            <span class="row-sub">{entry.space.into_inner()}</span>
-                                        </div>
-                                        <span class="row-sub" title=format_ts_iso(entry.purge_at)>
-                                            {format!("Deleted for good {}", format_relative_future_ts(entry.purge_at))}
-                                        </span>
-                                    </div>
-                                }
+                        <OverdueNote overdue=trash.overdue />
+                        {empty.then(|| view! {
+                            <EmptyState
+                                scene=MascotScene::Empty
+                                title="The trash is empty"
+                                description="What you delete stays here for some days, and you can restore it."
+                            />
+                        })}
+                        {(!empty).then(|| view! {
+                            <p class="hint">"Only owners see this. You can restore each one until its days are over."</p>
+                        })}
+                        <ul class="flush-list record-rows" aria-label="Deleted records">
+                            {trash.entries.into_iter().map(|entry| view! {
+                                <TrashRow entry busy run confirming />
                             }).collect_view()}
-                        </div>
+                        </ul>
                     }
-                    .into_any()
                 }
             />
+            {move || confirming.get().map(|entry| {
+                let what = trash_title(&entry);
+                view! {
+                    <ConfirmModal
+                        spec=ConfirmDialogSpec {
+                            title: format!("Delete \"{what}\" for good?"),
+                            body: "Nobody can open or restore it afterwards. Backups keep a copy until they expire, and people or agents may have copied it. A password that leaked must still be changed.".to_string(),
+                            confirm_label: "Delete now".to_string(),
+                            danger: true,
+                        }
+                        busy=busy.into()
+                        on_confirm=Callback::new(move |()| run.run((Action::DeleteNow, entry.clone())))
+                        on_cancel=Callback::new(move |()| confirming.set(None))
+                    />
+                }
+            })}
         </PageFrame>
+    }
+}
+
+fn trash_title(entry: &TrashEntryView) -> String {
+    match entry.version {
+        Some(version) => format!("{} (version {version})", entry.title),
+        None => entry.title.clone(),
+    }
+}
+
+/// The clean-up runs once a day, so what is overdue means that it does not run. Never names a record.
+#[component]
+fn OverdueNote(overdue: OverdueTrashView) -> impl IntoView {
+    let count = |n: i64, one: &str, many: &str| {
+        (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
+    };
+    let parts: Vec<String> = [
+        count(overdue.records, "record", "records"),
+        count(overdue.versions, "earlier version", "earlier versions"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let total = overdue.records + overdue.versions;
+    (total > 0).then(|| {
+        let since = overdue
+            .since
+            .map(|ts| format!(" since {}", format_relative_past_ts(ts)))
+            .unwrap_or_default();
+        view! {
+            <p class="flash" role="note">
+                {format!(
+                    "{} waiting to be removed from the server{since}. Nobody can open {} any more. If this stays for more than a day, ask your administrator to run the clean-up (myctx gc).",
+                    parts.join(" and "),
+                    if total == 1 { "it" } else { "them" },
+                )}
+            </p>
+        }
+    })
+}
+
+#[component]
+fn TrashRow(
+    entry: TrashEntryView,
+    busy: RwSignal<bool>,
+    run: Callback<(Action, TrashEntryView)>,
+    confirming: RwSignal<Option<TrashEntryView>>,
+) -> impl IntoView {
+    let title = trash_title(&entry);
+    let (icon, kind) = match entry.kind {
+        RecordKind::Document => (IconName::FileText, "Document"),
+        RecordKind::File => (IconName::Paperclip, "File"),
+    };
+    let deleted = entry.deleted_at.map(|at| {
+        format!(
+            " \u{00B7} Deleted {} by {}",
+            format_relative_past_ts(at),
+            format_person(&entry.deleted_by)
+        )
+    });
+    let place = format_place(&entry.space, &entry.prefix);
+    let gone = format_relative_future_ts(entry.purge_at);
+    let gone_iso = format_ts_iso(entry.purge_at);
+    let restore_label = format!("Restore {title}");
+    let delete_label = format!("Delete {title} now");
+    let entry = StoredValue::new(entry);
+    view! {
+        <li class="flush-row record-row">
+            <span role="img" aria-label=kind title=kind>
+                <Icon name=icon size=IconSize::Sm />
+            </span>
+            <div class="row-main">
+                <span class="row-title mono-wrap">{title}</span>
+                <span class="row-sub">{place}{deleted}</span>
+                <span class="row-sub" title=gone_iso>{format!("Gone for good {gone}")}</span>
+            </div>
+            <div class="record-row-actions">
+                <button
+                    type="button"
+                    class="btn btn-sm"
+                    aria-label=restore_label
+                    disabled=move || busy.get()
+                    on:click=move |_| run.run((Action::Restore, entry.get_value()))
+                >
+                    "Restore"
+                </button>
+                <button
+                    type="button"
+                    class="btn btn-sm btn-danger"
+                    aria-label=delete_label
+                    disabled=move || busy.get()
+                    on:click=move |_| confirming.set(Some(entry.get_value()))
+                >
+                    "Delete now"
+                </button>
+            </div>
+        </li>
     }
 }
