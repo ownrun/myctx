@@ -4,8 +4,7 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_types::{
-    DocumentUuid, ExternalKey, ImapFolder, ImapUidValidity, SourceName, SourceUuid, SpaceName,
-    UserId,
+    ExternalKey, ImapFolder, ImapUidValidity, RecordUuid, SourceName, SourceUuid, SpaceName, UserId,
 };
 
 use super::types::EmailFeedSourceStatus;
@@ -35,7 +34,7 @@ pub struct FeedCacheKey {
 
 #[derive(Debug, Clone)]
 pub struct ExistingDocumentInfo {
-    pub id: DocumentUuid,
+    pub id: RecordUuid,
     pub space: SpaceName,
     pub archived: bool,
     pub covered_keys: HashSet<String>,

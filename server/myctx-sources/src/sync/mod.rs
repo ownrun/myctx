@@ -20,7 +20,7 @@ use myctx_config::Config;
 use myctx_core::db::{DbPools, TxContext, TxMode};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
-use myctx_types::{BoxFuture, DocumentUuid, EffectiveScopes, SourceUuid, UserId};
+use myctx_types::{BoxFuture, EffectiveScopes, RecordUuid, SourceUuid, UserId};
 use tokio::sync::Notify;
 pub use types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
@@ -278,7 +278,7 @@ impl SourceSyncEngine {
     async fn upsert_document_link_if_requested(
         &self,
         auth: &AuthUser,
-        document_id: DocumentUuid,
+        document_id: RecordUuid,
         link: Option<ImportLink>,
         reason: String,
     ) -> Result<bool, AppError> {

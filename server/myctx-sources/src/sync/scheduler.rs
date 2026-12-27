@@ -3,13 +3,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff_sqlx::ToSqlx;
-use myctx_core::RowEntityUuid;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_types::{
-    AuthScope, DocumentUuid, EffectiveScopes, ExternalKey, ImapFolder, SourceUuid, UserId, Username,
+    AuthScope, EffectiveScopes, ExternalKey, ImapFolder, RecordUuid, SourceUuid, UserId, Username,
 };
 use tokio::sync::watch;
+use sqlx::types::Uuid;
 
 use super::import::{
     StagedAttachment, can_add_files_in_tx, insert_staged_attachments_in_tx,
@@ -611,7 +611,7 @@ impl SourceSyncEngine {
     /// - Read-only preflight checks whether `(space, external_key)` already exists (active or
     ///   soft-archived) and verifies `vault` schema privilege BEFORE writing any blobs to `blob_dir`.
     /// - Blobs are fsynced to `blob_dir` before opening the write transaction.
-    /// - `context.documents` + all `vault.file_versions` rows commit together in ONE transaction (closing both
+    /// - `context.records` + all `context.record_versions` rows commit together in ONE transaction (closing both
     ///   spoofed `Message-ID` attachment poisoning AND mid-sync crash attachment loss).
     async fn upsert_email_document(
         &self,
@@ -642,7 +642,7 @@ impl SourceSyncEngine {
                     let exists: bool = sqlx::query_scalar(
                         "SELECT EXISTS (
                            SELECT 1
-                           FROM context.documents
+                           FROM context.records
                            WHERE space = $1 AND external_key = $2
                          )",
                     )
@@ -771,7 +771,7 @@ async fn insert_email_and_attachments_in_tx(
     let archived_exists: bool = sqlx::query_scalar(
         "SELECT EXISTS (
            SELECT 1
-           FROM context.documents
+           FROM context.records
            WHERE space = $1 AND external_key = $2 AND archived_at IS NOT NULL
          )",
     )
@@ -787,13 +787,8 @@ async fn insert_email_and_attachments_in_tx(
         });
     }
 
-    let inserted_row = sqlx::query(
-        "INSERT INTO context.documents (space, title, body, tags, starts_on, external_key)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         ON CONFLICT (space, external_key)
-           WHERE external_key IS NOT NULL AND archived_at IS NULL
-         DO NOTHING
-         RETURNING id",
+    let inserted: Option<Uuid> = sqlx::query_scalar(
+        "SELECT context.add_record('document', $1, $2, $3, $4, p_starts => $5, p_key => $6)",
     )
     .bind(&payload.target_space)
     .bind(&payload.title)
@@ -801,24 +796,24 @@ async fn insert_email_and_attachments_in_tx(
     .bind(&payload.tags)
     .bind(payload.starts_on.map(ToSqlx::to_sqlx))
     .bind(payload.external_key.as_str())
-    .fetch_optional(&mut **tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
 
-    let Some(row) = inserted_row else {
+    let Some(document) = inserted else {
         // Concurrent sync already inserted this `(space, external_key)`; skip attachments.
         return Ok(UpsertEmailResult {
             inserted: false,
             attached_files: 0,
         });
     };
-    let document_id: DocumentUuid = row.entity_uuid("id")?;
-    let attached_files =
-        insert_staged_attachments_in_tx(tx, document_id, payload.attachments).await?;
+    let document_id =
+        RecordUuid::try_from(document).map_err(|err| AppError::Internal(err.into()))?;
+    let files = insert_staged_attachments_in_tx(tx, document_id, payload.attachments).await?;
 
     Ok(UpsertEmailResult {
         inserted: true,
-        attached_files,
+        attached_files: u32::try_from(files.len()).unwrap_or(u32::MAX),
     })
 }
 

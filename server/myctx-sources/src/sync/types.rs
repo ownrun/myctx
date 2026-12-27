@@ -5,9 +5,9 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_core::error::AppError;
 use myctx_types::{
-    AuditReason, DocumentTitle, DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity,
-    LinkRelation, MAX_THREAD_IMPORT_MESSAGES, PaperlessDocId, ShortDescription, SourceName,
-    SourceUuid, SpaceName, UserId, Username,
+    AuditReason, DocumentTitle, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
+    MAX_THREAD_IMPORT_MESSAGES, PaperlessDocId, RecordPrefix, RecordUuid, ShortDescription,
+    SourceName, SourceUuid, SpaceName, UserId, Username,
 };
 pub use myctx_types::{EmailImportStatus, ImportEmailStatus};
 use serde::{Serialize, Serializer};
@@ -69,7 +69,7 @@ pub struct EmailThreadMember {
     pub has_attachments: bool,
     pub external_key: Option<ExternalKey>,
     pub import_status: EmailImportStatus,
-    pub existing_document_id: Option<DocumentUuid>,
+    pub existing_document_id: Option<RecordUuid>,
     pub existing_space: Option<SpaceName>,
     pub matched: bool,
 }
@@ -88,7 +88,7 @@ pub struct SearchEmailHit {
     pub has_attachments: bool,
     pub external_key: Option<ExternalKey>,
     pub import_status: EmailImportStatus,
-    pub existing_document_id: Option<DocumentUuid>,
+    pub existing_document_id: Option<RecordUuid>,
     pub existing_space: Option<SpaceName>,
     pub thread_id: Option<String>,
     pub thread_count: usize,
@@ -229,7 +229,7 @@ pub struct EmailFeedHit {
     pub has_attachments: bool,
     pub external_key: Option<ExternalKey>,
     pub import_status: EmailImportStatus,
-    pub existing_document_id: Option<DocumentUuid>,
+    pub existing_document_id: Option<RecordUuid>,
     pub existing_space: Option<SpaceName>,
     pub doc_id: Option<PaperlessDocId>,
     pub correspondent: Option<String>,
@@ -285,7 +285,7 @@ pub struct GetEmailOutcome {
     pub message_id: Option<String>,
     pub external_key: ExternalKey,
     pub import_status: EmailImportStatus,
-    pub existing_document_id: Option<DocumentUuid>,
+    pub existing_document_id: Option<RecordUuid>,
     pub existing_space: Option<SpaceName>,
     pub body: String,
     pub body_total_chars: usize,
@@ -296,14 +296,14 @@ pub struct GetEmailOutcome {
 /// A link created alongside an imported document.
 #[derive(Debug, Clone)]
 pub struct ImportLink {
-    pub to_id: DocumentUuid,
+    pub to_id: RecordUuid,
     pub relation: LinkRelation,
     pub note: ShortDescription,
 }
 
 impl ImportLink {
     pub fn from_parts(
-        to_id: Option<DocumentUuid>,
+        to_id: Option<RecordUuid>,
         relation: Option<LinkRelation>,
         note: Option<ShortDescription>,
     ) -> Result<Option<Self>, AppError> {
@@ -329,7 +329,7 @@ impl ImportLink {
     }
 
     pub fn parse(
-        to_id: Option<DocumentUuid>,
+        to_id: Option<RecordUuid>,
         relation: Option<&str>,
         note: Option<&str>,
     ) -> Result<Option<Self>, AppError> {
@@ -356,6 +356,8 @@ impl ImportLink {
 pub struct ImportOptions {
     /// Defaults to the user's personal space.
     pub space: Option<SpaceName>,
+    /// Of the document and its files.
+    pub prefix: RecordPrefix,
     /// Optional override for the source title.
     pub title: Option<DocumentTitle>,
     pub tags: Vec<String>,
@@ -369,7 +371,7 @@ pub struct ImportEmailRequest {
     pub source_id: SourceUuid,
     pub message: ImapMessageFetchRef,
     pub options: ImportOptions,
-    /// Whether to save safe PDF/image attachments into `vault.file_versions` (defaults to `true` if `None`).
+    /// Whether to save safe PDF/image attachments into `context.record_versions` (defaults to `true` if `None`).
     pub save_attachments: Option<bool>,
     /// Optional 0-based attachment indices (matching `GetEmailOutcome.attachments`) to import selectively.
     /// When `Some`, imports only the attachments at those indices (`Some(vec![])` imports none);
@@ -381,11 +383,12 @@ pub struct ImportEmailRequest {
 #[derive(Debug, Clone)]
 pub struct ImportEmailOutcome {
     pub outcome: ImportEmailStatus,
-    pub document_id: DocumentUuid,
+    pub document_id: RecordUuid,
     pub space: SpaceName,
     pub title: String,
     pub external_key: ExternalKey,
-    pub attachments_saved: u32,
+    /// The attachments that this import saved.
+    pub file_ids: Vec<RecordUuid>,
     pub link_added: bool,
 }
 
@@ -456,7 +459,7 @@ pub struct ImportEmailThreadRequest {
     pub source_id: SourceUuid,
     pub messages: ThreadMessages,
     pub options: ImportOptions,
-    /// Whether to save safe PDF/image attachments into `vault.file_versions` (defaults to `true` if `None`).
+    /// Whether to save safe PDF/image attachments into `context.record_versions` (defaults to `true` if `None`).
     pub save_attachments: Option<bool>,
 }
 
@@ -464,11 +467,12 @@ pub struct ImportEmailThreadRequest {
 #[derive(Debug, Clone)]
 pub struct ImportEmailThreadOutcome {
     pub outcome: ImportEmailStatus,
-    pub document_id: DocumentUuid,
+    pub document_id: RecordUuid,
     pub space: SpaceName,
     pub title: String,
     pub external_key: ExternalKey,
-    pub attachments_saved: u32,
+    /// The attachments that this import saved.
+    pub file_ids: Vec<RecordUuid>,
     pub link_added: bool,
     pub messages_imported: usize,
 }
@@ -490,7 +494,7 @@ pub struct PaperlessPreviewOutcome {
     pub external_uri: String,
     pub default_save_pdf: bool,
     pub import_status: EmailImportStatus,
-    pub existing_document_id: Option<DocumentUuid>,
+    pub existing_document_id: Option<RecordUuid>,
     pub existing_space: Option<SpaceName>,
     pub content: String,
     pub content_total_chars: usize,
@@ -510,20 +514,21 @@ pub struct ImportPaperlessRequest {
 #[derive(Debug, Clone)]
 pub struct ImportPaperlessOutcome {
     pub outcome: ImportEmailStatus,
-    pub document_id: DocumentUuid,
+    pub document_id: RecordUuid,
     pub space: SpaceName,
     pub title: String,
     pub external_key: ExternalKey,
     pub external_uri: String,
     pub pdf_saved: bool,
-    pub attachments_saved: u32,
+    /// The attachments that this import saved.
+    pub file_ids: Vec<RecordUuid>,
     pub link_added: bool,
 }
 
 /// Summary of one recently imported email returned by `query_source_import_stats`.
 #[derive(Debug, Clone, Serialize)]
 pub struct SourceImportedEmailSummary {
-    pub id: DocumentUuid,
+    pub id: RecordUuid,
     pub title: String,
     pub space: SpaceName,
     pub updated_at: Timestamp,

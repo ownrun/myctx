@@ -8,7 +8,7 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_core::{RowEntityUuid as _, RowValidated as _};
 use myctx_types::{
-    AuthScope, DocumentUuid, ExternalKey, ImapFolder, ImapUidValidity, SourceName, SourceUuid,
+    AuthScope, ExternalKey, ImapFolder, ImapUidValidity, RecordUuid, SourceName, SourceUuid,
     SpaceName, UserId,
 };
 use sqlx::Row;
@@ -113,7 +113,7 @@ enum FeedSourceSelection {
     Sources(Vec<SourceRecord>),
 }
 
-/// Batch-lookup caller-visible `context.documents` (1 `with_user_tx`) and per-user
+/// Batch-lookup caller-visible `context.records` (1 `with_user_tx`) and per-user
 /// `ingest.email_triage` (1 indexed query) for status annotation.
 pub async fn resolve_email_statuses(
     engine: &SourceSyncEngine,
@@ -134,14 +134,14 @@ pub async fn resolve_email_statuses(
                     // (context.trg_documents_source_key_guard).
                     let rows = sqlx::query(
                         "SELECT
-                           id,
-                           space,
-                           external_key,
-                           (archived_at IS NOT NULL) AS archived,
-                           CASE WHEN external_key LIKE 'thread:%' THEN left(body, 4096) ELSE NULL END AS thread_header
-                         FROM context.documents
-                         WHERE external_key = ANY($1)
-                         ORDER BY archived_at NULLS FIRST, updated_at DESC",
+                           r.id,
+                           r.space,
+                           r.external_key,
+                           (r.archived_at IS NOT NULL) AS archived,
+                           CASE WHEN r.external_key LIKE 'thread:%' THEN left(t.body, 4096) ELSE NULL END AS thread_header
+                         FROM context.records r LEFT JOIN context.record_texts t ON t.record_id = r.id
+                         WHERE r.external_key = ANY($1)
+                         ORDER BY r.archived_at NULLS FIRST, r.updated_at DESC",
                     )
                     .bind(&keys_for_tx)
                     .fetch_all(&mut **tx)
@@ -243,7 +243,7 @@ impl SourceSyncEngine {
     ///
     /// - Caches **raw headers/summaries only** in a bounded, tenant-isolated 45s TTL cache
     ///   (skipped on partial source failure; bypassed when `req.refresh == true`).
-    /// - Always runs fresh batch annotation from Postgres (`context.documents` + `ingest.email_triage`)
+    /// - Always runs fresh batch annotation from Postgres (`context.records` + `ingest.email_triage`)
     ///   on every call (cache hit or miss) so imports, archives, and dismiss/undismiss
     ///   are reflected with zero staleness.
     /// - Performs ZERO database writes.
@@ -658,7 +658,7 @@ impl SourceSyncEngine {
     }
 
     /// Read-only on-demand IMAP search (`EXAMINE` + `BODY.PEEK[HEADER]`), cross-referenced against
-    /// caller-visible `context.documents` and per-user `ingest.email_triage` to annotate each hit with
+    /// caller-visible `context.records` and per-user `ingest.email_triage` to annotate each hit with
     /// `new` / `imported` / `archived` / `dismissed`.
     pub async fn search_source_emails(
         &self,
@@ -839,12 +839,12 @@ pub fn resolve_search_folder(
 }
 
 /// Classify email import status with strict precedence:
-/// `context.documents` active -> `Imported` > archived -> `Archived` > `ingest.email_triage` -> `Dismissed` > `New`.
+/// `context.records` active -> `Imported` > archived -> `Archived` > `ingest.email_triage` -> `Dismissed` > `New`.
 pub fn classify_email_status(
     ext_key: Option<&str>,
     existing_map: &HashMap<String, ExistingDocumentInfo>,
     dismissed_set: &HashSet<String>,
-) -> (EmailImportStatus, Option<DocumentUuid>, Option<SpaceName>) {
+) -> (EmailImportStatus, Option<RecordUuid>, Option<SpaceName>) {
     let Some(key) = ext_key else {
         return (EmailImportStatus::New, None, None);
     };
@@ -1150,14 +1150,14 @@ pub fn group_email_threads(hits: Vec<RawFeedHit>, query: Option<&str>) -> Vec<Ra
 
 struct AnnotatedThread {
     import_status: EmailImportStatus,
-    existing_document_id: Option<DocumentUuid>,
+    existing_document_id: Option<RecordUuid>,
     existing_space: Option<SpaceName>,
     members: Vec<EmailThreadMember>,
 }
 
 /// Annotate every member of a thread and compute thread-aware aggregate `import_status`:
 /// - `New` if any member is `New` (new replies bubble back to `New`!),
-/// - else `Imported` if any member is `Imported` (or the thread's `thread_id` exists active in `context.documents`),
+/// - else `Imported` if any member is `Imported` (or the thread's `thread_id` exists active in `context.records`),
 /// - else `Dismissed` if all members are `Dismissed`,
 /// - else `Archived`.
 fn annotate_thread_members(
