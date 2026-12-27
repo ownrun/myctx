@@ -501,6 +501,8 @@ SELECT
   since,
   least(lead(since) OVER (PARTITION BY entry_id ORDER BY revision), archived_at) AS until
 FROM began;
+CREATE INDEX ON spans (document_id);
+ANALYZE spans;
 
 -- Each moment at which a field began or ended is one version.
 CREATE TEMP TABLE field_texts ON COMMIT DROP AS
@@ -1088,7 +1090,7 @@ JOIN context.record_texts t ON t.record_id = m.record_id
 JOIN (VALUES (true), (false)) a (everybody) ON a.everybody OR q.user_id IS NOT null
 CROSS JOIN
   LATERAL (VALUES ('documents', 1), ('content_bytes', octet_length(r.title) + octet_length(t.body))) x (resource, used)
-GROUP BY 1, 2
+GROUP BY CASE WHEN NOT a.everybody THEN q.user_id END, x.resource
 ON CONFLICT (user_id, resource) DO UPDATE SET used = u.used + excluded.used;
 
 -- 4. Every old row must have arrived. Then the old tables go.
