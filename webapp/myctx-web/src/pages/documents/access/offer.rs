@@ -3,7 +3,9 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{AclRole, CircleAccess, CircleName, RecordKind, RecordUuid, Username};
+use myctx_types::{
+    AclRole, CircleAccess, CircleName, MAX_BULK_ARCHIVE_IDS, RecordKind, RecordUuid, Username,
+};
 use myctx_wire::content::{
     AttachedRecordView, CannotSee, RecordRef, ShareRecordsRequest, UnshareRecordsRequest,
     UnsharedFileView,
@@ -168,7 +170,11 @@ pub(crate) fn SharingOfferDialog(
             .enumerate()
             .filter(|(number, _)| chosen.contains(number))
             .for_each(|(_, (_, id, with))| {
-                match requests.iter_mut().find(|(known, _)| *known == with) {
+                // The server takes this many in one request.
+                match requests
+                    .iter_mut()
+                    .find(|(known, ids)| *known == with && ids.len() < MAX_BULK_ARCHIVE_IDS)
+                {
                     Some((_, ids)) => ids.push(id),
                     None => requests.push((with, vec![id])),
                 }

@@ -516,3 +516,49 @@ async fn moving_a_document_takes_only_the_ticked_files() -> Result<()> {
     assert_eq!(sent[0]["confirm_share_sensitive"], true);
     page.close().await
 }
+
+/// The server takes at most 100 records in one request.
+#[tokio::test]
+async fn all_files_of_a_document_with_many_files_can_be_shared() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc = insurance()?;
+    open_access(&env, &page, &doc).await?;
+    let many: Vec<_> = (0..101)
+        .map(|number| record_ref(RecordUuid::now_v7(), format!("scan-{number}.pdf")))
+        .collect();
+    page.record_json(
+        format!("**/api/content/records/{DOC}/members"),
+        "POST",
+        shared_with(&doc, many.clone()),
+    )
+    .await?;
+    let shared = page
+        .record_json(
+            "**/api/content/records/access",
+            "POST",
+            OkResponse { ok: true },
+        )
+        .await?;
+    add_bob(&page).await?;
+    let offer = page.get_by_role(
+        "dialog",
+        Some(NameMatch::exact("Share its files with bob too?")),
+    );
+    offer
+        .get_by_role("button", Some(NameMatch::exact("All or none")))
+        .click()
+        .await?;
+    offer
+        .get_by_role("button", Some(NameMatch::exact("Share")))
+        .click()
+        .await?;
+    offer.wait_for_detached().await?;
+    let sent = shared.lock().await.clone();
+    let ids: Vec<_> = many.iter().map(|file| file.id).collect();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["ids"], json!(ids[..100]));
+    assert_eq!(sent[1]["ids"], json!(ids[100..]));
+    assert_eq!(sent[1]["member"], "bob");
+    page.close().await
+}
