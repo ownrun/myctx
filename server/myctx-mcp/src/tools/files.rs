@@ -44,8 +44,8 @@ pub async fn search_files(
         input.attached == Some(false) && input.document_id.is_some(),
         "`attached: false` finds files on no document, so omit `document_id`.",
     )?;
-    if input.attached.is_some() {
-        // Without it no document is visible, so every file would look loose.
+    if input.attached.is_some() || input.document_id.is_some() {
+        // Without it no document is visible, so every file would look loose and no document would have files.
         require_scopes(auth, &[AuthScope::ContextRead])?;
     }
     let search = FileSearch::new(

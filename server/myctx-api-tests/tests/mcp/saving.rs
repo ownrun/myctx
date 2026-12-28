@@ -44,8 +44,22 @@ async fn share(alice: &WebClient<'_>, id: RecordUuid, person: &str, role: &str) 
     Ok(())
 }
 
+/// The tables with a row that holds this word in a readable form, also as bytes.
+async fn tables_with(env: &TestServer, word: &str) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT tablename::text FROM pg_tables WHERE schemaname IN ('context', 'mcp', 'ingest')
+           AND query_to_xml(format('SELECT 1 AS hit FROM %I.%I t WHERE t::text ILIKE ANY (ARRAY[%L, %L]) LIMIT 1',
+             schemaname, tablename, '%' || $1 || '%', '%' || encode(convert_to($1, 'UTF8'), 'hex') || '%'),
+             false, true, '')::text LIKE '%<hit>%'
+         ORDER BY 1",
+    )
+    .bind(word)
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?)
+}
+
 /// What an assistant may do without asking with documents and files.
-async fn set_levels(alice: &WebClient<'_>, documents: &str, files: &str) -> Result<()> {
+pub async fn set_levels(alice: &WebClient<'_>, documents: &str, files: &str) -> Result<()> {
     let agent = alice.get_json("/api/agents").await?;
     let path = format!("/api/agents/{}", json_str(&agent[0], "id")?);
     let revision = &alice.get_json(&path).await?["revision"];
@@ -263,10 +277,12 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     env.tool_err(&jwt, "save_record", secret, "APPROVAL_REQUIRED")
         .await?;
     let upload = json!({
-        "filename": "codes.txt", "content_text": "4826", "sensitive": true, "reason": "test"
+        "filename": "codes.txt", "content_text": "snapdragon", "description": "About the snapdragon",
+        "sensitive": true, "reason": "test"
     });
     let codes = env.tool_ok(&jwt, "upload_file", upload).await?;
     assert_eq!(codes["sensitive"], true, "{codes}");
+    assert_eq!(tables_with(env, "snapdragon").await?, [""; 0]);
 
     // In a circle, naming the circle again changes nothing. Less access than the space gives is a choice of the person.
     let mut shared = json!({
@@ -283,8 +299,9 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     );
 
     // One that is there already, with an ordinary file.
-    let note =
-        json!({ "title": "Router", "body": "admin", "external_key": "router", "reason": "test" });
+    let note = json!({
+        "title": "Router", "body": "Password marigold", "external_key": "router", "reason": "test"
+    });
     let saved = env.tool_ok(&jwt, "save_record", note.clone()).await?;
     let document: RecordUuid = json_str(&saved, "id")?.parse()?;
     let mut keyed = note;
@@ -295,7 +312,15 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     update["sensitive"] = json!(true);
     env.tool_err(&jwt, "save_record", update, "INVALID_INPUT")
         .await?;
-    let file = add_file(env, "router.txt", "text/plain", false).await?;
+    let edit = json!({
+        "id": document, "expected_revision": 1, "body": "It is still marigold", "reason": "test"
+    });
+    env.tool_ok(&jwt, "save_record", edit).await?;
+    let upload = json!({
+        "filename": "router.txt", "content_text": "admin", "description": "With marigold", "reason": "test"
+    });
+    let upload = env.tool_ok(&jwt, "upload_file", upload).await?;
+    let file: RecordUuid = json_str(&upload, "id")?.parse()?;
     let link = json!({
         "action": "link", "from_id": document, "to_id": file, "relation": "attachment", "reason": "test"
     });
@@ -317,6 +342,13 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     set_levels(&alice, "read", "edit").await?;
     refused(&jwt, "WRITE_ACCESS_DENIED").await?;
     set_levels(&alice, "edit", "edit").await?;
+    let readable = tables_with(env, "marigold").await?;
+    assert!(
+        ["record_texts", "record_versions"]
+            .iter()
+            .all(|table| readable.iter().any(|found| found == table)),
+        "{readable:?}"
+    );
     env.tool_err(
         &jwt,
         "manage_record",
@@ -341,6 +373,8 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
         .tool_ok(&files_only, "manage_record", mark(file, &json!(1)))
         .await?;
     assert_eq!(marked["sensitive"], true);
+    // PostgreSQL has neither the text nor an earlier version of it any more.
+    assert_eq!(tables_with(env, "marigold").await?, [""; 0]);
     let found = env
         .tool_ok(&jwt, "get_record", json!({ "id": document }))
         .await?;

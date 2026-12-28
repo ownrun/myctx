@@ -1,10 +1,11 @@
 //! Who may share, move and archive documents and files, and a document together with its files.
 use anyhow::Result;
 use http::{Method, StatusCode};
-use myctx_test_support::fixtures::{TestServer, WebClient, json_arr, json_str};
+use myctx_test_support::fixtures::{NewFile, TestServer, WebClient, json_arr, json_str};
 use myctx_types::{ApprovalTime, RecordKind, RecordUuid};
 use serde_json::{Value, json};
 
+use crate::saving::set_levels;
 use crate::trash::{add, add_scan, seen};
 
 fn path(id: RecordUuid) -> String {
@@ -816,7 +817,64 @@ pub async fn assistants_change_files_too(env: &TestServer) -> Result<()> {
     wrong["expected_revision"].take();
     env.tool_err(&jwt, "manage_record", wrong, "INVALID_INPUT")
         .await?;
-    assert!(get(document).await?["archived_at"].is_null());
+    // A file of somebody else stays, although it is on the document.
+    let of_bob = NewFile {
+        space: &env.bob_role,
+        filename: "bob.txt",
+        mime_type: "text/plain",
+        sensitive: false,
+        attach_to: None,
+    };
+    let of_bob = env.add_file(env.bob_id, of_bob, b"bob").await?;
+    let share = json!({ "member": env.alice_role, "role": "write" });
+    env.bob_web()
+        .await?
+        .post_status(
+            &format!("{}/members", path(of_bob)),
+            share,
+            StatusCode::CREATED,
+        )
+        .await?;
+    let link = json!({ "to_id": of_bob, "relation": "attachment" });
+    alice
+        .post_json(&format!("{}/links", path(document)), link, StatusCode::OK)
+        .await?;
+    let wrong = change("archive", json!([engine, of_bob])).await?;
+    env.tool_err(&jwt, "manage_record", wrong, "INVALID_INPUT")
+        .await?;
+    for id in [document, engine, of_bob] {
+        assert!(get(id).await?["archived_at"].is_null());
+    }
+    // The right to change files is missing in the sign-in, and then in the settings. The document comes first, and
+    // stays when the file is refused.
+    let documents_only = env.mint_jwt_with_scopes(
+        "rauthy-sub-alice",
+        "context:read context:write vault:read sharing:write",
+    )?;
+    let before = (get(document).await?, get(engine).await?);
+    for action in ["archive", "move_space", "mark_sensitive"] {
+        let call = change(action, json!([engine])).await?;
+        env.tool_err(
+            &documents_only,
+            "manage_record",
+            call.clone(),
+            "INSUFFICIENT_SCOPE",
+        )
+        .await?;
+        set_levels(&alice, "edit", "read").await?;
+        env.tool_err(&jwt, "manage_record", call, "WRITE_ACCESS_DENIED")
+            .await?;
+        set_levels(&alice, "edit", "edit").await?;
+    }
+    assert_eq!((get(document).await?, get(engine).await?), before);
+    let link = json!({ "to_id": of_bob, "relation": "attachment" });
+    alice
+        .delete_json(
+            &format!("{}/links", path(document)),
+            Some(link),
+            StatusCode::OK,
+        )
+        .await?;
 
     let archived = apply("archive").await?;
     let stays = &archived["files_not_archived"];
@@ -825,11 +883,27 @@ pub async fn assistants_change_files_too(env: &TestServer) -> Result<()> {
     assert_eq!(stays["files"][0]["revision"], get(sails).await?["revision"]);
     assert!(get(engine).await?["archived_at"].is_string());
     assert!(get(sails).await?["archived_at"].is_null());
-    let again = change("archive", json!([engine, sails])).await?;
-    let again = env.tool_ok(&jwt, "manage_record", again).await?;
-    assert_eq!(again["changed"], true, "{again}");
+    // The document is archived already, but an assistant that knows only an old one does not archive its files.
+    let mut again = change("archive", json!([engine, sails])).await?;
+    let revision = again["expected_revision"].clone();
+    again["expected_revision"] = json!(1);
+    env.tool_err(&jwt, "manage_record", again.clone(), "VERSION_CONFLICT")
+        .await?;
+    assert!(get(sails).await?["archived_at"].is_null());
+    again["expected_revision"] = revision;
+    let done = env.tool_ok(&jwt, "manage_record", again.clone()).await?;
+    assert_eq!(done["changed"], true, "{done}");
+    // A retry finds everything done, also with an old revision.
+    again["expected_revision"] = json!(1);
+    let retried = env.tool_ok(&jwt, "manage_record", again).await?;
+    assert_eq!(retried["changed"], false, "{retried}");
     let restored = apply("restore").await?;
     assert_eq!(restored["files_archived"]["count"], 1, "{restored}");
+    let mut old = change("restore", json!([sails])).await?;
+    old["expected_revision"] = json!(1);
+    env.tool_err(&jwt, "manage_record", old, "VERSION_CONFLICT")
+        .await?;
+    assert!(get(sails).await?["archived_at"].is_string());
     let call = change("restore", json!([sails])).await?;
     let restored = env.tool_ok(&jwt, "manage_record", call).await?;
     assert!(restored.get("files_archived").is_none(), "{restored}");
@@ -848,10 +922,20 @@ pub async fn assistants_change_files_too(env: &TestServer) -> Result<()> {
     assert_eq!(marked["files_not_sensitive"]["count"], 1, "{marked}");
     assert_eq!(get(engine).await?["sensitive"], true);
     assert_eq!(get(sails).await?["sensitive"], false);
-    // The rest can follow later, when the document is sensitive already.
-    let call = change("mark_sensitive", json!([engine, sails])).await?;
-    let marked = env.tool_ok(&jwt, "manage_record", call).await?;
+    // The rest can follow later, when the document is sensitive already. The assistant must know it as it is now.
+    let mut call = change("mark_sensitive", json!([engine, sails])).await?;
+    let revision = call["expected_revision"].clone();
+    call["expected_revision"] = json!(1);
+    env.tool_err(&jwt, "manage_record", call.clone(), "VERSION_CONFLICT")
+        .await?;
+    assert_eq!(get(sails).await?["sensitive"], false);
+    call["expected_revision"] = revision;
+    let marked = env.tool_ok(&jwt, "manage_record", call.clone()).await?;
     assert!(marked.get("files_not_sensitive").is_none(), "{marked}");
-    assert_eq!(get(sails).await?["sensitive"], true);
+    let done = get(sails).await?;
+    assert_eq!(done["sensitive"], true);
+    call["expected_revision"] = json!(1);
+    env.tool_ok(&jwt, "manage_record", call).await?;
+    assert_eq!(get(sails).await?["revision"], done["revision"]);
     Ok(())
 }

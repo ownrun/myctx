@@ -231,6 +231,9 @@ pub async fn set_sensitive(
     for id in &ids {
         sharing::check_assistant(tx, *id, false).await?;
     }
+    if !ids.is_empty() && !ids.contains(&record_id) {
+        check_revision(tx, record_id, expected_revision).await?;
+    }
     if let (Some(id), Some(revision)) = (ids.first(), revisions.first()) {
         convert_texts(tx, (*id, *revision), sensitive, (&ids, &revisions), keys).await?;
     }
@@ -239,6 +242,34 @@ pub async fn set_sensitive(
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)
+}
+
+/// For a document that stays as it is while its files change. The caller must know it as it is now. A retry finds
+/// everything done and needs no check.
+pub(crate) async fn check_revision(
+    tx: &mut Transaction<'_, Postgres>,
+    record_id: RecordUuid,
+    expected_revision: i32,
+) -> Result<(), AppError> {
+    let row = sqlx::query(
+        "SELECT revision, updated_at, context.person_name(updated_by) AS updated_by
+         FROM context.records WHERE id = $1",
+    )
+    .bind(record_id.as_uuid())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    let current_revision = row.get("revision");
+    if current_revision == expected_revision {
+        return Ok(());
+    }
+    Err(VersionConflictDetails {
+        expected_revision,
+        current_revision,
+        updated_by: row.get("updated_by"),
+        updated_at: row.timestamp("updated_at"),
+    }
+    .into_app_error(None))
 }
 
 /// Change the records together with their texts.

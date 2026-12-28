@@ -405,25 +405,32 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("get_file must reject a source-only token")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
-    let err = search_files(
-        &deps,
-        &sources_only,
-        SearchFilesInput {
-            query: None,
-            kind: None,
-            space: None,
-            prefix: None,
-            document_id: None,
-            attached: None,
-            archived: None,
-            cursor: None,
-            limit: None,
-        },
-    )
-    .await
-    .err()
-    .context("search_files must reject a source-only token")?;
+    let search = |document_id: Option<String>, attached| SearchFilesInput {
+        query: None,
+        kind: None,
+        space: None,
+        prefix: None,
+        document_id,
+        attached,
+        archived: None,
+        cursor: None,
+        limit: None,
+    };
+    let err = search_files(&deps, &sources_only, search(None, None))
+        .await
+        .err()
+        .context("search_files must reject a source-only token")?;
     assert_insufficient_scope(err, &["context:read"])?;
+    // Without the right to find documents, an empty list would look like a document without files.
+    let files_only = auth_with_scopes(&[AuthScope::VaultRead])?;
+    let document = Some(Uuid::now_v7().to_string());
+    for input in [search(document, None), search(None, Some(false))] {
+        let err = search_files(&deps, &files_only, input)
+            .await
+            .err()
+            .context("search_files must not hide that the right is missing")?;
+        assert_insufficient_scope(err, &["context:read"])?;
+    }
 
     let upload_link = |document_id: Option<String>| CreateUploadLinkInput {
         document_id,

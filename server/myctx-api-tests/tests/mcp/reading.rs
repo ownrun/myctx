@@ -547,6 +547,9 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
     let args = json!({ "query": "bilby" });
     let found = env.tool_ok(&documents_only, "search_files", args).await?;
     assert_eq!(found["files"], json!([]));
+    let args = json!({ "document_id": document });
+    let found = env.tool_ok(&env.alice_jwt()?, "search_files", args).await?;
+    assert_eq!(json_arr(&found, "files")?.len(), 1, "{found}");
 
     // Neither the count nor the list of a shared document tells that it has a file that is not shared.
     let web = env.alice_web().await?;

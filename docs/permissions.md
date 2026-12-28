@@ -595,7 +595,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | Tool | Scopes |
 | --- | --- |
 | `orient`, `search_records`, `get_record` | `context:read`. The source list in `orient` also needs `sources:read` |
-| `search_files`, `get_file` | `vault:read`. With only `context:read` it finds files but does not open them |
+| `search_files`, `get_file` | `vault:read`. With only `context:read` it finds files but does not open them. The filters by document need `context:read` |
 | `create_approval_link` | `context:read` or `vault:read`, and for each record what reading or editing it needs. Otherwise it names the missing scopes and asks nothing |
 | `save_record` | `context:write`. For a file, `vault:write` is enough. Adding co-owners or other circles also needs `sharing:write` |
 | `manage_record`: archive, restore, make sensitive | `context:write` for documents, `vault:write` for files |

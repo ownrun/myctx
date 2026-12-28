@@ -300,6 +300,33 @@ impl ImapTransport for MockImapTransport {
                     "\r\n",
                     "PRIVATE-REPLY-205\r\n"
                 ),
+                206 => concat!(
+                    "From: Lee <lee@law.example>\r\n",
+                    "To: Alice <alice@gmail.com>\r\n",
+                    "Subject: Two files\r\n",
+                    "Date: Tue, 15 Dec 2026 09:00:00 +0000\r\n",
+                    "Message-ID: <files-206@law.example>\r\n",
+                    "MIME-Version: 1.0\r\n",
+                    "Content-Type: multipart/mixed; boundary=\"TWOFILES\"\r\n",
+                    "\r\n",
+                    "--TWOFILES\r\n",
+                    "Content-Type: text/plain; charset=utf-8\r\n",
+                    "\r\n",
+                    "The offer and the plan.\r\n",
+                    "--TWOFILES\r\n",
+                    "Content-Type: application/pdf; name=\"offer.pdf\"\r\n",
+                    "Content-Disposition: attachment; filename=\"offer.pdf\"\r\n",
+                    "Content-Transfer-Encoding: base64\r\n",
+                    "\r\n",
+                    "JVBERi0xLjQKJSBvZmZlcgolJUVPRgo=\r\n",
+                    "--TWOFILES\r\n",
+                    "Content-Type: application/pdf; name=\"plan.pdf\"\r\n",
+                    "Content-Disposition: attachment; filename=\"plan.pdf\"\r\n",
+                    "Content-Transfer-Encoding: base64\r\n",
+                    "\r\n",
+                    "JVBERi0xLjQKJSBwbGFuCiUlRU9GCg==\r\n",
+                    "--TWOFILES--\r\n"
+                ),
                 _ => {
                     return Err(AppError::NotFound(format!(
                         "Message UID {} not found.",

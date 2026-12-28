@@ -333,6 +333,20 @@ pub async fn assistants_look_into_sources(env: &TestServer) -> Result<()> {
     assert_eq!(imported["outcome"], "created");
     assert_eq!(imported["file_ids"], json!([]));
 
+    // One of two attachments. A number that the email does not have imports nothing.
+    let some = |index: usize| {
+        let mut some = import(json!([index]));
+        some["uid"] = json!(206);
+        some
+    };
+    env.tool_err(&jwt, "import_source_document", some(2), "INVALID_INPUT")
+        .await?;
+    let imported = env.tool_ok(&jwt, "import_source_document", some(1)).await?;
+    assert_eq!(imported["outcome"], "created", "{imported}");
+    let file = attached(&alice, &imported["document_id"]).await?;
+    assert_eq!(imported["file_ids"], json!([file["id"]]));
+    assert_eq!(file["title"], "plan.pdf");
+
     let start = env.tool_ok(&jwt, "orient", json!({})).await?;
     assert_eq!(start["sources"][0]["folders"], json!(["INBOX"]), "{start}");
     let test = json!({ "action": "test", "source_id": source });

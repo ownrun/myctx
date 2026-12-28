@@ -10,7 +10,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
 
 use crate::sharing::{AttachedRecord, check_assistant, own_attached, with_attached};
-use crate::{VersionConflictDetails, VersionedMutationError};
+use crate::{VersionConflictDetails, VersionedMutationError, check_revision};
 
 /// Outcome of `archive_document` or `restore_document`.
 #[derive(Debug, Clone)]
@@ -172,6 +172,9 @@ pub async fn set_document_archived(
                 }
                 let mut out =
                     out.ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Not found."))?;
+                if changed && !out.changed {
+                    check_revision(tx, document_id, expected_revision).await?;
+                }
                 let mut left = own_attached(tx, document_id).await?;
                 left.retain(|file| file.archived != archive);
                 if archive {
