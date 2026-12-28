@@ -52,15 +52,12 @@ async fn get_open_questions(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
-    let questions: Vec<_> = state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(approvals::open_questions(tx))
-        })
-        .await?
-        .into_iter()
-        .map(open_question_view)
-        .collect();
+    let questions: Vec<_> =
+        approvals::open_questions(&state.pools, &state.read_tx(session.user_id))
+            .await?
+            .into_iter()
+            .map(open_question_view)
+            .collect();
     Ok(no_cache_json(&questions))
 }
 
@@ -70,12 +67,7 @@ async fn get_question(
     Session(session): Session,
 ) -> ApiResult {
     let id: QuestionUuid = parse_uuid(&raw_id, "request")?;
-    let question = state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(approvals::question(tx, id))
-        })
-        .await?;
+    let question = approvals::question(&state.pools, &state.read_tx(session.user_id), id).await?;
     if let Some(question) = question {
         return Ok(no_cache_json(&question_view(question)));
     }
@@ -117,12 +109,8 @@ async fn get_approvals(
 ) -> ApiResult {
     let agent = parse_agent_id(agent)?;
     let limit = parse_query(query)?.limit;
-    let found = state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(async move { approvals::approvals(tx, &agent, limit).await })
-        })
-        .await?;
+    let found =
+        approvals::approvals(&state.pools, &state.read_tx(session.user_id), &agent, limit).await?;
     Ok(no_cache_json(&approvals_view(found)))
 }
 
@@ -173,15 +161,12 @@ async fn get_record_agents(
     Session(session): Session,
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
-    let agents: Vec<_> = state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(approvals::record_agents(tx, id))
-        })
-        .await?
-        .ok_or_else(|| ApiErr::from(api_error(StatusCode::NOT_FOUND, "Document not found.")))?
-        .into_iter()
-        .map(record_agent_view)
-        .collect();
+    let agents: Vec<_> =
+        approvals::record_agents(&state.pools, &state.read_tx(session.user_id), id)
+            .await?
+            .ok_or_else(|| ApiErr::from(api_error(StatusCode::NOT_FOUND, "Document not found.")))?
+            .into_iter()
+            .map(record_agent_view)
+            .collect();
     Ok(no_cache_json(&agents))
 }

@@ -116,7 +116,7 @@ uses = [
   "myctx-wire",
 ]
 exceptions.myctx-config = "Gets all settings with their secrets. It needs options of its own"
-exceptions.myctx-core = "Opens transactions, which belongs in the services. The caller and the errors need a crate of their own"
+exceptions.myctx-core = "Uses the caller and the errors, which need a crate of their own, and hands the pools to the services"
 
 [crates.myctx-mcp]
 layer = "surface"
@@ -131,7 +131,7 @@ uses = [
   "myctx-types",
 ]
 exceptions.myctx-config = "Gets all settings with their secrets. It needs options of its own"
-exceptions.myctx-core = "Opens transactions, which belongs in the services. The caller and the errors need a crate of their own"
+exceptions.myctx-core = "Uses the caller and the errors, which need a crate of their own, and hands the pools to the services"
 
 [crates.myctx-config]
 layer = "assembly"

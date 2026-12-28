@@ -7,7 +7,7 @@ use myctx_store::circles::{self as circles_domain, MoveDocumentSpaceParams};
 use myctx_store::documents::archive::{bulk_archive_documents, set_document_archived};
 use myctx_store::files::restore_version;
 use myctx_store::sharing::own_attached;
-use myctx_store::{mark_many_sensitive, set_sensitive};
+use myctx_store::{mark_many_sensitive, set_sensitive_and_list_files};
 use myctx_types::{AssistantAction, AuditReason, AuthScope, RecordUuid, SpaceName};
 use rmcp::model::CallToolResult;
 
@@ -34,10 +34,7 @@ async fn attached_revisions(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let attached = deps
-        .pools
-        .with_user_tx(ctx, move |tx| Box::pin(own_attached(tx, document)))
-        .await?;
+    let attached = own_attached(&deps.pools, ctx, document).await?;
     ids.into_iter()
         .map(|id| {
             attached
@@ -131,13 +128,8 @@ async fn change_record(
         )?;
         let requested_ids = parse_ids(&ids)?;
         if marking {
-            let keys = deps.pools.keys().clone();
-            let (marked_ids, already_sensitive_ids) = deps
-                .pools
-                .with_user_tx(&ctx, move |tx| {
-                    Box::pin(async move { mark_many_sensitive(tx, requested_ids, &keys).await })
-                })
-                .await?;
+            let (marked_ids, already_sensitive_ids) =
+                mark_many_sensitive(&deps.pools, &ctx, requested_ids).await?;
             return json_success(&MarkManySensitiveOutput {
                 sensitive: true,
                 marked_ids,
@@ -173,13 +165,7 @@ async fn change_record(
             input.file_ids.is_some(),
             "`file_ids` is not valid for `action: \"restore_version\"`.",
         )?;
-        let revision = deps
-            .pools
-            .with_file_user_tx(&ctx, move |tx| {
-                Box::pin(async move { restore_version(tx, id, expected_revision, version).await })
-            })
-            .await?;
-        deps.pools.wake_file_indexing();
+        let revision = restore_version(&deps.pools, &ctx, id, expected_revision, version).await?;
         return json_success(&RestoreVersionOutput {
             id,
             revision,
@@ -229,17 +215,15 @@ async fn change_record(
 
     let sensitive = input.action == ManageRecordAction::MarkSensitive;
     if sensitive || input.action == ManageRecordAction::MarkOrdinary {
-        let keys = deps.pools.keys().clone();
-        let (revision, attached) = deps
-            .pools
-            .with_user_tx(&ctx, move |tx| {
-                Box::pin(async move {
-                    let revision =
-                        set_sensitive(tx, id, expected_revision, sensitive, &also, &keys).await?;
-                    Ok((revision, own_attached(tx, id).await?))
-                })
-            })
-            .await?;
+        let (revision, attached) = set_sensitive_and_list_files(
+            &deps.pools,
+            &ctx,
+            id,
+            expected_revision,
+            sensitive,
+            &also,
+        )
+        .await?;
         return json_success(&MarkSensitiveOutput {
             id,
             revision,

@@ -4,19 +4,17 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
-use myctx_store::approvals::read_approved;
-use myctx_store::circles::{list_circles, list_known_users, load_members_by_circle};
-use myctx_store::documents::catalog::{
-    load_catalog, load_expiring_soon, load_prefixes, load_recent_documents,
-};
+use myctx_store::MemberOrder;
+use myctx_store::approvals::open_approved;
+use myctx_store::circles::{list_circles, list_known_users};
 use myctx_store::documents::history;
 use myctx_store::documents::links::DocumentLinkDetailRow;
 use myctx_store::documents::{
     self as documents_domain, DocumentLookup, DocumentSortOrder, ExpiringDocumentsQuery,
     ExpiringSearchFilter, GetDocumentParams, MAX_EXPIRING_FILTER_DAYS, SearchDocumentsQuery,
 };
+use myctx_store::orientation::orientation;
 use myctx_store::sharing::shared_with_person;
-use myctx_store::{MemberOrder, load_my_circles, load_my_levels, load_whoami, only_selected};
 use myctx_types::{
     AuthScope, ExternalKey, MAX_QUERY_CHARS, RecordKind, RecordOrVersionUuid, RecordPrefix,
     SnippetSegment, SourceUuid, SpaceName, Tag,
@@ -81,132 +79,125 @@ pub async fn orient(
         .filter(|circle| circle.archived_at.is_some())
         .map(|circle| circle.name)
         .collect();
-    let mut output = deps
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move {
-                let who = load_whoami(tx).await?;
-                let username = who.username.into_inner();
-                let allowed_spaces: Vec<String> = who
-                    .allowed_spaces
-                    .into_iter()
-                    .map(SpaceName::into_inner)
-                    .collect();
+    let found = orientation(
+        &deps.pools,
+        &ctx,
+        space.as_deref(),
+        tag_limit,
+        recent_limit,
+        expiring_days,
+    )
+    .await?;
+    let username = found.who.username.into_inner();
+    let allowed_spaces: Vec<String> = found
+        .who
+        .allowed_spaces
+        .into_iter()
+        .map(SpaceName::into_inner)
+        .collect();
 
-                let (document_level, file_level) = load_my_levels(tx).await?;
-                let selected_only = only_selected(tx).await?;
-                let circle_rows = load_my_circles(tx).await?;
-                let (mut members_by_circle, _) =
-                    load_members_by_circle(tx, None, None, MemberOrder::UsernameAsc).await?;
-
-                let circles: Vec<CircleSummary> = circle_rows
-                    .into_iter()
-                    .map(|r| {
-                        let members = members_by_circle
-                            .remove(&r.circle)
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|m| CircleMemberSummary {
-                                member: m.member.into_inner(),
-                                role: m.role,
-                            })
-                            .collect();
-                        CircleSummary {
-                            name: r.circle.into_inner(),
-                            description: r.description,
-                            my_role: r.role,
-                            auto_co_own: r.auto_co_own,
-                            member_count: r.member_count,
-                            document_count: r.document_count,
-                            file_count: r.file_count,
-                            members,
-                        }
-                    })
-                    .collect();
-
-                let (tags, tags_truncated) = load_catalog(tx, space.as_deref(), tag_limit).await?;
-                let tags = tags
-                    .into_iter()
-                    .map(|r| TagEntry {
-                        space: r.space.into_inner(),
-                        tag: r.tag,
-                        document_count: r.document_count,
-                        file_count: r.file_count,
-                    })
-                    .collect();
-
-                let mut prefixes = load_prefixes(tx, space.as_deref()).await?;
-                let prefixes_truncated = prefixes.len() > tag_limit as usize;
-                prefixes.truncate(tag_limit as usize);
-                let prefixes = prefixes
-                    .into_iter()
-                    .map(|r| PrefixEntry {
-                        space: r.space.into_inner(),
-                        prefix: r.prefix,
-                        document_count: r.document_count,
-                        file_count: r.file_count,
-                    })
-                    .collect();
-
-                let recent_documents = if recent_limit > 0 {
-                    load_recent_documents(tx, space.as_deref(), recent_limit)
-                        .await?
-                        .into_iter()
-                        .map(|r| RecentDocumentSummary {
-                            id: r.id,
-                            space: r.space.into_inner(),
-                            title: r.title,
-                            tags: r.tags,
-                            external_key: r.external_key,
-                            ends_on: r.ends_on,
-                            revision: r.revision,
-                            updated_at: r.updated_at,
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-
-                let (expiring_soon, expiring_has_more) =
-                    load_expiring_soon(tx, space.as_deref(), expiring_days).await?;
-                let expiring_soon = expiring_soon
-                    .into_iter()
-                    .map(|r| ExpiringDocumentSummary {
-                        id: r.id,
-                        kind: r.kind,
-                        space: r.space.into_inner(),
-                        title: r.title,
-                        tags: r.tags,
-                        starts_on: r.starts_on,
-                        ends_on: r.ends_on,
-                        days_left: r.days_left,
-                        updated_at: r.updated_at,
-                    })
-                    .collect();
-
-                Ok(OrientOutput {
-                    username,
-                    allowed_spaces,
-                    circles,
-                    archived_circles,
-                    known_users,
-                    effective_scopes,
-                    selected_only,
-                    document_level,
-                    file_level,
-                    prefixes,
-                    prefixes_truncated,
-                    tags,
-                    tags_truncated,
-                    recent_documents,
-                    expiring_soon,
-                    expiring_has_more,
-                    sources: None,
-                    sources_console_url: None,
+    let mut members_by_circle = found.members_by_circle;
+    let circles: Vec<CircleSummary> = found
+        .circles
+        .into_iter()
+        .map(|r| {
+            let members = members_by_circle
+                .remove(&r.circle)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|m| CircleMemberSummary {
+                    member: m.member.into_inner(),
+                    role: m.role,
                 })
-            })
+                .collect();
+            CircleSummary {
+                name: r.circle.into_inner(),
+                description: r.description,
+                my_role: r.role,
+                auto_co_own: r.auto_co_own,
+                member_count: r.member_count,
+                document_count: r.document_count,
+                file_count: r.file_count,
+                members,
+            }
         })
-        .await?;
+        .collect();
+
+    let tags = found
+        .tags
+        .into_iter()
+        .map(|r| TagEntry {
+            space: r.space.into_inner(),
+            tag: r.tag,
+            document_count: r.document_count,
+            file_count: r.file_count,
+        })
+        .collect();
+
+    let mut prefixes = found.prefixes;
+    let prefixes_truncated = prefixes.len() > tag_limit as usize;
+    prefixes.truncate(tag_limit as usize);
+    let prefixes = prefixes
+        .into_iter()
+        .map(|r| PrefixEntry {
+            space: r.space.into_inner(),
+            prefix: r.prefix,
+            document_count: r.document_count,
+            file_count: r.file_count,
+        })
+        .collect();
+
+    let recent_documents = found
+        .recent
+        .into_iter()
+        .map(|r| RecentDocumentSummary {
+            id: r.id,
+            space: r.space.into_inner(),
+            title: r.title,
+            tags: r.tags,
+            external_key: r.external_key,
+            ends_on: r.ends_on,
+            revision: r.revision,
+            updated_at: r.updated_at,
+        })
+        .collect();
+
+    let expiring_soon = found
+        .expiring
+        .into_iter()
+        .map(|r| ExpiringDocumentSummary {
+            id: r.id,
+            kind: r.kind,
+            space: r.space.into_inner(),
+            title: r.title,
+            tags: r.tags,
+            starts_on: r.starts_on,
+            ends_on: r.ends_on,
+            days_left: r.days_left,
+            updated_at: r.updated_at,
+        })
+        .collect();
+
+    let mut output = OrientOutput {
+        username,
+        allowed_spaces,
+        circles,
+        archived_circles,
+        known_users,
+        effective_scopes,
+        selected_only: found.selected_only,
+        document_level: found.document_level,
+        file_level: found.file_level,
+        prefixes,
+        prefixes_truncated,
+        tags,
+        tags_truncated: found.tags_truncated,
+        recent_documents,
+        expiring_soon,
+        expiring_has_more: found.expiring_has_more,
+        sources: None,
+        sources_console_url: None,
+    };
 
     if auth.scopes.has(AuthScope::SourcesRead) && deps.sources.is_some() {
         let records = list_user_sources(&deps.pools, &ro_ctx(deps, auth)).await?;
@@ -354,48 +345,38 @@ pub async fn search_records(
     // `expiring_soon` holds only active records, and no past travel.
     let rows = if let Some(person) = shared_with {
         let person = (person != auth.db_role).then_some(person);
-        deps.pools
-            .with_user_tx(&ctx, move |tx| {
-                Box::pin(async move {
-                    shared_with_person(
-                        tx,
-                        person.as_ref(),
-                        i64::from(end - offset) + 1,
-                        i64::from(offset),
-                    )
-                    .await
-                })
-            })
-            .await?
+        shared_with_person(
+            &deps.pools,
+            &ctx,
+            person.as_ref(),
+            i64::from(end - offset) + 1,
+            i64::from(offset),
+        )
+        .await?
     } else if let Some(days) = expiring_within_days
         && query.is_none()
         && !include_archived
         && input.include_overdue != Some(true)
     {
-        deps.pools
-            .with_user_tx(&ctx, move |tx| {
-                Box::pin(async move {
-                    documents_domain::query_expiring_documents(
-                        tx,
-                        &ExpiringDocumentsQuery {
-                            kind: input.kind,
-                            days,
-                            include_overdue,
-                            include_snippet: false,
-                            space: space.as_deref(),
-                            prefix: prefix.as_ref(),
-                            tags: tags.as_deref(),
-                            origin: None,
-                            source_prefix: None,
-                            sort: DocumentSortOrder::Expiring,
-                            limit: i64::from(end - offset) + 1,
-                            offset: i64::from(offset),
-                        },
-                    )
-                    .await
-                })
-            })
-            .await?
+        documents_domain::query_expiring_documents(
+            &deps.pools,
+            &ctx,
+            &ExpiringDocumentsQuery {
+                kind: input.kind,
+                days,
+                include_overdue,
+                include_snippet: false,
+                space: space.as_deref(),
+                prefix: prefix.as_ref(),
+                tags: tags.as_deref(),
+                origin: None,
+                source_prefix: None,
+                sort: DocumentSortOrder::Expiring,
+                limit: i64::from(end - offset) + 1,
+                offset: i64::from(offset),
+            },
+        )
+        .await?
     } else {
         Box::pin(documents_domain::query_search_documents(
             &deps.pools,
@@ -559,13 +540,7 @@ pub async fn get_record(
     if rec.text.is_none() {
         let id = RecordOrVersionUuid::from(rec.id);
         let ctx = rw_ctx(deps, auth, "Read an approved record".to_string());
-        let keys = deps.pools.keys().clone();
-        let approved = deps
-            .pools
-            .with_user_tx(&ctx, move |tx| {
-                Box::pin(async move { read_approved(tx, id, requested_version, &keys).await })
-            })
-            .await?;
+        let approved = open_approved(&deps.pools, &ctx, id, requested_version).await?;
         if let Some(approved) = approved {
             let start = body_offset as usize;
             let page = start..start + max_body_chars as usize;
@@ -574,9 +549,7 @@ pub async fn get_record(
     }
 
     let versions = if input.include_versions.unwrap_or(false) {
-        let id = rec.id;
-        deps.pools
-            .with_user_tx(&ctx, move |tx| Box::pin(history::list(tx, id)))
+        history::list(&deps.pools, &ctx, rec.id)
             .await?
             .map(|history| Versions {
                 versions_has_more: history.has_more,

@@ -550,7 +550,7 @@ pub struct RecordPatch {
 }
 
 /// Change a document or file at the revision that the caller has seen.
-pub async fn patch_record_in_tx(
+pub(super) async fn patch_record_in_tx(
     tx: &mut UserTx,
     id: RecordUuid,
     expected_revision: i32,

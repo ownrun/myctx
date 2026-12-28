@@ -2,6 +2,7 @@
 use std::collections::HashSet;
 
 use jiff::Timestamp;
+use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
@@ -73,6 +74,19 @@ const MAX_REFERENCE_LIMIT: i64 = 5;
 const MAX_SHARED_TAGS_CANDIDATES: i64 = 24;
 
 pub async fn load(
+    pools: &DbPools,
+    ctx: &TxContext,
+    document_id: RecordUuid,
+) -> Result<Option<DocumentRelations>, AppError> {
+    load_in_tx(
+        &mut pools.begin_user_tx(ctx).await?,
+        document_id,
+        pools.keys(),
+    )
+    .await
+}
+
+pub async fn load_in_tx(
     tx: &mut UserTx,
     document_id: RecordUuid,
     keys: &Keys,

@@ -7,9 +7,7 @@ use axum::routing::get;
 use myctx_core::error::AppError;
 use myctx_oauth::WebSessionUser;
 use myctx_store::documents::catalog::ListingParams;
-use myctx_store::documents::{
-    DocumentListRow, catalog, history, load_document_version_detail, relations,
-};
+use myctx_store::documents::{DocumentListRow, catalog, history, open_document_version, relations};
 use myctx_store::files::{FileFilter, FileSearch, browse_files};
 use myctx_store::{approvals, compute_body_pagination};
 use myctx_types::{AclRole, SpaceName};
@@ -68,17 +66,14 @@ async fn get_api_content_overview(
 
     let tx_ctx = state.read_tx(session.user_id);
 
-    let overview = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(catalog::overview(
-                tx,
-                space_filter,
-                prefix_filter,
-                tags_filter,
-            ))
-        })
-        .await?;
+    let overview = catalog::overview(
+        &state.pools,
+        &tx_ctx,
+        space_filter,
+        prefix_filter,
+        tags_filter,
+    )
+    .await?;
     Ok(api_json(StatusCode::OK, &overview_view(overview)))
 }
 
@@ -88,14 +83,12 @@ async fn get_prefixes(
     Session(session): Session,
 ) -> ApiResult {
     let space = parse_query(query)?.space;
-    let prefixes = state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(async move {
-                catalog::load_prefixes(tx, space.as_ref().map(SpaceName::as_str)).await
-            })
-        })
-        .await?;
+    let prefixes = catalog::load_prefixes(
+        &state.pools,
+        &state.read_tx(session.user_id),
+        space.as_ref().map(SpaceName::as_str),
+    )
+    .await?;
     Ok(api_json(
         StatusCode::OK,
         &PrefixesResponse {
@@ -223,10 +216,7 @@ async fn get_api_content_files(
     )
     .map_err(bad_request)?;
     let tx_ctx = state.read_tx(session.user_id);
-    let page = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| Box::pin(browse_files(tx, search)))
-        .await?;
+    let page = browse_files(&state.pools, &tx_ctx, search).await?;
     let next_cursor = page.next_cursor;
     let files = page
         .files
@@ -262,10 +252,7 @@ async fn get_api_content_document_versions(
     let document_id = parse_document_id(&raw_id)?;
     let tx_ctx = state.read_tx(session.user_id);
 
-    let res = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| Box::pin(history::list(tx, document_id)))
-        .await;
+    let res = history::list(&state.pools, &tx_ctx, document_id).await;
     match res {
         Ok(Some(history)) => Ok(api_json(StatusCode::OK, &history_view(history))),
         Ok(None) | Err(AppError::Tool { .. }) => Err(ApiErr::from(api_error(
@@ -287,28 +274,15 @@ async fn get_api_content_document_version(
     let query = parse_query(query)?;
     let params = parse_version_detail_params(&query);
     let tx_ctx = state.write_tx(session.user_id, "Opened version in web console".to_string());
-    let keys = state.pools.keys().clone();
-
-    let res = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move {
-                let found = load_document_version_detail(
-                    tx,
-                    document_id,
-                    version,
-                    params.body_offset,
-                    params.max_body_chars,
-                    &keys,
-                )
-                .await?;
-                if let Some(found) = &found {
-                    approvals::log_opened(tx, found.version_id).await?;
-                }
-                Ok(found)
-            })
-        })
-        .await;
+    let res = open_document_version(
+        &state.pools,
+        &tx_ctx,
+        document_id,
+        version,
+        params.body_offset,
+        params.max_body_chars,
+    )
+    .await;
     let ver = match res {
         Ok(Some(ver)) => ver,
         Ok(None) | Err(AppError::Tool { .. }) => {
@@ -355,14 +329,7 @@ async fn get_api_content_document_relations(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let tx_ctx = state.read_tx(session.user_id);
-    let keys = state.pools.keys().clone();
-
-    let res = state
-        .pools
-        .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(async move { relations::load(tx, document_id, &keys).await })
-        })
-        .await;
+    let res = relations::load(&state.pools, &tx_ctx, document_id).await;
     match res {
         Ok(Some(relations)) => Ok(api_json(StatusCode::OK, &relations_view(relations))),
         Ok(None) | Err(AppError::Tool { .. }) => Err(ApiErr::from(api_error(
@@ -380,14 +347,11 @@ async fn get_record_reads(
     Session(session): Session,
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
-    let reads: Vec<RecordReadView> = state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(approvals::record_reads(tx, id))
-        })
-        .await?
-        .into_iter()
-        .map(read_view)
-        .collect();
+    let reads: Vec<RecordReadView> =
+        approvals::record_reads(&state.pools, &state.read_tx(session.user_id), id)
+            .await?
+            .into_iter()
+            .map(read_view)
+            .collect();
     Ok(no_cache_json(&reads))
 }

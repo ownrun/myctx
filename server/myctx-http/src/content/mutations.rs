@@ -315,18 +315,10 @@ async fn restore_record_version(
         session.user_id,
         req.reason.map_or(default_reason, AuditReason::into_inner),
     );
-    let revision = state
-        .pools
-        .with_file_user_tx(&ctx, move |tx| {
-            Box::pin(restore_version(tx, id, req.expected_revision, version))
-        })
+    let revision = restore_version(&state.pools, &ctx, id, req.expected_revision, version)
         .await
         .map_err(reload_first)?;
-    let restored = revision != req.expected_revision;
-    if restored {
-        state.pools.wake_file_indexing();
-    }
-    Ok(mutation(id, revision, restored))
+    Ok(mutation(id, revision, revision != req.expected_revision))
 }
 
 async fn put_record_sensitive(
@@ -347,18 +339,15 @@ async fn put_record_sensitive(
         reason_or_default(req.reason.as_ref(), default_reason),
     );
     let also = seen_by_caller(req.also);
-    let keys = state.pools.keys().clone();
-    let revision = state
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move {
-                set_sensitive(tx, id, req.expected_revision, req.sensitive, &also, &keys).await
-            })
-        })
-        .await?;
-    if !req.sensitive {
-        state.pools.wake_file_indexing();
-    }
+    let revision = set_sensitive(
+        &state.pools,
+        &ctx,
+        id,
+        req.expected_revision,
+        req.sensitive,
+        &also,
+    )
+    .await?;
     Ok(mutation(id, revision, true))
 }
 

@@ -25,8 +25,9 @@ use sqlx::Row;
 
 use self::history::VersionContents;
 use self::links::{DocumentLinkDetailRow, load_document_links_by_dir};
+use self::save::{RecordPatch, patch_record_in_tx};
 use crate::approvals::{ApprovedRecord, log_opened};
-use crate::files::{FileRow, load_document_files, load_file};
+use crate::files::{FileRow, load_document_files, load_file_in_tx};
 use crate::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, access_role, check_access_once,
     load_document_acl_rows,
@@ -606,6 +607,14 @@ async fn lexical_with_timing(
 
 /// Records that expire soon, from `context.expiring_soon`.
 pub async fn query_expiring_documents(
+    pools: &DbPools,
+    ctx: &TxContext,
+    q: &ExpiringDocumentsQuery<'_>,
+) -> Result<Vec<DocumentListRow>, AppError> {
+    query_expiring_documents_in_tx(&mut pools.begin_user_tx(ctx).await?, q).await
+}
+
+pub(crate) async fn query_expiring_documents_in_tx(
     tx: &mut UserTx,
     q: &ExpiringDocumentsQuery<'_>,
 ) -> Result<Vec<DocumentListRow>, AppError> {
@@ -774,8 +783,34 @@ pub async fn query_browse_documents(
 // Document Detail, Versions & File Counts
 // ============================================================================
 
+/// Load one version of a document or file for a person in the console. If it is sensitive, write down who opened it.
+pub async fn open_document_version(
+    pools: &DbPools,
+    ctx: &TxContext,
+    document_id: RecordUuid,
+    version: i32,
+    body_offset: i32,
+    max_body_chars: i32,
+) -> Result<Option<DocumentVersionDetailRow>, AppError> {
+    let mut tx = pools.begin_user_tx(ctx).await?;
+    let found = load_document_version_detail(
+        &mut tx,
+        document_id,
+        version,
+        body_offset,
+        max_body_chars,
+        pools.keys(),
+    )
+    .await?;
+    if let Some(found) = &found {
+        log_opened(&mut tx, found.version_id).await?;
+    }
+    tx.commit().await?;
+    Ok(found)
+}
+
 /// Load one version of a document or file.
-pub async fn load_document_version_detail(
+async fn load_document_version_detail(
     tx: &mut UserTx,
     document_id: RecordUuid,
     version: i32,
@@ -970,7 +1005,7 @@ pub async fn get_document_detail_in_tx(
         RecordKind::Document => (load_document_files(tx, document_id).await?, None),
         RecordKind::File => (
             (Vec::new(), false),
-            load_file(tx, document_id.into(), params.requested_version, keys).await?,
+            load_file_in_tx(tx, document_id.into(), params.requested_version, keys).await?,
         ),
     };
 
@@ -1048,6 +1083,34 @@ pub async fn get_document_detail_in_tx(
 
 /// Load a record with its text for a person in the console. If it is sensitive, write down who opened it.
 pub async fn open_document(
+    pools: &DbPools,
+    ctx: &TxContext,
+    params: GetDocumentParams,
+) -> Result<(DocumentDetailRecord, RecordText), AppError> {
+    let mut tx = pools.begin_user_tx(ctx).await?;
+    let opened = open_document_in_tx(&mut tx, params, pools.keys()).await?;
+    tx.commit().await?;
+    Ok(opened)
+}
+
+/// Change a document or file at the revision that the person has seen, and open it.
+pub async fn patch_document(
+    pools: &DbPools,
+    ctx: &TxContext,
+    id: RecordUuid,
+    expected_revision: i32,
+    patch: RecordPatch,
+    params: GetDocumentParams,
+) -> Result<(DocumentDetailRecord, RecordText), AppError> {
+    let mut tx = pools.begin_user_tx(ctx).await?;
+    patch_record_in_tx(&mut tx, id, expected_revision, patch, pools.keys()).await?;
+    // Return the exact version saved. A later writer may commit as soon as we release the row.
+    let opened = open_document_in_tx(&mut tx, params, pools.keys()).await?;
+    tx.commit().await?;
+    Ok(opened)
+}
+
+async fn open_document_in_tx(
     tx: &mut UserTx,
     params: GetDocumentParams,
     keys: &Keys,

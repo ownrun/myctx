@@ -978,7 +978,7 @@ pub async fn mcp_uploads(
             attach_to: Some(myctx_types::RecordUuid::parse(&up_document_id)?),
             ..PlaceRequest::default()
         };
-        place.resolve(&mut tx).await?;
+        place.resolve_in_tx(&mut tx).await?;
         let statements = tx.cached_statements_size();
         assert!(
             (1..=2).contains(&statements),

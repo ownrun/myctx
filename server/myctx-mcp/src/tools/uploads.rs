@@ -3,7 +3,6 @@ use myctx_core::types::AuthUser;
 use myctx_files::{
     DirectUploadRequest, MintUploadRequest, PlaceRequest, UploadPlace, store_direct_upload,
 };
-use myctx_store::files::{CannotSee, cannot_see_new};
 use myctx_types::{
     AuditReason, AuthScope, FileStorageKind, RecordPrefix, ShortDescription, SpaceName,
     UploadFilename,
@@ -83,27 +82,8 @@ pub async fn create_upload_link(
     let reason = AuditReason::try_new(&input.reason)?;
     let replace_file_id = request.replace_file_id;
 
-    let own_space = auth.db_role.as_str().to_owned();
-    let (place, cannot_see) = deps
-        .pools
-        .with_user_tx(&ro_ctx(deps, auth), move |tx| {
-            Box::pin(async move {
-                let place = request.resolve(tx).await?;
-                let cannot_see = match &place {
-                    UploadPlace::New {
-                        attach_to: Some(document),
-                        space,
-                        sensitive: false,
-                        ..
-                    } => {
-                        let space = space.as_ref().map_or(own_space.as_str(), SpaceName::as_str);
-                        cannot_see_new(tx, *document, space).await?
-                    }
-                    _ => CannotSee::default(),
-                };
-                Ok((place, cannot_see))
-            })
-        })
+    let (place, cannot_see) = request
+        .resolve_for_link(&deps.pools, &ro_ctx(deps, auth), auth.db_role.as_str())
         .await?;
     let document_id = place.attach_to();
     let (space, prefix) = match &place {

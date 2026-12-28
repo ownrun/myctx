@@ -18,12 +18,12 @@ use sqlx::Row;
 use sqlx::types::Json;
 
 use crate::agents::{self, AgentDirectoryEntry, AgentLimits};
-use crate::approvals::{self, Decided, approvals};
+use crate::approvals::{self, Decided, approvals_in_tx};
 use crate::circles::{self, InviteCircleMemberParams, MoveDocumentSpaceParams};
 use crate::documents::archive::archive_records;
-use crate::files::restore_version;
+use crate::files::restore_version_in_tx;
 use crate::sharing::{share, unshare};
-use crate::{MemberOrder, set_sensitive};
+use crate::{MemberOrder, set_sensitive_in_tx};
 
 /// The person has seen who gets access, so nothing asks again.
 const CONFIRMED: bool = true;
@@ -110,7 +110,7 @@ pub async fn calling_assistant(
                     .fetch_one(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
-                Ok((row.validated("id")?, crate::only_selected(tx).await?))
+                Ok((row.validated("id")?, crate::only_selected_in_tx(tx).await?))
             })
         })
         .await
@@ -311,7 +311,7 @@ async fn make_ordinary(
     let mut records = records.iter().map(|record| (record.id, record.revision));
     let (id, revision) = records.next().ok_or_else(no_record)?;
     let also: Vec<_> = records.collect();
-    set_sensitive(tx, id, revision, false, &also, keys).await?;
+    set_sensitive_in_tx(tx, id, revision, false, &also, keys).await?;
     Ok(())
 }
 
@@ -619,7 +619,7 @@ async fn run(tx: &mut UserTx, user: UserId, action: &AssistantAction) -> Result<
         AssistantAction::EndApprovals { assistant, record } => {
             let now = assistant_now(tx, assistant).await?;
             effects.extend(
-                approvals(tx, assistant, None)
+                approvals_in_tx(tx, assistant, None)
                     .await?
                     .approvals
                     .into_iter()
@@ -966,7 +966,7 @@ async fn perform(
         }
         AssistantAction::RestoreVersion { version, .. } => {
             let (id, revision) = first()?;
-            restore_version(tx, id, revision, version).await?;
+            restore_version_in_tx(tx, id, revision, version).await?;
         }
         AssistantAction::Share { ids, with } => {
             let all = ids.len();

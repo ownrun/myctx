@@ -10,7 +10,7 @@ use myctx_types::{AuthScope, RecordKind, RecordLevel, RecordUuid, SpaceName};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
-use crate::sharing::{AttachedRecord, check_assistant, own_attached, with_attached};
+use crate::sharing::{AttachedRecord, check_assistant, own_attached_in_tx, with_attached};
 use crate::{VersionConflictDetails, VersionedMutationError, check_revision};
 
 /// Outcome of `archive_document` or `restore_document`.
@@ -191,7 +191,7 @@ pub(crate) async fn archive_records(
     if changed && !out.changed {
         check_revision(tx, document_id, expected_revision).await?;
     }
-    let mut left = own_attached(tx, document_id).await?;
+    let mut left = own_attached_in_tx(tx, document_id).await?;
     left.retain(|file| file.archived != archive);
     if archive {
         out.files_not_archived = left;

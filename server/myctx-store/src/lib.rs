@@ -8,11 +8,13 @@ pub mod circles;
 pub mod documents;
 pub mod embeddings;
 pub mod files;
+pub mod orientation;
 pub mod requests;
 pub mod sharing;
 pub mod trash;
 
 use jiff::Timestamp;
+use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, keys, to_raw_uuids};
@@ -23,6 +25,8 @@ use myctx_types::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::Row;
+
+use crate::sharing::{AttachedRecord, own_attached_in_tx};
 
 /// Ordering strategy for member lists (`circle_members` and `document_members`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,6 +206,47 @@ pub async fn is_sensitive(tx: &mut UserTx, record_id: RecordUuid) -> Result<bool
 /// Make a document or file sensitive or ordinary, as one of its owners, and attached files with it. An assistant can
 /// only make it sensitive. Returns the new revision.
 pub async fn set_sensitive(
+    pools: &DbPools,
+    ctx: &TxContext,
+    record_id: RecordUuid,
+    expected_revision: i32,
+    sensitive: bool,
+    also: &[(RecordUuid, i32)],
+) -> Result<i32, AppError> {
+    let mut tx = pools.begin_user_tx(ctx).await?;
+    let keys = pools.keys();
+    let revision =
+        set_sensitive_in_tx(&mut tx, record_id, expected_revision, sensitive, also, keys).await?;
+    tx.commit().await?;
+    if !sensitive {
+        pools.wake_file_indexing();
+    }
+    Ok(revision)
+}
+
+/// [`set_sensitive`] that also returns the attached files that the caller owns.
+pub async fn set_sensitive_and_list_files(
+    pools: &DbPools,
+    ctx: &TxContext,
+    record_id: RecordUuid,
+    expected_revision: i32,
+    sensitive: bool,
+    also: &[(RecordUuid, i32)],
+) -> Result<(i32, Vec<AttachedRecord>), AppError> {
+    let mut tx = pools.begin_user_tx(ctx).await?;
+    let keys = pools.keys();
+    let revision =
+        set_sensitive_in_tx(&mut tx, record_id, expected_revision, sensitive, also, keys).await?;
+    let attached = own_attached_in_tx(&mut tx, record_id).await?;
+    tx.commit().await?;
+    if !sensitive {
+        pools.wake_file_indexing();
+    }
+    Ok((revision, attached))
+}
+
+/// [`set_sensitive`] in the transaction of the caller.
+pub async fn set_sensitive_in_tx(
     tx: &mut UserTx,
     record_id: RecordUuid,
     expected_revision: i32,
@@ -234,22 +279,24 @@ pub(crate) async fn records_to_mark(
 /// Make many documents and files sensitive as they are now, all or none. Returns those that changed, and those that were
 /// sensitive already.
 pub async fn mark_many_sensitive(
-    tx: &mut UserTx,
+    pools: &DbPools,
+    ctx: &TxContext,
     ids: Vec<RecordUuid>,
-    keys: &Keys,
 ) -> Result<(Vec<RecordUuid>, Vec<RecordUuid>), AppError> {
+    let mut tx = pools.begin_user_tx(ctx).await?;
     for id in &ids {
-        circles::require_owner(tx, *id, "Only an owner can do this.", None).await?;
+        circles::require_owner(&mut tx, *id, "Only an owner can do this.", None).await?;
     }
     let records = sqlx::query("SELECT id, revision FROM context.records WHERE id = ANY($1)")
         .bind(to_raw_uuids(&ids))
-        .fetch_all(&mut **tx)
+        .fetch_all(&mut *tx)
         .await
         .map_err(AppError::from_sqlx)?
         .iter()
         .map(|row| Ok((row.entity_uuid("id")?, row.get("revision"))))
         .collect::<Result<Vec<_>, AppError>>()?;
-    let changed = change_sensitive(tx, None, records, true, keys).await?;
+    let changed = change_sensitive(&mut tx, None, records, true, pools.keys()).await?;
+    tx.commit().await?;
     Ok(ids.into_iter().partition(|id| changed.contains(id)))
 }
 
@@ -446,7 +493,11 @@ pub async fn load_my_levels(
 }
 
 /// Whether the person lets this assistant use only a selection of records and circles.
-pub async fn only_selected(tx: &mut UserTx) -> Result<bool, AppError> {
+pub async fn only_selected(pools: &DbPools, ctx: &TxContext) -> Result<bool, AppError> {
+    only_selected_in_tx(&mut pools.begin_user_tx(ctx).await?).await
+}
+
+pub(crate) async fn only_selected_in_tx(tx: &mut UserTx) -> Result<bool, AppError> {
     sqlx::query_scalar("SELECT NOT context.agent_allows_circle(NULL::text)")
         .fetch_one(&mut **tx)
         .await

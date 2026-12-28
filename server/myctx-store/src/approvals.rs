@@ -142,9 +142,22 @@ pub struct ApprovedRecord {
     pub replaced_at: Option<Timestamp>,
 }
 
-/// Read a record with an approval that is in force, and log it. It needs a transaction that can write, and locks the
+/// Read a record with an approval that is in force, and log it. `ctx` must allow to write, because of the log.
+pub async fn open_approved(
+    pools: &DbPools,
+    ctx: &TxContext,
+    id: RecordOrVersionUuid,
+    version: Option<i32>,
+) -> Result<Option<ApprovedRecord>, AppError> {
+    let mut tx = pools.begin_user_tx(ctx).await?;
+    let approved = open_approved_in_tx(&mut tx, id, version, pools.keys()).await?;
+    tx.commit().await?;
+    Ok(approved)
+}
+
+/// [`open_approved`] in the transaction of the caller. It needs a transaction that can write, and locks the
 /// approval, so call it after a save. With an approval, a version that is not there is `NOT_FOUND`.
-pub async fn read_approved(
+pub(crate) async fn open_approved_in_tx(
     tx: &mut UserTx,
     id: RecordOrVersionUuid,
     version: Option<i32>,
@@ -199,7 +212,7 @@ pub async fn read_approved(
 }
 
 /// Log that somebody opened a version of a sensitive record in the console.
-pub async fn log_opened(tx: &mut UserTx, version: VersionUuid) -> Result<(), AppError> {
+pub(crate) async fn log_opened(tx: &mut UserTx, version: VersionUuid) -> Result<(), AppError> {
     sqlx::query("SELECT context.log_opened($1)")
         .bind(version.as_uuid())
         .execute(&mut **tx)
@@ -222,9 +235,11 @@ pub struct RecordRead {
 
 /// Who opened a sensitive record, for its owners in the console.
 pub async fn record_reads(
-    tx: &mut UserTx,
+    pools: &DbPools,
+    ctx: &TxContext,
     record: RecordUuid,
 ) -> Result<Vec<RecordRead>, AppError> {
+    let tx = &mut pools.begin_user_tx(ctx).await?;
     sqlx::query("SELECT * FROM context.record_reads($1)")
         .bind(record.as_uuid())
         .fetch_all(&mut **tx)
@@ -288,7 +303,11 @@ pub struct OpenQuestion {
 }
 
 /// All questions that wait for the person, the newest first.
-pub async fn open_questions(tx: &mut UserTx) -> Result<Vec<OpenQuestion>, AppError> {
+pub async fn open_questions(
+    pools: &DbPools,
+    ctx: &TxContext,
+) -> Result<Vec<OpenQuestion>, AppError> {
+    let tx = &mut pools.begin_user_tx(ctx).await?;
     sqlx::query(
         "SELECT q.question_id, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
                 count(*) AS records, max(q.asked_at) AS asked_at, min(q.answer_until) AS answer_until
@@ -321,7 +340,12 @@ pub async fn open_questions(tx: &mut UserTx) -> Result<Vec<OpenQuestion>, AppErr
 
 /// A question that waits for the person, with the records that they can still see. `None` once it is answered, its
 /// time is over, or it belongs to somebody else.
-pub async fn question(tx: &mut UserTx, id: QuestionUuid) -> Result<Option<Question>, AppError> {
+pub async fn question(
+    pools: &DbPools,
+    ctx: &TxContext,
+    id: QuestionUuid,
+) -> Result<Option<Question>, AppError> {
+    let tx = &mut pools.begin_user_tx(ctx).await?;
     let rows = sqlx::query(
         concat!(
             "SELECT g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
@@ -430,8 +454,32 @@ pub struct Approvals {
     pub denied: Vec<Approval>,
 }
 
+/// Like [`approvals`], for several assistants in their order.
+pub async fn approvals_by_agent(
+    pools: &DbPools,
+    ctx: &TxContext,
+    agents: &[AgentId],
+    limit: Option<u32>,
+) -> Result<Vec<Approvals>, AppError> {
+    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut found = Vec::with_capacity(agents.len());
+    for agent in agents {
+        found.push(approvals_in_tx(&mut tx, agent, limit).await?);
+    }
+    Ok(found)
+}
+
 /// What the person decided about an assistant and still holds, last used first. `limit` cuts only the approvals.
 pub async fn approvals(
+    pools: &DbPools,
+    ctx: &TxContext,
+    agent: &AgentId,
+    limit: Option<u32>,
+) -> Result<Approvals, AppError> {
+    approvals_in_tx(&mut pools.begin_user_tx(ctx).await?, agent, limit).await
+}
+
+pub(crate) async fn approvals_in_tx(
     tx: &mut UserTx,
     agent: &AgentId,
     limit: Option<u32>,
@@ -538,9 +586,11 @@ pub struct RecordAgent {
 /// Which of the person's assistants can read or edit a record now, for the console. `None` if the person cannot see
 /// the record.
 pub async fn record_agents(
-    tx: &mut UserTx,
+    pools: &DbPools,
+    ctx: &TxContext,
     record: RecordUuid,
 ) -> Result<Option<Vec<RecordAgent>>, AppError> {
+    let tx = &mut pools.begin_user_tx(ctx).await?;
     let visible: bool = sqlx::query_scalar("SELECT context.my_record_access($1) >= 1")
         .bind(record.as_uuid())
         .fetch_one(&mut **tx)
@@ -594,10 +644,12 @@ pub async fn record_agents(
 /// The titles of records and the names of assistants by ID, for the activity list of the person in the console.
 /// What the person cannot see is missing.
 pub async fn activity_names(
-    tx: &mut UserTx,
+    pools: &DbPools,
+    ctx: &TxContext,
     records: &[RecordUuid],
     agents: &[AgentId],
 ) -> Result<HashMap<String, String>, AppError> {
+    let tx = &mut pools.begin_user_tx(ctx).await?;
     let agents: Vec<&str> = agents.iter().map(AgentId::as_str).collect();
     Ok(sqlx::query_as(
         "SELECT id::text, title::text FROM context.records WHERE id = ANY($1)

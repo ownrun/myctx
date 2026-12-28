@@ -136,11 +136,8 @@ async fn resolve_place(
     session: &WebSessionUser,
     place: PlaceRequest,
 ) -> Result<UploadPlace, AppError> {
-    state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(place.resolve(tx))
-        })
+    place
+        .resolve(&state.pools, &state.read_tx(session.user_id))
         .await
 }
 
