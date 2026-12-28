@@ -25,6 +25,7 @@ A person can work in the console, or tell an assistant what to do. The two have 
 - Nobody can tell an assistant "let the other one only read". That takes a visit to the settings.
 - An assistant can make somebody an owner of an ordinary record, and no owner can remove another one. Nothing asks the person
   first.
+- No page shows what an assistant shared, moved or archived. An action that can be undone helps nobody who does not notice it.
 - [Permissions](../permissions.md) lists roles and scopes. No page shows each web route beside its MCP tool, with who confirms it.
 
 <a name="decision"></a>
@@ -48,6 +49,7 @@ the same rules in PostgreSQL.
 | **Space** | Where a record is kept: with one person, or in a circle. In a circle, its members can open it |
 | **Prefix** | A folder inside a space, such as `Travel/2026` |
 | **Search aliases** | More words that a document is found by, such as translations |
+| **`external_key`** | A name that an assistant gives a document, to find it again. It is unique in a space |
 | **Version** | An older or the current state of a text or of the contents of a file |
 | **Revision** | A number that goes up with each change of a record. It shows if somebody changed the record meanwhile |
 | **Source** | A mailbox, or a Paperless server with scanned documents, that a person connected |
@@ -64,35 +66,41 @@ the same rules in PostgreSQL.
 | **Dialog** | The console asks before it happens, in a window or on the page | A mistake would be annoying or would show something to others |
 | **Approval** | The person allows reading or editing the named records, for a time that they choose. Then the assistant does it. This exists today | The contents of something sensitive |
 | **One click** | The person sees what one request would change and allows it. Then the server does it, once. [This is new](#one-click) | See the rule below |
+| **Link to the page** | The assistant gives a link to the page of the console that shows it. The person looks or decides there. The assistant learns nothing about it | Lists and logs about the person, and signing out |
 | **Only the person** | An assistant cannot do it and cannot ask for it | It deletes something or is about the trash, needs a password, answers a request, or is about the person's account and sessions. Some actions are also just [not built yet](#limitations) |
 
-**An assistant needs one click for:**
+**The rule: an assistant asks before it shows something sensitive to more people, gives somebody lasting power, or gives up what belongs to
+the person.** People stop reading questions that come often, so everything else needs none. An assistant needs one click for:
 
-1. Changing who can open something sensitive, moving or restoring it, going back to an earlier version of it, and making it
-   ordinary. For a circle that holds it, letting more people in or giving them more rights counts too. Taking access away in a circle
-   does not.
-2. What the person cannot take back alone, **also for something ordinary**. Today nobody is asked for these:
+1. **Showing something sensitive to more people, or letting them do more with it.** That is sharing it, raising a role, and making it
+   ordinary. Going back to an earlier version of it counts too, because people who got access later could then read that. So do moving it to
+   a circle that it is not shared with yet, because the owners of the circle can add people later, and inviting somebody to a circle that holds it, raising
+   a role there and restoring that circle. Restoring a record from the archive counts only if somebody can open it who could not before.
+2. **What the person cannot take back alone, also for something ordinary.** Today nobody is asked for these:
    - a new owner, and turning on joint ownership, which makes new owners later,
    - giving up ownership, and leaving,
-   - taking records of somebody else out of a circle, because only their owners can put them back.
-3. What assistants may do, and logs.
+   - taking a record out of a place where the person cannot put it back, for example because somebody else owns it.
+3. **Giving an assistant more rights, or limiting another assistant.** Without a click, an assistant that was tricked could switch off the
+   others. An approval of the person that starts to work again because a record is restored counts too, also for something ordinary.
 
-**Four exceptions:**
+**These need no click, although they change something important:**
 
-- **Archiving something sensitive needs no click.** It gives nobody access and deletes nothing. People can still open it, but not
-  change it. Approvals rest until the person restores it. This is the same for many records at once, because an assistant could also
-  archive them one by one.
-- **Making something sensitive needs no click.** It protects the record at once. It also removes the search aliases and the text that
-  Paperless read from a scan, for good. The contents stay. The answer has to say that, and that whoever runs the server can still
-  read the record.
-- **Creating something in a circle needs no click**, also if it is sensitive. The members see it at once, and with joint ownership the
-  owners of the circle own it. But it is new, so nobody sees more of what was there before.
-- **Changing the name, description, tags, prefix or search aliases needs no click**, although the old values are
-  [not kept](#limitations).
+- **Taking away access to something sensitive, or lowering it.** The person can give it back.
+- **An assistant that limits itself**, or ends its own approvals.
+- **Archiving something sensitive**, also many records at once. It gives nobody access and deletes nothing. People who could open it still can, but
+  not change it. Approvals rest until somebody restores it.
+- **Making something sensitive.** It protects the record at once. It also removes the search aliases and the text that
+  Paperless read from a scan, for good. The contents stay. All other assistants, also those of other people, then need an approval to
+  read it, and approvals that they had for it end. The answer has to say that, and that whoever runs the server can still read the record.
+- **Creating something in a circle**, also if it is sensitive. The members see it at once, and with joint ownership the
+  owners of the circle own it. But it is a new record, and nobody gets access to one that was there before.
+- **Changing the name, description, tags, prefix or search aliases**, although the old values are [not kept](#limitations).
+
+The person sees this afterwards in [the list of what assistants did](#actions-list), which also says what is missing there.
 
 **The tables assume that the assistant has the level and scopes that the action needs.** If the person set a lower level, reading and editing
 something ordinary needs an approval too, as today. Going back to an earlier version counts as editing there. Every other change of a
-record or circle is refused, and it cannot ask for it. It can still ask about assistants and logs, and for a higher level for itself.
+record or circle is refused, and it cannot ask for it. It can still ask for a higher level for itself.
 
 If one call names several records and one of them needs a click, the whole call needs it, and it is one request.
 
@@ -111,10 +119,11 @@ Each topic has two tables with the same IDs. The first compares who can do it an
 **How to read the second table**
 
 - `{id}` in a route stands for a value. `manage_record: archive` names the tool and its `action`.
-- After the colon come the inputs. `?` means optional. **New** marks an input that MCP does not have today.
+- After the colon come the inputs. `?` means optional. **New** marks what this API does not have today.
 - `-` means that there is no such call, or that the case cannot happen.
 - Changes of records and circles, and imports, also take a `reason` for the history: optional in the web API, required over MCP.
-  P6 and P7 have none. `create_approval_link` and every action of `manage_assistant` need a `reason` that the person sees.
+  P6 and P7 have none. `create_approval_link`, and `set_access` and `end_approvals` of `manage_assistant`, need a `reason`. The person sees it
+  on the page of the request, if there is one.
 - `expected_revision` is the revision that the caller saw. If the record has changed since, the call fails with `VERSION_CONFLICT`.
 - `also` (web) and `file_ids` (MCP) name attached files that change together with their document. The caller has to own them. `also` is
   a list of `id` and `expected_revision`, `file_ids` a list of IDs.
@@ -143,11 +152,11 @@ confirms something.
 
 | ID | Web API | MCP | Answer |
 | --- | --- | --- | --- |
-| F1 | `GET /api/content/overview`: `space?`, `prefix?`, `tags?`. `GET /api/content/prefixes`: `space?` | `orient`: `space?`, `recent_limit?`, `tag_limit?`, `expiring_days?` | Spaces, circles, prefixes and tags with their counts. MCP also: the limits and scopes of the assistant, people to share with, recent and expiring documents, sources |
+| F1 | `GET /api/content/overview`: `space?`, `prefix?`, `tags?`. `GET /api/content/prefixes`: `space?` | `orient`: `space?`, `recent_limit?`, `tag_limit?`, `expiring_days?` | Spaces, circles, prefixes and tags with their counts. MCP also: the limits and scopes of the assistant (**new:** also its selected records and circles), people to share with, recent and expiring documents, sources |
 | F2 | `GET /api/content/search`: `q`, `kind?`. `GET /api/content/documents`: `q?`, only documents. Both: `space?`, `prefix?`, `tag?`, `tags?`, `origin?`, `source_prefix?`, `expiring_days?`, `include_archived?`, `sort?`, `limit?`, `offset?` | `search_records`: `query?`, `space?`, `prefix?`, `tags?`, `expiring_within_days?`, `include_overdue?`, `include_archived?`, `limit?`. **New:** `kind?`, `offset?` | A list with ID, title, space, tags, dates and the part of the text that matches. `has_more` and `next_offset` for the next page. A search with words finds only the best matches, so its pages end early |
 | F3 | `GET /api/content/records`: `with?`, `limit?`, `offset?` | `search_records`: `limit?`. **New:** `shared_with`, `offset?` | The same list. `shared_with` is a username. Your own shows what others share with you. It does not work together with words or filters. Web: `with` is a person or a circle. Without it, the list shows what others share with you |
 | F4 | `GET /api/content/files`: `q?`, `kind?`, `space?`, `prefix?`, `document?`, `attached?`, `sensitive?`, `archived?`, `before?`, `limit?` | `search_files`: `query?`, `kind?`, `space?`, `prefix?`, `cursor?`, `limit?`. **New:** `document_id?`, `attached?`, `archived?` | A list with ID, name, type, size and the documents that it is attached to. `next_cursor` for the next page |
-| F5 | `GET /api/content/records/{id}`: `body_offset?`, `max_body_chars?`, `include_archived?` | `get_record`: `id`, or `space` and `external_key`. `body_offset?`, `max_body_chars?` | The text in parts, tags, dates, `revision`, who has access, attached files. Without an approval, everything but the text, and `needs_approval: true`. The web API finds an archived record only with `include_archived` |
+| F5 | `GET /api/content/records/{id}`: `body_offset?`, `max_body_chars?`, `include_archived?` | `get_record`: `id`, or `space` and `external_key`. `body_offset?`, `max_body_chars?` | The text in parts, tags, dates, `revision`, who has access, attached files. Without an approval, everything but the text and the number of the version, and `needs_approval: true`. The web API finds an archived record only with `include_archived` |
 | F6 | `GET /api/content/files/{id}`: `version?`, `inline?` | `get_file`: `id`, `version?`, `inline_image?` | Web: the contents. MCP: details, a download link that ends soon, and a small JPEG, PNG, GIF or WebP directly |
 | F7 | `GET /api/content/files/{id}/text`: `version?` | `get_file`: `id`, `version?`. **New:** `text_offset` | Web: the start of a text file, and `truncated` if there is more. Anything else is refused. MCP: the text of a text file, or what Paperless read from a scan. `text_offset` starts at 0 and counts characters. `next_text_offset` is missing at the end. A sensitive scan, any other PDF or image, and a very large file have no text. Then the answer has `text_skipped_reason` |
 | F8 | `GET /api/content/records/{id}/relations`, `GET /api/content/records/{id}/attached` | `get_record`: `id` | Links in both directions and attached files. Only what the caller can find. `attached` lists only the files that the caller owns, with what `also` needs |
@@ -174,29 +183,30 @@ confirms something.
 | W4 | As for W3: the file, `replace_file_id`, `expected_revision` | As for W3: the file, `replace_file_id`, `expected_revision`. **New** in `create_upload_link`: `expected_revision` | As for W3. The file stays where it is, so a space, prefix or document is refused |
 | W5 | `POST /api/content/records/{id}/links`: `to_id`, `relation`, `note?` | `manage_record_links: link`: `from_id`, `to_id`, `relation`, `note?` | The link, and who cannot see the attached file. `relation` is `attachment`, `part_of`, `evidence_for`, `supersedes` or `related_to` |
 | W6 | `DELETE /api/content/records/{id}/links`: `to_id`, `relation`, `direction?` | `manage_record_links: unlink`: `from_id`, `to_id`, `relation` | That it is removed. Without such a link, the call fails with `NOT_FOUND` |
-| W7 | `POST /api/content/records/{id}/versions/{version}/restore`: `expected_revision` | `manage_record: restore_version` **(new)**: `id`, `version`, `expected_revision` | The new `revision`. The old text becomes a new version |
+| W7 | `POST /api/content/records/{id}/versions/{version}/restore`: `expected_revision` | `manage_record: restore_version` **(new)**: `id`, `version`, `expected_revision`. For something sensitive, `version` comes from the person or from F9 | The new `revision`. The old text becomes a new version |
 
 A large file goes up in parts: `POST /api/content/files/multipart/init`, then `PUT /api/content/files/multipart/{upload_id}/parts/{part_number}` for
 each part, then `POST /api/content/files/multipart/{upload_id}/complete`. `GET /api/content/files/multipart/{upload_id}/status` tells where to go
 on, and `DELETE /api/content/files/multipart/{upload_id}` gives up.
 
 `space` can be a circle. Then its members see the new record at once. To share it with somebody else is a second step (S1 or S5), if that
-needs a click. So `save_record` refuses `sensitive` together with `circles`, and a circle in `circles` that would add an owner. It also
-refuses `space`, `circles` and `sensitive` for a record that exists. S5, S9 and P1 change those.
+needs a click. So `save_record` refuses `sensitive` together with `circles`, and a circle in `circles` that would add an owner. For a
+record that exists it refuses `circles` and `sensitive`, and with `id` also `space`. S5, S9 and P1 change those. With `external_key`, `space` says where to
+look, and there is no `expected_revision`. Such an update is W2, also for who confirms it.
 
 ### 3.3 Share and move
 
 | ID | Action | Role | Console | Assistant: ordinary | Assistant: sensitive |
 | --- | --- | --- | --- | --- | --- |
 | S1 | Share with a person | `owner` | Dialog for an owner or something sensitive. Afterwards it asks about attached files | No. **One click** for an owner | One click |
-| S2 | Change what a person can do | `owner` | Dialog to make an owner or step down | No. **One click** to make an owner or to step down | One click |
-| S3 | Stop sharing with a person | `owner` | Dialog | No | One click |
+| S2 | Change what a person can do | `owner` | Dialog to make an owner or step down | No. **One click** to make an owner or to step down | No **(new)**. **One click** to raise it or to step down |
+| S3 | Stop sharing with a person | `owner` | Dialog | No | No **(new)** |
 | S4 | Give up your own access | Any. An owner only if another one stays | Dialog | **One click** | One click |
 | S5 | Share with a circle | `owner`, and `write` in the circle | Dialog for something sensitive. Afterwards it asks about attached files | No. **One click** if joint ownership adds an owner | One click |
-| S6 | Change what a circle can do | `owner` | No | No | One click |
-| S7 | Stop sharing with a circle | `owner`, or owner of the circle | Dialog | No. **One click** if the person does not own the record | One click |
-| S8 | See which attached files are not shared | `read` | No | No | Not after a click. `get_record` shows who has access to each file |
-| S9 | Move to another space | `owner`, and `write` in the target | Dialog if it has files, or if it is sensitive and does not go to your own space | No. **One click** if joint ownership adds an owner | One click |
+| S6 | Change what a circle can do | `owner` | No | No | No **(new)**. **One click** to raise it |
+| S7 | Stop sharing with a circle | `owner`, or owner of the circle | Dialog | No. **One click** if the person does not own the record or cannot write in the circle | No **(new)**. **One click** as for something ordinary |
+| S8 | See which attached files are not shared | `read` | No | No | No. After a click, `get_record` shows who has access to each file |
+| S9 | Move to another space | `owner`, and `write` in the target | Dialog if it has files, or if it is sensitive and does not go to your own space | No. **One click** if joint ownership adds an owner, or if the person cannot move it back | No **(new)** to your own space or to a circle that it is shared with already. Otherwise, and as for something ordinary, **one click** |
 
 | ID | Web API | MCP | Answer |
 | --- | --- | --- | --- |
@@ -214,6 +224,8 @@ In this topic, `ids` takes up to 100 records, all or none. `role` is `read`, `wr
 
 Nobody can remove another owner or lower their role. Owners can only step down (S2) or leave (S4) themselves.
 
+The person cannot move a record back if it leaves a circle where they cannot write, or the own space of somebody else.
+
 With **joint ownership**, the owners of a circle become owners of what is newly shared with it for writing. Changing an existing share
 from `read` to `write` (S6) does not do that.
 
@@ -224,7 +236,7 @@ from `read` to `write` (S6) does not do that.
 | P1 | Make sensitive | `owner` | Dialog | No **(new)** | - |
 | P2 | Make ordinary | `owner` | Dialog | - | One click |
 | P3 | Archive | `owner` | Dialog. No for a file | No | No **(new)** |
-| P4 | Restore from the archive | `owner` | Dialog. No for a file | No | One click |
+| P4 | Restore from the archive | `owner` | Dialog. For a file only if it is sensitive and somebody new can open it (**new**) | No. **One click** if an approval of the person starts to work again | No **(new)**. **One click** if somebody new can open it, or an approval of the person starts to work again |
 | P5 | Delete a record or an earlier version | `owner` | Dialog | Only the person | Only the person |
 | P6 | See the trash, or restore from it | `owner` | No | Only the person | Only the person |
 | P7 | Delete for good now | `owner` | Dialog | Only the person | Only the person |
@@ -234,14 +246,18 @@ from `read` to `write` (S6) does not do that.
 | P1 | `PUT /api/content/records/{id}/sensitive`: `sensitive: true`, `expected_revision`, `also?` | `manage_record: mark_sensitive` **(new)**: `id`, `expected_revision`, `file_ids?`. Or `ids`, up to 100, all or none | The new `revision`, attached files that are still ordinary, and what was removed |
 | P2 | The same route: `sensitive: false`, `expected_revision`, `also?` | `manage_record: mark_ordinary` **(new)**: `id`, `expected_revision`, `file_ids?` | The new `revision` |
 | P3 | `POST /api/content/records/{id}/archive`: `expected_revision`, `also?`. For several: `POST /api/content/records/bulk-archive`: `ids` | `manage_record: archive`: `id`, `expected_revision`. Or `ids`, up to 100. **New:** `file_ids?` | What was archived. With `ids`, it skips what it cannot archive and names it |
-| P4 | `POST /api/content/records/{id}/restore`: `expected_revision`, `also?` | `manage_record: restore`: `id`, `expected_revision`. **New:** `file_ids?` | The new `revision` |
+| P4 | `POST /api/content/records/{id}/restore`: `expected_revision`, `also?`. For several, **new:** `POST /api/content/records/bulk-restore`: `ids`. **New** in both: `confirm_share_sensitive?` | `manage_record: restore`: `id`, `expected_revision`. **New:** `file_ids?`, or `ids` instead of `id`, up to 100 | The new `revision`. With `ids`, what was restored. It skips what it cannot restore and names it |
 | P5 | `POST /api/content/records/{id}/delete`: `expected_revision`, `also?`. `POST /api/content/records/{id}/versions/{version}/delete`: `expected_revision` | - | When it is removed for good |
 | P6 | `GET /api/trash`. `POST /api/trash/{id}/restore`: `version_id?` | - | The deleted records and versions, with that time |
 | P7 | `POST /api/trash/{id}/delete-now`: `purge_at`, `version_id?` | - | `ok` |
 
+**Who is new after P4?** People who got access to a file after it was archived cannot open it until it is restored, unless they own it. Comparing
+roles before and after does not show that, and the person cannot see the members of every circle. So a function in PostgreSQL decides it, with the
+record locked. That people can change the record again does not count.
+
 ### 3.5 Circles
 
-Here "sensitive" means that something sensitive is shared with the circle.
+Here "sensitive" means that something sensitive is shared with the circle, also if it is archived.
 
 | ID | Action | Role | Console | Assistant: ordinary | Assistant: sensitive |
 | --- | --- | --- | --- | --- | --- |
@@ -249,7 +265,7 @@ Here "sensitive" means that something sensitive is shared with the circle.
 | C2 | Create a circle | Anybody | No | No | - |
 | C3 | Change the description or joint ownership | `owner` | No | No. **One click** to turn on joint ownership | The same |
 | C4 | Invite a person | `owner` | Dialog for an owner or something sensitive | No. **One click** for an owner | One click |
-| C5 | Change a role | `owner` | Dialog to make an owner or step down | No. **One click** to make an owner or to step down | One click to raise it or to step down |
+| C5 | Change a role | `owner` | Dialog to make an owner or step down | No. **One click** to make an owner or to step down | No. **One click** to raise it or to step down |
 | C6 | Remove a member | `owner` | Dialog | No. **One click** if records leave the circle with them | The same |
 | C7 | Leave | Any. An owner only if another one stays | Dialog | **One click** | One click |
 | C8 | Archive | `owner` | Dialog | No | No |
@@ -258,7 +274,7 @@ Here "sensitive" means that something sensitive is shared with the circle.
 | ID | Web API | MCP | Answer |
 | --- | --- | --- | --- |
 | C1 | `GET /api/circles`: `include_archived?` | `orient` | Each circle with your role, its size and its members, and the people that you can share with. `orient` gives only the names of archived circles. The web API lists archived circles only for their owners |
-| C2 | `POST /api/circles`: `name`, `description?`, `auto_co_own?` | `manage_circle: create`: `circle`, `description?`, `auto_co_own?` | The circle. `auto_co_own` is joint ownership |
+| C2 | `POST /api/circles`: `name`, `description?`, `auto_co_own?` | `manage_circle: create`: `circle`, `description?`. For joint ownership C3 | The circle. `auto_co_own` is joint ownership |
 | C3 | `PUT /api/circles/{name}`: `description?`, `auto_co_own?` | `manage_circle: update`: `circle`, `description?`, `auto_co_own?` | The circle |
 | C4 | `POST /api/circles/{name}/members`: `member`, `role`, `confirm_share_sensitive?` | `manage_circle: add_member`: `circle`, `member`, `role` | The circle with its members |
 | C5 | `PUT /api/circles/{name}/members/{member}`: `role` | `manage_circle: set_member_role`: `circle`, `member`, `role` | The circle with its members |
@@ -311,57 +327,131 @@ All of this is about the person's own assistants. Only A6 also shows other peopl
 | --- | --- | --- | --- |
 | A1 | Ask to read or edit something sensitive | - | It gets a link for the person |
 | A2 | See and answer what assistants ask | The answer is the confirmation | Only the person |
-| A3 | See assistants, their limits and approvals | No | One click |
-| A4 | Change what an assistant may do | No | One click |
-| A5 | End approvals | No | One click |
-| A6 | See who opened something sensitive. Only its owners can | No | One click |
+| A3 | See assistants, their limits and approvals | No | Link to the page **(new)** |
+| A4 | Change what an assistant may do | No | No **(new)** if it only limits itself more. Otherwise **one click** |
+| A5 | End approvals | No | No **(new)** for its own. **One click** for those of another assistant |
+| A6 | See who opened something sensitive. Only its owners can | No | Link to the page **(new)** |
 | A7 | Let it ask again to read or edit after a denial | No | Only the person |
 | A8 | Rename an assistant | No | Only the person |
 | A9 | Forget an assistant that is not connected any more and has no limits, open requests, approvals or denials | Dialog | Only the person |
 | A10 | Limit new assistants | No | Only the person |
+| A11 | See what assistants did | No **(new)** | Link to the page **(new)** |
 
 | ID | Web API | MCP | Answer |
 | --- | --- | --- | --- |
 | A1 | - | `create_approval_link`: `read_ids?`, `edit_ids?` | `approval_url`, and for each record if it is allowed, waiting or denied |
 | A2 | `GET /api/questions`, `GET /api/questions/{id}`. `POST /api/questions/{id}`: for an approval `allow`, a list of `id`, `level` and `time`. For one click `seen` | - | What the assistant asks and why. For one click also `change`: what would happen. To deny, the console leaves both out |
-| A3 | `GET /api/agents`. `GET /api/agents/{agent}`: `q?`, `offset?`, `edit?`. `GET /api/agents/{agent}/approvals`: `limit?`. `GET /api/content/records/{id}/agents` | `manage_assistant: list` **(new)** | ID, name, limits, approvals, and when it was last seen |
+| A3 | `GET /api/agents`. `GET /api/agents/{agent}`: `q?`, `offset?`, `edit?`. `GET /api/agents/{agent}/approvals`: `limit?`. `GET /api/content/records/{id}/agents` | `manage_assistant: page_link` **(new)**: `page: assistants` | Web: ID, name, limits, approvals, and when it was last seen. MCP: `console_url` |
 | A4 | `PUT /api/agents/{agent}`: `revision`, `documents`, `files`, `selected`, `records`, `circles` | `manage_assistant: set_access` **(new)**: `assistant?`, and one or more of `document_level`, `file_level`, `selected_only`, `circles`, `record_ids` | `ok`, over MCP that it is done |
 | A5 | `DELETE /api/agents/{agent}/approvals`, `DELETE /api/agents/{agent}/approvals/{record}` | `manage_assistant: end_approvals` **(new)**: `assistant?`, `record_id?` | Web: how many. MCP: that it is done |
-| A6 | `GET /api/content/records/{id}/reads` | `manage_assistant: list_reads` **(new)**: `record_id` | Who, when, which version, and with which assistant |
+| A6 | `GET /api/content/records/{id}/reads` | `manage_assistant: page_link` **(new)**: `page: reads`, `record_id` | Web: who, when, which version, and with which assistant. MCP: `console_url` |
 | A7 | `DELETE /api/agents/{agent}/denials/{record}` | - | How many |
 | A8 | `PUT /api/agents/{agent}/name`: `name` | - | `ok` |
 | A9 | `GET /api/agents/inactive`, `POST /api/agents/{agent}/forget` | - | `inactive` lists those that can be forgotten. `ok` |
 | A10 | `GET /api/agent-defaults`. `PUT /api/agent-defaults`: `limited` | - | `limited` |
+| A11 | `GET /api/agents/actions` **(new)**: `agent?`, `access_only?`, `before?`, `limit?` | `manage_assistant: page_link` **(new)**: `page: actions` | Web: [the list](#actions-list). MCP: `console_url` |
 
 - A level is `find`, `read` or `edit`. In A2, `time` is `ten_minutes`, `one_day` or `until_ended`.
-- `assistant` is an ID from A3. Without it, the assistant means itself.
-- In A4, over MCP what is left out stays. `circles` and `record_ids` limit the assistant to a selection and replace the old lists, so
-  it sends the whole list. An empty list removes all.
+- `assistant` is the name that the person sees in the console. Without it, the assistant means itself. If no assistant or more than one has that
+  name, the call fails and nobody is asked.
+- In A4, over MCP what is left out stays. `circles` or `record_ids` limits the assistant to a selection and replaces the old list. An empty list means
+  none, not all: with both empty, it reaches nothing. Only `selected_only: false` ends the limit, and it cannot come with a list. An assistant sees
+  its own selection in `orient`. It cannot see that of another one, so there it can only set a completely new one.
+- An assistant limits itself more if no level goes up, and it only removes records and circles from its selection, or gets a selection
+  for the first time. Adding one needs a click, also if the assistant can reach it already. Otherwise it could keep a record that the person later
+  takes out of a selected circle.
 - In A5, without `record_id` all approvals of that assistant end.
 
 ### 3.8 Account
 
 | ID | Action | Console | Assistant |
 | --- | --- | --- | --- |
-| U1 | See the latest sign-ins | No | One click |
+| U1 | See the latest sign-ins | No | Link to the page **(new)** |
 | U2 | See your account, sessions and linked sign-ins | No | Only the person |
 | U3 | Sign out here | No | Only the person |
-| U4 | Sign out one session from the list | Dialog | It gives a link to the page **(new)** |
-| U5 | Sign out everywhere. This also ends the access of all assistants, and upload and download links | Dialog, and a new sign-in if the last one is not recent | It gives a link to the page **(new)** |
+| U4 | Sign out one session from the list | Dialog | Link to the page **(new)** |
+| U5 | Sign out everywhere. This also ends the access of all assistants, and upload and download links | Dialog, and a new sign-in if the last one is not recent | Link to the page **(new)** |
 | U6 | Link another sign-in | A sign-in with the other provider. Before that a new sign-in if the last one is not recent | Only the person |
 | U7 | Remove a linked sign-in | Dialog, and a new sign-in if the last one is not recent | Only the person |
 
 | ID | Web API | MCP | Answer |
 | --- | --- | --- | --- |
-| U1 | `GET /api/auth/activity` | `manage_assistant: list_sign_ins` **(new)** | Web: the latest events of the account, also requests of assistants and the answers. MCP: only sign-ins, sign-outs, linked sign-ins and invites, with time, kind of event and provider. Never session IDs, addresses or browsers |
+| U1 | `GET /api/auth/activity` | `manage_assistant: page_link` **(new)**: `page: activity` | Web: the latest events of the account, also changed limits, ended approvals, requests of assistants and the answers. MCP: `console_url` |
 | U2 | `GET /api/me`, `GET /api/auth`, `GET /api/auth/sessions`, `GET /api/auth/identities` | - | The account, sessions and linked sign-ins |
 | U3 | `POST /api/auth/logout` or `POST /api/logout` | - | `ok` |
-| U4 | `DELETE /api/auth/sessions/{id}` | `manage_assistant: sign_out` **(new)** | Web: `ok`. MCP: `console_url`, the page where the person does it |
+| U4 | `DELETE /api/auth/sessions/{id}` | `manage_assistant: page_link` **(new)**: `page: sessions` | Web: `ok`. MCP: `console_url` |
 | U5 | `POST /api/auth/logout-all` | The same | Web: `ok` and how many sessions ended. MCP: as for U4 |
 | U6 | `POST /api/auth/identities/link`: `provider_id` | - | The address of the other provider |
 | U7 | `DELETE /api/auth/identities/{id}` | - | `ok` |
 
 `GET /api/auth/providers` serves the sign-in page. `/api/auth/sessions/revoke-all` is an old address that answers "not found".
+
+<a name="actions-list"></a>
+
+### 3.9 What assistants did
+
+A new page of the console lists what the person's assistants changed, the latest first. The page of the assistants and the link of A11
+lead to it. `GET /api/agents/actions` serves it. Each entry is one call of an assistant:
+
+```json
+{
+  "actions": [
+    {
+      "at": "2027-03-01T09:12:00Z",
+      "assistant": { "id": "<ID from A3>", "name": "Travel helper" },
+      "action": "add_member",
+      "records": [
+        { "id": "01900000-0000-7000-8000-000000000003", "kind": "document", "title": "Travel insurance" }
+      ],
+      "member": "dad",
+      "to": "read",
+      "reason": "Mom wants Dad to have it for the trip",
+      "allowed": false
+    }
+  ],
+  "next_before": null
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `assistant` | Which one did it. An assistant that the person has forgotten has no name |
+| `action` | The name of the MCP action, such as `move_space`, `archive` or `restore_version`. A new record or file is `create`. An edit of its text, details or contents is `update` |
+| `records`, `circle` | What it changed, up to 100 records. Sharing with a circle has both |
+| `other`, `relation` | For a link: the second record and the kind of link |
+| `member` | Whom it was about |
+| `from`, `to` | The role, access or space before and after. For `create`, `to` is the space of the new record. `from` is missing for several records |
+| `changed` | For `update`, the names of the changed fields. Never a text |
+| `effects` | What followed from it, such as new joint owners, or records that left a circle with a member |
+| `reason` | What the assistant wrote. After a click, "Asked by" and its name come before it, as in the version history. `null` if it is not kept any more |
+| `allowed` | `true` if the person allowed it with one click |
+| `next_before` | The value of `before` for older entries. `null` at the end |
+
+- The `title` of a record is `null` if the person cannot find it any more, for example because the assistant gave up their access. This is checked
+  for each record, also for `other`.
+- `agent` shows only one assistant. `access_only` shows only who can open what: sharing, moving, circles, new records in a circle, restoring from the archive,
+  and making something sensitive or ordinary.
+- **Undo:** each entry links to its records or circle, where the person can change it back. If one call archived several records, the entry
+  has **Restore all**, which uses P4 with `ids` and asks as P4 does.
+- Only the person sees this list, only in the console, and only for their own assistants. An assistant gets the link, not the list.
+- What came through an upload link that an assistant made counts as its action.
+
+**What is not in the list**
+
+- What an assistant read. For something sensitive, A6 shows that.
+- Changes of search aliases, of the `external_key` of a document, and of sources.
+- What a sync brought in, also if an assistant started it or turned it on. A mail that an assistant imported itself (M4) is there.
+- Changed limits, ended approvals and requests. They are in the log of the account (U1).
+- Records that were removed for good, and everything from before this is built. Today the log names the app, but not which assistant it was.
+
+**What has to be built**
+
+- `context.audit_log` also stores the ID of the assistant, an ID that all entries of one call share, the action that was called, and if the person
+  allowed it with a click.
+- After a click, the server passes the ID of the assistant that asked in a setting of its own. The present setting for the assistant would take
+  away the rights that the person has in the console.
+- A function in PostgreSQL returns the list, only to the console of that person. The present row rules stay as they are. They would
+  hide an entry when the person loses access to the record.
 
 <a name="one-click"></a>
 
@@ -394,14 +484,10 @@ sequenceDiagram
 4. When the person allows it, the server makes the change with the person's rights, in the transaction of the answer. If it would
    not do exactly what the page showed, everything is undone, the request stays open, and the page has to be loaded again. Then it shows
    the record as it is now.
-5. The assistant repeats its call and learns once that it is done, or gets the list that it asked for. After that the same call is a new
-   request.
+5. The assistant repeats its call and learns once that it is done. After that the same call is a new request.
 
 The assistant never gets the right itself, not even for a moment. The text of a sensitive record is decrypted only after the
 person allowed it. PostgreSQL may not get a readable text for a look, not even in a transaction that is undone.
-
-**For lists and logs** (A3, A6, U1) nothing is changed. The person allows one look. The server reads the list when the assistant repeats
-its call, so it can hold entries from after the click. Nothing is stored in between.
 
 ### 4.1 Example
 
@@ -449,15 +535,15 @@ The assistant repeats the first call and gets:
 
 | Rule | Value |
 | --- | --- |
-| What the assistant needs to ask | The same level and scopes as for the action itself. An approval does not replace them. For assistants and logs, the right to read |
+| What the assistant needs to ask | The same level and scopes as for the action itself. An approval does not replace them. For A4 and A5 only the scope `context:read` or `vault:read`, at any level |
 | An assistant can ask for more rights for itself | Yes. The page shows its limits before and after |
 | Which call is the same request | The same action with the same values. The reason, `expected_revision` and the order inside a list do not matter. So the call after the click gets `done`, although the revision is old or the person has no access any more |
-| A request stays open | One day, or until the person changes what the assistant may do |
+| A request stays open | One day, or until the limits of the assistant change, also if it limits itself |
 | Open requests of one assistant for one person | 5 |
 | After the person allowed it, the assistant can collect the result | Once, within 10 minutes |
-| After a denial it cannot ask again | One day, for any change of that record or circle, and for who opened the record. Sharing with a circle counts for the record, not for the circle. For A3, A4, A5 and U1, every request of the same kind. It can still ask to read or edit the record |
-| An assistant that is limited to a selection | Can ask for P2, P4, W7 and A6 with its records, and for A3, A4 and A5 about itself. It cannot share, move, change circles or ask for the sign-ins |
-| An app that cannot be identified | Cannot ask about assistants or logs, or to make a record ordinary |
+| After a denial it cannot ask again | One day, for any change that needs a click and names one of the records of that request, or its circle. Sharing with a circle counts for the record, not for the circle. For A4 and A5, every request of the same kind. It can still ask to read or edit the record |
+| An assistant that is limited to a selection | Can ask for P2, P4 and W7 with its records, and for more rights for itself. It cannot share, move, change circles, or change other assistants |
+| An app that cannot be identified | Cannot use A4 or A5, also not for itself, because that would change all such apps. Cannot ask to make a record ordinary |
 | The history | Each request, answer and change is recorded, with the assistant that asked |
 
 <a name="mcp-tools"></a>
@@ -478,7 +564,7 @@ The assistant repeats the first call and gets:
 | `upload_file` | A small file | W3, W4 | `vault:write`. On a document also `context:write` |
 | `create_upload_link` | A large file, or one that the person has | W3, W4 | As for `upload_file` |
 | `create_approval_link` | Asking to read or edit | A1 | `context:read` or `vault:read`, and for each record the scope to read or edit it |
-| `manage_assistant` **(new)** | Assistants, approvals and logs | A3 to A6, U1, U4, U5 | `context:read` or `vault:read` |
+| `manage_assistant` **(new)** | What assistants may do, and links to pages | A3 to A6, A11, U1, U4, U5 | `context:read` or `vault:read` |
 | `manage_circle` | Circles and their members | C2 to C9 | C2: `context:write`. C7: `sharing:write`. Others: `sharing:write`, `context:write` and `vault:write` |
 | `search_sources` | Finding mail and Paperless documents | M2 | `sources:read` |
 | `get_source_document` | Reading one of them | M3 | `sources:read` |
@@ -517,6 +603,7 @@ new names.
 | `get_record` | `include_archived` | Gone. An ID also finds what is archived |
 | `save_record` | `co_owners` | Gone. A new owner needs a click, so use S1 |
 | `save_record` | `circles` could name any circle | One that would add an owner is refused, so use S5 |
+| `manage_circle: create` | `auto_co_own` | Gone. Joint ownership needs a click, so use C3 |
 | `manage_circle` | `include_archived` | Gone. `circle` and `reason` are required |
 | `create_upload_link` | `reason` was optional | Required. With `replace_file_id` also `expected_revision` |
 
@@ -552,11 +639,12 @@ For something sensitive that only the person can allow, `PERSON_REQUIRED` replac
 | Missing | - | Nobody can be asked for this call. The message says what to do instead |
 
 After the click, a repeated change returns `status: done` and a note instead of its usual answer. The assistant loads the record
-again for its new revision. A repeated A3, A6 or U1 returns the list.
+again for its new revision. With `ids`, the page and the note also name the records that were skipped.
 
 ### 6.3 The web API
 
-There are no new routes. The page for requests uses those for questions (A2):
+There are two new routes: `GET /api/agents/actions` (A11) and `POST /api/content/records/bulk-restore` (P4). The page for requests uses the
+routes for questions (A2):
 
 | Route | Field | Meaning |
 | --- | --- | --- |
@@ -571,7 +659,7 @@ There are no new routes. The page for requests uses those for questions (A2):
 **What an assistant cannot do**
 
 - **On purpose:** deleting, the trash, answering requests, passwords, and seeing or changing the person's account, sessions
-  and linked sign-ins. It can only ask for the log (U1).
+  and linked sign-ins. It also cannot see the lists of A3, A6, A11 and U1. It gives a link to them.
 - **For now:** renaming or forgetting an assistant, letting it ask again, limiting new assistants, and the server, folders and rules
   of a source.
 - It cannot list the versions of something sensitive. With an approval to read, it learns the number of the current one and can open earlier
@@ -581,15 +669,21 @@ There are no new routes. The page for requests uses those for questions (A2):
 
 **What a click does not cover**
 
-- For something sensitive, an approval to edit does not cover sharing, moving, restoring, going back to a version or making a record ordinary. Each of
-  these needs its own click.
+- For something sensitive, an approval to edit does not cover sharing, moving, restoring, going back to a version or making a record
+  ordinary. If one of these needs a click, it needs its own.
 - What an assistant or a person read in the meantime cannot be taken back. That is also true if a record was ordinary for a moment.
+- An assistant that read something sensitive can write it into a new or shared ordinary record. The server cannot see that it is a copy, so nobody
+  is asked.
 - When a record becomes ordinary, nothing changes for people. But the assistants of everybody who has access can then read it without
   asking, with the earlier versions that this person can see.
-- What an assistant gets, also a log, goes to the service that runs the assistant.
+- What an assistant gets goes to the service that runs the assistant.
 
 **What can go wrong**
 
+- Nobody gets a message when an assistant did something without a click. The person has to open [the list](#actions-list).
+- An assistant that was tricked can share something ordinary with a person who has an account on the server, archive records, take away
+  access, or make many records sensitive. The person can change that back, but making them ordinary goes one by one, and what somebody read cannot be taken back.
+- A person who loses access and gets it back does not see the earlier versions any more. Their history starts again.
 - The old prefix of a record, the old name, description, tags and dates of a file, and old search aliases are not kept. If an assistant changes them, the person can only
   write them again.
 - An assistant that was tricked by a text it read can send the person a link. The page shows what would really happen, and marks
@@ -612,6 +706,13 @@ There are no new routes. The page for requests uses those for questions (A2):
   description of that would become wrong.
 - **Ask for every change of something ordinary too.** That is what the level Edit is for. A new assistant
   starts with it, and the person can lower it.
+- **Ask for more.** In a [test with 1,053 paid testers](https://claude.com/blog/auto-mode-default-in-claude-code), people stopped about 17% of the
+  dangerous commands early in a session, and about 5% after 50 or more questions. That was about programming, but a question that comes often is
+  read less here too.
+- **Ask before something ordinary is shared with somebody new.** What they read cannot be taken back. But it would probably be the most
+  frequent question, and only people with an account on the server can get the record. If the list shows wrong shares, a setting for each
+  assistant is the next step.
+- **Show a list to the assistant after a click.** The person opens the console for the click, and the list is already there.
 - **Ask for no change of something ordinary.** That is how it is today. But Edit is meant for work that the person can undo.
 - **Ask for a new sign-in before lasting changes**, such as a new owner, a record made ordinary, or more rights for an assistant. Whoever
   has the open session can make the same changes in the console without one, so it would protect little. If this changes, it has to
@@ -621,6 +722,7 @@ There are no new routes. The page for requests uses those for questions (A2):
 ## 9. Consequences
 
 - The access rules stay in PostgreSQL, and no assistant gets a new right to sensitive contents.
+- The log stores which assistant made a change, and with which call. That needs a migration.
 - A new route or tool action needs a row here, and a decision about who confirms it.
 - It replaces these parts of [decision 0019](0019-standalone-files.md): only the console makes a record sensitive or ordinary,
   or restores an earlier version, and an assistant cannot archive, restore, share or move something sensitive, or invite to a circle
