@@ -202,7 +202,9 @@ async fn sizes_that_do_not_fit_together_are_refused() -> Result<()> {
         ..saved.clone()
     };
     for bad in [long_final_part, no_final_part, other_chunks] {
-        assert!(uploads.store.resume_upload(&bad)?.part(2).is_err());
+        let upload = uploads.store.resume_upload(&bad)?;
+        assert!(upload.part(1).is_err());
+        assert!(upload.part(2).is_err());
     }
     assert!(uploads.store.resume_upload(&saved)?.part(2).is_ok());
     Ok(())

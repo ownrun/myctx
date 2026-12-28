@@ -434,16 +434,17 @@ impl PartUpload {
         if part_size_bytes != u64::from(chunks_per_part) * LCB2_CHUNK_BYTES {
             anyhow::bail!("part size of the multipart upload does not match its chunks");
         }
+        let final_pt_len = u64::from(total_parts - 1)
+            .checked_mul(part_size_bytes)
+            .and_then(|before| total_size_bytes.checked_sub(before))
+            .filter(|len| (1..=part_size_bytes).contains(len))
+            .ok_or_else(|| anyhow::anyhow!("sizes of the multipart upload do not fit together"))?;
         let is_final_part = part_number == total_parts;
         let expected_pt_len = if is_final_part {
-            u64::from(total_parts - 1)
-                .checked_mul(part_size_bytes)
-                .and_then(|before| total_size_bytes.checked_sub(before))
+            final_pt_len
         } else {
-            Some(part_size_bytes)
-        }
-        .filter(|len| (1..=part_size_bytes).contains(len))
-        .ok_or_else(|| anyhow::anyhow!("sizes of the multipart upload do not fit together"))?;
+            part_size_bytes
+        };
         let part_chunks = ((expected_pt_len - 1) / LCB2_CHUNK_BYTES) + 1;
         let expected_ct_len = if is_final_part {
             expected_pt_len + part_chunks * LCB2_RECORD_OVERHEAD_BYTES + LCB2_FOOTER_BYTES
@@ -599,8 +600,8 @@ impl UploadPart<'_> {
         self.sizes
     }
 
-    /// Encrypt the part and stream it to S3. Memory holds a few records and those of one item of
-    /// `rest`.
+    /// Encrypt the part and stream it to S3. Memory holds a few records, and all of `head` or of one
+    /// item of `rest`.
     ///
     /// `head` is what the caller already read from the contents. `rest` is empty if they ended
     /// there. After each record from `rest` except the last one of the part, `after_record` gets its
@@ -667,7 +668,7 @@ impl UploadPart<'_> {
             deserialize_sha256_checkpoint(cp).map_err(StorePartError::CorruptCheckpoint)?
         };
 
-        // Bounded 2-record channel keeps peak per-part RAM around ~2-3 MiB with backpressure.
+        // Bounded 2-record channel: a slow S3 slows down the reading of the part.
         let (tx_ct, rx_ct) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);
         let outbound_stream = futures_util::stream::unfold(rx_ct, |mut rx| async move {
             rx.recv().await.map(|chunk| (chunk, rx))
