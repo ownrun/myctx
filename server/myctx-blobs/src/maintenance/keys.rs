@@ -342,7 +342,7 @@ pub async fn run_keys_inspect(
     Ok(outcome)
 }
 
-/// Summary of one generation re-wrapped by `myctx-mcp keys --store <name> rewrap`.
+/// Summary of one generation re-wrapped by `myctx keys --store <name> rewrap`.
 #[derive(Debug, Clone, Serialize)]
 pub struct RewrappedGenSummary {
     pub gen_id: u32,
@@ -352,7 +352,7 @@ pub struct RewrappedGenSummary {
     pub envelope_bytes: usize,
 }
 
-/// Outcome of `myctx-mcp keys --store <name> rewrap`.
+/// Outcome of `myctx keys --store <name> rewrap`.
 #[derive(Debug, Clone, Serialize)]
 pub struct KeysRewrapOutcome {
     pub store_name: String,

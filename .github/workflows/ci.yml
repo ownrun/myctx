@@ -54,6 +54,7 @@ jobs:
               - e2e/**
               - server/myctx-admin/src/**
               - server/myctx-config/src/**
+              - server/myctx-keyfiles/src/**
               - demo/**
               - self-hosting/**
 
