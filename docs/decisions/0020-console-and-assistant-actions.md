@@ -1,6 +1,7 @@
 # Let assistants do what the console does, and ask the person for what matters
 
-**Proposed**
+**Proposed.** Sections 4, 6 and 7 say what to build. When it is built, the lists move to [permissions](../permissions.md) and the changelog, and this page keeps
+the rules and the reasons.
 
 What a person can do in the console, what an assistant can do over MCP, who confirms it, and the API that both use.
 
@@ -29,6 +30,8 @@ A person can work in the console, or tell an assistant what to do. The two have 
 ## 2. Who confirms
 
 **What the console can do, an assistant can do or ask for.** Only a few things are left to the person alone.
+
+Sensitive is about assistants: they find such a record, but do not read it without the person. Which people can read it depends only on sharing.
 
 **An assistant asks before it shows something sensitive to more people, gives somebody lasting power, or gives up what belongs to
 the person.** People stop reading questions that come often, so everything else needs none.
@@ -88,13 +91,17 @@ the person.** People stop reading questions that come often, so everything else 
 
 ### 2.2 What needs no click, although it matters
 
-- **Taking away access to something sensitive.** The person can give it back.
+- **Taking away access to something sensitive.** The person can give it back, but the others then do not see the earlier versions any more, and the
+  approvals of their assistants have ended.
 - **Archiving**, also many records at once. It gives nobody access and deletes nothing. People who could open a record still can.
 - **Archiving a circle, or taking a record out of it.** Members can lose access, and so can assistants that are limited to the circle. Approvals
   that depended on it end.
 - **Sharing, moving or writing something ordinary into a circle.** Assistants that a member limited to this circle can use it too.
-- **Making something sensitive.** It protects the record at once. It also removes the search aliases and the text that Paperless read from a scan, for
-  good, and ends the approvals of all assistants for it. The answer says that, and that whoever runs the server can still read the record.
+- **Sharing something ordinary with one person.** This assumes that the people on the server know each other. Where they do not, limit assistants to a
+  selection, or do not give them `sharing:write`.
+- **Making something sensitive.** It protects the record at once, so nobody is asked, although two things are lost: the search aliases, and the text that
+  Paperless read from a scan. The PDF stays, and so does the document in Paperless. It also ends the approvals of all assistants for it. The answer says all
+  that, and that whoever runs the server can still read the record.
 - **Writing something new in a circle.** The members see it at once, and with joint ownership the owners of the circle own it
   too. But nobody gets access to a record that was there before.
 - **Changing the name, description, tags, prefix or search aliases.** For something sensitive it needs an approval, like the text. Some old
@@ -117,17 +124,23 @@ The console and assistants use the same calls with the same inputs. Only what on
 
 | Rule | In detail |
 | --- | --- |
-| **Reading is `GET`, a change is `POST` with its name** | `POST /api/records/share` is `manage_record_access: share`. Files go up with `POST /api/files`, and a search in mail is a `POST`, because its words are private |
+| **Reading is `GET`, a change is `POST` with its name** | `POST /api/records/share` is `manage_record_access: share`. Files go up with `POST /api/files`, and a search in mail is a `POST`, because it asks other servers |
 | **One word for one thing** | record, assistant, request, `role`, `query`, `text`, `document_id` |
-| **One or many is the same call** | `ids`. A document and its attached files are named together. If one cannot be changed, nothing changes, and the error names all that failed. Over MCP up to 100, in the console as many as fit into the request, because a document can have thousands of files |
-| **What is already so is no error** | The call can be repeated. The answer says what changed |
+| **One or many is the same call** | `ids`, in any order. A document and its attached files are named together. If one cannot be changed, nothing changes, and the error names all that failed. The schema gives the most that one call can name, and a larger call is refused before any work. If a document has more files than that, the console sends several calls |
+| **What is already so is no error** | Most changes of something that exists can be repeated, and the answer says what changed. A call with `expected_revision` fails the second time with `VERSION_CONFLICT`, and leaving a second time with `NOT_FOUND`. An import finds what it imported before. Only a new document without `external_key` and a new file are there twice after a second call |
 | **`share` never lowers a role** | It gives at least this role. `set_role` gives exactly this one |
-| **One way to load more** | `limit` and `cursor`, answer `next_cursor`. It is missing at the end. A cursor works only with the same inputs |
-| **`expected_revision` only for a text** | To save, to replace a file, to go back to a version. In the console also to delete, to make ordinary and to change the limits of an assistant, because something could have changed meanwhile |
+| **One way to load more** | `limit` and `cursor`, answer `next_cursor`. It is missing at the end. The cursor is copied, not taken apart, and works only with the same inputs. Otherwise the call fails with `INVALID_INPUT` |
+| **A change says what it is based on** | `expected_revision` is required to save, to replace a file and to go back to a version, and in the console to change the limits of an assistant. In the web API every call with `ids` also takes `expected_revisions?`, which maps an ID to the revision that the page showed. The console sends it. If one does not match, nothing changes |
 | **One description of a change** | In the answer, in the question before it, and on the page of a request. See below |
 
 `reason` says why, for the history and the page of a request. Every change of a record or circle and every import takes it, and over MCP also A4 and A5. It is
-required over MCP and optional in the console.
+required over MCP and optional in the console. Others can read it too: everybody who can read the record, and for a circle all its members. It is not encrypted, also
+not for something sensitive. So it must not hold a password, a number or something private from the conversation.
+
+`member`, `circle` and `space` are names, because people type them. The administrator can rename a person, and their own space with them. A circle keeps its name.
+Everything else has an ID.
+
+The schemas that the server sends with its tools are the reference for the inputs.
 
 ### 3.1 The answer of a change
 
@@ -146,7 +159,7 @@ required over MCP and optional in the console.
 | Field | Meaning |
 | --- | --- |
 | `records` | Each record with its new `revision`. It has none if the person lost access |
-| `effects` | Who can do more or less now, and what followed, such as a new space or records that left a circle. Only if access changed |
+| `effects` | Sentences for the person: who can do more or less now, and what followed, such as a new space or records that left a circle. Only if access changed. The words can change at any time, so a program uses the other fields |
 | `kept` | For `share`: records where they already have a higher role |
 | `files_left_out` | Attached files that were not named, but that the same change would affect. After `share` those that they cannot open yet, after `unshare` those that they still can. `cannot_change: true` if the person may not change it, or if the other one keeps access as an owner or through a circle |
 
@@ -154,10 +167,10 @@ required over MCP and optional in the console.
 
 The server makes the change, looks at the result, and undoes it if somebody has to confirm. The call fails with `PERSON_REQUIRED`.
 
-- **An assistant** gets only a link for the person, as in [the example](#one-click). It does not get `records` and `effects`, because they can name what it may
+- **An assistant** gets a link for the person and a `request_id` to ask for the result, as in [the example](#one-click). It does not get `records` and `effects`, because they can name what it may
   not see. No tool has an input to confirm.
-- **The console** gets `records`, `effects` and `seen`. It shows them and repeats the call with `seen`, which allows exactly that. It has one dialog for
-  everything about access, with the words of the server.
+- **The console** gets `records`, `effects` and `seen`. It shows them and repeats the call with `seen`, which allows exactly that.
+  `seen` is copied, not taken apart. The console has one dialog for everything about access, with the words of the server.
 
 So for access to records and circles both ask in the same cases. The tables show where else the console asks. It does not ask for A4 and A5.
 
@@ -177,7 +190,7 @@ number points to the note below the table.
 | F3 | See what somebody else can open | `read` | yes | yes | yes |
 | F4 | Read a document or a file, also an earlier version | `read` | yes | yes | **approval** |
 | F5 | See links and attached files | `read` | yes | yes | yes (2) |
-| F6 | List the versions | `read` | yes | yes | no |
+| F6 | List the versions | `read` | yes | yes | **approval** |
 
 1. Only by title, prefix and tags.
 2. With the notes on the links, but without the text.
@@ -209,8 +222,9 @@ number points to the note below the table.
 - An assistant can name a document by `space` and `external_key` instead of `id`.
 - Without an approval, the answer has `needs_approval: true`, but not the text, the search aliases or the number of the version. For a file, its type,
   size, checksum and address are missing too.
-- `orient` also returns the limits of the assistant with its selection, the people to share with, the names of archived circles, recent and expiring
-  documents, sources, and the links to the pages of the console.
+- `orient` also returns the limits of the assistant with its selection, the names of archived circles, recent and expiring documents, sources, and the links to
+  the pages of the console. Of the people to share with it returns the first ones, those from the circles of the person before others, and
+  `people_truncated: true` if there are more. Sharing also takes a name that is not in the list.
 - `GET /api/overview` also returns the prefixes, without `space` those of all spaces. F5 also returns related documents in the console.
 
 ### 4.2 Write
@@ -241,7 +255,8 @@ number points to the note below the table.
 
 - **A new document in a circle:** `space` names the circle. Sharing it with somebody else is a second call.
 - For a file, `text` is its description. What is left out stays, but a new title or text removes the search aliases unless they are sent again.
-- The same `external_key` in a `space` changes the document that has it. That is W2, without `expected_revision`.
+- The same `external_key` in the same `space` changes the document of the person that has it. That is W2, without `expected_revision`. If only another
+  member of the circle uses this key, the call is refused.
 - `search_aliases` and `sensitive` exclude each other. With `save_record`, only W1 takes `space` and `sensitive`. S7 and P1 change them later.
 - `upload_file` takes `filename`, `mime_type?` and `content_text` or `content_base64`. `create_upload_link` returns a page for the person and an address for programs.
 - W3 answers who can open the document but not the new file. Without `space`, a file goes to the person's own space.
@@ -276,7 +291,7 @@ number points to the note below the table.
 | S3 | `POST /api/records/set_role` | `manage_record_access: set_role` | `ids`, `member` or `circle`, `role` |
 | S4, S5 | `POST /api/records/unshare` | `manage_record_access: unshare` | `ids`, `member` or `circle` |
 | S6 | `POST /api/records/leave` | `manage_record_access: leave` | `ids` |
-| S7 | `POST /api/records/move` | `manage_record: move` | `ids`, `space` |
+| S7 | `POST /api/records/move` | `manage_record_access: move` | `ids`, `space` |
 
 - `role` is `read`, `write` or `owner`. A circle gets `read` or `write`.
 - **Owners:** nobody can remove another owner or lower their role. They can only step down (S3) or leave (S6) themselves, if another owner stays.
@@ -297,7 +312,8 @@ number points to the note below the table.
 | P7 | Delete for good now | `owner` | asks | no | no |
 
 1. Not for a file, except where a click is needed for P4.
-2. **click** if an approval of the person starts to work again.
+2. **click** if an approval that this person gave to one of their assistants starts to work again. Approvals of other people start again too, but nobody is
+   asked: each person decides for their own assistants.
 3. **click** if somebody can open it who could not before. That can happen for a file: people who got access after it was archived cannot open
    it until it is restored. Comparing roles does not show that, so a function in PostgreSQL decides it with the record locked.
 4. asks only for something sensitive that somebody can open who could not before it was deleted. The same function decides it.
@@ -305,20 +321,21 @@ number points to the note below the table.
 | | Web | MCP | Inputs |
 | --- | --- | --- | --- |
 | P1 | `POST /api/records/mark_sensitive` | `manage_record: mark_sensitive` | `ids` |
-| P2 | `POST /api/records/mark_ordinary` | `manage_record: mark_ordinary` | `ids`. Web: `records` |
+| P2 | `POST /api/records/mark_ordinary` | `manage_record: mark_ordinary` | `ids` |
 | P3 | `POST /api/records/archive` | `manage_record: archive` | `ids` |
 | P4 | `POST /api/records/restore` | `manage_record: restore` | `ids` |
-| P5 | `POST /api/records/delete` | - | `records` |
+| P5 | `POST /api/records/delete` | - | `ids`, `version?` |
 | P6 | `GET /api/trash`, `POST /api/trash/restore` | - | `id`, `version_id?` |
 | P7 | `POST /api/trash/delete_now` | - | `id`, `version_id?`, `purge_at` |
 
-- `records` is a list of `id` and `expected_revision`. For P5 also `version?`. Then only that earlier version goes to the trash. The answer has `purge_at`: until then
-  an owner can restore it.
+- P2 and P5 need `expected_revisions` for every ID in the web API.
+- P5 with `version` takes one ID, and only that earlier version goes to the trash. The answer has `purge_at`: until then an owner can restore it.
 - For P7, `purge_at` is the date that the trash showed. The call fails if somebody restored the record and deleted it again since.
 
 ### 4.5 Circles
 
-"Sensitive" means here that something sensitive is shared with the circle, also if it is archived.
+"Sensitive" means here that the circle holds something sensitive that the change could open for somebody. An archived document counts, because new members can open
+it too. An archived file counts only for C9, if a member could open it before the circle was archived.
 
 | | Action | Role | Console | Ordinary | Sensitive |
 | --- | --- | --- | --- | --- | --- |
@@ -332,7 +349,7 @@ number points to the note below the table.
 | C8 | Archive | `owner` | asks | yes | yes |
 | C9 | Restore | `owner` | asks (2) | yes | **click** |
 
-1. **click** to turn on joint ownership.
+1. **click** to turn on joint ownership. C2 needs none, because a new circle has only its creator.
 2. Only where an assistant needs a click.
 3. **click** if somebody becomes an owner, or the person steps down.
 4. **click** to raise the role or to step down.
@@ -341,7 +358,7 @@ number points to the note below the table.
 | | Web | MCP | Inputs |
 | --- | --- | --- | --- |
 | C1 | `GET /api/circles` | `orient` | Web: `include_archived?` |
-| C2 | `POST /api/circles/create` | `manage_circle: create` | `circle`, `description?`. Web: `joint_ownership?` |
+| C2 | `POST /api/circles/create` | `manage_circle: create` | `circle`, `description?`, `joint_ownership?` |
 | C3 | `POST /api/circles/update` | `manage_circle: update` | `circle`, `description?`, `joint_ownership?` |
 | C4 | `POST /api/circles/add_member` | `manage_circle: add_member` | `circle`, `member`, `role` |
 | C5 | `POST /api/circles/set_role` | `manage_circle: set_role` | `circle`, `member`, `role` |
@@ -377,7 +394,7 @@ Each source belongs to one person. If the server has sources turned off, these r
 
 | | Web | MCP | Inputs |
 | --- | --- | --- | --- |
-| M1 | `GET /api/me` | `orient` | - |
+| M1 | `GET /api/sources` | `orient` | - |
 | M2 | `POST /api/sources/search` | `search_sources` | `source_id?`, `kind?`, `query?`, `folder?`, `from?`, `since?`, `before?`, `status?`. Web: `refresh?` |
 | M3 | `POST /api/sources/preview` | `get_source_document` | `item`, `max_text_chars?` |
 | M4 | `POST /api/sources/import` | `import_source_document` | `items`, `space?`, `prefix?`, `title?`, `tags?`, `save_files?`, `attachment_indices?`, `link_to_id?`, `link_relation?`, `link_note?` |
@@ -408,7 +425,7 @@ All of this is about the person's own assistants. Only A6 also shows other peopl
 | A4 | Change what an assistant may do | yes | yes / **click** (1) |
 | A5 | End approvals | yes | yes / **click** (2) |
 | A6 | See who opened something sensitive that the person owns | yes | **link** |
-| A7 | Let it ask again after a denied approval | yes | no |
+| A7 | Let it ask again after a denial | yes | no |
 | A8 | Rename an assistant | yes | no |
 | A9 | Forget an assistant (3) | asks | no |
 | A10 | Limit new assistants | yes | no |
@@ -423,17 +440,17 @@ All of this is about the person's own assistants. Only A6 also shows other peopl
 | A1 | - | `create_approval_link` | `read_ids?`, `edit_ids?`, `reason` |
 | A2 | `GET /api/requests`, `GET /api/requests/{id}`, `POST /api/requests/answer` | - | `id`, and `allow` or `seen` |
 | A3 | `GET /api/assistants`, `GET /api/assistants/{id}/records`, `GET /api/assistants/{id}/approvals`, `GET /api/records/{id}/assistants` | `orient` | Records: `query?`, `all?` |
-| A4 | `POST /api/assistants/set_access` | `manage_assistant: set_access` | `assistant`, `document_level?`, `file_level?`, `selected_only?`, `circles?`, `record_ids?` |
-| A5 | `POST /api/assistants/end_approvals` | `manage_assistant: end_approvals` | `assistant`, `record_id?` |
+| A4 | `POST /api/assistants/set_access` | `manage_assistant: set_access` | Web: `assistant`. MCP: `assistant_name?`. Both: `document_level?`, `file_level?`, `selected_only?`, `circles?`, `record_ids?` |
+| A5 | `POST /api/assistants/end_approvals` | `manage_assistant: end_approvals` | Web: `assistant`. MCP: `assistant_name?`. Both: `record_id?` |
 | A6 | `GET /api/records/{id}/reads` | `get_record` | `id` |
-| A7 | `POST /api/assistants/allow_asking` | - | `assistant`, `record_id` |
+| A7 | `POST /api/assistants/allow_asking` | - | `assistant`, `record_id?` |
 | A8 | `POST /api/assistants/rename` | - | `assistant`, `name` |
 | A9 | `POST /api/assistants/forget` | - | `assistant` |
 | A10 | `POST /api/assistants/set_default` | - | `selected_only` |
 | A11 | `GET /api/assistants/actions` | `orient` | `assistant?`, `access_only?` |
 
-- `assistant` is its ID in the web API. Over MCP it is the name that the person sees, and without it the assistant means itself. If no assistant or more than
-  one has that name, the call fails and nobody is asked.
+- `assistant` is the ID, which stays when the person renames it. An assistant does not see IDs, so over MCP it is `assistant_name`, the name that the person
+  sees. Without it the assistant means itself. If no assistant or more than one has that name, the call fails and nobody is asked.
 - A level is `find`, `read` or `edit`. In A2, `allow` is a list of `id`, `level` and `time`, which is `ten_minutes`, `one_day` or `until_ended`. Without `allow` and
   `seen` the request is denied.
 - **A4:** what is left out stays. `circles` or `record_ids` limits the assistant to a selection and replaces the old list. An empty list means none, not all.
@@ -441,7 +458,8 @@ All of this is about the person's own assistants. Only A6 also shows other peopl
 - **An assistant limits itself more** if no level goes up, and it only removes records and circles from its selection or gets its first one. Adding one needs a click,
   also if it can reach it already. Otherwise it could keep a record that the person later takes out of a selected circle.
 - `GET /api/assistants` also returns the setting of A10, and which assistants can be forgotten.
-- The web API sends `expected_revision` with A4. For A5 without `record_id`, all approvals of that assistant end.
+- The web API sends `expected_revision` with A4. For A5 without `record_id`, all approvals of that assistant end. For A7 without it, all
+  denials end, also those for circles.
 
 ### 4.8 Account
 
@@ -510,6 +528,7 @@ A new page of the console lists what the person's assistants changed, the latest
 - `access_only` shows only who can open what: sharing, moving, circles, new records in a circle, restoring, and making something sensitive or ordinary.
 - The `title` is `null` if the person cannot find the record any more, for example because the assistant gave up their access.
 - Only the person sees the list, only in the console, and only for their own assistants. What came through an upload link of an assistant counts too.
+- What the assistant of somebody else changed in a shared record is not here. The history of the record shows its new versions, with the person and the app.
 
 **What is not in it**
 
@@ -531,27 +550,28 @@ A new page of the console lists what the person's assistants changed, the latest
 ```mermaid
 sequenceDiagram
     accTitle: One click for one request
-    accDescr: The assistant calls a tool. The server tries the change, undoes it and returns a link. The person allows it, the server makes the change, and the assistant repeats its call to learn that it is done.
+    accDescr: The assistant calls a tool. The server tries the change, undoes it and returns a link. The person allows it, the server makes the change, and the assistant asks for the result with the ID of the request.
     participant A as Assistant
     participant M as myctx
     participant P as Person, in the console
     A->>M: manage_record_access: share
     M->>M: Try it with the person's rights and undo it
-    M-->>A: PERSON_REQUIRED with approval_url
+    M-->>A: PERSON_REQUIRED with approval_url and request_id
     A->>P: Show the link
     P->>M: Open the page: who asks, why, what changes
     P->>M: Allow, with what the page showed
     M->>M: Make the change, only if it is still the same
-    A->>M: The same call again
-    M-->>A: status: done
+    A->>M: The same call with request_id
+    M-->>A: The result
 ```
 
-1. The assistant calls the tool as usual. If it needs a click, the call fails with `PERSON_REQUIRED` and a link. What cannot work is refused at
+1. The assistant calls the tool as usual. If it needs a click, the call fails with `PERSON_REQUIRED`, a link and a `request_id`. What cannot work is refused at
    once, and the person gets no question.
 2. The page says who asks, why in the words of the assistant, and what would change for whom. It says so if the person cannot take it back.
 3. When the person allows it, the server makes the change with the person's rights. If it would not do exactly what the page showed, nothing happens, and
-   the page has to be loaded again.
-4. The assistant repeats its call and learns once that it is done.
+   the page has to be loaded again. For a circle the person allows everything in it, now and later, and the page says so. W7 cannot be allowed any more if the
+   record changed since the assistant asked.
+4. The assistant repeats its call with `request_id` and gets the result. A call with `request_id` never changes anything, so it can be repeated safely.
 
 The assistant never gets the right itself. Making a record ordinary is only checked and not tried, because PostgreSQL may not get a readable text for a look, not even
 in a transaction that is undone.
@@ -578,7 +598,7 @@ The call fails, and nothing has changed:
     "code": "PERSON_REQUIRED",
     "message": "Nothing happened yet, because only the person can allow this.",
     "details": {
-      "status": "pending",
+      "request_id": "01900000-0000-7000-8000-000000000002",
       "approval_url": "https://myctx.example.com/a/01900000-0000-7000-8000-000000000002",
       "ends_at": "2027-03-02T09:00:00Z"
     }
@@ -586,11 +606,20 @@ The call fails, and nothing has changed:
 }
 ```
 
-Mom opens the link. The page says that Dad could read "Safe code". Mom allows it, and the assistant repeats the first call:
+Mom opens the link. The page says that Dad could read "Safe code". Mom allows it, and the assistant repeats the first call with `request_id`:
 
 ```json
-{ "status": "done", "note": "The person allowed this a moment ago, and it is done." }
+{
+  "allowed": true,
+  "records": [
+    { "id": "01900000-0000-7000-8000-000000000001", "kind": "document", "title": "Safe code", "revision": 4, "changed": true }
+  ]
+}
 ```
+
+This is the normal answer without `effects`, because they can name what the assistant may not see. `files_left_out` has only files that the assistant can find
+now, and a record that it cannot find any more has only its `id`. The `revision` is the one from right after the change. If somebody changed the record since, the
+next save fails with `VERSION_CONFLICT`.
 
 <a name="click-rules"></a>
 
@@ -599,11 +628,12 @@ Mom opens the link. The page says that Dad could read "Safe code". Mom allows it
 | Question | Answer |
 | --- | --- |
 | What does the assistant need to ask? | The level and scopes of the action itself. An approval does not replace them. For A4 and A5 only `context:read` or `vault:read`, at any level |
-| Which call is the same request? | The same action with the same values. `reason`, `expected_revision` and the order of a list do not matter |
+| Which call is the same request? | While it waits, the same action with the same values. `reason` and the order of a list do not matter |
 | How long does a request stay open? | One day, or until the limits of the assistant change |
 | How many can be open? | 5 for each assistant |
-| How long can the assistant collect the result? | 10 minutes, once |
-| When can it ask again after a denial? | After one day, for any change that needs a click and names one of these records, or changes the same circle. Sharing with a circle counts only for the records. For A4 and A5, for every request of the same kind |
+| Who can get the result, and how long? | Only the assistant that asked, for one day after the answer, as often as it asks. It also works after its limits changed. For everybody else and after that day, `request_id` is not found |
+| What if it repeats the call without `request_id`? | That is a new call. What is already so mostly stays, and what the person undid needs a new click if it still needs one |
+| When can it ask again after a denial? | After one day, or when the person allows it (A7). A denial counts for any change that needs a click and names one of these records, or changes the same circle. Sharing with a circle counts only for the records. For A4 and A5, for every request of the same kind |
 | What can an assistant with a selection ask for? | P2, P4 and W7 with its records, and more rights for itself. Nothing for other assistants |
 | What about an app that cannot be identified? | It cannot use A4 or A5, also not for itself, and cannot ask to make a record ordinary |
 
@@ -619,10 +649,10 @@ If one of several records needs a click, the whole call needs it. It is one requ
 | --- | --- | --- |
 | `orient` | F1, C1, M1, links to pages | `context:read`. For sources also `sources:read` |
 | `search_records` | F2, F3 | `context:read` or `vault:read` (1) |
-| `get_record` | F4 to F6, A6 | `context:read` or `vault:read` (1) |
+| `get_record` | F4 to F6, link for A6 | `context:read` or `vault:read` (1) |
 | `save_record` | W1, W2 | `context:write`. For a file `vault:write` |
-| `manage_record` | W7, S7, P1 to P4 | As for `save_record`. To move also `sharing:write` |
-| `manage_record_access` | S1 to S6 | `sharing:write`, and as for `save_record` |
+| `manage_record` | W7, P1 to P4 | As for `save_record` |
+| `manage_record_access` | S1 to S7 | `sharing:write`, and as for `save_record` |
 | `manage_record_links` | W5, W6 | `context:write`. For a file also `vault:write` |
 | `upload_file` | W3, W4 for a small file | `vault:write`. On a document also `context:write` |
 | `create_upload_link` | W3, W4 for a large file, or one that the person has | As for `upload_file` |
@@ -641,6 +671,7 @@ If one of several records needs a click, the whole call needs it. It is one requ
 A write scope also needs its read scope, and `sharing:write` needs `context:read`.
 
 A client can allow a tool forever by its name. So the search and read tools change nothing, and no rule about who confirms something depends on the client.
+Each tool also has the standard hints of MCP. A tool that can change, replace or remove something is marked as destructive, even if some of its actions only add.
 
 **How many calls some requests need**
 
@@ -648,7 +679,7 @@ A client can allow a tool forever by its name. So the search and read tools chan
 | --- | --- |
 | "What is the number in the insurance PDF?" | `search_records`, `get_record` |
 | "Share these 12 notes with Dad for reading" | `manage_record_access: share` |
-| "Move the note with its two files to the circle" | `manage_record: move` |
+| "Move the note with its two files to the circle" | `manage_record_access: move` |
 | "Make the passport scan and its note sensitive" | `search_records`, `manage_record: mark_sensitive` |
 | "Save this mail with one attachment" | `search_sources`, `get_source_document`, `import_source_document` |
 | "What did you change yesterday?" | None. The link is in `orient` |
@@ -657,7 +688,17 @@ A client can allow a tool forever by its name. So the search and read tools chan
 
 ## 7. What changes for programs
 
-An old name is refused, not ignored. Assistants have to connect again, and saved prompts and lists of allowed tools need the new names.
+**What other programs can rely on**
+
+- **MCP is the interface for other programs.** The web API belongs to the console and can change with every release. It needs the session of a browser, so a token
+  of an assistant does not work there.
+- **Before version 1.0** names can change. An old name is refused, not ignored, and the changelog says what to use instead.
+- **From version 1.0 on** MCP only gets additions. Something is removed or gets another meaning only in a new major version, and the changelog announces it before.
+- **An addition is no break.** A program has to expect new fields, actions and values in an answer, such as another `kind` or `role`, and must not treat an unknown one
+  as one that it knows.
+
+**With this change** assistants have to load the list of tools again. Some apps do this by themselves, others need a new chat, or a refresh in their settings.
+Nobody has to sign in again. Saved prompts and lists of allowed tools need the new names.
 
 ### 7.1 MCP
 
@@ -666,7 +707,7 @@ An old name is refused, not ignored. Assistants have to connect again, and saved
 | `search_documents`, `search_files` | `search_records` |
 | `get_document`, `get_file` | `get_record` |
 | `save_document` | `save_record` |
-| `manage_document` | `manage_record`. `move_space` is `move` |
+| `manage_document` | `manage_record`. `move_space` is `manage_record_access: move` |
 | `manage_document_access`: `add_member`, `link_circle` | `manage_record_access: share` |
 | `set_member_role`, `set_circle_access` | `set_role` |
 | `remove_member`, `unlink_circle` | `unshare` |
@@ -682,7 +723,7 @@ An old name is refused, not ignored. Assistants have to connect again, and saved
 | `inline_image` | `file_as: image` |
 | `source_id`, `folder`, `uid`, `uidvalidity`, `paperless_document_id`, `external_key` of a mail, `thread_messages` | `item` or `items` |
 | `save_attachments` | `save_files` |
-| `auto_co_own` | `joint_ownership`. Not when a circle is created, because it needs a click |
+| `auto_co_own` | `joint_ownership` |
 | `co_owners` and `circles` of `save_document` | Gone. Use `share` |
 | `include_overdue`, `recent_limit`, `catalog_limit`, `expiring_days` | Gone |
 | `expected_revision` to archive, restore or move | Gone |
@@ -693,22 +734,22 @@ something sensitive.
 
 ### 7.2 Errors in MCP
 
+An error is a normal result with `isError: true` and the JSON of [the example](#one-click). Programs use `code` and `details`. `message` is for people and can change.
+
 | Code | What the assistant does |
 | --- | --- |
 | `APPROVAL_REQUIRED` | It asks with `create_approval_link`. `get_record` and searches do not fail, they answer with `needs_approval: true` |
-| `PERSON_REQUIRED`, new | It looks at `status` |
-| `WRITE_ACCESS_DENIED` | It stops. The level is too low, the person has no right to it, or its [selection](#click-rules) does not allow it |
+| `PERSON_REQUIRED`, new | It shows `approval_url`, and repeats the call with `request_id` after the person says that they answered. It does not poll. If the person did not answer before `ends_at`, it has to ask again |
+| `REQUEST_DENIED`, new | It stops and does not ask again before `ends_at`, unless the person says that they allowed it (A7) |
+| `TOO_MANY_REQUESTS`, new | It asks the person to answer the open requests first |
+| `WRITE_ACCESS_DENIED` | It stops. The level is too low, the person has no right to it, its [selection](#click-rules) does not allow it, or nobody can be asked for this call |
 
-| `status` | What the assistant does |
-| --- | --- |
-| `pending` | It shows `approval_url`, and repeats the call after the person says that they answered. It does not poll. After `ends_at` the call is a new request |
-| `denied` | It stops and does not ask again before `ends_at` |
-| `rate_limited` | It asks the person to answer the open requests first |
-| Missing | Nobody can be asked for this call. The message says what to do instead |
+The codes that exist already stay, such as `INSUFFICIENT_SCOPE`, `VERSION_CONFLICT` and `NOT_FOUND`.
 
 ### 7.3 Web API
 
-Only the console uses it, and it comes with the server. The names change as in section 3, and these calls become one:
+The console comes with the server, so both change together. **Whoever limits the size of requests by address in a proxy, as our example for Caddy does, has to change that
+with the upgrade:** files go to `/api/files` and long texts to `/api/records/save`. The names change as in section 3, and these calls become one:
 
 | Before | After |
 | --- | --- |
@@ -729,7 +770,6 @@ Only the console uses it, and it comes with the server. The names change as in s
 
 - **On purpose:** delete, use the trash, answer requests, enter passwords, change the account, or read the lists of A3, A6, A11 and U1.
 - **For now:** rename or forget an assistant, let it ask again, limit new ones, and change the server, folders and rules of a source.
-- It cannot list the versions of something sensitive. With an approval to read, it learns the number of the current one and can open earlier ones by number.
 
 **What the console cannot do for now:** write a new document, and change the search aliases or `external_key` of one.
 
@@ -747,15 +787,15 @@ Only the console uses it, and it comes with the server. The names change as in s
 - With an approval to edit, it can save the text of an earlier version as the new one. That has the same result as W7, without the click.
 - An assistant that was tricked can share something ordinary with a person who has an account on the server, archive records, take away access, or make many records
   sensitive. The person can change most of that back, but gets no message. They have to open [the list](#actions-list).
-- It can also send the person a link. The page shows what would really happen, but cannot know whether the person wanted it.
+- Over MCP only the calls that need `expected_revision` notice that a record changed since the assistant read it. Sharing and moving do not.
+- An assistant that was tricked can also send the person a link. The page shows what would really happen, but cannot know whether the person wanted it.
 - When a record becomes ordinary, the assistants of everybody who has access can read it without asking, with the earlier versions that this person can see.
 - Whoever has an open console session can allow a request, as they can make the same change there.
 
 **What can be a nuisance**
 
-- An assistant cannot withdraw a request. If the person denies a mistaken one, it cannot ask for the right one for a day. The person can still make the change
-  themselves.
-- If the assistant collects the result too late, it has to look at the record. Repeating the call can ask the person again.
+- An assistant cannot withdraw a request. If the person denies a mistaken one, they have to let it ask again (A7), or make the change themselves.
+- Without the `request_id`, or after a day, the assistant has to look at the record to learn what happened.
 - Apps that cannot be identified share their requests and denials.
 
 ## 9. Alternatives
@@ -767,6 +807,9 @@ Only the console uses it, and it comes with the server. The names change as in s
   early in a session, and about 5% after 50 or more questions. That was about programming, but a question that comes often is read less here too.
 - **Ask before something ordinary is shared with somebody new.** What they read cannot be taken back. But it would probably be the most frequent question, and only
   people with an account on the server can get the record. If the list shows wrong shares, a setting for each assistant is the next step.
+- **Let the assistant learn the result by the same call, without an ID.** The server could not tell a question about the result from a new instruction.
+- **Let the app of the person open the page itself.** MCP has this as URL mode elicitation, but not every client supports it, so the link has to work anyway. It can
+  be added later for clients that declare it. The person still answers in the console.
 - **Ask for a new sign-in before lasting changes.** Whoever has the open session can make the same changes in the console without one.
 - **Let an approval to edit also cover sharing.** The person would allow access for others without seeing for whom.
 - **Give the assistant the right for some minutes.** It could use it for something else than what the person saw.
@@ -775,9 +818,14 @@ Only the console uses it, and it comes with the server. The names change as in s
 **The API**
 
 - **Keep two APIs and only align the names.** Each change would still be written, checked and tested twice.
-- **One tool for all changes of a record.** Then a client that always allows archiving also always allows sharing.
+- **One tool for all changes of a record.** Then a client that always allows archiving also always allows sharing. For the same reason `move` is in
+  `manage_record_access`: it can show an ordinary record to more people without a click.
 - **One `share` that sets exactly this role.** Sharing 12 notes for reading would take away the right to write where somebody had it.
 - **`expected_revision` for every change.** An assistant would have to load each record before it archives it, and sharing had none before either.
+- **Effects as data instead of sentences.** That is needed when the console gets translated. It can be added beside the sentences then, because no program may depend on
+  the words.
+- **A public web API with versions, tokens and an OpenAPI description.** It would be a second interface to keep stable. MCP covers
+  reading, writing, sharing and importing, and describes its own inputs. The code does not have to rule it out for later.
 
 ## 10. Consequences
 
@@ -785,13 +833,13 @@ Only the console uses it, and it comes with the server. The names change as in s
 - **One type describes a change.** MCP, the web API and a stored request read the same one, and one function makes the change, decides if somebody has to confirm it, and
   returns the description.
 - The log stores which assistant made a change, and with which call. That needs a migration.
-- A new route or tool action needs a row here, and a decision about who confirms it. A test fails if this page does not name a route or an action. It cannot check who confirms
-  something.
-- The rules for contributors change: `expected_revision` is required over MCP only to save, to replace a file and to go back to a version.
+- **[Permissions](../permissions.md) is the list of all actions once this is built:** the role, the scopes and who confirms. A new tool action needs a row there, and a test fails if
+  one is missing. It cannot check if the row is right. The code owns the routes and inputs. This decision does not change for later actions.
+- The rules for contributors change: `expected_revision` is required over MCP only to save, to replace a file and to go back to a version. The console
+  sends the revisions with every change of records.
 - It replaces these parts of [decision 0019](0019-standalone-files.md): only the console makes a record sensitive or ordinary, or restores an earlier version, and an
   assistant cannot archive, restore, share or move something sensitive, or invite to a circle that holds it, raise a role there or restore it.
 - [Decision 0012](0012-permission-changes.md) let an assistant confirm an invitation itself. Decision 0019 ended that. Now the person allows it with a click.
-- [Permissions](../permissions.md) changes together with the code.
 
 <a name="words"></a>
 
@@ -808,7 +856,7 @@ Only the console uses it, and it comes with the server. The names change as in s
 | **Space** | Where a record is kept: with one person, or in a circle |
 | **Prefix** | A folder inside a space, such as `Travel/2026` |
 | **Search aliases** | More words that a document is found by, such as translations |
-| **`external_key`** | A name that an assistant gives a document, to find it again. It is unique in a space |
+| **`external_key`** | A name that an assistant gives a document, to find it again. Each person has their own keys in each space ([decision 0008](0008-document-keys.md)) |
 | **Version** | An older or the current state of a text or of the contents of a file |
 | **Revision** | A number that goes up with each change of a record |
 | **Source** | A mailbox, or a Paperless server with scanned documents, that a person connected |
