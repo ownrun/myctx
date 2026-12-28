@@ -340,7 +340,7 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() -
             id: document_id,
             space: SpaceName::try_new("alice")?,
             archived: false,
-            covered_keys: HashSet::new(),
+            covered_keys: None,
         },
     );
     existing.insert(
@@ -349,7 +349,7 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() -
             id: document_id,
             space: SpaceName::try_new("family")?,
             archived: true,
-            covered_keys: HashSet::new(),
+            covered_keys: None,
         },
     );
 
@@ -518,7 +518,7 @@ fn fair_per_source_quota_preserves_quiet_mailbox_and_computes_accurate_new_count
             id: RecordUuid::now_v7(),
             space: SpaceName::try_new("alice")?,
             archived: false,
-            covered_keys: HashSet::new(),
+            covered_keys: None,
         },
     );
     let mut dismissed = HashSet::new();
@@ -1319,7 +1319,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
             id: document_id,
             space: SpaceName::try_new("family")?,
             archived: false,
-            covered_keys: HashSet::new(),
+            covered_keys: None,
         },
     );
     let (_, _, res1) =
@@ -1350,7 +1350,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
             id: document_id,
             space: SpaceName::try_new("family")?,
             archived: false,
-            covered_keys: [k1.clone(), k2.clone()].into_iter().collect(),
+            covered_keys: Some([k1.clone(), k2.clone()].into_iter().collect()),
         },
     );
     let (_, _, res3a) = annotate_feed_payload(
@@ -1386,6 +1386,23 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
         EmailImportStatus::New
     );
 
+    //    c) Someone removed the list from the text -> no reply may count as saved
+    let mut without_list = thread_existing.clone();
+    without_list
+        .values_mut()
+        .for_each(|thread| thread.covered_keys = Some(HashSet::new()));
+    let (_, _, res3c) =
+        annotate_feed_payload(vec![], grouped_two.clone(), &without_list, &HashSet::new());
+    assert_eq!(res3c[0].import_status, EmailImportStatus::New);
+
+    //    d) ... unless the thread is archived, which an import skips
+    without_list
+        .values_mut()
+        .for_each(|thread| thread.archived = true);
+    let (_, _, res3d) =
+        annotate_feed_payload(vec![], grouped_two.clone(), &without_list, &HashSet::new());
+    assert_eq!(res3d[0].import_status, EmailImportStatus::Archived);
+
     // 4. All members dismissed -> Dismissed
     let all_dismissed: HashSet<String> = [k1.clone(), k2].into_iter().collect();
     let (_, _, res4) =
@@ -1400,7 +1417,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
             id: document_id,
             space: SpaceName::try_new("family")?,
             archived: true,
-            covered_keys: HashSet::new(),
+            covered_keys: None,
         },
     );
     let (_, _, res5) = annotate_feed_payload(vec![], grouped_two, &archived_map, &dismissed);

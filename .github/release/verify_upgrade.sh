@@ -48,15 +48,11 @@ myctx "$old" installed db key new > "$scratch/recovery_key"
 MYCTX_RECOVERY_RECIPIENT=$(sed -n 's/^# public key: //p' "$scratch/recovery_key")
 export MYCTX_SERVER_KEY MYCTX_RECOVERY_RECIPIENT
 
-myctx "$old" installed db setup-sql | sql installed
-sql installed <<'SQL'
-ALTER ROLE context PASSWORD 'context';
-ALTER ROLE myctx_mcp PASSWORD 'runtime';
-CREATE DATABASE recovered OWNER context;
-SQL
+sql installed -c 'CREATE DATABASE recovered'
+for db in installed recovered; do myctx "$old" "$db" db setup-sql | sql "$db"; done
+sql installed -c "ALTER ROLE context PASSWORD 'context'; ALTER ROLE myctx_mcp PASSWORD 'runtime'"
 myctx "$old" installed db migrate
 sql installed -v seed=true < .github/release/persistence.sql
-sql recovered -c 'CREATE EXTENSION pg_trgm; CREATE EXTENSION unaccent'
 docker exec "$pg" pg_dump -U postgres -Fc installed | bash .github/release/restore_pg.sh "$pg" recovered
 
 for db in installed recovered; do

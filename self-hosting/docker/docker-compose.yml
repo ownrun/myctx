@@ -79,6 +79,8 @@ services:
   # Background jobs, with the settings of myctx. If an override adds settings to myctx, add them here too.
   worker:
     <<: *myctx
+    # After myctx: Docker fails if two containers fill the new, empty volume at the same moment.
+    depends_on: [myctx]
     command: ["worker"]
     ports: []
     healthcheck:
@@ -88,6 +90,7 @@ services:
   # It runs as the database owner. Stop it during a backup: docker compose stop gc
   gc:
     <<: *myctx
+    depends_on: [myctx]
     command: ["gc", "--daily"]
     ports: []
     healthcheck:

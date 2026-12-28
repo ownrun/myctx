@@ -22,6 +22,9 @@
 
   `search_records` returns its list as `records`. A link in `get_record` and the answer of `manage_record_access` name the record as `id`. `get_file` takes a file as `id` and `search_files` returns it as `id`, before `file_id`.
 - For apps that use the MCP tools: `create_upload_link` needs `expected_revision` together with `replace_file_id`, like `upload_file`. Its answer no longer has `accepted_types`, because the link takes every type of file.
+- **Search in the console no longer highlights bold text that does not match.** A match in a document with bold text is now always highlighted, also in a second search language.
+- **Docker Compose:** the first start of a new installation no longer fails now and then with `failed to mkdir ... file exists`. `worker` and `gc` now start after `myctx`.
+- **New replies to an imported email thread no longer get lost.** If someone removed the `Message-Keys` line from the text of the document, the feed showed new replies as imported, and an import did nothing without saying so. Now the feed shows them as new, and the import explains what to do.
 
 ## v0.2.0
 

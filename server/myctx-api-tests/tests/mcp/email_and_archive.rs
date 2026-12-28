@@ -1260,6 +1260,46 @@ pub async fn on_demand_email(
     raced?;
     assert!(thread_body(alice_jwt).await?.0.ends_with(" EDITED"));
 
+    // Without the list of its messages in the text, a new reply must not be dropped silently.
+    let set_body = |body: String| {
+        let id = thread_id.clone();
+        async move {
+            let mut edit = env.begin_user_tx(env.alice_id).await?;
+            sqlx::query(
+                "SELECT context.save_record(id, revision, starts_on, ends_on, p_body => $2)
+                 FROM context.active_documents WHERE id = $1::uuid",
+            )
+            .bind(id)
+            .bind(body)
+            .execute(&mut *edit)
+            .await?;
+            edit.commit().await?;
+            anyhow::Ok(())
+        }
+    };
+    let (with_list, _) = thread_body(alice_jwt).await?;
+    let without_list: String = with_list
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("- **Message-Keys:**"))
+        .collect();
+    assert_ne!(without_list, with_list);
+    set_body(without_list.clone()).await?;
+    let unknown = env
+        .tool_err(
+            alice_jwt,
+            "import_source_document",
+            json!({
+                "source_id": manual_source_id,
+                "thread_messages": thread_msgs(&[202, 203, 204, 205]),
+                "reason": "add a reply after someone removed the list"
+            }),
+            "EXTERNAL_KEY_CONFLICT",
+        )
+        .await?;
+    assert!(json_str(&unknown["error"], "message")?.contains("Message-Keys"));
+    assert_eq!(thread_body(alice_jwt).await?.0, without_list);
+    set_body(with_list).await?;
+
     env.tool_ok(
         alice_jwt,
         "manage_record_access",

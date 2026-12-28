@@ -573,8 +573,13 @@ pub async fn preflight_import(
                             ));
                         };
                         let covered = parse_thread_message_keys_from_header(header);
-                        let has_new_members = !covered.is_empty()
-                            && member_keys.iter().any(|k| !covered.contains(k));
+                        if covered.is_empty() {
+                            return Err(AppError::Conflict(format!(
+                                "This thread is already saved as \"{}\" in `{}`, but the line `Message-Keys` with the list of its messages is gone from the text. Without it nobody knows which replies are new, so nothing was changed. Restore an earlier version of the document that has the line, or import the new messages one at a time with `folder`, `uid` and `uidvalidity`.",
+                                existing.title, existing.space
+                            )));
+                        }
+                        let has_new_members = member_keys.iter().any(|k| !covered.contains(k));
                         if has_new_members {
                             existing.check_edit(document_label)?;
                             // A sender can steer a new conversation onto an old thread key, so

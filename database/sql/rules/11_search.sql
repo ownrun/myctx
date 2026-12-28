@@ -130,6 +130,8 @@ GRANT EXECUTE ON FUNCTION context.search_vector(text, text[], text) TO myctx_use
 -- A document body is supplied by the caller under document RLS. Stop at
 -- the first language with a highlight and evaluate ts_headline only once
 -- per language. Keep the original fallback and whitespace handling.
+-- The characters 2 and 3 enclose each match (split_matches in myctx-store reads them).
+-- Text does not contain them, but it does contain ** for bold.
 CREATE FUNCTION context.search_headline(body text, terms tsquery, languages regconfig[]) RETURNS text
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -139,8 +141,8 @@ BEGIN
   IF body = '' THEN RETURN ''; END IF;
   FOREACH cfg IN ARRAY (languages || ARRAY['simple'::regconfig]) LOOP
     fragment := ts_headline(cfg, left(body, 25000), terms,
-      'MaxFragments=2, MaxWords=22, MinWords=8, StartSel=**, StopSel=**, FragmentDelimiter= ... ');
-    IF position('**' IN fragment) > 0 THEN
+      E'MaxFragments=2, MaxWords=22, MinWords=8, StartSel=\x02, StopSel=\x03, FragmentDelimiter= ... ');
+    IF position(E'\x02' IN fragment) > 0 THEN
       RETURN left(regexp_replace(fragment, '\s+', ' ', 'g'), 260);
     END IF;
   END LOOP;
@@ -169,7 +171,7 @@ DECLARE
 BEGIN
     -- Literal headline delimiters make the success check ambiguous.
     -- A whitespace break could also split markup inside a tag.
-    IF n <= 6400 OR strpos(src, '**') > 0 OR strpos(src, '<') > 0 THEN RETURN NULL; END IF;
+    IF n <= 6400 OR strpos(src, E'\x02') > 0 OR strpos(src, '<') > 0 THEN RETURN NULL; END IF;
     -- Custom parsers and dictionaries can recognize a multiword synonym
     -- across a boundary. Only use built-in configurations and dictionaries.
     IF EXISTS (
@@ -267,7 +269,7 @@ BEGIN
     END IF;
     IF fragment IS NOT NULL THEN
         fragment := context.search_headline(fragment, terms, configs);
-        IF strpos(fragment, '**') > 0 THEN RETURN fragment; END IF;
+        IF strpos(fragment, E'\x02') > 0 THEN RETURN fragment; END IF;
     END IF;
     RETURN context.search_headline(body, terms, configs);
 END;

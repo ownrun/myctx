@@ -37,11 +37,11 @@ BEGIN
 
   -- Words, stems and phrases in the middle and at the end. The snippet shows the place.
   SELECT * INTO hit FROM context.search('"silver lantern"');
-  IF hit.id IS DISTINCT FROM doc OR hit.snippet NOT LIKE '%**silver** **lantern**%' THEN
+  IF hit.id IS DISTINCT FROM doc OR hit.snippet NOT LIKE E'%\x02silver\x03 \x02lantern\x03%' THEN
     RAISE EXCEPTION 'FAIL: the phrase in the middle gives %', hit;
   END IF;
   SELECT * INTO hit FROM context.search('closing remarks');
-  IF hit.id IS DISTINCT FROM doc OR hit.match_type <> 'fts' OR hit.snippet NOT LIKE '%**closing** **remark**%' THEN
+  IF hit.id IS DISTINCT FROM doc OR hit.match_type <> 'fts' OR hit.snippet NOT LIKE E'%\x02closing\x03 \x02remark\x03%' THEN
     RAISE EXCEPTION 'FAIL: the end of the text gives %', hit;
   END IF;
   -- The title is in one part and the word in another.
