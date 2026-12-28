@@ -1,5 +1,5 @@
 /target
-/webapp/myctx-web/dist
+/webapp/*/dist
 .env
 .local-pg/
 .DS_Store

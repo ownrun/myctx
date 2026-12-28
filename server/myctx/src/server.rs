@@ -934,7 +934,7 @@ blob_dir = "{}"
                 .to_vec(),
         )?;
         let wasm_start = app_js_body
-            .find("/assets/myctx-web_bg.")
+            .find("/assets/myctx-console_bg.")
             .context("versioned wasm path in app.js")?;
         let wasm_end = app_js_body[wasm_start..]
             .find('"')

@@ -106,7 +106,7 @@ pub async fn sources_ui_and_sync(
     let app_js_resp = env.get(&app_js_path).await?;
     assert_eq!(app_js_resp.status(), StatusCode::OK);
     let app_js_body = app_js_resp.text().await?;
-    let wasm_bg_path = extract_asset(&app_js_body, "/assets/myctx-web_bg.")?;
+    let wasm_bg_path = extract_asset(&app_js_body, "/assets/myctx-console_bg.")?;
     assert!(
         wasm_bg_path.ends_with(".wasm"),
         "expected wasm path, got {wasm_bg_path}"

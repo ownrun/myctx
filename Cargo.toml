@@ -24,7 +24,7 @@ members = [
   "server/myctx-test-support",
   "webapp/myctx-browser-tests",
   "webapp/myctx-markdown",
-  "webapp/myctx-web",
+  "webapp/myctx-console",
 ]
 default-members = ["server/myctx"]
 resolver = "3"

@@ -81,7 +81,7 @@ MYCTX_IMAGE=myctx:e2e cargo test --locked -p myctx-e2e-tests
 
 ### Web console
 
-[Trunk](https://github.com/trunk-rs/trunk) compiles the console to WebAssembly and writes it to `webapp/myctx-web/dist/`, which git ignores. The server embeds those files when you build it. Install Trunk and the WebAssembly target once:
+[Trunk](https://github.com/trunk-rs/trunk) compiles the console to WebAssembly and writes it to `webapp/myctx-console/dist/`, which git ignores. The server embeds those files when you build it. Install Trunk and the WebAssembly target once:
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -93,7 +93,7 @@ If the latest Trunk does not work, install the version [CI uses](.github/workflo
 Build the console, then the server. Rebuild both after changing the console:
 
 ```sh
-(cd webapp/myctx-web && trunk build --locked --release)
+(cd webapp/myctx-console && trunk build --locked --release)
 cargo build --locked -p myctx
 ```
 

@@ -175,7 +175,7 @@ question = "What of a Markdown text is safe to show?"
 never_knows = "The browser and the server"
 uses = []
 
-[crates.myctx-web]
+[crates.myctx-console]
 layer = "browser"
 question = "What does a person see?"
 never_knows = "How the server works"
