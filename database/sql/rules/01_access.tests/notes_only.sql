@@ -60,7 +60,7 @@ INSERT INTO open VALUES
   -- The server calls these with an identity or a claim of its own.
   ('context.assert_upload_publishable(uuid,text)'), ('context.lock_embedding_claim(uuid,uuid,text)'),
   ('context.lock_sync_source(uuid,timestamp with time zone,text,bigint,bigint)'), ('context.mail_is_known(text[])'),
-  ('context.sensitive_imports(text[],boolean,uuid)'),
+  ('context.sensitive_conversations(uuid)'), ('context.sensitive_imports(text[],boolean,uuid)'),
   ('context.name_agent(text)'),
   ('context.observe_agent(jsonb,bigint)'), ('context.remember_agent_name(text)'),
   ('context.reserve_embedding_bytes(bigint,uuid)'), ('context.revoke_my_sessions()'),

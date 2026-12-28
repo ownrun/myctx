@@ -298,7 +298,7 @@ The **Assistant needs** column is about ordinary records. **Edit** there means t
 
 A save, a replacement, a restored version, a change of the sensitive mark and a deletion are refused if the record changed since you read it. PostgreSQL checks this. For archiving, restoring and moving by ID only the server checks it. In the console, it counts for the document and for each file that you tick. Saving again under your own `external_key` and archiving several records at once skip this check.
 
-Only documents can have an `external_key`. Other people do not see one you set. In a circle there is one exception: if a member saves under the same key and can read your document, the save is refused and the answer names your document. A key stops working when the document leaves the space. Keys from mail and Paperless imports are different: everyone who can find the document sees them, and anyone with `write` can remove them. See [document keys](decisions/0008-document-keys.md).
+Only documents can have an `external_key`. Other people do not see one you set. In a circle there is one exception: if a member saves under the same key and can read your document, the save is refused and the answer names your document. A key stops working when the document leaves the space. Keys from mail and Paperless imports are different: everyone who can find the document sees them, and anyone with `write` can remove them, except an assistant if a file on the document is sensitive. See [document keys](decisions/0008-document-keys.md).
 
 Anyone who can edit an ordinary document can also change `search_aliases`, the extra words a document is found by. That leaves no version and no audit entry. A sensitive record cannot have them.
 
@@ -651,7 +651,7 @@ Everything else uses a token: a download by a program and an upload link. A toke
 | A single token cannot be cancelled. Only the events above stop it, or losing access to the file. Archiving the file also stops it, and deletion or the end of an approval. | - |
 | An upload link stores one file: on its own, on one document, or as a new version of one file. | Function |
 | An upload link for a sensitive document stores a sensitive file. One that replaces a sensitive file needs an approval to edit. | Function |
-| The page of an upload link shows the space and who can open the file there, to anyone who has the link. It names no document or file. People whom the caller cannot see are only counted. | Function |
+| The page of an upload link shows the space and who can open the file there at that moment, to anyone who has the link. It names no document or file. People whom the caller cannot see are only counted. | Function |
 | The number of new tokens and links per person and minute is limited, and so is the number open on the whole server. | Function |
 
 An upload in several parts belongs to one person. For each part, only the server checks the person or link, the expiry and the last sign-out. PostgreSQL checks the person again when the file is published. The person can always cancel it, also without access to the place any more.
@@ -672,7 +672,7 @@ The record is found by its import key, so this has limits:
 - The key is for one source. It no longer fits after you removed a mailbox or Paperless server and connected it again. Edit the connection instead.
 - A record can lose its key, for example if you import the same mail again while the record is in the trash, and then restore it.
 
-A sync in the background does not import a mail again while the first one is saved, archived or in the trash. It also leaves out new messages of a conversation that is sensitive or has a sensitive file. The feed shows them. To add one, import the whole conversation again while the feed shows all of it. A message that you import alone becomes an ordinary document of its own, so mark it as sensitive too. An import that someone starts can bring back a deleted one.
+A sync in the background does not import a mail again while the first one is saved, archived or in the trash. It also leaves out new messages of a conversation that is sensitive or has a sensitive file. Your feed in the console shows them. To an assistant that cannot read the conversation they look imported. To add one, import the whole conversation again while the feed shows all of it. A message that you import alone becomes an ordinary document of its own, so mark it as sensitive too. An import that someone starts can bring back a deleted one.
 
 <a name="work-without-a-request"></a>
 

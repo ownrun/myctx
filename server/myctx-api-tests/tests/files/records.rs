@@ -381,7 +381,7 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
     assert!(page.contains("new version of an existing file"));
     assert!(page.contains("It is sensitive"));
     assert!(page.contains(&format!(
-        "Who can open it: <strong>{}</strong>",
+        "Who can open it now: <strong>{}</strong>",
         env.alice_role
     )));
     // Neither the name nor a field that would be ignored.

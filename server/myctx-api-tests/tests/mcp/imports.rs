@@ -316,6 +316,17 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
         .tool_err(&jwt, save, import(email(206)), "APPROVAL_REQUIRED")
         .await?;
     assert!(refused.to_string().contains(receipt), "{refused}");
+    // Also while the file is in the trash.
+    delete(&alice, &record(&alice, &json!(receipt)).await?).await?;
+    env.tool_err(&jwt, save, import(email(206)), "DOCUMENT_ARCHIVED")
+        .await?;
+    alice
+        .post_json(
+            &format!("/api/trash/{receipt}/restore"),
+            json!({}),
+            StatusCode::OK,
+        )
+        .await?;
     alice.set_sensitive(receipt, false).await?;
 
     let thread = json_str(&thread, "document_id")?;

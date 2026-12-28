@@ -562,8 +562,8 @@ impl SourceSyncEngine {
         else {
             return Ok(saved_keys);
         };
-        let pattern = format!("thread:{source}:%");
-        let scopes = EffectiveScopes::from_scopes([AuthScope::ContextRead, AuthScope::VaultRead])
+        let source = source.to_owned();
+        let scopes = EffectiveScopes::from_scopes([AuthScope::ContextRead])
             .map_err(|err| AppError::Internal(err.into()))?
             .for_background();
         let ctx = TxContext::read_only(
@@ -583,12 +583,11 @@ impl SourceSyncEngine {
                         .map_err(AppError::from_sqlx)?;
                     sqlx::query(
                         "SELECT r.id, r.external_key, t.body, t.sealed
-                         FROM context.records r JOIN context.record_texts t ON t.record_id = r.id
-                         WHERE r.external_key LIKE $1 AND (r.sensitive OR EXISTS (
-                           SELECT FROM context.record_links l JOIN context.records f ON f.id = l.to_id
-                           WHERE l.from_id = r.id AND l.relation = 'attachment' AND f.sensitive))",
+                         FROM context.sensitive_conversations($1::uuid) c (id)
+                         JOIN context.records r USING (id)
+                         JOIN context.record_texts t ON t.record_id = r.id",
                     )
-                    .bind(pattern)
+                    .bind(source)
                     .fetch_all(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)

@@ -47,6 +47,20 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.mail_is_known(text[]) TO myctx_user;
 
+-- The saved conversations of a mailbox that are sensitive or have a sensitive file, also a deleted one. Row rules hide
+-- deleted files. The server looks in their texts for the messages that they hold.
+CREATE FUNCTION context.sensitive_conversations(p_source uuid) RETURNS SETOF uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT r.id FROM context.records r
+  WHERE NOT context.is_assistant() AND context.has_scope('context:read') AND r.deleted_at IS NULL
+    AND starts_with(r.external_key, 'thread:' || replace(p_source::text, '-', '') || ':')
+    AND (r.sensitive OR EXISTS (
+      SELECT FROM context.record_links l JOIN context.records f ON f.id = l.to_id
+      WHERE l.from_id = r.id AND l.relation = 'attachment' AND f.sensitive))
+    AND context._account_record_access(r.id, context._acting_enabled_user_id()) >= 1
+$$;
+GRANT EXECUTE ON FUNCTION context.sensitive_conversations(uuid) TO myctx_user;
+
 -- Which of these imports are saved as sensitive records, also ones that the assistant cannot find. It needs an
 -- approval for them before it gets the original from the mailbox or from Paperless, with p_files also for the
 -- files. Nobody can approve one that is closed, because it is archived or in the trash. After its last day in the

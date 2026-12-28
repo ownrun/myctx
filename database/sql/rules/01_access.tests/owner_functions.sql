@@ -120,6 +120,7 @@ INSERT INTO allowed VALUES
   (
     'context.search_records(text,text,text,text,text[],boolean,integer,text,integer,boolean,boolean,text,text,integer)' -- noqa: LT05
   ),
+  ('context.sensitive_conversations(uuid)'),
   ('context.sensitive_imports(text[],boolean,uuid)'),
   ('context.upload_readers(text,uuid)'),
   ('context.set_agent_access(text,bigint,boolean,text,text,uuid[],text[])'),

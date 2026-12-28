@@ -76,12 +76,12 @@ pub fn place_notice(replaces: bool, readers: &UploadReaders) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let sensitive = if readers.sensitive {
-        "<br>It is sensitive, so assistants have to ask before they open it."
+        "<br>It is sensitive, so an assistant needs an approval to open it."
     } else {
         ""
     };
     format!(
-        r#"<div class="notice">{what}<br>Space: <strong>{}</strong><br>Who can open it: <strong>{people}</strong>{sensitive}</div>"#,
+        r#"<div class="notice">{what}<br>Space: <strong>{}</strong><br>Who can open it now: <strong>{people}</strong>{sensitive}</div>"#,
         escape_html(readers.space.as_str())
     )
 }

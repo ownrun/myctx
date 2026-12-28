@@ -118,12 +118,20 @@ BEGIN
   ASSERT NOT context.mail_is_known(ARRAY[left(key,-1) || 'c', talk]), 'an ordinary conversation';
   scan := pg_temp.file(doc,'scan.pdf','application/pdf',pg_temp.blob('x'),true);
   ASSERT context.mail_is_known(ARRAY[left(key,-1) || 'c', talk]), 'a conversation with a sensitive file';
+  PERFORM context.move_to_trash(scan,(SELECT revision FROM context.records WHERE id = scan),30);
+  ASSERT (SELECT array_agg(c) FROM context.sensitive_conversations(mail) c) = ARRAY[doc], 'a conversation with a deleted sensitive file';
+  PERFORM context.restore_from_trash(scan);
+  ASSERT NOT EXISTS (SELECT FROM context.sensitive_conversations(foreign_mail)), 'another mailbox';
+  PERFORM set_config('myctx.user_id',other::text,true);
+  ASSERT NOT EXISTS (SELECT FROM context.sensitive_conversations(mail)), 'conversations of someone else';
+  PERFORM set_config('myctx.user_id',owner::text,true);
   menu := (SELECT id FROM context.records WHERE title = 'Menu');
 
   -- An assistant that may edit takes the key from an ordinary import, but not from one with a sensitive file.
   PERFORM set_config('myctx.scopes','context:read,context:write,vault:read,vault:write',true);
   SELECT id INTO aid FROM context.observe_agent(client,extract(epoch FROM now())::bigint+600);
   PERFORM set_config('myctx.agent_id',aid,true);
+  ASSERT NOT EXISTS (SELECT FROM context.sensitive_conversations(mail)), 'told an assistant';
   UPDATE context.records SET external_key = NULL WHERE id = menu;
   GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 1, 'an ordinary import keeps its key';
   BEGIN
