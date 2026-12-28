@@ -7,11 +7,9 @@ description = "Leaf domain value types, validated newtypes, blob primitives, and
 
 [features]
 schemars = ["dep:schemars"]
-test-util = []
 
 [dependencies]
 anyhow = { workspace = true }
-bech32 = { workspace = true }
 hex = { workspace = true }
 nutype = { workspace = true }
 schemars = { workspace = true, optional = true }

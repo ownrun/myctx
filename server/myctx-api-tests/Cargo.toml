@@ -29,6 +29,7 @@ myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-database-tests = { workspace = true }
 myctx-files = { workspace = true }
 myctx-http = { workspace = true }
+myctx-keyfiles = { workspace = true }
 myctx-oauth = { workspace = true }
 myctx-store = { workspace = true }
 reqwest = { workspace = true }

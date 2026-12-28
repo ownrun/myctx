@@ -27,29 +27,33 @@ uses = ["myctx-types"]
 layer = "engine"
 question = "How are bytes kept safely?"
 never_knows = "Whose bytes they are"
-uses = ["myctx-types"]
+uses = ["myctx-keyfiles", "myctx-types"]
 exceptions.myctx-config = "Reads the settings of the stores. It needs options of its own"
 
-[crates.myctx-keys]
+[crates.myctx-keyfiles]
+layer = "engine"
+question = "Can this key file be used?"
+never_knows = "What a key opens, which settings name the file, or who asks"
+uses = []
+
+[crates.myctx-sealing]
 layer = "engine"
 question = "How is a text or login encrypted?"
 never_knows = "Where it is saved"
-uses = ["myctx-types"]
-exceptions.myctx-blobs = "Only for the type of a loaded key file, which needs a crate of its own"
+uses = ["myctx-keyfiles", "myctx-types"]
 
 [crates.myctx-core]
 layer = "database"
 question = "With whose rights does this run, and why was it refused?"
 never_knows = "The web addresses and tools of the server"
-uses = ["myctx-keys", "myctx-types"]
-exceptions.myctx-blobs = "Only for the type of a loaded key file, which needs a crate of its own"
+uses = ["myctx-keyfiles", "myctx-sealing", "myctx-types"]
 exceptions.myctx-config = "Reads the settings of the connections. It needs options of its own"
 
 [crates.myctx-database]
 layer = "database"
 question = "What does the database look like?"
 never_knows = "The services that use it"
-uses = ["myctx-keys", "myctx-types"]
+uses = ["myctx-sealing", "myctx-types"]
 
 [crates.myctx-oauth]
 layer = "service"
@@ -76,7 +80,7 @@ exceptions.myctx-config = "Reads the settings of files and stores. It needs opti
 layer = "service"
 question = "Which systems is a person connected to, and what comes in?"
 never_knows = "The web addresses and tools of the server"
-uses = ["myctx-blobs", "myctx-core", "myctx-keys", "myctx-types"]
+uses = ["myctx-blobs", "myctx-core", "myctx-sealing", "myctx-types"]
 exceptions.myctx-config = "Reads the settings of the sync and the list of non-public addresses"
 
 [crates.myctx-http]
@@ -107,7 +111,7 @@ exceptions.myctx-core = "Opens transactions, which belongs in the services. The 
 layer = "assembly"
 question = "What is set, and is it valid?"
 never_knows = "What it is used for"
-uses = ["myctx-types"]
+uses = ["myctx-keyfiles", "myctx-types"]
 
 [crates.myctx-admin]
 layer = "assembly"
@@ -118,8 +122,9 @@ uses = [
   "myctx-config",
   "myctx-core",
   "myctx-database",
-  "myctx-keys",
+  "myctx-keyfiles",
   "myctx-oauth",
+  "myctx-sealing",
   "myctx-sources",
   "myctx-store",
   "myctx-types",
@@ -137,7 +142,7 @@ uses = [
   "myctx-database",
   "myctx-files",
   "myctx-http",
-  "myctx-keys",
+  "myctx-keyfiles",
   "myctx-mcp",
   "myctx-oauth",
   "myctx-sources",

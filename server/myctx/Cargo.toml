@@ -17,7 +17,7 @@ myctx-core = { workspace = true }
 myctx-database = { workspace = true }
 myctx-files = { workspace = true }
 myctx-http = { workspace = true }
-myctx-keys = { workspace = true }
+myctx-keyfiles = { workspace = true }
 myctx-mcp = { workspace = true }
 myctx-oauth = { workspace = true }
 myctx-sources = { workspace = true }
@@ -27,7 +27,6 @@ reqwest = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sha2 = { workspace = true }
 sqlx = { workspace = true, features = ["migrate", "macros", "uuid", "json"] }
 tokio = { workspace = true, features = ["fs", "io-util", "signal", "sync", "time"] }
 tower = { workspace = true }
@@ -48,6 +47,7 @@ jiff-sqlx = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-database-tests = { workspace = true }
+myctx-sealing = { workspace = true }
 myctx-test-support = { workspace = true }
 rstest = { workspace = true }
 tokio = { workspace = true, features = ["process"] }

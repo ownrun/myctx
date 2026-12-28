@@ -8,9 +8,10 @@ use myctx_config::{
     GenerationConfig, RecipientPolicy, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
 };
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_keyfiles::AgeRecipient;
 use myctx_types::{
-    AgeRecipient, EffectiveScopes, RecordLevel, RecordUuid, S3Bucket, S3Prefix, S3Region, StoreId,
-    UserId, Username,
+    EffectiveScopes, RecordLevel, RecordUuid, S3Bucket, S3Prefix, S3Region, StoreId, UserId,
+    Username,
 };
 use uuid::Uuid;
 

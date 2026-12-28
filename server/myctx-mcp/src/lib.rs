@@ -1043,7 +1043,7 @@ enabled = true
         let mut secrets_with_sources = myctx_config::RuntimeSecrets::empty_for_db_url(
             "postgres://myctx_mcp:pw@127.0.0.1/context",
         );
-        secrets_with_sources.server_key = Some(myctx_keys::new_identity()?.0);
+        secrets_with_sources.server_key = Some(myctx_sealing::new_identity()?.0);
         let cfg_with_sources = Arc::new(Config::from_toml_and_secrets(
             &toml_with_sources,
             secrets_with_sources,

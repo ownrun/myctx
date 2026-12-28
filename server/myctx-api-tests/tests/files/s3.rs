@@ -6,20 +6,20 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::{StatusCode, header};
-use myctx::blobs_cli::{
-    RecoverBlobOfflineOptions, run_keys_init_encrypted, run_keys_rewrap_encrypted,
-    run_recover_blob_offline,
-};
+use myctx::blobs_cli::render_keys_init_snippet;
 use myctx::doctor::check_blob_stores;
 use myctx::server::{ServerComponents, build_app};
 use myctx_admin::blobs::{VerifyBlobsOptions, run_verify_blobs_encrypted};
 use myctx_blobs::MockS3Server;
-use myctx_blobs::test_helpers::TestTempDir;
-use myctx_blobs::{
-    BlobStore, EncryptedStore, ParsedIdentities, S3EncryptedBlobStore, StoreRegistry,
+use myctx_blobs::maintenance::{
+    RecoverBlobOfflineOptions, run_keys_init_encrypted, run_keys_rewrap_encrypted,
+    run_recover_blob_offline,
 };
+use myctx_blobs::test_helpers::TestTempDir;
+use myctx_blobs::{BlobStore, EncryptedStore, S3EncryptedBlobStore, StoreRegistry};
 use myctx_config::{Config, S3Credentials, StoreSecrets};
 use myctx_files::FilesState;
+use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, build_multipart_body,
@@ -113,8 +113,10 @@ recipients = ["{pub1}", "{pub_recovery}"]
     assert_eq!(init_outcome.object_key, "prod/keys/gen-1.age");
     assert!(init_outcome.roundtrip_verified);
     assert_eq!(init_outcome.commitment.as_str().len(), 64);
-    let snippet =
-        init_outcome.render_toml_snippet(&bootstrap_bundle.target.encryption().recipients);
+    let snippet = render_keys_init_snippet(
+        &init_outcome,
+        &bootstrap_bundle.target.encryption().recipients,
+    );
     assert!(snippet.contains(&format!("store_id = \"{}\"", init_outcome.store_id)));
     assert!(snippet.contains("active_gen = 1"));
     assert!(snippet.contains("min_next_gen = 2"));

@@ -4,12 +4,11 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use myctx_keyfiles::AgeRecipient;
 use myctx_types::blob::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len,
 };
-use myctx_types::{
-    AgeRecipient, BlobId, GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
-};
+use myctx_types::{BlobId, GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
 use secrecy::SecretString;
 use serde::Deserialize;
 use url::Url;
@@ -31,9 +30,6 @@ pub const DEFAULT_LOCAL_STORE_NAME: &str = "local";
 
 /// Maximum number of `age` public recipients permitted on a single encrypted store (RFC 0006 Section 2.1).
 pub const MAX_STORE_RECIPIENTS: usize = 16;
-
-/// Maximum byte size of an `age` identities file or inline identities payload (`64 KiB`, RFC 0006 Section 2.1).
-pub const MAX_IDENTITIES_BYTES: usize = 64 * 1024;
 
 /// Default single-shot S3 upload cutoff (`8 MiB`, RFC 0006 Section 6.2).
 pub const DEFAULT_UPLOAD_CUTOFF_BYTES: u64 = 8 * 1024 * 1024;

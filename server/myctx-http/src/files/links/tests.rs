@@ -239,7 +239,8 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         FilesConfig, GenerationConfig, RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig,
         StoreEncryptionConfig,
     };
-    use myctx_types::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
+    use myctx_keyfiles::AgeRecipient;
+    use myctx_types::{S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
     use secrecy::SecretString;
 
     let mock = MockS3Server::start("head-test").await?;

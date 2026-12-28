@@ -2,52 +2,24 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use myctx_blobs::{
-    EncryptedStore, GenKekEnvelope, KeyEnvelopeBackend, LocalEncryptedBlobStore, ParsedIdentities,
-    S3Client, S3EncryptedBlobStore, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope,
+use myctx_config::{
+    EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget, FilesConfig,
+    RecipientPolicy,
+};
+use myctx_keyfiles::ParsedIdentities;
+use myctx_types::{GenerationCommitment, StoreId, StoreName};
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::Serialize;
+use sha2::{Digest as _, Sha256};
+
+use crate::{
+    EncryptedStore, GenKekEnvelope, KeyEnvelopeBackend, LocalEncryptedBlobStore, S3Client,
+    S3EncryptedBlobStore, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope,
     decrypt_gen_kek_envelope_bootstrap, encode_hex_lower, encrypt_gen_kek_envelope,
     init_local_encrypted_store, inspect_local_encrypted_store,
     open_local_key_envelope_backend_for_maintenance, recover_existing_local_encrypted_store,
     validate_pre_create_local_store_dirfd_overlaps,
 };
-use myctx_config::{
-    EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget, FilesConfig,
-    RecipientPolicy,
-};
-use myctx_types::{AgeRecipient, GenerationCommitment, StoreId, StoreName};
-use secrecy::{ExposeSecret as _, SecretString};
-use serde::Serialize;
-use sha2::{Digest as _, Sha256};
-use zeroize::Zeroizing;
-
-/// Render the exact copy-paste TOML snippet for `[files.stores.<name>.encryption]`.
-pub fn render_encryption_toml_snippet(
-    store_name: &StoreName,
-    store_id: StoreId,
-    gen_id: u32,
-    min_next_gen: u32,
-    commitment: &GenerationCommitment,
-    recipients: &[AgeRecipient],
-) -> String {
-    let mut out = String::new();
-    out.push_str(&format!("[files.stores.{store_name}.encryption]\n"));
-    out.push_str("mode = \"encrypted\"\n");
-    out.push_str(&format!("store_id = \"{store_id}\"\n"));
-    out.push_str("recipient_policy = \"pq-required\"\n");
-    out.push_str(&format!("active_gen = {gen_id}\n"));
-    out.push_str(&format!("min_next_gen = {min_next_gen}\n"));
-    out.push_str("generations = [\n");
-    out.push_str(&format!(
-        "  {{ id = {gen_id}, commitment = \"{commitment}\" }},\n"
-    ));
-    out.push_str("]\n");
-    out.push_str("recipients = [\n");
-    recipients.iter().for_each(|r| {
-        out.push_str(&format!("  \"{}\",\n", r.as_str()));
-    });
-    out.push_str("]\n");
-    out
-}
 
 fn open_key_envelope_backend_for_maintenance(
     bundle: &EncryptedStoreCliConfig,
@@ -109,33 +81,6 @@ pub struct KeysInitOutcome {
     pub envelope_bytes: usize,
     pub recipient_count: usize,
     pub roundtrip_verified: bool,
-}
-
-impl KeysInitOutcome {
-    /// Render the exact copy-paste TOML snippet for `[files.stores.<name>.encryption]`.
-    pub fn render_toml_snippet(&self, recipients: &[AgeRecipient]) -> String {
-        render_encryption_toml_snippet(
-            &self.store_name,
-            self.store_id,
-            self.gen_id,
-            self.min_next_gen,
-            &self.commitment,
-            recipients,
-        )
-    }
-
-    /// Render the exact TOML update hint for `[files.stores.<name>.encryption]`.
-    pub fn render_toml_update_hint(&self) -> String {
-        format!(
-            "# Update [files.stores.{}.encryption] in config.toml:\n\
-             # 1. Keep existing generations during migration and add the new generation:\n\
-             #      {{ id = {}, commitment = \"{}\" }},\n\
-             # 2. Switch active writes and advance the monotonic floor:\n\
-             active_gen = {}\n\
-             min_next_gen = {}\n",
-            self.store_name, self.gen_id, self.commitment, self.gen_id, self.min_next_gen
-        )
-    }
 }
 
 /// Initialize generation 1 of any encrypted store (`LocalEncrypted` or `S3Encrypted`) in bootstrap mode:
@@ -265,20 +210,6 @@ pub struct KeysRecoverExistingOutcome {
     pub marker_created: bool,
 }
 
-impl KeysRecoverExistingOutcome {
-    /// Render the trust-on-first-use TOML snippet for `[files.stores.<name>.encryption]`.
-    pub fn render_toml_snippet(&self, recipients: &[AgeRecipient]) -> String {
-        render_encryption_toml_snippet(
-            &self.store_name,
-            self.store_id,
-            self.gen_id,
-            self.min_next_gen,
-            &self.commitment,
-            recipients,
-        )
-    }
-}
-
 /// Recover an interrupted local encrypted store initialization (`keys/gen-1.age` exists without
 /// `.myctx-store`, or both exist and the operator lost the printed TOML snippet).
 ///
@@ -334,30 +265,6 @@ pub struct KeysInspectOutcome {
     pub envelope_location: String,
     pub marker_present: bool,
     pub marker_initial_store_name: Option<StoreName>,
-}
-
-impl KeysInspectOutcome {
-    /// Render the trust-on-first-use TOML snippet for `[files.stores.<name>.encryption]`.
-    pub fn render_toml_snippet(&self, recipients: &[AgeRecipient]) -> String {
-        format!(
-            "# NOTE: Single-generation snippet for generation {} only.\n\
-             # On an established multi-generation store, merge `{{ id = {}, commitment = \"{}\" }}`\n\
-             # into your existing `generations = [...]` list and preserve your existing `active_gen`\n\
-             # and `min_next_gen` instead of copying this block verbatim and dropping other generations.\n\
-             {}",
-            self.gen_id,
-            self.gen_id,
-            self.commitment,
-            render_encryption_toml_snippet(
-                &self.store_name,
-                self.store_id,
-                self.gen_id,
-                self.min_next_gen,
-                &self.commitment,
-                recipients,
-            )
-        )
-    }
 }
 
 /// Strictly read-only inspection of `keys/gen-<gen_id>.age` on either a `LocalEncrypted` or
@@ -433,45 +340,6 @@ pub async fn run_keys_inspect(
     };
     drop(identities);
     Ok(outcome)
-}
-
-/// Optional best-effort lookup of env/file identities for `keys init` round-trip self-check.
-/// Bounds file reads to 64 KiB, enforces owner-only permissions (`mode & 0o077 == 0`), and
-/// zeroizes raw file/env buffers immediately after parsing.
-pub fn lookup_optional_identities_from_env(
-    store_name: &StoreName,
-) -> Result<Option<ParsedIdentities>> {
-    let suffix = store_name.env_suffix();
-    let per_store_file = format!("MYCTX_STORE_{suffix}_IDENTITIES_FILE");
-    let per_store_inline = format!("MYCTX_STORE_{suffix}_IDENTITIES");
-
-    if let Some(parsed) = read_optional_identities_pair(&per_store_file, &per_store_inline)? {
-        return Ok(Some(parsed));
-    }
-    read_optional_identities_pair("MYCTX_BLOBS_IDENTITIES_FILE", "MYCTX_BLOBS_IDENTITIES")
-}
-
-fn read_optional_identities_pair(
-    file_var: &str,
-    inline_var: &str,
-) -> Result<Option<ParsedIdentities>> {
-    if let Ok(path_str) = std::env::var(file_var)
-        && !path_str.trim().is_empty()
-    {
-        let path = PathBuf::from(path_str.trim());
-        let parsed = ParsedIdentities::from_file(&path, false)
-            .with_context(|| format!("failed reading {file_var} at {}", path.display()))?;
-        return Ok(Some(parsed));
-    }
-    if let Ok(inline) = std::env::var(inline_var) {
-        let raw = Zeroizing::new(inline);
-        if !raw.trim().is_empty() {
-            let parsed = ParsedIdentities::parse(raw.trim(), false)
-                .with_context(|| format!("failed parsing {inline_var}"))?;
-            return Ok(Some(parsed));
-        }
-    }
-    Ok(None)
 }
 
 /// Summary of one generation re-wrapped by `myctx-mcp keys --store <name> rewrap`.
@@ -561,7 +429,7 @@ pub async fn run_keys_rewrap_encrypted(
 
 /// Testable unified rewrap helper accepting pre-parsed decryption and optional independent
 /// verification identities.
-pub async fn run_keys_rewrap_encrypted_with_parsed_identities(
+pub(super) async fn run_keys_rewrap_encrypted_with_parsed_identities(
     bundle: &EncryptedStoreCliConfig,
     target_gen: Option<u32>,
     decrypt_identities: ParsedIdentities,

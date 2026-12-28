@@ -14,7 +14,7 @@
 //! - Zero `axum`/`sqlx`/database coupling and no HTTP server framework in normal builds. `deny.toml`
 //!   rejects `sqlx` and `myctx-core`. It cannot check that `axum` stays behind the `test-util`
 //!   feature, which the mock S3 server needs.
-//! - Depends only on the leaf `myctx-types` and `myctx-config` crates; never on
+//! - Depends only on the leaf `myctx-types`, `myctx-keyfiles` and `myctx-config` crates; never on
 //!   `myctx-core` or any app/HTTP crate.
 //! - Public types and errors stay app-agnostic: no RLS, user, session, or MCP concepts, and no
 //!   app-specific error mapping (callers map errors at their own boundary).
@@ -26,6 +26,8 @@ mod layout;
 pub mod lcb2_codec;
 #[cfg(unix)]
 pub mod local_encrypted_store;
+#[cfg(unix)]
+pub mod maintenance;
 #[cfg(any(test, feature = "test-util"))]
 pub mod mock_s3;
 pub mod registry;
@@ -44,7 +46,7 @@ pub use crypto::{
     LCB2_FOOTER_MAGIC, LCB2_MAGIC, LCB2_NONCE_BYTES, LCB2_RECORD_AAD_BYTES,
     LCB2_SESSION_DEK_AAD_BYTES, LCB2_SESSION_DEK_AAD_PREFIX, LCB2_STREAM_KEY_INFO, LCB2_TAG_BYTES,
     LCB2_VERSION, LCB2_WRAPPED_DEK_AND_HASH_BYTES, LCB2_WRAPPED_SESSION_DEK_BYTES,
-    Lcb2FooterHeader, Lcb2RangePlan, MAX_GEN_ENVELOPE_BYTES, ParsedIdentities, RecoveredBlobInfo,
+    Lcb2FooterHeader, Lcb2RangePlan, MAX_GEN_ENVELOPE_BYTES, RecoveredBlobInfo,
     SHA256_CHECKPOINT_BYTES, SHA256_CHECKPOINT_VERSION, SHA256_SERIALIZED_STATE_BYTES,
     StoreKeyRuntime, build_record_aad, build_session_dek_aad, compute_gen_kek_commitment,
     decrypt_gen_kek_envelope, decrypt_gen_kek_envelope_bootstrap,

@@ -9,7 +9,7 @@ use myctx_database::{
     MIGRATOR, OldLogin, SecretField, Secrets, applied_migrations, check_access, check_version,
     up_migrations,
 };
-use myctx_keys::DatabaseKey;
+use myctx_sealing::DatabaseKey;
 use myctx_sources::store::SourceConfig;
 use myctx_sources::{LoginBinding, OldLogin as OpenOldLogin};
 use myctx_types::{SealedValue, SourceKind, SourceUuid, UserId};

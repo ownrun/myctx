@@ -8,6 +8,7 @@ use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use futures_util::stream;
 use myctx_config::{RecipientPolicy, StoreEncryptionConfig};
+use myctx_keyfiles::ParsedIdentities;
 use myctx_types::blob::{
     BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, is_valid_sha256_hex,
     lcb2_ciphertext_len,
@@ -23,7 +24,7 @@ use zeroize::Zeroizing;
 
 use crate::blob_store::{BlobRangeStream, encode_hex_lower};
 use crate::crypto::{
-    AuthenticatedLcb2Footer, Lcb2RangePlan, ParsedIdentities, StoreKeyRuntime, build_record_aad,
+    AuthenticatedLcb2Footer, Lcb2RangePlan, StoreKeyRuntime, build_record_aad,
     decrypt_gen_kek_envelope, decrypt_lcb2_bytes, decrypt_lcb2_record, derive_lcb2_stream_key,
     encrypt_lcb2_record, open_lcb2_footer, plan_lcb2_range, seal_lcb2_footer,
 };

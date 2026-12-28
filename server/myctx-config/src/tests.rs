@@ -890,8 +890,8 @@ blob_dir = "/tmp/b"
 
 #[test]
 fn multi_store_s3_config_parses_canonicalizes_and_computes_keys() -> anyhow::Result<()> {
-    let pq1 = myctx_types::test_pq_age_recipient(1)?;
-    let pq2 = myctx_types::test_pq_age_recipient(2)?;
+    let pq1 = myctx_keyfiles::test_pq_age_recipient(1)?;
+    let pq2 = myctx_keyfiles::test_pq_age_recipient(2)?;
     let id1 = StoreId::now_v7().to_string();
     let id2 = StoreId::now_v7().to_string();
     let toml = base_toml(&format!(
@@ -960,8 +960,8 @@ blob_dir = "/var/lib/myctx/blobs"
 #[test]
 fn s3_encryption_rejects_mixed_recipients_legacy_writer_and_bad_generations() -> anyhow::Result<()>
 {
-    let pq = myctx_types::test_pq_age_recipient(7)?;
-    let classical = myctx_types::test_classical_age_recipient(9)?;
+    let pq = myctx_keyfiles::test_pq_age_recipient(7)?;
+    let classical = myctx_keyfiles::test_classical_age_recipient(9)?;
     let sid = StoreId::now_v7().to_string();
     let commitment = "0123456789abcdef".repeat(4);
 
@@ -1227,7 +1227,7 @@ fn physical_namespace_overlap_cases(
     #[case] pfx_b: &str,
     #[case] allowed: bool,
 ) -> anyhow::Result<()> {
-    let pq = myctx_types::test_pq_age_recipient(11)?;
+    let pq = myctx_keyfiles::test_pq_age_recipient(11)?;
     let id_a = StoreId::now_v7().to_string();
     let id_b = StoreId::now_v7().to_string();
     let toml = base_toml(&format!(
@@ -1247,7 +1247,7 @@ default_store = "store_a"
 
 #[test]
 fn bootstrap_mode_loads_s3_store_before_keys_init_and_rejects_strict() -> anyhow::Result<()> {
-    let pq = myctx_types::test_pq_age_recipient(21)?;
+    let pq = myctx_keyfiles::test_pq_age_recipient(21)?;
     let pre_init_toml = base_toml(&format!(
         r#"
 [files]
@@ -1436,7 +1436,7 @@ fn remote_only_verify_runtime_prereqs_skips_local_blob_dir_and_checks_file_modes
     fs::set_permissions(&ak_file, fs::Permissions::from_mode(0o600))?;
     fs::set_permissions(&id_file, fs::Permissions::from_mode(0o644))?; // too permissive!
 
-    let pq = myctx_types::test_pq_age_recipient(33)?;
+    let pq = myctx_keyfiles::test_pq_age_recipient(33)?;
     let sid = StoreId::now_v7().to_string();
     let toml = base_toml(&format!(
         r#"
@@ -1560,7 +1560,7 @@ blob_dir = "/tmp/lc-blobs"
     });
 
     // Reject max_proxied_chunks_per_part exceeding S3 store provider_max_chunks_per_part (R2 = 5114)
-    let pq = myctx_types::test_pq_age_recipient(42)?;
+    let pq = myctx_keyfiles::test_pq_age_recipient(42)?;
     let sid = StoreId::now_v7().to_string();
     let over_r2 = base_toml(&format!(
         r#"
@@ -1636,9 +1636,9 @@ fn local_enc_test_secrets(stores: &[&str]) -> anyhow::Result<RuntimeSecrets> {
 
 #[test]
 fn local_encrypted_store_parses_capabilities_and_multiplicity() -> anyhow::Result<()> {
-    let pq1 = myctx_types::test_pq_age_recipient(51)?;
-    let pq2 = myctx_types::test_pq_age_recipient(52)?;
-    let classical = myctx_types::test_classical_age_recipient(53)?;
+    let pq1 = myctx_keyfiles::test_pq_age_recipient(51)?;
+    let pq2 = myctx_keyfiles::test_pq_age_recipient(52)?;
+    let classical = myctx_keyfiles::test_classical_age_recipient(53)?;
     let id1 = StoreId::now_v7().to_string();
     let id2 = StoreId::now_v7().to_string();
     let id3 = StoreId::now_v7().to_string();
@@ -1836,7 +1836,7 @@ fn local_enc_toml(
 
 #[test]
 fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> anyhow::Result<()> {
-    let pq = myctx_types::test_pq_age_recipient(61)?;
+    let pq = myctx_keyfiles::test_pq_age_recipient(61)?;
     let sid = StoreId::now_v7().to_string();
     let commitment = "0123456789abcdef".repeat(4);
 
@@ -1919,7 +1919,7 @@ fn local_encrypted_rejects_mode_none_relative_path_and_max_blob_overflow() -> an
 
 #[test]
 fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<()> {
-    let pq = myctx_types::test_pq_age_recipient(71)?;
+    let pq = myctx_keyfiles::test_pq_age_recipient(71)?;
     let id_a = StoreId::now_v7().to_string();
     let id_b = StoreId::now_v7().to_string();
 
@@ -2049,7 +2049,7 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
 -> anyhow::Result<()> {
     let local_enc = StoreName::try_new("local_enc")?;
     let myb2 = StoreName::try_new("myb2")?;
-    let pq = myctx_types::test_pq_age_recipient(81)?;
+    let pq = myctx_keyfiles::test_pq_age_recipient(81)?;
     let id_local = StoreId::now_v7().to_string();
     let id_s3 = StoreId::now_v7().to_string();
 

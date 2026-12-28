@@ -10,7 +10,7 @@ use anyhow::Result;
 use myctx_core::Keys;
 use myctx_core::db::DbPools;
 use myctx_database_tests::{begin_role_tx, isolated, store_blob};
-use myctx_keys::DatabaseKey;
+use myctx_sealing::DatabaseKey;
 use myctx_store::set_sensitive;
 use myctx_types::{FILE_EXTRACTOR_VERSION, UserId};
 use rstest::rstest;

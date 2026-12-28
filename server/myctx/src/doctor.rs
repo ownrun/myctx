@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use myctx_blobs::{
     KeyEnvelopeBackend, LocalEncryptedDirs, LocalKeyEnvelopeBackend, LocalPlaintextBlobStore,
-    ParsedIdentities, S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope,
-    validate_local_store_dirfd_overlaps,
+    S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope, validate_local_store_dirfd_overlaps,
 };
 use myctx_config::{
     ClientAuthMethod, Config, LocalEncryptedConfig, LocalPlaintextConfig, ProviderRegistrationMode,
@@ -14,6 +13,7 @@ use myctx_config::{
     verify_s3_credentials_file_modes,
 };
 use myctx_core::db::DbPools;
+use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::probe_oidc_provider_discovery_and_jwks;
 use myctx_types::StoreName;
 use secrecy::ExposeSecret as _;
@@ -911,7 +911,7 @@ default_scopes = ["context:read", "context:write"]
 
         let dir = myctx_blobs::test_helpers::TestTempDir::new("doc-server-key")?;
         let key_file = dir.join("server_key");
-        let (private, _public) = myctx_keys::new_identity()?;
+        let (private, _public) = myctx_sealing::new_identity()?;
         let private = private.expose_secret().to_owned();
         fs::write(&key_file, &private)?;
 
@@ -1007,7 +1007,8 @@ enabled = {enabled}
         use age::secrecy::ExposeSecret as _;
         use myctx_blobs::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
         use myctx_config::StoreSecrets;
-        use myctx_types::{AgeRecipient, StoreId};
+        use myctx_keyfiles::AgeRecipient;
+        use myctx_types::StoreId;
 
         let base = myctx_blobs::test_helpers::TestTempDir::new("doc-ro")?;
         let cas_dir = base.join("cas");

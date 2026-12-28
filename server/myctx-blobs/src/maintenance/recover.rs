@@ -3,11 +3,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use myctx_blobs::{
-    BlobStore as _, MAX_GEN_ENVELOPE_BYTES, ParsedIdentities, RecoveredBlobInfo,
-    decrypt_gen_kek_envelope_unpinned, decrypt_lcb2_reader_to_writer, encode_hex_lower,
-};
 use myctx_config::{EncryptedStoreCliConfig, RecipientPolicy};
+use myctx_keyfiles::ParsedIdentities;
 use myctx_types::{BlobId, BlobRef, StoreId};
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
@@ -15,6 +12,10 @@ use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
 use super::keys::open_encrypted_store_from_cli_bundle;
+use crate::{
+    BlobStore as _, MAX_GEN_ENVELOPE_BYTES, RecoveredBlobInfo, decrypt_gen_kek_envelope_unpinned,
+    decrypt_lcb2_reader_to_writer, encode_hex_lower,
+};
 
 /// `flush` + `sync_all`, atomic `hard_link`, automatic cleanup on any error or unwind).
 /// RAII guard for atomic no-clobber `0600` file writes (`create_new(true)` sibling temp file,

@@ -39,12 +39,13 @@ tracing = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
-myctx-keys = { workspace = true }
+myctx-sealing = { workspace = true }
 age = { workspace = true }
 anyhow = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-files = { workspace = true, features = ["test-util"] }
+myctx-keyfiles = { workspace = true }
 myctx-oauth = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
 secrecy = { workspace = true }

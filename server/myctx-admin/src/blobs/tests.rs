@@ -3,7 +3,8 @@ use std::path::Path;
 use anyhow::Result;
 use myctx_blobs::test_helpers::local_enc_store_toml_block;
 use myctx_config::Config;
-use myctx_types::{AgeRecipient, GenerationCommitment, StoreId};
+use myctx_keyfiles::AgeRecipient;
+use myctx_types::{GenerationCommitment, StoreId};
 use uuid::Uuid;
 
 use super::verify::validate_referenced_store_uris;

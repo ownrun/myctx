@@ -12,17 +12,16 @@ use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
 use myctx_blobs::test_helpers::TestTempDir;
-use myctx_blobs::{
-    BlobStore, LocalPlaintextBlobStore, ParsedIdentities, StoreRegistry, encode_hex_lower,
-};
+use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, StoreRegistry, encode_hex_lower};
 use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
 use myctx_core::Keys;
 use myctx_core::db::DbPools;
 use myctx_database_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_files::FilesState;
-use myctx_keys::{SealedKey, new_identity};
+use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::db::{NewWebSession, create_web_session};
 use myctx_oauth::{OAuthState, generate_random_token};
+use myctx_sealing::{SealedKey, new_identity};
 use myctx_sources::SourceSyncEngine;
 use myctx_types::{
     BlobPutResult, EmbeddingProfile, RecordUuid, SealedValue, StoreId, StoreName, TokenHash, UserId,

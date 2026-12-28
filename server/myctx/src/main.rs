@@ -7,11 +7,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{ArgAction, ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use myctx::blobs_cli::{
-    RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, build_backup_manifest,
-    lookup_optional_identities_from_env, open_encrypted_store_from_cli_bundle,
-    run_keys_init_encrypted, run_keys_init_recover_existing, run_keys_inspect,
-    run_keys_rewrap_encrypted, run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store,
-    run_recover_blob_offline,
+    build_backup_manifest, lookup_optional_identities_from_env, render_keys_init_snippet,
+    render_keys_inspect_snippet, render_keys_recover_existing_snippet, render_keys_update_hint,
 };
 use myctx::doctor::{format_zero_users_hint, run_doctor};
 use myctx::self_check::boot_self_check;
@@ -32,13 +29,20 @@ use myctx_admin::embeddings::{EmbeddingsArgs, cmd_embeddings};
 use myctx_admin::provision::{BootstrapArgs, cmd_bootstrap};
 use myctx_admin::trash::{empty_trash, overdue};
 use myctx_admin::users::{OwnershipArgs, UsersArgs, run_ownership_cmd, run_users_cmd};
+use myctx_blobs::maintenance::{
+    RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, open_encrypted_store_from_cli_bundle,
+    run_keys_init_encrypted, run_keys_init_recover_existing, run_keys_inspect,
+    run_keys_rewrap_encrypted, run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store,
+    run_recover_blob_offline,
+};
 use myctx_blobs::{
-    BlobStore, ParsedIdentities, S3Client, StoreRegistry, run_local_filesystem_qualification,
+    BlobStore, S3Client, StoreRegistry, run_local_filesystem_qualification,
     run_s3_provider_qualification,
 };
 use myctx_config::{Config, DbRole, resolve_config_path};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_files::FilesState;
+use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
 use myctx_sources::store::{
     SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
@@ -1273,7 +1277,10 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 );
                 print!(
                     "{}",
-                    outcome.render_toml_snippet(&bundle.target.encryption().recipients)
+                    render_keys_recover_existing_snippet(
+                        &outcome,
+                        &bundle.target.encryption().recipients
+                    )
                 );
                 return Ok(());
             }
@@ -1305,7 +1312,7 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
             eprintln!("Add the following block to config.toml:\n");
             print!(
                 "{}",
-                outcome.render_toml_snippet(&bundle.target.encryption().recipients)
+                render_keys_init_snippet(&outcome, &bundle.target.encryption().recipients)
             );
             Ok(())
         }
@@ -1328,7 +1335,7 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
             );
             print!(
                 "{}",
-                outcome.render_toml_snippet(&bundle.target.encryption().recipients)
+                render_keys_inspect_snippet(&outcome, &bundle.target.encryption().recipients)
             );
             Ok(())
         }
@@ -1391,7 +1398,7 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
                     outcome.etag,
                     outcome.recipient_count
                 );
-                print!("{}", outcome.render_toml_update_hint());
+                print!("{}", render_keys_update_hint(&outcome));
                 return Ok(());
             }
 
