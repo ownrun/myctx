@@ -9,8 +9,8 @@ use myctx_core::types::AuthUser;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_store::files::{CannotSee, cannot_see};
 use myctx_types::{
-    AuditReason, BlobPutResult, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SealedValue,
-    Sha256Hex, ShortDescription, SpaceName, UploadFilename, Username, VersionUuid,
+    AuditReason, BlobPutResult, DocumentBody, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
+    SealedValue, Sha256Hex, ShortDescription, SpaceName, UploadFilename, Username, VersionUuid,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
@@ -635,7 +635,7 @@ pub async fn store_direct_upload(
     let filename = extract_and_validate_filename(&req.filename)?;
     let mime_type = resolve_upload_mime(req.mime_type.as_deref(), &req.bytes, req.is_text)?;
     let filename = UploadFilename::try_with_mime(filename.as_str(), &mime_type)?.into_inner();
-    let description = ShortDescription::try_truncated(&req.description)?.into_inner();
+    let description = DocumentBody::try_new(req.description)?.into_inner();
     let reason = AuditReason::parse_or_default(Some(&req.reason), "MCP file upload")?;
 
     // Pre-flight RLS & privilege check BEFORE writing to BlobStore (zero orphan blobs)

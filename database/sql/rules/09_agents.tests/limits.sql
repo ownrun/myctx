@@ -123,6 +123,9 @@ BEGIN
   PERFORM pg_temp.same('no longer selected', (SELECT count(*)::text FROM context.record_grants), '0');
   PERFORM context.set_agent_access(aid, 3, true, 'edit', 'find', ARRAY[scan], '{agent_selected}');
   PERFORM pg_temp.same('selected again', (SELECT count(*)::text FROM context.record_grants), '0');
+  PERFORM pg_temp.same('only a level', context.set_agent_access(aid, 4, true, 'read', 'find', NULL, NULL)::text, 'true');
+  PERFORM pg_temp.same('the selection stays', (SELECT count(*)::text FROM context.agent_records WHERE agent_id = aid)
+    || (SELECT count(*)::text FROM context.agent_circles WHERE agent_id = aid), '11');
 
   -- A selected circle is what the circle holds now.
   DELETE FROM context.record_circles WHERE circle = 'agent_selected' AND record_id = shared;
@@ -150,7 +153,7 @@ BEGIN
   -- An assistant with limits, a live token, an approval or a denial cannot be forgotten.
   PERFORM pg_temp.console(uid);
   PERFORM pg_temp.same('forget one with limits', context.forget_agent(aid)::text, 'false');
-  PERFORM context.set_agent_access(aid, 4, false, 'edit', 'edit', '{}', '{}');
+  PERFORM context.set_agent_access(aid, 5, false, 'edit', 'edit', '{}', '{}');
   PERFORM pg_temp.same('forget one with a live token', context.forget_agent(aid)::text, 'false');
   RESET ROLE;
   UPDATE context.agent_scopes SET expires_at = now() - interval '1 second';
@@ -162,6 +165,25 @@ BEGIN
   PERFORM context.answer_question(question);
   PERFORM pg_temp.same('forget one with a denial', context.forget_agent(aid)::text, 'false');
   PERFORM context.end_approvals(ARRAY(SELECT id FROM context.record_grants));
+  -- A denied request keeps it too. One that nobody can answer any more does not.
+  RESET ROLE;
+  INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records, denied_at)
+    VALUES (uid, aid, 0, '{"do":"list_sign_ins"}', '{}', now()) RETURNING id INTO question;
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.same('forget one with a denied request', context.forget_agent(aid)::text, 'false');
+  RESET ROLE;
+  UPDATE context.action_requests SET denied_at = NULL, access_revision = g.access_revision
+    FROM context.agents g WHERE id = question AND g.user_id = uid AND g.agent_id = aid;
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.same('forget one with an open request', context.forget_agent(aid)::text, 'false');
+  RESET ROLE;
+  UPDATE context.action_requests SET done_at = now() WHERE id = question;
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.same('offer to forget one with a done request', context.can_forget_agent(aid)::text, 'true');
+  RESET ROLE;
+  UPDATE context.action_requests SET done_at = NULL, access_revision = 0 WHERE id = question;
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.same('offer to forget it', context.can_forget_agent(aid)::text, 'true');
   PERFORM pg_temp.same('forget it', context.forget_agent(aid)::text, 'true');
   -- New assistants can start with nothing.
   PERFORM pg_temp.same('limit new ones', context.limit_new_agents(true)::text, 'true');

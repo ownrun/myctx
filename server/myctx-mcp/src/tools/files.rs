@@ -8,7 +8,8 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use super::downloads::{download, text_page};
 use super::{ToolDeps, console_url, json_success, reject_if, require_scopes, ro_ctx, rw_ctx};
 use crate::schema::files::{
-    AttachedDocument, FileHit, GetFileInput, GetFileOutput, SearchFilesInput, SearchFilesOutput,
+    AttachedDocument, FileDetails, FileHit, GetFileInput, GetFileOutput, SearchFilesInput,
+    SearchFilesOutput,
 };
 use crate::schema::{parse_opt_uuid, parse_uuid};
 
@@ -27,10 +28,7 @@ fn not_found() -> AppError {
 fn attached_to(file: &mut FileRow) -> Vec<AttachedDocument> {
     std::mem::take(&mut file.attached_to)
         .into_iter()
-        .map(|RecordName { id, title, .. }| AttachedDocument {
-            document_id: id,
-            title,
-        })
+        .map(|RecordName { id, title, .. }| AttachedDocument { id, title })
         .collect()
 }
 
@@ -76,7 +74,7 @@ pub async fn search_files(
             .map(|mut hit| FileHit {
                 id: hit.file.id,
                 attached_to: attached_to(&mut hit.file),
-                file: hit.file.into(),
+                file: FileDetails::from(hit.file).shortened(),
                 page: hit.page,
                 excerpt: hit.excerpt,
             })

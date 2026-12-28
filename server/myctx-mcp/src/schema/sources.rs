@@ -264,7 +264,7 @@ pub struct ImportSourceDocumentInput {
 pub struct ImportSourceDocumentOutput {
     pub kind: SourceKind,
     pub outcome: ImportEmailStatus,
-    pub document_id: RecordUuid,
+    pub id: RecordUuid,
     pub space: String,
     pub title: String,
     pub external_key: ExternalKey,

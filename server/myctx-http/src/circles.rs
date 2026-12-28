@@ -379,7 +379,10 @@ async fn get_api_circles(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed loading known users.",
             ))
-        })?;
+        })?
+        .into_iter()
+        .map(|user| user.username)
+        .collect();
 
     let tx_ctx = state.read_tx(session.user_id);
     let circles = circles_domain::list_circles(

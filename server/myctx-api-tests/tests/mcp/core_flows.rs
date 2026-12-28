@@ -1,3 +1,7 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
 use anyhow::{Context, Result};
 use http::{Method, StatusCode, header};
 use myctx_database_tests::begin_role_tx;
@@ -6,7 +10,7 @@ use myctx_test_support::fixtures::{
 };
 use myctx_test_support::mocks::TINY_PNG;
 use myctx_types::{ApprovalTime, RecordLevel, UserId};
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -58,7 +62,7 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
     let tools = json_arr(&list_rpc["result"], "tools")?;
     assert_eq!(
         tools.len(),
-        17,
+        18,
         "expected all unified MCP tools with sources enabled"
     );
     let tools_json_bytes = serde_json::to_string(&list_rpc["result"]["tools"])?.len();
@@ -66,9 +70,11 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
         tools_json_bytes < 18_000,
         "tools/list payload must stay < 18,000 bytes (actual: {tools_json_bytes})"
     );
+    assert_eq!(missing_in_the_list(tools)?, Vec::<String>::new());
     let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     [
         "create_approval_link",
+        "manage_assistant",
         "upload_file",
         "search_files",
         "manage_record",
@@ -90,9 +96,9 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
 
     // 3.1 orient
     let orient_out = env.tool_ok(alice_jwt, "orient", json!({})).await?;
-    assert_eq!(orient_out["db_user"], env.alice_role);
-    assert_eq!(orient_out["documents"], "edit");
-    assert_eq!(orient_out["files"], "edit");
+    assert_eq!(orient_out["username"], env.alice_role);
+    assert_eq!(orient_out["document_level"], "edit");
+    assert_eq!(orient_out["file_level"], "edit");
     assert_eq!(orient_out["selected_only"], false);
     assert_eq!(
         orient_out["sources_console_url"],
@@ -101,6 +107,57 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
     assert!(orient_out["sources"].is_array());
     assert!(orient_out.get("search_languages").is_none());
     Ok(())
+}
+
+/// Routes of the console and actions of the tools without a row in docs/actions.md.
+fn missing_in_the_list(tools: &[Value]) -> Result<Vec<String>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let list = fs::read_to_string(root.join("docs/actions.md"))?;
+    let code = sources(&root.join("server/myctx-http/src"))?;
+    let routes: BTreeSet<&str> = code
+        .iter()
+        .flat_map(|text| text.split(".route(").skip(1))
+        .filter_map(|route| route.split('"').nth(1))
+        .filter(|route| route.starts_with("/api/"))
+        .collect();
+    assert!(routes.contains("/api/circles"), "{routes:?}");
+    let calls = tools.iter().flat_map(|tool| {
+        let name = tool["name"].as_str().unwrap_or_default();
+        let actions = &tool["inputSchema"]["properties"]["action"]["enum"];
+        match actions.as_array() {
+            Some(actions) => actions
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|action| format!("`{name}: {action}`"))
+                .collect(),
+            None => vec![format!("`{name}`")],
+        }
+    });
+    Ok(routes
+        .iter()
+        .map(|route| format!("{route}`"))
+        .chain(calls)
+        .filter(|cell| !list.contains(cell))
+        .collect())
+}
+
+/// The Rust code below a folder, without its tests.
+fn sources(folder: &Path) -> Result<Vec<String>> {
+    let nested = fs::read_dir(folder)?
+        .map(|entry| {
+            let path = entry?.path();
+            if path.is_dir() {
+                return sources(&path);
+            }
+            let test = path.ends_with("tests.rs");
+            Ok(if test {
+                Vec::new()
+            } else {
+                vec![fs::read_to_string(&path)?]
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(nested.into_iter().flatten().collect())
 }
 
 /// Create, idempotent upsert, update, VERSION_CONFLICT, search and an earlier version.
@@ -332,7 +389,7 @@ pub async fn moving_a_sensitive_document(
         )
         .await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
-    // An approval to edit is not one to share. The person moves it in the console and confirms it.
+    // An approval to edit is not one to share. The person allows the move, or makes it in the console and confirms it.
     env.tool_err(
         alice_jwt,
         "manage_record",
@@ -343,7 +400,7 @@ pub async fn moving_a_sensitive_document(
             "target_space": "family",
             "reason": "share passport with family"
         }),
-        "WRITE_ACCESS_DENIED",
+        "PERSON_REQUIRED",
     )
     .await?;
     let path = format!("/api/content/records/{document_id}");
@@ -381,7 +438,7 @@ pub async fn moving_a_sensitive_document(
     env.tool_err(
         kid_jwt,
         "create_upload_link",
-        json!({ "document_id": document_id }),
+        json!({ "reason": "test", "document_id": document_id }),
         "INSUFFICIENT_SCOPE",
     )
     .await?;
@@ -662,7 +719,7 @@ pub async fn file_transfers(
         .tool_ok(
             alice_jwt,
             "create_upload_link",
-            json!({ "document_id": priv_document_id }),
+            json!({ "reason": "test", "document_id": priv_document_id }),
         )
         .await?;
     let pdf2_bytes = b"%PDF-1.4\n%archived-scan-must-survive-gc\n%%EOF\n";

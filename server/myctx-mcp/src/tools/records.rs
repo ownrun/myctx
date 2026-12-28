@@ -5,7 +5,7 @@ use myctx_core::types::AuthUser;
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
 use myctx_store::approvals::read_approved;
-use myctx_store::circles::{list_known_users, load_members_by_circle};
+use myctx_store::circles::{list_circles, list_known_users, load_members_by_circle};
 use myctx_store::documents::catalog::{
     load_catalog, load_expiring_soon, load_prefixes, load_recent_documents,
 };
@@ -24,13 +24,12 @@ use myctx_types::{
 use rmcp::model::CallToolResult;
 
 use super::{ToolDeps, console_url, json_success, reject_if, require_scopes, ro_ctx, rw_ctx};
-use crate::schema::files::FileContentsInfo;
-use crate::schema::files::FileLinkInfo;
+use crate::schema::files::{FileContentsInfo, FileDetails, FileLinkInfo};
 use crate::schema::records::{
-    CatalogEntry, DEFAULT_GET_BODY_CHARS, DocumentText, ExpiringDocumentSummary, GetRecordInput,
-    GetRecordOutput, MAX_GET_BODY_CHARS, MIN_GET_BODY_CHARS, OrientInput, OrientOutput,
+    DEFAULT_GET_BODY_CHARS, DocumentText, ExpiringDocumentSummary, GetRecordInput, GetRecordOutput,
+    KnownUserEntry, MAX_GET_BODY_CHARS, MIN_GET_BODY_CHARS, OrientInput, OrientOutput,
     OrientSourceSummary, PrefixEntry, RecentDocumentSummary, RecordLinkEntry, RecordLinks,
-    SearchHit, SearchRecordsInput, SearchRecordsOutput, VersionEntry, Versions,
+    SearchHit, SearchRecordsInput, SearchRecordsOutput, TagEntry, VersionEntry, Versions,
     validate_body_offset,
 };
 use crate::schema::sharing::{CircleMemberSummary, CircleSummary};
@@ -52,10 +51,10 @@ pub async fn orient(
         recent_limit > 20,
         "`recent_limit` must be between 0 and 20.",
     )?;
-    let catalog_limit = input.catalog_limit.unwrap_or(100);
+    let tag_limit = input.tag_limit.unwrap_or(100);
     reject_if(
-        !(1..=200).contains(&catalog_limit),
-        "`catalog_limit` must be between 1 and 200.",
+        !(1..=200).contains(&tag_limit),
+        "`tag_limit` must be between 1 and 200.",
     )?;
     let expiring_days = input
         .expiring_days
@@ -68,20 +67,33 @@ pub async fn orient(
     let effective_scopes = auth.scopes.to_strings();
     let ctx = ro_ctx(deps, auth);
 
-    let known_users = list_known_users(&deps.pools).await?;
+    let known_users = list_known_users(&deps.pools)
+        .await?
+        .into_iter()
+        .map(|user| KnownUserEntry {
+            member: user.username,
+            name: user.display_name,
+        })
+        .collect();
+    let archived_circles = list_circles(&deps.pools, &ctx, true, false, MemberOrder::UsernameAsc)
+        .await?
+        .into_iter()
+        .filter(|circle| circle.archived_at.is_some())
+        .map(|circle| circle.name)
+        .collect();
     let mut output = deps
         .pools
         .with_user_tx(&ctx, move |tx| {
             Box::pin(async move {
                 let who = load_whoami(tx).await?;
-                let db_user = who.username.into_inner();
+                let username = who.username.into_inner();
                 let allowed_spaces: Vec<String> = who
                     .allowed_spaces
                     .into_iter()
                     .map(SpaceName::into_inner)
                     .collect();
 
-                let (documents, files) = load_my_levels(tx).await?;
+                let (document_level, file_level) = load_my_levels(tx).await?;
                 let selected_only = only_selected(tx).await?;
                 let circle_rows = load_my_circles(tx).await?;
                 let (mut members_by_circle, _) =
@@ -108,28 +120,24 @@ pub async fn orient(
                             document_count: r.document_count,
                             file_count: r.file_count,
                             members,
-                            archived_at: None,
                         }
                     })
                     .collect();
 
-                let (catalog, catalog_truncated) =
-                    load_catalog(tx, space.as_deref(), catalog_limit).await?;
-                let catalog = catalog
+                let (tags, tags_truncated) = load_catalog(tx, space.as_deref(), tag_limit).await?;
+                let tags = tags
                     .into_iter()
-                    .map(|r| CatalogEntry {
+                    .map(|r| TagEntry {
                         space: r.space.into_inner(),
                         tag: r.tag,
                         document_count: r.document_count,
                         file_count: r.file_count,
-                        latest_update: r.latest_update,
-                        next_expiry: r.next_expiry,
                     })
                     .collect();
 
                 let mut prefixes = load_prefixes(tx, space.as_deref()).await?;
-                let prefixes_truncated = prefixes.len() > catalog_limit as usize;
-                prefixes.truncate(catalog_limit as usize);
+                let prefixes_truncated = prefixes.len() > tag_limit as usize;
+                prefixes.truncate(tag_limit as usize);
                 let prefixes = prefixes
                     .into_iter()
                     .map(|r| PrefixEntry {
@@ -177,18 +185,19 @@ pub async fn orient(
                     .collect();
 
                 Ok(OrientOutput {
-                    db_user,
+                    username,
                     allowed_spaces,
                     circles,
+                    archived_circles,
                     known_users,
                     effective_scopes,
                     selected_only,
-                    documents,
-                    files,
+                    document_level,
+                    file_level,
                     prefixes,
                     prefixes_truncated,
-                    catalog,
-                    catalog_truncated,
+                    tags,
+                    tags_truncated,
                     recent_documents,
                     expiring_soon,
                     expiring_has_more,
@@ -490,8 +499,6 @@ pub async fn get_record(
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead])?;
     let parsed_id = parse_opt_uuid(input.id.as_deref(), "id")?;
-    let by_id = parsed_id.is_some();
-    let include_archived = input.include_archived.unwrap_or(false);
     let lookup = match (
         parsed_id,
         input.space.as_deref(),
@@ -499,20 +506,12 @@ pub async fn get_record(
     ) {
         (Some(id), None, None) => DocumentLookup::ById {
             id,
-            include_archived,
+            include_archived: true,
         },
-        (None, Some(sp), Some(ext)) => {
-            if include_archived {
-                return Err(AppError::tool(
-                    ErrorCode::InvalidInput,
-                    "`include_archived` is only supported when looking up by `id`.",
-                ));
-            }
-            DocumentLookup::ByExternalKey {
-                space: SpaceName::try_new(sp)?.into_inner(),
-                external_key: ExternalKey::try_new(ext)?.into_inner(),
-            }
-        }
+        (None, Some(sp), Some(ext)) => DocumentLookup::ByExternalKey {
+            space: SpaceName::try_new(sp)?.into_inner(),
+            external_key: ExternalKey::try_new(ext)?.into_inner(),
+        },
         _ => {
             return Err(AppError::tool(
                 ErrorCode::InvalidInput,
@@ -556,18 +555,7 @@ pub async fn get_record(
             include_links: true,
         },
     )
-    .await
-    .map_err(|err| match err {
-        // The same for every ID, so that it tells nothing about hidden records.
-        AppError::Tool {
-            code: ErrorCode::NotFound,
-            ..
-        } if by_id && !include_archived => AppError::tool(
-            ErrorCode::NotFound,
-            "Document not found. If it may be archived, repeat with `include_archived: true`.",
-        ),
-        err => err,
-    })?;
+    .await?;
     if rec.text.is_none() {
         let id = RecordOrVersionUuid::from(rec.id);
         let ctx = rw_ctx(deps, auth, "Read an approved record".to_string());
@@ -623,7 +611,7 @@ pub async fn get_record(
         .into_iter()
         .map(|file| FileLinkInfo {
             id: file.id,
-            file: file.into(),
+            file: FileDetails::from(file).shortened(),
         })
         .collect();
 

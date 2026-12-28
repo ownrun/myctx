@@ -161,29 +161,7 @@ pub async fn set_document_archived(
     let out = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let records = with_attached(tx, document_id, expected_revision, &also).await?;
-                let (mut out, mut changed) = (None, false);
-                for (id, revision) in records {
-                    let result = archive_record(tx, id, revision, archive).await?;
-                    changed |= result.changed;
-                    if id == document_id {
-                        out = Some(result);
-                    }
-                }
-                let mut out =
-                    out.ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Not found."))?;
-                if changed && !out.changed {
-                    check_revision(tx, document_id, expected_revision).await?;
-                }
-                let mut left = own_attached(tx, document_id).await?;
-                left.retain(|file| file.archived != archive);
-                if archive {
-                    out.files_not_archived = left;
-                } else {
-                    out.files_archived = left;
-                }
-                out.changed = changed;
-                Ok(out)
+                archive_records(tx, document_id, expected_revision, archive, &also).await
             })
         })
         .await
@@ -195,6 +173,37 @@ pub async fn set_document_archived(
             pools.wake_file_indexing();
         }
     }
+    Ok(out)
+}
+
+pub(crate) async fn archive_records(
+    tx: &mut Transaction<'_, Postgres>,
+    document_id: RecordUuid,
+    expected_revision: i32,
+    archive: bool,
+    also: &[(RecordUuid, i32)],
+) -> Result<DocumentArchiveStateResult, AppError> {
+    let records = with_attached(tx, document_id, expected_revision, also).await?;
+    let (mut out, mut changed) = (None, false);
+    for (id, revision) in records {
+        let result = archive_record(tx, id, revision, archive).await?;
+        changed |= result.changed;
+        if id == document_id {
+            out = Some(result);
+        }
+    }
+    let mut out = out.ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Not found."))?;
+    if changed && !out.changed {
+        check_revision(tx, document_id, expected_revision).await?;
+    }
+    let mut left = own_attached(tx, document_id).await?;
+    left.retain(|file| file.archived != archive);
+    if archive {
+        out.files_not_archived = left;
+    } else {
+        out.files_archived = left;
+    }
+    out.changed = changed;
     Ok(out)
 }
 
@@ -225,7 +234,11 @@ async fn archive_record(
     if let Some(noop) = check_archive_diag(&existing, archive, expected_revision, owner_msg)? {
         return Ok(noop);
     }
-    check_assistant(tx, document_id, false).await?;
+    match check_assistant(tx, document_id, false).await {
+        // Archiving only takes a record away, so an assistant may do it with a sensitive one too.
+        Err(err) if archive && err.code() == ErrorCode::PersonRequired => {}
+        checked => checked?,
+    }
 
     let updated = sqlx::query(update_sql)
         .bind(document_id.as_uuid())

@@ -24,6 +24,7 @@ pub struct SearchFilesInput {
     /// Only archived ones.
     pub archived: Option<bool>,
     pub cursor: Option<String>,
+    /// 1..=50 (default 10).
     pub limit: Option<i64>,
 }
 
@@ -40,7 +41,7 @@ pub struct GetFileInput {
 
 #[derive(Debug, Serialize)]
 pub struct AttachedDocument {
-    pub document_id: RecordUuid,
+    pub id: RecordUuid,
     pub title: String,
 }
 
@@ -52,6 +53,9 @@ pub struct FileContentsInfo {
     /// Not in `get_record`, where it is the `body`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Only the start of it. The rest is the `body` in `get_record`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub description_truncated: bool,
     pub mime_type: String,
     pub storage: FileStorageKind,
     pub size_bytes: Option<u64>,
@@ -94,6 +98,7 @@ impl From<FileContents> for FileContentsInfo {
             storage: contents.storage(),
             size_bytes: contents.size_bytes(),
             description: Some(contents.description),
+            description_truncated: false,
             mime_type: contents.mime_type,
             checksum: contents.checksum,
             external_uri: contents.external_uri,
@@ -120,6 +125,22 @@ impl From<FileRow> for FileDetails {
             updated_at: file.updated_at,
             archived_at: file.archived_at,
         }
+    }
+}
+
+impl FileDetails {
+    const SHOWN_DESCRIPTION: usize = 300;
+
+    /// For lists. A description can hold the whole text of a scan.
+    pub fn shortened(mut self) -> Self {
+        if let Some(contents) = &mut self.contents
+            && let Some(description) = &mut contents.description
+            && let Some((end, _)) = description.char_indices().nth(Self::SHOWN_DESCRIPTION)
+        {
+            description.truncate(end);
+            contents.description_truncated = true;
+        }
+        self
     }
 }
 
@@ -181,6 +202,8 @@ pub enum FileTextOutput {
     },
     Skipped {
         text_skipped_reason: NoText,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next_step: Option<&'static str>,
     },
 }
 

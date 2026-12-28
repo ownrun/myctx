@@ -576,6 +576,7 @@ pub fn question_view(id: QuestionUuid, record_ids: [RecordUuid; 3]) -> Result<Qu
         asked_at: DEFAULT_TIMESTAMP,
         answer_until: future_expiry(600),
         records,
+        change: None,
     })
 }
 
@@ -585,7 +586,7 @@ pub fn open_question(question: &QuestionView) -> OpenQuestionView {
         id: question.id,
         agent_id: question.agent_id.clone(),
         agent_name: question.agent_name.clone(),
-        records: i64::try_from(question.records.len()).unwrap_or(0),
+        records: i64::try_from(question.records.len()).ok(),
         asked_at: question.asked_at,
         answer_until: question.answer_until,
     }
@@ -875,7 +876,7 @@ mod tests {
             QuestionUuid::now_v7(),
             [doc_id, RecordUuid::now_v7(), RecordUuid::now_v7()],
         )?;
-        assert_eq!(open_question(&question).records, 3);
+        assert_eq!(open_question(&question).records, Some(3));
         let question_json = serde_json::to_string(&question)?;
         let _: QuestionView = serde_json::from_str(&question_json)?;
         let agent_json = serde_json::to_string(&agent_view(AGENT_1, "Research Bot")?)?;

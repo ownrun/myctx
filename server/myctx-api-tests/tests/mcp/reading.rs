@@ -239,7 +239,7 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
             .await?;
         seen.push(relations["related"].clone());
         let orient = env.tool_ok(&jwt, "orient", json!({})).await?;
-        seen.push(orient["catalog"][0]["document_count"].clone());
+        seen.push(orient["tags"][0]["document_count"].clone());
         seen.push(orient["recent_documents"].clone());
         for args in [json!({}), json!({ "space": space })] {
             seen.push(env.tool_ok(&jwt, "search_records", args).await?);
@@ -259,7 +259,7 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
     }
     assert_eq!(before, lists().await?);
     let orient = env.tool_ok(&jwt, "orient", json!({})).await?;
-    assert_eq!(orient["catalog"][0]["file_count"], 3);
+    assert_eq!(orient["tags"][0]["file_count"], 3);
     let kinds = |rows: &Value, key: &str| {
         let is_file = |row: &&Value| row["kind"] == "file";
         json_arr(rows, key).map(|rows| (rows.len(), rows.iter().filter(is_file).count()))
@@ -666,10 +666,7 @@ pub async fn many_files(env: &TestServer) -> Result<()> {
     // The newest files are on no document.
     let search = json!({ "document_id": document, "limit": 1 });
     let on = env.tool_ok(&jwt, "search_files", search).await?;
-    assert_eq!(
-        on["files"][0]["attached_to"][0]["document_id"],
-        json!(document)
-    );
+    assert_eq!(on["files"][0]["attached_to"][0]["id"], json!(document));
     Ok(())
 }
 
@@ -875,16 +872,8 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
             .get_json(&format!("{record}?include_archived=true"))
             .await?;
         assert!(shown["archived_at"].is_string(), "{shown}");
-        // Whoever has the ID can still open it. A document has to be asked for as archived.
-        let mut open = json!({ "id": id });
-        if kind == RecordKind::Document {
-            let missing = env.tool_err(&jwt, get, open.clone(), "NOT_FOUND").await?;
-            assert!(
-                missing.to_string().contains("include_archived"),
-                "{missing}"
-            );
-            open["include_archived"] = json!(true);
-        }
+        // Whoever has the ID can still open it.
+        let open = json!({ "id": id });
         assert!(env.tool_ok(&jwt, get, open.clone()).await?["archived_at"].is_string());
         // Somebody who gets access later does not learn of a file that was already in the archive.
         let mut tx = env.begin_user_tx(env.alice_id).await?;

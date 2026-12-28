@@ -35,6 +35,20 @@ impl<'a> WebClient<'a> {
         Ok(id)
     }
 
+    /// Allow or deny a change that an assistant asked for, and get what the person saw.
+    pub async fn answer_change(&self, refused: &Value, allow: bool) -> Result<Value> {
+        let url = json_str(&refused["error"]["details"], "approval_url")?;
+        let path = format!("/api/questions/{}", Self::approval_id_from_url(url)?);
+        let change = self.get_json(&path).await?["change"].clone();
+        let answer = if allow {
+            json!({ "seen": change["seen"] })
+        } else {
+            json!({})
+        };
+        self.post_json(&path, answer, StatusCode::OK).await?;
+        Ok(change)
+    }
+
     /// Answer the result of `create_approval_link`: allow all that the assistant asked for, or deny it.
     pub async fn answer(&self, asked: &Value, time: Option<ApprovalTime>) -> Result<Value> {
         let id = Self::approval_id_from_url(json_str(asked, "approval_url")?)?;

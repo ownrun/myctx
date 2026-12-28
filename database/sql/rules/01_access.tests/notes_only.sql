@@ -22,7 +22,8 @@ INSERT INTO hidden VALUES
   ('context.agent_records', 'true'),
   ('context.agent_scopes', 'true'),
   ('context.agents', 'true'),
-  ('context.record_grants', 'true');
+  ('context.record_grants', 'true'),
+  ('context.action_requests', 'true');
 
 -- What it may use. Finding a file is part of that, so records and links are here.
 CREATE TEMP TABLE open (name text PRIMARY KEY) ON COMMIT DROP;
@@ -36,7 +37,8 @@ INSERT INTO open VALUES
   ('context.acting_user_id()'), ('context.active_embedding_model()'), ('context.agent_allows_circle(text)'),
   ('context.agent_scope_subset(text[],boolean)'), ('context.caller_role()'), ('context.embedding_access(text)'),
   ('context.embedding_cutoff(text)'), ('context.file_embedding_access(text)'),
-  ('context.grant_ended(context.record_grants)'), ('context.has_scope(text)'),
+  ('context.grant_ended(context.record_grants)'), ('context.request_open(context.action_requests)'),
+  ('context.has_scope(text)'),
   ('context.is_assistant()'), ('context.is_console()'), ('context.is_operator()'), ('context.my_circle_access(text)'),
   ('context.my_circle_access_any(text)'), ('context.my_circle_member_exists(text)'), ('context.my_circles()'),
   ('context.circle_has_sensitive(text)'), ('context.may_link(uuid,uuid,text)'), ('context.may_open_circles()'),
@@ -45,6 +47,7 @@ INSERT INTO open VALUES
   ('context.my_level(text)'),
   ('context.my_record_access(uuid)'),
   ('context.my_record_access_name(uuid)'), ('context.my_record_added_at(uuid)'), ('context.my_records()'),
+  ('context.person_label(text,text)'),
   ('context.page_excerpt(text,text,tsvector[])'), ('context.page_query(text)'), ('context.person_name(uuid)'),
   ('context.preview_window(text,tsquery,regconfig[],context.preview_passages)'), ('context.record_current_space(uuid)'),
   ('context.record_headline(text,tsquery,regconfig[],context.preview_passages,integer)'),
@@ -109,6 +112,8 @@ BEGIN
   INSERT INTO context.agent_circles VALUES (mom, repeat('a', 64), 'n_trip');
   INSERT INTO context.record_grants (user_id, record_id, agent_id, asked, binding)
     VALUES (mom, file, repeat('a', 64), 'read', 'token') RETURNING id INTO approval;
+  INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records)
+    SELECT mom, agent_id, access_revision, '{"do":"leave"}', ARRAY[file] FROM context.agents WHERE user_id = mom;
 
   INSERT INTO attempts VALUES
     ('context.record_pages', format('INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
@@ -132,6 +137,7 @@ BEGIN
     ('context.check_may_add(text,text,boolean)', 'SELECT ''may add'' FROM context.check_may_add(''file'', ''n_mom'', false)'),
     ('context.may_read(uuid)', format('SELECT context.may_read(%L)', file)),
     ('context.may_change(uuid)', format('SELECT context.may_change(%L)', file)),
+    ('context.may_archive(uuid)', format('SELECT context.may_archive(%L)', file)),
     ('context.may_edit(uuid)', format('SELECT context.may_edit(%L)', file)),
     ('context.may_share(uuid)', format('SELECT context.may_share(%L)', file)),
     ('context.may_see_trash(uuid)', format('SELECT context.may_see_trash(%L)', file)),
@@ -154,12 +160,16 @@ BEGIN
     ('context.upload_budget(boolean,uuid)', 'SELECT ''budget'' FROM context.upload_budget(true, NULL)'),
     ('context.agent_includes(text,uuid)', format('SELECT context.agent_includes(repeat(''a'', 64), %L)', doc)),
     ('context.answer_question(uuid,uuid[],text[],text[])', format('SELECT context.answer_question(question_id) FROM context.record_grants WHERE id = %L', approval)),
+    ('context.ask_action(jsonb,uuid[],text,text,boolean)', format('SELECT status FROM context.ask_action(''{"do":"leave"}'', ARRAY[%L::uuid], NULL, NULL)', secret)),
+    ('context.answer_request(uuid,boolean)', 'SELECT context.answer_request(uuidv7(), true)'),
+    ('context.take_request(jsonb)', 'SELECT context.take_request(''{}'')'),
     ('context.end_approvals(uuid[])', format('SELECT context.end_approvals(ARRAY[%L::uuid])', approval)),
     ('context.ask_access(uuid[],uuid[],text)', format('SELECT status FROM context.ask_access(ARRAY[%L::uuid], NULL)', file)),
     ('context.read_approved(uuid,integer)', format('SELECT body FROM context.read_approved(%L)', secret)),
     ('context.read_approved_pages(uuid)', format('SELECT context.read_approved_pages(%L)', pg_temp.current_version(secret))),
     ('context.log_opened(uuid)', format('SELECT ''logged'' FROM context.log_opened(%L)', pg_temp.current_version(secret))),
     ('context.record_reads(uuid)', format('SELECT person FROM context.record_reads(%L)', secret)),
+    ('context.can_forget_agent(text)', 'SELECT context.can_forget_agent(repeat(''a'', 64))'),
     ('context.forget_agent(text)', 'SELECT context.forget_agent(repeat(''a'', 64))'),
     ('context.limit_new_agents(boolean)', 'SELECT context.limit_new_agents(true)'),
     ('context.new_agents_limited()', 'SELECT context.new_agents_limited()'),

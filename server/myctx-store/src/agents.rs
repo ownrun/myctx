@@ -10,6 +10,7 @@ use myctx_types::{
 };
 use serde::Deserialize;
 use sqlx::types::Json;
+use sqlx::{Postgres, Transaction};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentLimits {
@@ -18,8 +19,9 @@ pub struct AgentLimits {
     /// What it may do with ordinary records without asking.
     pub documents: RecordLevel,
     pub files: RecordLevel,
-    pub records: Vec<RecordUuid>,
-    pub circles: Vec<CircleName>,
+    /// Missing if they stay as they are.
+    pub records: Option<Vec<RecordUuid>>,
+    pub circles: Option<Vec<CircleName>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -78,46 +80,53 @@ pub async fn save(
     id: AgentId,
     limits: AgentLimits,
 ) -> Result<(), AppError> {
-    let circles: Vec<String> = limits
-        .circles
-        .into_iter()
-        .map(CircleName::into_inner)
-        .collect();
     pools
         .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                let saved: bool =
-                    sqlx::query_scalar("SELECT context.set_agent_access($1,$2,$3,$4,$5,$6,$7)")
-                        .bind(id.as_str())
-                        .bind(limits.revision)
-                        .bind(limits.selected)
-                        .bind(limits.documents.as_str())
-                        .bind(limits.files.as_str())
-                        .bind(to_raw_uuids(&limits.records))
-                        .bind(circles)
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-                if !saved {
-                    return Err(AppError::Conflict(
-                        "Access changed. Refresh and review the selection.".into(),
-                    ));
-                }
-                Ok(())
-            })
+            Box::pin(async move { set_access(tx, &id, limits).await })
         })
         .await
+}
+
+pub(crate) async fn set_access(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &AgentId,
+    limits: AgentLimits,
+) -> Result<(), AppError> {
+    let circles: Option<Vec<String>> = limits
+        .circles
+        .map(|circles| circles.into_iter().map(CircleName::into_inner).collect());
+    let saved: bool = sqlx::query_scalar("SELECT context.set_agent_access($1,$2,$3,$4,$5,$6,$7)")
+        .bind(id.as_str())
+        .bind(limits.revision)
+        .bind(limits.selected)
+        .bind(limits.documents.as_str())
+        .bind(limits.files.as_str())
+        .bind(limits.records.map(|records| to_raw_uuids(&records)))
+        .bind(circles)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    if !saved {
+        return Err(AppError::Conflict(
+            "Access changed. Refresh and review the selection.".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub async fn directory(
     pools: &DbPools,
     ctx: &TxContext,
 ) -> Result<Vec<AgentDirectoryEntry>, AppError> {
-    pools
-        .with_user_tx(ctx, |tx| {
-            Box::pin(async move {
-                crate::check_access_once(tx).await?;
-                let rows: Vec<Json<AgentDirectoryEntry>> = sqlx::query_scalar(
+    pools.with_user_tx(ctx, |tx| Box::pin(all(tx))).await
+}
+
+/// The assistants of the person that connected at least once, the last seen first.
+pub(crate) async fn all(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<Vec<AgentDirectoryEntry>, AppError> {
+    crate::check_access_once(tx).await?;
+    let rows: Vec<Json<AgentDirectoryEntry>> = sqlx::query_scalar(
             "SELECT jsonb_build_object(
               'id',g.agent_id,'name',coalesce(g.custom_name,g.default_name,'Unidentified apps'),
               'client',g.client_id,'issuer',g.issuer,'seen',g.last_seen,
@@ -135,10 +144,7 @@ pub async fn directory(
                 WHERE a.user_id=g.user_id AND a.agent_id=g.agent_id))
              FROM context.agents g WHERE g.last_seen IS NOT NULL ORDER BY g.last_seen DESC,g.agent_id"
         ).fetch_all(&mut **tx).await.map_err(AppError::from_sqlx)?;
-                Ok(rows.into_iter().map(|row| row.0).collect())
-            })
-        })
-        .await
+    Ok(rows.into_iter().map(|row| row.0).collect())
 }
 
 pub async fn new_agents_limited(pools: &DbPools, ctx: &TxContext) -> Result<bool, AppError> {

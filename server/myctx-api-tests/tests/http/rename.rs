@@ -141,7 +141,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
 
     // 6. Existing pre-rename external-AS MCP JWT remains valid immediately with renamed space & circles!
     let orient_after = env.tool_ok(&alice_jwt, "orient", json!({})).await?;
-    assert_eq!(orient_after["db_user"], alice_renamed);
+    assert_eq!(orient_after["username"], alice_renamed);
     let allowed_spaces: Vec<&str> = json_arr(&orient_after, "allowed_spaces")?
         .iter()
         .filter_map(|v| v.as_str())

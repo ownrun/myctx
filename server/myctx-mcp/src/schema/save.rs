@@ -39,7 +39,7 @@ pub struct SaveRecordInput {
     pub prefix: Option<String>,
     /// Title or file name.
     pub title: Option<String>,
-    /// Markdown. For a file, its description.
+    /// All of the Markdown, not only a part. For a file, its description or what it says.
     pub body: Option<String>,
     /// Lowercase.
     pub tags: Option<Vec<String>>,

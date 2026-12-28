@@ -134,6 +134,9 @@ fn registered_tool_inputs_are_flat_objects_that_reject_unknown_fields() {
         let name = tool.name;
         let schema = tool.input_schema;
         assert!(!schema.contains_key("$schema"), "{name}");
+        // What is not in `required` can be left out, so the types do not say it again.
+        let text = serde_json::to_string(&schema).unwrap_or_default();
+        assert!(!text.contains("null"), "{name}: {text}");
         assert_eq!(
             schema.get("type").and_then(|v| v.as_str()),
             Some("object"),
@@ -189,16 +192,7 @@ fn manage_circle_and_document_access_inputs_reject_unknown_fields() -> anyhow::R
         "reason": "create trips circle"
     }))?;
     assert_eq!(valid_circle.action, ManageCircleAction::Create);
-    assert_eq!(valid_circle.circle.as_deref(), Some("trips"));
-
-    let list_circles: ManageCircleInput = serde_json::from_value(serde_json::json!({
-        "action": "list",
-        "include_archived": false
-    }))?;
-    assert_eq!(list_circles.action, ManageCircleAction::List);
-    assert!(list_circles.circle.is_none());
-    assert!(list_circles.reason.is_none());
-    assert_eq!(list_circles.include_archived, Some(false));
+    assert_eq!(valid_circle.circle, "trips");
 
     assert!(
         serde_json::from_value::<ManageCircleInput>(serde_json::json!({

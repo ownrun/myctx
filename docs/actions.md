@@ -1,0 +1,174 @@
+# What the console and assistants can do
+
+This page lists every action as it works today: how a person does it in the console, how an assistant does it, and who
+confirms it. [Permissions](permissions.md) says which role and scope each action needs, and [sharing](sharing.md) explains the
+use. [Decision 0020](decisions/0020-console-and-assistant-actions.md) has the reasons, and says what changes next.
+
+## 1. Who confirms
+
+**What the console can do, an assistant can do or ask for, unless a table below says that only the person can do it.** Both go
+through the same functions and the same rules in PostgreSQL.
+
+What confirms an action depends on what can go wrong:
+
+| Word in the tables | What happens | When |
+| --- | --- | --- |
+| **No** | It happens at once | The person can take it back, or it takes access away |
+| **Dialog** | The console asks before it happens | A mistake would be annoying or would show something to others |
+| **Approval** | The person allows reading or editing the named records, for a time that they choose. Then the assistant does it | The contents of something sensitive |
+| **One click** | The person sees what one request would change and allows it. Then the server does it, once | Who can open something sensitive, what assistants may do, and logs |
+| **Only the person** | An assistant cannot do it and cannot ask for it | It cannot be undone, it needs a password, or it is about being asked |
+
+- "Ordinary" and "Sensitive" in the tables are about the record. For an ordinary one the assistant needs the
+  [level](permissions.md#levels) and scopes that the person gave it, and nobody is asked. It is told to ask in the chat before
+  it adds an owner or moves something, but nothing enforces that.
+- Archiving something sensitive needs no click. It opens the record to nobody, deletes nothing, and the person can restore it.
+- Deleting is never possible through an assistant, not even with a click.
+
+## 2. All actions
+
+`{id}` and the like stand for a value. An MCP cell such as `manage_record: archive` names the tool and its `action`. A
+[test](../server/myctx-api-tests/tests/mcp/core_flows.rs) fails if the address of a console route or an action of a tool is missing here. It does not check the method, such as `DELETE`.
+
+### 2.1 Find and read
+
+| Action | Console | Assistant: ordinary | Assistant: sensitive | Server | MCP |
+| --- | --- | --- | --- | --- | --- |
+| Overview, tags and prefixes | No | No | No | `GET /api/content/overview`, `GET /api/content/prefixes` | `orient` |
+| Search and browse | No | No | No, by title, tags and prefix only | `GET /api/content/search`, `GET /api/content/documents`, `GET /api/content/records` | `search_records` |
+| Search and browse files | No | No | No, by name, tags and prefix only | `GET /api/content/files` | `search_files` |
+| Open a document | No | No | Approval | `GET /api/content/records/{id}` | `get_record` |
+| Open a file or its text | No | No | Approval | `GET /api/content/files/{id}`, `GET /api/content/files/{id}/text` | `get_file` |
+| See links and attached files | No | No | No | `GET /api/content/records/{id}/relations`, `GET /api/content/records/{id}/attached` | `get_record` |
+| Read the history | No | No | Approval for one version. The list of versions stays closed | `GET /api/content/records/{id}/versions`, `GET /api/content/records/{id}/versions/{version}` | `get_record` |
+
+### 2.2 Write
+
+| Action | Console | Assistant: ordinary | Assistant: sensitive | Server | MCP |
+| --- | --- | --- | --- | --- | --- |
+| Create a document | Not built | No | No | - | `save_record` |
+| Change text, title, tags, dates, prefix or `external_key` | No, without `external_key` | No, but only the person removes the import key of a document with a sensitive file | Approval, but only the person removes the import key | `PATCH /api/content/records/{id}` | `save_record` |
+| Upload or replace a file | No | No | Approval to replace one, or to add one to a sensitive document | `POST /api/content/files`, `POST /api/content/files/multipart/init`, `PUT /api/content/files/multipart/{upload_id}/parts/{part_number}`, `GET /api/content/files/multipart/{upload_id}/status`, `POST /api/content/files/multipart/{upload_id}/complete`, `DELETE /api/content/files/multipart/{upload_id}` | `upload_file`, `create_upload_link` |
+| Link two documents, or attach a file | No | No | Approval | `POST /api/content/records/{id}/links` | `manage_record_links: link` |
+| Remove a link, or detach a file | Dialog | No, but only the person detaches a sensitive file | Approval, but only the person detaches a sensitive file | `DELETE /api/content/records/{id}/links` | `manage_record_links: unlink` |
+| Go back to an earlier version | Dialog | No | One click | `POST /api/content/records/{id}/versions/{version}/restore` | `manage_record: restore_version` |
+
+### 2.3 Share and move
+
+| Action | Console | Assistant: ordinary | Assistant: sensitive | Server | MCP |
+| --- | --- | --- | --- | --- | --- |
+| Share with a person | Dialog for an owner or something sensitive | No | One click | `POST /api/content/records/{id}/members`, `POST /api/content/records/access` | `manage_record_access: add_member` |
+| Change what a person can do | Dialog to make an owner or step down | No | One click | `PUT /api/content/records/{id}/members/{member}` | `manage_record_access: set_member_role` |
+| Stop sharing with a person | Dialog | No | One click | `DELETE /api/content/records/{id}/members/{member}`, `DELETE /api/content/records/access` | `manage_record_access: remove_member` |
+| Give up your own access | Dialog | No | One click | `DELETE /api/content/records/{id}/members/{member}` | `manage_record_access: leave` |
+| Share with a circle | Dialog for something sensitive | No | One click | `POST /api/content/records/{id}/circles`, `POST /api/content/records/access` | `manage_record_access: link_circle` |
+| Change what a circle can do | No | No | One click | `PUT /api/content/records/{id}/circles/{circle}` | `manage_record_access: set_circle_access` |
+| Stop sharing with a circle | Dialog | No | One click | `DELETE /api/content/records/{id}/circles/{circle}`, `DELETE /api/content/records/access` | `manage_record_access: unlink_circle` |
+| See which attached files are not shared | No | No | No | `GET /api/content/records/{id}/unshared-files` | In the answer of `manage_record_access` for one document, if no click was needed |
+| Move to another space | Dialog if it is sensitive or has files | No | One click | `PUT /api/content/records/{id}/space` | `manage_record: move_space` |
+
+### 2.4 Sensitive, archive and trash
+
+| Action | Console | Assistant: ordinary | Assistant: sensitive | Server | MCP |
+| --- | --- | --- | --- | --- | --- |
+| Make sensitive | Dialog | No | - | `PUT /api/content/records/{id}/sensitive` | `manage_record: mark_sensitive` |
+| Make ordinary | Dialog | - | One click | `PUT /api/content/records/{id}/sensitive` | `manage_record: mark_ordinary` |
+| Archive | Dialog | No | No | `POST /api/content/records/{id}/archive`, `POST /api/content/records/bulk-archive` | `manage_record: archive` |
+| Restore from the archive | Dialog | No | One click | `POST /api/content/records/{id}/restore` | `manage_record: restore` |
+| Delete a record or an earlier version | Dialog | Only the person | Only the person | `POST /api/content/records/{id}/delete`, `POST /api/content/records/{id}/versions/{version}/delete` | - |
+| See the trash, or restore from it | No | Only the person | Only the person | `GET /api/trash`, `POST /api/trash/{id}/restore` | - |
+| Delete for good now | Dialog | Only the person | Only the person | `POST /api/trash/{id}/delete-now` | - |
+
+### 2.5 Circles
+
+Here "sensitive" means that the circle shows something sensitive.
+
+| Action | Console | Assistant: ordinary | Assistant: sensitive | Server | MCP |
+| --- | --- | --- | --- | --- | --- |
+| See circles and members | No | No | No | `GET /api/circles` | `orient` |
+| Create | No | No | - | `POST /api/circles` | `manage_circle: create` |
+| Change the description or joint ownership | No | No | No | `PUT /api/circles/{name}` | `manage_circle: update` |
+| Invite | Dialog for an owner or something sensitive | No | One click | `POST /api/circles/{name}/members` | `manage_circle: add_member` |
+| Change a role | Dialog to make an owner or step down | No | One click to raise it | `PUT /api/circles/{name}/members/{member}` | `manage_circle: set_member_role` |
+| Remove a member | Dialog | No | No | `DELETE /api/circles/{name}/members/{member}` | `manage_circle: remove_member` |
+| Leave | Dialog | No | No | `DELETE /api/circles/{name}/members/{member}` | `manage_circle: leave` |
+| Archive | Dialog | No | No | `POST /api/circles/{name}/archive` | `manage_circle: archive` |
+| Restore | Dialog for something sensitive | No | One click | `POST /api/circles/{name}/restore` | `manage_circle: restore` |
+
+### 2.6 Mail and Paperless
+
+| Action | Console | Assistant | Server | MCP |
+| --- | --- | --- | --- | --- |
+| See the sources | No | No | `GET /api/sources` | `orient` |
+| Browse and search | No | No | `POST /api/sources/feed`, `POST /api/sources/{id}/emails/search` | `search_sources` |
+| Look at one message or document | No | No. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `POST /api/sources/{id}/emails/preview`, `POST /api/sources/{id}/paperless/preview` | `get_source_document` |
+| Import | No | No. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `POST /api/sources/{id}/emails/import`, `POST /api/sources/{id}/emails/import-thread`, `POST /api/sources/{id}/paperless/import` | `import_source_document` |
+| Connect a source | The person enters the password | It prepares a link, and the person enters the password there | `POST /api/sources`, `GET /api/draft/{tok}` | `manage_source: setup_link` |
+| Change the name, or turn it or its sync on or off | No | No | `PUT /api/sources/{id}`, `POST /api/sources/{id}/toggle` | `manage_source: update` |
+| Change the server, login, folders or rules | No | Only the person | `PUT /api/sources/{id}` | - |
+| Test | No | No | `POST /api/sources/{id}/test` | `manage_source: test` |
+| Sync now | No | No, only if it syncs by itself | `POST /api/sources/{id}/sync` | `manage_source: sync` |
+| Hide an item | No | No | `POST /api/sources/{id}/emails/dismiss`, `POST /api/sources/{id}/paperless/dismiss` | `manage_source: dismiss` |
+| Show it again | No | No | `POST /api/sources/{id}/emails/undismiss`, `POST /api/sources/{id}/paperless/undismiss` | `manage_source: undismiss` |
+| Delete a source | Dialog | Only the person | `DELETE /api/sources/{id}` | - |
+
+### 2.7 Assistants, approvals and logs
+
+| Action | Console | Assistant | Server | MCP |
+| --- | --- | --- | --- | --- |
+| Ask to read or edit something sensitive | - | It gets a link for the person | - | `create_approval_link` |
+| See and answer what assistants ask | The answer is the confirmation | Only the person | `GET /api/questions`, `GET /api/questions/{id}`, `POST /api/questions/{id}` | - |
+| See assistants, their limits and approvals | No | One click | `GET /api/agents`, `GET /api/agents/{agent}`, `GET /api/agents/{agent}/approvals`, `GET /api/content/records/{id}/agents` | `manage_assistant: list` |
+| Change what an assistant may do | No | One click | `PUT /api/agents/{agent}` | `manage_assistant: set_access` |
+| End approvals | No | One click | `DELETE /api/agents/{agent}/approvals`, `DELETE /api/agents/{agent}/approvals/{record}` | `manage_assistant: end_approvals` |
+| Let it ask again after a denial | No | Only the person | `DELETE /api/agents/{agent}/denials/{record}` | - |
+| Rename an assistant | No | Only the person | `PUT /api/agents/{agent}/name` | - |
+| Forget an assistant | Dialog | Only the person | `GET /api/agents/inactive`, `POST /api/agents/{agent}/forget` | - |
+| Limit new assistants | No | Only the person | `GET /api/agent-defaults`, `PUT /api/agent-defaults` | - |
+| See who opened something sensitive | No | One click | `GET /api/content/records/{id}/reads` | `manage_assistant: list_reads` |
+
+### 2.8 Account
+
+| Action | Console | Assistant | Server | MCP |
+| --- | --- | --- | --- | --- |
+| See the latest sign-ins | No | One click | `GET /api/auth/activity` | `manage_assistant: list_sign_ins` |
+| See your account, sessions and linked sign-ins | No | Only the person | `GET /api/me`, `GET /api/auth`, `GET /api/auth/sessions`, `GET /api/auth/identities` | - |
+| Sign out here | No | Only the person | `POST /api/auth/logout`, `POST /api/logout` | - |
+| Sign out another session | Dialog | It gives a link to the page | `DELETE /api/auth/sessions/{id}` | `manage_assistant: sign_out` |
+| Sign out everywhere | Dialog and a new sign-in | It gives a link to the page | `POST /api/auth/logout-all` | `manage_assistant: sign_out` |
+| Link another sign-in | A new sign-in | Only the person | `POST /api/auth/identities/link` | - |
+| Remove a linked sign-in | Dialog and a new sign-in | Only the person | `DELETE /api/auth/identities/{id}` | - |
+
+`GET /api/auth/providers` serves the sign-in page. `/api/auth/sessions/revoke-all` is an old address that answers "not found".
+
+<a name="one-click"></a>
+
+## 3. How one click works
+
+1. The assistant calls the tool as for an ordinary record. If only the person can allow it, the call fails with `PERSON_REQUIRED`
+   and a link.
+2. Before that, the server tries the change with the person's rights and undoes it. What cannot work, or is based on an old
+   revision, is refused at once. Making a record ordinary is only checked, because trying it would decrypt the text.
+3. The page says who asks, why in the words of the assistant, what would change, and who gets or loses access. That
+   includes the person themselves, circles that they are not in, and a move to another space.
+4. When the person allows it, the server makes the change with the person's rights, in the transaction of the answer. If it would
+   not do exactly what the page showed, everything is undone and the page has to be loaded again.
+5. The assistant repeats its call and learns once that it is done. After that the same call is a new request.
+
+The [limits of requests](permissions.md#requests) are listed with the permissions. The rules behind them:
+
+- The assistant never gets the right itself, not even for a moment.
+- The text of a sensitive record is decrypted only after the person allowed it. PostgreSQL may not get a readable text for a
+  look, not even in a transaction that is undone.
+- If the change is no longer possible, the page says so and the person can still deny it. Otherwise it would block a place among
+  the open requests.
+- `APPROVAL_REQUIRED` means "ask with `create_approval_link`". `PERSON_REQUIRED` means "only the person can do this, here is
+  the link". One code for both made assistants ask twice. There is no link after a denial, with too many open requests, or for
+  what the server cannot do later, such as adding owners to a sensitive record that is not saved yet.
+
+## 4. What is left
+
+- **Not built in the console:** creating a document.
+- **Not built for assistants, and could become one click:** renaming or forgetting an assistant, letting it ask again, limiting
+  new assistants, and the folders and rules of a source.
+- A denied request cannot be taken back before its day is over.

@@ -106,11 +106,29 @@ pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<
 }
 
 /// List recent always-on `mcp.auth_audit_log` entries for a single user (newest first).
-#[expect(clippy::disallowed_methods, reason = "the sign-in log lives in mcp.*")]
 pub async fn list_user_auth_audit_log(
     pools: &DbPools,
     user_id: UserId,
     limit: i64,
+) -> Result<Vec<AuthAuditRow>, AppError> {
+    list(pools, user_id, limit, "").await
+}
+
+/// Only sign-ins, sign-outs and linked sign-ins, not what assistants asked for.
+pub async fn list_user_sign_ins(
+    pools: &DbPools,
+    user_id: UserId,
+    limit: i64,
+) -> Result<Vec<AuthAuditRow>, AppError> {
+    list(pools, user_id, limit, "^(session|identity|invite|user)[.]").await
+}
+
+#[expect(clippy::disallowed_methods, reason = "the sign-in log lives in mcp.*")]
+async fn list(
+    pools: &DbPools,
+    user_id: UserId,
+    limit: i64,
+    actions: &str,
 ) -> Result<Vec<AuthAuditRow>, AppError> {
     let clamped = limit.clamp(1, 100);
     let rows = sqlx::query(
@@ -119,12 +137,13 @@ pub async fn list_user_auth_audit_log(
                 CASE WHEN c.event_id IS NULL THEN actor ELSE 'system' END AS actor,
                 provider_id, session_id, details
          FROM mcp.auth_audit_log e LEFT JOIN mcp.approval_audit_corrections c ON c.event_id = e.id
-         WHERE user_id = $1
+         WHERE user_id = $1 AND action ~ $3
          ORDER BY occurred_at DESC, id DESC
          LIMIT $2",
     )
     .bind(user_id.as_uuid())
     .bind(clamped)
+    .bind(actions)
     .fetch_all(pools.main_pool())
     .await
     .map_err(AppError::from_sqlx)?;

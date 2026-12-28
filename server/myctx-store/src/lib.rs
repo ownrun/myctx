@@ -8,6 +8,7 @@ pub mod circles;
 pub mod documents;
 pub mod embeddings;
 pub mod files;
+pub mod requests;
 pub mod sharing;
 pub mod trash;
 
@@ -213,9 +214,58 @@ pub async fn set_sensitive(
     also: &[(RecordUuid, i32)],
     keys: &Keys,
 ) -> Result<i32, AppError> {
+    let records = records_to_mark(tx, record_id, expected_revision, also).await?;
+    let document = Some((record_id, expected_revision));
+    change_sensitive(tx, document, records, sensitive, keys).await?;
+    sqlx::query_scalar("SELECT revision FROM context.records WHERE id = $1")
+        .bind(record_id.as_uuid())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)
+}
+
+/// The record and its attached files, if the caller may mark them.
+pub(crate) async fn records_to_mark(
+    tx: &mut Transaction<'_, Postgres>,
+    record_id: RecordUuid,
+    expected_revision: i32,
+    also: &[(RecordUuid, i32)],
+) -> Result<Vec<(RecordUuid, i32)>, AppError> {
     circles::require_owner(tx, record_id, "Only an owner can do this.", None).await?;
     // This also checks that they are attached.
-    let records = sharing::with_attached(tx, record_id, expected_revision, also).await?;
+    sharing::with_attached(tx, record_id, expected_revision, also).await
+}
+
+/// Make many documents and files sensitive as they are now, all or none. Returns those that changed, and those that were
+/// sensitive already.
+pub async fn mark_many_sensitive(
+    tx: &mut Transaction<'_, Postgres>,
+    ids: Vec<RecordUuid>,
+    keys: &Keys,
+) -> Result<(Vec<RecordUuid>, Vec<RecordUuid>), AppError> {
+    for id in &ids {
+        circles::require_owner(tx, *id, "Only an owner can do this.", None).await?;
+    }
+    let records = sqlx::query("SELECT id, revision FROM context.records WHERE id = ANY($1)")
+        .bind(to_raw_uuids(&ids))
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?
+        .iter()
+        .map(|row| Ok((row.entity_uuid("id")?, row.get("revision"))))
+        .collect::<Result<Vec<_>, AppError>>()?;
+    let changed = change_sensitive(tx, None, records, true, keys).await?;
+    Ok(ids.into_iter().partition(|id| changed.contains(id)))
+}
+
+/// Returns the records that changed. `document` is the one that the others are attached to, if they are.
+async fn change_sensitive(
+    tx: &mut Transaction<'_, Postgres>,
+    document: Option<(RecordUuid, i32)>,
+    records: Vec<(RecordUuid, i32)>,
+    sensitive: bool,
+    keys: &Keys,
+) -> Result<Vec<RecordUuid>, AppError> {
     let (ids, _): (Vec<_>, Vec<_>) = records.iter().copied().unzip();
     // The others are like this already, and an assistant may not change what is sensitive.
     let changing =
@@ -235,17 +285,16 @@ pub async fn set_sensitive(
     for id in &ids {
         sharing::check_assistant(tx, *id, false).await?;
     }
-    if !ids.is_empty() && !ids.contains(&record_id) {
-        check_revision(tx, record_id, expected_revision).await?;
+    if let Some((id, expected)) = document
+        && !ids.is_empty()
+        && !ids.contains(&id)
+    {
+        check_revision(tx, id, expected).await?;
     }
     if let (Some(id), Some(revision)) = (ids.first(), revisions.first()) {
         convert_texts(tx, (*id, *revision), sensitive, (&ids, &revisions), keys).await?;
     }
-    sqlx::query_scalar("SELECT revision FROM context.records WHERE id = $1")
-        .bind(record_id.as_uuid())
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)
+    Ok(changing)
 }
 
 /// For a document that stays as it is while its files change. The caller must know it as it is now. A retry finds

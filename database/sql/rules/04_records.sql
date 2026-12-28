@@ -167,7 +167,7 @@ USING (CASE
   ELSE context.my_record_access(id) >= 1
 END);
 CREATE POLICY change ON context.records FOR UPDATE
-USING (context.may_change(id))
+USING (context.may_change(id) OR context.may_archive(id))
 WITH CHECK (
   space = context.acting_user()
   OR context.my_circle_access(space) >= 2
@@ -218,6 +218,11 @@ BEGIN
      AND context.my_record_access(OLD.id) < 3 THEN
     RAISE EXCEPTION 'Only an owner can move, archive or restore a record'
       USING ERRCODE = '42501', DETAIL = 'owner_access_required';
+  END IF;
+  -- An assistant can reach a sensitive record here only to archive it. Restoring could show it to people who joined since.
+  IF context.is_assistant() AND pg_trigger_depth() = 1 AND (NEW.external_key IS DISTINCT FROM OLD.external_key
+     OR NEW.archived_at IS NULL AND OLD.archived_at IS NOT NULL) AND NOT context.may_change(OLD.id) THEN
+    RAISE EXCEPTION 'Only a person can do this with a sensitive record' USING ERRCODE = '42501', DETAIL = 'person_required';
   END IF;
   NEW.revision   := OLD.revision + 1;
   NEW.updated_by := context.acting_person();

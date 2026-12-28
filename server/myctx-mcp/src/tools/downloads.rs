@@ -5,7 +5,7 @@ use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 use myctx_files::download::find_contents;
-use myctx_files::text::read_text;
+use myctx_files::text::{NoText, read_text};
 use myctx_store::files::FileContents;
 use myctx_types::{FileStorageKind, RecordUuid};
 use rmcp::model::ContentBlock;
@@ -25,6 +25,9 @@ pub(super) async fn text_page(
         Ok(text) => text,
         Err(text_skipped_reason) => {
             return Ok(FileTextOutput::Skipped {
+                next_step: matches!(text_skipped_reason, NoText::NoText).then_some(
+                    "Read the file yourself, with `inline_image` or `raw_download_url`. Then save what it says as its `body` with `save_record`, so that a search finds it, or ask the person if they want that. If you cannot open it, tell them.",
+                ),
                 text_skipped_reason,
             });
         }

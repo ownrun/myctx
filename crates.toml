@@ -122,7 +122,14 @@ exceptions.myctx-core = "Opens transactions, which belongs in the services. The 
 layer = "surface"
 question = "What can an assistant do?"
 never_knows = "SQL, keys and stored secrets"
-uses = ["myctx-blobs", "myctx-files", "myctx-sources", "myctx-store", "myctx-types"]
+uses = [
+  "myctx-blobs",
+  "myctx-files",
+  "myctx-oauth",
+  "myctx-sources",
+  "myctx-store",
+  "myctx-types",
+]
 exceptions.myctx-config = "Gets all settings with their secrets. It needs options of its own"
 exceptions.myctx-core = "Opens transactions, which belongs in the services. The caller and the errors need a crate of their own"
 

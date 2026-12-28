@@ -157,7 +157,7 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     let second = env
         .tool_ok(&jwt, "import_source_document", more(&[202, 203]))
         .await?;
-    assert_eq!(second["document_id"], *id);
+    assert_eq!(second["id"], *id);
     assert_eq!(second["messages_imported"], 2);
     let document = record(&alice, id).await?;
     assert!(json_str(&document, "body")?.contains("receipt notice is attached"));
@@ -179,7 +179,7 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     let third = env
         .tool_ok(&jwt, "import_source_document", more(&[202, 203, 204]))
         .await?;
-    assert_eq!(third["document_id"], *id);
+    assert_eq!(third["id"], *id);
     assert_eq!(third["messages_imported"], 3);
     assert_eq!(third["file_ids"], json!([]));
     assert_eq!(third["attachments_not_allowed"], json!([]));
@@ -260,7 +260,7 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
         assert_eq!(done["outcome"], "created");
         assert_eq!(done["file_ids"], json!([]));
         left_out.push(done["attachments_not_allowed"].clone());
-        delete(&alice, &record(&alice, &done["document_id"]).await?).await?;
+        delete(&alice, &record(&alice, &done["id"]).await?).await?;
     }
     assert_eq!(count_disk_blobs(&env.blob_dir), stored);
 
@@ -270,8 +270,8 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     {
         let done = env.tool_ok(&jwt, "import_source_document", import).await?;
         assert_eq!(done["attachments_not_allowed"], json!([]));
-        let document = record(&alice, &done["document_id"]).await?;
-        let file = attached(&alice, &done["document_id"]).await?;
+        let document = record(&alice, &done["id"]).await?;
+        let file = attached(&alice, &done["id"]).await?;
         assert_eq!(done["file_ids"], json!([file["id"]]));
         assert_eq!(left_out, json!([file["title"]]));
         assert_eq!(document["prefix"], prefix);
@@ -343,7 +343,7 @@ pub async fn assistants_look_into_sources(env: &TestServer) -> Result<()> {
         .await?;
     let imported = env.tool_ok(&jwt, "import_source_document", some(1)).await?;
     assert_eq!(imported["outcome"], "created", "{imported}");
-    let file = attached(&alice, &imported["document_id"]).await?;
+    let file = attached(&alice, &imported["id"]).await?;
     assert_eq!(imported["file_ids"], json!([file["id"]]));
     assert_eq!(file["title"], "plan.pdf");
 
@@ -414,7 +414,7 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     alice.set_sensitive(receipt, false).await?;
 
     let thread = json_str(&thread, "document_id")?;
-    let scan = json_str(&scan, "document_id")?;
+    let scan = json_str(&scan, "id")?;
     alice.set_sensitive(thread, true).await?;
     alice.set_sensitive(scan, true).await?;
     // Also for a later reply, which is not in the document yet, and for 206, which does not name the first message.
@@ -431,6 +431,24 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
         assert!(refused.to_string().contains(record), "{refused}");
     }
 
+    // The person can let the assistant move the records. Their originals stay closed.
+    for (id, original) in [(thread, email(202)), (scan, lease.clone())] {
+        let revision = &record(&alice, &json!(id)).await?["revision"];
+        let into = json!({ "id": id, "action": "move_space", "target_space": "family", "expected_revision": revision, "reason": "test" });
+        let out =
+            json!({ "id": id, "action": "unlink_circle", "circle": "family", "reason": "test" });
+        for (tool, args, space) in [
+            ("manage_record", into, "family"),
+            ("manage_record_access", out, &*env.alice_role),
+        ] {
+            let asked = env.tool_err(&jwt, tool, args, "PERSON_REQUIRED").await?;
+            alice.answer_change(&asked, true).await?;
+            assert_eq!(record(&alice, &json!(id)).await?["space"], space);
+            env.tool_err(&jwt, preview, original.clone(), "APPROVAL_REQUIRED")
+                .await?;
+        }
+    }
+
     let ask = json!({ "read_ids": [thread, scan], "reason": "compare" });
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
@@ -441,8 +459,12 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
         let reads = alice
             .get_json(&format!("/api/content/records/{record}/reads"))
             .await?;
-        assert_eq!(reads.as_array().map(Vec::len), Some(1), "{reads}");
-        assert!(reads[0]["reader"]["agent"].is_string(), "{reads}");
+        let by_assistant = reads
+            .as_array()
+            .context("reads")?
+            .iter()
+            .filter(|read| read["reader"]["agent"].is_string());
+        assert_eq!(by_assistant.count(), 1, "{reads}");
     }
 
     // For a Paperless document the text is in the file, which can be the only sensitive part.
@@ -455,13 +477,18 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
         .tool_err(&jwt, preview, lease.clone(), "APPROVAL_REQUIRED")
         .await?;
     assert!(refused.to_string().contains(file), "{refused}");
+    // It moves the ordinary document without asking, and the file still protects the original.
+    let revision = &record(&alice, &json!(scan)).await?["revision"];
+    let into = json!({ "id": scan, "action": "move_space", "target_space": "family", "expected_revision": revision, "reason": "test" });
+    env.tool_ok(&jwt, "manage_record", into).await?;
+    env.tool_err(&jwt, preview, lease.clone(), "APPROVAL_REQUIRED")
+        .await?;
     // The assistant cannot hide which document the file belongs to, or that the document came from there.
     let detach = json!({ "action": "unlink", "from_id": scan, "to_id": file, "relation": "attachment", "reason": "test" });
     let revision = &record(&alice, &json!(scan)).await?["revision"];
     let clear = json!({ "id": scan, "expected_revision": revision, "clear_fields": ["external_key"], "reason": "test" });
     for (tool, item) in [("manage_record_links", detach), ("save_record", clear)] {
-        env.tool_err(&jwt, tool, item, "WRITE_ACCESS_DENIED")
-            .await?;
+        env.tool_err(&jwt, tool, item, "PERSON_REQUIRED").await?;
     }
     // Nobody can approve what is archived.
     let seen = json!({ "expected_revision": record(&alice, &json!(file)).await?["revision"] });
@@ -514,7 +541,7 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
 
     // A message saved on its own counts in a conversation too.
     let single = env.tool_ok(&jwt, save, import(email(203))).await?;
-    let single = json_str(&single, "document_id")?;
+    let single = json_str(&single, "id")?;
     alice.set_sensitive(single, true).await?;
     let both =
         json!({ "source_id": mail, "thread_messages": messages(&[202, 203]), "reason": "test" });

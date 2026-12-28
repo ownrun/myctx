@@ -11,8 +11,10 @@ use super::sharing::AttachedFilesOutput;
 pub enum ManageRecordAction {
     Archive,
     Restore,
+    RestoreVersion,
     MoveSpace,
     MarkSensitive,
+    MarkOrdinary,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -20,9 +22,14 @@ pub enum ManageRecordAction {
 pub struct ManageRecordInput {
     pub action: ManageRecordAction,
     pub id: Option<String>,
-    /// 1..=100. With `id`: its attached files that change too. Without: bulk `archive`.
+    /// Instead of `id`: `archive` or `mark_sensitive` 1..=100.
     pub ids: Option<Vec<String>>,
+    /// Files on the document `id` that change too.
+    pub file_ids: Option<Vec<String>>,
+    /// Required with `id`.
     pub expected_revision: Option<i32>,
+    /// `restore_version` only.
+    pub version: Option<i32>,
     pub target_space: Option<String>,
     pub reason: String,
 }
@@ -41,7 +48,7 @@ pub struct MoveRecordSpaceOutput {
     pub files_not_shared: Option<AttachedFilesOutput>,
 }
 
-/// A document or file after `mark_sensitive`.
+/// A document or file after `mark_sensitive` or `mark_ordinary`.
 #[derive(Debug, Serialize)]
 pub struct MarkSensitiveOutput {
     pub id: RecordUuid,
@@ -50,6 +57,23 @@ pub struct MarkSensitiveOutput {
     /// Attached files that are still ordinary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files_not_sensitive: Option<AttachedFilesOutput>,
+}
+
+/// Documents and files after `mark_sensitive` with `ids`.
+#[derive(Debug, Serialize)]
+pub struct MarkManySensitiveOutput {
+    pub sensitive: bool,
+    pub marked_ids: Vec<RecordUuid>,
+    pub already_sensitive_ids: Vec<RecordUuid>,
+}
+
+/// A document or file after `restore_version`.
+#[derive(Debug, Serialize)]
+pub struct RestoreVersionOutput {
+    pub id: RecordUuid,
+    pub revision: i32,
+    /// False if the version holds the same as the current one.
+    pub changed: bool,
 }
 
 /// A document or file after `archive` or `restore`.

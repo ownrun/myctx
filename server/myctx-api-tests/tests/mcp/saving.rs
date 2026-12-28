@@ -236,7 +236,7 @@ pub async fn who_may_save(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
-/// An assistant stores a password in one step, and makes sensitive what it may change. It never undoes it.
+/// An assistant stores a password in one step, and makes sensitive what it may change.
 pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let secret = json!({
@@ -244,11 +244,11 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     });
     for (field, value, code) in [
         ("search_aliases", json!(["money"]), "INVALID_INPUT"),
-        ("co_owners", json!([env.bob_role]), "WRITE_ACCESS_DENIED"),
+        ("co_owners", json!([env.bob_role]), "PERSON_REQUIRED"),
         (
             "circles",
             json!([{ "circle": "family" }]),
-            "WRITE_ACCESS_DENIED",
+            "PERSON_REQUIRED",
         ),
     ] {
         let mut refused = secret.clone();
@@ -289,7 +289,7 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
         "title": "Alarm", "body": "PIN 1379", "space": "family", "sensitive": true, "reason": "test"
     });
     shared["circles"] = json!([{ "circle": "family", "access": "read" }]);
-    env.tool_err(&jwt, "save_record", shared.clone(), "WRITE_ACCESS_DENIED")
+    env.tool_err(&jwt, "save_record", shared.clone(), "PERSON_REQUIRED")
         .await?;
     shared["circles"] = json!([{ "circle": "family", "access": "write" }]);
     let shared = env.tool_ok(&jwt, "save_record", shared).await?;
@@ -380,6 +380,97 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
         .await?;
     assert_eq!(found["needs_approval"], true, "{found}");
     assert_eq!(found["files"][0]["sensitive"], true, "{found}");
+
+    // Many in one call, as they are now, and all or none.
+    let mut ids = Vec::new();
+    for title in ["Alarm code", "Safe code"] {
+        let note = json!({ "title": title, "body": "1234", "reason": "test" });
+        ids.push(json_str(&env.tool_ok(&jwt, "save_record", note).await?, "id")?.to_owned());
+    }
+    ids.sort_unstable();
+    let mark = |ids: Value| json!({ "action": "mark_sensitive", "ids": ids, "reason": "test" });
+    let of_bob = json!({ "title": "Diary", "reason": "test" });
+    let of_bob = env.tool_ok(&env.bob_jwt()?, "save_record", of_bob).await?;
+    env.tool_err(
+        &jwt,
+        "manage_record",
+        mark(json!([ids[0], of_bob["id"]])),
+        "NOT_FOUND",
+    )
+    .await?;
+    let marked = env
+        .tool_ok(
+            &jwt,
+            "manage_record",
+            mark(json!([ids[0], document, ids[1]])),
+        )
+        .await?;
+    assert_eq!(marked["marked_ids"], json!(ids), "{marked}");
+    assert_eq!(marked["already_sensitive_ids"], json!([document]));
+    let mut restore = mark(json!(ids));
+    restore["action"] = json!("restore");
+    env.tool_err(&jwt, "manage_record", restore, "INVALID_INPUT")
+        .await?;
+    Ok(())
+}
+
+/// An assistant undoes an edit without sending the whole text again.
+pub async fn earlier_versions_come_back(env: &TestServer) -> Result<()> {
+    let jwt = env.alice_jwt()?;
+    let note = json!({ "title": "Recipe", "body": "Two eggs", "reason": "test" });
+    let saved = env.tool_ok(&jwt, "save_record", note).await?;
+    let id = &saved["id"];
+    let edit = json!({ "id": id, "expected_revision": 1, "body": "Three eggs", "reason": "test" });
+    env.tool_ok(&jwt, "save_record", edit).await?;
+    let go_back = |revision: i32, version: Option<i32>| {
+        json!({
+            "action": "restore_version", "id": id, "expected_revision": revision, "version": version,
+            "reason": "test"
+        })
+    };
+    for (revision, version, code) in [
+        (2, None, "INVALID_INPUT"),
+        (1, Some(1), "VERSION_CONFLICT"),
+        (2, Some(7), "NOT_FOUND"),
+    ] {
+        env.tool_err(&jwt, "manage_record", go_back(revision, version), code)
+            .await?;
+    }
+    let restored = env
+        .tool_ok(&jwt, "manage_record", go_back(2, Some(1)))
+        .await?;
+    assert_eq!(
+        restored,
+        json!({ "id": id, "revision": 3, "changed": true })
+    );
+    let shown = env.tool_ok(&jwt, "get_record", json!({ "id": id })).await?;
+    assert_eq!(shown["body"], "Two eggs");
+
+    // For a sensitive one the person allows it, and PostgreSQL still gets no readable text.
+    let alice = env.alice_web().await?;
+    alice
+        .set_sensitive(id.as_str().context("id")?, true)
+        .await?;
+    let path = format!("/api/content/records/{}", id.as_str().context("id")?);
+    let before = alice.get_json(&path).await?;
+    let revision = i32::try_from(before["revision"].as_i64().context("revision")?)?;
+    let refused = env
+        .tool_err(
+            &jwt,
+            "manage_record",
+            go_back(revision, Some(2)),
+            "PERSON_REQUIRED",
+        )
+        .await?;
+    assert_eq!(alice.get_json(&path).await?, before);
+    let change = alice.answer_change(&refused, true).await?;
+    assert_eq!(change["title"], "Go back to version 2 of \"Recipe\"");
+    let shown = alice.get_json(&path).await?;
+    assert_eq!(
+        (&shown["body"], &shown["sensitive"]),
+        (&json!("Three eggs"), &json!(true))
+    );
+    assert_eq!(tables_with(env, "Three eggs").await?, [""; 0]);
     Ok(())
 }
 
@@ -598,13 +689,8 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
     let mut detach = json!({
         "id": id, "expected_revision": revision, "clear_fields": ["external_key"], "reason": "test"
     });
-    env.tool_err(
-        &alice_jwt,
-        "save_record",
-        detach.clone(),
-        "WRITE_ACCESS_DENIED",
-    )
-    .await?;
+    env.tool_err(&alice_jwt, "save_record", detach.clone(), "PERSON_REQUIRED")
+        .await?;
     detach["clear_fields"] = json!(["ends_on"]);
     env.tool_ok(&alice_jwt, "save_record", detach).await?;
     Ok(())

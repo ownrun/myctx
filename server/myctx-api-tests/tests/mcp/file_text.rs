@@ -67,8 +67,26 @@ pub async fn text_of_files(env: &TestServer) -> Result<()> {
     for (file, reason) in [(scan, "no_text"), (binary, "no_text"), (large, "too_large")] {
         let read = read(file, 0).await?;
         assert_eq!(read["text_skipped_reason"], reason, "{read}");
+        assert_eq!(read["next_step"].is_string(), reason == "no_text", "{read}");
         assert!(read.get("text").is_none(), "{read}");
     }
+    // The assistant can save what the scan says, of any length. Lists show only the start of it.
+    let says = "Lease of the flat.\n".repeat(40);
+    let describe = json!({ "id": scan, "expected_revision": 1, "body": says, "reason": "test" });
+    env.tool_ok(&jwt, "save_record", describe).await?;
+    let found = env
+        .tool_ok(&jwt, "search_files", json!({ "query": "lease flat" }))
+        .await?;
+    let hit = &found["files"][0];
+    assert_eq!(hit["id"], json!(scan), "{found}");
+    assert_eq!(hit["description_truncated"], true, "{hit}");
+    assert_eq!(json_str(hit, "description")?.chars().count(), 300);
+    let whole = env.tool_ok(&jwt, "get_file", json!({ "id": scan })).await?;
+    assert_eq!(whole["description"], says);
+    let upload = json!({
+        "filename": "ticket.pdf", "content_base64": "JVBERi0xLjQ=", "description": says, "reason": "test"
+    });
+    env.tool_ok(&jwt, "upload_file", upload).await?;
     // What Paperless read from a scan.
     for (page, text) in [(2, "Second page"), (1, "First page")] {
         sqlx::query(
@@ -237,6 +255,9 @@ pub async fn overdue_travel(env: &TestServer) -> Result<()> {
     }
     let start = env.tool_ok(&jwt, "orient", json!({})).await?;
     let known = start["known_users"].as_array().context("known_users")?;
-    assert!(known.contains(&json!(env.bob_role)), "{start}");
+    assert!(
+        known.iter().any(|user| user["member"] == env.bob_role),
+        "{start}"
+    );
     Ok(())
 }

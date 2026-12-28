@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, collect_validated};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{AclRole, CircleAccess, CircleName, RecordUuid, SpaceName, UserId, Username};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
@@ -11,7 +11,7 @@ use sqlx::{Postgres, Row, Transaction};
 use crate::sharing::{FileToShare, check_assistant, files_by_share, with_attached};
 use crate::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, VersionConflictDetails,
-    VersionedMutationError, check_access_each, check_access_once, is_sensitive,
+    VersionedMutationError, check_access_each, check_access_once, check_revision, is_sensitive,
     load_document_acl_rows, resolve_enabled_user_id,
 };
 
@@ -173,21 +173,33 @@ impl MemberScope<'_> {
     }
 }
 
-/// Sorted, deduplicated list of enabled usernames from `mcp.users_ro` (deterministic Rust ordering).
+/// Somebody that a record can be shared with. Two people can have the same display name.
+#[derive(Debug, Clone)]
+pub struct KnownUser {
+    pub username: Username,
+    pub display_name: String,
+}
+
+/// Enabled accounts by username.
 #[expect(
     clippy::disallowed_methods,
     reason = "usernames come from mcp.users_ro"
 )]
-pub async fn list_known_users(pools: &DbPools) -> Result<Vec<Username>, AppError> {
-    let mut users: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT username FROM mcp.users_ro WHERE enabled = TRUE ORDER BY username ASC",
-    )
-    .fetch_all(pools.main_pool())
-    .await
-    .map_err(AppError::from_sqlx)?;
-    users.sort();
-    users.dedup();
-    collect_validated(users)
+pub async fn list_known_users(pools: &DbPools) -> Result<Vec<KnownUser>, AppError> {
+    let mut users = sqlx::query("SELECT username, display_name FROM mcp.users_ro WHERE enabled")
+        .fetch_all(pools.main_pool())
+        .await
+        .map_err(AppError::from_sqlx)?
+        .into_iter()
+        .map(|row| {
+            Ok(KnownUser {
+                username: row.validated("username")?,
+                display_name: row.get("display_name"),
+            })
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    users.sort_by(|a, b| a.username.as_str().cmp(b.username.as_str()));
+    Ok(users)
 }
 
 /// Load circle members grouped by circle name inside an active RLS transaction.
@@ -709,6 +721,50 @@ pub async fn update_circle(
         .await
 }
 
+pub(crate) async fn archive_circle(
+    tx: &mut Transaction<'_, Postgres>,
+    name: &CircleName,
+    archive: bool,
+    confirm_share_sensitive: bool,
+) -> Result<(), AppError> {
+    let archived = lock_circle_as_owner(
+        tx,
+        name,
+        if archive {
+            "Only a circle owner can archive a circle."
+        } else {
+            "Only a circle owner can restore a circle."
+        },
+    )
+    .await?;
+    if !archive && archived && !confirm_share_sensitive && circle_has_sensitive(tx, name).await? {
+        return Err(sensitive_confirm_err(
+            format!(
+                "Circle `{name}` holds a sensitive document or file. Restoring it lets its members read it again. Confirm with the user and retry with `confirm_share_sensitive: true`."
+            ),
+            json!({ "action": "restore", "circle": name, "sensitive": true }),
+        ));
+    }
+
+    let sql = if archive {
+        "UPDATE context.circles SET archived_at = COALESCE(archived_at, now()) WHERE name = $1"
+    } else {
+        "UPDATE context.circles SET archived_at = NULL WHERE name = $1"
+    };
+    let upd = sqlx::query(sql)
+        .bind(name.as_str())
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    if upd.rows_affected() == 0 {
+        return Err(AppError::tool(
+            ErrorCode::OwnerAccessRequired,
+            "Only a circle owner can modify this circle.",
+        ));
+    }
+    Ok(())
+}
+
 pub async fn set_circle_archived(
     pools: &DbPools,
     ctx: &TxContext,
@@ -721,50 +777,60 @@ pub async fn set_circle_archived(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let archived = lock_circle_as_owner(
-                    tx,
-                    &name,
-                    if archive {
-                        "Only a circle owner can archive a circle."
-                    } else {
-                        "Only a circle owner can restore a circle."
-                    },
-                )
-                .await?;
-                if !archive
-                    && archived
-                    && !confirm_share_sensitive
-                    && circle_has_sensitive(tx, &name).await?
-                {
-                    return Err(sensitive_confirm_err(
-                        format!(
-                            "Circle `{name}` holds a sensitive document or file. Restoring it lets its members read it again. Confirm with the user and retry with `confirm_share_sensitive: true`."
-                        ),
-                        json!({ "action": "restore", "circle": name, "sensitive": true }),
-                    ));
-                }
-
-                let sql = if archive {
-                    "UPDATE context.circles SET archived_at = COALESCE(archived_at, now()) WHERE name = $1"
-                } else {
-                    "UPDATE context.circles SET archived_at = NULL WHERE name = $1"
-                };
-                let upd = sqlx::query(sql)
-                    .bind(name.as_str())
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-                if upd.rows_affected() == 0 {
-                    return Err(AppError::tool(
-                        ErrorCode::OwnerAccessRequired,
-                        "Only a circle owner can modify this circle.",
-                    ));
-                }
+                archive_circle(tx, &name, archive, confirm_share_sensitive).await?;
 
                 load_circle_detail(tx, &name, caller_user_id, detail_options).await
             })
         })
         .await
+}
+
+pub(crate) async fn add_to_circle(
+    tx: &mut Transaction<'_, Postgres>,
+    params: &InviteCircleMemberParams,
+) -> Result<(), AppError> {
+    let InviteCircleMemberParams {
+        circle,
+        member,
+        role,
+        confirm_share_sensitive,
+        archived_circle_code,
+    } = params;
+    lock_active_circle_as_owner(
+        tx,
+        circle,
+        "Only a circle owner can invite members.",
+        *archived_circle_code,
+        "Cannot invite members to an archived circle; restore it first.",
+    )
+    .await?;
+
+    let target_user_id =
+        resolve_enabled_user_id(tx, member, "Target member does not exist or is disabled.").await?;
+
+    if !*confirm_share_sensitive && circle_has_sensitive(tx, circle).await? {
+        return Err(sensitive_confirm_err(
+            format!(
+                "Circle `{circle}` holds a sensitive document or file. Inviting `{member}` lets them read it. Confirm with the user and retry with `confirm_share_sensitive: true`."
+            ),
+            json!({
+                "action": "invite",
+                "circle": circle,
+                "member": member,
+                "role": role,
+                "sensitive": true,
+            }),
+        ));
+    }
+
+    sqlx::query("INSERT INTO context.circle_members (circle, user_id, role) VALUES ($1, $2, $3)")
+        .bind(circle.as_str())
+        .bind(target_user_id.as_uuid())
+        .bind(role.as_str())
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    Ok(())
 }
 
 pub async fn invite_circle_member(
@@ -777,58 +843,41 @@ pub async fn invite_circle_member(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let InviteCircleMemberParams {
-                    circle,
-                    member,
-                    role,
-                    confirm_share_sensitive,
-                    archived_circle_code,
-                } = params;
-                lock_active_circle_as_owner(
-                    tx,
-                    &circle,
-                    "Only a circle owner can invite members.",
-                    archived_circle_code,
-                    "Cannot invite members to an archived circle; restore it first.",
-                )
-                .await?;
+                add_to_circle(tx, &params).await?;
 
-                let target_user_id = resolve_enabled_user_id(
-                    tx,
-                    &member,
-                    "Target member does not exist or is disabled.",
-                )
-                .await?;
-
-                if !confirm_share_sensitive && circle_has_sensitive(tx, &circle).await? {
-                    return Err(sensitive_confirm_err(
-                        format!(
-                            "Circle `{circle}` holds a sensitive document or file. Inviting `{member}` lets them read it. Confirm with the user and retry with `confirm_share_sensitive: true`."
-                        ),
-                        json!({
-                            "action": "invite",
-                            "circle": circle,
-                            "member": member,
-                            "role": role,
-                            "sensitive": true,
-                        }),
-                    ));
-                }
-
-                sqlx::query(
-                    "INSERT INTO context.circle_members (circle, user_id, role) VALUES ($1, $2, $3)",
-                )
-                .bind(circle.as_str())
-                .bind(target_user_id.as_uuid())
-                .bind(role.as_str())
-                .execute(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                load_circle_detail(tx, &circle, caller_user_id, detail_options).await
+                load_circle_detail(tx, &params.circle, caller_user_id, detail_options).await
             })
         })
         .await
+}
+
+pub(crate) async fn change_circle_role(
+    tx: &mut Transaction<'_, Postgres>,
+    caller_user_id: UserId,
+    circle: &CircleName,
+    member: &Username,
+    new_role: AclRole,
+    archived_err_code: ErrorCode,
+) -> Result<(), AppError> {
+    lock_active_circle_as_owner(
+        tx,
+        circle,
+        "Only a circle owner can change member roles.",
+        archived_err_code,
+        "Cannot change roles in an archived circle; restore it first.",
+    )
+    .await?;
+    mutate_scoped_member_role(
+        tx,
+        MemberScope::Circle(circle),
+        caller_user_id,
+        member,
+        new_role,
+        "Cannot demote another circle owner; owners can only self-demote.",
+        "Only an owner of an active circle can change member roles.",
+    )
+    .await?;
+    Ok(())
 }
 
 pub async fn set_circle_member_role(
@@ -844,22 +893,13 @@ pub async fn set_circle_member_role(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                lock_active_circle_as_owner(
+                change_circle_role(
                     tx,
-                    &circle,
-                    "Only a circle owner can change member roles.",
-                    archived_err_code,
-                    "Cannot change roles in an archived circle; restore it first.",
-                )
-                .await?;
-                mutate_scoped_member_role(
-                    tx,
-                    MemberScope::Circle(&circle),
                     caller_user_id,
+                    &circle,
                     &member,
                     new_role,
-                    "Cannot demote another circle owner; owners can only self-demote.",
-                    "Only an owner of an active circle can change member roles.",
+                    archived_err_code,
                 )
                 .await?;
                 load_circle_detail(tx, &circle, caller_user_id, detail_options).await
@@ -1182,6 +1222,33 @@ pub async fn add_document_member(
         .await
 }
 
+pub(crate) async fn change_member_role(
+    tx: &mut Transaction<'_, Postgres>,
+    caller_user_id: UserId,
+    document_id: RecordUuid,
+    member: &Username,
+    new_role: AclRole,
+) -> Result<(), AppError> {
+    require_document_owner(
+        tx,
+        document_id,
+        "Only a document owner can change document member roles.",
+        None,
+    )
+    .await?;
+    mutate_scoped_member_role(
+        tx,
+        MemberScope::Document(document_id),
+        caller_user_id,
+        member,
+        new_role,
+        "Cannot demote another document owner; owners can only self-demote.",
+        "Only a document owner can change document member roles.",
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn set_document_member_role(
     pools: &DbPools,
     ctx: &TxContext,
@@ -1194,23 +1261,7 @@ pub async fn set_document_member_role(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                require_document_owner(
-                    tx,
-                    document_id,
-                    "Only a document owner can change document member roles.",
-                    None,
-                )
-                .await?;
-                mutate_scoped_member_role(
-                    tx,
-                    MemberScope::Document(document_id),
-                    caller_user_id,
-                    &member,
-                    new_role,
-                    "Cannot demote another document owner; owners can only self-demote.",
-                    "Only a document owner can change document member roles.",
-                )
-                .await?;
+                change_member_role(tx, caller_user_id, document_id, &member, new_role).await?;
                 let sensitive = is_sensitive(tx, document_id).await?;
                 finish_document_acl(tx, document_id, order, sensitive).await
             })
@@ -1288,6 +1339,33 @@ pub async fn remove_document_member(
         .await
 }
 
+/// Returns whether the record is sensitive.
+pub(crate) async fn leave(
+    tx: &mut Transaction<'_, Postgres>,
+    document_id: RecordUuid,
+) -> Result<bool, AppError> {
+    fetch_document_access_meta(tx, document_id).await?;
+    check_assistant(tx, document_id, true).await?;
+    let sensitive = is_sensitive(tx, document_id).await?;
+
+    let del = sqlx::query(
+        "DELETE FROM context.record_members
+                     WHERE record_id = $1::uuid AND user_id = context.acting_user_id()",
+    )
+    .bind(document_id.as_uuid())
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    if del.rows_affected() == 0 {
+        return Err(AppError::tool(
+            ErrorCode::NotFound,
+            "You do not have a direct membership row on this document.",
+        ));
+    }
+
+    Ok(sensitive)
+}
+
 pub async fn leave_document(
     pools: &DbPools,
     ctx: &TxContext,
@@ -1297,25 +1375,7 @@ pub async fn leave_document(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                fetch_document_access_meta(tx, document_id).await?;
-                check_assistant(tx, document_id, true).await?;
-                let sensitive = is_sensitive(tx, document_id).await?;
-
-                let del = sqlx::query(
-                    "DELETE FROM context.record_members
-                     WHERE record_id = $1::uuid AND user_id = context.acting_user_id()",
-                )
-                .bind(document_id.as_uuid())
-                .execute(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                if del.rows_affected() == 0 {
-                    return Err(AppError::tool(
-                        ErrorCode::NotFound,
-                        "You do not have a direct membership row on this document.",
-                    ));
-                }
-
+                let sensitive = leave(tx, document_id).await?;
                 finish_document_acl(tx, document_id, order, sensitive).await
             })
         })
@@ -1423,6 +1483,47 @@ pub async fn link_document_circle(
         .await
 }
 
+pub(crate) async fn change_circle_access(
+    tx: &mut Transaction<'_, Postgres>,
+    document_id: RecordUuid,
+    circle: &CircleName,
+    access: CircleAccess,
+) -> Result<(), AppError> {
+    require_document_owner(
+        tx,
+        document_id,
+        "Only a document owner can update a circle link's access level.",
+        None,
+    )
+    .await?;
+
+    let upd = sqlx::query(
+        "UPDATE context.record_circles SET access = $3 WHERE record_id = $1::uuid AND circle = $2",
+    )
+    .bind(document_id.as_uuid())
+    .bind(circle.as_str())
+    .bind(access.as_str())
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+
+    if upd.rows_affected() == 0 {
+        return if document_circle_exists(tx, document_id, circle).await? {
+            Err(AppError::tool(
+                ErrorCode::OwnerAccessRequired,
+                "Only a document owner can update a circle link's access level.",
+            ))
+        } else {
+            Err(AppError::tool(
+                ErrorCode::NotFound,
+                format!("Document is not linked to circle `{circle}`."),
+            ))
+        };
+    }
+
+    Ok(())
+}
+
 pub async fn set_document_circle_access(
     pools: &DbPools,
     ctx: &TxContext,
@@ -1434,38 +1535,7 @@ pub async fn set_document_circle_access(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                require_document_owner(
-                    tx,
-                    document_id,
-                    "Only a document owner can update a circle link's access level.",
-                    None,
-                )
-                .await?;
-
-                let upd = sqlx::query(
-                    "UPDATE context.record_circles SET access = $3 WHERE record_id = $1::uuid AND circle = $2",
-                )
-                .bind(document_id.as_uuid())
-                .bind(circle.as_str())
-                .bind(access.as_str())
-                .execute(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                if upd.rows_affected() == 0 {
-                    return if document_circle_exists(tx, document_id, &circle).await? {
-                        Err(AppError::tool(
-                            ErrorCode::OwnerAccessRequired,
-                            "Only a document owner can update a circle link's access level.",
-                        ))
-                    } else {
-                        Err(AppError::tool(
-                            ErrorCode::NotFound,
-                            format!("Document is not linked to circle `{circle}`."),
-                        ))
-                    };
-                }
-
+                change_circle_access(tx, document_id, &circle, access).await?;
                 let sensitive = is_sensitive(tx, document_id).await?;
                 finish_document_acl(tx, document_id, order, sensitive).await
             })
@@ -1588,28 +1658,27 @@ async fn move_record(
             "Archived documents cannot be moved; restore the document first.",
         ));
     }
-    check_assistant(tx, document_id, true).await?;
-
     let mut from_space: SpaceName = preflight.validated("space")?;
     let mut title: String = preflight.get("title");
     let mut current_revision: i32 = preflight.get("revision");
     let mut current_updated_at: Timestamp = preflight.timestamp("updated_at");
     let mut updated_by: String = preflight.get("updated_by");
 
-    if let Some(expected) = expected_revision
-        && current_revision != expected
-    {
-        return Err(VersionConflictDetails {
-            expected_revision: expected,
-            current_revision,
-            updated_by,
-            updated_at: current_updated_at,
-        }
-        .into_app_error(None));
-    }
-
     let mut is_move = from_space != params.target_space;
     if is_move {
+        check_assistant(tx, document_id, true).await?;
+        if let Some(expected) = expected_revision
+            && current_revision != expected
+        {
+            return Err(VersionConflictDetails {
+                expected_revision: expected,
+                current_revision,
+                updated_by,
+                updated_at: current_updated_at,
+            }
+            .into_app_error(None));
+        }
+
         // Canonical lock order: lock target circle FOR SHARE before locking document FOR UPDATE.
         let _ = sqlx::query("SELECT 1 FROM context.circles WHERE name = $1 FOR SHARE")
             .bind(params.target_space.as_str())
@@ -1741,6 +1810,46 @@ async fn move_record(
     })
 }
 
+pub(crate) async fn move_records(
+    tx: &mut Transaction<'_, Postgres>,
+    params: &MoveDocumentSpaceParams,
+) -> Result<MoveDocumentSpaceResult, AppError> {
+    let id = params.document_id;
+    let records = with_attached(tx, id, params.expected_revision, &params.also).await?;
+    // The first move locks the circle before the records.
+    let (mut moved, mut changed) = (None, false);
+    for (record, revision) in records {
+        let result = move_record(tx, params, record, revision).await?;
+        changed |= result.changed;
+        if record == id {
+            moved = Some(result);
+        }
+    }
+    let mut moved =
+        moved.ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
+
+    if changed
+        && !moved.changed
+        && let Some(expected) = params.expected_revision
+    {
+        check_revision(tx, id, expected).await?;
+    }
+    moved.changed = changed;
+    if changed
+        && let Ok(circle) = CircleName::try_new(moved.to_space.as_str())
+        && document_circle_exists(tx, id, &circle).await?
+    {
+        moved.files_not_shared = files_by_share(tx, id, None, Some(&circle), false).await?;
+    }
+    if params.include_acl {
+        let acl = finish_document_acl(tx, id, params.member_order, moved.sensitive).await?;
+        moved.my_access = acl.my_access;
+        moved.members = acl.members;
+        moved.circles = acl.circles;
+    }
+    Ok(moved)
+}
+
 /// Move a document or file, and the attached files that the caller names, to another space.
 pub async fn move_document_space(
     pools: &DbPools,
@@ -1749,38 +1858,7 @@ pub async fn move_document_space(
 ) -> Result<MoveDocumentSpaceResult, VersionedMutationError> {
     let out = pools
         .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                let id = params.document_id;
-                let records = with_attached(tx, id, params.expected_revision, &params.also).await?;
-                // The first move locks the circle before the records.
-                let (mut moved, mut changed) = (None, false);
-                for (record, revision) in records {
-                    let result = move_record(tx, &params, record, revision).await?;
-                    changed |= result.changed;
-                    if record == id {
-                        moved = Some(result);
-                    }
-                }
-                let mut moved = moved
-                    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
-
-                moved.changed = changed;
-                if changed
-                    && let Ok(circle) = CircleName::try_new(moved.to_space.as_str())
-                    && document_circle_exists(tx, id, &circle).await?
-                {
-                    moved.files_not_shared =
-                        files_by_share(tx, id, None, Some(&circle), false).await?;
-                }
-                if params.include_acl {
-                    let acl =
-                        finish_document_acl(tx, id, params.member_order, moved.sensitive).await?;
-                    moved.my_access = acl.my_access;
-                    moved.members = acl.members;
-                    moved.circles = acl.circles;
-                }
-                Ok(moved)
-            })
+            Box::pin(async move { move_records(tx, &params).await })
         })
         .await
         .map_err(VersionedMutationError::from_tx_error)?;

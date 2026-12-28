@@ -1,9 +1,13 @@
+use myctx_core::error::AppError;
 use myctx_store::documents::{catalog, history, relations};
-use myctx_store::{DocumentCircleRow, DocumentMemberRow, MyCircleRow, agents, approvals, trash};
+use myctx_store::{
+    DocumentCircleRow, DocumentMemberRow, MyCircleRow, agents, approvals, requests, trash,
+};
 use myctx_types::{AUDIT_ACTOR_UI, RecordUuid};
 use myctx_wire::agents::{
     AgentApprovalView, AgentApprovalsResponse, AgentRecordView, AgentRecordsView, AgentTokenView,
-    AgentView, InactiveAgentView, OpenQuestionView, QuestionRecordView, QuestionView,
+    AgentView, ChangeView, ChangedRecordView, InactiveAgentView, OpenQuestionView,
+    QuestionRecordView, QuestionView,
 };
 pub use myctx_wire::content::*;
 pub use myctx_wire::{DocumentCircleView, DocumentMemberView};
@@ -275,7 +279,50 @@ pub fn question_view(row: approvals::Question) -> QuestionView {
                 access: access_summary(record.members, record.circles),
             })
             .collect(),
+        change: None,
     }
+}
+
+pub fn request_view(row: requests::Request) -> Result<QuestionView, AppError> {
+    let seen = row
+        .change
+        .as_ref()
+        .map(requests::Change::digest)
+        .transpose()?;
+    let change = row.change.unwrap_or_else(|| requests::Change {
+        title: "This cannot be done any more".into(),
+        records: Vec::new(),
+        effects: vec![
+            "Something changed since the assistant asked. Maybe it is done already. Deny it to close it.".into(),
+        ],
+ settings: None, });
+    Ok(QuestionView {
+        id: row.id,
+        agent_id: row.agent_id,
+        agent_name: row.agent_name,
+        reported_name: row.reported_name,
+        client: row.client,
+        issuer: row.issuer,
+        unidentified: row.unidentified,
+        why: row.why,
+        asked_at: row.asked_at,
+        answer_until: row.answer_until,
+        records: Vec::new(),
+        change: Some(ChangeView {
+            title: change.title,
+            records: change
+                .records
+                .into_iter()
+                .map(|record| ChangedRecordView {
+                    id: record.id,
+                    kind: record.kind,
+                    title: record.title,
+                })
+                .collect(),
+            effects: change.effects,
+            seen,
+        }),
+    })
 }
 
 pub fn approvals_view(row: approvals::Approvals) -> AgentApprovalsResponse {

@@ -14,14 +14,13 @@ use super::uploads::CannotSeeOutput;
 #[strum(serialize_all = "snake_case")]
 #[schemars(inline)]
 pub enum ManageCircleAction {
-    List,
     Create,
     Update,
     Archive,
     Restore,
-    Invite,
-    SetRole,
-    Remove,
+    AddMember,
+    SetMemberRole,
+    RemoveMember,
     Leave,
 }
 
@@ -35,16 +34,14 @@ impl ManageCircleAction {
 #[serde(deny_unknown_fields)]
 pub struct ManageCircleInput {
     pub action: ManageCircleAction,
-    /// Required except `list`.
-    pub circle: Option<String>,
-    /// `list` only (default true).
-    pub include_archived: Option<bool>,
+    pub circle: String,
     pub description: Option<String>,
+    /// Owners of the circle also own what is shared with it for writing.
     pub auto_co_own: Option<bool>,
+    /// From `known_users` in `orient`.
     pub member: Option<String>,
     pub role: Option<AclRole>,
-    /// Required except `list`.
-    pub reason: Option<String>,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema, IntoStaticStr)]
@@ -78,6 +75,7 @@ pub struct ManageRecordAccessInput {
     pub member: Option<String>,
     pub role: Option<AclRole>,
     pub circle: Option<String>,
+    /// Of `circle`. `link_circle` without it gives `write`.
     pub access: Option<CircleLinkAccess>,
     pub reason: String,
 }
@@ -103,7 +101,7 @@ pub struct ManageRecordLinksInput {
     pub action: ManageRecordLinksAction,
     pub from_id: String,
     pub to_id: String,
-    /// `attachment` (puts a file on a document), `part_of`, `evidence_for`, `supersedes`, `related_to`.
+    /// `attachment` (from a document to a file), `part_of`, `evidence_for`, `supersedes`, `related_to`.
     pub relation: String,
     /// Readable by all who see the link.
     pub note: Option<String>,
@@ -126,8 +124,6 @@ pub struct CircleSummary {
     pub document_count: i64,
     pub file_count: i64,
     pub members: Vec<CircleMemberSummary>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub archived_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Serialize)]
@@ -147,13 +143,6 @@ pub struct ManageCircleOutput {
     pub detached_document_count: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detached_file_count: Option<i64>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ManageCircleListOutput {
-    pub action: &'static str,
-    pub circles: Vec<CircleSummary>,
-    pub known_users: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -204,7 +193,7 @@ pub struct AttachedFile {
     pub revision: i32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sensitive: bool,
-    /// The person has to share it, for example because it is sensitive or not theirs.
+    /// It is not theirs. A sensitive one can be shared if the person allows it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cannot_share: bool,
     /// They keep it when it is no longer shared with them, because they own it or a circle shows it too.
@@ -232,7 +221,7 @@ impl From<FileToShare> for AttachedFile {
             filename: found.file.title,
             revision: found.revision,
             sensitive: found.file.sensitive,
-            cannot_share: !found.can_share,
+            cannot_share: !found.can_share && !(found.file.sensitive && found.owned),
             cannot_stop: found.shared && !found.can_stop,
         }
     }

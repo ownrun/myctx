@@ -127,7 +127,7 @@ END;
 $$;
 
 -- Go back to an earlier version by adding a new one like it. A file keeps its description, and also its name
--- if p_title is NULL. Only a person in the console does it. Returns the new revision.
+-- if p_title is NULL. An assistant does it only with an ordinary record. Returns the new revision.
 CREATE FUNCTION context.restore_version(
   p_id uuid, p_revision integer, p_version uuid, p_title text DEFAULT null
 ) RETURNS integer
@@ -137,8 +137,9 @@ DECLARE
   after uuid := uuidv7();
   revision integer;
 BEGIN
-  IF NOT context.is_console() THEN
-    RAISE EXCEPTION 'Only a person in the console can go back to an earlier version' USING ERRCODE = '42501';
+  IF NOT (context.is_console() OR context.is_assistant()
+    AND EXISTS (SELECT FROM context.records WHERE id = p_id AND NOT sensitive)) THEN
+    RAISE EXCEPTION 'Only a person in the console can go back to an earlier version of this record' USING ERRCODE = '42501';
   END IF;
   -- An upload of the same contents locks them before the counters of the quota.
   PERFORM FROM context.blobs WHERE sha256 = (SELECT checksum FROM context.record_versions WHERE id = p_version) FOR KEY SHARE;

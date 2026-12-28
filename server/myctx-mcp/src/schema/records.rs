@@ -3,8 +3,8 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_store::documents::RecordChange;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use myctx_types::{
-    AclRole, ImapFolder, PageNumber, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SourceKind,
-    SourceUuid, SyncMode, Username,
+    AclRole, CircleName, ImapFolder, PageNumber, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
+    SourceKind, SourceUuid, SyncMode, Username,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -22,8 +22,8 @@ pub struct OrientInput {
     pub space: Option<String>,
     /// 0..=20 (default 10).
     pub recent_limit: Option<u32>,
-    /// 1..=200 (default 100).
-    pub catalog_limit: Option<u32>,
+    /// Tags and prefixes. 1..=200 (default 100).
+    pub tag_limit: Option<u32>,
     /// 1..=365 (default 90).
     pub expiring_days: Option<i32>,
 }
@@ -60,7 +60,6 @@ pub struct GetRecordInput {
     pub id: Option<String>,
     pub space: Option<String>,
     pub external_key: Option<String>,
-    pub include_archived: Option<bool>,
     pub body_offset: Option<u32>,
     /// 200..=40000 (default 12000).
     pub max_body_chars: Option<u32>,
@@ -69,13 +68,11 @@ pub struct GetRecordInput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct CatalogEntry {
+pub struct TagEntry {
     pub space: String,
     pub tag: String,
     pub document_count: i64,
     pub file_count: i64,
-    pub latest_update: Option<Timestamp>,
-    pub next_expiry: Option<Timestamp>,
 }
 
 #[derive(Debug, Serialize)]
@@ -133,23 +130,35 @@ pub struct OrientSourceSummary {
     pub last_error: Option<String>,
 }
 
+/// Tools take only the username, because two people can have the same name.
+#[derive(Debug, Serialize)]
+pub struct KnownUserEntry {
+    pub member: Username,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+}
+
 #[derive(Debug, Serialize)]
 pub struct OrientOutput {
-    pub db_user: String,
+    /// The person that the assistant works for.
+    pub username: String,
     pub allowed_spaces: Vec<String>,
     pub circles: Vec<CircleSummary>,
+    /// Those that the person can see. Only `restore` of `manage_circle` works on them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub archived_circles: Vec<CircleName>,
     /// Everybody that a record can be shared with.
-    pub known_users: Vec<Username>,
+    pub known_users: Vec<KnownUserEntry>,
     pub effective_scopes: Vec<String>,
     /// The person lets the assistant use only some records and circles.
     pub selected_only: bool,
     /// What the assistant may do without asking.
-    pub documents: Option<RecordLevel>,
-    pub files: Option<RecordLevel>,
+    pub document_level: Option<RecordLevel>,
+    pub file_level: Option<RecordLevel>,
     pub prefixes: Vec<PrefixEntry>,
     pub prefixes_truncated: bool,
-    pub catalog: Vec<CatalogEntry>,
-    pub catalog_truncated: bool,
+    pub tags: Vec<TagEntry>,
+    pub tags_truncated: bool,
     pub recent_documents: Vec<RecentDocumentSummary>,
     pub expiring_soon: Vec<ExpiringDocumentSummary>,
     pub expiring_has_more: bool,

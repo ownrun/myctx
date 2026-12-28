@@ -2,11 +2,15 @@
 
 ## Unreleased
 
-- **An assistant can mark a document or file as sensitive** if it may edit it and you own it, and save a new one as sensitive right away. Only an owner can make it ordinary again, in the console. See [sensitive records](docs/sharing.md#sensitive).
+- **An assistant can mark a document or file as sensitive** if it may edit it and you own it, and save a new one as sensitive right away. See [sensitive records](docs/sharing.md#sensitive).
+- **You no longer have to repeat in the console what you asked your assistant for.** When it wants to share or move something sensitive, make it ordinary, restore it or go back to an earlier version, it gives you a link. The page says who gets access, and one click makes the change. The same counts for inviting to a circle that holds something sensitive. See [allow a change](docs/sharing.md#allow-a-change). It can now archive something sensitive on its own, and can never delete anything.
+- **Tell an assistant to manage your assistants**, such as "let Pi only read". With the new tool `manage_assistant` it asks to change limits, end approvals, or see who opened a sensitive record and your latest sign-ins. You allow each of these with a click. Signing out stays in the console, and it gives you the link.
+- An assistant can go back to an earlier version of a document or file that it may edit.
+- It sees photos of up to 4 MB, and the names of people beside their usernames. For a PDF or scan without text, it offers to save what it says, so that you can find it.
 - An assistant can list the versions of a document or file, page through long lists, search only documents or only files, and find all files on a document. It also sees the search aliases, so that it can keep them, and gets a link to the page in the console.
 - When an assistant shares a document or moves it to a circle, it hears which attached files the new readers cannot see, and which ones only you can share. When you limited it to a selection, it says so instead of asking you to sign in again.
-- **An assistant can read the text of a file**: of text files, and of scans that came from Paperless with their text. Other PDFs and pictures are still only links. Reading a file needs the same rights and approvals as before.
-- It can share up to 100 documents and files in one call, or stop sharing them, all or none. It can also move, archive, restore or mark a document together with the attached files that it names.
+- **An assistant can read the text of a file**: of text files, and of scans that came from Paperless with their text. Other PDFs are still only links. Reading a file needs the same rights and approvals as before.
+- It can share up to 100 documents and files in one call, stop sharing them, or mark them as sensitive, all or none. It can also move, archive, restore or mark a document together with the attached files that it names.
 - It can list what one person sees directly or through your circles, or what others share with you, and find files on no document and archived files.
 - Imported mail and scans can go straight to a prefix. An assistant can choose single attachments of a mail, test a connected source, and page through a mailbox.
 - **The MCP tools for documents and files have new names**, because they always worked on both. Connect your assistants again after the upgrade:
@@ -20,8 +24,8 @@
   | `manage_document_access` | `manage_record_access` |
   | `manage_document_links` | `manage_record_links` |
 
-  `search_records` returns its list as `records`. A link in `get_record` and the answer of `manage_record_access` name the record as `id`. `get_file` takes a file as `id` and `search_files` returns it as `id`, before `file_id`.
-- For apps that use the MCP tools: `create_upload_link` needs `expected_revision` together with `replace_file_id`, like `upload_file`. Its answer no longer has `accepted_types`, because the link takes every type of file.
+  `search_records` returns its list as `records`. `orient` returns shorter lists, with `username`, `tags`, `document_level`, `file_level`, `archived_circles` and `known_users`. Attached files that change too are always `file_ids`. `manage_circle` has the actions `add_member`, `set_member_role` and `remove_member`, and `orient` lists the circles. A link in `get_record` and the answer of `manage_record_access` name the record as `id`. `get_file` takes a file as `id` and `search_files` returns it as `id`, before `file_id`.
+- For apps that use the MCP tools: `create_upload_link` needs `expected_revision` together with `replace_file_id`, like `upload_file`. Its answer no longer has `accepted_types`, because the link takes every type of file. A change that only the person can allow fails with the new error `PERSON_REQUIRED` and a link, and the same call works after the person allowed it.
 - **Search in the console no longer highlights bold text that does not match.** A match in a document with bold text is now always highlighted, also in a second search language.
 - **Docker Compose:** the first start of a new installation no longer fails now and then with `failed to mkdir ... file exists`. `worker` and `gc` now start after `myctx`.
 - **An upload link says where the file goes.** Its page shows the space, who can open the file there and whether it is sensitive.
