@@ -1,7 +1,7 @@
 use jiff::Timestamp;
-use myctx_blobs::CompletedPart;
 use myctx_blobs::uploads::{MultipartFraming, PartUpload, SavedUpload};
-use myctx_config::{FilesConfig, S3StoreConfig};
+use myctx_blobs::{CompletedPart, S3StoreOptions};
+use myctx_config::FilesConfig;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::keys::sealed;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
@@ -234,7 +234,7 @@ pub struct MultipartSweepStats {
 pub fn compute_multipart_framing(
     total_size_bytes: u64,
     files_config: &FilesConfig,
-    s3_config: &S3StoreConfig,
+    store: &S3StoreOptions,
 ) -> Result<MultipartFraming, AppError> {
     if total_size_bytes > files_config.max_blob_bytes {
         return Err(AppError::PayloadTooLarge(format!(
@@ -244,8 +244,8 @@ pub fn compute_multipart_framing(
     }
     Ok(MultipartFraming::compute(
         total_size_bytes,
-        files_config,
-        s3_config,
+        files_config.max_proxied_chunks_per_part,
+        store,
     )?)
 }
 

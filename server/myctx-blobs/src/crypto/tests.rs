@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::io::Cursor;
 
 use anyhow::{Context, Result};
-use myctx_config::RecipientPolicy;
 use myctx_keyfiles::{
     AgeRecipient, ParsedIdentities, test_classical_age_recipient, test_encode_bech32,
 };
@@ -17,6 +16,7 @@ use super::lcb2::{encrypt_lcb2_record_with_nonce, seal_lcb2_footer_with_nonce};
 use super::session::build_session_dek_aad;
 use super::*;
 use crate::blob_store::encode_hex_lower;
+use crate::options::RecipientPolicy;
 
 fn test_store_id() -> StoreId {
     StoreId::parse("01950a1b-0000-7000-8000-000000000001")

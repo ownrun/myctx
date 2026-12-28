@@ -27,7 +27,7 @@ changes from layer to layer.
 ```mermaid
 flowchart TB
     accTitle: Layers of the crates
-    accDescr: Seven layers. The myctx program starts either the server or the owner commands. The server and the owner commands are separate. The server uses the routes and MCP, which use the six services. The services use the database layer. Engines know neither the database nor the settings. Shared values are at the bottom. The web app runs in the browser. It calls the routes over HTTP and shares only the types of layer 0 with the server.
+    accDescr: Seven layers. The myctx program starts either the server or the owner commands. The server and the owner commands are separate. Both use one crate that turns settings into options. The server uses the routes and MCP, which use the six services. The services use the database layer. Engines know neither the database nor the settings. Shared values are at the bottom. The web app runs in the browser. It calls the routes over HTTP and shares only the types of layer 0 with the server.
 
     subgraph BR["In the browser: the web app"]
         WEB["myctx-console"] --> MD["myctx-markdown"]
@@ -38,6 +38,7 @@ flowchart TB
     subgraph P5["5 Assembly: settings and secrets"]
         SRV["myctx-server"]
         ADM["myctx-admin<br>bypasses access rules"]
+        OPT["myctx-options"]
         CFG["myctx-config"]
     end
     subgraph P4["4 Surfaces"]
@@ -67,7 +68,8 @@ flowchart TB
 
     CLI --> SRV & ADM
     SRV --> P4
-    SRV & ADM --> CFG
+    SRV & ADM --> OPT & CFG
+    OPT --> CFG
     P4 --> P3
     P3 --> DB
     P3 --> P1
@@ -88,7 +90,7 @@ flowchart TB
     classDef engine fill:#e0f2fe,stroke:#0369a1,color:#111827
     classDef shared fill:#dcfce7,stroke:#15803d,color:#111827
     class CLI program
-    class SRV,CFG assembly
+    class SRV,OPT,CFG assembly
     class ADM danger
     class ROU,MCP,WEB,MD surface
     class PLG,TRA,REC,ACC,SEA,AUTH service
@@ -117,6 +119,7 @@ and talks to it over HTTP. The server contains its finished files and sends them
 | `myctx-server` | What runs, and with which settings? | Owner rights | `build_app`, the jobs, the worker and commands that act for a person, in `myctx` |
 | `myctx-admin` | What can the owner of the server do? | The server | Owner commands in `myctx`, cleaning and moving in `myctx-files` |
 | `myctx-config` | What is set, and is it valid? | What it is used for | `myctx-config` |
+| `myctx-options` | What does each part get from the settings? | Requests, the database and the rights of its owner | New. The options that `myctx-server` and `myctx-admin` both need, such as those of the file stores |
 | `myctx-db` | With whose rights does this run? | Any topic | `myctx-core` |
 | `myctx-schema` | What does the database look like? | Services | `myctx-database` |
 | `myctx-plugin-imap`, `-paperless`, `-bitwarden` | How does this one system work? | Our database, records, settings, other plugins | All that is special to one system in `myctx-sources` |
@@ -165,7 +168,7 @@ Each promise needs only the crates in the last column, not the whole code.
 | A plugin sees neither our records nor the login of another plugin | It has no way to the database. It gets one login for one call | The crate of that plugin |
 | Text from others cannot run code in the console | One crate turns it into plain parts and drops unsafe links. The console never inserts HTML | `myctx-markdown` |
 | Reading a strange email cannot load anything from the network | The parser has neither network nor database | `myctx-email` |
-| No crate sees the secrets of another one | Each gets only its own options | `myctx-config`, `myctx-server` |
+| No crate sees the secrets of another one | Each gets only its own options | `myctx-config`, `myctx-options`, `myctx-server` |
 
 The compiler cannot stop a crate from using the network or files through the standard library.
 Clippy forbids that in the crates that promise it.
@@ -230,8 +233,10 @@ topics. A test compares it with `cargo metadata` and with the SQL in the code.
 
 ### 2.7 Settings, errors and tests
 
-- **Only `myctx-server` and `myctx-admin` read the settings.** They give each crate a small
-  options type of its own. A service never sees the secrets of another one.
+- **Only `myctx-server`, `myctx-admin` and `myctx-options` read the settings.** They give each
+  crate a small options type of its own. A service never sees the secrets of another one.
+  `myctx-options` makes only the options that the server and the owner commands both need, so the
+  server does not need `myctx-admin` for them.
 - **Engines have their own errors. Services share one type** in `myctx-caller` that says
   what happened, with a code. Today it is in the crate of the database and has names from HTTP.
   Only `myctx-routes` and `myctx-mcp` decide how to answer.

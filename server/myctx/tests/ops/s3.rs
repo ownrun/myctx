@@ -21,15 +21,17 @@ use myctx_blobs::maintenance::{
     RecoverBlobFromStoreOptions, run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted,
     run_recover_blob_from_store,
 };
-use myctx_blobs::test_helpers::{TestTempDir, test_s3_credentials};
+use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{
-    BlobStore as _, EncryptedStore, S3Client, S3EncryptedBlobStore, StoreRegistry,
-    compute_gen_kek_commitment, run_s3_provider_qualification, wrap_session_dek,
+    BlobStore as _, EncryptedStore, S3Client, S3EncryptedBlobStore, compute_gen_kek_commitment,
+    run_s3_provider_qualification, wrap_session_dek,
 };
 use myctx_config::{Config, RuntimeSecrets, StoreSecrets};
 use myctx_keyfiles::ParsedIdentities;
+use myctx_options::stores;
 use myctx_test_support::fixtures::{
-    StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, encryption_toml_block, sha256_hex,
+    StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, encryption_toml_block,
+    sha256_hex, test_s3_credentials,
 };
 use myctx_types::{BlobId, BlobRef, StoreId, StoreName};
 use secrecy::SecretString;
@@ -345,7 +347,10 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
         )?;
         let (b2_boot_store, b2_boot_creds) = b2_boot.target.clone().into_s3(&myb2_name)?;
-        let qualify_client = S3Client::new(&b2_boot_store, &b2_boot_creds)?;
+        let qualify_client = S3Client::new(
+            &stores::s3_connection(&b2_boot_store),
+            &stores::s3_credentials(&b2_boot_creds),
+        )?;
         let probe_prefix = b2_boot_store.prefix.join_key("_qualify");
         run_s3_provider_qualification(&qualify_client, &probe_prefix).await?;
         let leftover_probes = qualify_client
@@ -357,7 +362,8 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         );
 
         // Initialize gen 1 on myb2 and gen 1 on my_r2.
-        let b2_gen1 = run_keys_init_encrypted(&b2_boot, Some(&parsed_srv), false).await?;
+        let b2_gen1 =
+            run_keys_init_encrypted(&stores::key_setup(&b2_boot), Some(&parsed_srv), false).await?;
         assert_eq!(b2_gen1.gen_id, 1);
 
         let r2_boot_toml = format!(
@@ -392,7 +398,8 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             },
             |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
         )?;
-        let r2_gen1 = run_keys_init_encrypted(&r2_boot, Some(&parsed_srv), false).await?;
+        let r2_gen1 =
+            run_keys_init_encrypted(&stores::key_setup(&r2_boot), Some(&parsed_srv), false).await?;
         assert_eq!(r2_gen1.gen_id, 1);
 
         // Mint healthy gen 2 on myb2 right away so we have an unrelated healthy gen 2 during Playbook B!
@@ -418,7 +425,11 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             },
             |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
         )?;
-        let b2_gen2 = run_keys_rotate_gen_init_encrypted(&b2_cli_g1, Some(&parsed_srv)).await?;
+        let b2_gen2 = run_keys_rotate_gen_init_encrypted(
+            &stores::maintenance(&b2_cli_g1)?,
+            Some(&parsed_srv),
+        )
+        .await?;
         assert_eq!(b2_gen2.gen_id, 2);
         assert_eq!(b2_gen2.min_next_gen, 3);
         Ok::<_, anyhow::Error>((b2_gen1, r2_gen1, b2_gen2, qualify_client, b2_store))
@@ -454,11 +465,11 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
         )?;
         let (b2_g12_store_cfg, b2_g12_creds) = b2_cli_g12_enc.target.clone().into_s3(&myb2_name)?;
+        let b2_connection = stores::s3_connection(&b2_g12_store_cfg);
         let s3_b2_g12 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
-            b2_g12_store_cfg.clone(),
-            &b2_cli_g12_enc.files,
-            &b2_g12_creds,
+            stores::s3_store(&b2_g12_store_cfg, &b2_cli_g12_enc.files)?,
+            &stores::s3_credentials(&b2_g12_creds),
             &id_srv_secret,
         )
         .await?;
@@ -537,7 +548,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
 
         // Mint gen 3 via `rotate-gen --init-only` (honoring `min_next_gen = 3` and `If-None-Match: *`).
         let b2_gen3 =
-            run_keys_rotate_gen_init_encrypted(&b2_cli_g12_enc, Some(&parsed_srv)).await?;
+            run_keys_rotate_gen_init_encrypted(&stores::maintenance(&b2_cli_g12_enc)?, Some(&parsed_srv)).await?;
         assert_eq!(b2_gen3.gen_id, 3);
         assert_eq!(b2_gen3.min_next_gen, 4);
         assert_eq!(b2_gen3.object_key, "prod/keys/gen-3.age");
@@ -567,7 +578,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             .gen_kek(1)
             .context("missing gen 1 kek")?;
         let open_blob_id = BlobId::now_v7();
-        let open_key = b2_g12_store_cfg.blob_object_key(open_blob_id);
+        let open_key = b2_connection.blob_object_key(open_blob_id);
         let open_mpu_id = qualify_client
             .create_multipart_upload(&open_key, Some("application/octet-stream"))
             .await?;
@@ -600,7 +611,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         else {
             anyhow::bail!("expected StoreV1");
         };
-        let pub_up_key = b2_g12_store_cfg.blob_object_key(pub_up_blob_id);
+        let pub_up_key = b2_connection.blob_object_key(pub_up_blob_id);
         let committed_upload_id = insert_blob_upload_row(
             &context_pool,
             UploadRow {
@@ -638,7 +649,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         else {
             anyhow::bail!("expected StoreV1");
         };
-        let unpub_up_key = b2_g12_store_cfg.blob_object_key(unpub_up_blob_id);
+        let unpub_up_key = b2_connection.blob_object_key(unpub_up_blob_id);
         let unpub_committed_upload_id = insert_blob_upload_row(
             &context_pool,
             UploadRow {
@@ -687,7 +698,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         else {
             anyhow::bail!("expected StoreV1");
         };
-        let comp_pub_key = b2_g12_store_cfg.blob_object_key(comp_pub_blob_id);
+        let comp_pub_key = b2_connection.blob_object_key(comp_pub_blob_id);
         let comp_pub_upload_id = insert_blob_upload_row(
             &context_pool,
             UploadRow {
@@ -735,9 +746,8 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         )?;
         let s3_b2_g123 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
-            b2_cli_g123.store.clone(),
-            &b2_cli_g123.files,
-            &b2_cli_g123.credentials,
+            stores::s3_store(&b2_cli_g123.store, &b2_cli_g123.files)?,
+            &stores::s3_credentials(&b2_cli_g123.credentials),
             &id_srv_secret,
         )
         .await?;
@@ -866,7 +876,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         else {
             anyhow::bail!("expected StoreV1");
         };
-        let failed_cleanup_key = b2_g12_store_cfg.blob_object_key(failed_cleanup_blob_id);
+        let failed_cleanup_key = b2_connection.blob_object_key(failed_cleanup_blob_id);
         let failed_cleanup_upload_id = insert_blob_upload_row(
             &context_pool,
             UploadRow {
@@ -988,7 +998,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         };
         assert!(
             mock_b2
-                .get_raw_object(&b2_cli_g123.store.blob_object_key(old_g1_active_id))
+                .get_raw_object(&b2_connection.blob_object_key(old_g1_active_id))
                 .is_some(),
             "rotate-gen must never delete superseded gen-1 S3 objects"
         );
@@ -1039,9 +1049,8 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         let (b2_g23_store_cfg, b2_g23_creds) = b2_cli_g23.target.clone().into_s3(&myb2_name)?;
         let s3_b2_g23 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
-            b2_g23_store_cfg,
-            &b2_cli_g23.files,
-            &b2_g23_creds,
+            stores::s3_store(&b2_g23_store_cfg, &b2_cli_g23.files)?,
+            &stores::s3_credentials(&b2_g23_creds),
             &id_srv_secret,
         )
         .await?;
@@ -1079,8 +1088,9 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             fs::set_permissions(&rec_id_file, fs::Permissions::from_mode(0o600))?;
         }
         let rec_out = rec_dir.join("recovered-g3.pdf");
+        let recovery = stores::maintenance(&b2_cli_g23)?;
         let rec_info = run_recover_blob_from_store(
-            &b2_cli_g23,
+            &recovery,
             &RecoverBlobFromStoreOptions {
                 blob_id: g3_active_blob_id,
                 output_path: rec_out.clone(),
@@ -1101,7 +1111,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         // Refuses to overwrite existing output file!
         assert!(
             run_recover_blob_from_store(
-                &b2_cli_g23,
+                &recovery,
                 &RecoverBlobFromStoreOptions {
                     blob_id: g3_active_blob_id,
                     output_path: rec_out.clone(),
@@ -1220,7 +1230,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         },
     );
     let full_cfg = build_full_config(env, "myb2", true, &stores_toml, store_secrets.clone())?;
-    let registry = Arc::new(StoreRegistry::open_from_config(&full_cfg).await?);
+    let registry = Arc::new(stores::open_registry(&full_cfg).await?);
 
     // 2a. `local -> myb2`: dry-run first, then real with `--verify`.
     let dry_l2s = run_migrate_blobs(
@@ -1305,7 +1315,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     };
     assert!(
         mock_b2
-            .get_raw_object(&s3_b2_g23.store_config().blob_object_key(m1_b2_id))
+            .get_raw_object(&s3_b2_g23.options().connection.blob_object_key(m1_b2_id))
             .is_some(),
         "migrate-blobs must never delete source blobs"
     );
@@ -1485,7 +1495,7 @@ recipients = ["{pub_srv}"]
             },
             |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
         )?;
-        let gc_gen1 = run_keys_init_encrypted(&gc_boot, Some(&parsed_srv), false).await?;
+        let gc_gen1 = run_keys_init_encrypted(&stores::key_setup(&gc_boot), Some(&parsed_srv), false).await?;
         let gc_store_block = TestStore {
             name: "my_gc",
             mock: &mock_gc,
@@ -1504,7 +1514,7 @@ recipients = ["{pub_srv}"]
         );
         let gc_cfg_writer =
             build_full_config(env, "my_gc", false, &gc_store_block, gc_secrets_with_id)?;
-        let gc_reg = StoreRegistry::open_from_config(&gc_cfg_writer).await?;
+        let gc_reg = stores::open_registry(&gc_cfg_writer).await?;
         let gc_s3 = gc_reg.s3_store(&gc_name).context("missing my_gc store")?;
         let gc_kek = *gc_s3.key_runtime().gen_kek(1).context("missing gc kek")?;
 
@@ -1559,7 +1569,7 @@ recipients = ["{pub_srv}"]
         else {
             anyhow::bail!("expected StoreV1");
         };
-        let gc_open_key = gc_s3.store_config().blob_object_key(gc_open_blob_id);
+        let gc_open_key = gc_s3.options().connection.blob_object_key(gc_open_blob_id);
         insert_blob_upload_row(
             &context_pool,
             UploadRow {
@@ -1594,7 +1604,7 @@ recipients = ["{pub_srv}"]
         else {
             anyhow::bail!("expected StoreV1");
         };
-        let gc_comm_key = gc_s3.store_config().blob_object_key(gc_comm_blob_id);
+        let gc_comm_key = gc_s3.options().connection.blob_object_key(gc_comm_blob_id);
         insert_blob_upload_row(
             &context_pool,
             UploadRow {
@@ -1634,7 +1644,7 @@ recipients = ["{pub_srv}"]
             else {
                 anyhow::bail!("expected StoreV1");
             };
-            let u_key = gc_s3.store_config().blob_object_key(u_blob_id);
+            let u_key = gc_s3.options().connection.blob_object_key(u_blob_id);
             insert_blob_upload_row(
                 &context_pool,
                 UploadRow {
@@ -1671,7 +1681,7 @@ recipients = ["{pub_srv}"]
         else {
             anyhow::bail!("expected StoreV1");
         };
-        let gc_fresh_key = gc_s3.store_config().blob_object_key(gc_fresh_id);
+        let gc_fresh_key = gc_s3.options().connection.blob_object_key(gc_fresh_id);
 
         // 7. Expired orphan (backdated > 24h)
         let put_gc_expired = gc_s3
@@ -1687,18 +1697,20 @@ recipients = ["{pub_srv}"]
         else {
             anyhow::bail!("expected StoreV1");
         };
-        let gc_expired_key = gc_s3.store_config().blob_object_key(gc_expired_id);
+        let gc_expired_key = gc_s3.options().connection.blob_object_key(gc_expired_id);
         let now = SystemTime::now();
         // Backdate every referenced object too to prove references (not mtime) protect them!
         [
             gc_s3
-                .store_config()
+                .options()
+                .connection
                 .blob_object_key(match put_gc_active.blob_ref {
                     BlobRef::StoreV1 { blob_id, .. } => blob_id,
                     BlobRef::LocalSha256(_) => anyhow::bail!("expected StoreV1"),
                 }),
             gc_s3
-                .store_config()
+                .options()
+                .connection
                 .blob_object_key(match put_gc_arch.blob_ref {
                     BlobRef::StoreV1 { blob_id, .. } => blob_id,
                     BlobRef::LocalSha256(_) => anyhow::bail!("expected StoreV1"),

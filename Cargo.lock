@@ -2850,6 +2850,7 @@ dependencies = [
  "myctx-keyfiles",
  "myctx-mcp",
  "myctx-oauth",
+ "myctx-options",
  "myctx-sealing",
  "myctx-sources",
  "myctx-store",
@@ -2891,6 +2892,7 @@ dependencies = [
  "myctx-database",
  "myctx-keyfiles",
  "myctx-oauth",
+ "myctx-options",
  "myctx-sealing",
  "myctx-sources",
  "myctx-store",
@@ -2933,6 +2935,7 @@ dependencies = [
  "myctx-http",
  "myctx-keyfiles",
  "myctx-oauth",
+ "myctx-options",
  "myctx-sources",
  "myctx-store",
  "myctx-test-support",
@@ -2971,7 +2974,6 @@ dependencies = [
  "httpdate",
  "jiff",
  "md-5",
- "myctx-config",
  "myctx-keyfiles",
  "myctx-types",
  "percent-encoding",
@@ -3155,7 +3157,6 @@ dependencies = [
 name = "myctx-files"
 version = "0.2.0"
 dependencies = [
- "age",
  "anyhow",
  "base64 0.23.1",
  "bytes",
@@ -3166,7 +3167,6 @@ dependencies = [
  "myctx-config",
  "myctx-core",
  "myctx-database-tests",
- "myctx-keyfiles",
  "myctx-store",
  "myctx-types",
  "rand 0.10.5",
@@ -3317,6 +3317,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "myctx-options"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "myctx-blobs",
+ "myctx-config",
+ "myctx-keyfiles",
+ "myctx-types",
+ "secrecy",
+]
+
+[[package]]
 name = "myctx-outbound"
 version = "0.2.0"
 dependencies = [
@@ -3434,6 +3446,7 @@ dependencies = [
  "myctx-keyfiles",
  "myctx-mcp",
  "myctx-oauth",
+ "myctx-options",
  "myctx-sealing",
  "myctx-sources",
  "myctx-types",

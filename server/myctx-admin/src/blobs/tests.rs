@@ -2,12 +2,50 @@ use std::path::Path;
 
 use anyhow::Result;
 use myctx_blobs::test_helpers::local_enc_store_toml_block;
-use myctx_config::Config;
+use myctx_config::{
+    Config, DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
+    DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
+    GenerationConfig, RecipientPolicy, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
+};
 use myctx_keyfiles::AgeRecipient;
-use myctx_types::{GenerationCommitment, StoreId};
+use myctx_types::{GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId};
 use uuid::Uuid;
 
 use super::verify::validate_referenced_store_uris;
+
+pub(super) fn test_s3_store_cfg(
+    endpoint: String,
+    bucket: &str,
+    prefix: &str,
+    store_id: StoreId,
+    commitment: GenerationCommitment,
+    recipient: AgeRecipient,
+) -> Result<S3StoreConfig> {
+    Ok(S3StoreConfig {
+        endpoint: endpoint.parse()?,
+        region: S3Region::try_new("auto")?,
+        bucket: S3Bucket::try_new(bucket)?,
+        prefix: S3Prefix::try_new(prefix)?,
+        path_style: true,
+        allow_insecure_http: true,
+        upload_cutoff_bytes: None,
+        chunks_per_part: None,
+        provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
+        provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
+        sse: S3SseMode::None,
+        request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
+        connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
+        encryption: StoreEncryptionConfig {
+            mode: EncryptionMode::Encrypted,
+            store_id: Some(store_id),
+            recipient_policy: RecipientPolicy::PqRequired,
+            active_gen: Some(1),
+            min_next_gen: Some(2),
+            generations: vec![GenerationConfig { id: 1, commitment }],
+            recipients: vec![recipient],
+        },
+    })
+}
 
 #[test]
 fn validate_referenced_store_uris_rejects_unconfigured_and_malformed_stores() -> Result<()> {

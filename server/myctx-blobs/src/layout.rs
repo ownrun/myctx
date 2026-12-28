@@ -7,14 +7,14 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
 #[cfg(unix)]
-use myctx_config::StoreConfig;
-#[cfg(unix)]
 use myctx_types::StoreName;
 
 #[cfg(unix)]
 use crate::crypto::MAX_GEN_ENVELOPE_BYTES;
 #[cfg(unix)]
 use crate::local_encrypted_store::read_and_validate_marker;
+#[cfg(unix)]
+use crate::options::EncryptionOptions;
 #[cfg(unix)]
 use crate::safe_fs::SafeDir;
 
@@ -54,50 +54,45 @@ pub(crate) fn check_local_encrypted_no_cas_artifacts(root: &Path) -> Result<()> 
     Ok(())
 }
 
-/// Check a local store without changing it, and return what a backup must contain. An S3 store has
-/// no local paths.
+/// Check a local store without changing it, and return what a backup must contain. A plaintext store
+/// has no `encryption`.
 #[cfg(unix)]
-pub fn local_store_backup_paths(name: &StoreName, store: &StoreConfig) -> Result<Vec<PathBuf>> {
-    match store {
-        StoreConfig::LocalPlaintext(local) => {
-            check_local_plaintext_no_encrypted_artifacts(&local.blob_dir)?;
-            SafeDir::open_root(&local.blob_dir, false)?.open_child_dir("sha256", false)?;
-            Ok(vec![local.blob_dir.join("sha256")])
+pub fn local_store_backup_paths(
+    name: &StoreName,
+    blob_dir: &Path,
+    encryption: Option<&EncryptionOptions>,
+) -> Result<Vec<PathBuf>> {
+    let Some(encryption) = encryption else {
+        check_local_plaintext_no_encrypted_artifacts(blob_dir)?;
+        SafeDir::open_root(blob_dir, false)?.open_child_dir("sha256", false)?;
+        return Ok(vec![blob_dir.join("sha256")]);
+    };
+    check_local_encrypted_no_cas_artifacts(blob_dir)?;
+    let root = SafeDir::open_root(blob_dir, false)?;
+    read_and_validate_marker(&root, encryption.store_id, name, false)?;
+    let keys = root.open_child_dir("keys", false)?;
+    root.open_child_dir("blobs", false)?;
+    encryption.generations.iter().try_for_each(|generation| {
+        let file = format!("gen-{}.age", generation.id);
+        let path = keys.path().join(&file);
+        let Some((_, stat)) = keys
+            .open_regular_file_readonly(&file)
+            .with_context(|| format!("failed to open key {}", path.display()))?
+        else {
+            anyhow::bail!("key {} is missing", path.display());
+        };
+        if stat.st_size == 0 {
+            anyhow::bail!("key {} is empty", path.display());
         }
-        StoreConfig::LocalEncrypted(local) => {
-            check_local_encrypted_no_cas_artifacts(&local.blob_dir)?;
-            let root = SafeDir::open_root(&local.blob_dir, false)?;
-            read_and_validate_marker(&root, local.encryption.require_store_id()?, name, false)?;
-            let keys = root.open_child_dir("keys", false)?;
-            root.open_child_dir("blobs", false)?;
-            local
-                .encryption
-                .generations
-                .iter()
-                .try_for_each(|generation| {
-                    let file = format!("gen-{}.age", generation.id);
-                    let path = keys.path().join(&file);
-                    let Some((_, stat)) = keys
-                        .open_regular_file_readonly(&file)
-                        .with_context(|| format!("failed to open key {}", path.display()))?
-                    else {
-                        anyhow::bail!("key {} is missing", path.display());
-                    };
-                    if stat.st_size == 0 {
-                        anyhow::bail!("key {} is empty", path.display());
-                    }
-                    if stat.st_size > MAX_GEN_ENVELOPE_BYTES as i64 {
-                        anyhow::bail!(
-                            "key {} exceeds maximum envelope size of {MAX_GEN_ENVELOPE_BYTES} bytes",
-                            path.display()
-                        );
-                    }
-                    Ok(())
-                })?;
-            Ok([LOCAL_STORE_MARKER_FILE, "keys", "blobs"]
-                .map(|entry| local.blob_dir.join(entry))
-                .to_vec())
+        if stat.st_size > MAX_GEN_ENVELOPE_BYTES as i64 {
+            anyhow::bail!(
+                "key {} exceeds maximum envelope size of {MAX_GEN_ENVELOPE_BYTES} bytes",
+                path.display()
+            );
         }
-        StoreConfig::S3Encrypted(_) => Ok(Vec::new()),
-    }
+        Ok(())
+    })?;
+    Ok([LOCAL_STORE_MARKER_FILE, "keys", "blobs"]
+        .map(|entry| blob_dir.join(entry))
+        .to_vec())
 }

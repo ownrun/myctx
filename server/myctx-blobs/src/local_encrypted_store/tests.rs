@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
-use myctx_config::{FilesConfig, LocalEncryptedConfig, RecipientPolicy};
 use myctx_keyfiles::{AgeRecipient, ParsedIdentities};
 use myctx_types::blob::{BlobError, BlobRef, LCB2_CHUNK_BYTES, lcb2_ciphertext_len};
 use myctx_types::{BlobId, StoreId, StoreName};
@@ -20,6 +19,7 @@ use crate::crypto::{
     encrypt_gen_kek_envelope,
 };
 use crate::encrypted_store::{EnvelopeVersion, KeyEnvelopeBackend, ListedGenerations};
+use crate::options::{LocalEncryptedOptions, RecipientPolicy};
 use crate::safe_fs::create_root_dir_0700_and_sync_parent;
 use crate::test_helpers::{TestLocalEncFixture, TestTempDir};
 
@@ -321,19 +321,17 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
         RecipientPolicy::PqRequired,
     )
     .await?;
-    let files_cfg = FilesConfig::try_default()?;
 
     // Missing root fails closed (serve NEVER auto-initializes)
     let missing_dir = TestTempDir::uncreated("local-enc-does-not-exist");
-    let missing_cfg = LocalEncryptedConfig {
+    let missing_cfg = LocalEncryptedOptions {
         blob_dir: missing_dir.path().to_path_buf(),
-        encryption: fx.config.encryption.clone(),
+        ..fx.options.clone()
     };
     assert!(
         LocalEncryptedBlobStore::open(
             StoreName::try_new("local_enc")?,
             missing_cfg,
-            &files_cfg,
             &fx.identities_raw
         )
         .await
@@ -351,7 +349,7 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
         Ok(path)
     };
     let link = base.join("link");
-    symlink(&fx.config.blob_dir, &link)?;
+    symlink(&fx.options.blob_dir, &link)?;
     let open_to_others = folder("open")?;
     fs::set_permissions(&open_to_others, fs::Permissions::from_mode(0o755))?;
     let plaintext = folder("plaintext")?;
@@ -364,25 +362,21 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
     ]
     .into_iter()
     .try_for_each(|(blob_dir, reason)| {
-        let config = LocalEncryptedConfig {
-            blob_dir,
-            encryption: fx.config.encryption.clone(),
-        };
-        let error = LocalEncryptedDirs::open(&StoreName::try_new("local_enc")?, &config)
-            .err()
-            .with_context(|| format!("expected an error with {reason}"))?;
+        let error =
+            LocalEncryptedDirs::open(&StoreName::try_new("local_enc")?, &blob_dir, fx.store_id)
+                .err()
+                .with_context(|| format!("expected an error with {reason}"))?;
         assert!(format!("{error:#}").contains(reason), "{error:#}");
         anyhow::Ok(())
     })?;
 
     // Mismatched store_id fails closed
-    let mut bad_id_cfg = fx.config.clone();
-    bad_id_cfg.encryption.store_id = Some(StoreId::now_v7());
+    let mut bad_id_cfg = fx.options.clone();
+    bad_id_cfg.encryption.store_id = StoreId::now_v7();
     assert!(
         LocalEncryptedBlobStore::open(
             StoreName::try_new("local_enc")?,
             bad_id_cfg,
-            &files_cfg,
             &fx.identities_raw
         )
         .await
@@ -391,10 +385,9 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
 
     // Renamed store_name: GcStore FAILS CLOSED, while runtime opener succeeds with warning
     let renamed = StoreName::try_new("renamed_store")?;
-    assert!(LocalEncryptedGcStore::open(renamed.clone(), fx.config.clone()).is_err());
+    assert!(LocalEncryptedGcStore::open(renamed.clone(), &fx.root, fx.store_id).is_err());
     let opened_renamed =
-        LocalEncryptedBlobStore::open(renamed, fx.config.clone(), &files_cfg, &fx.identities_raw)
-            .await?;
+        LocalEncryptedBlobStore::open(renamed, fx.options.clone(), &fx.identities_raw).await?;
     assert_eq!(opened_renamed.marker().store_id, fx.store_id);
 
     // Presence of sha256 (even dangling symlink) fails closed before mutation
@@ -448,7 +441,7 @@ async fn gc_store_sorted_pagination_and_tmp_orphan_sweep() -> Result<()> {
     )?;
 
     // Open identity-free GcStore and paginate with page size 2
-    let gc_store = LocalEncryptedGcStore::open(fx.store_name.clone(), fx.config.clone())?;
+    let gc_store = LocalEncryptedGcStore::open(fx.store_name.clone(), &fx.root, fx.store_id)?;
     let mut cursor: Option<String> = None;
     let mut seen_keys = Vec::new();
     loop {
@@ -638,15 +631,10 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     }
 
     // 4. LegacyReadOnly policy rejects puts
-    let mut ro_cfg = fx.config.clone();
+    let mut ro_cfg = fx.options.clone();
     ro_cfg.encryption.recipient_policy = RecipientPolicy::LegacyReadOnly;
-    let ro_store = LocalEncryptedBlobStore::open(
-        fx.store_name.clone(),
-        ro_cfg,
-        &FilesConfig::try_default()?,
-        &fx.identities_raw,
-    )
-    .await?;
+    let ro_store =
+        LocalEncryptedBlobStore::open(fx.store_name.clone(), ro_cfg, &fx.identities_raw).await?;
     let ro_err = ro_store
         .put(Box::pin(Cursor::new(b"nope".to_vec())), 1024)
         .await

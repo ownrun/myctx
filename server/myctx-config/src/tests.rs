@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use myctx_types::blob::{LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES};
-use myctx_types::{AuthScope, BlobId, StoreId, StoreName};
+use myctx_types::{AuthScope, StoreId, StoreName};
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 
@@ -940,13 +940,6 @@ blob_dir = "/var/lib/myctx/blobs"
     assert_eq!(myb2.provider_max_chunks_per_part(), 5114);
     assert_eq!(myb2.effective_upload_cutoff_bytes(&cfg.files), 8_388_608);
     assert_eq!(myb2.effective_chunks_per_part(&cfg.files), 16);
-    assert_eq!(myb2.gen_key_object_key(1), "prod/keys/gen-1.age");
-
-    let bid = BlobId::parse("01950a1b-0000-7000-8000-00000000abef")?;
-    assert_eq!(
-        myb2.blob_object_key(bid),
-        "prod/blobs/ab/ef/01950a1b-0000-7000-8000-00000000abef"
-    );
 
     // AWS 5 GiB part cap -> 5119 chunks/part
     let mut aws = myb2.clone();
@@ -2194,6 +2187,44 @@ fn secret_resolution_single_s3_fallback_preserved_with_local_encrypted_and_cli_l
     )?;
     assert!(local_cli_no_id.identities.is_none());
     assert!(local_cli_no_id.identities_path.is_none());
+    assert!(
+        Config::from_toml_for_encrypted_cli_with_env(
+            &strict_toml,
+            &local_enc,
+            true,
+            lookup,
+            deny_read,
+        )
+        .is_err(),
+        "a missing identity file must fail when a command needs the identities"
+    );
+
+    // Only the shared identity file is set, and it is missing
+    let shared_only =
+        |k: &str| (k == "MYCTX_BLOBS_IDENTITIES_FILE").then(|| "/sec/missing_id".to_string());
+    let reads = std::cell::Cell::new(0);
+    let load_shared_only = |load_identities| {
+        Config::from_toml_for_encrypted_cli_with_env(
+            &strict_toml,
+            &local_enc,
+            load_identities,
+            shared_only,
+            |path| {
+                reads.set(reads.get() + 1);
+                read_f(path)
+            },
+        )
+    };
+    assert!(load_shared_only(false)?.identities.is_none());
+    assert_eq!(
+        reads.get(),
+        0,
+        "no command reads keys that it does not need"
+    );
+    let err = load_shared_only(true)
+        .err()
+        .context("a missing shared identity file must fail")?;
+    assert!(format!("{err:#}").contains("/sec/missing_id"), "{err:#}");
 
     // Unified strict CLI loader for S3Encrypted (single-S3 fallback still works!)
     let s3_cli =
