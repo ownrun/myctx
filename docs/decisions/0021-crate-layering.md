@@ -30,7 +30,7 @@ flowchart TB
     accDescr: Seven layers. The myctx program starts either the server or the owner commands. The server and the owner commands are separate. The server uses the routes and MCP, which use the six services. The services use the database layer. Engines know neither the database nor the settings. Shared values are at the bottom. The web app runs in the browser. It calls the routes over HTTP and shares only the types of layer 0 with the server.
 
     subgraph BR["In the browser: the web app"]
-        WEB["myctx-console"] --> MD["myctx-console-text"]
+        WEB["myctx-console"] --> MD["myctx-markdown"]
     end
     subgraph P6["6 Program"]
         CLI["myctx"]
@@ -99,9 +99,8 @@ flowchart TB
 
 A crate may only use layers below its own. In the same layer it may only follow the arrows, also over
 several steps. The arrows between layers show the main path.
-The web app is a program of its own. It shares only layer 0 with the
-server and talks to the server over HTTP. The
-server contains its finished files and sends them to the browser.
+The web app is a program of its own. It shares only layer 0 with the server
+and talks to it over HTTP. The server contains its finished files and sends them to the browser.
 
 ### 2.2 One question for each crate
 
@@ -130,7 +129,7 @@ server contains its finished files and sends them to the browser.
 | `myctx-caller` | Who asks, and why was it refused? | The database, HTTP, MCP | The caller and the errors in `myctx-core` |
 | `myctx-types` | Which values do the browser and the server share? | Everything else | `myctx-types`, without storage, embeddings and protocols |
 | `myctx-console-api` | What do the console and the server send each other? | How either works | `myctx-wire` |
-| `myctx-console-text` | How is a text shown and compared? | The browser | `myctx-text` |
+| `myctx-markdown` | What of a Markdown text is safe to show? | The browser | Markdown in `myctx-text` |
 | `myctx-console` | What does a person see? | The server | `myctx-web` |
 
 `myctx` itself only reads the command line and calls `myctx-server` or `myctx-admin`.
@@ -164,7 +163,7 @@ Each promise needs only the crates in the last column, not the whole code.
 | A file link does only what it was made for | All that works with a file link, also without sign-in, is in one crate | `myctx-transfers` |
 | A web address or a tool cannot use a key | Only services get the opened keys | `myctx-sealing`, `myctx-db` |
 | A plugin sees neither our records nor the login of another plugin | It has no way to the database. It gets one login for one call | The crate of that plugin |
-| Text from others cannot run code in the console | One crate decides what of it is shown | `myctx-console-text` |
+| Text from others cannot run code in the console | One crate turns it into plain parts and drops unsafe links. The console never inserts HTML | `myctx-markdown` |
 | Reading a strange email cannot load anything from the network | The parser has neither network nor database | `myctx-email` |
 | No crate sees the secrets of another one | Each gets only its own options | `myctx-config`, `myctx-server` |
 
@@ -367,6 +366,9 @@ way, on 2026-12-28:
   `myctx-search`. It also encrypts large uploads itself and calls S3. That goes to `myctx-blobs`.
 - **`myctx-core` knows many topics.** People go to `myctx-auth`, quotas and the signal that a record
   changed to `myctx-records`.
+- **`myctx-text` does three jobs.** Markdown stays a crate, because it reads text from others.
+  Comparing two versions moves into `myctx-console`. Reading sender and date out of an imported
+  email [goes away](#28-the-text-belongs-to-the-person).
 - **Lists are in two places.** The list of documents uses the search, the list of files does not.
   Both go to `myctx-search`.
 - **The owner commands know the inside of the file store**, such as its key files. They should
@@ -417,7 +419,7 @@ Each step ends with a working release. A crate gets its new name when its conten
    owner of a topic instead of its tables. The new names
    of the plugins come here, with a migration for the tables.
 7. **Surfaces:** transactions and keys leave `myctx-http` and `myctx-mcp`, `myctx-http` becomes
-   `myctx-routes`, and `myctx-web` becomes `myctx-console`. Their modules and the pages of the
+   `myctx-routes`, `myctx-web` becomes `myctx-console`, and `myctx-text` becomes `myctx-markdown`. Their modules and the pages of the
    console get the names of the topics. Endpoints are defined once in `myctx-console-api`.
 8. **`myctx-server`** and the options for each crate.
 
