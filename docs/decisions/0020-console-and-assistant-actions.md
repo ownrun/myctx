@@ -15,35 +15,35 @@ assistant could make somebody an owner without a question, although nobody can u
 
 1. **One API.** The console uses it over the web, assistants over MCP. The same change has the same name and inputs in both.
    Only what one of them needs alone is different, and the tables say so.
-2. **An assistant can do almost everything that the console can.** Most of it happens at once.
-3. **It needs a click of the person** before it shows something sensitive to more people, gives somebody lasting power, gives up what belongs to the person,
-   gets more rights, or changes the limits of another assistant. People stop reading questions that come often, so nothing else asks.
-4. **Deleting, passwords, answering requests and the account stay with the person.**
+2. **An assistant can start everything that the console can do.** Nothing is refused only because it comes from an assistant. Most of it happens at once.
+3. **What matters does not happen silently.** The tool then changes nothing and returns a link to the console:
+   - **click:** the page shows this one change, and the person allows or denies it. This is for showing something sensitive to more people, giving somebody
+     lasting power, giving up what belongs to the person, more rights for an assistant, changing the limits of another one, and moving something to the trash.
+   - **link:** the person does the step there. This is for passwords and sign-ins, for deleting something for good, for managing assistants, and for what the
+     assistant may not see.
+4. **Nothing else asks**, because people stop reading questions that come often.
 5. **The person can see [what their assistants did](#actions-list).**
 
 ```mermaid
 flowchart LR
-    accTitle: What the console and an assistant can do
-    accDescr: In the middle is what both can do. Some of it an assistant does at once, and for some it needs the person. Only the console can delete, use the trash, answer requests, change the account, rename or forget assistants, show logs and sign-ins, and change or delete plugins. Only an assistant can write a new document, change search aliases or the document key, and ask for an approval.
-    C(["Console<br/>web API"])
-    A(["Assistant<br/>MCP"])
-    C --- P["<b>Only the console</b><br/>Delete, and use the trash<br/>Answer requests<br/>Change the account<br/>Rename or forget assistants<br/>See logs and sign-ins<br/>Change and delete plugins"]
-    C --- B["<b>Both, and an assistant<br/>needs no click</b><br/>Find records<br/>Read, edit and share<br/>what is ordinary<br/>Archive, make sensitive"]
-    C --- K["<b>Both, but an assistant<br/>needs the person</b><br/>Read, edit or share<br/>what is sensitive<br/>Make it ordinary<br/>Make somebody an owner<br/>Leave a record or circle<br/>Connect or turn on mail<br/>Get more rights"]
-    B --- A
-    K --- A
-    M["<b>Only an assistant, for now</b><br/>Write a new document<br/>Change search aliases<br/>or the document key<br/>Ask for an approval"] --- A
+    accTitle: What happens when an assistant calls a tool
+    accDescr: When an assistant calls a tool, there are three outcomes. Finding records, reading, editing and sharing what is ordinary, archiving and making something sensitive happen at once. For what is sensitive, new owners, leaving, deleting and more rights, the tool returns a link and the person allows it in the console. For passwords, plugins, the trash, logs, assistants and the account, the tool returns a link and the person does it in the console.
+    A(["Assistant<br/>calls a tool"])
+    A --> B["<b>It happens at once</b><br/>Find records<br/>Read, edit and share<br/>what is ordinary<br/>Archive, make sensitive"]
+    A -- "returns a link" --> K["<b>The person allows it</b><br/>Read, edit or share<br/>what is sensitive<br/>Make somebody an owner<br/>Leave, or delete<br/>Get more rights"]
+    A -- "returns a link" --> L["<b>The person does it</b><br/>Enter a password<br/>Restore from the trash<br/>Delete for good<br/>Manage assistants<br/>See logs and sign-ins<br/>Change the account"]
+    K --> C(["Console"])
+    L --> C
     classDef now fill:#dcfce7,stroke:#15803d,color:#111827
     classDef person fill:#fef3c7,stroke:#b45309,color:#111827
-    classDef never fill:#fee2e2,stroke:#b91c1c,color:#111827
-    classDef only fill:#dbeafe,stroke:#1d4ed8,color:#111827
+    classDef link fill:#dbeafe,stroke:#1d4ed8,color:#111827
     class B now
     class K person
-    class P never
-    class M only
+    class L link
 ```
 
-The picture shows the usual cases. The tables have all of them.
+The picture shows the usual cases. The tables have all of them. The console does not have everything yet: only an assistant can write a new document, or change
+the search aliases or the `external_key` of one.
 
 **Sensitive** is about assistants: they find such a record by its title, but do not read it without the person. Which people can read it depends only on sharing.
 The server encrypts its text. Every other record is **ordinary**.
@@ -61,9 +61,8 @@ Each row is one action. On the left is the console with its web call, on the rig
 | yes | It happens at once |
 | asks | The console shows what will happen and asks first |
 | **approval** | The person lets the assistant read or edit the named records for a time that they choose |
-| **click** | The person sees what this one request would change, and allows it. [How it works](#one-click) |
-| **link** | The assistant only gives a link to the console, and learns nothing about what is there. The person does it there |
-| no | Not possible, and the assistant cannot ask for it |
+| **click** | The tool returns a link. The page shows what this one request would change, and the person allows it. [How it works](#one-click) |
+| **link** | The tool returns a link to the right page of the console. The person does it there, and the assistant learns nothing about what is there |
 | - | This case does not exist, or there is no call for it |
 
 Web paths start with `/api`. Reading is `GET` and everything else `POST`, unless the table says something else. Open "Inputs" for the details of the calls. `?`
@@ -104,9 +103,10 @@ For everybody who can read the record.
 - An assistant can name a document by `space` and `external_key` instead of `id`.
 - Without an approval, the answer has `needs_approval: true`, but not the text, the search aliases or the number of the version. For a file, its type, size, checksum
   and address are missing too.
-- `orient` also returns the limits of the assistant with its selection and "Use plugins", the names of archived circles, recent and expiring documents, plugins, and
-  links to the pages of the console. It names the first people to share with, those from the circles of the person before others, and
-  `people_truncated: true` says that there are more. Sharing also takes a name that is not in the list.
+- `orient` also returns the limits of the assistant with its selection and "Use plugins", the names of archived circles, recent and expiring documents, plugins,
+  and a link to each page of the console that a **link** in these tables needs, such as the trash, the logs, the assistants and the account. It names the first
+  people to share with, those from the circles of the person before others, and `people_truncated: true` says that there are more. Sharing also takes a name
+  that is not in the list.
 - The web overview also returns the prefixes, without `space` those of all spaces. F5 also returns related documents in the console.
 
 </details>
@@ -117,7 +117,7 @@ For everybody who can `write` the record, or in the space for something new.
 
 | | Action | Web call | Console | MCP tool | Assistant: ordinary | Assistant: sensitive |
 | --- | --- | --- | --- | --- | --- | --- |
-| W1 | Write a new document | - | no | `save_record` | yes | yes |
+| W1 | Write a new document | - | not yet | `save_record` | yes | yes |
 | W2 | Change the text or the details | `/records/save` | yes, but not the search aliases or `external_key` | `save_record` | yes | **approval** |
 | W3 | Upload a file, alone or on a document (1) | `/files` | asks | `upload_file`, `create_upload_link` | yes | yes. **approval** if the document is sensitive |
 | W4 | Replace a file | `/files` | asks | `upload_file`, `create_upload_link` | yes | **approval** |
@@ -204,9 +204,9 @@ For owners of the record.
 | P2 | Make ordinary | `/records/mark_ordinary` | asks | `manage_record: mark_ordinary` | - | **click** |
 | P3 | Archive | `/records/archive` | asks (1) | `manage_record: archive` | yes | yes |
 | P4 | Restore from the archive | `/records/restore` | asks (1) | `manage_record: restore` | yes. **click** if an approval starts again (2) | yes. **click** if an approval starts again (2), or somebody new can open it (3) |
-| P5 | Delete a record or an earlier version | `/records/delete` | asks | - | no | no |
-| P6 | See the trash, or restore from it | `/trash`, `/trash/restore` | yes. asks if somebody new can open something sensitive (3) | - | no | no |
-| P7 | Delete for good now | `/trash/delete_now` | asks | - | no | no |
+| P5 | Delete a record or an earlier version | `/records/delete` | asks | `manage_record: delete` | **click** | **click** |
+| P6 | See the trash, or restore from it | `/trash`, `/trash/restore` | yes. asks if somebody new can open something sensitive (3) | `orient` | **link** | **link** |
+| P7 | Delete for good now | `/trash/delete_now` | asks | `orient` | **link** | **link** |
 
 1. Not for a file, except where a click is needed for P4.
 2. An approval that this person gave to one of their assistants. Approvals of other people start again too, but nobody is asked: each person decides for their own
@@ -225,6 +225,8 @@ For owners of the record.
 | P7 | `id`, `version_id?`, `purge_at` |
 
 - P2 and P5 need `expected_revisions` for every ID in the web API.
+- P5 does not delete the files on a document. The page and `files_left_out` name them, and they can be named in the same call.
+- If the server is set to keep deleted records for 0 days, P5 is final. Then it is a **link** to the record.
 - P5 with `version` takes one ID, and only that earlier version goes to the trash. The answer has `purge_at`: until then an owner can restore it.
 - For P7, `purge_at` is the date that the trash showed. The call fails if somebody restored the record and deleted it again since.
 
@@ -299,13 +301,13 @@ flowchart LR
 | M2 | Search and browse | `POST /plugins/search` | yes | `search_plugin_items` | yes |
 | M3 | Look at one item without saving it | `POST /plugins/preview` | yes | `get_plugin_item` | yes |
 | M4 | Import | `/plugins/import` | yes | `import_plugin_items` | yes |
-| M5 | Connect a plugin, or change its login | `/plugins/open_draft`, `/plugins/save` | yes | `manage_plugin: setup_link` | **link**. The person enters the password there. It works once |
+| M5 | Connect a plugin, or change its login | `/plugins/open_draft`, `/plugins/save` | yes | `manage_plugin: setup_link` | **link**. The person enters the password there. It works once. If the assistant filled in the server, the page says so |
 | M6 | Change the name, or turn it or its automatic sync on or off | `/plugins/update` | yes | `manage_plugin: update` | yes. **link** of M5 to turn something on, and the password stays |
-| M7 | Change the server, folders or rules | `/plugins/save` | yes, with the password again for another server | - | no |
+| M7 | Change the server, folders or rules | `/plugins/save` | yes, with the password again for another server | `manage_plugin: setup_link` | **link** of M5. The assistant cannot fill in another server |
 | M8 | Test the connection | `/plugins/test` | yes | `manage_plugin: test` | yes |
 | M9 | Sync now | `/plugins/sync` | yes | `manage_plugin: sync` | yes, if it syncs by itself |
 | M10 | Hide items, or show them again | `/plugins/dismiss`, `/plugins/undismiss` | yes | `manage_plugin: dismiss`, `undismiss` | yes |
-| M11 | Delete a plugin | `/plugins/delete` | asks | - | no |
+| M11 | Delete a plugin | `/plugins/delete` | asks | `orient` | **link** |
 
 - **"Use plugins" is off at first for each assistant**, because mail holds login codes, and anybody can send one. The assistant asks with A4, and one click
   turns it on for all plugins of the person, also later ones. It is always off for an assistant with a [selection](#limited) and for an app that cannot be
@@ -323,8 +325,8 @@ flowchart LR
 | M3 | `item`, `max_text_chars?` |
 | M4 | `items`, `space?`, `prefix?`, `title?`, `tags?`, `save_files?`, `attachment_indices?`, `link_to_id?`, `link_relation?`, `link_note?` |
 | M5 | MCP: `kind?`, `name?`, `host_or_url?`, `username?`, `sync_mode?`, `enabled?`. For a new login, or to turn the plugin or its sync on: `plugin_id`, without `kind` and `host_or_url` |
-| M6 | `plugin_id`, `name?`, `sync_mode?`, `enabled?`. Over MCP the last two only turn it off |
-| M7 | `plugin_id?`, all settings |
+| M6 | `plugin_id`, `name?`, `sync_mode?`, `enabled?`. Over MCP, turning something on changes nothing and returns the link of M5 |
+| M7 | Web: `plugin_id?`, all settings. MCP: `plugin_id` |
 | M8, M9, M11 | `plugin_id` |
 | M10 | `items` |
 
@@ -346,15 +348,15 @@ For the person's own assistants. Only A6 also shows other people and their assis
 | | Action | Web call | Console | MCP tool | Assistant |
 | --- | --- | --- | --- | --- | --- |
 | A1 | Ask to read or edit certain records | - | - | `create_approval_link` | **approval** |
-| A2 | See and answer what assistants ask | `/requests`, `/requests/{id}`, `/requests/answer` | yes | - | no |
+| A2 | See and answer what assistants ask | `/requests`, `/requests/{id}`, `/requests/answer` | yes | `orient` | **link** |
 | A3 | See assistants, their limits and approvals | `/assistants`, `/assistants/{id}/records`, `/assistants/{id}/approvals`, `/records/{id}/assistants` | yes | `orient` | **link** |
 | A4 | Change what an assistant may do | `/assistants/set_access` | yes | `manage_assistant: set_access` | yes to limit itself more. Else **click** |
 | A5 | End approvals | `/assistants/end_approvals` | yes | `manage_assistant: end_approvals` | yes for its own. Else **click** |
 | A6 | See who opened something sensitive that the person owns | `/records/{id}/reads` | yes | `get_record` | **link** |
-| A7 | Let it ask again after a denial | `/assistants/allow_asking` | yes | - | no |
-| A8 | Rename an assistant | `/assistants/rename` | yes | - | no |
-| A9 | Forget an assistant (1) | `/assistants/forget` | asks | - | no |
-| A10 | Limit new assistants | `/assistants/set_default` | yes | - | no |
+| A7 | Let it ask again after a denial | `/assistants/allow_asking` | yes | `orient` | **link** |
+| A8 | Rename an assistant | `/assistants/rename` | yes | `orient` | **link** |
+| A9 | Forget an assistant (1) | `/assistants/forget` | asks | `orient` | **link** |
+| A10 | Limit new assistants | `/assistants/set_default` | yes | `orient` | **link** |
 | A11 | See [what assistants did](#actions-list) | `/assistants/actions` | yes | `orient` | **link** |
 
 1. Only one that is not connected any more and has no limits, open requests, approvals or denials.
@@ -373,7 +375,7 @@ first one. Adding one needs a click, also if it can reach it already. Otherwise 
 | A4 | `document_level?`, `file_level?`, `use_plugins?`, `selected_only?`, `circles?`, `record_ids?`. Web: `assistant`, `expected_revision`. MCP: `assistant_name?` |
 | A5 | `record_id?`. Web: `assistant`. MCP: `assistant_name?` |
 | A6 | `id` |
-| A7 | `assistant`, `record_id?` |
+| A7 | `assistant`, `record_id?`, `request_id?` |
 | A8 | `assistant`, `name` |
 | A9 | `assistant` |
 | A10 | `selected_only` |
@@ -385,7 +387,8 @@ first one. Adding one needs a click, also if it can reach it already. Otherwise 
 - **A4:** what is left out stays. `circles` or `record_ids` limits the assistant to a selection and replaces the old list. An empty list means none, not all. Only
   `selected_only: false` ends the limit. An assistant does not see the selection of another one, so there it can only set a new one.
 - `GET /assistants` also returns the setting of A10, and which assistants can be forgotten.
-- For A5 without `record_id`, all approvals of that assistant end. For A7 without it, all denials end, also those for circles.
+- For A5 without `record_id`, all approvals of that assistant end. For A7, `request_id` ends only that denial, and the link in `REQUEST_DENIED` uses it. Without
+  both, all denials end, also those for circles.
 
 </details>
 
@@ -394,12 +397,12 @@ first one. Adding one needs a click, also if it can reach it already. Otherwise 
 | | Action | Web call | Console | MCP tool | Assistant |
 | --- | --- | --- | --- | --- | --- |
 | U1 | See the latest sign-ins and events | `/account` | yes | `orient` | **link** |
-| U2 | See the account, sessions and linked sign-ins | `/account`, `/me` | yes | - | no |
-| U3 | Sign out here | `/account/sign_out` | yes | - | no |
+| U2 | See the account, sessions and linked sign-ins | `/account`, `/me` | yes | `orient` | **link** |
+| U3 | Sign out here | `/account/sign_out` | yes | `orient` | **link** |
 | U4 | Sign out one session | `/account/sign_out_session` | asks | `orient` | **link** |
 | U5 | Sign out everywhere (1) | `/account/sign_out_everywhere` | asks (2) | `orient` | **link** |
-| U6 | Link another sign-in | `/account/link_sign_in` | yes (2) | - | no |
-| U7 | Remove a linked sign-in | `/account/remove_sign_in` | asks (2) | - | no |
+| U6 | Link another sign-in | `/account/link_sign_in` | yes (2) | `orient` | **link** |
+| U7 | Remove a linked sign-in | `/account/remove_sign_in` | asks (2) | `orient` | **link** |
 
 1. This also ends the access of all assistants until they connect again, and upload and download links.
 2. With a new sign-in if the last one is not recent.
@@ -416,6 +419,7 @@ U4 and U7 take `id`, U6 takes `provider_id`. `GET /auth/providers` serves the si
    ownership for a circle that exists, giving up ownership, leaving, and taking a record out of a place where the person cannot put it back.
 3. **More rights for an assistant, or changing the limits or approvals of another one.** An assistant that was tricked could otherwise switch off the others.
    Restoring a record counts too if an approval of the person starts to work again.
+4. **Deleting**, also into the trash. The owners can restore a record from there, but only until its days are over, and everybody else loses it at once.
 
 ### 3.2 What needs no click, although it matters
 
@@ -440,8 +444,11 @@ This holds except where 3.1 asks for a click. The person sees all of it afterwar
 - **A lower level:** with Find, reading and editing something ordinary needs an approval too. With Read, only editing does. Going back to an earlier version
   counts as editing. Every other change of a record or circle is refused. It can still ask for a higher level.
 - **A selection of records and circles:** it can still read, edit, link, archive and restore these, and add a new file to a document in it. It cannot write new
-  documents, share, move, change circles or use plugins. It can ask for a click only for P2, P4 and W7 with its records, and for more rights for itself.
-- **An app that cannot be identified** cannot use A4, A5 or plugins, and cannot ask to make a record ordinary.
+  documents, share, move, change circles or use plugins. It can ask for a click only for P2, P4, P5 and W7 with its records, and for A4 and A5.
+- **An app that cannot be identified** cannot use plugins. For P2, A4 and A5 it gets a **link** to the page instead of a click.
+
+The level and the selection are a choice of the person, so a call beyond them is refused. The assistant can ask for more rights with A4. The links of `orient`
+work for every assistant, because they only open a page.
 
 <a name="one-click"></a>
 
@@ -467,9 +474,11 @@ sequenceDiagram
 
 - **The page** says who asks, why in the words of the assistant, what would change for whom, and if the person cannot take it back. For a circle the person allows
   everything in it, now and later, and the page says so.
+- **For deleting**, the page also links to the record or the earlier version, and says when an assistant last changed it. An assistant could have given it
+  another title before.
 - **The server makes the change itself**, with the rights of the person. The assistant does not get the right, except with A4. If the change would not do
-  exactly what the page showed, nothing happens, and the page has to be loaded again. W7 cannot be allowed any more if the record changed since the assistant
-  asked.
+  exactly what the page showed, nothing happens, and the page has to be loaded again. P5 and W7 cannot be allowed any more if the record changed since the
+  assistant asked.
 - **What cannot work is refused at once**, and the person gets no question.
 - **A call with `request_id` only returns the result.** It never changes anything, so it can be repeated safely.
 - **Making a record ordinary is only checked and not tried**, because PostgreSQL may not get a readable text for a look, not even in a transaction that is undone.
@@ -481,7 +490,7 @@ sequenceDiagram
 | What does the assistant need to ask? | The level and scopes of the action itself. An approval does not replace them. For A4 and A5 only `context:read` or `vault:read`, at any level |
 | Which call is the same request? | While it waits, the same action with the same values. `reason` and the order of a list do not matter |
 | How long does it stay open? | One day, or until the assistant is limited more. Turning "Use plugins" off counts too |
-| How many can be open? | 5 for each assistant |
+| How many can be open? | 5 for each assistant. After 5 denials in one day it cannot ask for any click for a day, or until the person allows it (A7) |
 | Who can get the result? | Only the assistant that asked, for one day after the answer, also after its limits changed. For everybody else and after that day, `request_id` is not found |
 | What if it repeats the call without `request_id`? | That is a new call. What is already so mostly stays, and what the person undid needs a new click if it still needs one |
 | When can it ask again after a denial? | After one day, or when the person allows it (A7). A denial counts for any change that needs a click and names one of these records, or changes the same circle. Sharing with a circle counts only for the records. For A4 and A5, for every request of the same kind |
@@ -542,14 +551,14 @@ the next save fails with `VERSION_CONFLICT`.
 A new page of the console (A11) lists what the person's assistants changed, the latest first. Each entry is one call: when, which assistant, what it did to which
 record, circle or person, why in its own words, what followed, and if the person allowed it with a click.
 
-- **Undo:** each entry links to its records or circle. If one call archived several records, the entry has **Restore all**.
+- **Undo:** each entry links to its records or circle, or to the trash if they were deleted. If one call archived several records, the entry has **Restore all**.
 - **A filter** (`access_only`) shows only who can open what: sharing, moving, circles, new records in a circle, restoring, and making something sensitive or
   ordinary.
 - Only the person sees the list, only in the console, and only for their own assistants. What came through an upload link of an assistant counts too. What the
   assistant of somebody else changed in a shared record is not here. The history of the record shows its new versions, with the person and the app.
 - **Not in the list:** what an assistant read (A6 shows that for something sensitive). Changes of search aliases, of an `external_key` and of plugins, and what
-  a sync brought in. Changed limits, ended approvals and requests, which are in U1. Records that were removed for good, and everything from before this is
-  built.
+  a sync brought in. Changed limits, ended approvals and requests, which are in U1. Records that were removed for good, and everything
+  from before this is built.
 
 <details>
 <summary><b>The answer of the call, and what has to be built</b></summary>
@@ -577,7 +586,7 @@ record, circle or person, why in its own words, what followed, and if the person
 | --- | --- |
 | `assistant` | Which one did it. One that the person has forgotten has no name |
 | `action` | The name of the action in MCP. A new record or file is `create`, an edit is `update` |
-| `records`, `circle`, `member` | What and whom it was about. `title` is `null` if the person cannot find the record any more |
+| `records`, `circle`, `member` | What and whom it was about. `title` is `null` if the person can neither find the record nor see it in the trash |
 | `other`, `relation` | For a link: the second record and the kind of link |
 | `from`, `to` | The role or space before and after. For several records only `to`. For `create`, `to` is the space |
 | `changed` | For `update`, the names of the changed fields. Never a text |
@@ -635,7 +644,7 @@ The schemas that the server sends with its tools are the reference for the input
 | `records` | Each record with its new `revision`. It has none if the person lost access |
 | `effects` | Sentences for the person: who can do more or less now, and what followed, such as a new space or records that left a circle. Only if access changed. The words can change at any time, so a program uses the other fields |
 | `kept` | For `share`: records where they already have a higher role |
-| `files_left_out` | Attached files that were not named, but that the same change would affect. After `share` those that they cannot open yet, after `unshare` those that they still can. `cannot_change: true` if the person may not change it, or if the other one keeps access as an owner or through a circle |
+| `files_left_out` | Attached files that were not named, but that the same change would affect. After `share` those that they cannot open yet, after `unshare` those that they still can, and after `delete` those that stay. `cannot_change: true` if the person may not change it, or if the other one keeps access as an owner or through a circle |
 
 </details>
 
@@ -649,10 +658,10 @@ change.
 | --- | --- |
 | `APPROVAL_REQUIRED` | It asks with `create_approval_link`. `get_record` and searches do not fail, they answer with `needs_approval: true` |
 | `PERSON_REQUIRED`, new | It shows `approval_url`, and repeats the call with `request_id` after the person says that they answered. It does not poll. If the person did not answer before `ends_at`, it has to ask again |
-| `REQUEST_DENIED`, new | It stops and does not ask again before `ends_at`, unless the person says that they allowed it (A7) |
+| `REQUEST_DENIED`, new | It stops and does not ask again before `ends_at`, unless the person says that they allowed it (A7). `details` has the link for that |
 | `PLUGINS_OFF`, new | "Use plugins" is off, and the assistant may ask for it with `manage_assistant: set_access` and `use_plugins: true`. The message says so |
-| `TOO_MANY_REQUESTS`, new | It asks the person to answer the open requests first |
-| `WRITE_ACCESS_DENIED` | It stops. The level is too low, the person has no right to it, its [selection](#limited) does not allow it, or nobody can be asked for this call |
+| `TOO_MANY_REQUESTS`, new | It asks the person to answer the open requests first. `details` has the link to them |
+| `WRITE_ACCESS_DENIED` | It stops. The level is too low, the person has no right to it, or its [selection](#limited) does not allow it |
 
 The codes that exist already stay, such as `INSUFFICIENT_SCOPE`, `VERSION_CONFLICT` and `NOT_FOUND`.
 
@@ -665,7 +674,7 @@ The codes that exist already stay, such as `INSUFFICIENT_SCOPE`, `VERSION_CONFLI
 
 | Tool | Scopes |
 | --- | --- |
-| `orient` | `context:read` |
+| `orient` | `context:read` or `vault:read` (1) |
 | `search_records`, `get_record` | `context:read` or `vault:read` (1) |
 | `save_record`, `manage_record` | `context:write`. For a file `vault:write` |
 | `manage_record_access` | `sharing:write`, and as for `save_record` |
@@ -679,7 +688,7 @@ The codes that exist already stay, such as `INSUFFICIENT_SCOPE`, `VERSION_CONFLI
 | `manage_plugin` | `context:write` (2). For M9 also `vault:write` if the plugin saves attachments |
 
 1. With only `vault:read` they work only on files. `document_id` and `shared_with` are refused, and `get_record` leaves out who has access, links and circles
-   instead of showing them empty. With only `context:read`, a file has no contents.
+   instead of showing them empty. `orient` then returns only the limits of the assistant and the links. With only `context:read`, a file has no contents.
 2. And "Use plugins" is on for this assistant, also for the plugins in `orient`. The database checks it.
 
 A write scope also needs its read scope, and `sharing:write` needs `context:read`.
@@ -740,7 +749,7 @@ version and runs `myctx db migrate`, as always.
 | `manage_source` | `manage_plugin` |
 | `manage_circle`: `invite`, `remove`, `list` | `add_member`, `remove_member`, and `orient` |
 
-`manage_assistant` is new.
+New are `manage_assistant`, `test` in `manage_plugin`, and `mark_sensitive`, `mark_ordinary`, `restore_version` and `delete` in `manage_record`.
 
 | MCP input before | After |
 | --- | --- |
@@ -805,11 +814,13 @@ These keep their names:
 - With an approval to edit, it can save the text of an earlier version as the new one. That has the same result as W7, without the click.
 - An assistant that was tricked can share something ordinary with a person who has an account on the server, archive records, take away access, or make many records
   sensitive. The person can change most of that back, but gets no message. They have to open [the list](#actions-list).
-- It can also send the person a link. The page shows what would really happen, but cannot know whether the person wanted it.
+- It can also send the person a link. The page shows what would really happen, but cannot know whether the person wanted it. A link can also lead to a copy of
+  the console: check the address before you sign in or enter a password. Open requests are in the console too (A2).
 - Over MCP only the calls that need `expected_revision` notice that a record changed since the assistant read it. Sharing and moving do not.
 - When a record becomes ordinary, the assistants of everybody who has access can read it without asking, if their level allows reading, with the earlier
   versions that this person can see.
-- Whoever has an open console session can allow a request, as they can make the same change there.
+- Whoever has an open console session can allow a request, as they can make the same change there. That includes an assistant that controls the browser of the
+  person.
 
 **What can be a nuisance**
 
@@ -817,8 +828,7 @@ These keep their names:
 - Without the `request_id`, or after a day, the assistant has to look at the record to learn what happened.
 - Apps that cannot be identified share their requests and denials.
 
-**Left out for now, not on purpose:** an assistant cannot rename or forget an assistant, let it ask again, limit new ones, or change the server, folders and
-rules of a plugin. The console cannot write a new document, or change the search aliases or `external_key` of one.
+**Left out for now, not on purpose:** the console cannot write a new document, or change the search aliases or `external_key` of one.
 
 <a name="alternatives"></a>
 
@@ -830,6 +840,11 @@ rules of a plugin. The console cannot write a new document, or change the search
   commands early in a session, and about 5% after 50 or more questions. That was about programming, but a question that comes often is read less here too.
 - **Ask before something ordinary is shared with somebody new.** It would probably be the most frequent question, and only people with an account on the server
   can get the record. If the list shows wrong shares, a setting for each assistant is the next step.
+- **Refuse what only the person may decide.** The assistant would say that it cannot do it, and the person would have to find the page and start again.
+- **Let an assistant delete without a click, because the trash keeps it.** Nobody may notice before the days are over, and the others lose the record at once.
+- **One click to delete for good.** Nothing brings that back, so the person does it in the trash, where they see what is there. The same goes for a plugin: its
+  login and the list of hidden items are gone, and a mailbox that is connected again can import the same mails twice.
+- **One click to rename, forget or limit assistants.** People rarely do that, and with another name an assistant could look like one that the person trusts.
 - **Give the assistant the right for some minutes, or let an approval to edit cover sharing.** It could use it for something else than what the person saw.
 - **Let the assistant learn the result by the same call, without an ID.** The server could not tell a question about the result from a new instruction.
 - **Let the app of the person open the page itself.** MCP has this as URL mode elicitation, but not every client supports it, so the link has to work anyway. It
@@ -867,8 +882,8 @@ rules of a plugin. The console cannot write a new document, or change the search
   inputs. A new tool action needs a row there, and a test fails if one is missing. It cannot check if the row is right. This decision does not change for later
   actions.
 - The rules for contributors change: `expected_revision` is required over MCP only to save, to replace a file and to go back to a version.
-- It replaces these parts of [decision 0019](0019-standalone-files.md): only the console makes a record sensitive or ordinary, or restores an earlier version, and an
-  assistant cannot archive, restore, share or move something sensitive, or invite to a circle that holds it, raise a role there or restore it.
+- It replaces these parts of [decision 0019](0019-standalone-files.md): only the console deletes, makes a record sensitive or ordinary, or restores an earlier
+  version, and an assistant cannot archive, restore, share or move something sensitive, or invite to a circle that holds it, raise a role there or restore it.
 - [Decision 0012](0012-permission-changes.md) let an assistant confirm an invitation itself. Decision 0019 ended that. Now the person allows it with a click.
 
 <a name="words"></a>
