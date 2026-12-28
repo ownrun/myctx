@@ -43,7 +43,7 @@ flowchart TB
     end
     subgraph P3["3 Services"]
         PLG["myctx-plugins"] --> TRA["myctx-transfers"] --> REC["myctx-records"] --> ACC["myctx-access"]
-        SEA["myctx-search"] --> REC
+        SEA["myctx-search"] --> TRA
         AUTH["myctx-auth"] --> ACC
     end
     subgraph P2["2 Database"]
@@ -52,14 +52,16 @@ flowchart TB
     end
     subgraph P1["1 Engines: no database, no settings"]
         CNN["myctx-connectors"] --> EML["myctx-email"]
-        BLOBS["myctx-blobs"] --> AGE["myctx-age"]
-        KEYS["myctx-keys"] --> AGE
+        BLOBS["myctx-blobs"] --> KF["myctx-keyfiles"]
+        SEAL["myctx-sealing"] --> KF
+        CNN --> OUT["myctx-outbound"]
+        SAPI["myctx-service-api"]
     end
     subgraph P0["0 Shared with the browser"]
         API["myctx-console-api"] --> TYPES["myctx-types"]
-        MD["myctx-markdown"]
+        MD["myctx-text"]
     end
-    WEB["myctx-web<br>in the browser"]
+    WEB["myctx-console<br>in the browser"]
 
     CLI --> SRV & ADM
     SRV --> P4
@@ -68,7 +70,8 @@ flowchart TB
     P3 --> DB
     P3 --> P1
     ADM --> SCH
-    P2 --> KEYS
+    P2 --> SEAL
+    P2 --> SAPI
     P1 --> TYPES
     WEB --> P0
 
@@ -86,7 +89,7 @@ flowchart TB
     class ROU,MCP,WEB surface
     class PLG,TRA,REC,ACC,SEA,AUTH service
     class DB,SCH database
-    class CNN,EML,BLOBS,AGE,KEYS engine
+    class CNN,EML,BLOBS,KF,SEAL,OUT,SAPI engine
     class API,TYPES,MD shared
 ```
 
@@ -98,29 +101,31 @@ several steps. The arrows between layers show the main path.
 | Crate | Its question | Never knows | From today |
 | --- | --- | --- | --- |
 | `myctx-auth` | Who is calling? | Records | `myctx-oauth` |
-| `myctx-access` | Who may see and change what? | What a record says | Circles, sharing, approvals and assistants in `myctx-store` |
-| `myctx-records` | What is there? | Stored bytes, other systems | The rest of `myctx-store` |
-| `myctx-transfers` | How do the bytes of a file get in and out? | Where a file may go and who may see it. It asks `myctx-records` | Uploads, downloads and file links in `myctx-files` |
-| `myctx-search` | How do I find it? | How it is changed | Search and embeddings in `myctx-store` |
+| `myctx-access` | How does a person give and take away access? | What a record says | Circles, sharing, approvals and assistants in `myctx-store` |
+| `myctx-records` | What is there, and how does it change? | Stored bytes, other systems, lists | The rest of `myctx-store` |
+| `myctx-transfers` | How do the bytes of a file get in and out? | Encryption and S3. Where a file may go: it asks `myctx-records` | Uploads, downloads and file links in `myctx-files` |
+| `myctx-search` | How do I find it? This includes every list | How it is changed | Search, lists and embeddings in `myctx-store` |
 | `myctx-plugins` | Which systems is a person connected to, and what goes in and out? | Protocols | `myctx-sources` |
 | `myctx-routes` | What does the server do for each web address, except `/mcp`? | SQL, keys, secrets | `myctx-http` |
 | `myctx-mcp` | What can an assistant do? | SQL, keys, secrets | `myctx-mcp` |
-| `myctx-server` | What runs, and with which settings? | Owner rights | `build_app` and the jobs in `myctx` |
+| `myctx-server` | What runs, and with which settings? | Owner rights | `build_app`, the jobs, the worker and commands that act for a person, in `myctx` |
 | `myctx-admin` | What can the owner of the server do? | The server | Owner commands in `myctx`, cleaning and moving in `myctx-files` |
 | `myctx-config` | What is set, and is it valid? | What it is used for | `myctx-config` |
 | `myctx-db` | With whose rights does this run? | Any topic | `myctx-core` |
 | `myctx-schema` | What does the database look like? | Services | `myctx-database` |
 | `myctx-connectors` | How do I talk to another system? | Our database, records, settings | Clients in `myctx-sources` |
 | `myctx-email` | What does this email say? | Network, database | Parser in `myctx-sources` |
-| `myctx-blobs` | How are bytes kept safely? | Whose bytes they are | `myctx-blobs`, and the store keys in `myctx` |
-| `myctx-keys` | How is a text or login encrypted? | Where it is saved | `myctx-keys` |
-| `myctx-age` | Is this a valid key? | What it opens | Key types in `myctx-blobs` and `myctx-types` |
-| `myctx-types` | Which values are allowed? | Everything else | `myctx-types` |
+| `myctx-blobs` | How are bytes kept safely? | Whose bytes they are | `myctx-blobs`, the store keys in `myctx`, the encryption of uploads in `myctx-files` |
+| `myctx-sealing` | How is a text or login encrypted? | Where it is saved | `myctx-keys` |
+| `myctx-keyfiles` | Can this key file be used? | What it opens | Key types in `myctx-blobs` and `myctx-types` |
+| `myctx-outbound` | Is it safe to call this address? | Who asks | Address checks in `myctx-config` and `myctx-sources` |
+| `myctx-service-api` | How does anyone call a service? | The database, HTTP, MCP | The caller and the errors in `myctx-core` |
+| `myctx-types` | Which values do the browser and the server share? | Everything else | `myctx-types`, without storage, embeddings and protocols |
 | `myctx-console-api` | What do the console and the server send each other? | How either works | `myctx-wire` |
-| `myctx-markdown` | How does Markdown look? | The browser | `myctx-text` |
-| `myctx-web` | What does a person see? | The server | `myctx-web` |
+| `myctx-text` | How is a text shown and compared? | The browser | `myctx-text` |
+| `myctx-console` | What does a person see? | The server | `myctx-web` |
 
-`myctx` itself only reads the command line and starts one of the two programs.
+`myctx` itself only reads the command line and calls `myctx-server` or `myctx-admin`.
 
 Some pairs are easy to confuse:
 
@@ -142,11 +147,13 @@ Each promise needs only the crates in the last column, not the whole code.
 | Promise | Why it holds | Read |
 | --- | --- | --- |
 | The server never uses owner rights | They exist only in `myctx-admin`, and `myctx-server` cannot use that crate | `myctx-admin`, `myctx-db` |
-| All rules about who may see what are in one place | One service, and the SQL files of its topics | `myctx-access`, `database/sql/rules/` |
+| Everything that gives access is in one place | Only one service writes these tables. PostgreSQL decides what they allow | `myctx-access`, `database/sql/rules/` |
+| Routes and tools cannot open a transaction | They cannot use `myctx-db`. They only know `myctx-service-api` and the services | `crates.toml` |
+| An address that a person enters cannot reach our own network | Connectors open every connection through one crate | `myctx-outbound` |
 | An assistant can do only what its tools allow | Every tool is in one crate without SQL | `myctx-mcp` |
 | Changing a document cannot damage stored bytes | It has no access to the file store | `myctx-records` |
 | A file link does only what it was made for | All that works with a file link, also without sign-in, is in one crate | `myctx-transfers` |
-| A web address or a tool cannot use a key | Only services get the opened keys | `myctx-keys`, `myctx-db` |
+| A web address or a tool cannot use a key | Only services get the opened keys | `myctx-sealing`, `myctx-db` |
 | A connector cannot read our records | It has no way to the database | `myctx-connectors` |
 | Reading a strange email cannot load anything from the network | The parser has neither network nor database | `myctx-email` |
 | Secrets stay at the top | Each crate gets only its own options | `myctx-config`, `myctx-server` |
@@ -212,11 +219,11 @@ topics. A test compares it with `cargo metadata` and with the SQL in the code.
 
 - **Only `myctx-server` and `myctx-admin` read the settings.** They give each crate a small
   options type of its own. A service never sees the secrets of another one.
-- **Engines have their own errors. Services share one type** that says what happened, with a
-  code. Only `myctx-routes` and `myctx-mcp` decide how to answer.
+- **Engines have their own errors. Services share one type** in `myctx-service-api` that says
+  what happened, with a code. Today it is in the crate of the database and has names from HTTP. Only `myctx-routes` and `myctx-mcp` decide how to answer.
 - **Each layer has its own tests**, which do not build the layers above. The database tests
   need only `myctx-schema`. The tests of the console with a fake server become
-  `myctx-web-tests` and need no server. Helpers move to `*-test-support` crates, so no crate
+  `myctx-console-tests` and need no server. Helpers move to `*-test-support` crates, so no crate
   has a `test-util` feature.
 
 ### 2.8 The text belongs to the person
@@ -278,6 +285,33 @@ Four rules follow for the plugins:
   ends. Instead, `myctx-plugins` opens the transaction, asks `myctx-access` to use up the
   approval, and deletes its own flow.
 
+### 2.10 What each crate offers
+
+A small public API shows that a border is right. Everything else is private.
+
+| Crate | Offers |
+| --- | --- |
+| `myctx-server`, `myctx-routes`, `myctx-mcp` | One function each: run it, or build its router |
+| `myctx-admin` | One function for each command |
+| `myctx-auth` | Sign in, sign out, check a token, look up a person. Each check returns a `Caller` |
+| `myctx-access` | Share, stop sharing, circles, limits of an assistant, ask for and answer an approval |
+| `myctx-records` | Open, save, attach, move, archive, restore and delete, always by ID |
+| `myctx-transfers` | Start, continue and finish an upload, open a file, create a file link |
+| `myctx-search` | Find, list, and the job that keeps the index |
+| `myctx-plugins` | Connect, browse, import, and the job that syncs |
+| `myctx-service-api` | Two types: `Caller` and `ServiceError` |
+| `myctx-db` | The connection, `UserTx`, `SystemTx`, and reading typed rows |
+| `myctx-schema` | Check, migrate, revert |
+| `myctx-blobs` | Write, read and delete, an upload in parts, and care for the store keys |
+| `myctx-connectors` | One client for each protocol, with its own settings and errors |
+| `myctx-email` | Read a raw message, compare message IDs and subjects |
+| `myctx-sealing` | Seal and open a text or a login |
+| `myctx-keyfiles`, `myctx-outbound` | Load a key file. Resolve an address, or refuse it |
+
+**A service has two kinds of functions.** Those for the surfaces take a `Caller` and open their own
+transaction. Those for other services take a `UserTx`. A surface cannot create one, so it cannot
+call them.
+
 ## 3. Where does it go?
 
 | Change | Crate |
@@ -301,13 +335,18 @@ way, on 2026-12-28:
 
 - **The server and the owner commands are already separate.** No function of one uses the
   other. Only the crates hide it.
-- **Search can be a crate** if all of it is above the records. With embeddings alone there is
+- **Search can be a crate** if all of it is above the records and the transfers. With embeddings alone there is
   a cycle.
 - **Access can be separate from records.** The list of files to share and the move to another
   space go to the records, and a few small types move down.
-- **`myctx-files` does three jobs.** Only moving the bytes stays in `myctx-transfers`. Where a file
+- **`myctx-files` does four jobs.** Only moving the bytes stays in `myctx-transfers`. Where a file
   may go and adding it as a record go to `myctx-records`. Reading its text for search goes to
-  `myctx-search`.
+  `myctx-search`. It also encrypts large uploads itself and calls S3. That goes to `myctx-blobs`.
+- **`myctx-core` knows many topics.** People go to `myctx-auth`, quotas and the signal that a record
+  changed to `myctx-records`.
+- **Lists are in two places.** The list of documents uses the search, the list of files does not.
+  Both go to `myctx-search`.
+- **Creating a document also shares it**, with its own SQL. It should call `myctx-access`.
 - **Most wrong uses are settings.** Ten of the new crates still take types from `myctx-config`.
 - **The connectors use our settings and errors.** They need small types of their own.
 
@@ -340,16 +379,17 @@ Each step ends with a working release. A crate gets its new name when its conten
 1. **`crates.toml` and its test**, with today's exceptions. Each later step removes some.
 2. **`myctx-admin`**, after [#248](https://github.com/ownrun/myctx/pull/248). It gives the most
    important promise, and nothing stands in the way.
-3. **Engines:** `myctx-age`, `myctx-email` and the store keys. Then `myctx-connectors`, after
+3. **Engines:** `myctx-keyfiles`, `myctx-sealing`, `myctx-outbound`, `myctx-email` and
+   `myctx-blobs` with the store keys and uploads in parts. Then `myctx-connectors`, after
    [#356](https://github.com/ownrun/myctx/pull/356), so that the clients move once.
-4. **`myctx-db` and `myctx-schema`** with the three transaction types, and the test crates.
+4. **`myctx-service-api`, `myctx-db` and `myctx-schema`** with the three transaction types, and the test crates.
 5. **`myctx-access`, `myctx-records` and `myctx-search`** from `myctx-store`.
 6. **`myctx-transfers` and `myctx-plugins`**, today `myctx-files` and `myctx-sources`, call the
    owner of a topic instead of its tables. The new names
    of the plugins come here, with a migration for the tables.
-7. **Surfaces:** transactions and keys leave `myctx-http` and `myctx-mcp`, and `myctx-http` becomes
-   `myctx-routes`. Their modules and the pages of the console get the names of the topics. Endpoints are defined once in
-   `myctx-console-api`.
+7. **Surfaces:** transactions and keys leave `myctx-http` and `myctx-mcp`, `myctx-http` becomes
+   `myctx-routes`, and `myctx-web` becomes `myctx-console`. Their modules and the pages of the
+   console get the names of the topics. Endpoints are defined once in `myctx-console-api`.
 8. **`myctx-server`** and the options for each crate.
 
 With each step, update [`AGENTS.md`](../../AGENTS.md), [`deny.toml`](../../deny.toml),
