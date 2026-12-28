@@ -109,6 +109,8 @@ the person.** People stop reading questions that come often, so everything else 
 
 The person sees this afterwards in [the list of what assistants did](#actions-list), except changed search aliases.
 
+<a name="limited"></a>
+
 ### 2.3 When the person has limited the assistant
 
 - **A lower level:** reading and editing something ordinary needs an approval too, as before. Going back to an earlier version counts as
@@ -370,6 +372,8 @@ it too. An archived file counts only for C9, if a member could open it before th
 - The rules for owners are those of 4.3. C3 to C6 need a circle that is not archived.
 - `add_member` never lowers a role, like `share`.
 
+<a name="plugins-and-mail"></a>
+
 ### 4.6 Plugins: mail and Paperless
 
 A plugin is one connection that a person made, such as the mailbox of Mom. Its `kind` says what it connects to: `imap` or `paperless`. Nobody installs one. The person
@@ -412,6 +416,8 @@ connects it, and it belongs only to them. If the server has plugins turned off, 
 - **A conversation** has the item of its newest mail, and one for each mail in `thread_messages`. Several mails of one mailbox in `items` become one document.
 - `attachment_indices` works for one mail and uses the `index` from M3. `save_files` is about all attachments, or the PDF of Paperless.
 - `folder`, `from`, `since` and `before` work only for mailboxes. A plugin that cannot be reached is in the answer with its error.
+- **Which assistants can use them:** those that can read documents, unless the person turns "Use plugins" off for one of them. It is on for a new assistant. It is off with
+  "Limit new assistants", and always off for one with a [selection](#limited). Nothing has to be set up at the sign-in provider.
 - A page has a part of each plugin, and the cursor remembers the place in each of them.
 - The description of each tool starts with the words mailbox and Paperless, because many apps have plugins of their own. No action is called install or enable.
 
@@ -442,7 +448,7 @@ All of this is about the person's own assistants. Only A6 also shows other peopl
 | A1 | - | `create_approval_link` | `read_ids?`, `edit_ids?`, `reason` |
 | A2 | `GET /api/requests`, `GET /api/requests/{id}`, `POST /api/requests/answer` | - | `id`, and `allow` or `seen` |
 | A3 | `GET /api/assistants`, `GET /api/assistants/{id}/records`, `GET /api/assistants/{id}/approvals`, `GET /api/records/{id}/assistants` | `orient` | Records: `query?`, `all?` |
-| A4 | `POST /api/assistants/set_access` | `manage_assistant: set_access` | Web: `assistant`. MCP: `assistant_name?`. Both: `document_level?`, `file_level?`, `selected_only?`, `circles?`, `record_ids?` |
+| A4 | `POST /api/assistants/set_access` | `manage_assistant: set_access` | Web: `assistant`. MCP: `assistant_name?`. Both: `document_level?`, `file_level?`, `use_plugins?`, `selected_only?`, `circles?`, `record_ids?` |
 | A5 | `POST /api/assistants/end_approvals` | `manage_assistant: end_approvals` | Web: `assistant`. MCP: `assistant_name?`. Both: `record_id?` |
 | A6 | `GET /api/records/{id}/reads` | `get_record` | `id` |
 | A7 | `POST /api/assistants/allow_asking` | - | `assistant`, `record_id?` |
@@ -457,7 +463,7 @@ All of this is about the person's own assistants. Only A6 also shows other peopl
   `seen` the request is denied.
 - **A4:** what is left out stays. `circles` or `record_ids` limits the assistant to a selection and replaces the old list. An empty list means none, not all.
   Only `selected_only: false` ends the limit. An assistant does not see the selection of another one, so there it can only set a new one.
-- **An assistant limits itself more** if no level goes up, and it only removes records and circles from its selection or gets its first one. Adding one needs a click,
+- **An assistant limits itself more** if no level goes up, `use_plugins` is not turned on, and it only removes records and circles from its selection or gets its first one. Adding one needs a click,
   also if it can reach it already. Otherwise it could keep a record that the person later takes out of a selected circle.
 - `GET /api/assistants` also returns the setting of A10, and which assistants can be forgotten.
 - The web API sends `expected_revision` with A4. For A5 without `record_id`, all approvals of that assistant end. For A7 without it, all
@@ -649,7 +655,7 @@ If one of several records needs a click, the whole call needs it. It is one requ
 
 | Tool | Actions | Scopes |
 | --- | --- | --- |
-| `orient` | F1, C1, M1, links to pages | `context:read`. For plugins also `plugins:read` |
+| `orient` | F1, C1, M1, links to pages | `context:read` |
 | `search_records` | F2, F3 | `context:read` or `vault:read` (1) |
 | `get_record` | F4 to F6, link for A6 | `context:read` or `vault:read` (1) |
 | `save_record` | W1, W2 | `context:write`. For a file `vault:write` |
@@ -661,14 +667,15 @@ If one of several records needs a click, the whole call needs it. It is one requ
 | `create_approval_link` | A1 | For each record the scope to read or edit it |
 | `manage_assistant` | A4, A5 | `context:read` or `vault:read` |
 | `manage_circle` | C2 to C9 | C2: `context:write`. C7: `sharing:write`. Others: `sharing:write`, `context:write` and `vault:write` |
-| `search_plugin_items` | M2 | `plugins:read` |
-| `get_plugin_item` | M3 | `plugins:read` |
-| `import_plugin_items` | M4 | `plugins:write` and `context:write`. For attachments also `vault:write` |
-| `manage_plugin` | M5, M6, M8 to M10 | `plugins:write` (2) |
+| `search_plugin_items` | M2 | `context:read` (3) |
+| `get_plugin_item` | M3 | `context:read` (3) |
+| `import_plugin_items` | M4 | `context:write` (3). For attachments also `vault:write` |
+| `manage_plugin` | M5, M6, M8 to M10 | `context:write` (2, 3) |
 
 1. With only `vault:read` they work only on files. `document_id` and `shared_with` are refused, and `get_record` leaves out who has access, links and circles instead of
    showing them empty. With only `context:read`, a file has no contents.
-2. For M9, and for M6 if it turns on automatic sync, also `context:write`, and `vault:write` if the plugin saves attachments.
+2. For M9, and for M6 if it turns on automatic sync, also `vault:write` if the plugin saves attachments.
+3. And "Use plugins" is on for this assistant. The database checks it.
 
 A write scope also needs its read scope, and `sharing:write` needs `context:read`.
 
@@ -700,7 +707,7 @@ Each tool also has the standard hints of MCP. A tool that can change, replace or
   as one that it knows.
 
 **With this change** assistants have to load the list of tools again. Some apps do this by themselves, others need a new chat, or a refresh in their settings.
-Only those that use mail or Paperless have to [sign in again](#plugins). Saved prompts and lists of allowed tools need the new names.
+Nobody has to sign in again. Saved prompts and lists of allowed tools need the new names.
 
 ### 7.1 MCP
 
@@ -778,7 +785,7 @@ The same thing was called source in the code and connector in the console. Now i
 | Level | Before | After |
 | --- | --- | --- |
 | Console | Connectors, Sources, `/?tab=sources` | Plugins, `/?tab=plugins` |
-| Scopes | `sources:read`, `sources:write` | `plugins:read`, `plugins:write` |
+| Scopes | `sources:read`, `sources:write` | None. `context:read` and `context:write`, and a [switch for each assistant](#plugins-and-mail) |
 | Web API | `/api/sources`, `/api/draft/{tok}` | `/api/plugins` |
 | Configuration | `[sources]`, `max_sources_per_user` | `[plugins]`, `max_plugins_per_user` |
 | Commands | `sync-sources`, `upsert-source` | `sync-plugins`, `upsert-plugin` |
@@ -794,15 +801,15 @@ In the code, the part that talks to one kind of server is a **connector**, such 
 - Import keys such as `email:<ID>:...`, applied migrations, and old entries in the logs and the changelog.
 - Documents that are imported already. The console reads the old and the new lines.
 
-**What the administrator does at the upgrade**
+**The upgrade needs no extra steps.** The administrator installs the new version and runs `myctx db migrate`, as always.
 
-1. Add `plugins:read` and `plugins:write` at the sign-in provider, if assistants use mail or Paperless.
-2. Stop the server and the worker. Rename `[sources]` in the configuration, and the scopes if they are named there.
-3. Run `myctx db migrate` and start the new version. With an old name in the configuration it does not start, and the message names the new one.
-4. Sign in again with each assistant that uses mail or Paperless. The others go on. Then remove the old scopes at the provider.
-
-The migration renames the table, so the connected mailboxes and their logins stay. It also renames the scopes in the stored list of the console. A token that has only
-the old scopes is refused, and does not get the default ones instead.
+- **Configuration:** `[sources]` and `max_sources_per_user` still work and mean the new names. The old scopes in the lists of `[auth.external_as]` are ignored. The log says
+  what can be renamed or removed.
+- **On without a setting:** plugins are on as soon as the server has its server key. `enabled = false` turns them off.
+- **Mailboxes:** the migration renames the table, so they and their logins stay.
+- **Assistants:** nobody signs in again. "Use plugins" is on for each assistant whose last known sign-in had `sources:read`. For the others it is off, so that no
+  assistant can suddenly read mail. An assistant can ask for it, and the person agrees with one click (A4).
+- **Old tokens:** the old scopes in a token give no rights. A token that has only these is refused, and does not get `default_scopes` instead.
 
 <a name="limitations"></a>
 
@@ -862,7 +869,9 @@ the old scopes is refused, and does not get the default ones instead.
 - **Keep the word source, or use plugin only in the console.** Then people, assistants and contributors have several words for one thing. "Source" also does not fit a later
   kind that holds no documents, such as a password manager.
 - **`search_plugins` as the name of the tool.** It sounds like a search for plugins to install.
-- **Accept the old scopes for a while.** Only a few installations exist, and a second name for a right is easy to forget.
+- **Own scopes for plugins, such as `plugins:read`.** Each administrator would have to add them at the sign-in provider and in the configuration, and each person would have to connect
+  the assistants again. The configuration template never named the old ones, so by default no assistant could use mail. A switch in the console does the same, and the person can
+  change it at any time.
 - **Keep two APIs and only align the names.** Each change would still be written, checked and tested twice.
 - **One tool for all changes of a record.** Then a client that always allows archiving also always allows sharing. For the same reason `move` is in
   `manage_record_access`: it can show an ordinary record to more people without a click.
