@@ -1,6 +1,6 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AclRole, AgentId, CircleName, QuestionUuid, RecordPrefix, RecordUuid, SpaceName,
+    AclRole, AgentId, CircleName, QuestionUuid, RecordPrefix, RecordUuid, Sha256Hex, SpaceName,
     StoredOidcIssuer,
 };
 pub use myctx_types::{ApprovalTime, AuthScope, RecordKind, RecordLevel};
@@ -95,8 +95,8 @@ pub struct OpenQuestionView {
     pub id: QuestionUuid,
     pub agent_id: AgentId,
     pub agent_name: String,
-    /// How many records it is still about.
-    pub records: i64,
+    /// How many records it is still about. Missing if it asks for a change that the person allows only once.
+    pub records: Option<i64>,
     pub asked_at: Timestamp,
     pub answer_until: Timestamp,
 }
@@ -134,6 +134,26 @@ pub struct QuestionView {
     pub asked_at: Timestamp,
     pub answer_until: Timestamp,
     pub records: Vec<QuestionRecordView>,
+    /// Then it does not ask to read or edit, and `records` is empty.
+    pub change: Option<ChangeView>,
+}
+
+/// A change that the server makes once if the person allows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeView {
+    pub title: String,
+    pub records: Vec<ChangedRecordView>,
+    /// Who can do more or less afterwards, as sentences.
+    pub effects: Vec<String>,
+    /// Stands for all of this in the answer. Missing if it cannot be done any more, so it can only be denied.
+    pub seen: Option<Sha256Hex>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedRecordView {
+    pub id: RecordUuid,
+    pub kind: RecordKind,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,7 +168,11 @@ pub struct AllowedRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnswerQuestionRequest {
+    #[serde(default)]
     pub allow: Vec<AllowedRecord>,
+    /// Allows a change, if it still is what the person saw.
+    #[serde(default)]
+    pub seen: Option<Sha256Hex>,
 }
 
 /// The records that were allowed. One that the person or the assistant lost in the meantime is missing.

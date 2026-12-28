@@ -8,13 +8,16 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get};
 use myctx_oauth::WebSessionUser;
 use myctx_store::approvals::{self, Decided};
+use myctx_store::requests;
 use myctx_types::{QuestionUuid, RecordUuid};
 use myctx_wire::agents::{
     AgentApprovalsQuery, AnswerQuestionRequest, AnswerQuestionResponse, EndedApprovalsResponse,
 };
 
 use super::agents::parse_agent_id;
-use super::dto::{approvals_view, open_question_view, question_view, record_agent_view};
+use super::dto::{
+    approvals_view, open_question_view, question_view, record_agent_view, request_view,
+};
 use crate::ConsoleState;
 use crate::http::{
     ApiErr, ApiResult, ConsoleRouter, api_error, no_cache_json, parse_document_id, parse_json,
@@ -72,9 +75,15 @@ async fn get_question(
         .with_user_tx(&state.read_tx(session.user_id), move |tx| {
             Box::pin(approvals::question(tx, id))
         })
+        .await?;
+    if let Some(question) = question {
+        return Ok(no_cache_json(&question_view(question)));
+    }
+    let ctx = state.write_tx(session.user_id, "Looked at a request".into());
+    let request = requests::open_request(&state.pools, &ctx, id)
         .await?
         .ok_or_else(no_question)?;
-    Ok(no_cache_json(&question_view(question)))
+    Ok(no_cache_json(&request_view(request)?))
 }
 
 async fn post_answer(
@@ -84,15 +93,19 @@ async fn post_answer(
     payload: Result<Json<AnswerQuestionRequest>, JsonRejection>,
 ) -> ApiResult {
     let id: QuestionUuid = parse_uuid(&raw_id, "request")?;
-    let allow = parse_json(payload)?
-        .allow
+    let AnswerQuestionRequest { allow, seen } = parse_json(payload)?;
+    let allow = allow
         .into_iter()
         .map(|record| (record.id, record.level, record.time))
         .collect();
     let ctx = state.write_tx(session.user_id, "Answered an assistant".into());
-    let allowed = approvals::answer_question(&state.pools, &ctx, id, allow)
-        .await?
-        .ok_or_else(no_question)?;
+    if let Some(allowed) = approvals::answer_question(&state.pools, &ctx, id, allow).await? {
+        return Ok(no_cache_json(&AnswerQuestionResponse { allowed }));
+    }
+    if !requests::answer_request(&state.pools, &ctx, id, seen).await? {
+        return Err(no_question());
+    }
+    let allowed = Vec::new();
     Ok(no_cache_json(&AnswerQuestionResponse { allowed }))
 }
 

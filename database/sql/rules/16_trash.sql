@@ -233,6 +233,7 @@ BEGIN
   -- open one must still be ended in the store, so only its texts go. A file that it already added to a
   -- document stays, and so does its upload.
   DELETE FROM mcp.file_links WHERE target_id = ANY(recs || gone);
+  DELETE FROM context.action_requests q WHERE q.records && recs;
   DELETE FROM mcp.blob_uploads u WHERE u.file_id = ANY(gone)
     OR u.status = 'aborted' AND (u.document_id = ANY(recs) OR u.replace_file_id = ANY(gone));
   UPDATE mcp.blob_uploads u SET status = 'abort_requested', filename = 'deleted', description = '',

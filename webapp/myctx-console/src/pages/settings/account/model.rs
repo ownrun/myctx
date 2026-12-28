@@ -191,6 +191,12 @@ fn format_agent_activity(action: &str, details: &serde_json::Value) -> Option<St
         "approval.end" | "secret.revoke" | "secret.invalidate" => {
             format!("Access of {agent} to {record} ended")
         }
+        "request.ask" => format!("{agent} asked to {}", request_verb(details, &record)),
+        "request.allow" => format!("Allowed {agent} to {}", request_verb(details, &record)),
+        "request.deny" => format!(
+            "Did not allow {agent} to {}",
+            request_verb(details, &record)
+        ),
         "approval.ask_again" => format!("Let {agent} ask again for {record}"),
         "secret.read" => format!("{agent} read {record}"),
         "agent.access" => format!("Changed the access of {agent}"),
@@ -208,6 +214,34 @@ fn format_agent_activity(action: &str, details: &serde_json::Value) -> Option<St
         Some(rest) => format!("An assistant{rest}"),
         None => sentence,
     })
+}
+
+/// What an assistant asked the person to allow once. The log names only the first record.
+fn request_verb(details: &serde_json::Value, record: &str) -> String {
+    let text = |key: &str| details.get(key).and_then(serde_json::Value::as_str);
+    let what = match details.get("records").and_then(serde_json::Value::as_u64) {
+        Some(count) if count > 1 => format!("{record} and {} more", count - 1),
+        _ => match text("circle") {
+            Some(circle) => format!("the circle {circle}"),
+            None => record.to_string(),
+        },
+    };
+    match text("do").unwrap_or_default() {
+        "move" => format!("move {what}"),
+        "mark_ordinary" => format!("make {what} ordinary"),
+        "restore" | "restore_circle" => format!("restore {what}"),
+        "restore_version" => format!("go back to an earlier version of {what}"),
+        "share" => format!("share {what}"),
+        "unshare" => format!("stop sharing {what}"),
+        "leave" => format!("give up access to {what}"),
+        "add_circle_member" => format!("add someone to {what}"),
+        "list_assistants" => "see your assistants".to_string(),
+        "set_assistant_access" => "change what an assistant may do".to_string(),
+        "end_approvals" => "end approvals".to_string(),
+        "list_reads" => format!("see who opened {what}"),
+        "list_sign_ins" => "see your sign-ins".to_string(),
+        _ => format!("change who can use {what}"),
+    }
 }
 
 pub(super) fn audit_entry_matches_filter(entry: &AuthAuditEntryView, filter: AuditFilter) -> bool {

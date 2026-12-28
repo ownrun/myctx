@@ -199,7 +199,7 @@ pub async fn on_demand_email(
     assert_eq!(imp1["space"], env.alice_space);
     assert_eq!(json_arr(&imp1, "file_ids")?.len(), 1);
     assert_eq!(imp1["link_added"], true);
-    let imported_email_document_id = json_str(&imp1, "document_id")?.to_string();
+    let imported_email_document_id = json_str(&imp1, "id")?.to_string();
 
     let imp_got = env
         .tool_ok(
@@ -251,7 +251,7 @@ pub async fn on_demand_email(
 
     // A reply imports the thread again. The attachment that became sensitive must not come back
     // as an ordinary file, which any assistant could open.
-    let thread_id = json_str(&imp_thread, "document_id")?;
+    let thread_id = json_str(&imp_thread, "id")?;
     let thread_url = format!("/api/content/records/{thread_id}");
     let detail = alice_web.get_json(&thread_url).await?;
     let receipt = json_str(&json_arr(&detail, "files")?[0], "id")?.to_string();
@@ -271,7 +271,7 @@ pub async fn on_demand_email(
             }),
         )
         .await?;
-    assert_eq!(reply["document_id"], thread_id);
+    assert_eq!(reply["id"], thread_id);
     assert_eq!(json_arr(&reply, "file_ids")?.len(), 0);
     let detail = alice_web.get_json(&thread_url).await?;
     assert!(json_str(&detail, "body")?.contains("REPLY-204"));
@@ -313,7 +313,7 @@ pub async fn on_demand_email(
         )
         .await?;
     assert_eq!(imp2["outcome"], "existing");
-    assert_eq!(imp2["document_id"], imported_email_document_id);
+    assert_eq!(imp2["id"], imported_email_document_id);
     assert_eq!(json_arr(&imp2, "file_ids")?.len(), 0);
     assert_eq!(imp2["link_added"], true);
 
@@ -367,7 +367,7 @@ pub async fn on_demand_email(
         )
         .await?;
     assert_eq!(imp_arch["outcome"], "archived_skip");
-    assert_eq!(imp_arch["document_id"], imported_email_document_id);
+    assert_eq!(imp_arch["id"], imported_email_document_id);
     assert_eq!(json_arr(&imp_arch, "file_ids")?.len(), 0);
 
     // 13.6 UIDVALIDITY mismatch returns clean conflict error
@@ -1174,7 +1174,7 @@ pub async fn on_demand_email(
     );
 
     // 13.9 Thread merge only when every reader of the record can read the destination
-    let thread_id = json_str(&imp_thread, "document_id")?.to_string();
+    let thread_id = json_str(&imp_thread, "id")?.to_string();
     let thread_msgs = |uids: &[u32]| -> Value {
         uids.iter()
             .map(|uid| json!({ "folder": "INBOX", "uid": uid, "uidvalidity": 9001 }))
@@ -1201,7 +1201,7 @@ pub async fn on_demand_email(
         )
         .await?;
     assert_eq!(merged["outcome"], "existing");
-    assert_eq!(merged["document_id"], thread_id);
+    assert_eq!(merged["id"], thread_id);
     let before = thread_body(alice_jwt).await?;
     assert!(before.0.contains("REPLY-204"));
 
@@ -1745,7 +1745,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     assert_eq!(json_arr(&mcp_bulk, "archived_ids")?.len(), 2);
     assert_eq!(mcp_bulk["already_archived_ids"], json!([bulk_a_id]));
     assert_eq!(json_arr(&mcp_bulk, "skipped_ids")?.len(), 2);
-    assert!(json_str(&mcp_bulk, "skipped_reason")?.contains("sensitive"));
+    assert!(json_str(&mcp_bulk, "skipped_reason")?.contains("not yours to change"));
 
     // 14.5 MCP `manage_record(restore)` (document mode) + 14.6 (file mode)
     let mcp_res_id = json_str(

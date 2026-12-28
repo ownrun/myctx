@@ -2,6 +2,7 @@
 BEGIN;
 \ir ../../helpers/records.sql
 \ir ../../helpers/files.sql
+\ir ../../helpers/assistants.sql
 INSERT INTO context.users (username) VALUES ('v_owner'), ('v_writer'), ('v_reader'), ('v_stranger');
 
 DO $$
@@ -128,5 +129,26 @@ BEGIN
     IF state = 'none' THEN problems := problems || format(E'\nthe table allowed %s', attempt.name); END IF;
   END LOOP;
   IF problems <> '' THEN RAISE EXCEPTION 'FAIL: versions:%', problems; END IF;
+END $$;
+
+-- An assistant goes back too, but not with a sensitive record.
+DO $$
+DECLARE
+  owner uuid := context.resolve_user_id('v_owner');
+  file uuid := (SELECT id FROM context.records WHERE title = 'notes.txt');
+  earlier uuid := (SELECT id FROM context.record_versions WHERE record_id = file AND version = 1);
+  attempt record;
+BEGIN
+  SET LOCAL ROLE myctx_user;
+  FOR attempt IN SELECT * FROM (VALUES
+    ('sensitive', owner, true, '42501'), ('of a reader', context.resolve_user_id('v_reader'), false, '42501'),
+    ('ordinary', owner, false, 'allowed')
+  ) t (name, person, sensitive, expected) LOOP
+    PERFORM pg_temp.console(owner);
+    PERFORM pg_temp.sensitive(file, attempt.sensitive);
+    PERFORM pg_temp.assistant(attempt.person, 'Helper');
+    PERFORM pg_temp.same('go back, ' || attempt.name, pg_temp.refusal(format(
+      'SELECT context.restore_version(%L, (SELECT revision FROM context.records WHERE id = %1$L), %L)', file, earlier)), attempt.expected);
+  END LOOP;
 END $$;
 ROLLBACK;

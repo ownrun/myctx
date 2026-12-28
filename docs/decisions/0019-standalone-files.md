@@ -172,7 +172,8 @@ find, when it must ask, and that the text is encrypted in the database.
   cannot see, and, if the person limited the assistant to selected documents or circles, everything
   else.
 - Finding and reading are [two layers](#28-access-rules) in the database. The text is not in the row
-  that an assistant finds. Only the console can make a record ordinary again.
+  that an assistant finds. Only the person can make a record ordinary again, in the console or by
+  [allowing one request](../actions.md#one-click).
 - What a person can approve, and for how long, is in [2.9](#29-what-an-assistant-may-do).
 - Making a record sensitive deletes its vectors and its search aliases.
 - Each record is sensitive for itself. Making a document sensitive offers the same for its files.
@@ -514,11 +515,12 @@ may be found and what may be read cannot be in one row.
 | Action | Person | An assistant also needs |
 | --- | --- | --- |
 | Create, change, Replace, attach | Write | The level [Edit](#29-what-an-assistant-may-do), and `context:write` for documents, `vault:write` for files, both to attach |
-| Archive and restore | Owner | The level Edit and the same rights. Not possible for a sensitive record |
-| Share, move to another space | Owner, as today | The level Edit, `sharing:write` and the right for the kind. An approval does not count here |
-| Change a sensitive record | Write | An approval to edit. Today only the console can |
+| Archive and restore | Owner | The level Edit and the same rights. Restoring a sensitive record: [the person allows it once](../actions.md#one-click) |
+| Share, move to another space | Owner, as today | The level Edit, `sharing:write` and the right for the kind. An approval does not count here. For a sensitive record: [the person allows it once](../actions.md#one-click) |
+| Change a sensitive record | Write | An approval to edit |
 | Make sensitive | Owner | The level Edit and the same rights |
-| Make ordinary, delete, restore from the trash | Owner | Not possible, only in the console |
+| Make ordinary | Owner | [The person allows it once](../actions.md#one-click) |
+| Delete, restore from the trash | Owner | Not possible, only in the console |
 
 Sharing or moving a sensitive record asks for confirmation, as today.
 
@@ -578,8 +580,8 @@ The assistant asks for the level it needs. The person decides.
   edit, the sign-in must allow writing too.
 - So a password that was removed from the text is still in the history, and an approved assistant can
   read it there. Who does not want that deletes the earlier version.
-- Sharing, moving, archiving and deleting are not part of **Edit**. An assistant can never make a
-  record ordinary.
+- Sharing, moving and deleting are not part of **Edit**, and neither is making a record ordinary.
+  [The list of actions](../actions.md) says what an assistant can ask for instead.
 - Every edit of a text or of contents makes a version, so the person can go back.
 - An app that cannot be identified gets only 10 minutes, as it gets only single reads today.
 
@@ -749,7 +751,8 @@ The tables, the two layers and the upgrade work with made-up data. These details
 - An assistant below **Edit** cannot create, upload or import. There is no record yet that it could ask for.
 - To attach, it needs Edit for the document and Find for the file.
 - It cannot invite people to a circle that holds sensitive records, because they could then open them, or
-  raise a role there, because an owner can invite. A person does that in the console.
+  raise a role there, because an owner can invite. It cannot restore such a circle either. The person
+  [allows that](../actions.md#one-click).
 - An assistant limited to selected documents can add a file to one of them. The file joins the selection.
 - One question holds at most 20 records, and an assistant can ask 20 questions in 10 minutes. The page of
   the assistant also shows what was denied, and can let it ask again.
@@ -792,9 +795,11 @@ The tables, the two layers and the upgrade work with made-up data. These details
 
 ## 7. What the build settled
 
-- **Assistants cannot share or move a sensitive record at all**, not even with an approval. The
-  confirmation is for people in the console.
-- Only the console restores an earlier version.
+<a name="asking-for-a-change"></a>
+
+- **An approval does not let an assistant share or move a sensitive record.** It asks for that one change, and
+  [the list of actions](../actions.md) says how.
+- An assistant can go back to an earlier version of an ordinary record. That adds a version and removes none.
 - An answer allows no more than the person and the assistant can do at that moment. An archived record is
   denied, also if the question still names it.
 - If the sign-in misses a scope, the assistant gets that as an error, and no question is made.

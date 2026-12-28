@@ -32,6 +32,7 @@
 | Keep a password, and let an assistant ask for it | [Sensitive notes and files](using.md#keep-a-password) |
 | Delete something, or get it back | [Trash](using.md#delete-and-restore) |
 | Check who can do what, and what enforces it | [Permissions reference](permissions.md) |
+| Compare what the console and an assistant can do, and who confirms it | [List of actions](actions.md) |
 | Understand where my data goes | [Architecture and trust boundaries](architecture.md) |
 
 **Operators** &nbsp; [Operations](operations.md) | [Upgrade](operations.md#upgrade) | [Backups](operations/backup-and-restore.md) | [Security](../SECURITY.md)

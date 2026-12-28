@@ -1,19 +1,19 @@
 //! What a person decides about an assistant: a question, the two levels, approvals and denials.
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
     AGENT_1, agent_view, api_error, approval_view, approvals_response, empty_documents_response,
     empty_overview, open_question, question_view, signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
-    AclRole, ApprovalTime, QuestionUuid, RecordKind, RecordLevel, RecordUuid, Username,
+    AclRole, ApprovalTime, QuestionUuid, RecordKind, RecordLevel, RecordUuid, Sha256Hex, Username,
 };
 use myctx_wire::agents::{
     AgentApprovalsResponse, AgentLimitsRequest, AgentRecordsView, AgentView, AllowedRecord,
-    AnswerQuestionRequest, AnswerQuestionResponse, EndedApprovalsResponse, InactiveAgentView,
-    NewAgentDefaults, OpenQuestionView, QuestionView,
+    AnswerQuestionRequest, AnswerQuestionResponse, ChangeView, ChangedRecordView,
+    EndedApprovalsResponse, InactiveAgentView, NewAgentDefaults, OpenQuestionView, QuestionView,
 };
 use myctx_wire::{DocumentMemberView, OkResponse};
 use tokio::sync::Mutex;
@@ -193,6 +193,7 @@ async fn a_question_for_three_records_is_answered_for_each_of_them() -> Result<(
                     time: ApprovalTime::UntilEnded,
                 },
             ],
+            seen: None,
         }]
     );
     page.locator("[aria-label='1 open questions']")
@@ -244,8 +245,90 @@ async fn a_question_for_one_record_offers_only_what_has_an_effect() -> Result<()
     .await?;
     assert_eq!(
         *answers.lock().await,
-        vec![AnswerQuestionRequest { allow: Vec::new() }]
+        vec![AnswerQuestionRequest {
+            allow: Vec::new(),
+            seen: None
+        }]
     );
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_change_is_allowed_with_what_the_person_saw() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut question = question_view(
+        QuestionUuid::now_v7(),
+        [(); 3].map(|()| RecordUuid::now_v7()),
+    )?;
+    question.records.clear();
+    question.why = Some("Dad waters the plants".to_string());
+    let seen = Sha256Hex::try_new("ab".repeat(32))?;
+    question.change = Some(ChangeView {
+        title: "Share \"Alarm\" with Dad (dad)".to_string(),
+        records: vec![ChangedRecordView {
+            id: RecordUuid::now_v7(),
+            kind: RecordKind::Document,
+            title: "Alarm".to_string(),
+        }],
+        effects: vec!["Dad (dad) can only read it.".to_string()],
+        seen: Some(seen.clone()),
+    });
+    let answers = serve_question(&page, &question, false, None).await?;
+    page.goto(&env.url(&format!("/?question={}", question.id)))
+        .await?;
+    page.get_by_text(NameMatch::contains("Dad (dad) can only read it."))
+        .wait_for()
+        .await?;
+    // The words of the assistant come after what the server says.
+    let text = page
+        .eval_json("document.querySelector('.question').textContent")
+        .await?;
+    let text = text.as_str().context("text of the question")?;
+    assert!(text.find("can only read it.") < text.find("waters the plants"));
+    button(&page, "Allow").click().await?;
+    page.get_by_text(NameMatch::contains("Go back to your assistant"))
+        .wait_for()
+        .await?;
+    assert_eq!(
+        *answers.lock().await,
+        vec![AnswerQuestionRequest {
+            allow: Vec::new(),
+            seen: Some(seen),
+        }]
+    );
+
+    // A no sends nothing of what the person saw, so it allows nothing.
+    question.id = QuestionUuid::now_v7();
+    let answers = serve_question(&page, &question, false, None).await?;
+    page.goto(&env.url(&format!("/?question={}", question.id)))
+        .await?;
+    button(&page, "Deny").click().await?;
+    page.get_by_text("Denied").wait_for().await?;
+    assert_eq!(
+        *answers.lock().await,
+        vec![AnswerQuestionRequest {
+            allow: Vec::new(),
+            seen: None,
+        }]
+    );
+
+    // What cannot be done any more can only be denied.
+    question.id = QuestionUuid::now_v7();
+    question.change = Some(ChangeView {
+        title: "This cannot be done any more".to_string(),
+        records: Vec::new(),
+        effects: Vec::new(),
+        seen: None,
+    });
+    let answers = serve_question(&page, &question, false, None).await?;
+    page.goto(&env.url(&format!("/?question={}", question.id)))
+        .await?;
+    button(&page, "Deny").wait_for().await?;
+    assert_eq!(button(&page, "Allow").count().await?, 0);
+    button(&page, "Deny").click().await?;
+    page.get_by_text("Denied").wait_for().await?;
+    assert_eq!(answers.lock().await.len(), 1);
     page.close().await
 }
 

@@ -2,7 +2,8 @@
 
 **Accepted.** All changes are built. Since [decision 0019](0019-standalone-files.md) they protect
 [sensitive records](../permissions.md#files-and-secrets) instead of secrets, and an assistant needs an
-approval to rename one.
+approval to rename one. An assistant [does not confirm an invitation
+itself any more](../actions.md#one-click): the person allows it on a page.
 
 ## 1. Context
 

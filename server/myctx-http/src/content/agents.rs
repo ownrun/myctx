@@ -102,8 +102,8 @@ async fn put_agent_access(
         selected: req.selected,
         documents: req.documents,
         files: req.files,
-        records: req.records,
-        circles: req.circles,
+        records: Some(req.records),
+        circles: Some(req.circles),
     };
     agents::save(&state.pools, &ctx, agent, limits).await?;
     Ok(no_cache_json(&OkResponse::OK))

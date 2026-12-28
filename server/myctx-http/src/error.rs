@@ -42,6 +42,7 @@ impl HttpError for AppError {
                 | ErrorCode::CannotModifyCoOwner
                 | ErrorCode::InsufficientScope
                 | ErrorCode::ApprovalRequired
+                | ErrorCode::PersonRequired
                 | ErrorCode::FreshAuthRequired
                 | ErrorCode::InviteIssuerMismatch
                 | ErrorCode::InviteEmailMismatch

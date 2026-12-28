@@ -158,6 +158,7 @@ $$;
 GRANT EXECUTE ON FUNCTION context.agent_includes(text, uuid) TO myctx_user;
 
 -- p_documents and p_files are what the assistant may do with ordinary records without asking: find, read or edit.
+-- p_records and groups replace the selection. NULL leaves them as they are.
 CREATE FUNCTION context.set_agent_access(
   aid text, revision bigint, limited boolean, p_documents text, p_files text, p_records uuid[], groups text[]
 ) RETURNS boolean
@@ -165,7 +166,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE uid uuid := context._acting_enabled_user_id();
 BEGIN
   IF NOT context.is_console() OR limited IS NULL OR p_documents IS NULL OR p_files IS NULL
-     OR p_records IS NULL OR groups IS NULL OR (NOT limited AND cardinality(p_records)+cardinality(groups)>0)
+     OR NOT limited AND coalesce(cardinality(p_records),0)+coalesce(cardinality(groups),0)>0
      THEN RETURN false; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(uid::text,507));
   IF EXISTS (SELECT FROM unnest(p_records) d WHERE context._record_access_for_user(d,uid) < 1)
@@ -175,8 +176,8 @@ BEGIN
       access_revision = access_revision+1
     WHERE user_id = uid AND agent_id = aid AND access_revision = revision AND last_seen IS NOT NULL;
   IF NOT FOUND THEN RETURN false; END IF;
-  DELETE FROM context.agent_records WHERE user_id = uid AND agent_id = aid;
-  DELETE FROM context.agent_circles WHERE user_id = uid AND agent_id = aid;
+  DELETE FROM context.agent_records WHERE user_id = uid AND agent_id = aid AND (p_records IS NOT NULL OR NOT limited);
+  DELETE FROM context.agent_circles WHERE user_id = uid AND agent_id = aid AND (groups IS NOT NULL OR NOT limited);
   -- The keys lock the circles and the records, so go in the same order as everything else.
   INSERT INTO context.agent_circles SELECT DISTINCT uid,aid,c FROM unnest(groups) c ORDER BY c;
   INSERT INTO context.agent_records SELECT DISTINCT uid,aid,d FROM unnest(p_records) d ORDER BY d;
@@ -194,20 +195,31 @@ GRANT EXECUTE ON FUNCTION context.set_agent_access(text, bigint, boolean, text, 
 
 -- A label reset must never remove a restriction, an approval or denial, or detach a live token.
 -- An empty selection is the starting point while the setting is on, so it does not keep an unused
--- agent. If the agent connects again, it starts limited again.
+-- agent. If the agent connects again, it starts limited again. A request that nobody can answer any more keeps nothing.
+CREATE FUNCTION context.can_forget_agent(aid text) RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE uid uuid := context._acting_enabled_user_id();
+BEGIN
+  RETURN context.is_console() AND EXISTS (SELECT FROM context.agents WHERE user_id = uid AND agent_id = aid
+    AND (NOT selected_only OR context.new_agents_limited()
+      AND NOT EXISTS (SELECT FROM context.agent_records d WHERE d.user_id = uid AND d.agent_id = aid)
+      AND NOT EXISTS (SELECT FROM context.agent_circles c WHERE c.user_id = uid AND c.agent_id = aid))
+    AND documents_level = 'edit' AND files_level = 'edit'
+    AND NOT EXISTS (SELECT FROM context.agent_scopes s WHERE s.user_id = uid AND s.agent_id = aid AND s.expires_at > now())
+    AND NOT EXISTS (SELECT FROM context.record_grants r WHERE r.user_id = uid AND r.agent_id = aid AND NOT context.grant_ended(r))
+    AND NOT EXISTS (SELECT FROM context.action_requests q WHERE q.user_id = uid AND q.agent_id = aid
+      AND (context.request_open(q) OR q.denied_at IS NOT NULL AND q.answer_until > now())));
+END;
+$$;
+GRANT EXECUTE ON FUNCTION context.can_forget_agent(text) TO myctx_user;
+
 CREATE FUNCTION context.forget_agent(aid text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE uid uuid := context._acting_enabled_user_id();
 BEGIN
   IF NOT context.is_console() THEN RETURN false; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(uid::text,507));
-  DELETE FROM context.agents g WHERE user_id = uid AND agent_id = aid
-    AND (NOT selected_only OR context.new_agents_limited()
-      AND NOT EXISTS (SELECT FROM context.agent_records d WHERE d.user_id = uid AND d.agent_id = aid)
-      AND NOT EXISTS (SELECT FROM context.agent_circles c WHERE c.user_id = uid AND c.agent_id = aid))
-    AND documents_level = 'edit' AND files_level = 'edit'
-    AND NOT EXISTS (SELECT FROM context.agent_scopes s WHERE s.user_id = uid AND s.agent_id = aid AND s.expires_at > now())
-    AND NOT EXISTS (SELECT FROM context.record_grants r WHERE r.user_id = uid AND r.agent_id = aid AND NOT context.grant_ended(r));
+  DELETE FROM context.agents WHERE user_id = uid AND agent_id = aid AND context.can_forget_agent(aid);
   RETURN FOUND;
 END;
 $$;

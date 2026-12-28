@@ -3,7 +3,7 @@ use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::{RowEntityUuid, RowValidated, to_raw_uuids};
 use myctx_types::{
-    AclRole, AuthScope, CircleAccess, CircleName, RecordKind, RecordUuid, SpaceName, Username,
+    AuthScope, CircleName, RecordKind, RecordUuid, ShareWith, SpaceName, UnshareWith, Username,
 };
 use sqlx::{Postgres, Row, Transaction};
 
@@ -20,10 +20,11 @@ pub(crate) async fn check_assistant(
     sharing: bool,
 ) -> Result<(), AppError> {
     let row = sqlx::query(
-        "SELECT kind, sensitive,
+        "SELECT kind,
                 CASE WHEN $2 THEN context.may_share(id) ELSE context.may_change(id) END AS allowed,
                 context.has_scope(CASE kind WHEN 'file' THEN 'vault:write' ELSE 'context:write' END)
-                  AND (NOT $2 OR context.has_scope('sharing:write')) AS has_scopes
+                  AND (NOT $2 OR context.has_scope('sharing:write')) AS has_scopes,
+                sensitive AND context.my_level(kind) >= 3 AS only_sensitive
          FROM context.records WHERE id = $1",
     )
     .bind(id.as_uuid())
@@ -46,7 +47,7 @@ pub(crate) async fn check_assistant(
             &needed[..1]
         }));
     }
-    if row.get("sensitive") {
+    if row.get("only_sensitive") {
         return Err(AppError::person_required());
     }
     Err(AppError::tool(
@@ -108,6 +109,8 @@ pub struct FileToShare {
     pub can_stop: bool,
     /// Not if it belongs to somebody else, or if an assistant may not share it, for example a sensitive one.
     pub can_share: bool,
+    /// It is theirs, so they can allow what an assistant may not do.
+    pub owned: bool,
 }
 
 pub(crate) async fn files_to_share(
@@ -117,7 +120,8 @@ pub(crate) async fn files_to_share(
     circle: Option<&CircleName>,
 ) -> Result<Vec<FileToShare>, AppError> {
     sqlx::query(
-        "SELECT r.id, r.title, r.sensitive, r.revision, f.shared, f.can_stop, f.can_share
+        "SELECT r.id, r.title, r.sensitive, r.revision, f.shared, f.can_stop, f.can_share,
+           context.my_record_access(r.id) = 3 AS owned
          FROM context.files_to_share($1, (SELECT id FROM context.user_directory WHERE username = $2), $3) f
          JOIN context.records r ON r.id = f.record_id
          ORDER BY lower(r.title), r.id",
@@ -140,6 +144,7 @@ pub(crate) async fn files_to_share(
             shared: row.get("shared"),
             can_stop: row.get("can_stop"),
             can_share: row.get("can_share"),
+            owned: row.get("owned"),
         })
     })
     .collect()
@@ -295,18 +300,6 @@ pub async fn shared_with(
     .collect()
 }
 
-#[derive(Debug, Clone)]
-pub enum ShareWith {
-    Member(Username, AclRole),
-    Circle(CircleName, CircleAccess),
-}
-
-#[derive(Debug, Clone)]
-pub enum UnshareWith {
-    Member(Username),
-    Circle(CircleName),
-}
-
 fn in_lock_order(mut ids: Vec<RecordUuid>) -> Vec<RecordUuid> {
     ids.sort_unstable();
     ids.dedup();
@@ -323,45 +316,52 @@ pub async fn share_records(
 ) -> Result<Vec<RecordUuid>, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                let mut skipped = Vec::new();
-                for document_id in in_lock_order(ids) {
-                    match &with {
-                        ShareWith::Member(member, role) => {
-                            if !circles::document_member_exists(tx, document_id, member).await? {
-                                let params = AddDocumentMemberParams {
-                                    document_id,
-                                    member: member.clone(),
-                                    role: *role,
-                                    confirm_share_sensitive,
-                                    member_order: MemberOrder::RoleThenUsername,
-                                };
-                                circles::add_member(tx, &params).await?;
-                            } else {
-                                skipped.push(document_id);
-                            }
-                        }
-                        ShareWith::Circle(circle, access) => {
-                            if !circles::document_circle_exists(tx, document_id, circle).await? {
-                                let params = LinkDocumentCircleParams {
-                                    document_id,
-                                    circle: circle.clone(),
-                                    access: *access,
-                                    confirm_share_sensitive,
-                                    archived_circle_code: ErrorCode::DocumentArchived,
-                                    member_order: MemberOrder::RoleThenUsername,
-                                };
-                                circles::link_circle(tx, &params).await?;
-                            } else {
-                                skipped.push(document_id);
-                            }
-                        }
-                    }
-                }
-                Ok(skipped)
-            })
+            Box::pin(async move { share(tx, ids, &with, confirm_share_sensitive).await })
         })
         .await
+}
+
+pub(crate) async fn share(
+    tx: &mut Transaction<'_, Postgres>,
+    ids: Vec<RecordUuid>,
+    with: &ShareWith,
+    confirm_share_sensitive: bool,
+) -> Result<Vec<RecordUuid>, AppError> {
+    let mut skipped = Vec::new();
+    for document_id in in_lock_order(ids) {
+        match with {
+            ShareWith::Member(member, role) => {
+                if !circles::document_member_exists(tx, document_id, member).await? {
+                    let params = AddDocumentMemberParams {
+                        document_id,
+                        member: member.clone(),
+                        role: *role,
+                        confirm_share_sensitive,
+                        member_order: MemberOrder::RoleThenUsername,
+                    };
+                    circles::add_member(tx, &params).await?;
+                } else {
+                    skipped.push(document_id);
+                }
+            }
+            ShareWith::Circle(circle, access) => {
+                if !circles::document_circle_exists(tx, document_id, circle).await? {
+                    let params = LinkDocumentCircleParams {
+                        document_id,
+                        circle: circle.clone(),
+                        access: *access,
+                        confirm_share_sensitive,
+                        archived_circle_code: ErrorCode::DocumentArchived,
+                        member_order: MemberOrder::RoleThenUsername,
+                    };
+                    circles::link_circle(tx, &params).await?;
+                } else {
+                    skipped.push(document_id);
+                }
+            }
+        }
+    }
+    Ok(skipped)
 }
 
 /// Take records away from one person or circle. The answer is those that they do not have directly.
@@ -373,30 +373,36 @@ pub async fn unshare_records(
 ) -> Result<Vec<RecordUuid>, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                let mut skipped = Vec::new();
-                for id in in_lock_order(ids) {
-                    // One that they cannot find is an error, not "not shared".
-                    circles::fetch_document_access_meta(tx, id).await?;
-                    match &with {
-                        UnshareWith::Member(member) => {
-                            if circles::document_member_exists(tx, id, member).await? {
-                                circles::remove_member(tx, id, member).await?;
-                            } else {
-                                skipped.push(id);
-                            }
-                        }
-                        UnshareWith::Circle(circle) => {
-                            if circles::document_circle_exists(tx, id, circle).await? {
-                                circles::unlink_circle(tx, id, circle).await?;
-                            } else {
-                                skipped.push(id);
-                            }
-                        }
-                    }
-                }
-                Ok(skipped)
-            })
+            Box::pin(async move { unshare(tx, ids, &with).await })
         })
         .await
+}
+
+pub(crate) async fn unshare(
+    tx: &mut Transaction<'_, Postgres>,
+    ids: Vec<RecordUuid>,
+    with: &UnshareWith,
+) -> Result<Vec<RecordUuid>, AppError> {
+    let mut skipped = Vec::new();
+    for id in in_lock_order(ids) {
+        // One that they cannot find is an error, not "not shared".
+        circles::fetch_document_access_meta(tx, id).await?;
+        match with {
+            UnshareWith::Member(member) => {
+                if circles::document_member_exists(tx, id, member).await? {
+                    circles::remove_member(tx, id, member).await?;
+                } else {
+                    skipped.push(id);
+                }
+            }
+            UnshareWith::Circle(circle) => {
+                if circles::document_circle_exists(tx, id, circle).await? {
+                    circles::unlink_circle(tx, id, circle).await?;
+                } else {
+                    skipped.push(id);
+                }
+            }
+        }
+    }
+    Ok(skipped)
 }

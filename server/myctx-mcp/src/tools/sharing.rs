@@ -7,25 +7,26 @@ use myctx_store::circles::{
     InviteCircleMemberParams, LinkDocumentCircleParams, RecordCounts,
 };
 use myctx_store::documents::links::{delete_document_link, upsert_document_link};
-use myctx_store::sharing::{ShareWith, UnshareWith, share_records, unshare_records};
+use myctx_store::sharing::{share_records, unshare_records};
 use myctx_types::{
-    AclRole, AuditReason, AuthScope, CircleName, LinkRelation, RecordUuid, ShortDescription,
+    AssistantAction, AuditReason, AuthScope, CircleName, LinkRelation, RecordUuid, ShareWith,
+    ShortDescription, UnshareWith,
 };
 use rmcp::model::CallToolResult;
 
 use super::{
-    ToolDeps, invalid_input, json_success, reject_if, require_field, require_scopes, ro_ctx, rw_ctx,
+    ToolDeps, invalid_input, json_success, or_ask, reject_if, require_field, require_scopes, rw_ctx,
 };
 use crate::schema::sharing::{
-    AttachedFilesOutput, CircleLinkAccess, CircleMemberSummary, CircleSummary, ManageCircleAction,
-    ManageCircleInput, ManageCircleListOutput, ManageCircleOutput, ManageRecordAccessAction,
-    ManageRecordAccessInput, ManageRecordAccessOutput, ManageRecordLinksAction,
-    ManageRecordLinksInput, ManageRecordLinksOutput, ShareManyOutput,
+    AttachedFilesOutput, CircleLinkAccess, CircleMemberSummary, ManageCircleAction,
+    ManageCircleInput, ManageCircleOutput, ManageRecordAccessAction, ManageRecordAccessInput,
+    ManageRecordAccessOutput, ManageRecordLinksAction, ManageRecordLinksInput,
+    ManageRecordLinksOutput, ShareManyOutput,
 };
 use crate::schema::uploads::CannotSeeOutput;
 use crate::schema::{normalize_member_role, parse_ids, parse_uuid};
 
-/// Assistants are not asked to confirm, because PostgreSQL never lets them share something sensitive.
+/// Assistants are not asked to confirm, because PostgreSQL never lets them share something sensitive. The person is.
 pub(super) const SENSITIVE_IS_REFUSED: bool = true;
 
 const MCP_CIRCLE_DETAIL: CircleDetailOptions =
@@ -56,23 +57,55 @@ fn circle_detail_to_output(
     }
 }
 
+/// What to ask the person for if the circle holds something sensitive.
+fn circle_to_ask(input: &ManageCircleInput) -> Option<AssistantAction> {
+    let circle = CircleName::try_new(&input.circle).ok()?;
+    if input.action == ManageCircleAction::Restore {
+        return Some(AssistantAction::RestoreCircle { circle });
+    }
+    let member = normalize_member_role(input.member.as_deref()?, "member").ok()?;
+    let role = input.role?;
+    match input.action {
+        ManageCircleAction::AddMember => Some(AssistantAction::AddCircleMember {
+            circle,
+            member,
+            role,
+        }),
+        ManageCircleAction::SetMemberRole => Some(AssistantAction::SetCircleMemberRole {
+            circle,
+            member,
+            role,
+        }),
+        _ => None,
+    }
+}
+
 pub async fn manage_circle(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    input: ManageCircleInput,
+) -> Result<CallToolResult, AppError> {
+    let (action, reason) = (circle_to_ask(&input), input.reason.clone());
+    let result = change_circle(deps, auth, input).await;
+    or_ask(deps, auth, &reason, None, action, result).await
+}
+
+async fn change_circle(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageCircleInput,
 ) -> Result<CallToolResult, AppError> {
     let action = input.action;
     match action {
-        ManageCircleAction::List => require_scopes(auth, &[AuthScope::ContextRead])?,
         ManageCircleAction::Create => {
             require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
         }
         ManageCircleAction::Update
         | ManageCircleAction::Archive
         | ManageCircleAction::Restore
-        | ManageCircleAction::Invite
-        | ManageCircleAction::SetRole
-        | ManageCircleAction::Remove => {
+        | ManageCircleAction::AddMember
+        | ManageCircleAction::SetMemberRole
+        | ManageCircleAction::RemoveMember => {
             // A circle gives access to documents and files.
             require_scopes(
                 auth,
@@ -91,74 +124,9 @@ pub async fn manage_circle(
     }
     let caller_role = &auth.db_role;
 
-    if action == ManageCircleAction::List {
-        reject_if(
-            input.circle.is_some()
-                || input.description.is_some()
-                || input.auto_co_own.is_some()
-                || input.member.is_some()
-                || input.role.is_some(),
-            "Only `include_archived` (optional) is valid for `action: \"list\"`.",
-        )?;
-        AuditReason::try_optional(input.reason.as_deref())?;
-        let include_archived = input.include_archived.unwrap_or(true);
-        let known_users: Vec<String> = circles_domain::list_known_users(&deps.pools)
-            .await?
-            .into_iter()
-            .map(myctx_types::Username::into_inner)
-            .collect();
-        let ro = ro_ctx(deps, auth);
-
-        let circles: Vec<CircleSummary> = circles_domain::list_circles(
-            &deps.pools,
-            &ro,
-            include_archived,
-            false,
-            MemberOrder::UsernameAsc,
-        )
-        .await?
-        .into_iter()
-        .map(|c| CircleSummary {
-            name: c.name.into_inner(),
-            description: c.description,
-            my_role: c.my_role.unwrap_or(AclRole::Read),
-            auto_co_own: c.auto_co_own,
-            member_count: c.member_count,
-            document_count: c.counts.unwrap_or_default().documents,
-            file_count: c.counts.unwrap_or_default().files,
-            members: c
-                .members
-                .into_iter()
-                .map(|m| CircleMemberSummary {
-                    member: m.member.into_inner(),
-                    role: m.role,
-                })
-                .collect(),
-            archived_at: c.archived_at,
-        })
-        .collect();
-
-        return json_success(&ManageCircleListOutput {
-            action: action.as_str(),
-            circles,
-            known_users,
-        });
-    }
-
-    reject_if(
-        input.include_archived.is_some(),
-        "`include_archived` is only valid for `action: \"list\"`.",
-    )?;
     let act = action.as_str();
-    let circle = CircleName::try_new(require_field(
-        input.circle.as_deref(),
-        format!("`circle` is required for `action: \"{act}\"`."),
-    )?)?;
-    let reason = AuditReason::try_new(require_field(
-        input.reason.as_deref(),
-        format!("`reason` is required for `action: \"{act}\"`."),
-    )?)?
-    .into_inner();
+    let circle = CircleName::try_new(&input.circle)?;
+    let reason = AuditReason::try_new(&input.reason)?.into_inner();
     let description = input
         .description
         .map(ShortDescription::try_new)
@@ -174,11 +142,6 @@ pub async fn manage_circle(
     let ctx = rw_ctx(deps, auth, reason);
 
     let output = match action {
-        ManageCircleAction::List => {
-            return Err(AppError::Internal(anyhow::anyhow!(
-                "ManageCircleAction::List handled above"
-            )));
-        }
         ManageCircleAction::Create => {
             reject_if(
                 target_member.is_some() || role.is_some(),
@@ -237,7 +200,7 @@ pub async fn manage_circle(
             .await?;
             circle_detail_to_output(detail, act, None)
         }
-        ManageCircleAction::Invite | ManageCircleAction::SetRole => {
+        ManageCircleAction::AddMember | ManageCircleAction::SetMemberRole => {
             reject_if(
                 description.is_some() || auto_co_own.is_some(),
                 format!("`description` and `auto_co_own` are not valid for `action: \"{act}\"`."),
@@ -247,7 +210,7 @@ pub async fn manage_circle(
                     "`member` and `role` are required for `action: \"{act}\"`."
                 )));
             };
-            let detail = if action == ManageCircleAction::Invite {
+            let detail = if action == ManageCircleAction::AddMember {
                 circles_domain::invite_circle_member(
                     &deps.pools,
                     &ctx,
@@ -275,14 +238,14 @@ pub async fn manage_circle(
             };
             circle_detail_to_output(detail, act, None)
         }
-        ManageCircleAction::Remove => {
+        ManageCircleAction::RemoveMember => {
             reject_if(
                 description.is_some() || auto_co_own.is_some() || role.is_some(),
-                "`description`, `auto_co_own`, and `role` are not valid for `action: \"remove\"`.",
+                "`description`, `auto_co_own`, and `role` are not valid for `action: \"remove_member\"`.",
             )?;
             let member = require_field(
                 target_member,
-                "`member` is required for `action: \"remove\"`.",
+                "`member` is required for `action: \"remove_member\"`.",
             )?;
             reject_if(
                 &member == caller_role,
@@ -359,7 +322,57 @@ async fn unshare_many(
     })
 }
 
+/// What to ask the person for if a record is sensitive.
+fn access_to_ask(input: &ManageRecordAccessInput) -> Option<AssistantAction> {
+    let ids = match &input.ids {
+        Some(ids) => parse_ids(ids).ok()?,
+        None => vec![parse_uuid(input.id.as_deref()?, "id").ok()?],
+    };
+    let member = || normalize_member_role(input.member.as_deref()?, "member").ok();
+    let circle = || CircleName::try_new(input.circle.as_deref()?).ok();
+    let one = |ids: Vec<RecordUuid>| ids.try_into().ok();
+    Some(match input.action {
+        ManageRecordAccessAction::AddMember => AssistantAction::Share {
+            ids,
+            with: ShareWith::Member(member()?, input.role?),
+        },
+        ManageRecordAccessAction::LinkCircle => AssistantAction::Share {
+            ids,
+            with: ShareWith::Circle(circle()?, input.access.unwrap_or(CircleLinkAccess::Write)),
+        },
+        ManageRecordAccessAction::RemoveMember => AssistantAction::Unshare {
+            ids,
+            with: UnshareWith::Member(member()?),
+        },
+        ManageRecordAccessAction::UnlinkCircle => AssistantAction::Unshare {
+            ids,
+            with: UnshareWith::Circle(circle()?),
+        },
+        ManageRecordAccessAction::SetMemberRole => AssistantAction::SetMemberRole {
+            ids: one(ids)?,
+            member: member()?,
+            role: input.role?,
+        },
+        ManageRecordAccessAction::SetCircleAccess => AssistantAction::SetCircleAccess {
+            ids: one(ids)?,
+            circle: circle()?,
+            access: input.access?,
+        },
+        ManageRecordAccessAction::Leave => AssistantAction::Leave { ids: one(ids)? },
+    })
+}
+
 pub async fn manage_record_access(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    input: ManageRecordAccessInput,
+) -> Result<CallToolResult, AppError> {
+    let (action, reason) = (access_to_ask(&input), input.reason.clone());
+    let result = change_access(deps, auth, input).await;
+    or_ask(deps, auth, &reason, None, action, result).await
+}
+
+async fn change_access(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageRecordAccessInput,

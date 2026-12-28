@@ -31,6 +31,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::schema::approvals::CreateApprovalLinkInput;
+use crate::schema::assistants::ManageAssistantInput;
 use crate::schema::files::{GetFileInput, SearchFilesInput};
 use crate::schema::manage::ManageRecordInput;
 use crate::schema::records::{GetRecordInput, OrientInput, SearchRecordsInput};
@@ -107,12 +108,39 @@ Writing:
 - Lead `body` with a short summary. Reuse tags and prefixes from `orient` and lowercase `external_key` slugs for `save_record` upserts.
 - Derive `search_aliases` only from the document. Use requested languages or infer them from the document and conversation. All readers can search them. Exclude secrets and private chat details.
 - Write ID, passport and policy numbers, PINs and passwords only into the body of a document created with `sensitive: true`, never into titles, names, tags, prefixes, notes or reasons.
-- Pass `expected_revision` + `reason` on updates and `manage_record` (`archive`, `restore`, `move_space`, `mark_sensitive`).
+- Pass `expected_revision` + `reason` on updates.
+- A PDF or scan without text is found only by its name. Save what it says as its `body`, or offer that.
 
 Access, Files & Sources:
 - Use `manage_circle`/`manage_record_access` only if asked. Attached files are not shared with their document. Confirm before adding an `owner` or `move_space`.
-- Files: `search_files`, `get_file`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT or mobile `upload_url`). Attach with `manage_record_links`.
-- Sources (IMAP + Paperless): `search_sources`, `get_source_document`, `import_source_document`, `manage_source` (never ask for passwords/tokens in chat).";
+- Files: `search_files`, `get_file`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT, or `upload_url` for a phone). Attach with `manage_record_links`.
+- Sources (IMAP + Paperless): `search_sources`, `get_source_document`, `import_source_document`, `manage_source` (never ask for passwords).";
+
+fn shorten_schema(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if map.get("format").is_some_and(|format| format.is_string()) {
+                map.remove("format");
+            }
+            if map.get("minimum") == Some(&0.into()) {
+                map.remove("minimum");
+            }
+            if let Some(serde_json::Value::Array(types)) = map.get_mut("type") {
+                types.retain(|kind| kind != "null");
+                if let [kind] = types.as_slice() {
+                    let kind = kind.clone();
+                    map.insert("type".to_owned(), kind);
+                }
+            }
+            if let Some(serde_json::Value::Array(values)) = map.get_mut("enum") {
+                values.retain(|value| !value.is_null());
+            }
+            map.values_mut().for_each(shorten_schema);
+        }
+        serde_json::Value::Array(values) => values.iter_mut().for_each(shorten_schema),
+        _ => {}
+    }
+}
 
 /// Stateless `rmcp 3.13` server handler exposing the typed myctx tools.
 #[derive(Clone)]
@@ -146,11 +174,14 @@ impl MyctxMcpServer {
         }
     }
 
-    /// The tools without the `$schema` of each input. MCP already says that it is JSON Schema 2020-12.
+    /// The tools without what each client knows anyway: `$schema`, because MCP says that it is JSON Schema 2020-12,
+    /// and `null` for a parameter that is not in `required`.
     fn tools() -> ToolRouter<Self> {
         let mut router = Self::tool_router();
         router.map.values_mut().for_each(|route| {
-            Arc::make_mut(&mut route.attr.input_schema).remove("$schema");
+            let schema = Arc::make_mut(&mut route.attr.input_schema);
+            schema.remove("$schema");
+            schema.values_mut().for_each(shorten_schema);
         });
         router
     }
@@ -284,7 +315,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_record",
-        description = "Archive (`id` or bulk `ids`), restore, move a document or file across spaces (`move_space`), or make it sensitive (`mark_sensitive`). Attached files follow only if `ids` names them. Only the person can undo `mark_sensitive` or delete, in the console.",
+        description = "Archive, restore, move a document or file across spaces (`move_space`), go back to an earlier `version`, or change if it is sensitive. Attached files follow only if `file_ids` names them. Only the person can delete. For something sensitive the person may first have to allow it (`approval_url`).",
         annotations(
             title = "Manage Record",
             read_only_hint = false,
@@ -306,6 +337,7 @@ impl MyctxMcpServer {
         name = "search_files",
         description = "Browse files, newest first, or find names, descriptions and indexed file text. `kind` leaves out files that need approval. Page with `next_cursor`.",
         annotations(
+            title = "Search Files",
             idempotent_hint = true,
             read_only_hint = true,
             destructive_hint = false,
@@ -323,7 +355,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "get_file",
-        description = "Get file metadata, its text (`text_offset`) and a download link that needs sign-in (programs use `raw_download_url`). `inline_image: true` shows small raster images.",
+        description = "Get file metadata, its text (`text_offset`) and a download link that needs sign-in (programs use `raw_download_url`). `inline_image: true` shows a JPEG, PNG, GIF or WebP.",
         annotations(
             title = "Get File Link",
             read_only_hint = true,
@@ -401,6 +433,28 @@ impl MyctxMcpServer {
     ) -> Result<CallToolResult, McpError> {
         self.dispatch(&parts, |auth| {
             tools::create_approval_link(&self.deps, auth, input)
+        })
+        .await
+    }
+
+    #[tool(
+        name = "manage_assistant",
+        description = "Only when asked: show or limit assistants, end approvals, show who opened a sensitive record or the latest sign-ins. The person allows each call (`approval_url`).",
+        annotations(
+            title = "Manage Assistants",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn manage_assistant(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<ManageAssistantInput>,
+    ) -> Result<CallToolResult, McpError> {
+        self.dispatch(&parts, |auth| {
+            tools::manage_assistant(&self.deps, auth, input)
         })
         .await
     }
@@ -493,7 +547,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_circle",
-        description = "List circles (incl. archived) + `known_users` (`list`), or change circles/membership when asked.",
+        description = "Change circles or their members when asked. The person may first have to allow it (`approval_url`). `orient` lists circles.",
         annotations(
             title = "Manage Circle",
             read_only_hint = false,
@@ -513,7 +567,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_record_access",
-        description = "Manage direct user ACLs or circle links on a document or file when asked. Attached files do not follow (see `files_not_shared`). Only the person can share a sensitive one, in the console.",
+        description = "Manage direct user ACLs or circle links on a document or file when asked. Attached files do not follow (see `files_not_shared`). For a sensitive one the person has to allow it first (`approval_url`).",
         annotations(
             title = "Manage Record Access",
             read_only_hint = false,
@@ -686,7 +740,7 @@ mod tests {
     {
         let router = MyctxMcpServer::tools();
         let tools = router.list_all();
-        assert_eq!(tools.len(), 17);
+        assert_eq!(tools.len(), 18);
 
         let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
         names.sort_unstable();
@@ -702,6 +756,7 @@ mod tests {
             "manage_record",
             "manage_record_access",
             "manage_record_links",
+            "manage_assistant",
             "manage_source",
             "orient",
             "save_record",
@@ -1023,7 +1078,7 @@ required_scopes = ["context:read"]
         )?);
         let server = MyctxMcpServer::new(config.clone(), pools.clone(), blobs.clone(), None);
         let legacy = server.tool_list(None, None)?;
-        assert_eq!(legacy.tools.len(), 13);
+        assert_eq!(legacy.tools.len(), 14);
         assert_eq!((legacy.ttl_ms, legacy.cache_scope), (None, None));
         let current = server.tool_list(None, Some(ProtocolVersion::V_2026_07_28))?;
         assert_eq!(current.tools, legacy.tools);
@@ -1074,7 +1129,7 @@ enabled = true
         let sources_handle = SourcesHandle { sync };
 
         let server_all = MyctxMcpServer::new(config, pools, blobs, Some(sources_handle));
-        assert_eq!(server_all.tool_router.list_all().len(), 17);
+        assert_eq!(server_all.tool_router.list_all().len(), 18);
 
         let info = server.get_info();
         assert_eq!(info.server_info.name, "myctx-mcp");

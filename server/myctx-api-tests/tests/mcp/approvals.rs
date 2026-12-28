@@ -515,7 +515,7 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
     let bob = env.bob_jwt()?;
     let circle = |action: &str| json!({ "action": action, "circle": "garden", "reason": "test" });
     env.tool_ok(&bob, "manage_circle", circle("create")).await?;
-    let mut invite = circle("invite");
+    let mut invite = circle("add_member");
     invite["member"] = json!(env.alice_role);
     invite["role"] = json!("owner");
     env.tool_ok(&bob, "manage_circle", invite).await?;

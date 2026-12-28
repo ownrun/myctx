@@ -49,6 +49,8 @@ pub enum ErrorCode {
     SensitiveShareConfirmationRequired,
     /// The person must allow it first. An assistant asks with `create_approval_link`.
     ApprovalRequired,
+    /// The person must allow it, and then the server does it. An assistant gets the link with this error.
+    PersonRequired,
     InvalidInput,
     QueryTimeout,
     LockTimeout,
@@ -164,10 +166,10 @@ impl AppError {
         )
     }
 
-    /// Assistants never open sensitive records to more people. An approval does not change that.
+    /// Assistants never open sensitive records to more people themselves. An approval does not change that.
     pub fn person_required() -> Self {
         Self::tool(
-            ErrorCode::WriteAccessDenied,
+            ErrorCode::PersonRequired,
             "This would open or change something sensitive, so only the person can do it, in the console.",
         )
     }
@@ -832,6 +834,11 @@ mod tests {
                 ErrorCode::ApprovalRequired,
                 "approval_required",
                 "APPROVAL_REQUIRED",
+            ),
+            (
+                ErrorCode::PersonRequired,
+                "person_required",
+                "PERSON_REQUIRED",
             ),
             (ErrorCode::InvalidInput, "invalid_input", "INVALID_INPUT"),
             (ErrorCode::QueryTimeout, "query_timeout", "QUERY_TIMEOUT"),

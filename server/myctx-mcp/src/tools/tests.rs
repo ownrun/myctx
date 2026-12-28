@@ -120,7 +120,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         OrientInput {
             space: None,
             recent_limit: None,
-            catalog_limit: None,
+            tag_limit: None,
             expiring_days: None,
         },
     )
@@ -158,7 +158,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             id: Some(Uuid::now_v7().to_string()),
             space: None,
             external_key: None,
-            include_archived: None,
             version: None,
             include_versions: None,
             body_offset: None,
@@ -234,6 +233,8 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             id: Some(Uuid::now_v7().to_string()),
             expected_revision: Some(1),
             ids: None,
+            file_ids: None,
+            version: None,
             target_space: None,
             reason: "test".to_string(),
         },
@@ -252,6 +253,8 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             id: Some(Uuid::now_v7().to_string()),
             expected_revision: Some(1),
             ids: None,
+            file_ids: None,
+            version: None,
             target_space: Some("family".to_string()),
             reason: "test".to_string(),
         },
@@ -269,6 +272,8 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             id: Some(Uuid::now_v7().to_string()),
             expected_revision: Some(1),
             ids: None,
+            file_ids: None,
+            version: None,
             target_space: Some("family".to_string()),
             reason: "test".to_string(),
         },
@@ -298,35 +303,15 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     // 4. manage_circle per-action scopes & manage_record_access
     let err = manage_circle(
         &deps,
-        &vault_read,
-        ManageCircleInput {
-            action: ManageCircleAction::List,
-            include_archived: None,
-            circle: None,
-            description: None,
-            auto_co_own: None,
-            member: None,
-            role: None,
-            reason: None,
-        },
-    )
-    .await
-    .err()
-    .context("manage_circle list must require context:read")?;
-    assert_insufficient_scope(err, &["context:read"])?;
-
-    let err = manage_circle(
-        &deps,
         &ctx_read,
         ManageCircleInput {
             action: ManageCircleAction::Create,
-            include_archived: None,
-            circle: Some("family".to_string()),
+            circle: "family".to_string(),
             description: None,
             auto_co_own: None,
             member: None,
             role: None,
-            reason: Some("test".to_string()),
+            reason: "test".to_string(),
         },
     )
     .await
@@ -338,20 +323,19 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         ManageCircleAction::Update,
         ManageCircleAction::Archive,
         ManageCircleAction::Restore,
-        ManageCircleAction::Invite,
+        ManageCircleAction::AddMember,
     ] {
         let err = manage_circle(
             &deps,
             &ctx_rw,
             ManageCircleInput {
                 action,
-                include_archived: None,
-                circle: Some("family".to_string()),
+                circle: "family".to_string(),
                 description: None,
                 auto_co_own: None,
                 member: None,
                 role: None,
-                reason: Some("test".to_string()),
+                reason: "test".to_string(),
             },
         )
         .await
@@ -440,7 +424,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         description: None,
         replace_file_id: None,
         expected_revision: None,
-        reason: None,
+        reason: "test".to_string(),
     };
     let err = create_upload_link(&deps, &vault_read, upload_link(None))
         .await

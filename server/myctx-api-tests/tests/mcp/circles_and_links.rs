@@ -107,7 +107,7 @@ pub async fn circles_and_acls(
             alice_jwt,
             "manage_circle",
             json!({
-                "action": "invite",
+                "action": "add_member",
                 "circle": "parents",
                 "member": env.bob_role,
                 "role": "owner",
@@ -122,7 +122,7 @@ pub async fn circles_and_acls(
             alice_jwt,
             "manage_circle",
             json!({
-                "action": "invite",
+                "action": "add_member",
                 "circle": "parents",
                 "member": env.kid_role,
                 "role": "read",
@@ -137,7 +137,7 @@ pub async fn circles_and_acls(
         alice_jwt,
         "manage_circle",
         json!({
-            "action": "set_role",
+            "action": "set_member_role",
             "circle": "parents",
             "member": env.bob_role,
             "role": "write",
@@ -150,7 +150,7 @@ pub async fn circles_and_acls(
         alice_jwt,
         "manage_circle",
         json!({
-            "action": "remove",
+            "action": "remove_member",
             "circle": "parents",
             "member": env.bob_role,
             "reason": "attempt co-owner remove"
@@ -167,7 +167,7 @@ pub async fn circles_and_acls(
         &kid_with_files,
         "manage_circle",
         json!({
-            "action": "set_role",
+            "action": "set_member_role",
             "circle": "parents",
             "member": env.kid_role,
             "role": "owner",
@@ -182,7 +182,7 @@ pub async fn circles_and_acls(
             alice_jwt,
             "manage_circle",
             json!({
-                "action": "set_role",
+                "action": "set_member_role",
                 "circle": "parents",
                 "member": env.kid_role,
                 "role": "write",
@@ -201,7 +201,7 @@ pub async fn circles_and_acls(
             alice_jwt,
             "manage_circle",
             json!({
-                "action": "remove",
+                "action": "remove_member",
                 "circle": "parents",
                 "member": env.kid_role,
                 "reason": "remove kid from parents"
@@ -256,7 +256,7 @@ pub async fn circles_and_acls(
         alice_jwt,
         "manage_circle",
         json!({
-            "action": "invite",
+            "action": "add_member",
             "circle": "parents",
             "member": env.kid_role,
             "role": "read",
@@ -296,7 +296,7 @@ pub async fn circles_and_acls(
         sharing_jwt,
         "manage_circle",
         json!({
-            "action": "invite",
+            "action": "add_member",
             "circle": "trip2027",
             "member": env.bob_role,
             "role": "owner",
@@ -577,7 +577,7 @@ pub async fn circles_and_acls(
     env.tool_err(
         bob_jwt,
         "create_upload_link",
-        json!({ "document_id": acl_document_id }),
+        json!({ "reason": "test", "document_id": acl_document_id }),
         "WRITE_ACCESS_DENIED",
     )
     .await?;
@@ -832,7 +832,7 @@ pub async fn circles_and_acls(
         alice_jwt,
         "manage_circle",
         json!({
-            "action": "invite",
+            "action": "add_member",
             "circle": "collab",
             "member": env.bob_role,
             "role": "write",
@@ -866,7 +866,7 @@ pub async fn circles_and_acls(
             alice_jwt,
             "manage_circle",
             json!({
-                "action": "remove",
+                "action": "remove_member",
                 "circle": "collab",
                 "member": env.bob_role,
                 "reason": "remove bob from collab"

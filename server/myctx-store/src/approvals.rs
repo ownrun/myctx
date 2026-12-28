@@ -286,8 +286,8 @@ pub struct OpenQuestion {
     pub id: QuestionUuid,
     pub agent_id: AgentId,
     pub agent_name: String,
-    /// How many records it is still about.
-    pub records: i64,
+    /// How many records it is still about. Missing if it asks for a change.
+    pub records: Option<i64>,
     pub asked_at: Timestamp,
     pub answer_until: Timestamp,
 }
@@ -304,7 +304,10 @@ pub async fn open_questions(
          JOIN context.records r ON r.id = q.record_id
          WHERE q.level IS NULL AND q.denied_at IS NULL AND r.archived_at IS NULL
          GROUP BY q.question_id, g.agent_id, agent_name
-         ORDER BY asked_at DESC, q.question_id",
+         UNION ALL
+         SELECT q.id, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app'), NULL, q.asked_at, q.answer_until
+         FROM context.action_requests q JOIN context.agents g USING (user_id, agent_id)
+         ORDER BY asked_at DESC, question_id",
     )
     .fetch_all(&mut **tx)
     .await
@@ -504,22 +507,29 @@ pub async fn end_decisions(
 ) -> Result<i32, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                sqlx::query_scalar(
-                    "SELECT context.end_approvals(ARRAY(
-                       SELECT id FROM context.record_grants
-                       WHERE agent_id = $1 AND ($2::uuid IS NULL OR record_id = $2)
-                         AND CASE WHEN $3 THEN denied_at IS NOT NULL ELSE level IS NOT NULL END))",
-                )
-                .bind(agent.as_str())
-                .bind(record.map(RecordUuid::into_uuid))
-                .bind(decided == Decided::Denials)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)
-            })
+            Box::pin(async move { end(tx, &agent, decided, record).await })
         })
         .await
+}
+
+pub(crate) async fn end(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: &AgentId,
+    decided: Decided,
+    record: Option<RecordUuid>,
+) -> Result<i32, AppError> {
+    sqlx::query_scalar(
+        "SELECT context.end_approvals(ARRAY(
+           SELECT id FROM context.record_grants
+           WHERE agent_id = $1 AND ($2::uuid IS NULL OR record_id = $2)
+             AND CASE WHEN $3 THEN denied_at IS NOT NULL ELSE level IS NOT NULL END))",
+    )
+    .bind(agent.as_str())
+    .bind(record.map(RecordUuid::into_uuid))
+    .bind(decided == Decided::Denials)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)
 }
 
 /// One of the person's assistants that can open a record.
@@ -663,17 +673,8 @@ pub async fn inactive_agents(
     pools.with_user_tx(ctx, |tx| Box::pin(async move {
         let rows: Vec<Json<InactiveAgent>> = sqlx::query_scalar(
             "SELECT jsonb_build_object('agent_id',g.agent_id,'name',coalesce(g.custom_name,g.default_name))
-             FROM context.agents g WHERE g.default_name IS NOT NULL AND NOT (g.selected_only AND NOT (
-               context.new_agents_limited()
-               AND NOT EXISTS (SELECT FROM context.agent_records d WHERE d.user_id = g.user_id AND d.agent_id = g.agent_id)
-               AND NOT EXISTS (SELECT FROM context.agent_circles c WHERE c.user_id = g.user_id AND c.agent_id = g.agent_id)))
-             AND g.documents_level = 'edit' AND g.files_level = 'edit' AND NOT EXISTS (
-               SELECT FROM context.agent_scopes s WHERE s.user_id = g.user_id
-                 AND s.agent_id = g.agent_id AND s.expires_at > now()
-             ) AND NOT EXISTS (
-               SELECT FROM context.record_grants a
-               WHERE a.user_id = g.user_id AND a.agent_id = g.agent_id
-             ) ORDER BY lower(coalesce(g.custom_name,g.default_name))"
+             FROM context.agents g WHERE g.default_name IS NOT NULL AND context.can_forget_agent(g.agent_id)
+             ORDER BY lower(coalesce(g.custom_name,g.default_name))"
         ).fetch_all(&mut **tx).await.map_err(AppError::from_sqlx)?;
         Ok(rows.into_iter().map(|row| row.0).collect())
     })).await

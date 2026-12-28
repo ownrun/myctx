@@ -23,7 +23,7 @@ pub struct CreateUploadLinkInput {
     /// Add a version (needs `expected_revision`).
     pub replace_file_id: Option<String>,
     pub expected_revision: Option<i32>,
-    pub reason: Option<String>,
+    pub reason: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -40,6 +40,7 @@ pub struct UploadFileInput {
     pub content_text: Option<String>,
     pub content_base64: Option<String>,
     pub mime_type: Option<String>,
+    /// For a PDF or scan, what it says, so that a search finds it.
     pub description: Option<String>,
     /// Add a version (needs `expected_revision`).
     pub replace_file_id: Option<String>,

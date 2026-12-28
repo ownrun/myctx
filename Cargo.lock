@@ -3267,6 +3267,7 @@ dependencies = [
  "myctx-config",
  "myctx-core",
  "myctx-files",
+ "myctx-oauth",
  "myctx-sealing",
  "myctx-sources",
  "myctx-store",

@@ -481,11 +481,11 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     )?;
     let orient = srv.call_tool(&jit_read, "orient", json!({})).await?;
     assert!(!orient["is_error"].as_bool().unwrap_or(true));
-    assert_eq!(orient["payload"]["documents"], "read");
-    assert_eq!(orient["payload"]["files"], "find");
-    let jit_username = orient["payload"]["db_user"]
+    assert_eq!(orient["payload"]["document_level"], "read");
+    assert_eq!(orient["payload"]["file_level"], "find");
+    let jit_username = orient["payload"]["username"]
         .as_str()
-        .context("missing db_user on JIT orient")?
+        .context("missing username on JIT orient")?
         .to_string();
 
     // `save_record` requires `context:write` -> INSUFFICIENT_SCOPE.
@@ -536,7 +536,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
         .call_tool(
             &jit_vault,
             "create_upload_link",
-            json!({ "document_id": document_id }),
+            json!({ "reason": "test", "document_id": document_id }),
         )
         .await?;
     let upload_url = up_link["payload"]["upload_url"]

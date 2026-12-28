@@ -14,6 +14,7 @@ myctx-blobs = { workspace = true }
 myctx-config = { workspace = true }
 myctx-core = { workspace = true }
 myctx-files = { workspace = true }
+myctx-oauth = { workspace = true }
 myctx-sources = { workspace = true }
 myctx-store = { workspace = true }
 myctx-types = { workspace = true, features = ["schemars"] }

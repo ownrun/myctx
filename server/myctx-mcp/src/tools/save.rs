@@ -304,7 +304,10 @@ async fn create_or_upsert_document(
     }
 
     if sensitive && (co_owners_supplied || !create_circles.is_empty()) {
-        return Err(AppError::person_required());
+        return Err(AppError::tool(
+            ErrorCode::PersonRequired,
+            "Nothing was saved. Create it without `circles` and `co_owners`, then share it with `manage_record_access`, which asks the person.",
+        ));
     }
 
     let Some(title) = title.map(DocumentTitle::try_new).transpose()? else {

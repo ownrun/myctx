@@ -1,5 +1,5 @@
 -- Only an owner makes a record sensitive, also with an assistant that may change it. Only the console makes it
--- ordinary. An assistant never archives, moves or shares a sensitive one.
+-- ordinary. An assistant can archive a sensitive one, but never restores, moves or shares it.
 BEGIN;
 \ir ../../helpers/records.sql
 \ir ../../helpers/blob.sql
@@ -46,6 +46,9 @@ BEGIN
     IF (n > 0) IS DISTINCT FROM (attempt.can = 'both' OR attempt.can = 'mark' AND NOT attempt.before) THEN problems := problems || format(E'\n%s: revision %s', attempt, n); END IF;
   END LOOP;
 
+  RESET ROLE;
+  UPDATE context.records SET external_key = 'thread:' || replace(id::text, '-', '') || ':1' WHERE id IN (doc, file);
+  SET LOCAL ROLE myctx_user;
   -- What an assistant with all rights does with a record that is ordinary, and not when it is sensitive.
   FOR attempt IN SELECT * FROM (VALUES
       ('archive', 'UPDATE context.records SET archived_at = now() WHERE id = $1'),
@@ -67,10 +70,23 @@ BEGIN
       WHEN SQLSTATE 'UNDO0' THEN NULL;
       WHEN insufficient_privilege THEN n := 0;
     END;
-    IF (n > 0) = attempt.sensitive THEN
+    IF (n > 0) = (attempt.sensitive AND attempt.what <> 'archive') THEN
       problems := problems || format(E'\nan assistant: %s, sensitive %s, changed %s', attempt.what, attempt.sensitive, n);
     END IF;
   END LOOP;
+
+  PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.agent_id', '', true);
+  PERFORM pg_temp.sensitive(doc);
+  PERFORM set_config('myctx.scopes', every, true), set_config('myctx.agent_id', aid, true);
+  UPDATE context.records SET archived_at = now() WHERE id = doc;
+  BEGIN
+    UPDATE context.records SET archived_at = NULL WHERE id = doc;
+    problems := problems || E'\nan assistant restored a sensitive record';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+  PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.agent_id', '', true);
+  UPDATE context.records SET archived_at = NULL WHERE id = doc;
+  PERFORM set_config('myctx.scopes', every, true), set_config('myctx.agent_id', aid, true);
 
   -- It can add a sensitive record, and then only find it.
   n := pg_temp.sensitive(context.add_record('document', 'fp_owner', 'Mine'));

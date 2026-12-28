@@ -18,7 +18,8 @@ use sqlx::{Postgres, Row, Transaction};
 use crate::approvals::ApprovedRecord;
 use crate::documents::archive::check_edit;
 use crate::documents::shown_page;
-use crate::{access_role, check_access_each, check_access_once};
+use crate::sharing::check_assistant;
+use crate::{access_role, check_access_each, check_access_once, is_sensitive};
 
 /// A document or file by name, where the rest does not matter.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -242,7 +243,7 @@ pub struct FilePage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum FileSearchError {
-    #[error("Invalid file page size.")]
+    #[error("`limit` must be between 1 and 50.")]
     PageSize,
     #[error("Invalid file type filter.")]
     FileType,
@@ -497,6 +498,10 @@ pub async fn restore_version(
     expected_revision: i32,
     version: i32,
 ) -> Result<i32, AppError> {
+    // Not even an approval to edit allows this.
+    if is_sensitive(tx, id).await? {
+        check_assistant(tx, id, false).await?;
+    }
     let record = check_edit(tx, id, expected_revision).await?;
     let earlier = sqlx::query(
         "SELECT version_id, mime_type FROM context.record_history

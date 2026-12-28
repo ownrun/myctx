@@ -5,7 +5,9 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::{QuestionUuid, RecordLevel, RecordUuid, Username};
-use myctx_wire::agents::{AllowedRecord, AnswerQuestionRequest, ApprovalTime, QuestionRecordView};
+use myctx_wire::agents::{
+    AllowedRecord, AnswerQuestionRequest, ApprovalTime, ChangeView, QuestionRecordView,
+};
 
 use self::model::{TIMES, allow_label, count_of_records, describe_record, level_choices};
 use crate::api::{ApiClientError, ConsoleApi};
@@ -34,15 +36,20 @@ pub fn QuestionView(
                 load=move || load_api.question(id)
                 missing=CLOSED
                 on_auth_err=on_auth_err
-                show=move |question| view! {
-                    <QuestionForm
-                        api=api.clone()
-                        question
-                        username=username.clone()
-                        on_navigate
-                        on_pending_count
-                        on_auth_err
-                    />
+                show=move |question| match question.change.clone() {
+                    Some(change) => view! {
+                        <ChangeForm api=api.clone() question change on_navigate on_pending_count on_auth_err />
+                    }.into_any(),
+                    None => view! {
+                        <QuestionForm
+                            api=api.clone()
+                            question
+                            username=username.clone()
+                            on_navigate
+                            on_pending_count
+                            on_auth_err
+                        />
+                    }.into_any(),
                 }
             />
         </PageFrame>
@@ -132,6 +139,7 @@ fn QuestionForm(
                         question.id,
                         &AnswerQuestionRequest {
                             allow: allow.clone(),
+                            seen: None,
                         },
                     )
                     .await;
@@ -161,21 +169,17 @@ fn QuestionForm(
                     }
                 };
                 let _ = outcome.try_set(Some(next));
-                match client.open_questions().await {
-                    Ok(open) => {
-                        let _ = on_pending_count.try_run(open.len());
-                    }
-                    failed => crate::ui::report_browser_error(failed, "count open questions"),
-                }
+                count_open(&client, on_pending_count).await;
             });
         }
     };
 
     let until = format_day_time_ts(question.answer_until);
+    let app = AppNames::of(&question);
     let agent = ConsoleRoute::Settings(SettingsRoute::agents(Some(question.agent_id)));
     let form = StoredValue::new((choices, username));
     let why = StoredValue::new(question.why.filter(|why| !why.trim().is_empty()));
-    let app = StoredValue::new((question.reported_name, question.client, question.issuer));
+    let app = StoredValue::new(app);
     move || {
         match outcome.get() {
         Some(Outcome::Closed) => view! { <EmptyState title=CLOSED /> }.into_any(),
@@ -221,7 +225,7 @@ fn QuestionForm(
                         .collect_view())}
                 </div>
                 <p class="question-note">
-                    "This is for the whole record, also after it changes. The assistant cannot share, archive or delete it."
+                    "This is for the whole record, also after it changes. The assistant cannot delete it, and asks you again before it shares it."
                 </p>
                 {move || error.get().map(|message| view! { <FlashError message /> })}
                 <div class="question-actions">
@@ -237,17 +241,184 @@ fn QuestionForm(
                         {if several { "Deny all" } else { "Deny" }}
                     </button>
                 </div>
-                {app.with_value(|(reported, client, issuer)| view! {
-                    <details class="question-app">
-                        <summary>"About this app"</summary>
-                        {reported.clone().map(|name| view! { <p>"It calls itself "<bdi>{name}</bdi></p> })}
-                        {(!unidentified).then(|| view! { <p>"ID: "<bdi>{client.clone()}</bdi></p> })}
-                        <p>"Signed in with "<bdi>{issuer.to_string()}</bdi></p>
-                    </details>
-                })}
+                <AboutApp app=app.get_value() />
             </section>
         }
         .into_any(),
+    }
+    }
+}
+
+/// What an app says about itself, and what the sign-in says.
+#[derive(Clone)]
+struct AppNames {
+    reported: Option<String>,
+    /// Missing if the app cannot be told apart from others.
+    client: Option<String>,
+    issuer: String,
+}
+
+impl AppNames {
+    fn of(question: &myctx_wire::agents::QuestionView) -> Self {
+        Self {
+            reported: question.reported_name.clone(),
+            client: (!question.unidentified).then(|| question.client.clone()),
+            issuer: question.issuer.to_string(),
+        }
+    }
+}
+
+#[component]
+fn AboutApp(app: AppNames) -> impl IntoView {
+    view! {
+        <details class="question-app">
+            <summary>"About this app"</summary>
+            {app.reported.map(|name| view! { <p>"It calls itself "<bdi>{name}</bdi></p> })}
+            {app.client.map(|id| view! { <p>"ID: "<bdi>{id}</bdi></p> })}
+            <p>"Signed in with "<bdi>{app.issuer}</bdi></p>
+        </details>
+    }
+}
+
+async fn count_open(client: &ConsoleApi, on_pending_count: Callback<usize>) {
+    match client.open_questions().await {
+        Ok(open) => {
+            let _ = on_pending_count.try_run(open.len());
+        }
+        failed => crate::ui::report_browser_error(failed, "count open questions"),
+    }
+}
+
+/// A change that the server makes once if the person allows it. What the server says comes first, and the words of the
+/// assistant last.
+#[component]
+fn ChangeForm(
+    api: ConsoleApi,
+    question: myctx_wire::agents::QuestionView,
+    change: ChangeView,
+    on_navigate: Callback<ConsoleRoute>,
+    on_pending_count: Callback<usize>,
+    on_auth_err: Callback<ApiClientError>,
+) -> impl IntoView {
+    let alive = AliveGuard::new();
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(Option::<String>::None);
+    let done = RwSignal::new(Option::<(&'static str, String)>::None);
+    let api = StoredValue::new(api);
+    let id = question.id;
+    let agent_name = question.agent_name.clone();
+    let seen = StoredValue::new(change.seen.clone());
+    let title = StoredValue::new(change.title.clone());
+    let answer = {
+        let agent_name = StoredValue::new(agent_name.clone());
+        move |allow: bool| {
+            let (Some(alive), Some(client)) = (alive.token(), api.try_get_value()) else {
+                return;
+            };
+            if busy.get_untracked() {
+                return;
+            }
+            let request = AnswerQuestionRequest {
+                allow: Vec::new(),
+                seen: seen.get_value().filter(|_| allow),
+            };
+            busy.set(true);
+            error.set(None);
+            spawn_local(async move {
+                let next = match client.answer_question(id, &request).await {
+                    Ok(_) if allow => {
+                        ("Done", "Go back to your assistant to continue.".to_string())
+                    }
+                    Ok(_) => (
+                        "Denied",
+                        format!(
+                            "{} cannot ask about this again until {}.",
+                            agent_name.try_get_value().unwrap_or_default(),
+                            format_day_time(js_sys::Date::now() + 86_400_000.0)
+                        ),
+                    ),
+                    Err(err) if err.status == 404 => (CLOSED, String::new()),
+                    Err(err) => {
+                        if err.requires_auth_redirect() {
+                            let _ = on_auth_err.try_run(err);
+                        } else if alive.load(Ordering::Acquire) {
+                            error.set(Some(err.message));
+                        }
+                        let _ = busy.try_set(false);
+                        return;
+                    }
+                };
+                let _ = done.try_set(Some(next));
+                count_open(&client, on_pending_count).await;
+            });
+        }
+    };
+    let until = format_day_time_ts(question.answer_until);
+    let app = StoredValue::new(AppNames::of(&question));
+    let agent = ConsoleRoute::Settings(SettingsRoute::agents(Some(question.agent_id)));
+    let parts = StoredValue::new((agent_name, change, question.why));
+    move || {
+        match done.get() {
+        Some((heading, line)) => view! {
+            <section class="question">
+                <h2 tabindex="-1" node_ref=focus_when_shown()>{heading}</h2>
+                <p><bdi>{title.get_value()}</bdi></p>
+                <p><bdi>{line}</bdi></p>
+                <p>
+                    <RouteLink route=agent.clone() on_navigate>"What this assistant may do"</RouteLink>
+                </p>
+            </section>
+        }
+        .into_any(),
+        None => {
+            let (agent_name, change, why) = parts.get_value();
+            view! {
+                <section class="question">
+                    <div class="question-state">
+                        <strong>"Waiting for you"</strong>
+                        <span>{format!("Open until {until}")}</span>
+                    </div>
+                    <h2><bdi>{change.title}</bdi></h2>
+                    <p><bdi>{agent_name}</bdi>" asks for this. It happens as soon as you allow it."</p>
+                    <ul class="question-effects">
+                        {change.effects.into_iter().map(|line| view! { <li><bdi>{line}</bdi></li> }).collect_view()}
+                    </ul>
+                    <ul class="question-records">
+                        {change.records.into_iter().map(|record| view! {
+                            <li>
+                                <a
+                                    href=ConsoleRoute::record(record.id, record.kind).to_href()
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    aria-label=format!("Open {} in a new tab", record.title)
+                                >
+                                    <bdi>{record.title.clone()}</bdi>
+                                </a>
+                            </li>
+                        }).collect_view()}
+                    </ul>
+                    {move || error.get().map(|message| view! { <FlashError message /> })}
+                    <div class="question-actions">
+                        {change.seen.is_some().then(|| view! {
+                            <button type="button" class="btn btn-primary" disabled=move || busy.get() on:click=move |_| answer(true)>
+                                "Allow"
+                            </button>
+                        })}
+                        <button type="button" class="btn" disabled=move || busy.get() on:click=move |_| answer(false)>
+                            "Deny"
+                        </button>
+                    </div>
+                    {why.filter(|why| !why.trim().is_empty()).map(|why| view! {
+                        <div class="question-why">
+                            <small>"The assistant says"</small>
+                            <p><bdi>{why}</bdi></p>
+                        </div>
+                    })}
+                    <AboutApp app=app.get_value() />
+                </section>
+            }
+            .into_any()
+        }
     }
     }
 }

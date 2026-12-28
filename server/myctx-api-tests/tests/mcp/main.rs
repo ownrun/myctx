@@ -74,6 +74,11 @@ async fn assistants_mark_as_sensitive() -> Result<()> {
 }
 
 #[tokio::test]
+async fn earlier_versions_come_back() -> Result<()> {
+    with_server(async |env| saving::earlier_versions_come_back(env).await).await
+}
+
+#[tokio::test]
 async fn import_keys() -> Result<()> {
     with_server(async |env| saving::import_keys(env).await).await
 }
@@ -350,6 +355,21 @@ async fn console_previews() -> Result<()> {
 #[tokio::test]
 async fn owner_actions_by_kind() -> Result<()> {
     with_server(async |env| sharing::owner_actions(env).await).await
+}
+
+#[tokio::test]
+async fn asking_for_a_change() -> Result<()> {
+    with_server(async |env| sharing::asking_for_a_change(env).await).await
+}
+
+#[tokio::test]
+async fn asking_about_assistants() -> Result<()> {
+    with_server(async |env| sharing::asking_about_assistants(env).await).await
+}
+
+#[tokio::test]
+async fn asking_about_another_assistant() -> Result<()> {
+    with_server(async |env| sharing::asking_about_another_assistant(env).await).await
 }
 
 #[tokio::test]

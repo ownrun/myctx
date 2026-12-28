@@ -472,6 +472,7 @@ pub fn is_definite_business_rejection(err: &UploadError) -> bool {
                     | ErrorCode::LockTimeout
                     | ErrorCode::InternalError
                     | ErrorCode::ApprovalRequired
+                    | ErrorCode::PersonRequired
             ),
             AppError::TooManyRequests(_)
             | AppError::BadGateway(_)

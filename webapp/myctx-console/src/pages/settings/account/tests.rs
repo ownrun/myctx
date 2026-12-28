@@ -239,6 +239,10 @@ fn activity_says_what_happened_to_a_record_and_hides_what_is_gone() -> anyhow::R
             "Let Research Bot ask again for \"Alarm code\"",
         ),
         ("agent.access", "Changed the access of Research Bot"),
+        (
+            "request.ask",
+            "Research Bot asked to change who can use \"Alarm code\"",
+        ),
     ]
     .into_iter()
     .try_for_each(|(action, expected)| {

@@ -35,8 +35,8 @@ async fn circle_with_secret_asks_before_opening(
     alice: &WebClient<'_>,
     bob: &WebClient<'_>,
 ) -> Result<()> {
-    // An assistant cannot open the circle to more people. A person confirms it in the console.
-    const REFUSED: &str = "WRITE_ACCESS_DENIED";
+    // An assistant cannot open the circle to more people. The person allows it in the console.
+    const REFUSED: &str = "PERSON_REQUIRED";
     const ASK_WEB: &str = "sensitive_share_confirmation_required";
     let circle = "flow15-secrets";
     let members = format!("/api/circles/{circle}/members");
@@ -87,7 +87,7 @@ async fn circle_with_secret_asks_before_opening(
         )
         .await?;
     let invite = json!({
-        "action": "invite", "circle": circle, "member": env.kid_role, "role": "read", "reason": "test"
+        "action": "add_member", "circle": circle, "member": env.kid_role, "role": "read", "reason": "test"
     });
     env.tool_err(alice_jwt, "manage_circle", invite.clone(), REFUSED)
         .await?;
@@ -429,73 +429,18 @@ async fn run_flow_15a_circles_api(
         "include_archived=true must include owner's archived circle"
     );
 
-    // 15.3 MCP `manage_circle(action: "list")`
-    let mcp_list_default = env
-        .tool_ok(alice_jwt, "manage_circle", json!({ "action": "list" }))
-        .await?;
-    assert_eq!(mcp_list_default["action"], "list");
-    let mcp_known_users: Vec<String> = json_arr(&mcp_list_default, "known_users")?
+    // 15.3 `orient` names the archived circles of an owner, and everybody that a record can be shared with.
+    let start = env.tool_ok(alice_jwt, "orient", json!({})).await?;
+    let mcp_known_users: Vec<String> = json_arr(&start, "known_users")?
         .iter()
-        .filter_map(|v| v.as_str().map(ToString::to_string))
+        .filter_map(|user| user["member"].as_str().map(ToString::to_string))
         .collect();
     assert_eq!(mcp_known_users, expected_known_users);
-    let mcp_circles_default = json_arr(&mcp_list_default, "circles")?;
-    assert!(
-        mcp_circles_default
-            .iter()
-            .any(|c| c["name"] == "family" && c["archived_at"].is_null())
-    );
-    assert!(
-        mcp_circles_default
-            .iter()
-            .any(|c| c["name"] == CIRCLE_NAME && c["archived_at"].is_string()),
-        "default manage_circle(list) must include archived owned circle: {mcp_circles_default:?}"
-    );
-
-    let mcp_list_active = env
-        .tool_ok(
-            alice_jwt,
-            "manage_circle",
-            json!({ "action": "list", "include_archived": false }),
-        )
-        .await?;
-    assert!(
-        !json_arr(&mcp_list_active, "circles")?
-            .iter()
-            .any(|c| c["name"] == CIRCLE_NAME),
-        "include_archived: false must exclude archived circle"
-    );
-
-    let bob_mcp_list = env
-        .tool_ok(
-            bob_jwt,
-            "manage_circle",
-            json!({ "action": "list", "include_archived": true }),
-        )
-        .await?;
-    assert!(
-        !json_arr(&bob_mcp_list, "circles")?
-            .iter()
-            .any(|c| c["name"] == CIRCLE_NAME),
-        "non-owner/non-member bob must not see archived circle"
-    );
-
-    for bad_args in [
-        json!({ "action": "list", "circle": CIRCLE_NAME }),
-        json!({ "action": "list", "description": "nope" }),
-        json!({ "action": "list", "auto_co_own": true }),
-        json!({ "action": "list", "member": env.bob_role }),
-        json!({ "action": "list", "role": "read" }),
-        json!({
-            "action": "restore",
-            "circle": CIRCLE_NAME,
-            "include_archived": true,
-            "reason": "invalid param"
-        }),
-    ] {
-        env.tool_err(alice_jwt, "manage_circle", bad_args, "INVALID_INPUT")
-            .await?;
-    }
+    let active = |start: &Value| start["circles"].to_string().contains(CIRCLE_NAME);
+    assert!(!active(&start), "{start}");
+    assert!(json_arr(&start, "archived_circles")?.contains(&json!(CIRCLE_NAME)));
+    let start = env.tool_ok(bob_jwt, "orient", json!({})).await?;
+    assert!(!start.to_string().contains(CIRCLE_NAME), "{start}");
 
     // Restore circle and re-invite Bob (owner) & Kid (read) for 15b..15d
     let restore_circle_json = alice

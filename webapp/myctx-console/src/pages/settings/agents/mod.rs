@@ -793,7 +793,11 @@ pub fn AgentsSettingsView(
                         <ul class="approval-list agent-questions">
                             {open.into_iter().map(|question| {
                                 let route = ConsoleRoute::Question { id: question.id };
-                                let count = question.records;
+                                let asks = match question.records {
+                                    None => " asks for a change".to_string(),
+                                    Some(1) => " asks for 1 record".to_string(),
+                                    Some(count) => format!(" asks for {count} records"),
+                                };
                                 view! {
                                     <li>
                                         <a
@@ -805,7 +809,7 @@ pub fn AgentsSettingsView(
                                             }
                                         >
                                             <bdi>{question.agent_name}</bdi>
-                                            {format!(" asks for {count} {}", if count == 1 { "record" } else { "records" })}
+                                            {asks}
                                         </a>
                                         " "
                                         <small>{format_relative_past_ts(question.asked_at)}</small>

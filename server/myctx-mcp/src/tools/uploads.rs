@@ -80,10 +80,7 @@ pub async fn create_upload_link(
         },
     )?;
     let description = ShortDescription::try_new(input.description.unwrap_or_default())?;
-    let reason = match AuditReason::try_optional(input.reason.as_deref())? {
-        Some(reason) => AuditReason::try_new(reason.as_str())?,
-        None => AuditReason::try_new("mobile file upload")?,
-    };
+    let reason = AuditReason::try_new(&input.reason)?;
     let replace_file_id = request.replace_file_id;
 
     let own_space = auth.db_role.as_str().to_owned();
@@ -169,8 +166,6 @@ pub async fn upload_file(
     )?;
     let filename = UploadFilename::try_new(&input.filename)?.into_inner();
     let reason = AuditReason::try_new(&input.reason)?.into_inner();
-    let description =
-        ShortDescription::try_new(input.description.unwrap_or_default())?.into_inner();
 
     let mime_type = input
         .mime_type
@@ -203,7 +198,7 @@ pub async fn upload_file(
             bytes,
             mime_type,
             is_text,
-            description,
+            description: input.description.unwrap_or_default(),
             reason,
         },
     )

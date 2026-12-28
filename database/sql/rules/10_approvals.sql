@@ -19,6 +19,16 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
   FROM context.agents a WHERE a.user_id = g.user_id AND a.agent_id = g.agent_id
 $$;
 
+-- The first record stands for all of them in the list of the person. Never the words of the assistant.
+CREATE FUNCTION context._log_request(q context.action_requests, p_event text, p_actor text) RETURNS void
+LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+  INSERT INTO mcp.auth_audit_log (occurred_at, user_id, action, actor, details)
+  SELECT clock_timestamp(), q.user_id, 'request.' || p_event, p_actor, jsonb_strip_nulls(jsonb_build_object(
+    'request_id', q.id, 'do', q.action ->> 'do', 'record_id', q.records[1], 'records', cardinality(q.records),
+    'circle', q.circle, 'agent_id', a.agent_id, 'issuer', a.issuer, 'client_id', a.client_id))
+  FROM context.agents a WHERE a.user_id = q.user_id AND a.agent_id = q.agent_id
+$$;
+
 -- What the calling assistant learns when it asks for a record: ask means that it can.
 CREATE FUNCTION context._ask_status(p_record uuid, p_level text, p_agent text, p_binding text) RETURNS text
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
@@ -196,6 +206,143 @@ BEGIN
 END;
 $$;
 
+-- An assistant asks the person to let the server do something with sensitive records that it may not do itself. The
+-- server tries the change as the person first and undoes it, so the person is asked only for what can work. To know
+-- whether it has to, it first calls this without p_create.
+--   new: nobody asked yet, and nothing is saved. Only without p_create.
+--   pending: the person can answer the request request_id until ends_at.
+--   done: the person allowed the same request in the last 10 minutes.
+--   denied: it cannot ask for anything about one of these records or this circle before ends_at. If the request names
+--     neither, for nothing of the same kind.
+--   rate_limited: 5 other requests wait for an answer.
+CREATE FUNCTION context.ask_action(
+  p_action jsonb, p_records uuid[], p_circle text, p_why text, p_create boolean DEFAULT true
+) RETURNS TABLE (
+  status text, ends_at timestamp with time zone, request_id uuid
+)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  uid uuid := context._acting_enabled_user_id();
+  client jsonb := nullif(current_setting('myctx.secret_client', true), '')::jsonb;
+  what text := p_action ->> 'do';
+  agent context.agents;
+  request context.action_requests;
+BEGIN
+  -- First, so that the settings are still true when the request is saved.
+  PERFORM pg_advisory_xact_lock(hashtextextended(uid::text, 507));
+  SELECT a.* INTO agent FROM context.agents a
+    WHERE a.user_id = uid AND a.agent_id = nullif(current_setting('myctx.agent_id', true), '');
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Only an assistant can ask for a change' USING ERRCODE = '42501';
+  END IF;
+  -- IF ends at the first THEN outside of parentheses.
+  IF (CASE
+      -- About assistants and logs. Apps that cannot be identified share one entry, so nobody knows which one gets this.
+      WHEN what IN ('list_assistants', 'set_assistant_access', 'end_approvals', 'list_reads', 'list_sign_ins') THEN
+        agent.client_id = 'external-as' OR NOT (context.has_scope('context:read') OR context.has_scope('vault:read'))
+        OR agent.selected_only AND (what = 'list_sign_ins' OR p_action ->> 'assistant' <> agent.agent_id)
+      -- An ordinary record stays open to such an app, and its approvals last only 10 minutes.
+      WHEN what = 'mark_ordinary' THEN agent.client_id = 'external-as'
+      ELSE NOT context.has_scope('sharing:write') AND what NOT IN ('restore', 'restore_version') END)
+     OR EXISTS (SELECT FROM unnest(p_records) x (id) LEFT JOIN context.records r ON r.id = x.id
+       WHERE context.my_record_access(x.id) < 1 OR context.my_level(r.kind) < 3 AND what <> 'list_reads') THEN
+    RAISE EXCEPTION 'This assistant cannot ask for this change' USING ERRCODE = '42501', DETAIL = 'person_required';
+  END IF;
+
+  -- The server looks up these names with the rights of the person. So the answer is the same for what does not exist and
+  -- for what only the person can see.
+  IF EXISTS (SELECT FROM jsonb_path_query(p_action, '$.limits.circles[*] ? (@.type() == "string")') x (name)
+      WHERE (context.has_scope('context:read') AND context.agent_allows_circle(x.name #>> '{}')
+        AND context.my_circle_member_exists(x.name #>> '{}')) IS NOT TRUE)
+    OR EXISTS (SELECT FROM jsonb_path_query(p_action, '$.limits.records[*] ? (@.type() == "string")') x (id)
+      WHERE context.my_record_access((x.id #>> '{}')::uuid) < 1) THEN
+    RAISE EXCEPTION 'Not found' USING ERRCODE = 'P0002';
+  END IF;
+
+  DELETE FROM context.action_requests q WHERE q.user_id = uid AND q.answer_until <= clock_timestamp();
+  SELECT q.* INTO request FROM context.action_requests q
+    WHERE q.user_id = uid AND q.agent_id = agent.agent_id AND CASE WHEN q.denied_at IS NOT NULL
+      THEN q.records && p_records OR q.circle = p_circle
+        OR cardinality(p_records) = 0 AND p_circle IS NULL AND q.action ->> 'do' = what
+      -- A change of its own settings is done, although it ends the requests that wait.
+      ELSE q.action = p_action AND (q.access_revision = agent.access_revision
+        OR what = 'set_assistant_access' AND q.done_at IS NOT NULL) END
+    ORDER BY q.denied_at DESC NULLS LAST, q.asked_at DESC LIMIT 1;
+  IF NOT FOUND THEN
+    IF (SELECT count(*) FROM context.action_requests q WHERE q.user_id = uid AND q.agent_id = agent.agent_id
+      AND q.access_revision = agent.access_revision AND num_nonnulls(q.denied_at, q.done_at) = 0) >= 5 THEN
+      RETURN QUERY SELECT 'rate_limited', NULL::timestamptz, NULL::uuid;
+      RETURN;
+    END IF;
+    IF NOT p_create THEN
+      RETURN QUERY SELECT 'new', NULL::timestamptz, NULL::uuid;
+      RETURN;
+    END IF;
+    INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records, circle, why, reported_name)
+      VALUES (uid, agent.agent_id, agent.access_revision, p_action, p_records, p_circle, nullif(btrim(p_why), ''), (
+        SELECT h.reported_name FROM context.agent_hints h
+        WHERE h.user_id = uid AND h.agent_id = context.secret_agent_id(uid, client) AND h.binding = client ->> 'binding'
+          AND h.seen_at > now() - interval '1 day'))
+      RETURNING * INTO request;
+    PERFORM context._log_request(request, 'ask', 'mcp');
+  END IF;
+  RETURN QUERY SELECT
+    CASE WHEN request.denied_at IS NOT NULL THEN 'denied' WHEN request.done_at IS NOT NULL THEN 'done' ELSE 'pending' END,
+    request.answer_until, request.id;
+END;
+$$;
+
+-- Whether the person can still answer it.
+CREATE FUNCTION context.request_open(q context.action_requests) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT num_nonnulls(q.denied_at, q.done_at) = 0 AND q.answer_until > clock_timestamp() AND EXISTS (
+    SELECT FROM context.agents a
+    WHERE a.user_id = q.user_id AND a.agent_id = q.agent_id AND a.access_revision = q.access_revision)
+$$;
+
+-- The person answers a request once. Returns the change that the server makes now, in the same transaction, or
+-- NULL if there is no such open request. The history says who asked for the change.
+CREATE FUNCTION context.answer_request(p_request uuid, p_allow boolean) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  uid uuid := context._acting_enabled_user_id();
+  request context.action_requests;
+BEGIN
+  IF NOT context.is_console() THEN
+    RAISE EXCEPTION 'Only a person in the console can answer' USING ERRCODE = '42501';
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended(uid::text, 507));
+  UPDATE context.action_requests q SET
+    done_at = CASE WHEN p_allow THEN clock_timestamp() END,
+    denied_at = CASE WHEN NOT p_allow THEN clock_timestamp() END,
+    answer_until = clock_timestamp() + CASE WHEN p_allow THEN interval '10 minutes' ELSE interval '1 day' END
+  WHERE q.id = p_request AND q.user_id = uid AND context.request_open(q)
+  RETURNING * INTO request;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM context._log_request(request, CASE WHEN p_allow THEN 'allow' ELSE 'deny' END, 'console');
+  PERFORM set_config('myctx.reason', (
+    SELECT btrim(left(concat_ws(': ', 'Asked by ' || coalesce(a.default_name, 'an unidentified app'), request.why), 500))
+    FROM context.agents a WHERE a.user_id = uid AND a.agent_id = request.agent_id), true);
+  RETURN request.action;
+END;
+$$;
+
+-- The assistant learns that the person allowed this request, or takes what it allowed to read, once. After that the
+-- same is a new request, because the person can have undone the change since. This needs no access to the record, which
+-- the change can have ended. Returns whether there was one.
+CREATE FUNCTION context.take_request(p_action jsonb) RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  WITH taken AS (
+    DELETE FROM context.action_requests q USING context.agents a
+    WHERE q.action = p_action AND q.user_id = context._acting_enabled_user_id()
+      AND q.agent_id = nullif(current_setting('myctx.agent_id', true), '') AND q.done_at IS NOT NULL
+      AND q.answer_until > clock_timestamp() AND a.user_id = q.user_id AND a.agent_id = q.agent_id
+      -- A change of its own settings is done, although it counts as new settings.
+      AND (a.access_revision = q.access_revision OR p_action ->> 'do' = 'set_assistant_access')
+    RETURNING q.id)
+  SELECT EXISTS (SELECT FROM taken)
+$$;
+
 -- End approvals and open questions. A denial stays, unless the person takes it back.
 CREATE FUNCTION context.end_grants(p_ids uuid[], p_actor text DEFAULT 'system') RETURNS integer
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
@@ -346,6 +493,10 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.ask_access(uuid[], uuid[], text),
 context.answer_question(uuid, uuid[], text[], text[]),
+context.ask_action(jsonb, uuid[], text, text, boolean),
+context.request_open(context.action_requests),
+context.answer_request(uuid, boolean),
+context.take_request(jsonb),
 context.end_approvals(uuid[]),
 context.read_approved(uuid, integer), context.read_approved_pages(uuid),
 context.log_opened(uuid), context.record_reads(uuid) TO myctx_user;
@@ -354,6 +505,11 @@ context.log_opened(uuid), context.record_reads(uuid) TO myctx_user;
 GRANT SELECT ON context.record_grants TO myctx_user;
 CREATE POLICY own ON context.record_grants FOR SELECT
 USING ((SELECT context.is_console()) AND user_id = context.acting_user_id() AND NOT context.grant_ended(record_grants));
+
+-- context.action_requests
+GRANT SELECT ON context.action_requests TO myctx_user;
+CREATE POLICY own ON context.action_requests FOR SELECT
+USING ((SELECT context.is_console()) AND user_id = context.acting_user_id() AND context.request_open(action_requests));
 
 -- mcp.approval_binding_key
 GRANT SELECT ON mcp.approval_binding_key TO myctx_mcp;

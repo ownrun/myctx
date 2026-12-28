@@ -63,6 +63,14 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.person_name(uuid) TO myctx_user;
 
+-- A person for others to read, such as Dad (dad). Everyone chooses their display name, so the username is always there.
+CREATE FUNCTION context.person_label(p_username text, p_display_name text) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT CASE WHEN lower(p_display_name) IN ('', p_username) THEN p_username
+    ELSE p_display_name || ' (' || p_username || ')' END
+$$;
+GRANT EXECUTE ON FUNCTION context.person_label(text, text) TO myctx_user;
+
 GRANT EXECUTE ON FUNCTION context.valid_tags(text[]) TO myctx_user;
 
 CREATE FUNCTION context._acting_enabled_user_id() RETURNS uuid
@@ -474,6 +482,14 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     WHERE r.id = p_record_id AND context.my_level(r.kind) >= 3 AND NOT (r.sensitive AND context.is_assistant()))
 $$;
 
+-- Whether the caller may archive a record, also a sensitive one. That only takes it away, and a person can restore it
+-- in the console.
+CREATE FUNCTION context.may_archive(p_record_id uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT context.my_record_access(p_record_id) = 3 AND EXISTS (
+    SELECT FROM context.records r WHERE r.id = p_record_id AND context.my_level(r.kind) >= 3)
+$$;
+
 -- Whether the caller may change who can see the record, so far as the assistant goes. The rules for sharing
 -- and moving also ask for the role.
 CREATE FUNCTION context.may_share(p_record_id uuid) RETURNS boolean
@@ -517,6 +533,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       AND context._account_record_access(r.id, context._acting_enabled_user_id()) = 3)
 $$;
 GRANT EXECUTE ON FUNCTION context.may_read(uuid),
+context.may_archive(uuid),
 context.may_change(uuid),
 context.may_share(uuid),
 context.my_grant(uuid),

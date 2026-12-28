@@ -606,7 +606,7 @@ pub async fn import_source_document(
                 json_success(&ImportSourceDocumentOutput {
                     kind: SourceKind::Imap,
                     outcome: outcome.outcome,
-                    document_id: outcome.document_id,
+                    id: outcome.document_id,
                     space: outcome.space.into_inner(),
                     title: outcome.title,
                     external_key: outcome.external_key,
@@ -656,7 +656,7 @@ pub async fn import_source_document(
                 json_success(&ImportSourceDocumentOutput {
                     kind: SourceKind::Imap,
                     outcome: outcome.outcome,
-                    document_id: outcome.document_id,
+                    id: outcome.document_id,
                     space: outcome.space.into_inner(),
                     title: outcome.title,
                     external_key: outcome.external_key,
@@ -705,7 +705,7 @@ pub async fn import_source_document(
             json_success(&ImportSourceDocumentOutput {
                 kind: SourceKind::Paperless,
                 outcome: outcome.outcome,
-                document_id: outcome.document_id,
+                id: outcome.document_id,
                 space: outcome.space.into_inner(),
                 title: outcome.title,
                 external_key: outcome.external_key,

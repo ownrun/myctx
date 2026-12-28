@@ -94,7 +94,6 @@ BEGIN
   PERFORM pg_temp.same('after a save and a new file', pg_temp.read(bank) || ', ' || pg_temp.read(scan),
     '4|Bank account|pin 4, 3|front.txt|front side|new');
   FOREACH attempt IN ARRAY ARRAY[
-    format('UPDATE context.records SET archived_at = now() WHERE id = %L', bank),
     format('UPDATE context.records SET space = ''r_mom'', external_key = ''x'' WHERE id = %L', bank),
     format('INSERT INTO context.record_members (record_id, user_id, role) VALUES (%L, %L, ''read'')', bank, lee),
     format('DELETE FROM context.record_members WHERE record_id = %L AND user_id = %L', bank, dad)
