@@ -42,7 +42,7 @@ flowchart TB
         MCP["myctx-mcp"]
     end
     subgraph P3["3 Services"]
-        SRC["myctx-sources"] --> CON["myctx-contents"] --> REC["myctx-records"] --> ACC["myctx-access"]
+        PLG["myctx-plugins"] --> CON["myctx-contents"] --> REC["myctx-records"] --> ACC["myctx-access"]
         SEA["myctx-search"] --> REC
         AUTH["myctx-auth"] --> ACC
     end
@@ -84,7 +84,7 @@ flowchart TB
     class SRV,CFG assembly
     class ADM danger
     class HTTP,MCP,WEB surface
-    class SRC,CON,REC,ACC,SEA,AUTH service
+    class PLG,CON,REC,ACC,SEA,AUTH service
     class DB,SCH database
     class CNN,EML,BLOBS,AGE,KEYS engine
     class API,TYPES,MD shared
@@ -102,7 +102,7 @@ several steps. The arrows between layers show the main path.
 | `myctx-records` | What is there? | Stored bytes, other systems | The rest of `myctx-store` |
 | `myctx-contents` | Where are the bytes? | Who may see them. It asks | `myctx-files` |
 | `myctx-search` | How do I find it? | How it is changed | Search and embeddings in `myctx-store` |
-| `myctx-sources` | Which systems is a person connected to, and what comes from them? | Protocols | `myctx-sources` |
+| `myctx-plugins` | Which systems is a person connected to, and what goes in and out? | Protocols | `myctx-sources` |
 | `myctx-http` | What does each web address do? | SQL, keys, secrets | `myctx-http` |
 | `myctx-mcp` | What can an assistant do? | SQL, keys, secrets | `myctx-mcp` |
 | `myctx-server` | What runs, and with which settings? | Owner rights | `build_app` and the jobs in `myctx` |
@@ -127,7 +127,7 @@ Some pairs are easy to confuse:
 | Pair | First | Second |
 | --- | --- | --- |
 | `myctx-console-api` and `myctx-http` | The form: paths, requests and answers as plain types. Both the browser and the server use it | The work: checks the session, calls a service, answers. Also serves sign-in and file links, which are not part of the console. Only the server has it |
-| `myctx-connectors` and `myctx-sources` | Speaks IMAP, Paperless or Bitwarden. It gets an address and a login and returns what it found | Saves the connection of a person, decides what to import and when, and creates the records |
+| `myctx-connectors` and `myctx-plugins` | Speaks IMAP, Paperless or Bitwarden. It gets an address and a login, reads or sends what it is told to, and returns the answer | Saves the connection of a person, decides what to import or send and when, and creates the records |
 | `myctx-connectors` and `myctx-email` | Gets the bytes of a message | Reads these bytes |
 | `myctx-contents` and `myctx-blobs` | Knows which file of which person the bytes are | Encrypts and stores bytes |
 
@@ -184,14 +184,14 @@ and nobody has to search:
 | `records` | `04_records`, `06_links`, `07_history`, `13_quotas`, `16_trash` | `records` |
 | `contents` | `08_files`, `15_transfers` | `contents` |
 | `search` | `11_search`, `12_embeddings` | `search` |
-| `sources` | `14_sources` | `sources` |
+| `plugins` | `14_plugins`, today `14_sources` | `plugins` |
 
 **Each topic has one owner.** Only that service changes its tables or calls its functions
 that change something. Everyone may read. Only `myctx-admin` may change all of them, because
 its commands work across topics. It also owns `17_keys`.
 
 Two files mix topics. Versions of a file move from `08_files` to `records`, and drafts for a
-new connection from `15_transfers` to `sources`.
+new connection from `15_transfers` to `plugins`.
 
 ### 2.6 The plan is a file that CI checks
 
@@ -225,7 +225,26 @@ today: the console reads sender and date from the text, and the import reads the
 has to know the saved messages of every imported thread, also if nobody follows it.
 Documents from before are converted once.
 
-### 2.9 Sources, connectors and plugins
+### 2.9 Plugins and connectors
+
+**Sources are now called plugins.** A source only gives. A plugin can also send something to the
+other system, or show a password from it without saving it. We use three words:
+
+| Word | Meaning | Example |
+| --- | --- | --- |
+| Connector | The code that speaks a protocol | IMAP |
+| Plugin | What myctx does with one kind of system | Email |
+| Connection | What one person has set up | Mom's mailbox |
+
+- **The new name is used in the crate, the modules, the SQL files, the tables, the settings and
+  the console.** `[sources]` in the settings keeps working for a while.
+- **Scopes and tools keep their names**, such as `sources:read` and `search_sources`. Assistants
+  that are already connected use them.
+- **Sending needs a scope of its own.** Today's plugins change nothing in the other system, and
+  who allowed `sources:write` only agreed to import and to manage connections. The first plugin
+  that sends also decides when a person has to confirm.
+- **Records never call a plugin.** If a change of a record has to go out, the plugin looks for
+  it, as search does for its index. So the arrows stay as they are, although data goes both ways.
 
 [#356](https://github.com/ownrun/myctx/pull/356) adds plugins and Bitwarden. Its split fits this
 one:
@@ -233,21 +252,20 @@ one:
 | In #356 | Goes to |
 | --- | --- |
 | Clients for IMAP, Paperless and Bitwarden, with the encryption, one-time codes and address rules of Bitwarden | `myctx-connectors`. They already know no database |
-| The plugin traits, the registry and one plugin for each system | `myctx-sources` |
-| Sign-in flows and saved item lists of a password manager | `myctx-sources` |
+| The plugin traits, the registry and one plugin for each system | `myctx-plugins` |
+| Sign-in flows and saved item lists of a password manager | `myctx-plugins` |
 | Approvals for a password from outside | `myctx-access`, next to the other approvals |
 
-So a **connector** is the protocol, and a **plugin** is what myctx does with it. Four rules
-follow for the plugins:
+Four rules follow for the plugins:
 
 - **A plugin does its work itself.** The one for IMAP only calls back into the sync engine.
   The engine should ask the plugin for new messages and import them.
-- **What differs between systems is in the plugin.** Today sources, HTTP and MCP also check the
-  kind of a source in many places. Then a new system means finding all of them.
+- **What differs between systems is in the plugin.** Today the sync, HTTP and MCP also check
+  the kind in many places. Then a new system means finding all of them.
 - **A general trait has no Bitwarden types.** With only one password manager, a module without
   a trait is enough.
-- **One owner for each table.** `myctx-store` deletes sign-in flows of sources when an approval
-  ends. Instead, `myctx-sources` opens the transaction, asks `myctx-access` to use up the
+- **One owner for each table.** `myctx-store` deletes sign-in flows of plugins when an approval
+  ends. Instead, `myctx-plugins` opens the transaction, asks `myctx-access` to use up the
   approval, and deletes its own flow.
 
 ## 3. Where does it go?
@@ -258,8 +276,8 @@ follow for the plugins:
 | Upload a new version | `myctx-contents` stores the bytes, `myctx-records` adds the version |
 | Limit an assistant to three documents | `myctx-access` |
 | Read the text of a PDF for search | `myctx-contents` reads it, `myctx-search` finds it |
-| Connect a calendar | The protocol in `myctx-connectors`, the rest in `myctx-sources` |
-| Show one password from Bitwarden | The protocol in `myctx-connectors`, the steps in `myctx-sources`, the approval in `myctx-access` |
+| Connect a calendar | The protocol in `myctx-connectors`, the rest in `myctx-plugins` |
+| Show one password from Bitwarden | The protocol in `myctx-connectors`, the steps in `myctx-plugins`, the approval in `myctx-access` |
 | Merge two people, clean up old files | `myctx-admin` |
 | Give assistants a new tool | `myctx-mcp`, and one function of a service |
 | Change a limit in the settings | `myctx-config`, and the options of one crate |
@@ -310,7 +328,8 @@ Each step ends with a working release. A crate gets its new name when its conten
    [#356](https://github.com/ownrun/myctx/pull/356), so that the clients move once.
 4. **`myctx-db` and `myctx-schema`** with the three transaction types, and the test crates.
 5. **`myctx-access`, `myctx-records` and `myctx-search`** from `myctx-store`.
-6. **`myctx-contents` and `myctx-sources`** call the owner of a topic instead of its tables.
+6. **`myctx-contents` and `myctx-plugins`**, today `myctx-files` and `myctx-sources`, call the
+   owner of a topic instead of its tables. A migration renames the tables of the plugins.
 7. **Surfaces:** transactions and keys leave `myctx-http` and `myctx-mcp`. Their modules and the
    pages of the console get the names of the topics. Endpoints are defined once in
    `myctx-console-api`.
