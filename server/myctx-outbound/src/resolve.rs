@@ -41,6 +41,14 @@ pub async fn resolve_public_host(
             }
         })?
         .collect();
+    check_addresses(host, addrs, allowed_private_hosts)
+}
+
+fn check_addresses(
+    host: &str,
+    addrs: Vec<SocketAddr>,
+    allowed_private_hosts: &[String],
+) -> Result<Vec<SocketAddr>, ResolveError> {
     if addrs.is_empty() {
         return Err(ResolveError::NoAddresses(host.into()));
     }
@@ -92,9 +100,37 @@ mod tests {
     async fn returns_addresses_of_allowlisted_hosts(#[case] host: &str, #[case] allowed: &str) {
         let result = resolve_public_host(host, 1143, &[allowed.into()], DEADLINE).await;
         assert!(result.is_ok_and(|addrs| {
-            addrs
-                .iter()
-                .all(|a| a.ip().is_loopback() && a.port() == 1143)
+            !addrs.is_empty()
+                && addrs
+                    .iter()
+                    .all(|a| a.ip().is_loopback() && a.port() == 1143)
         }));
+    }
+
+    #[rstest]
+    #[case(&[[1, 1, 1, 1], [10, 0, 0, 1]])]
+    #[case(&[[10, 0, 0, 1], [1, 1, 1, 1]])]
+    fn one_private_address_refuses_the_whole_host(#[case] ips: &[[u8; 4]]) {
+        let addrs: Vec<SocketAddr> = ips.iter().map(|ip| (*ip, 993).into()).collect();
+        let host = "mail.example";
+        assert!(matches!(
+            check_addresses(host, addrs.clone(), &[]),
+            Err(ResolveError::NonPublic(_))
+        ));
+        let allowed = check_addresses(host, addrs.clone(), &[host.into()]);
+        assert!(allowed.is_ok_and(|checked| checked == addrs));
+    }
+
+    #[test]
+    fn public_addresses_need_no_permission() {
+        let addrs: Vec<SocketAddr> = vec![([1, 1, 1, 1], 993).into(), ([8, 8, 8, 8], 993).into()];
+        let result = check_addresses("mail.example", addrs.clone(), &[]);
+        assert!(result.is_ok_and(|checked| checked == addrs));
+    }
+
+    #[test]
+    fn host_without_addresses_is_an_error() {
+        let result = check_addresses("mail.example", Vec::new(), &["mail.example".into()]);
+        assert!(matches!(result, Err(ResolveError::NoAddresses(_))));
     }
 }

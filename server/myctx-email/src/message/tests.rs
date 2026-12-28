@@ -401,9 +401,11 @@ fn header_preview_extracts_in_reply_to_and_capped_normalized_references() {
             refs_header.push(' ');
         }
         refs_header.push_str(&format!("<Ref-{i:02}@Clinic.Example>"));
+        if i == 2 {
+            // A duplicate within the cap: it must not take the place of another reference.
+            refs_header.push_str(" <ref-00@clinic.example>");
+        }
     });
-    // Duplicate an earlier reference to verify dedup before capping.
-    refs_header.push_str(" <ref-00@clinic.example>");
 
     let raw_headers = format!(
         "From: Dr. Elena Rossi <elena@clinic.example>\r\n\
