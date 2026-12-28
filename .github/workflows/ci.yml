@@ -52,8 +52,9 @@ jobs:
               - .github/release/**
               - database/**
               - e2e/**
-              - server/myctx/src/admin_cli/**
+              - server/myctx-admin/src/**
               - server/myctx-config/src/**
+              - server/myctx-keyfiles/src/**
               - demo/**
               - self-hosting/**
 

@@ -163,7 +163,12 @@ impl S3EncryptedBlobStore {
         &self.store_config
     }
 
-    pub fn s3_client(&self) -> &S3Client {
+    #[cfg(test)]
+    pub(crate) fn set_recipient_policy(&mut self, policy: myctx_config::RecipientPolicy) {
+        self.store_config.encryption.recipient_policy = policy;
+    }
+
+    pub(crate) fn s3_client(&self) -> &S3Client {
         &self.client
     }
 
@@ -1065,7 +1070,8 @@ mod tests {
         FilesConfig, GenerationConfig, RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig,
         StoreEncryptionConfig,
     };
-    use myctx_types::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId};
+    use myctx_keyfiles::AgeRecipient;
+    use myctx_types::{S3Bucket, S3Prefix, S3Region, StoreId};
     use secrecy::ExposeSecret as _;
 
     use super::*;

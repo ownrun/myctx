@@ -100,7 +100,6 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 #[case::audit_action(ValidationError::from(AuditActionError::Empty))]
 #[case::embedding_profile(ValidationError::from(EmbeddingProfileError::Empty))]
 #[case::mime_type(ValidationError::from(MimeTypeError::InvalidFormat))]
-#[case::age_recipient(ValidationError::from(AgeRecipientError::SecretKeyInConfig))]
 fn validation_error_display_is_non_empty(#[case] err: ValidationError) {
     assert!(!err.to_string().is_empty());
 }
@@ -208,7 +207,5 @@ fn validated_string_newtypes_support_direct_str_partial_eq_and_uniform_traits() 
     assert_string_newtype_ergonomics(S3Prefix::try_new("prod/blobs")?, "prod/blobs");
     assert_string_newtype_ergonomics(S3Region::try_new("us-east-1")?, "us-east-1");
     assert_string_newtype_ergonomics(GenerationCommitment::try_new(hex64)?, hex64);
-    let recipient = test_pq_age_recipient(1)?;
-    assert_string_newtype_ergonomics(AgeRecipient::try_new(&recipient)?, &recipient);
     Ok(())
 }

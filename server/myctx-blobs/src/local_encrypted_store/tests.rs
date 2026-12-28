@@ -7,16 +7,17 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
 use myctx_config::{FilesConfig, LocalEncryptedConfig, RecipientPolicy};
+use myctx_keyfiles::{AgeRecipient, ParsedIdentities};
 use myctx_types::blob::{BlobError, BlobRef, LCB2_CHUNK_BYTES, lcb2_ciphertext_len};
-use myctx_types::{AgeRecipient, BlobId, StoreId, StoreName};
+use myctx_types::{BlobId, StoreId, StoreName};
 use secrecy::ExposeSecret as _;
 use tokio::io::AsyncReadExt as _;
 
 use super::*;
 use crate::blob_store::{BlobStore, BlobStoreGc};
 use crate::crypto::{
-    GenKekEnvelope, ParsedIdentities, decrypt_gen_kek_envelope_bootstrap,
-    decrypt_lcb2_reader_to_writer, encrypt_gen_kek_envelope,
+    GenKekEnvelope, decrypt_gen_kek_envelope_bootstrap, decrypt_lcb2_reader_to_writer,
+    encrypt_gen_kek_envelope,
 };
 use crate::encrypted_store::{EnvelopeVersion, KeyEnvelopeBackend, ListedGenerations};
 use crate::safe_fs::create_root_dir_0700_and_sync_parent;

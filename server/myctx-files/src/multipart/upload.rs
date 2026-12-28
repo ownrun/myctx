@@ -1,56 +1,29 @@
 #![expect(clippy::disallowed_methods, reason = "upload sessions live in mcp.*")]
 
-use std::sync::Arc;
-
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
-use myctx_blobs::blob_store::encode_hex_lower;
-use myctx_blobs::crypto::{
-    build_record_aad, derive_lcb2_stream_key, deserialize_sha256_checkpoint, encrypt_lcb2_record,
-    seal_lcb2_footer, serialize_sha256_checkpoint, unwrap_session_dek,
+use myctx_blobs::uploads::{
+    PartHash, PartSizes, PartUpload, StorePartError, StoredPart, UploadPart,
 };
-use myctx_blobs::s3::{CompletedPart, S3Error};
-use myctx_blobs::s3_store::S3EncryptedBlobStore;
 use myctx_core::error::AppError;
-use myctx_types::{
-    BlobId, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
-    LCB2_RECORD_OVERHEAD_BYTES, MultipartUploadStatus, StoreId, UploadFilename, UploadUuid,
-};
-use sha2::{Digest as _, Sha256};
+use myctx_types::{MultipartUploadStatus, UploadFilename, UploadUuid};
 use sqlx::Row as _;
 use uuid::Uuid;
-use zeroize::Zeroizing;
 
 use super::FileTransfers;
 use super::session::{load_session_access, verify_live_write_authz};
 use super::types::{
     LEASE_HEARTBEAT_INTERVAL_BYTES, LeaseGuard, MultipartCaller, MultipartPartResponse,
-    PartHashOutcome, ProducerError, UploadSessionRow, VerifiedSessionStore,
-    extend_fenced_lease_on_pool, map_s3_upload_part_error, parse_session_row,
+    UploadSessionRow, extend_fenced_lease_on_pool, parse_session_row, storage_part_error,
 };
 use crate::error::{UploadError, UploadErrorCode};
 use crate::security::enforce_upload_mime_policy;
 
 struct ClaimedPartUpload {
     session: UploadSessionRow,
-    s3_store: Arc<S3EncryptedBlobStore>,
-    store_id: StoreId,
-    gen_id: u32,
-    gen_kek: Zeroizing<[u8; 32]>,
+    upload: PartUpload,
     attempt_id: Uuid,
     lease_epoch: i64,
-}
-
-struct PartFramingSpec {
-    total_size_bytes: u64,
-    part_size_bytes: u64,
-    total_parts: u32,
-    is_final_part: bool,
-    expected_pt_len: u64,
-    expected_ct_len: u64,
-    start_chunk_idx: u32,
-    blob_id: BlobId,
-    s3_upload_id: String,
 }
 
 struct Part1HeadResult {
@@ -61,8 +34,7 @@ struct Part1HeadResult {
 }
 
 struct UploadedPart {
-    completed: CompletedPart,
-    hash: PartHashOutcome,
+    stored: StoredPart,
     new_resolved_mime: Option<String>,
     new_filename: Option<UploadFilename>,
 }
@@ -98,8 +70,8 @@ impl FileTransfers {
             .claim_part_upload_lease(caller, upload_id, part_number)
             .await?;
 
-        let spec = match compute_part_framing_spec(&claimed.session, part_number) {
-            Ok(spec) => spec,
+        let part = match claimed.upload.part(part_number) {
+            Ok(part) => part,
             Err(err) => {
                 self.release_fenced_lease(upload_id, claimed.attempt_id, claimed.lease_epoch)
                     .await;
@@ -108,12 +80,14 @@ impl FileTransfers {
             }
         };
 
+        let sizes = part.sizes();
+
         // Step 2: Part 1 head read & MIME sniffing + strict allowlist enforcement.
         let head = if part_number == 1 {
             self.read_and_enforce_part1_head(
                 &claimed,
                 part_number,
-                spec.expected_pt_len,
+                sizes.expected_pt_len,
                 &mut body_stream,
                 &mut lease_guard,
             )
@@ -127,20 +101,13 @@ impl FileTransfers {
             }
         };
 
-        // Step 3: Acquire transfer semaphore, unwrap DEK, restore Sha256, stream-encrypt into S3.
+        // Step 3: Acquire transfer semaphore, then let the store encrypt and save the part.
         let uploaded = self
-            .stream_and_encrypt_part_to_s3(
-                &claimed,
-                &spec,
-                part_number,
-                head,
-                body_stream,
-                &mut lease_guard,
-            )
+            .stream_part_to_store(&claimed, &part, head, body_stream, &mut lease_guard)
             .await?;
 
         // Step 4: Fenced atomic progress commit (strict lease expiry + supersession guard).
-        self.commit_uploaded_part(&claimed, &spec, uploaded, &mut lease_guard)
+        self.commit_uploaded_part(&claimed, &sizes, uploaded, &mut lease_guard)
             .await
     }
 
@@ -205,7 +172,7 @@ impl FileTransfers {
             return Err(AppError::Gone("Upload session has expired.".to_string()).into());
         }
 
-        let total_parts = session.total_parts_u32()?;
+        let total_parts = session.upload.total_parts_u32()?;
         let next_part = session.next_part_u32()?;
         if part_number < 1 || part_number > total_parts {
             return Err(UploadError::coded(
@@ -235,12 +202,7 @@ impl FileTransfers {
         }
 
         // Validate store_id, gen_id, and gen_commitment against live StoreKeyRuntime.
-        let VerifiedSessionStore {
-            s3_store,
-            store_id,
-            gen_id,
-            gen_kek,
-        } = self.resolve_verified_session_store(&session, true)?;
+        let upload = self.resume_session_upload(&session, true)?;
 
         let attempt_id = Uuid::now_v7();
         let lease_epoch: i64 = sqlx::query_scalar(
@@ -271,10 +233,7 @@ impl FileTransfers {
         .map_err(|err| AppError::Internal(err.into()))??;
         let claimed = ClaimedPartUpload {
             session,
-            s3_store,
-            store_id,
-            gen_id,
-            gen_kek,
+            upload,
             attempt_id,
             lease_epoch,
         };
@@ -391,13 +350,12 @@ impl FileTransfers {
         })
     }
 
-    async fn stream_and_encrypt_part_to_s3<S>(
+    async fn stream_part_to_store<S>(
         &self,
         claimed: &ClaimedPartUpload,
-        spec: &PartFramingSpec,
-        part_number: u32,
+        part: &UploadPart<'_>,
         head: Part1HeadResult,
-        mut body_stream: S,
+        body_stream: S,
         lease_guard: &mut LeaseGuard,
     ) -> Result<UploadedPart, UploadError>
     where
@@ -406,14 +364,7 @@ impl FileTransfers {
         let upload_id = claimed.session.id;
         let attempt_id = claimed.attempt_id;
         let lease_epoch = claimed.lease_epoch;
-        let store_id = claimed.store_id;
-        let gen_id = claimed.gen_id;
-        let blob_id = spec.blob_id;
-        let total_size_bytes = spec.total_size_bytes;
-        let expected_pt_len = spec.expected_pt_len;
-        let expected_ct_len = spec.expected_ct_len;
-        let is_final_part = spec.is_final_part;
-        let start_chunk_idx = spec.start_chunk_idx;
+        let part_number = part.number();
 
         let _permit = match self.acquire().await {
             Ok(permit) => permit,
@@ -425,368 +376,91 @@ impl FileTransfers {
             }
         };
 
-        let Some(ref encrypted_dek) = claimed.session.encrypted_dek else {
-            self.release_fenced_lease(upload_id, attempt_id, lease_epoch)
-                .await;
-            lease_guard.disarm();
-            return Err(AppError::Internal(anyhow::anyhow!(
-                "open multipart upload missing encrypted_dek"
-            ))
-            .into());
-        };
-        let (per_blob_dek, stream_key) = match unwrap_session_dek(
-            &claimed.gen_kek,
-            store_id,
-            gen_id,
-            blob_id,
-            total_size_bytes,
-            encrypted_dek,
-        )
-        .and_then(|dek| {
-            let key = derive_lcb2_stream_key(&dek, blob_id)?;
-            Ok((dek, key))
-        }) {
-            Ok(keys) => keys,
-            Err(err) => {
-                self.release_fenced_lease(upload_id, attempt_id, lease_epoch)
-                    .await;
-                lease_guard.disarm();
-                return Err(AppError::Internal(
-                    err.context("failed preparing multipart session keys"),
-                )
-                .into());
+        let pool = self.pools.main_pool();
+        let mut emitted_since_heartbeat = 0u64;
+        let extend_lease = |plaintext_bytes: u64| {
+            emitted_since_heartbeat += plaintext_bytes;
+            let due = emitted_since_heartbeat >= LEASE_HEARTBEAT_INTERVAL_BYTES;
+            if due {
+                emitted_since_heartbeat = 0;
             }
-        };
-
-        let initial_hasher = if part_number == 1 {
-            Sha256::new()
-        } else {
-            let Some(ref cp) = claimed.session.sha256_checkpoint else {
-                self.release_fenced_lease(upload_id, attempt_id, lease_epoch)
-                    .await;
-                lease_guard.disarm();
-                return Err(AppError::Internal(anyhow::anyhow!(
-                    "missing sha256_checkpoint on multipart part {part_number}"
-                ))
-                .into());
-            };
-            match deserialize_sha256_checkpoint(cp) {
-                Ok(h) => h,
-                Err(err) => {
-                    self.release_fenced_lease(upload_id, attempt_id, lease_epoch)
-                        .await;
-                    lease_guard.disarm();
-                    return Err(AppError::Internal(anyhow::anyhow!(
-                        "corrupt sha256_checkpoint on upload {upload_id}: {err}"
-                    ))
-                    .into());
+            async move {
+                if !due {
+                    return Ok(());
+                }
+                match extend_fenced_lease_on_pool(pool, upload_id, attempt_id, lease_epoch).await {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(UploadError::coded(
+                        UploadErrorCode::LeaseExpired,
+                        "Part upload lease expired or was superseded during streaming; check upload status and retry.",
+                    )),
+                    Err(db_err) => {
+                        tracing::warn!(
+                            upload_id = %upload_id,
+                            error = %db_err,
+                            "transient DB error extending multipart lease heartbeat"
+                        );
+                        Ok(())
+                    }
                 }
             }
         };
 
-        // Bounded 2-record channel keeps peak per-part RAM around ~2-3 MiB with backpressure.
-        let (tx_ct, rx_ct) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);
-        let outbound_stream = futures_util::stream::unfold(rx_ct, |mut rx| async move {
-            rx.recv().await.map(|chunk| (chunk, rx))
-        });
-        let s3_body = reqwest::Body::wrap_stream(outbound_stream);
-
-        let s3_upload_fut = claimed.s3_store.s3_client().upload_part_stream(
-            &claimed.session.s3_key,
-            &spec.s3_upload_id,
-            part_number,
-            expected_ct_len,
-            s3_body,
-        );
-
-        let heartbeat_pool = self.pools.main_pool().clone();
-        let gen_kek = &claimed.gen_kek;
         let Part1HeadResult {
             prefix,
             hit_eof,
             new_resolved_mime,
             new_filename,
         } = head;
-        let producer_fut = async move {
-            let mut hasher = initial_hasher;
-            let mut chunk_idx = start_chunk_idx;
-            let mut total_read = 0u64;
-            let mut total_emitted_pt = 0u64;
-            let mut emitted_since_heartbeat = 0u64;
-            let mut pending = Vec::with_capacity(
-                (LCB2_CHUNK_BYTES as usize).min(usize::try_from(expected_pt_len).unwrap_or(0)),
-            );
-
-            // Helper closure to feed incoming plaintext slices and flush full non-last chunks.
-            let mut process_slice = |mut slice: &[u8]| -> Result<Vec<Bytes>, UploadError> {
-                std::iter::from_fn(|| {
-                    if slice.is_empty() {
-                        return None;
-                    }
-                    let mut next_record = || -> Result<Option<Bytes>, UploadError> {
-                        let next_total = total_read.saturating_add(slice.len() as u64);
-                        if next_total > expected_pt_len {
-                            return Err(UploadError::coded(
-                                UploadErrorCode::InvalidPartLength,
-                                format!(
-                                    "Part {part_number} exceeds expected {expected_pt_len} bytes."
-                                ),
-                            ));
-                        }
-                        let room = (LCB2_CHUNK_BYTES as usize).saturating_sub(pending.len());
-                        let take = slice.len().min(room);
-                        pending.extend_from_slice(&slice[..take]);
-                        total_read += take as u64;
-                        slice = &slice[take..];
-
-                        // Flush immediately only when strictly more plaintext bytes remain in this part.
-                        // The final record of the part stays in `pending` until EOF is confirmed!
-                        if pending.len() == LCB2_CHUNK_BYTES as usize
-                            && total_emitted_pt + LCB2_CHUNK_BYTES < expected_pt_len
-                        {
-                            hasher.update(&pending);
-                            let aad = build_record_aad(store_id, gen_id, blob_id, chunk_idx, false);
-                            let rec = encrypt_lcb2_record(&stream_key, &aad, &pending)
-                                .map_err(AppError::Internal)?;
-                            chunk_idx = chunk_idx.checked_add(1).ok_or_else(|| {
-                                AppError::Internal(anyhow::anyhow!("LCB2 chunk_idx overflow"))
-                            })?;
-                            total_emitted_pt += LCB2_CHUNK_BYTES;
-                            pending.clear();
-                            return Ok(Some(Bytes::from(rec)));
-                        }
-                        Ok(None)
-                    };
-                    Some(next_record())
-                })
-                .filter_map(Result::transpose)
-                .collect()
-            };
-
-            if !prefix.is_empty() {
-                let ready = match process_slice(&prefix) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        send_stream_error(
-                            &tx_ct,
-                            std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()),
-                        )
-                        .await;
-                        return Err(ProducerError::Client(e));
-                    }
-                };
-                for rec in ready {
-                    if tx_ct.send(Ok(rec)).await.is_err() {
-                        return Err(ProducerError::ChannelClosed);
-                    }
+        let rest = (!hit_eof).then(|| body_stream.map(|chunk| chunk.map_err(UploadError::from)));
+        let stored = match part.store(prefix, rest, extend_lease).await {
+            Ok(stored) => stored,
+            Err(err) => {
+                if let StorePartError::Storage(s3_err) = &err {
+                    tracing::warn!(
+                        upload_id = %upload_id,
+                        part_number,
+                        error = %s3_err,
+                        "S3 UploadPart failed; releasing fenced lease for client retry"
+                    );
                 }
-            }
-
-            if !hit_eof {
-                while let Some(part) = body_stream.next().await {
-                    let chunk = match part {
-                        Ok(c) => c,
-                        Err(e) => {
-                            send_stream_error(
-                                &tx_ct,
-                                std::io::Error::new(std::io::ErrorKind::BrokenPipe, e.to_string()),
-                            )
-                            .await;
-                            return Err(ProducerError::Client(e.into()));
-                        }
-                    };
-                    if chunk.is_empty() {
-                        continue;
-                    }
-                    let ready = match process_slice(&chunk) {
-                        Ok(r) => r,
-                        Err(e) => {
-                            send_stream_error(
-                                &tx_ct,
-                                std::io::Error::new(
-                                    std::io::ErrorKind::InvalidInput,
-                                    e.to_string(),
-                                ),
-                            )
-                            .await;
-                            return Err(ProducerError::Client(e));
-                        }
-                    };
-                    for rec in ready {
-                        if tx_ct.send(Ok(rec)).await.is_err() {
-                            return Err(ProducerError::ChannelClosed);
-                        }
-                        emitted_since_heartbeat += LCB2_CHUNK_BYTES;
-                        if emitted_since_heartbeat >= LEASE_HEARTBEAT_INTERVAL_BYTES {
-                            emitted_since_heartbeat = 0;
-                            match extend_fenced_lease_on_pool(
-                                &heartbeat_pool,
-                                upload_id,
-                                attempt_id,
-                                lease_epoch,
-                            )
-                            .await
-                            {
-                                Ok(true) => {}
-                                Ok(false) => {
-                                    let err = UploadError::coded(
-                                        UploadErrorCode::LeaseExpired,
-                                        "Part upload lease expired or was superseded during streaming; check upload status and retry.",
-                                    );
-                                    send_stream_error(
-                                        &tx_ct,
-                                        std::io::Error::new(
-                                            std::io::ErrorKind::Interrupted,
-                                            err.to_string(),
-                                        ),
-                                    )
-                                    .await;
-                                    return Err(ProducerError::Client(err));
-                                }
-                                Err(db_err) => {
-                                    tracing::warn!(
-                                        upload_id = %upload_id,
-                                        error = %db_err,
-                                        "transient DB error extending multipart lease heartbeat"
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // EOF reached: verify exact byte length before emitting the final record of this part.
-            if total_read != expected_pt_len {
-                let err = UploadError::coded(
-                    UploadErrorCode::InvalidPartLength,
-                    format!(
-                        "Part {part_number} truncated: received {total_read} bytes, expected {expected_pt_len} bytes."
-                    ),
-                );
-                send_stream_error(
-                    &tx_ct,
-                    std::io::Error::new(std::io::ErrorKind::UnexpectedEof, err.to_string()),
-                )
-                .await;
-                return Err(ProducerError::Client(err));
-            }
-            if pending.is_empty() || total_emitted_pt + (pending.len() as u64) != expected_pt_len {
-                let err = UploadError::App(AppError::Internal(anyhow::anyhow!(
-                    "internal LCB2 part framing invariant violation"
-                )));
-                send_stream_error(&tx_ct, std::io::Error::other(err.to_string())).await;
-                return Err(ProducerError::Client(err));
-            }
-
-            hasher.update(&pending);
-            let aad = build_record_aad(store_id, gen_id, blob_id, chunk_idx, is_final_part);
-            let final_rec = match encrypt_lcb2_record(&stream_key, &aad, &pending) {
-                Ok(r) => r,
-                Err(e) => {
-                    send_stream_error(&tx_ct, std::io::Error::other(e.to_string())).await;
-                    return Err(ProducerError::Client(UploadError::App(AppError::Internal(
-                        e,
-                    ))));
-                }
-            };
-            if tx_ct.send(Ok(Bytes::from(final_rec))).await.is_err() {
-                return Err(ProducerError::ChannelClosed);
-            }
-
-            let outcome = if is_final_part {
-                let digest: [u8; 32] = hasher.finalize().into();
-                let footer = match seal_lcb2_footer(
-                    gen_kek,
-                    store_id,
-                    gen_id,
-                    blob_id,
-                    total_size_bytes,
-                    &per_blob_dek,
-                    &digest,
-                ) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        send_stream_error(&tx_ct, std::io::Error::other(e.to_string())).await;
-                        return Err(ProducerError::Client(UploadError::App(AppError::Internal(
-                            e,
-                        ))));
-                    }
-                };
-                if tx_ct
-                    .send(Ok(Bytes::copy_from_slice(&footer)))
-                    .await
-                    .is_err()
-                {
-                    return Err(ProducerError::ChannelClosed);
-                }
-                PartHashOutcome::Final(encode_hex_lower(&digest))
-            } else {
-                let cp = serialize_sha256_checkpoint(&hasher);
-                PartHashOutcome::Checkpoint(cp)
-            };
-
-            drop(tx_ct);
-            Ok(outcome)
-        };
-
-        let (prod_res, s3_res) = tokio::join!(producer_fut, s3_upload_fut);
-
-        let hash_outcome = match prod_res {
-            Ok(outcome) => outcome,
-            Err(ProducerError::Client(client_err)) => {
                 self.release_fenced_lease(upload_id, attempt_id, lease_epoch)
                     .await;
                 lease_guard.disarm();
-                return Err(client_err);
-            }
-            Err(ProducerError::ChannelClosed) => {
-                self.release_fenced_lease(upload_id, attempt_id, lease_epoch)
-                    .await;
-                lease_guard.disarm();
-                return match s3_res {
-                    Err(s3_err) => {
-                        let http_status = match &s3_err {
-                            S3Error::HttpStatus { status, .. } => Some(*status),
-                            _ => None,
-                        };
+                return Err(match err {
+                    StorePartError::Caller(err) => err,
+                    StorePartError::TooLong { .. } | StorePartError::TooShort { .. } => {
+                        UploadError::coded(UploadErrorCode::InvalidPartLength, err.to_string())
+                    }
+                    StorePartError::CorruptCheckpoint(err) => AppError::Internal(anyhow::anyhow!(
+                        "corrupt sha256_checkpoint on upload {upload_id}: {err}"
+                    ))
+                    .into(),
+                    StorePartError::Internal(err) => AppError::Internal(err).into(),
+                    StorePartError::StorageStopped(Some(s3_err)) => {
                         tracing::warn!(
                             upload_id = %upload_id,
                             part_number,
-                            http_status,
+                            http_status = s3_err.http_status(),
                             retryable = s3_err.is_retryable(),
                             "S3 UploadPart failed mid-stream; client must retry"
                         );
-                        Err(map_s3_upload_part_error(s3_err))
+                        storage_part_error(s3_err.is_no_such_upload())
                     }
-                    Ok(_) => Err(AppError::ServiceUnavailable(
+                    StorePartError::StorageStopped(None) => AppError::ServiceUnavailable(
                         "Object storage closed connection during part upload; please retry."
                             .to_string(),
                     )
-                    .into()),
-                };
-            }
-        };
-
-        let completed_part = match s3_res {
-            Ok(cp) => cp,
-            Err(s3_err) => {
-                tracing::warn!(
-                    upload_id = %upload_id,
-                    part_number,
-                    error = %s3_err,
-                    "S3 UploadPart failed; releasing fenced lease for client retry"
-                );
-                self.release_fenced_lease(upload_id, attempt_id, lease_epoch)
-                    .await;
-                lease_guard.disarm();
-                return Err(map_s3_upload_part_error(s3_err));
+                    .into(),
+                    StorePartError::Storage(s3_err) => {
+                        storage_part_error(s3_err.is_no_such_upload())
+                    }
+                });
             }
         };
 
         Ok(UploadedPart {
-            completed: completed_part,
-            hash: hash_outcome,
+            stored,
             new_resolved_mime,
             new_filename,
         })
@@ -795,15 +469,15 @@ impl FileTransfers {
     async fn commit_uploaded_part(
         &self,
         claimed: &ClaimedPartUpload,
-        spec: &PartFramingSpec,
+        spec: &PartSizes,
         uploaded: UploadedPart,
         lease_guard: &mut LeaseGuard,
     ) -> Result<MultipartPartResponse, UploadError> {
         let upload_id = claimed.session.id;
-        let part_number = uploaded.completed.part_number;
-        let (checkpoint_bytes, computed_sha256) = match uploaded.hash {
-            PartHashOutcome::Checkpoint(cp) => (Some(cp.to_vec()), None),
-            PartHashOutcome::Final(hex) => (None, Some(hex)),
+        let part_number = uploaded.stored.completed.part_number;
+        let (checkpoint_bytes, computed_sha256) = match uploaded.stored.hash {
+            PartHash::Checkpoint(cp) => (Some(cp.to_vec()), None),
+            PartHash::Final(hex) => (None, Some(hex)),
         };
 
         let next_part_after = part_number + 1;
@@ -874,7 +548,7 @@ impl FileTransfers {
         )
         .bind(upload_id.as_uuid())
         .bind(part_number as i32)
-        .bind(&uploaded.completed.etag)
+        .bind(&uploaded.stored.completed.etag)
         .bind(expected_pt_i64)
         .bind(expected_ct_i64)
         .execute(&mut *commit_tx)
@@ -903,60 +577,5 @@ impl FileTransfers {
             complete_ready: next_part_after > spec.total_parts,
             resolved_mime_type,
         })
-    }
-}
-
-fn compute_part_framing_spec(
-    session: &UploadSessionRow,
-    part_number: u32,
-) -> Result<PartFramingSpec, AppError> {
-    let total_size_bytes = session.total_size_u64()?;
-    let part_size_bytes = session.part_size_u64()?;
-    let total_parts = session.total_parts_u32()?;
-    let chunks_per_part = session.chunks_per_part_u32()?;
-    let blob_id = session.blob_id;
-    let Some(ref s3_upload_id) = session.s3_upload_id else {
-        return Err(AppError::Internal(anyhow::anyhow!(
-            "open multipart upload missing s3_upload_id"
-        )));
-    };
-
-    let is_final_part = part_number == total_parts;
-    let expected_pt_len = if is_final_part {
-        total_size_bytes - u64::from(total_parts - 1) * part_size_bytes
-    } else {
-        part_size_bytes
-    };
-    let part_chunks = ((expected_pt_len - 1) / LCB2_CHUNK_BYTES) + 1;
-    let expected_ct_len = if is_final_part {
-        expected_pt_len + part_chunks * LCB2_RECORD_OVERHEAD_BYTES + LCB2_FOOTER_BYTES
-    } else {
-        u64::from(chunks_per_part) * LCB2_FULL_RECORD_BYTES
-    };
-    let start_chunk_idx = (part_number - 1)
-        .checked_mul(chunks_per_part)
-        .ok_or_else(|| {
-            AppError::Internal(anyhow::anyhow!("LCB2 chunk_idx overflow in upload_part"))
-        })?;
-
-    Ok(PartFramingSpec {
-        total_size_bytes,
-        part_size_bytes,
-        total_parts,
-        is_final_part,
-        expected_pt_len,
-        expected_ct_len,
-        start_chunk_idx,
-        blob_id,
-        s3_upload_id: s3_upload_id.clone(),
-    })
-}
-
-async fn send_stream_error(
-    tx: &tokio::sync::mpsc::Sender<std::io::Result<Bytes>>,
-    err: std::io::Error,
-) {
-    if tx.send(Err(err)).await.is_err() {
-        tracing::debug!("stream receiver closed before error delivery");
     }
 }

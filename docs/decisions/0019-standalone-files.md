@@ -960,6 +960,53 @@ flowchart LR
 - A backup from before a leak brings the leaked data keys back, and only the old server key or the recovery key of
   that time opens them. After restoring one, they are replaced again.
 
+<a name="server-key-by-default"></a>
+
+#### A new installation makes its server key
+
+**Proposed.** Today the person makes two keys by hand before anything can be encrypted. Until then nobody can connect a
+mailbox or make a record sensitive, so a new installation starts without both. **The setup should make the server key
+itself, and only the first sensitive record should need a recovery key.**
+
+| The server has | Mail and Paperless | Sensitive records |
+| --- | --- | --- |
+| No key | Off | Off |
+| Only the server key. **A new installation starts here** | Work | Off, and the message says why |
+| The server key and the recovery key | Work | Work |
+
+- **Why the two differ.** If the server key is lost and there is no recovery key, everything that was encrypted is lost.
+  People can enter a login again, but nothing brings back a text. So the database key may be sealed for the server key
+  alone, but then it encrypts only logins.
+- **Who makes the server key.** `myctx db bootstrap` or `myctx db migrate`, if the settings name a file for it and there
+  is none. The container setups keep that file in a volume of its own, apart from the database, the files and their
+  backup. A key that a person sets counts first. On a host and on Railway, people still make the key by hand.
+- **A lost server key is not replaced silently.** If the database already has a key, the setup makes no new server key
+  and says what is missing.
+- **The recovery key can come later.** The person sets its public half, and the next `myctx db migrate` seals the same
+  database key for it too. In the container setups that run `myctx db bootstrap` at each start, a new start is enough.
+- **Adding the first recovery key does not replace the server key.** So someone who can write to the database could put
+  back the row from before. The database key in it is the same, so they learn nothing. At its next start the server sees
+  that the recovery key is missing, refuses new sensitive texts and says so in its log. The next `myctx db migrate` adds
+  the recovery key again. Replacing one recovery key by another still needs a new server key.
+- **Mail and Paperless are on if the database has a key.** Nobody has to turn them on in the settings any more.
+  `enabled = false` keeps them off.
+- **The upgrade of old secret fields and secret files still needs both keys,** because they become sensitive.
+
+If the server key is lost before there was a recovery key, only the logins are lost. The person removes them together
+with the database key, the setup makes new keys, and people connect their services again. Imported documents stay.
+
+This replaces two sentences of this section: that a database key cannot be made without a recovery key
+([8.4](#three-things)), and that `myctx db key new` always makes the server key. Not chosen:
+
+- **Asking for the recovery key during the setup.** Many people would skip it or save it on the server, and mail does
+  not need it.
+- **Making the recovery key in the setup too.** It would stay in logs or snapshots of the server.
+- **Allowing sensitive records with only the server key.** One lost volume would lose the texts for good.
+
+To test: several setup jobs at the same time make one key. A login can be saved without a recovery key, and nothing can
+become sensitive. A recovery key that is added later opens the same database key. A lost server key is not replaced
+while the database has a key.
+
 <a name="new-database-key"></a>
 
 #### A new database key

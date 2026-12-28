@@ -1,3 +1,7 @@
+//! What do the console and the server send each other?
+//!
+//! Never knows: How either of them works.
+//!
 //! Portable JSON wire contracts shared between the `myctx` HTTP server and web clients.
 //!
 //! Keep this crate free of server (`axum`, `sqlx`, `tokio`) and browser (`leptos`, `web-sys`)

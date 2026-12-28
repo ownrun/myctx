@@ -3,7 +3,7 @@ name = "myctx-files"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "File transfers, capability links, blob GC, and store migration for myctx"
+description = "File transfers and capability links for myctx"
 
 [features]
 test-util = ["myctx-blobs/test-util"]
@@ -21,7 +21,6 @@ myctx-core = { workspace = true }
 myctx-store = { workspace = true }
 myctx-types = { workspace = true }
 rand = { workspace = true }
-reqwest = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -32,12 +31,12 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
-zeroize = { workspace = true }
 
 [dev-dependencies]
 age = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-database-tests = { workspace = true }
+myctx-keyfiles = { workspace = true }
 rstest = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 

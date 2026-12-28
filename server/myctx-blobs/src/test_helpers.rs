@@ -9,9 +9,8 @@ use myctx_config::{
     GenerationConfig, LocalEncryptedConfig, RecipientPolicy, RuntimeSecrets, S3Credentials,
     S3SseMode, S3StoreConfig, StoreEncryptionConfig, StoreSecrets,
 };
-use myctx_types::{
-    AgeRecipient, GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
-};
+use myctx_keyfiles::AgeRecipient;
+use myctx_types::{GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
 use secrecy::SecretString;
 use uuid::Uuid;
 

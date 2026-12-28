@@ -50,7 +50,7 @@ blob_dir = "/tmp/myctx-routes-test-blobs"
 enabled = true
 "#;
     let mut secrets = RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1/context");
-    secrets.server_key = Some(myctx_keys::new_identity()?.0);
+    secrets.server_key = Some(myctx_sealing::new_identity()?.0);
     Config::from_toml_and_secrets(toml, secrets)
 }
 

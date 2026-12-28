@@ -7,6 +7,10 @@ These records explain why we chose a design. For current behavior see
 
 **Proposed** &nbsp; [Deliver large files as resumable downloads](0009-large-file-delivery.md)
 
+**Proposed** &nbsp; [Let assistants do what the console does, and ask the person for what matters](0020-console-and-assistant-actions.md)
+
+**Proposed** &nbsp; [Give each crate one question and one promise](0021-crate-layering.md)
+
 <a name="accepted-decisions"></a>
 
 ## 1. Accepted decisions

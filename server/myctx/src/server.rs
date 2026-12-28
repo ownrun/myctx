@@ -1163,7 +1163,8 @@ blob_dir = "{}"
         use age::secrecy::ExposeSecret as _;
         use myctx_blobs::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
         use myctx_config::{RecipientPolicy, StoreSecrets};
-        use myctx_types::{AgeRecipient, StoreId, StoreName};
+        use myctx_keyfiles::AgeRecipient;
+        use myctx_types::{StoreId, StoreName};
 
         let base = myctx_blobs::test_helpers::TestTempDir::new("readyz-multi")?;
         let cas_dir = base.join("cas");

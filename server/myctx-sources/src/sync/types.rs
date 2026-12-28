@@ -4,6 +4,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_core::error::AppError;
+use myctx_email::EmailAttachmentMeta;
 use myctx_types::{
     AuditReason, DocumentTitle, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
     MAX_THREAD_IMPORT_MESSAGES, PaperlessDocId, RecordPrefix, RecordUuid, ShortDescription,
@@ -13,7 +14,6 @@ pub use myctx_types::{EmailImportStatus, ImportEmailStatus};
 use serde::{Serialize, Serializer};
 
 use super::SourceSyncEngine;
-use crate::email::EmailAttachmentMeta;
 use crate::imap::ImapMessageFetchRef;
 use crate::store::{SourceAuditActor, SourceKind};
 

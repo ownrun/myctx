@@ -24,10 +24,12 @@ futures-util = { workspace = true }
 http = { workspace = true }
 jiff = { workspace = true }
 jsonwebtoken = { workspace = true }
+myctx-admin = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-database-tests = { workspace = true }
 myctx-files = { workspace = true }
 myctx-http = { workspace = true }
+myctx-keyfiles = { workspace = true }
 myctx-oauth = { workspace = true }
 myctx-store = { workspace = true }
 reqwest = { workspace = true }

@@ -1,3 +1,7 @@
+//! How are bytes kept safely?
+//!
+//! Never knows: Whose bytes they are.
+//!
 //! Standalone-oriented encrypted blob storage engine.
 //!
 //! `myctx-blobs` stores opaque blobs on a hardened POSIX local disk (content-addressed or
@@ -10,7 +14,7 @@
 //! - Zero `axum`/`sqlx`/database coupling and no HTTP server framework in normal builds. `deny.toml`
 //!   rejects `sqlx` and `myctx-core`. It cannot check that `axum` stays behind the `test-util`
 //!   feature, which the mock S3 server needs.
-//! - Depends only on the leaf `myctx-types` and `myctx-config` crates; never on
+//! - Depends only on the leaf `myctx-types`, `myctx-keyfiles` and `myctx-config` crates; never on
 //!   `myctx-core` or any app/HTTP crate.
 //! - Public types and errors stay app-agnostic: no RLS, user, session, or MCP concepts, and no
 //!   app-specific error mapping (callers map errors at their own boundary).
@@ -22,6 +26,8 @@ mod layout;
 pub mod lcb2_codec;
 #[cfg(unix)]
 pub mod local_encrypted_store;
+#[cfg(unix)]
+pub mod maintenance;
 #[cfg(any(test, feature = "test-util"))]
 pub mod mock_s3;
 pub mod registry;
@@ -30,6 +36,7 @@ pub mod s3_store;
 pub mod safe_fs;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_helpers;
+pub mod uploads;
 
 pub use blob_store::{
     BlobRangeStream, BlobStore, BlobStoreGc, LocalPlaintextBlobStore, encode_hex_lower,
@@ -37,20 +44,14 @@ pub use blob_store::{
 pub use crypto::{
     AuthenticatedLcb2Footer, GEN_KEK_COMMITMENT_DOMAIN, GEN_KEK_ENVELOPE_ALGORITHM,
     GEN_KEK_ENVELOPE_VERSION, GenKekEnvelope, LCB2_CHUNK_LOG2, LCB2_FLAGS, LCB2_FOOTER_AAD_BYTES,
-    LCB2_FOOTER_MAGIC, LCB2_MAGIC, LCB2_NONCE_BYTES, LCB2_RECORD_AAD_BYTES,
-    LCB2_SESSION_DEK_AAD_BYTES, LCB2_SESSION_DEK_AAD_PREFIX, LCB2_STREAM_KEY_INFO, LCB2_TAG_BYTES,
-    LCB2_VERSION, LCB2_WRAPPED_DEK_AND_HASH_BYTES, LCB2_WRAPPED_SESSION_DEK_BYTES,
-    Lcb2FooterHeader, Lcb2RangePlan, MAX_GEN_ENVELOPE_BYTES, ParsedIdentities, RecoveredBlobInfo,
-    SHA256_CHECKPOINT_BYTES, SHA256_CHECKPOINT_VERSION, SHA256_SERIALIZED_STATE_BYTES,
-    StoreKeyRuntime, build_record_aad, build_session_dek_aad, compute_gen_kek_commitment,
+    LCB2_FOOTER_MAGIC, LCB2_MAGIC, LCB2_NONCE_BYTES, LCB2_RECORD_AAD_BYTES, LCB2_STREAM_KEY_INFO,
+    LCB2_TAG_BYTES, LCB2_VERSION, LCB2_WRAPPED_DEK_AND_HASH_BYTES, Lcb2FooterHeader, Lcb2RangePlan,
+    MAX_GEN_ENVELOPE_BYTES, RecoveredBlobInfo, StoreKeyRuntime, compute_gen_kek_commitment,
     decrypt_gen_kek_envelope, decrypt_gen_kek_envelope_bootstrap,
     decrypt_gen_kek_envelope_unpinned, decrypt_lcb2_bytes, decrypt_lcb2_reader_to_writer,
-    decrypt_lcb2_record, derive_lcb2_stream_key, deserialize_sha256_checkpoint,
-    encrypt_gen_kek_envelope, encrypt_lcb2_bytes, encrypt_lcb2_record,
-    encrypt_lcb2_record_with_nonce, lcb2_last_record_len, lcb2_num_chunks, open_lcb2_footer,
-    open_lcb2_footer_with_lookup, parse_lcb2_footer_header, plan_lcb2_range, seal_lcb2_footer,
-    seal_lcb2_footer_with_nonce, serialize_sha256_checkpoint, unwrap_session_dek,
-    verify_gen_kek_commitment, wrap_session_dek, wrap_session_dek_with_nonce,
+    decrypt_lcb2_record, encrypt_gen_kek_envelope, encrypt_lcb2_bytes, lcb2_last_record_len,
+    lcb2_num_chunks, open_lcb2_footer_with_lookup, parse_lcb2_footer_header, plan_lcb2_range,
+    wrap_session_dek,
 };
 pub use encrypted_store::{
     EncryptedStore, EnvelopeVersion, KeyEnvelopeBackend, ListedGenerations, S3KeyEnvelopeBackend,

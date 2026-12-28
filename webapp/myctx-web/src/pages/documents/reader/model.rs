@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use myctx_text::markdown::HeadingEntry;
+use myctx_markdown::HeadingEntry;
 use myctx_types::{RecordUuid, SourcePrefix, UserId};
 use myctx_wire::content::ContentDocumentDetailResponse;
 

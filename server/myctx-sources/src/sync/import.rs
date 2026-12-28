@@ -7,6 +7,9 @@ use myctx_core::db::{DbPools, TxContext, UploadTarget, add_blob};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_email::{
+    AttachmentSelection, ParseEmailWithSelectionError, ParsedEmail, parse_rfc5322_with_selection,
+};
 use myctx_types::{
     AuditReason, AuthScope, BlobPutResult, ExternalKey, ImapFolder, ImapUid, RecordLevel,
     RecordPrefix, RecordUuid, SealedValue, SourceUuid, SpaceName,
@@ -22,8 +25,7 @@ use super::types::{
 };
 use super::{SourceSyncEngine, SyncActor};
 use crate::email::{
-    AttachmentSelection, EmailSource, ParseEmailWithSelectionError, ParsedEmail,
-    PreparedEmailDocument, parse_rfc5322_with_selection, parse_thread_message_keys_from_header,
+    EmailSource, PreparedEmailDocument, parse_thread_message_keys_from_header,
     prepare_email_document_for_import, prepare_email_thread_document_for_import,
 };
 use crate::store::{SourceAuditAction, SourceAuditActor};

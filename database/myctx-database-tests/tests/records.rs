@@ -7,10 +7,10 @@ use std::process::Command;
 
 use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
-use myctx_blobs::ParsedIdentities;
 use myctx_database::{OldLogin, OpenField, SecretField, Secrets};
 use myctx_database_tests::{TestDatabase, describe, exclusive};
-use myctx_keys::{DatabaseKey, LoginPlace, SealedKey, new_identity};
+use myctx_keyfiles::ParsedIdentities;
+use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey, new_identity};
 use myctx_types::{RecordUuid, SealedValue, SourceUuid};
 use rstest::rstest;
 use sqlx::types::Uuid;

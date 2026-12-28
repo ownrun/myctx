@@ -9,8 +9,8 @@ description = "Configuration parsing, validation, and runtime prerequisite check
 anyhow = { workspace = true }
 base16ct = { workspace = true }
 base64 = { workspace = true }
-ipnet = { workspace = true }
 jiff = { workspace = true }
+myctx-keyfiles = { workspace = true }
 myctx-types = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true }
@@ -21,7 +21,7 @@ url = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-myctx-types = { workspace = true, features = ["test-util"] }
+myctx-keyfiles = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

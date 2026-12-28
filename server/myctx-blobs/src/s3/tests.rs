@@ -9,7 +9,8 @@ use myctx_config::{
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
     RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
 };
-use myctx_types::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId};
+use myctx_keyfiles::AgeRecipient;
+use myctx_types::{S3Bucket, S3Prefix, S3Region, StoreId};
 use secrecy::SecretString;
 use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpListener;

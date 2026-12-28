@@ -1,10 +1,13 @@
+//! What is set, and is it valid?
+//!
+//! Never knows: What it is used for.
+
 mod auth;
 mod cli_loaders;
 mod defaults;
 mod duration;
 mod embeddings;
 mod files;
-mod net;
 mod prereqs;
 mod quotas;
 mod secrets;
@@ -30,14 +33,14 @@ pub use files::{
     DEFAULT_S3_REQUEST_TIMEOUT, DEFAULT_UPLOAD_CUTOFF_BYTES, EncryptedStoreBootstrapConfig,
     EncryptedStoreCliConfig, EncryptedStoreCliTarget, EncryptionMode, FilesConfig,
     GenerationConfig, LocalEncryptedConfig, LocalPlaintextConfig, LocalStoreQualifyConfig,
-    MAX_IDENTITIES_BYTES, MAX_MULTIPART_CHUNKS_PER_PART, MAX_MULTIPART_SESSION_TTL,
-    MAX_STORE_RECIPIENTS, MAX_UPLOAD_CUTOFF_BYTES, MIN_MULTIPART_CHUNKS_PER_PART,
-    MIN_MULTIPART_SESSION_TTL, RecipientPolicy, S3SseMode, S3StoreBootstrapConfig,
-    S3StoreCliConfig, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
+    MAX_MULTIPART_CHUNKS_PER_PART, MAX_MULTIPART_SESSION_TTL, MAX_STORE_RECIPIENTS,
+    MAX_UPLOAD_CUTOFF_BYTES, MIN_MULTIPART_CHUNKS_PER_PART, MIN_MULTIPART_SESSION_TTL,
+    RecipientPolicy, S3SseMode, S3StoreBootstrapConfig, S3StoreCliConfig, S3StoreConfig,
+    StoreConfig, StoreEncryptionConfig,
 };
+use myctx_keyfiles::MAX_IDENTITIES_BYTES;
 use myctx_types::StoreName;
 pub use myctx_types::{DbRole, Username};
-pub use net::is_non_public_ip;
 pub use prereqs::{check_owner_only_file_mode, verify_s3_credentials_file_modes};
 pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};
 use secrecy::ExposeSecret;

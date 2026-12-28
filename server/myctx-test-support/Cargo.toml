@@ -19,10 +19,11 @@ myctx-config = { workspace = true }
 myctx-core = { workspace = true }
 myctx-files = { workspace = true }
 myctx-http = { workspace = true }
-myctx-keys = { workspace = true }
+myctx-keyfiles = { workspace = true }
 myctx-mcp = { workspace = true }
 myctx-oauth = { workspace = true }
 myctx-database-tests = { workspace = true }
+myctx-sealing = { workspace = true }
 myctx-sources = { workspace = true }
 myctx-types = { workspace = true }
 reqwest = { workspace = true }

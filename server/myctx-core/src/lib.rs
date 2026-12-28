@@ -1,7 +1,10 @@
+//! With whose rights does this run, and why was it refused?
+//!
+//! Never knows: The web addresses and tools of the server.
+
 pub mod db;
 pub mod error;
 pub mod keys;
-pub mod owner;
 pub mod row;
 pub mod time;
 pub mod types;

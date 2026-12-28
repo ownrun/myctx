@@ -6,6 +6,7 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::Keys;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
+use myctx_email::parse_rfc5322;
 use myctx_types::{
     AuthScope, EffectiveScopes, ExternalKey, ImapFolder, RecordUuid, SourceUuid, SpaceName, UserId,
     Username,
@@ -21,7 +22,7 @@ use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
 use super::types::{SyncAuditContext, SyncOutcome};
 use super::{SourceSyncEngine, SyncActor};
 use crate::crypto::ImapCredentials;
-use crate::email::{EmailSource, PreparedEmailDocument, parse_rfc5322, prepare_email_document};
+use crate::email::{EmailSource, PreparedEmailDocument, prepare_email_document};
 use crate::store::{
     ImapCursor, SourceAuditAction, SourceAuditActor, SourceConfig, SourceRecord, SyncTarget,
     advance_imap_cursor, get_imap_cursor, get_user_source, list_sources_to_sync, record_sync_error,

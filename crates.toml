@@ -1,0 +1,190 @@
+# The plan of our crates. domain/myctx-types/tests/crates.rs compares it with the code:
+#   cargo test -p myctx-types --test crates
+#
+# To add a crate, copy a block below and fill it in. Its lib.rs starts with the same question and limit.
+#
+# layer        A crate may use its own layer and the ones before it:
+#              shared, engine, database, service, surface, assembly, program.
+#              "browser" is the web app. It may use only "shared" and "browser", and no other layer may use it.
+# question     What the crate answers. A new crate needs a new question. Otherwise it is a module.
+# never_knows  What must stay out of the crate.
+# uses         All of our crates in its [dependencies]. Its [dev-dependencies] are not listed or checked.
+# exceptions   What it uses today but should not, and why. Remove entries, do not add new ones.
+
+[crates.myctx-types]
+layer = "shared"
+question = "Which values do the browser and the server share?"
+never_knows = "How the browser or the server works"
+uses = []
+
+[crates.myctx-wire]
+layer = "shared"
+question = "What do the console and the server send each other?"
+never_knows = "How either of them works"
+uses = ["myctx-types"]
+
+[crates.myctx-blobs]
+layer = "engine"
+question = "How are bytes kept safely?"
+never_knows = "Whose bytes they are"
+uses = ["myctx-keyfiles", "myctx-types"]
+exceptions.myctx-config = "Reads the settings of the stores. It needs options of its own"
+
+[crates.myctx-keyfiles]
+layer = "engine"
+question = "Can this key file be used?"
+never_knows = "What a key opens, which settings name the file, or who asks"
+uses = []
+
+[crates.myctx-sealing]
+layer = "engine"
+question = "How is a text or login encrypted?"
+never_knows = "Where it is saved"
+uses = ["myctx-keyfiles", "myctx-types"]
+
+[crates.myctx-email]
+layer = "engine"
+question = "What does this email say?"
+never_knows = "The network, the database, where a message comes from or what becomes of it"
+uses = ["myctx-types"]
+
+[crates.myctx-outbound]
+layer = "engine"
+question = "Is it safe to call this address?"
+never_knows = "Who asks, or why"
+uses = []
+
+[crates.myctx-core]
+layer = "database"
+question = "With whose rights does this run, and why was it refused?"
+never_knows = "The web addresses and tools of the server"
+uses = ["myctx-keyfiles", "myctx-sealing", "myctx-types"]
+exceptions.myctx-config = "Reads the settings of the connections. It needs options of its own"
+
+[crates.myctx-database]
+layer = "database"
+question = "What does the database look like?"
+never_knows = "The services that use it"
+uses = ["myctx-sealing", "myctx-types"]
+
+[crates.myctx-oauth]
+layer = "service"
+question = "Who is calling?"
+never_knows = "Records"
+uses = ["myctx-core", "myctx-outbound", "myctx-types"]
+exceptions.myctx-config = "Reads the settings of sign-in. It needs options of its own"
+
+[crates.myctx-store]
+layer = "service"
+question = "Which records are there, who may open them, and how are they found?"
+never_knows = "Stored bytes and other systems"
+uses = ["myctx-core", "myctx-types"]
+exceptions.myctx-config = "Reads the settings of embeddings. It needs options of its own"
+
+[crates.myctx-files]
+layer = "service"
+question = "How do the bytes of a file get in and out?"
+never_knows = "The web addresses and tools of the server"
+uses = ["myctx-blobs", "myctx-core", "myctx-store", "myctx-types"]
+exceptions.myctx-config = "Reads the settings of files and stores. It needs options of its own"
+
+[crates.myctx-sources]
+layer = "service"
+question = "Which systems is a person connected to, and what comes in?"
+never_knows = "The web addresses and tools of the server"
+uses = [
+  "myctx-blobs",
+  "myctx-core",
+  "myctx-email",
+  "myctx-outbound",
+  "myctx-sealing",
+  "myctx-types",
+]
+exceptions.myctx-config = "Reads the settings of the sync. It needs options of its own"
+
+[crates.myctx-http]
+layer = "surface"
+question = "What does the server do for each web address, except `/mcp`?"
+never_knows = "SQL, keys and stored secrets"
+uses = [
+  "myctx-blobs",
+  "myctx-files",
+  "myctx-oauth",
+  "myctx-sources",
+  "myctx-store",
+  "myctx-types",
+  "myctx-wire",
+]
+exceptions.myctx-config = "Gets all settings with their secrets. It needs options of its own"
+exceptions.myctx-core = "Opens transactions, which belongs in the services. The caller and the errors need a crate of their own"
+
+[crates.myctx-mcp]
+layer = "surface"
+question = "What can an assistant do?"
+never_knows = "SQL, keys and stored secrets"
+uses = ["myctx-blobs", "myctx-files", "myctx-sources", "myctx-store", "myctx-types"]
+exceptions.myctx-config = "Gets all settings with their secrets. It needs options of its own"
+exceptions.myctx-core = "Opens transactions, which belongs in the services. The caller and the errors need a crate of their own"
+
+[crates.myctx-config]
+layer = "assembly"
+question = "What is set, and is it valid?"
+never_knows = "What it is used for"
+uses = ["myctx-keyfiles", "myctx-types"]
+
+[crates.myctx-admin]
+layer = "assembly"
+question = "What can the owner of the server do?"
+never_knows = "The running server, its routes and tools"
+uses = [
+  "myctx-blobs",
+  "myctx-config",
+  "myctx-core",
+  "myctx-database",
+  "myctx-keyfiles",
+  "myctx-oauth",
+  "myctx-sealing",
+  "myctx-sources",
+  "myctx-store",
+  "myctx-types",
+]
+
+[crates.myctx]
+layer = "program"
+question = "What runs, and with which settings?"
+never_knows = "Which records a person may see"
+uses = [
+  "myctx-admin",
+  "myctx-blobs",
+  "myctx-config",
+  "myctx-core",
+  "myctx-database",
+  "myctx-files",
+  "myctx-http",
+  "myctx-keyfiles",
+  "myctx-mcp",
+  "myctx-oauth",
+  "myctx-sources",
+  "myctx-store",
+  "myctx-types",
+]
+
+[crates.myctx-markdown]
+layer = "browser"
+question = "What of a Markdown text is safe to show?"
+never_knows = "The browser and the server"
+uses = []
+
+[crates.myctx-web]
+layer = "browser"
+question = "What does a person see?"
+never_knows = "How the server works"
+uses = ["myctx-markdown", "myctx-types", "myctx-wire"]
+
+# Crates for tests may use any crate. No crate above may use them, except in its [dev-dependencies].
+[tests]
+myctx-api-tests = "Do the web addresses and tools of the server do what they promise?"
+myctx-browser-tests = "Does the console work in a real browser?"
+myctx-database-tests = "Do the access rules, migrations and upgrades of the database work?"
+myctx-e2e-tests = "Can an assistant use the published image?"
+myctx-test-support = "What do the tests of a running server share?"

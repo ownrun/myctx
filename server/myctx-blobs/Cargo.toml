@@ -25,6 +25,7 @@ http-range-header = { workspace = true, optional = true }
 httpdate = { workspace = true }
 jiff = { workspace = true }
 myctx-config = { workspace = true }
+myctx-keyfiles = { workspace = true }
 myctx-types = { workspace = true }
 md-5 = { workspace = true }
 percent-encoding = { workspace = true }
@@ -51,7 +52,7 @@ rustix = { workspace = true }
 [dev-dependencies]
 axum = { workspace = true }
 http-range-header = { workspace = true }
-myctx-types = { workspace = true, features = ["test-util"] }
+myctx-keyfiles = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["net"] }

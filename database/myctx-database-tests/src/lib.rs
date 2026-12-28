@@ -1,3 +1,5 @@
+//! Do the access rules, migrations and upgrades of the database work?
+
 use std::ops::AsyncFnOnce;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Weak};

@@ -1,20 +1,18 @@
-use std::time::Duration;
-
 use anyhow::{Context as _, Result};
-use myctx_blobs::s3::S3Error;
 use myctx_config::{
     DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode, FilesConfig,
     GenerationConfig, RecipientPolicy, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
 };
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_keyfiles::AgeRecipient;
 use myctx_types::{
-    AgeRecipient, EffectiveScopes, RecordLevel, RecordUuid, S3Bucket, S3Prefix, S3Region, StoreId,
-    UserId, Username,
+    EffectiveScopes, RecordLevel, RecordUuid, S3Bucket, S3Prefix, S3Region, StoreId, UserId,
+    Username,
 };
 use uuid::Uuid;
 
-use super::types::{is_definite_business_rejection, is_definite_complete_rejection};
+use super::types::{compute_multipart_framing, is_definite_business_rejection};
 use super::*;
 use crate::error::{UploadError, UploadErrorCode};
 
@@ -241,64 +239,6 @@ fn definite_business_rejection_never_treats_transient_db_errors_as_abortable() {
     assert!(!is_definite_business_rejection(&UploadError::App(
         AppError::Internal(anyhow::anyhow!("boom"))
     )));
-}
-
-#[test]
-fn definite_complete_rejection_classifies_only_non_404_429_4xx() {
-    // Definite S3 4xx rejections (must transition completing -> abort_requested + 409 UPLOAD_CONFLICT).
-    assert!(is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 400,
-        code: "InvalidPart".to_string(),
-        message: "ETag mismatch".to_string(),
-        retry_after: None,
-    }));
-    assert!(is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 400,
-        code: "EntityTooSmall".to_string(),
-        message: "too small".to_string(),
-        retry_after: None,
-    }));
-    assert!(is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 403,
-        code: "AccessDenied".to_string(),
-        message: "denied".to_string(),
-        retry_after: None,
-    }));
-
-    // Ambiguous or transient errors MUST preserve `completing` (return 503).
-    assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 404,
-        code: "NoSuchUpload".to_string(),
-        message: "gone".to_string(),
-        retry_after: None,
-    }));
-    assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 429,
-        code: "SlowDown".to_string(),
-        message: "rate limited".to_string(),
-        retry_after: Some(Duration::from_secs(5)),
-    }));
-    assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 503,
-        code: "ServiceUnavailable".to_string(),
-        message: "busy".to_string(),
-        retry_after: None,
-    }));
-    assert!(!is_definite_complete_rejection(&S3Error::HttpStatus {
-        status: 200,
-        code: "AmbiguousPost200Error".to_string(),
-        message: "HTTP 200 error body".to_string(),
-        retry_after: None,
-    }));
-    assert!(!is_definite_complete_rejection(&S3Error::Protocol(
-        "malformed XML after HTTP 200".to_string()
-    )));
-    assert!(!is_definite_complete_rejection(&S3Error::Signing(
-        "clock skew".to_string()
-    )));
-    assert!(!is_definite_complete_rejection(&S3Error::NotFound {
-        key: "prod/blobs/aa/bb/id".to_string()
-    }));
 }
 
 #[test]

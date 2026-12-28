@@ -40,7 +40,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Lint the server
-        run: cargo clippy --workspace --exclude myctx-browser-tests --exclude myctx-text --exclude myctx-web --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --exclude myctx-browser-tests --exclude myctx-markdown --exclude myctx-web --all-targets --locked -- -D warnings
 
       - name: Lint blob storage on its own
         # Without other crates or tests, which could enable a dependency feature it forgot to declare.
@@ -50,7 +50,7 @@ jobs:
         run: cargo clippy --target wasm32-unknown-unknown -p myctx-types -p myctx-wire --locked -- -D warnings
 
       - name: Test the server without a database
-        run: cargo test --workspace --exclude myctx-text --exclude myctx-web --exclude myctx-browser-tests --exclude myctx-api-tests --exclude myctx-database-tests --exclude myctx-e2e-tests --locked -- --nocapture
+        run: cargo test --workspace --exclude myctx-markdown --exclude myctx-web --exclude myctx-browser-tests --exclude myctx-api-tests --exclude myctx-database-tests --exclude myctx-e2e-tests --locked -- --nocapture
 
   api:
     name: API and storage tests

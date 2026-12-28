@@ -1310,9 +1310,9 @@ dependencies = [
 
 [[package]]
 name = "encodify"
-version = "1.0.3"
+version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab7f638cb35e10aa08efd439d11ddcbeef7d52dd987c4956a6ff2cc1061020f3"
+checksum = "f92334f4c594236f80f4f6a59d60d5c800fcac843a74c773602d862fa35d5390"
 dependencies = [
  "memchr",
  "simdutf8",
@@ -1773,9 +1773,9 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "hashify"
-version = "0.3.2"
+version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04a037b1848eada162d6534c206770180e6bfc0eaa97292250c3e7179d8b1f73"
+checksum = "f1966622962302c79db357eb51f3ef711f31f484722dabda3fb1874d5edd82eb"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2672,9 +2672,9 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "mail-parser"
-version = "1.0.6"
+version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6379255df2007202a5aa9999f2fccbff6d74607e04a5692d708eda01c366a1c7"
+checksum = "4829854403a7f51f98df2a6d82eb772f808bb5e47b00bf3d553b2bbe85d76475"
 dependencies = [
  "encodify",
  "hashify",
@@ -2836,12 +2836,10 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "clap",
- "hex",
- "hmac",
  "http",
- "jiff",
  "jiff-sqlx",
  "jsonwebtoken",
+ "myctx-admin",
  "myctx-blobs",
  "myctx-config",
  "myctx-core",
@@ -2849,28 +2847,65 @@ dependencies = [
  "myctx-database-tests",
  "myctx-files",
  "myctx-http",
- "myctx-keys",
+ "myctx-keyfiles",
  "myctx-mcp",
  "myctx-oauth",
+ "myctx-sealing",
  "myctx-sources",
  "myctx-store",
  "myctx-test-support",
  "myctx-types",
- "pbkdf2",
- "rand 0.10.5",
  "reqwest",
  "rstest",
  "rustix",
  "secrecy",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "sqlx",
  "tokio",
  "tower",
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "myctx-admin"
+version = "0.2.0"
+dependencies = [
+ "aes-gcm",
+ "age",
+ "anyhow",
+ "base64 0.23.1",
+ "clap",
+ "futures-util",
+ "hex",
+ "hmac",
+ "jiff",
+ "jiff-sqlx",
+ "myctx-blobs",
+ "myctx-config",
+ "myctx-core",
+ "myctx-database",
+ "myctx-keyfiles",
+ "myctx-oauth",
+ "myctx-sealing",
+ "myctx-sources",
+ "myctx-store",
+ "myctx-types",
+ "pbkdf2",
+ "rand 0.10.5",
+ "rstest",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "subtle",
+ "tokio",
+ "tracing",
  "uuid",
  "zeroize",
 ]
@@ -2889,12 +2924,14 @@ dependencies = [
  "jiff",
  "jsonwebtoken",
  "myctx",
+ "myctx-admin",
  "myctx-blobs",
  "myctx-config",
  "myctx-core",
  "myctx-database-tests",
  "myctx-files",
  "myctx-http",
+ "myctx-keyfiles",
  "myctx-oauth",
  "myctx-sources",
  "myctx-store",
@@ -2935,6 +2972,7 @@ dependencies = [
  "jiff",
  "md-5",
  "myctx-config",
+ "myctx-keyfiles",
  "myctx-types",
  "percent-encoding",
  "quick-xml",
@@ -2989,8 +3027,8 @@ dependencies = [
  "anyhow",
  "base16ct",
  "base64 0.23.1",
- "ipnet",
  "jiff",
+ "myctx-keyfiles",
  "myctx-types",
  "rstest",
  "secrecy",
@@ -3011,9 +3049,9 @@ dependencies = [
  "anyhow",
  "jiff",
  "jiff-sqlx",
- "myctx-blobs",
  "myctx-config",
- "myctx-keys",
+ "myctx-keyfiles",
+ "myctx-sealing",
  "myctx-types",
  "secrecy",
  "serde",
@@ -3033,7 +3071,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "hex",
- "myctx-keys",
+ "myctx-sealing",
  "myctx-types",
  "rand 0.10.5",
  "serde_json",
@@ -3049,12 +3087,11 @@ dependencies = [
  "age",
  "anyhow",
  "futures-util",
- "myctx",
- "myctx-blobs",
+ "myctx-admin",
  "myctx-config",
- "myctx-core",
  "myctx-database",
- "myctx-keys",
+ "myctx-keyfiles",
+ "myctx-sealing",
  "myctx-types",
  "percent-encoding",
  "rstest",
@@ -3080,6 +3117,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "myctx-email"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "html-escape 0.3.1",
+ "jiff",
+ "mail-parser",
+ "myctx-types",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "myctx-files"
 version = "0.2.0"
 dependencies = [
@@ -3094,10 +3143,10 @@ dependencies = [
  "myctx-config",
  "myctx-core",
  "myctx-database-tests",
+ "myctx-keyfiles",
  "myctx-store",
  "myctx-types",
  "rand 0.10.5",
- "reqwest",
  "rstest",
  "secrecy",
  "serde",
@@ -3109,7 +3158,6 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
- "zeroize",
 ]
 
 [[package]]
@@ -3133,8 +3181,9 @@ dependencies = [
  "myctx-config",
  "myctx-core",
  "myctx-files",
- "myctx-keys",
+ "myctx-keyfiles",
  "myctx-oauth",
+ "myctx-sealing",
  "myctx-sources",
  "myctx-store",
  "myctx-types",
@@ -3159,25 +3208,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "myctx-keys"
+name = "myctx-keyfiles"
 version = "0.2.0"
 dependencies = [
  "age",
  "anyhow",
- "base64 0.23.1",
- "chacha20poly1305",
- "hex",
- "hkdf",
- "hmac",
- "jiff",
- "myctx-blobs",
- "myctx-types",
- "rand 0.10.5",
+ "bech32",
+ "nutype",
+ "secrecy",
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "tempfile",
  "thiserror 2.0.24",
  "zeroize",
+]
+
+[[package]]
+name = "myctx-markdown"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "url",
 ]
 
 [[package]]
@@ -3192,7 +3244,7 @@ dependencies = [
  "myctx-config",
  "myctx-core",
  "myctx-files",
- "myctx-keys",
+ "myctx-sealing",
  "myctx-sources",
  "myctx-store",
  "myctx-types",
@@ -3222,6 +3274,7 @@ dependencies = [
  "jsonwebtoken",
  "myctx-config",
  "myctx-core",
+ "myctx-outbound",
  "myctx-types",
  "rand 0.10.5",
  "reqwest",
@@ -3240,6 +3293,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "myctx-outbound"
+version = "0.2.0"
+dependencies = [
+ "ipnet",
+ "rstest",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "myctx-sealing"
+version = "0.2.0"
+dependencies = [
+ "age",
+ "anyhow",
+ "base64 0.23.1",
+ "chacha20poly1305",
+ "hex",
+ "hkdf",
+ "hmac",
+ "jiff",
+ "myctx-keyfiles",
+ "myctx-types",
+ "rand 0.10.5",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.24",
+ "zeroize",
+]
+
+[[package]]
 name = "myctx-sources"
 version = "0.2.0"
 dependencies = [
@@ -3249,16 +3335,16 @@ dependencies = [
  "base64 0.23.1",
  "futures-util",
  "hex",
- "html-escape 0.3.1",
  "jiff",
  "jiff-sqlx",
  "log",
- "mail-parser",
  "myctx-blobs",
  "myctx-config",
  "myctx-core",
  "myctx-database-tests",
- "myctx-keys",
+ "myctx-email",
+ "myctx-outbound",
+ "myctx-sealing",
  "myctx-types",
  "rand 0.10.5",
  "reqwest",
@@ -3267,7 +3353,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "sqlx",
- "thiserror 2.0.24",
  "tokio",
  "tokio-rustls",
  "tracing",
@@ -3289,7 +3374,7 @@ dependencies = [
  "myctx-config",
  "myctx-core",
  "myctx-database-tests",
- "myctx-keys",
+ "myctx-sealing",
  "myctx-types",
  "reqwest",
  "rstest",
@@ -3322,9 +3407,10 @@ dependencies = [
  "myctx-database-tests",
  "myctx-files",
  "myctx-http",
- "myctx-keys",
+ "myctx-keyfiles",
  "myctx-mcp",
  "myctx-oauth",
+ "myctx-sealing",
  "myctx-sources",
  "myctx-types",
  "reqwest",
@@ -3340,19 +3426,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "myctx-text"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "url",
-]
-
-[[package]]
 name = "myctx-types"
 version = "0.2.0"
 dependencies = [
  "anyhow",
- "bech32",
  "hex",
  "nutype",
  "rstest",
@@ -3363,6 +3440,7 @@ dependencies = [
  "strum",
  "subtle",
  "thiserror 2.0.24",
+ "toml 1.2.3+spec-1.1.0",
  "url",
  "uuid",
 ]
@@ -3376,7 +3454,7 @@ dependencies = [
  "gloo-net 0.8.0",
  "js-sys",
  "leptos",
- "myctx-text",
+ "myctx-markdown",
  "myctx-types",
  "myctx-wire",
  "serde",

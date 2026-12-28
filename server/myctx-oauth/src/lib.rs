@@ -1,3 +1,7 @@
+//! Who is calling?
+//!
+//! Never knows: Records.
+
 pub mod audit;
 pub mod broker;
 pub mod db;

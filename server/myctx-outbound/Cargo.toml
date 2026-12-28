@@ -1,0 +1,18 @@
+[package]
+name = "myctx-outbound"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Decides for myctx whether an address is safe to connect to"
+
+[dependencies]
+ipnet = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["net", "time"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+rstest = { workspace = true }
+
+[lints]
+workspace = true

@@ -11,7 +11,7 @@ console_error_panic_hook = { workspace = true }
 gloo-net = { workspace = true }
 js-sys = { workspace = true }
 leptos = { workspace = true }
-myctx-text = { workspace = true }
+myctx-markdown = { workspace = true }
 myctx-types = { workspace = true }
 myctx-wire = { workspace = true }
 serde = { workspace = true }

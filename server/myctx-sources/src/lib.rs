@@ -1,25 +1,24 @@
+//! Which systems is a person connected to, and what comes in?
+//!
+//! Never knows: The web addresses and tools of the server.
+
 pub mod crypto;
 pub mod draft;
 pub mod email;
 pub mod imap;
 mod old_login;
 pub mod paperless;
-mod resolve;
 pub mod store;
 pub mod sync;
 
 pub use crypto::{ImapCredentials, LoginBinding, PaperlessCredentials};
 pub use draft::SourceDraft;
 pub use email::{
-    AttachmentSelection, EmailAttachment, EmailAttachmentMeta, EmailHeaderPreview,
-    MAX_ATTACHMENTS_PER_THREAD, ParseEmailWithSelectionError, PreparedEmailThreadDocument,
-    ThreadIdMember, compute_external_key, compute_external_key_from_message_id,
-    compute_thread_external_key, compute_thread_id_for_sorted_members, normalize_message_id_token,
-    normalize_thread_subject, parse_rfc5322, parse_rfc5322_header_preview,
-    parse_rfc5322_with_selection, parse_rfc5322_with_summary,
-    parse_thread_message_keys_from_header, prepare_email_document,
-    prepare_email_document_for_import, prepare_email_thread_document_for_import, short_sender_name,
-    subject_has_reply_or_forward_prefix,
+    MAX_ATTACHMENTS_PER_THREAD, PreparedEmailThreadDocument, ThreadIdMember, compute_external_key,
+    compute_external_key_from_message_id, compute_thread_external_key,
+    compute_thread_id_for_sorted_members, parse_thread_message_keys_from_header,
+    prepare_email_document, prepare_email_document_for_import,
+    prepare_email_thread_document_for_import,
 };
 pub use imap::{
     FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapMessageFetchRef, ImapSearchHit,

@@ -8,7 +8,7 @@ description = "The SQL files of myctx, and how to load them and run migrations"
 [dependencies]
 anyhow = { workspace = true }
 hex = { workspace = true }
-myctx-keys = { workspace = true }
+myctx-sealing = { workspace = true }
 myctx-types = { workspace = true }
 rand = { workspace = true }
 serde_json = { workspace = true }

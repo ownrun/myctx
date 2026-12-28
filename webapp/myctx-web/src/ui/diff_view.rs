@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 
 use leptos::prelude::*;
-use myctx_text::diff::{DiffLine, DiffLineKind, DiffRenderItem, LineDiffResult, MetadataChange};
+
+use crate::diff::{DiffLine, DiffLineKind, DiffRenderItem, LineDiffResult, MetadataChange};
 
 #[component]
 pub fn DiffView(

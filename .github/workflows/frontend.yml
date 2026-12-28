@@ -40,17 +40,17 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Lint the console for the browser
-        run: cargo clippy --target wasm32-unknown-unknown -p myctx-text -p myctx-web --locked -- -D warnings
+        run: cargo clippy --target wasm32-unknown-unknown -p myctx-markdown -p myctx-web --locked -- -D warnings
 
       - name: Lint the console's tests
         # Tests only: outside the browser, some console code looks unused.
-        run: cargo clippy -p myctx-text -p myctx-web --tests --locked -- -D warnings
+        run: cargo clippy -p myctx-markdown -p myctx-web --tests --locked -- -D warnings
 
       - name: Lint the browser tests
         run: cargo clippy -p myctx-browser-tests --all-targets --locked -- -D warnings
 
       - name: Test the console without a browser
-        run: cargo test -p myctx-text -p myctx-web --locked
+        run: cargo test -p myctx-markdown -p myctx-web --locked
 
   browser:
     name: Browser tests
@@ -92,7 +92,7 @@ jobs:
       # Trunk downloads the wasm-bindgen version in Cargo.lock, so no version is repeated here.
       # The shipped bundle comes from the Dockerfile, which verifies every tool.
       - name: Install Trunk
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: trunk@0.22.2
           fallback: none
