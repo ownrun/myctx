@@ -7,7 +7,7 @@ These records explain why we chose a design. For current behavior see
 
 **Proposed** &nbsp; [Deliver large files as resumable downloads](0009-large-file-delivery.md)
 
-**Proposed** &nbsp; [Split the crates by the question they answer](0021-crate-layering.md)
+**Proposed** &nbsp; [Keep the crates and make their borders clear](0021-crate-layering.md)
 
 <a name="accepted-decisions"></a>
 
