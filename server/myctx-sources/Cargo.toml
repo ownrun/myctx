@@ -19,7 +19,7 @@ log = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-config = { workspace = true }
 myctx-core = { workspace = true }
-myctx-keys = { workspace = true }
+myctx-sealing = { workspace = true }
 myctx-types = { workspace = true }
 mail-parser = { workspace = true }
 rand = { workspace = true }

@@ -1,6 +1,5 @@
 mod backup_manifest;
-mod keys;
-mod recover;
+mod keys_text;
 
 #[cfg(test)]
 mod tests;
@@ -9,14 +8,7 @@ pub use backup_manifest::{
     BackupLocalStoreEntry, BackupManifest, build_backup_manifest, build_backup_manifest_with_env,
     escape_restic_pattern,
 };
-pub use keys::{
-    KeysInitOutcome, KeysInspectOutcome, KeysRecoverExistingOutcome, KeysRewrapOutcome,
-    RewrappedGenSummary, lookup_optional_identities_from_env, open_encrypted_store_from_cli_bundle,
-    render_encryption_toml_snippet, run_keys_init_encrypted, run_keys_init_recover_existing,
-    run_keys_inspect, run_keys_rewrap_encrypted, run_keys_rewrap_encrypted_with_parsed_identities,
-    run_keys_rotate_gen_init_encrypted,
-};
-pub use recover::{
-    RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, run_recover_blob_from_store,
-    run_recover_blob_offline,
+pub use keys_text::{
+    lookup_optional_identities_from_env, render_keys_init_snippet, render_keys_inspect_snippet,
+    render_keys_recover_existing_snippet, render_keys_update_hint,
 };

@@ -13,9 +13,10 @@ members = [
   "server/myctx-core",
   "server/myctx-files",
   "server/myctx-http",
-  "server/myctx-keys",
+  "server/myctx-keyfiles",
   "server/myctx-mcp",
   "server/myctx-oauth",
+  "server/myctx-sealing",
   "server/myctx-sources",
   "server/myctx-store",
   "server/myctx-test-support",
@@ -76,11 +77,12 @@ myctx-config = { path = "server/myctx-config" }
 myctx-core = { path = "server/myctx-core" }
 myctx-files = { path = "server/myctx-files" }
 myctx-http = { path = "server/myctx-http" }
-myctx-keys = { path = "server/myctx-keys" }
+myctx-keyfiles = { path = "server/myctx-keyfiles" }
 myctx-mcp = { path = "server/myctx-mcp" }
 myctx-oauth = { path = "server/myctx-oauth" }
 myctx-database = { path = "database/myctx-database" }
 myctx-database-tests = { path = "database/myctx-database-tests" }
+myctx-sealing = { path = "server/myctx-sealing" }
 myctx-sources = { path = "server/myctx-sources" }
 myctx-store = { path = "server/myctx-store" }
 myctx-test-support = { path = "server/myctx-test-support" }

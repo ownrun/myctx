@@ -763,9 +763,10 @@ mod tests {
         FilesConfig, GenerationConfig, RecipientPolicy, RuntimeSecrets, S3Credentials, S3SseMode,
         S3StoreConfig, StoreConfig, StoreEncryptionConfig,
     };
+    use myctx_keyfiles::AgeRecipient;
     use myctx_types::{
-        AgeRecipient, BlobDeleteBatchResult, BlobError, BlobListPage, BoxFuture, S3Bucket,
-        S3Prefix, S3Region, StoreId, StoreName,
+        BlobDeleteBatchResult, BlobError, BlobListPage, BoxFuture, S3Bucket, S3Prefix, S3Region,
+        StoreId, StoreName,
     };
     use secrecy::SecretString;
 

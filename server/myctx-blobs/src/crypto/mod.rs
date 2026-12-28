@@ -7,8 +7,8 @@ mod tests;
 
 pub use envelope::{
     GEN_KEK_COMMITMENT_DOMAIN, GEN_KEK_ENVELOPE_ALGORITHM, GEN_KEK_ENVELOPE_VERSION,
-    GenKekEnvelope, MAX_GEN_ENVELOPE_BYTES, ParsedIdentities, StoreKeyRuntime,
-    compute_gen_kek_commitment, decrypt_gen_kek_envelope, decrypt_gen_kek_envelope_bootstrap,
+    GenKekEnvelope, MAX_GEN_ENVELOPE_BYTES, StoreKeyRuntime, compute_gen_kek_commitment,
+    decrypt_gen_kek_envelope, decrypt_gen_kek_envelope_bootstrap,
     decrypt_gen_kek_envelope_unpinned, encrypt_gen_kek_envelope, verify_gen_kek_commitment,
 };
 pub use lcb2::{

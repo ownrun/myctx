@@ -6,17 +6,18 @@ use std::time::Duration;
 use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
-use myctx::blobs_cli::run_keys_init_encrypted;
 use myctx::server::{ServerComponents, build_app};
 use myctx_admin::blobs::{VerifyBlobsOptions, run_keys_drain_uploads, run_verify_blobs_encrypted};
 use myctx_blobs::MockS3Server;
-use myctx_blobs::{BlobStore, ParsedIdentities, StoreRegistry};
+use myctx_blobs::maintenance::run_keys_init_encrypted;
+use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_config::{Config, S3Credentials, S3StoreCliConfig, StoreSecrets};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_files::{
     CommitUploadParams, FileTransfers, FilesState, MultipartCaller, UploadError, UploadErrorCode,
     commit_multipart_upload,
 };
+use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
 use myctx_test_support::fixtures::with_fixture;
 use myctx_test_support::fixtures::{

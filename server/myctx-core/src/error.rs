@@ -2,18 +2,17 @@ use std::borrow::Cow;
 
 use myctx_types::blob::BlobError;
 use myctx_types::{
-    AgeRecipientError, AgentNameError, AllowedEmailError, AuditReasonError, AuthScope,
-    AuthTxUuidError, BlobIdError, CircleNameError, DisplayNameError, DocumentBodyError,
-    DocumentTitleError, EmailDomainError, EmbeddingProfileError, ExternalKeyError,
-    GenerationCommitmentError, ImapFolderError, ImapUidError, ImapUidValidityError,
-    InvalidScopeCombination, InviteTtlHoursError, LinkRelationError, MimeTypeError,
-    OidcIssuerError, OidcProviderIdError, OidcSubjectError, PaperlessDocIdError, QuestionUuidError,
-    QuotaResource, RecordLevel, RecordOrVersionUuidError, RecordPrefixError, RecordTitleError,
-    RecordUuid, RecordUuidError, S3BucketError, S3PrefixError, S3RegionError, SessionUuidError,
-    Sha256HexError, ShortDescriptionError, SourceNameError, SourcePrefixError, SourceUuidError,
-    SpaceNameError, StoreBlobUriError, StoreIdError, StoreNameError, StoredOidcIssuerError,
-    TagError, UploadFilenameError, UploadUuidError, UserIdError, UsernameError, ValidationError,
-    VersionUuidError,
+    AgentNameError, AllowedEmailError, AuditReasonError, AuthScope, AuthTxUuidError, BlobIdError,
+    CircleNameError, DisplayNameError, DocumentBodyError, DocumentTitleError, EmailDomainError,
+    EmbeddingProfileError, ExternalKeyError, GenerationCommitmentError, ImapFolderError,
+    ImapUidError, ImapUidValidityError, InvalidScopeCombination, InviteTtlHoursError,
+    LinkRelationError, MimeTypeError, OidcIssuerError, OidcProviderIdError, OidcSubjectError,
+    PaperlessDocIdError, QuestionUuidError, QuotaResource, RecordLevel, RecordOrVersionUuidError,
+    RecordPrefixError, RecordTitleError, RecordUuid, RecordUuidError, S3BucketError, S3PrefixError,
+    S3RegionError, SessionUuidError, Sha256HexError, ShortDescriptionError, SourceNameError,
+    SourcePrefixError, SourceUuidError, SpaceNameError, StoreBlobUriError, StoreIdError,
+    StoreNameError, StoredOidcIssuerError, TagError, UploadFilenameError, UploadUuidError,
+    UserIdError, UsernameError, ValidationError, VersionUuidError,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -556,7 +555,6 @@ impl_from_validation_error!(
     S3PrefixError,
     S3RegionError,
     GenerationCommitmentError,
-    AgeRecipientError,
     InvalidScopeCombination,
 );
 

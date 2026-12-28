@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use jiff::Timestamp;
+use myctx_keyfiles::ParsedIdentities;
 use myctx_types::{GenerationCommitment, StoreId, StoreName};
 use rustix::io::Errno;
 use serde::Serialize;
@@ -14,7 +15,7 @@ use super::marker::{
     write_marker_exclusive,
 };
 use super::store::open_verified_local_root;
-use crate::crypto::{GenKekEnvelope, ParsedIdentities, decrypt_gen_kek_envelope_bootstrap};
+use crate::crypto::{GenKekEnvelope, decrypt_gen_kek_envelope_bootstrap};
 use crate::encrypted_store::KeyEnvelopeBackend;
 use crate::layout::{
     LOCAL_STORE_MARKER_FILE, check_local_encrypted_no_cas_artifacts,

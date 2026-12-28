@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
 use anyhow::{Context as _, Result};
-use myctx_keys::{DatabaseKey, SealedKey};
+use myctx_sealing::{DatabaseKey, SealedKey};
 use myctx_types::{EncryptedValue, RecordUuid, SealedValue, VersionUuid};
 use sha2::{Digest as _, Sha256};
 use sqlx::migrate::{Migration, Migrator};

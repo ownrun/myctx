@@ -10,22 +10,24 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::StatusCode;
-use myctx::blobs_cli::{
-    RecoverBlobFromStoreOptions, run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted,
-    run_recover_blob_from_store,
-};
+use myctx::blobs_cli::render_keys_update_hint;
 use myctx_admin::blobs::{
     GcBlobsOptions, MigrateBlobsOptions, RotateGenReencryptOptions, VerifyBlobsOptions,
     run_gc_blobs_with_options, run_keys_drain_uploads, run_keys_rotate_gen_reencrypt_encrypted,
     run_migrate_blobs, run_verify_blobs_encrypted,
 };
 use myctx_blobs::MockS3Server;
+use myctx_blobs::maintenance::{
+    RecoverBlobFromStoreOptions, run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted,
+    run_recover_blob_from_store,
+};
 use myctx_blobs::test_helpers::{TestTempDir, test_s3_credentials};
 use myctx_blobs::{
-    BlobStore as _, EncryptedStore, ParsedIdentities, S3Client, S3EncryptedBlobStore,
-    StoreRegistry, compute_gen_kek_commitment, run_s3_provider_qualification, wrap_session_dek,
+    BlobStore as _, EncryptedStore, S3Client, S3EncryptedBlobStore, StoreRegistry,
+    compute_gen_kek_commitment, run_s3_provider_qualification, wrap_session_dek,
 };
 use myctx_config::{Config, RuntimeSecrets, StoreSecrets};
+use myctx_keyfiles::ParsedIdentities;
 use myctx_test_support::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, encryption_toml_block, sha256_hex,
 };
@@ -540,7 +542,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         assert_eq!(b2_gen3.min_next_gen, 4);
         assert_eq!(b2_gen3.object_key, "prod/keys/gen-3.age");
         assert!(b2_gen3.roundtrip_verified);
-        let hint = b2_gen3.render_toml_update_hint();
+        let hint = render_keys_update_hint(&b2_gen3);
         assert!(hint.contains("active_gen = 3"));
         assert!(hint.contains("min_next_gen = 4"));
         assert!(hint.contains(b2_gen3.commitment.as_str()));

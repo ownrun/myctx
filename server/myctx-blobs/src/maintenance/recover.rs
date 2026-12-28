@@ -3,11 +3,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use myctx_blobs::{
-    BlobStore as _, MAX_GEN_ENVELOPE_BYTES, ParsedIdentities, RecoveredBlobInfo,
-    decrypt_gen_kek_envelope_unpinned, decrypt_lcb2_reader_to_writer, encode_hex_lower,
-};
 use myctx_config::{EncryptedStoreCliConfig, RecipientPolicy};
+use myctx_keyfiles::ParsedIdentities;
 use myctx_types::{BlobId, BlobRef, StoreId};
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
@@ -15,6 +12,10 @@ use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
 use super::keys::open_encrypted_store_from_cli_bundle;
+use crate::{
+    BlobStore as _, MAX_GEN_ENVELOPE_BYTES, RecoveredBlobInfo, decrypt_gen_kek_envelope_unpinned,
+    decrypt_lcb2_reader_to_writer, encode_hex_lower,
+};
 
 /// `flush` + `sync_all`, atomic `hard_link`, automatic cleanup on any error or unwind).
 /// RAII guard for atomic no-clobber `0600` file writes (`create_new(true)` sibling temp file,
@@ -118,7 +119,7 @@ impl Drop for AtomicNoClobberFile {
     }
 }
 
-/// Options for 100% standalone offline `myctx-mcp recover-blob`.
+/// Options for 100% standalone offline `myctx recover-blob`.
 #[derive(Debug, Clone)]
 pub struct RecoverBlobOfflineOptions {
     pub key_file: PathBuf,
@@ -129,14 +130,14 @@ pub struct RecoverBlobOfflineOptions {
     pub output_path: PathBuf,
 }
 
-/// Standalone offline LCB2 decryptor (zero PostgreSQL, zero S3, zero `mcp.toml`).
+/// Standalone offline LCB2 decryptor (zero PostgreSQL, zero S3, zero `config.toml`).
 ///
 /// Safety guarantees:
 /// - Refuses to overwrite an existing `--output` file (preventing `--output == --input`
 ///   destruction or clobbering unrelated files).
 /// - Decrypts into a sibling `0600` temp file (`create_new(true)`), runs `flush()` + `sync_all()`,
-///   and atomically renames into `--output` only after full authentication succeeds.
-/// - Removes the temp file on EVERY error path (including decrypt, flush, sync, or rename).
+///   and atomically links into `--output` only after full authentication succeeds.
+/// - Tries to remove the temp file on every error path, and logs a warning if that fails.
 pub fn run_recover_blob_offline(opts: &RecoverBlobOfflineOptions) -> Result<RecoveredBlobInfo> {
     if opts.output_path.exists() {
         anyhow::bail!(
@@ -222,7 +223,7 @@ pub struct RecoverBlobFromStoreOptions {
 /// - Decrypts into a sibling `0600` temp file (`create_new(true)`), authenticates every 1 MiB
 ///   record plus full-span plaintext SHA-256, runs `flush()` + `sync_all()`, and atomically
 ///   links into `--output` only after full verification succeeds.
-/// - Removes the temp file on EVERY error path.
+/// - Tries to remove the temp file on every error path, and logs a warning if that fails.
 pub async fn run_recover_blob_from_store(
     bundle: &EncryptedStoreCliConfig,
     opts: &RecoverBlobFromStoreOptions,

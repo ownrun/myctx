@@ -4,7 +4,7 @@ use std::fmt;
 use anyhow::{Context, Result};
 use myctx_core::Keys;
 use myctx_core::error::AppError;
-use myctx_keys::LoginPlace;
+use myctx_sealing::LoginPlace;
 use myctx_types::{SealedValue, SourceUuid, UserId};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};

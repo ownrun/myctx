@@ -19,9 +19,8 @@ use crate::sources::{
     SourcePrefixError,
 };
 use crate::storage::{
-    AgeRecipientError, BlobIdError, GenerationCommitmentError, S3BucketError, S3PrefixError,
-    S3RegionError, Sha256HexError, StoreBlobUriError, StoreIdError, StoreNameError,
-    UploadFilenameError,
+    BlobIdError, GenerationCommitmentError, S3BucketError, S3PrefixError, S3RegionError,
+    Sha256HexError, StoreBlobUriError, StoreIdError, StoreNameError, UploadFilenameError,
 };
 
 /// Unified typed validation error across all validated domain primitives.
@@ -127,8 +126,6 @@ pub enum ValidationError {
     S3Region(#[from] S3RegionError),
     #[error(transparent)]
     GenerationCommitment(#[from] GenerationCommitmentError),
-    #[error(transparent)]
-    AgeRecipient(#[from] AgeRecipientError),
     #[error(transparent)]
     Scope(#[from] InvalidScopeCombination),
 }

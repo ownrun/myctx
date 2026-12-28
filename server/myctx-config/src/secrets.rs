@@ -6,13 +6,13 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use base64::Engine as _;
+use myctx_keyfiles::MAX_IDENTITIES_BYTES;
 use myctx_types::{EmbeddingProfile, StoreName};
 use secrecy::{ExposeSecret, SecretString};
 use zeroize::Zeroizing;
 
 use crate::auth::{AuthConfig, ClientAuthMethod};
 use crate::embeddings::EmbeddingBackend;
-use crate::files::MAX_IDENTITIES_BYTES;
 
 /// S3 credentials loaded strictly from environment variables or `*_FILE` paths for a single store.
 #[derive(Clone)]
