@@ -630,6 +630,7 @@ pub fn trash_entry(id: RecordUuid, title: impl Into<String>) -> Result<TrashEntr
         deleted_at: Some(DEFAULT_TIMESTAMP),
         deleted_by: "alice".to_string(),
         purge_at: future_expiry(20 * 24 * 60 * 60),
+        other_owners: false,
     })
 }
 

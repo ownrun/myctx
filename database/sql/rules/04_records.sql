@@ -275,6 +275,23 @@ $$;
 CREATE TRIGGER trg_records_source_key_guard BEFORE INSERT OR UPDATE ON context.records
 FOR EACH ROW EXECUTE FUNCTION context.trg_records_source_key_guard();
 
+-- By this key the server knows that a mail or a Paperless document is sensitive here. See
+-- context._sensitive_with_keys. A move can change the key too, so this has no exception for other triggers.
+CREATE FUNCTION context.trg_keep_sensitive_key() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF context.is_assistant() AND (OLD.sensitive OR EXISTS (
+    SELECT FROM context.record_links l JOIN context.records f ON f.id = l.to_id
+    WHERE l.from_id = OLD.id AND l.relation = 'attachment' AND f.sensitive)) THEN
+    RAISE EXCEPTION 'Only a person can change the import key of something sensitive' USING ERRCODE = '42501', DETAIL = 'person_required';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_keep_sensitive_key BEFORE UPDATE OF external_key ON context.records
+FOR EACH ROW WHEN (old.external_key IS DISTINCT FROM new.external_key)
+EXECUTE FUNCTION context.trg_keep_sensitive_key();
+
 -- The person who adds a record owns it. In the space of a circle it is shared with the circle.
 CREATE FUNCTION context.trg_records_after_insert_acl() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$

@@ -250,6 +250,7 @@ async fn the_trash_restores_and_deletes_for_good() -> Result<()> {
     let mut old = trash_entry(list, "Shopping list")?;
     old.version_id = Some(version);
     old.version = Some(3);
+    old.other_owners = true;
     let mut file = trash_entry(scan, "old-passport-scan.pdf")?;
     file.kind = RecordKind::File;
     file.prefix = RecordPrefix::try_new("Travel/2025")?;
@@ -279,6 +280,13 @@ async fn the_trash_restores_and_deletes_for_good() -> Result<()> {
     row.get_by_text("Gone for good in 3d").wait_for().await?;
     row.get_by_text("alice / Travel/2025").wait_for().await?;
     page.screenshots("trash").await?;
+
+    // Another owner of the list can restore it until its last day.
+    page.get_by_text("Until then its other owners can restore it too.")
+        .wait_for()
+        .await?;
+    let now = page.get_by_role("button", Some(NameMatch::regex("^Delete .* now$")));
+    assert_eq!(now.count().await?, 1);
 
     // Nothing is deleted before the person confirms it.
     let delete = page.get_by_role(

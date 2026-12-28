@@ -97,6 +97,22 @@ pub fn compute_thread_id_for_sorted_members(
     compute_thread_external_key(source_id, &seed)
 }
 
+/// The import keys under which this message can be saved: its own, and the one of each conversation that its headers
+/// name. `with_conversations` finds those that they do not name.
+pub fn keys_of_message(source_id: SourceUuid, parsed: &ParsedEmail) -> Vec<String> {
+    let own = compute_external_key(source_id, parsed);
+    let ids = parsed
+        .references
+        .iter()
+        .chain(&parsed.in_reply_to)
+        .chain(&parsed.message_id)
+        .filter_map(|id| normalize_message_id_token(id));
+    ids.chain([own.clone()])
+        .map(|seed| compute_thread_external_key(source_id, &seed))
+        .chain([own])
+        .collect()
+}
+
 /// Extract the covered individual member `external_key`s recorded in an imported thread
 /// document's Markdown header (`- **Message-Keys:** ...`).
 pub fn parse_thread_message_keys_from_header(header_snippet: &str) -> HashSet<String> {
@@ -192,6 +208,10 @@ pub fn prepare_email_thread_document_for_import(
     Ok(PreparedEmailThreadDocument {
         document: PreparedEmailDocument {
             external_key: ExternalKey::try_new(thread_external_key)?,
+            saved_keys: messages_oldest_first
+                .iter()
+                .flat_map(|(_, _, parsed)| keys_of_message(source.id, parsed))
+                .collect(),
             title,
             body,
             tags,

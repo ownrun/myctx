@@ -22,6 +22,7 @@ use super::cache::{
     CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, RawFeedHit, RawFeedHitPayload,
     RawImapMember,
 };
+use super::import::require_original_in_tx;
 use super::types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
     EmailImportStatus, EmailThreadMember, GetEmailOutcome, SearchEmailHit, SearchEmailsOutcome,
@@ -29,7 +30,7 @@ use super::types::{
 use crate::crypto::{ImapCredentials, PaperlessCredentials};
 use crate::email::{
     ThreadIdMember, compute_external_key, compute_external_key_from_message_id,
-    compute_thread_id_for_sorted_members, parse_thread_message_keys_from_header,
+    compute_thread_id_for_sorted_members, keys_of_message, parse_thread_message_keys_from_header,
 };
 use crate::imap::{ImapMessageFetchRef, ImapSearchHit, ImapSearchRequest};
 use crate::store::{
@@ -713,9 +714,24 @@ impl SourceSyncEngine {
         })
     }
 
+    /// Ask for an approval before an assistant sees the original of a sensitive record.
+    pub(super) async fn require_original(
+        &self,
+        auth: &AuthUser,
+        saved_keys: Vec<String>,
+        files: bool,
+    ) -> Result<(), AppError> {
+        let saved_keys = self.keys_to_ask_for(auth, saved_keys).await?;
+        self.pools
+            .with_user_tx(&self.write_ctx(auth), move |tx| {
+                Box::pin(async move { require_original_in_tx(tx, &saved_keys, files, None).await })
+            })
+            .await
+    }
+
     /// Read-only on-demand preview of a single IMAP message (`EXAMINE` + `BODY.PEEK[]`), verifying
     /// `uidvalidity` and returning clean truncated text, attachment metadata, and import status.
-    /// Performs ZERO database writes.
+    /// Writes only the log of an approved read.
     pub async fn get_source_email(
         &self,
         auth: &AuthUser,
@@ -752,6 +768,9 @@ impl SourceSyncEngine {
         let external_key = ExternalKey::try_new(compute_external_key(source.id, &parsed))
             .map_err(|err| AppError::Internal(err.into()))?;
         let keys = [external_key.as_str().to_owned()];
+        // It only names the attachments.
+        self.require_original(auth, keys_of_message(source.id, &parsed), false)
+            .await?;
         let (existing_map, dismissed_set) = resolve_email_statuses(self, auth, &keys).await?;
         let (import_status, existing_document_id, existing_space) =
             classify_email_status(Some(external_key.as_str()), &existing_map, &dismissed_set);

@@ -46,6 +46,8 @@ INSERT INTO allowed VALUES
   ('context.trg_record_circles_after_delete_space_sync()'),
   ('context.trg_record_circles_after_insert_co_own()'),
   ('context.trg_record_circles_before_write()'),
+  ('context.trg_keep_sensitive_attached()'),
+  ('context.trg_keep_sensitive_key()'),
   ('context.trg_record_links_before_write()'),
   ('context.trg_record_members_before_write()'),
   ('context.trg_record_members_leave_space()'),
@@ -92,7 +94,7 @@ INSERT INTO allowed VALUES
   ('context.lock_embedding_page(uuid,uuid,integer,integer)'),
   ('context.lock_page_version()'),
   ('context.lock_sync_source(uuid,timestamp with time zone,text,bigint,bigint)'),
-  ('context.mail_is_known(text)'),
+  ('context.mail_is_known(text[])'),
   ('context.may_edit(uuid)'),
   ('context.may_see_trash(uuid)'),
   ('context.my_grant(uuid)'),
@@ -118,6 +120,8 @@ INSERT INTO allowed VALUES
   (
     'context.search_records(text,text,text,text,text[],boolean,integer,text,integer,boolean,boolean,text,text,integer)' -- noqa: LT05
   ),
+  ('context.sensitive_imports(text[],boolean,uuid)'),
+  ('context.upload_readers(text,uuid)'),
   ('context.set_agent_access(text,bigint,boolean,text,text,uuid[],text[])'),
   ('context.set_record_key(uuid,text)'),
   ('context.spend_file_link(uuid,uuid)'),

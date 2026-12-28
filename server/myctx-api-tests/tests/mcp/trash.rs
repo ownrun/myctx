@@ -106,6 +106,7 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
         assert_eq!(found[0]["title"], title);
         assert_eq!(found[0]["deleted_by"], env.alice_role);
         assert_eq!(found[0]["purge_at"], deleted["purge_at"]);
+        assert_eq!(found[0]["other_owners"], false);
         assert!(found[0]["version_id"].is_null() && found[0]["deleted_at"].is_string());
         assert_eq!(trash(&bob).await?.len(), 0);
 
@@ -258,5 +259,38 @@ pub async fn an_earlier_version_in_the_trash(env: &TestServer) -> Result<()> {
         alice.get_status(&first, StatusCode::OK).await?;
         assert_eq!(trash(&alice).await?.len(), 0);
     }
+    Ok(())
+}
+
+/// Every owner has the days in the trash to restore a record, so one of them cannot end them.
+pub async fn delete_now_with_another_owner(env: &TestServer) -> Result<()> {
+    let (alice, bob) = (env.alice_web().await?, env.bob_web().await?);
+    let id = add(env, RecordKind::Document, "Lease").await?;
+    let path = format!("/api/content/records/{id}");
+    let owner = json!({ "member": env.bob_role, "role": "owner" });
+    alice
+        .post_status(&format!("{path}/members"), owner, StatusCode::CREATED)
+        .await?;
+    let seen = json!({ "expected_revision": alice.get_json(&path).await?["revision"] });
+    let deleted = alice
+        .post_json(&format!("{path}/delete"), seen, StatusCode::OK)
+        .await?;
+    assert_eq!(trash(&alice).await?[0]["other_owners"], true);
+    alice
+        .expect_err(
+            Method::POST,
+            &format!("/api/trash/{id}/delete-now"),
+            Some(json!({ "purge_at": deleted["purge_at"] })),
+            StatusCode::FORBIDDEN,
+            "cannot_modify_co_owner",
+        )
+        .await?;
+    bob.post_json(
+        &format!("/api/trash/{id}/restore"),
+        json!({}),
+        StatusCode::OK,
+    )
+    .await?;
+    alice.get_json(&path).await?;
     Ok(())
 }

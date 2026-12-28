@@ -114,14 +114,22 @@ BEGIN
     END;
     RESET ROLE;
     IF got <> attempt.expected THEN problems := problems || format(E'\nattach, %s: %s', attempt.who, got); END IF;
-    -- Whoever cannot attach cannot detach either.
+    -- Whoever cannot attach cannot detach either. Only a person detaches a sensitive file.
     IF attempt.expected <> '23514' AND EXISTS (SELECT FROM context.records WHERE id = attempt.to_id) THEN
       INSERT INTO context.record_links (from_id, to_id, relation) VALUES (attempt.from_id, attempt.to_id, 'attachment')
         ON CONFLICT DO NOTHING;
-      SET LOCAL ROLE myctx_user;
-      DELETE FROM context.record_links WHERE from_id = attempt.from_id AND to_id = attempt.to_id;
-      IF FOUND IS DISTINCT FROM (attempt.expected = 'ok') THEN problems := problems || format(E'\ndetach, %s: %s', attempt.who, FOUND); END IF;
+      BEGIN
+        SET LOCAL ROLE myctx_user;
+        DELETE FROM context.record_links WHERE from_id = attempt.from_id AND to_id = attempt.to_id;
+        got := CASE WHEN FOUND THEN 'ok' ELSE 'none' END;
+      EXCEPTION WHEN insufficient_privilege THEN
+        GET STACKED DIAGNOSTICS got = PG_EXCEPTION_DETAIL;
+      END;
+      IF got <> (CASE WHEN attempt.expected <> 'ok' THEN 'none' WHEN attempt.agent IS NULL THEN 'ok' ELSE 'person_required' END) THEN
+        problems := problems || format(E'\ndetach, %s: %s', attempt.who, got);
+      END IF;
       RESET ROLE;
+      PERFORM set_config('myctx.agent_id', '', true);
       DELETE FROM context.record_links WHERE from_id = attempt.from_id AND to_id = attempt.to_id;
     END IF;
   END LOOP;
@@ -135,6 +143,9 @@ BEGIN
       SET LOCAL ROLE myctx_user;
       INSERT INTO context.record_links (from_id, to_id, relation) VALUES (locked, scan, 'attachment');
       IF got = 'read' THEN problems := problems || E'\nan approval to read was enough to attach'; END IF;
+      -- It detaches an ordinary file again.
+      DELETE FROM context.record_links WHERE from_id = locked AND to_id = scan;
+      IF NOT FOUND THEN problems := problems || E'\ncould not detach an ordinary file'; END IF;
     EXCEPTION WHEN insufficient_privilege THEN
       IF got = 'edit' THEN problems := problems || E'\nan approval to edit was not enough to attach'; END IF;
     END;

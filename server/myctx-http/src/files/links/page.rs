@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use jiff::{SignedDuration, Timestamp};
 use myctx_core::error::AppError;
-use myctx_files::{UploadPlace, UploadState, format_bytes};
+use myctx_files::{UploadPlace, UploadReaders, UploadState, format_bytes};
 use myctx_oauth::generate_random_token;
 use myctx_types::ShortDescription;
 
@@ -19,7 +19,7 @@ pub struct UploadPageRenderParams<'a> {
     pub remaining: SignedDuration,
     pub max_label: &'a str,
     pub format_hint: &'a str,
-    pub replace_notice: &'a str,
+    pub place_notice: &'a str,
     pub description_attr: &'a str,
     pub escaped_tok: &'a str,
     pub accept_attr: &'a str,
@@ -36,7 +36,7 @@ pub fn render_upload_page(params: &UploadPageRenderParams<'_>) -> String {
         .replace("{{REMAINING_MINS}}", &remaining_mins.to_string())
         .replace("{{MAX_LABEL}}", params.max_label)
         .replace("{{FORMAT_HINT}}", params.format_hint)
-        .replace("{{REPLACE_NOTICE}}", params.replace_notice)
+        .replace("{{PLACE_NOTICE}}", params.place_notice)
         .replace("{{DESCRIPTION_ATTR}}", params.description_attr)
         .replace("{{ESCAPED_TOK}}", params.escaped_tok)
         .replace("{{ACCEPT_ATTR}}", params.accept_attr)
@@ -54,6 +54,36 @@ pub fn render_upload_page(params: &UploadPageRenderParams<'_>) -> String {
             "{{UPLOAD_CUTOFF_BYTES}}",
             &params.upload_cutoff_bytes.to_string(),
         )
+}
+
+/// Whoever chooses the file did not choose its place, so say who can open it there.
+pub fn place_notice(replaces: bool, readers: &UploadReaders) -> String {
+    let what = if replaces {
+        "This adds a new version of an existing file. The previous one stays in its history."
+    } else {
+        "This adds a new file."
+    };
+    let others = match readers.others {
+        0 => None,
+        1 => Some("1 other person".to_owned()),
+        n => Some(format!("{n} other people")),
+    };
+    let people = readers
+        .people
+        .iter()
+        .map(|name| escape_html(name.as_str()))
+        .chain(others)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sensitive = if readers.sensitive {
+        "<br>It is sensitive, so assistants have to ask before they open it."
+    } else {
+        ""
+    };
+    format!(
+        r#"<div class="notice">{what}<br>Space: <strong>{}</strong><br>Who can open it: <strong>{people}</strong>{sensitive}</div>"#,
+        escape_html(readers.space.as_str())
+    )
 }
 
 /// `GET /u/{tok}`: HTML-escaped 1-file mobile upload page with per-request nonce-CSP JS.
@@ -97,9 +127,13 @@ pub async fn get_upload_page(
         UploadState::Idle { .. } | UploadState::InFlight { .. } => {}
     }
 
-    // Check access again before rendering, without naming the document or file in the page.
-    match state.preflight_upload_link(&cap).await {
-        Ok(_) => {}
+    // Check access again before rendering. The page says who can open the file, but does not name a document or file.
+    let readers = match state.preflight_upload_link(&cap).await {
+        Ok(ctx) => cap.place.readers(&state.pools, &ctx).await,
+        Err(err) => Err(err),
+    };
+    let readers = match readers {
+        Ok(readers) => readers,
         Err(AppError::NotFound(_)) => {
             return html_error_page(
                 StatusCode::NOT_FOUND,
@@ -108,7 +142,7 @@ pub async fn get_upload_page(
             );
         }
         Err(err) => return upload_error_response(err),
-    }
+    };
 
     let script_nonce = generate_random_token();
     let max_bytes = state.config.files.max_blob_bytes;
@@ -121,13 +155,9 @@ pub async fn get_upload_page(
     let escaped_tok = escape_html(&tok);
 
     // A new version keeps the description of the file.
-    let (replace_notice, description_attr) = match cap.place {
-        UploadPlace::Replace { .. } => (
-            r#"<div class="notice">This adds a new version of an existing file. The previous one stays in its history.</div>"#,
-            " hidden",
-        ),
-        UploadPlace::New { .. } => ("", ""),
-    };
+    let replaces = matches!(cap.place, UploadPlace::Replace { .. });
+    let place_notice = place_notice(replaces, &readers);
+    let description_attr = if replaces { " hidden" } else { "" };
 
     let (accept_attr, format_hint) = if multipart_enabled && !strict_mime {
         ("", "resumable chunked uploads enabled for large files")
@@ -142,7 +172,7 @@ pub async fn get_upload_page(
         remaining,
         max_label: &max_label,
         format_hint,
-        replace_notice,
+        place_notice: &place_notice,
         description_attr,
         escaped_tok: &escaped_tok,
         accept_attr,

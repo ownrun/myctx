@@ -11,8 +11,8 @@ use myctx_email::{
     AttachmentSelection, ParseEmailWithSelectionError, ParsedEmail, parse_rfc5322_with_selection,
 };
 use myctx_types::{
-    AuditReason, AuthScope, BlobPutResult, ExternalKey, ImapFolder, ImapUid, RecordLevel,
-    RecordPrefix, RecordUuid, SealedValue, SourceUuid, SpaceName,
+    AuditReason, AuthScope, BlobPutResult, EffectiveScopes, ExternalKey, ImapFolder, ImapUid,
+    RecordLevel, RecordPrefix, RecordUuid, SealedValue, SourceUuid, SpaceName, UserId,
 };
 use sqlx::Row;
 use sqlx::types::Uuid;
@@ -120,8 +120,16 @@ impl SourceSyncEngine {
             &tags,
         )?;
 
-        let preflight =
-            preflight_import(self, auth, &prepared.external_key, &common, "email", None).await?;
+        let preflight = preflight_import(
+            self,
+            auth,
+            &prepared.external_key,
+            &common,
+            "email",
+            None,
+            prepared.saved_keys.clone(),
+        )
+        .await?;
 
         match preflight {
             ImportPreflight::Archived { id, space, title } => Ok(ImportEmailOutcome {
@@ -293,6 +301,7 @@ impl SourceSyncEngine {
             &common,
             "email thread",
             Some(prepared.member_external_keys.clone()),
+            prepared.document.saved_keys.clone(),
         )
         .await?;
 
@@ -525,6 +534,120 @@ fn refused(can_add_files: bool, document: &PreparedEmailDocument) -> Vec<String>
     }
 }
 
+impl SourceSyncEngine {
+    /// Only an assistant has to ask, so only then look for more keys.
+    pub(super) async fn keys_to_ask_for(
+        &self,
+        auth: &AuthUser,
+        saved_keys: Vec<String>,
+    ) -> Result<Vec<String>, AppError> {
+        if auth.scopes.is_console_full() {
+            return Ok(saved_keys);
+        }
+        self.with_conversations(auth.user_id, saved_keys).await
+    }
+
+    /// Add the keys of the conversations of the person whose text lists one of these messages, if they or their files
+    /// are sensitive. The headers of a message do not always name its conversation. This reads as the person, because
+    /// an assistant must not read these texts, and only the keys leave this function.
+    pub(super) async fn with_conversations(
+        &self,
+        person: UserId,
+        mut saved_keys: Vec<String>,
+    ) -> Result<Vec<String>, AppError> {
+        // A key is `email:<source>:<message>`.
+        let Some(source) = saved_keys
+            .iter()
+            .find_map(|key| Some(key.strip_prefix("email:")?.split_once(':')?.0))
+        else {
+            return Ok(saved_keys);
+        };
+        let pattern = format!("thread:{source}:%");
+        let scopes = EffectiveScopes::from_scopes([AuthScope::ContextRead, AuthScope::VaultRead])
+            .map_err(|err| AppError::Internal(err.into()))?
+            .for_background();
+        let ctx = TxContext::read_only(
+            person,
+            scopes,
+            "email-sync".to_owned(),
+            self.pools.default_statement_timeout(),
+        );
+        let rows = self
+            .pools
+            .with_user_tx(&ctx, move |tx| {
+                Box::pin(async move {
+                    // Check the access of all records at once, and not of each one.
+                    sqlx::query("SELECT set_config('myctx.keyword_search', 'on', true)")
+                        .execute(&mut **tx)
+                        .await
+                        .map_err(AppError::from_sqlx)?;
+                    sqlx::query(
+                        "SELECT r.id, r.external_key, t.body, t.sealed
+                         FROM context.records r JOIN context.record_texts t ON t.record_id = r.id
+                         WHERE r.external_key LIKE $1 AND (r.sensitive OR EXISTS (
+                           SELECT FROM context.record_links l JOIN context.records f ON f.id = l.to_id
+                           WHERE l.from_id = r.id AND l.relation = 'attachment' AND f.sensitive))",
+                    )
+                    .bind(pattern)
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)
+                })
+            })
+            .await?;
+        let found = rows
+            .iter()
+            .map(|row| {
+                let text = self.pools.keys().text(row.entity_uuid("id")?, row)?;
+                let members = parse_thread_message_keys_from_header(&text.unwrap_or_default());
+                Ok(saved_keys
+                    .iter()
+                    .any(|key| members.contains(key))
+                    .then(|| row.get("external_key")))
+            })
+            .collect::<Result<Vec<Option<String>>, AppError>>()?;
+        saved_keys.extend(found.into_iter().flatten());
+        Ok(saved_keys)
+    }
+}
+
+/// The original of a sensitive record needs the same approval as the record, and each approved read is logged.
+/// A person passes, and so does an assistant that asks for something else. `files` also asks for the sensitive files
+/// on the record, for a caller that gets their contents. `checked` is a record that the caller may read and that keeps
+/// its files, so neither counts.
+pub(super) async fn require_original_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    saved_keys: &[String],
+    files: bool,
+    checked: Option<RecordUuid>,
+) -> Result<(), AppError> {
+    let rows = sqlx::query(
+        "SELECT s.record_id, s.closed FROM context.sensitive_imports($1, $2, $3) s
+         WHERE NOT EXISTS (SELECT FROM context.read_approved(s.record_id))",
+    )
+    .bind(saved_keys)
+    .bind(files)
+    .bind(checked.map(|id| id.as_uuid()))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    if rows.iter().any(|row| row.get("closed")) {
+        return Err(AppError::tool(
+            ErrorCode::DocumentArchived,
+            "It is saved as a sensitive record that is archived or deleted. The person has to restore that first.",
+        ));
+    }
+    let refused = rows
+        .iter()
+        .map(|row| row.entity_uuid("record_id"))
+        .collect::<Result<Vec<RecordUuid>, _>>()?;
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::approval_required(&refused, RecordLevel::Read))
+    }
+}
+
 pub async fn preflight_import(
     engine: &SourceSyncEngine,
     auth: &AuthUser,
@@ -532,13 +655,11 @@ pub async fn preflight_import(
     common: &CommonImportParams,
     document_label: &'static str,
     thread_member_keys: Option<Vec<String>>,
+    saved_keys: Vec<String>,
 ) -> Result<ImportPreflight, AppError> {
-    // An approved read of a sensitive thread is logged.
-    let preflight_ctx = if thread_member_keys.is_some() {
-        engine.write_ctx(auth)
-    } else {
-        engine.read_ctx(auth)
-    };
+    let saved_keys = engine.keys_to_ask_for(auth, saved_keys).await?;
+    // An approved read of a sensitive record is logged.
+    let preflight_ctx = engine.write_ctx(auth);
     let pf_key = external_key.clone();
     let pf_space = common.target_space.clone();
     let link_to_id = common.link_spec.as_ref().map(|link| link.to_id);
@@ -601,6 +722,9 @@ pub async fn preflight_import(
                                     existing.title, existing.space
                                 )));
                             }
+                            // Another record can have the same key, such as one in the trash.
+                            require_original_in_tx(tx, &saved_keys, true, Some(existing.id))
+                                .await?;
                             let can_add_files = may_add_files(tx, &existing.space).await?;
                             return Ok(ImportPreflight::ReadyToUpdate {
                                 id: existing.id,
@@ -615,6 +739,7 @@ pub async fn preflight_import(
                         title: existing.title,
                     });
                 }
+                require_original_in_tx(tx, &saved_keys, true, None).await?;
                 // Ask before anything is stored.
                 sqlx::query("SELECT context.check_may_add('document', $1, false)")
                     .bind(pf_space.as_str())

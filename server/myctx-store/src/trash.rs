@@ -24,6 +24,8 @@ pub struct TrashEntry {
     pub deleted_at: Option<Timestamp>,
     pub deleted_by: String,
     pub purge_at: Timestamp,
+    /// Somebody else owns it too, so it cannot be deleted for good before that.
+    pub other_owners: bool,
 }
 
 /// What should be gone for good but is not, for example because the maintenance job does not run.
@@ -54,6 +56,7 @@ pub async fn list(
                 deleted_at: row.opt_timestamp("deleted_at"),
                 deleted_by: row.get("deleted_by"),
                 purge_at: row.timestamp("purge_at"),
+                other_owners: row.get("other_owners"),
             })
         })
         .collect::<Result<_, AppError>>()?;
