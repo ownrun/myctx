@@ -222,6 +222,11 @@ impl AppError {
                                 ErrorCode::CannotModifyCoOwner,
                                 "Owners cannot demote or remove another owner; an owner can only voluntarily self-deassign.",
                             )
+                        } else if detail == "other_owners" {
+                            Self::tool(
+                                ErrorCode::CannotModifyCoOwner,
+                                "Another owner can still restore it, so it stays in the trash until its days are over.",
+                            )
                         } else if detail == "owner_access_required" {
                             Self::tool(
                                 ErrorCode::OwnerAccessRequired,

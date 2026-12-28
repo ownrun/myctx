@@ -91,7 +91,19 @@ BEGIN
 END;
 $$;
 
+-- Whether somebody else owns the record too and can restore it, or this version of it. A circle gives at most write.
+CREATE FUNCTION context._has_other_owners(p_id uuid, p_version uuid) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT EXISTS (
+    SELECT FROM context.record_members m JOIN context.users u ON u.id = m.user_id AND u.enabled
+    WHERE m.record_id = p_id AND m.role = 'owner' AND m.user_id <> context.acting_user_id()
+      AND (p_version IS NULL OR EXISTS (
+        SELECT FROM context.record_versions v
+        WHERE v.id = p_version AND v.replaced_at > context._record_added_at_for_user(p_id, m.user_id))))
+$$;
+
 -- Do not wait for the last day. From now on nobody can open or restore it, and the next purge removes it.
+-- Not if another owner can restore it, because they have these days for that.
 -- p_purge_at is the last day that the caller saw. It differs if somebody restored it and deleted it again.
 CREATE FUNCTION context.delete_now(p_id uuid, p_purge_at timestamptz, p_version uuid DEFAULT null) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -100,6 +112,9 @@ DECLARE
   gone_on timestamptz := clock_timestamp();
 BEGIN
   PERFORM context._lock_in_trash(p_id, p_version);
+  IF context._has_other_owners(p_id, p_version) THEN
+    RAISE EXCEPTION 'Another owner can still restore it' USING ERRCODE = '42501', DETAIL = 'other_owners';
+  END IF;
   IF p_version IS NULL THEN
     UPDATE context.records SET purge_at = gone_on WHERE id = p_id AND purge_at = p_purge_at;
   ELSE
@@ -116,13 +131,15 @@ BEGIN
 END;
 $$;
 
--- What the caller can restore. For an earlier version, version_id and version are set.
+-- What the caller can restore. For an earlier version, version_id and version are set. With other_owners, it
+-- cannot be deleted for good before its last day.
 CREATE FUNCTION context.my_trash() RETURNS TABLE (
   record_id uuid, version_id uuid, version integer, kind text, title text, space text, prefix text,
-  deleted_at timestamptz, deleted_by text, purge_at timestamptz
+  deleted_at timestamptz, deleted_by text, purge_at timestamptz, other_owners boolean
 )
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT t.id, t.version_id, t.version, r.kind, r.title, r.space, r.prefix, l.changed_at, context.person_name(l.changed_by), t.purge_at
+  SELECT t.id, t.version_id, t.version, r.kind, r.title, r.space, r.prefix, l.changed_at, context.person_name(l.changed_by), t.purge_at,
+    context._has_other_owners(t.id, t.version_id)
   FROM (
     SELECT r.id, NULL::uuid, NULL::integer, r.purge_at FROM context.records r
     WHERE r.purge_at > clock_timestamp() AND context.may_see_trash(r.id)

@@ -203,6 +203,7 @@ fn TrashRow(
     });
     let place = format_place(&entry.space, &entry.prefix);
     let gone = format_relative_future_ts(entry.purge_at);
+    let other_owners = entry.other_owners;
     let gone_iso = format_ts_iso(entry.purge_at);
     let restore_label = format!("Restore {title}");
     let delete_label = format!("Delete {title} now");
@@ -215,7 +216,10 @@ fn TrashRow(
             <div class="row-main">
                 <span class="row-title mono-wrap">{title}</span>
                 <span class="row-sub">{place}{deleted}</span>
-                <span class="row-sub" title=gone_iso>{format!("Gone for good {gone}")}</span>
+                <span class="row-sub" title=gone_iso>
+                    {format!("Gone for good {gone}")}
+                    {other_owners.then_some(". Until then its other owners can restore it too.")}
+                </span>
             </div>
             <div class="record-row-actions">
                 <button
@@ -227,15 +231,17 @@ fn TrashRow(
                 >
                     "Restore"
                 </button>
-                <button
-                    type="button"
-                    class="btn btn-sm btn-danger"
-                    aria-label=delete_label
-                    disabled=move || busy.get()
-                    on:click=move |_| confirming.set(Some(entry.get_value()))
-                >
-                    "Delete now"
-                </button>
+                {(!other_owners).then(|| view! {
+                    <button
+                        type="button"
+                        class="btn btn-sm btn-danger"
+                        aria-label=delete_label
+                        disabled=move || busy.get()
+                        on:click=move |_| confirming.set(Some(entry.get_value()))
+                    >
+                        "Delete now"
+                    </button>
+                })}
             </div>
         </li>
     }

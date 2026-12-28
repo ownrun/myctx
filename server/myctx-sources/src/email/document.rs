@@ -4,6 +4,7 @@ use myctx_types::{DocumentTitle, ExternalKey, SourceUuid, Tag, ValidationError};
 use sha2::{Digest as _, Sha256};
 
 use super::EmailSource;
+use super::thread::keys_of_message;
 use crate::store::{ImapSourceConfig, SenderRule};
 
 // Part of the persisted fallback key format, independent of the displayed title.
@@ -14,6 +15,8 @@ pub const MAX_BODY_CHARS: usize = 80_000;
 #[derive(Debug, Clone)]
 pub struct PreparedEmailDocument {
     pub external_key: ExternalKey,
+    /// The keys under which its messages can be saved already. See `keys_of_message`.
+    pub saved_keys: Vec<String>,
     pub title: String,
     pub body: String,
     pub tags: Vec<String>,
@@ -81,6 +84,7 @@ pub fn prepare_email_document(
 
     Ok(Some(PreparedEmailDocument {
         external_key,
+        saved_keys: keys_of_message(source.id, &parsed),
         title: parsed.subject,
         body,
         tags,
@@ -104,12 +108,14 @@ pub fn prepare_email_document_for_import(
 
     let external_key = ExternalKey::try_new(compute_external_key(source.id, &parsed))?;
     let body = format_email_markdown(source, folder, &parsed);
+    let saved_keys = keys_of_message(source.id, &parsed);
     let title = title_override
         .map(DocumentTitle::into_inner)
         .unwrap_or(parsed.subject);
 
     Ok(PreparedEmailDocument {
         external_key,
+        saved_keys,
         title,
         body,
         tags,

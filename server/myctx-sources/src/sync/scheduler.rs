@@ -629,13 +629,17 @@ impl SourceSyncEngine {
             "email-sync".to_string(),
             self.pools.default_statement_timeout(),
         );
+        document.saved_keys = self
+            .with_conversations(source.owner_user_id, document.saved_keys)
+            .await
+            .context("failed looking for the conversation of an email")?;
         let preflight_space = target_space.clone();
-        let preflight_key = document.external_key.clone();
+        let preflight_keys = document.saved_keys.clone();
         let preflight = self
             .pools
             .with_user_tx(&preflight_ctx, move |tx| {
                 Box::pin(async move {
-                    if is_known(tx, &preflight_key).await? {
+                    if is_known(tx, &preflight_keys).await? {
                         return Ok(EmailPreflight::AlreadyExists);
                     }
 
@@ -677,6 +681,7 @@ impl SourceSyncEngine {
             tags: document.tags,
             starts_on: document.starts_on,
             external_key: document.external_key,
+            saved_keys: document.saved_keys,
             attachments: staged,
             keys: self.pools.keys().clone(),
         };
@@ -739,17 +744,19 @@ struct AtomicEmailInsert {
     tags: Vec<String>,
     starts_on: Option<jiff::Timestamp>,
     external_key: ExternalKey,
+    saved_keys: Vec<String>,
     attachments: Vec<StagedAttachment>,
     keys: Keys,
 }
 
-/// Whether the person has this mail already, also archived, in another space or in the trash.
+/// Whether the person has this mail already, also archived, in another space or in the trash. A mail of a sensitive
+/// conversation counts too, so that no ordinary copy appears without the person.
 async fn is_known(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    key: &ExternalKey,
+    saved_keys: &[String],
 ) -> Result<bool, AppError> {
     sqlx::query_scalar("SELECT context.mail_is_known($1)")
-        .bind(key.as_str())
+        .bind(saved_keys)
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)
@@ -760,7 +767,7 @@ async fn insert_email_and_attachments_in_tx(
     payload: AtomicEmailInsert,
 ) -> Result<UpsertEmailResult, AppError> {
     // Ask again, because an import on demand may have been faster.
-    if is_known(tx, &payload.external_key).await? {
+    if is_known(tx, &payload.saved_keys).await? {
         return Ok(UpsertEmailResult {
             inserted: false,
             attached_files: 0,
