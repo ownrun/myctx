@@ -253,7 +253,12 @@ impl<'a> FileLinks<'a> {
                 AuthScope::VaultWrite,
             ]
         } else {
-            &[AuthScope::VaultRead, AuthScope::VaultWrite]
+            // The page of the link names people only if the caller could see them.
+            &[
+                AuthScope::ContextRead,
+                AuthScope::VaultRead,
+                AuthScope::VaultWrite,
+            ]
         };
         let target = link_target(&req.place);
         let id = VersionUuid::now_v7();

@@ -134,6 +134,15 @@ pub async fn new_files_have_a_place(env: &TestServer) -> Result<()> {
     let place = json!({"document_id": id, "space": "family", "reason": "test"});
     let link = env.tool_ok(&jwt, "create_upload_link", place).await?;
     assert!(link.get("cannot_see").is_none(), "{link}");
+    // Whoever opens the link learns where the file goes and who can open it there.
+    let page = env.http.get(json_str(&link, "upload_url")?).send().await?;
+    let page = page.text().await?;
+    assert!(page.contains("Space: <strong>family</strong>"), "{page}");
+    assert!(
+        page.contains(&env.alice_role) && page.contains(&env.bob_role),
+        "{page}"
+    );
+    assert!(!page.contains("Trip") && !page.contains("It is sensitive"));
     env.tool_err(
         &bob_jwt,
         "get_file",
@@ -370,6 +379,11 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
         .await?;
     let page = page.text().await?;
     assert!(page.contains("new version of an existing file"));
+    assert!(page.contains("It is sensitive"));
+    assert!(page.contains(&format!(
+        "Who can open it now: <strong>{}</strong>",
+        env.alice_role
+    )));
     // Neither the name nor a field that would be ignored.
     assert!(!page.contains("scan.txt"));
     assert!(page.contains(r#"<label for="desc-input" hidden>"#));

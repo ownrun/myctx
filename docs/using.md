@@ -105,7 +105,7 @@ If a password was in an ordinary note before, assistants may have read it. Chang
 
 **Archive** what you no longer use but want to keep. It leaves the normal lists, and everyone keeps their access.
 
-**Delete** what should go away. Only an owner can, and only in the web console. Nobody can open it any more, and it lies in the **Trash** for some days, where its owners can **Restore** it. After that it is gone for good, with its versions. The console says until when you can restore it. **Delete now** does not wait for the last day.
+**Delete** what should go away. Only an owner can, and only in the web console. Nobody can open it any more, and it lies in the **Trash** for some days, where its owners can **Restore** it. After that it is gone for good, with its versions. The console says until when you can restore it. **Delete now** does not wait for the last day. It is only there if no other owner can restore it.
 
 - Deleting a document leaves its files where they are, unless you tick them in the dialog.
 - In **Version history**, or under **Versions** of a file, you can delete one earlier version. Use this for a text that should never have been saved.

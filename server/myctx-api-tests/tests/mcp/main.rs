@@ -265,6 +265,11 @@ async fn assistants_that_import() -> Result<()> {
 }
 
 #[tokio::test]
+async fn originals_of_sensitive_records() -> Result<()> {
+    with_server(async |env| imports::originals_of_sensitive_records(env).await).await
+}
+
+#[tokio::test]
 async fn archive_and_restore() -> Result<()> {
     with_server(async |env| {
         email_and_archive::archive_restore(env, &env.alice_jwt()?, &env.bob_jwt()?).await
@@ -354,6 +359,11 @@ async fn records_in_the_trash() -> Result<()> {
 #[tokio::test]
 async fn a_document_in_the_trash_with_its_files() -> Result<()> {
     with_server(async |env| trash::a_document_with_its_files(env).await).await
+}
+
+#[tokio::test]
+async fn delete_now_with_another_owner() -> Result<()> {
+    with_server(async |env| trash::delete_now_with_another_owner(env).await).await
 }
 
 #[tokio::test]

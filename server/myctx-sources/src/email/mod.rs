@@ -10,7 +10,7 @@ pub use document::{
 use myctx_types::SourceUuid;
 pub use thread::{
     MAX_ATTACHMENTS_PER_THREAD, PreparedEmailThreadDocument, ThreadIdMember,
-    compute_thread_external_key, compute_thread_id_for_sorted_members,
+    compute_thread_external_key, compute_thread_id_for_sorted_members, keys_of_message,
     parse_thread_message_keys_from_header, prepare_email_thread_document_for_import,
 };
 

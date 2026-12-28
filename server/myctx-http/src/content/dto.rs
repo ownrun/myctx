@@ -343,6 +343,7 @@ pub fn trash_view(
                 deleted_at: entry.deleted_at,
                 deleted_by: entry.deleted_by,
                 purge_at: entry.purge_at,
+                other_owners: entry.other_owners,
             })
             .collect(),
         overdue: OverdueTrashView {

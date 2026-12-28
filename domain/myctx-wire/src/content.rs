@@ -630,6 +630,8 @@ pub struct TrashEntryView {
     pub deleted_at: Option<Timestamp>,
     pub deleted_by: String,
     pub purge_at: Timestamp,
+    /// Somebody else owns it too, so it cannot be deleted for good before that.
+    pub other_owners: bool,
 }
 
 /// What should be gone already, because the clean-up did not run.

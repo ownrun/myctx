@@ -86,7 +86,7 @@ BEGIN
   ASSERT (SELECT count(*) FROM context.record_history WHERE record_id = doc) = 1, 'the history of the owner';
   SELECT * INTO item FROM context.my_trash();
   ASSERT (item.record_id, item.version_id, item.version, item.title, item.deleted_by, item.purge_at)
-    IS NOT DISTINCT FROM (doc, first, 1, 'Passport', 't_mom', gone_on), item;
+    IS NOT DISTINCT FROM (doc, first, 1, 'Passport', 't_mom', gone_on) AND NOT item.other_owners, item;
   PERFORM pg_temp.act('t_dad');
   ASSERT NOT EXISTS (SELECT FROM context.my_trash()), 'the trash of Mom';
   ASSERT (SELECT count(*) FROM context.record_versions WHERE record_id = doc) = 1, 'Dad reads a deleted version';
@@ -122,6 +122,26 @@ BEGIN
   PERFORM pg_temp.act('t_lee');
   SET LOCAL ROLE myctx_user;
   ASSERT pg_temp.refused(format('SELECT context.move_to_trash(%L, %s, 30, %L)', doc, rev, first)), 'a version from before';
+
+  -- So it does not wait for them. The version that they saw does.
+  PERFORM pg_temp.act('t_mom');
+  gone_on := context.move_to_trash(doc, rev, 30, first);
+  ASSERT (SELECT NOT other_owners FROM context.my_trash()), 'Lee never saw it';
+  PERFORM context.delete_now(doc, gone_on, first);
+  RESET ROLE;
+  UPDATE context.record_versions SET purge_at = NULL, replaced_at = clock_timestamp() WHERE id = first;
+  SET LOCAL ROLE myctx_user;
+  gone_on := context.move_to_trash(doc, rev, 30, first);
+  ASSERT (SELECT other_owners FROM context.my_trash()), 'Lee saw it';
+  ASSERT pg_temp.refused(format('SELECT context.delete_now(%L, %L, %L)', doc, gone_on, first)), 'a version that Lee can restore';
+  RESET ROLE;
+  UPDATE context.users SET enabled = false WHERE id = lee;
+  SET LOCAL ROLE myctx_user;
+  ASSERT (SELECT NOT other_owners FROM context.my_trash()), 'a disabled account restores nothing';
+  RESET ROLE;
+  UPDATE context.users SET enabled = true WHERE id = lee;
+  SET LOCAL ROLE myctx_user;
+  PERFORM context.restore_from_trash(doc, first);
 
   -- The whole record, archived before. It is gone for everybody, and the file that is attached stays.
   PERFORM pg_temp.act('t_mom');
@@ -181,6 +201,17 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM context.restore_from_trash(replacement);
   ASSERT (SELECT external_key IS NULL FROM context.records WHERE id = replacement), 'two records with one import key';
+
+  -- Lee owns it too, so it stays in the trash until its last day.
+  gone_on := context.move_to_trash(doc, rev, 30);
+  ASSERT (SELECT other_owners FROM context.my_trash() WHERE record_id = doc), 'Lee can restore it';
+  ASSERT pg_temp.refused(format('SELECT context.delete_now(%L, %L)', doc, gone_on)), 'took the days of another owner';
+  PERFORM pg_temp.act('t_lee');
+  rev := context.restore_from_trash(doc);
+  RESET ROLE;
+  DELETE FROM context.record_members WHERE record_id = doc AND user_id = lee;
+  PERFORM pg_temp.act('t_mom');
+  SET LOCAL ROLE myctx_user;
 
   -- After the last day nobody can restore it. The trash only counts it.
   -- An earlier deletion is not this one.
