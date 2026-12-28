@@ -21,7 +21,6 @@ myctx-core = { workspace = true }
 myctx-store = { workspace = true }
 myctx-types = { workspace = true }
 rand = { workspace = true }
-reqwest = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -32,7 +31,6 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
-zeroize = { workspace = true }
 
 [dev-dependencies]
 age = { workspace = true }

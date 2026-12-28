@@ -3136,7 +3136,6 @@ dependencies = [
  "myctx-store",
  "myctx-types",
  "rand 0.10.5",
- "reqwest",
  "rstest",
  "secrecy",
  "serde",
@@ -3148,7 +3147,6 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
- "zeroize",
 ]
 
 [[package]]

@@ -568,8 +568,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             .context("missing gen 1 kek")?;
         let open_blob_id = BlobId::now_v7();
         let open_key = b2_g12_store_cfg.blob_object_key(open_blob_id);
-        let open_mpu_id = s3_b2_g12
-            .s3_client()
+        let open_mpu_id = qualify_client
             .create_multipart_upload(&open_key, Some("application/octet-stream"))
             .await?;
         assert_eq!(mock_b2.active_multipart_uploads(), 1);
