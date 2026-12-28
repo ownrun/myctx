@@ -55,13 +55,13 @@ RUN for crate in database/* e2e server/* webapp/myctx-browser-tests; do mkdir -p
     mkdir -p server/myctx-api-tests/benches/search && touch server/myctx-api-tests/benches/search/main.rs
 COPY domain ./domain
 COPY webapp/myctx-markdown ./webapp/myctx-markdown
-COPY --exclude=dist webapp/myctx-web ./webapp/myctx-web
+COPY --exclude=dist webapp/myctx-console ./webapp/myctx-console
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=myctx-cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,id=myctx-cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
     find domain webapp -type f -exec touch {} + && \
     cargo fetch --locked --target wasm32-unknown-unknown && \
-    cd webapp/myctx-web && \
+    cd webapp/myctx-console && \
     CARGO_INCREMENTAL=0 \
     RUSTFLAGS="--remap-path-prefix=/root=/env --remap-path-prefix=/usr/local/rustup=/rustc --remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/src=/myctx" \
     trunk build --offline --locked --release && \
@@ -70,7 +70,7 @@ RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry 
 # The bundle is the same on every architecture. CI builds this stage once and passes it to each image build
 # with --build-context web-dist=<dir>.
 FROM scratch AS web-dist
-COPY --from=web /src/webapp/myctx-web/dist /
+COPY --from=web /src/webapp/myctx-console/dist /
 
 FROM base AS builder
 ARG TARGETARCH
@@ -86,7 +86,7 @@ COPY domain ./domain
 COPY --parents e2e/Cargo.toml e2e/src/lib.rs ./
 COPY server ./server
 COPY --exclude=**/dist --exclude=myctx-browser-tests/tests webapp ./webapp
-COPY --from=web-dist / ./webapp/myctx-web/dist
+COPY --from=web-dist / ./webapp/myctx-console/dist
 
 # Embed the console bundle into the server binary.
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \

@@ -1,5 +1,5 @@
 [package]
-name = "myctx-web"
+name = "myctx-console"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }

@@ -40,17 +40,17 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Lint the console for the browser
-        run: cargo clippy --target wasm32-unknown-unknown -p myctx-markdown -p myctx-web --locked -- -D warnings
+        run: cargo clippy --target wasm32-unknown-unknown -p myctx-markdown -p myctx-console --locked -- -D warnings
 
       - name: Lint the console's tests
         # Tests only: outside the browser, some console code looks unused.
-        run: cargo clippy -p myctx-markdown -p myctx-web --tests --locked -- -D warnings
+        run: cargo clippy -p myctx-markdown -p myctx-console --tests --locked -- -D warnings
 
       - name: Lint the browser tests
         run: cargo clippy -p myctx-browser-tests --all-targets --locked -- -D warnings
 
       - name: Test the console without a browser
-        run: cargo test -p myctx-markdown -p myctx-web --locked
+        run: cargo test -p myctx-markdown -p myctx-console --locked
 
   browser:
     name: Browser tests
@@ -99,7 +99,7 @@ jobs:
 
       # The server embeds the console, so build the console first.
       - name: Build the console with Trunk
-        working-directory: webapp/myctx-web
+        working-directory: webapp/myctx-console
         env:
           # Quicker to build than the settings of the shipped bundle.
           CARGO_PROFILE_WEB_RELEASE_LTO: thin

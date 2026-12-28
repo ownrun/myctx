@@ -91,7 +91,7 @@ async fn asset_routes_serve_immutable_etags_304_and_404_for_mismatched_hashes() 
 
     for stale in [
         "/assets/app.js",
-        "/assets/myctx-web_bg.0000000000000000.wasm",
+        "/assets/myctx-console_bg.0000000000000000.wasm",
     ] {
         let resp = app
             .clone()

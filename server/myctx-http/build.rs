@@ -3,18 +3,17 @@ use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
 
-const STUB_JS: &str = "export default async function __wbg_init() {\n  throw new Error('Web console bundle not built; run trunk build --locked --release in webapp/myctx-web');\n}\n";
+const STUB_JS: &str = "export default async function __wbg_init() {\n  throw new Error('Web console bundle not built; run trunk build --locked --release in webapp/myctx-console');\n}\n";
 const STUB_WASM: &[u8] = b"\0asm\x01\x00\x00\x00";
-const STUB_CSS: &str =
-    "/* Web console bundle not built; run trunk build --locked --release in webapp/myctx-web */\n";
+const STUB_CSS: &str = "/* Web console bundle not built; run trunk build --locked --release in webapp/myctx-console */\n";
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-env-changed=MYCTX_REQUIRE_WEB_DIST");
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
-    let dist_dir = manifest_dir.join("../../webapp/myctx-web/dist");
-    let js_path = dist_dir.join("myctx-web.js");
-    let wasm_path = dist_dir.join("myctx-web_bg.wasm");
+    let dist_dir = manifest_dir.join("../../webapp/myctx-console/dist");
+    let js_path = dist_dir.join("myctx-console.js");
+    let wasm_path = dist_dir.join("myctx-console_bg.wasm");
     let css_path = dist_dir.join("style.css");
 
     println!("cargo:rerun-if-changed={}", dist_dir.display());
@@ -51,20 +50,20 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     if require_dist {
         return Err(format!(
-            "missing WebAssembly console bundle in {}; run trunk build --locked --release in webapp/myctx-web before building (or set MYCTX_REQUIRE_WEB_DIST=0 for headless benchmarks)",
+            "missing WebAssembly console bundle in {}; run trunk build --locked --release in webapp/myctx-console before building (or set MYCTX_REQUIRE_WEB_DIST=0 for headless benchmarks)",
             dist_dir.display()
         )
         .into());
     }
 
     println!(
-        "cargo:warning=webapp/myctx-web/dist is missing; embedding placeholder UI assets (run trunk build --locked --release in webapp/myctx-web for the real console)"
+        "cargo:warning=webapp/myctx-console/dist is missing; embedding placeholder UI assets (run trunk build --locked --release in webapp/myctx-console for the real console)"
     );
     let out_dir = PathBuf::from(env::var("OUT_DIR")?).join("web-dist-stub");
     fs::create_dir_all(&out_dir)?;
 
-    let stub_js = out_dir.join("myctx-web.js");
-    let stub_wasm = out_dir.join("myctx-web_bg.wasm");
+    let stub_js = out_dir.join("myctx-console.js");
+    let stub_wasm = out_dir.join("myctx-console_bg.wasm");
     let stub_css = out_dir.join("style.css");
     fs::write(&stub_js, STUB_JS)?;
     fs::write(&stub_wasm, STUB_WASM)?;

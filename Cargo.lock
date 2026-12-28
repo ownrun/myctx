@@ -3043,6 +3043,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "myctx-console"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "console_error_panic_hook",
+ "gloo-net 0.8.0",
+ "js-sys",
+ "leptos",
+ "myctx-markdown",
+ "myctx-types",
+ "myctx-wire",
+ "serde",
+ "serde_json",
+ "strum",
+ "thiserror 2.0.24",
+ "url",
+ "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "myctx-core"
 version = "0.2.0"
 dependencies = [
@@ -3443,29 +3466,6 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "url",
  "uuid",
-]
-
-[[package]]
-name = "myctx-web"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "console_error_panic_hook",
- "gloo-net 0.8.0",
- "js-sys",
- "leptos",
- "myctx-markdown",
- "myctx-types",
- "myctx-wire",
- "serde",
- "serde_json",
- "strum",
- "thiserror 2.0.24",
- "url",
- "uuid",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]

@@ -100,7 +100,7 @@ __myctxBoot().catch((err) => {{\n\
 
 static ASSETS: LazyLock<EmbeddedAssets> = LazyLock::new(|| {
     let app_css = fingerprint_asset("app", "css", UI_APP_CSS.as_bytes());
-    let wasm_bg = fingerprint_asset("myctx-web_bg", "wasm", UI_WASM_BG);
+    let wasm_bg = fingerprint_asset("myctx-console_bg", "wasm", UI_WASM_BG);
     let app_js_body = build_app_js(&wasm_bg.path, &wasm_bg.sri);
     let app_js = fingerprint_asset("app", "js", app_js_body.as_bytes());
     let index_html = format!(

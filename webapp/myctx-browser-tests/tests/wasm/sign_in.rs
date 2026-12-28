@@ -42,17 +42,17 @@ fn fingerprint_asset(prefix: &str, ext: &str, bytes: Vec<u8>) -> FingerprintedAs
 }
 
 /// Mirror `server/myctx-http/src/routes/assets.rs` single-module SRI bootstrap using the real
-/// `webapp/myctx-web/dist/` build artifacts.
+/// `webapp/myctx-console/dist/` build artifacts.
 fn build_single_module_assets(env: &WasmTestEnv) -> Result<SingleModuleAssets> {
     let dist = env.dist_dir();
-    let wasm_js =
-        std::fs::read_to_string(dist.join("myctx-web.js")).context("read dist/myctx-web.js")?;
-    let wasm_bg_bytes =
-        std::fs::read(dist.join("myctx-web_bg.wasm")).context("read dist/myctx-web_bg.wasm")?;
+    let wasm_js = std::fs::read_to_string(dist.join("myctx-console.js"))
+        .context("read dist/myctx-console.js")?;
+    let wasm_bg_bytes = std::fs::read(dist.join("myctx-console_bg.wasm"))
+        .context("read dist/myctx-console_bg.wasm")?;
     let app_css_bytes = std::fs::read(dist.join("style.css")).context("read dist/style.css")?;
 
     let app_css = fingerprint_asset("app", "css", app_css_bytes);
-    let wasm_bg = fingerprint_asset("myctx-web_bg", "wasm", wasm_bg_bytes);
+    let wasm_bg = fingerprint_asset("myctx-console_bg", "wasm", wasm_bg_bytes);
     let app_js_body = format!(
         "{wasm_js}\n\
 function __myctxShowBootError() {{\n\
@@ -244,7 +244,7 @@ async fn wasm_bundle_boots_under_strict_csp_with_zero_violations() -> Result<()>
         RouteAction::text(
             200,
             "text/javascript; charset=utf-8",
-            "import init from \"/myctx-web.js\"; init({ module_or_path: \"/myctx-web_bg.wasm\" });\n",
+            "import init from \"/myctx-console.js\"; init({ module_or_path: \"/myctx-console_bg.wasm\" });\n",
         )
     })
     .await?;
