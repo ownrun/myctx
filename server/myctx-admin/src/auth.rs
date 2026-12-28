@@ -5,7 +5,6 @@ use clap::Args;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::RowTimestamp;
-use myctx_core::owner::{assert_owner, begin_owner_tx};
 use myctx_oauth::generate_random_token;
 use myctx_types::{
     CircleName, InviteTtlHours, OidcEmail, OidcIssuer, OidcSubject, TokenHash, UserId,
@@ -15,6 +14,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::users::{USERS_LOCK_KEY, resolve_user};
+use crate::owner::{assert_owner, begin_owner_tx};
 
 const INVITE_LOCK_KEY: i64 = 7103;
 

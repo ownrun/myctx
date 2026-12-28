@@ -1498,8 +1498,8 @@ async fn replay(
 async fn administrator_never_runs_owner_code() -> Result<()> {
     exclusive(async |db| {
         db.admin.execute(myctx_database::SETUP_SQL).await?;
-        let owner = myctx::admin_cli::database::connect(&db.owner_url).await?;
-        myctx::admin_cli::database::cmd_migrate(&owner, &Default::default()).await?;
+        let owner = myctx_admin::database::connect(&db.owner_url).await?;
+        myctx_admin::database::cmd_migrate(&owner, &Default::default()).await?;
         owner
             .execute(sqlx::AssertSqlSafe(format!(
                 "CREATE FUNCTION public.planted() RETURNS text LANGUAGE plpgsql
@@ -1524,9 +1524,10 @@ async fn administrator_never_runs_owner_code() -> Result<()> {
         admin.execute(myctx_database::SETUP_SQL).await?;
         admin.close().await?;
 
-        // `gc-blobs` opens its own connection and relies on this check alone.
+        // `gc-blobs` opens its own connection and relies on the check of the login alone. This command
+        // starts with the same check.
         let pool = sqlx::PgPool::connect_with((*db.admin.connect_options()).clone()).await?;
-        let error = myctx_core::owner::assert_owner(&pool)
+        let error = myctx_admin::users::list_users(&pool)
             .await
             .err()
             .context("owner commands accepted an administrator login")?;

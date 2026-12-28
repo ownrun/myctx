@@ -7,11 +7,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::{StatusCode, header};
 use myctx::blobs_cli::{
-    RecoverBlobOfflineOptions, VerifyBlobsOptions, run_keys_init_encrypted,
-    run_keys_rewrap_encrypted, run_recover_blob_offline, run_verify_blobs_encrypted,
+    RecoverBlobOfflineOptions, run_keys_init_encrypted, run_keys_rewrap_encrypted,
+    run_recover_blob_offline,
 };
 use myctx::doctor::check_blob_stores;
 use myctx::server::{ServerComponents, build_app};
+use myctx_admin::blobs::{VerifyBlobsOptions, run_verify_blobs_encrypted};
 use myctx_blobs::MockS3Server;
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{

@@ -5,7 +5,6 @@ use std::sync::LazyLock;
 use anyhow::{Context, Result};
 use clap::Args;
 use myctx_config::{load_old_secrets_key, load_old_sources_key, normalize_database_url};
-use myctx_core::owner::assert_owner;
 use myctx_database::{
     MIGRATOR, OldLogin, SecretField, Secrets, applied_migrations, check_access, check_version,
     up_migrations,
@@ -19,6 +18,7 @@ use sqlx::{PgPool, Row};
 
 use super::database_key::{RecoveryRecipientArg, new_key};
 use super::secret_fields::SecretCipher;
+use crate::owner::assert_owner;
 
 #[derive(Debug, Clone, Args)]
 pub struct DatabaseUrlArg {
@@ -278,7 +278,7 @@ pub async fn cmd_status(pool: &PgPool) -> Result<()> {
 }
 
 /// Compute `(target_version, versions_to_revert_desc)` from ascending applied versions.
-pub fn plan_revert(
+pub(super) fn plan_revert(
     applied_versions_asc: &[i64],
     steps: Option<usize>,
     to: Option<i64>,

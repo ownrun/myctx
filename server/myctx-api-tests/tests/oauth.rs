@@ -9,13 +9,14 @@ use http::{StatusCode, header};
 use jiff::Timestamp;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use myctx::admin_cli::auth::revoke_user_sessions;
-use myctx::admin_cli::database::connect;
 use myctx::server::{ServerComponents, build_app};
+use myctx_admin::auth::revoke_user_sessions;
+use myctx_admin::blobs::run_gc_blobs;
+use myctx_admin::database::connect;
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_config::Config;
 use myctx_core::RowTimestamp;
-use myctx_files::{FilesState, run_gc_blobs};
+use myctx_files::FilesState;
 use myctx_oauth::{OAuthState, encode_identity_id};
 use myctx_test_support::fixtures::{
     TestServer, default_test_runtime_secrets, extract_html_input_value, extract_location_url,

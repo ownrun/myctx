@@ -11,8 +11,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::StatusCode;
 use myctx::blobs_cli::{
-    RecoverBlobFromStoreOptions, VerifyBlobsOptions, run_keys_init_encrypted,
-    run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store, run_verify_blobs_encrypted,
+    RecoverBlobFromStoreOptions, run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted,
+    run_recover_blob_from_store,
+};
+use myctx_admin::blobs::{
+    GcBlobsOptions, MigrateBlobsOptions, RotateGenReencryptOptions, VerifyBlobsOptions,
+    run_gc_blobs_with_options, run_keys_drain_uploads, run_keys_rotate_gen_reencrypt_encrypted,
+    run_migrate_blobs, run_verify_blobs_encrypted,
 };
 use myctx_blobs::MockS3Server;
 use myctx_blobs::test_helpers::{TestTempDir, test_s3_credentials};
@@ -21,10 +26,6 @@ use myctx_blobs::{
     StoreRegistry, compute_gen_kek_commitment, run_s3_provider_qualification, wrap_session_dek,
 };
 use myctx_config::{Config, RuntimeSecrets, StoreSecrets};
-use myctx_files::{
-    GcBlobsOptions, MigrateBlobsOptions, RotateGenReencryptOptions, run_gc_blobs_with_options,
-    run_keys_drain_uploads, run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs,
-};
 use myctx_test_support::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, encryption_toml_block, sha256_hex,
 };

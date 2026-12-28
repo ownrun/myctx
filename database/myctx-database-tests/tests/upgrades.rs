@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use myctx::admin_cli::database::{
+use myctx_admin::database::{
     RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages, connect,
 };
 use myctx_database::{MIGRATOR, check_version};

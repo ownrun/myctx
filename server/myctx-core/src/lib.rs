@@ -5,7 +5,6 @@
 pub mod db;
 pub mod error;
 pub mod keys;
-pub mod owner;
 pub mod row;
 pub mod time;
 pub mod types;

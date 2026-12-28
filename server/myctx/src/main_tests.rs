@@ -1,4 +1,4 @@
-use myctx::admin_cli::users::{MergePersonalDocumentsPolicy, OwnershipCommand, UsersCommand};
+use myctx_admin::users::{MergePersonalDocumentsPolicy, OwnershipCommand, UsersCommand};
 
 use super::*;
 
@@ -994,8 +994,8 @@ fn rfc0008_local_encrypted_cli_subcommands_parse_and_enforce_conflicts() -> anyh
 
 #[test]
 fn gc_blobs_report_has_failures_detects_tmp_orphan_failures() -> anyhow::Result<()> {
+    use myctx_admin::blobs::{GcStats, StoreGcReport};
     use myctx_blobs::TmpSweepStats;
-    use myctx_files::{GcStats, StoreGcReport};
 
     let clean = GcBlobsReport {
         dry_run: false,

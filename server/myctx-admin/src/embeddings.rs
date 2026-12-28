@@ -1,12 +1,12 @@
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use myctx_config::EmbeddingBackend;
-use myctx_core::owner::assert_owner;
 use myctx_store::embeddings::check_provider;
 use sqlx::PgPool;
 
 use super::database::DatabaseUrlArg;
 use super::embedding_models::{self, ModelAction};
+use crate::owner::assert_owner;
 
 #[derive(Debug, Clone, Args)]
 pub struct EmbeddingsArgs {

@@ -6,7 +6,6 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_config::load_server_key;
 use myctx_core::error::AppError;
-use myctx_core::owner::{assert_owner, begin_owner_tx};
 use myctx_core::{Keys, RowTimestamp, RowValidated, format_ts};
 use myctx_sources::LoginBinding;
 use myctx_sources::store::{SourceRecord, parse_source_row};
@@ -22,6 +21,7 @@ use super::auth::{
     list_user_identities, revoke_user_sessions, unlink_user_identity,
 };
 use super::database::{connect_same_version, resolve_owner_database_url};
+use crate::owner::{assert_owner, begin_owner_tx};
 
 pub const USERS_LOCK_KEY: i64 = 7104;
 

@@ -2836,12 +2836,10 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "clap",
- "hex",
- "hmac",
  "http",
- "jiff",
  "jiff-sqlx",
  "jsonwebtoken",
+ "myctx-admin",
  "myctx-blobs",
  "myctx-config",
  "myctx-core",
@@ -2856,8 +2854,6 @@ dependencies = [
  "myctx-store",
  "myctx-test-support",
  "myctx-types",
- "pbkdf2",
- "rand 0.10.5",
  "reqwest",
  "rstest",
  "rustix",
@@ -2876,6 +2872,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "myctx-admin"
+version = "0.2.0"
+dependencies = [
+ "aes-gcm",
+ "age",
+ "anyhow",
+ "base64 0.23.1",
+ "clap",
+ "futures-util",
+ "hex",
+ "hmac",
+ "jiff",
+ "jiff-sqlx",
+ "myctx-blobs",
+ "myctx-config",
+ "myctx-core",
+ "myctx-database",
+ "myctx-keys",
+ "myctx-oauth",
+ "myctx-sources",
+ "myctx-store",
+ "myctx-types",
+ "pbkdf2",
+ "rand 0.10.5",
+ "rstest",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "subtle",
+ "tokio",
+ "tracing",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "myctx-api-tests"
 version = "0.2.0"
 dependencies = [
@@ -2889,6 +2923,7 @@ dependencies = [
  "jiff",
  "jsonwebtoken",
  "myctx",
+ "myctx-admin",
  "myctx-blobs",
  "myctx-config",
  "myctx-core",
@@ -3049,10 +3084,9 @@ dependencies = [
  "age",
  "anyhow",
  "futures-util",
- "myctx",
+ "myctx-admin",
  "myctx-blobs",
  "myctx-config",
- "myctx-core",
  "myctx-database",
  "myctx-keys",
  "myctx-types",

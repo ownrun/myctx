@@ -9,11 +9,12 @@ use myctx_blobs::s3_store::S3EncryptedGcStore;
 use myctx_blobs::safe_fs::validate_local_store_dirfd_overlaps;
 use myctx_config::{Config, FilesConfig, StoreConfig, normalize_database_url};
 use myctx_core::RowEntityUuid;
-use myctx_core::owner::assert_owner;
 use myctx_types::{BlobId, BlobListEntry, BlobRef, StoreId, StoreKind, StoreName};
 use serde::Serialize;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Postgres, Row as _, Transaction};
+
+use crate::owner::assert_owner;
 
 /// Minimum age before an unreferenced orphan blob is eligible for deletion (RFC 0001 Sec 3.2, RFC 0006 Sec 7.4).
 pub const GC_GRACE_PERIOD: Duration = Duration::from_secs(24 * 3600);
@@ -79,7 +80,7 @@ pub struct GcBlobsOptions {
     /// Explicitly sweep all configured stores (mutually exclusive with `store: Some(_)`).
     pub all_stores: bool,
     /// Optional override for minimum orphan age before deletion. When `None`, defaults to
-    /// [`min_safe_gc_grace_period`] (`max(24h, files.multipart_session_ttl)`).
+    /// `max(24h, files.multipart_session_ttl)`.
     pub grace_period: Option<Duration>,
     /// Explicitly permit `grace_period < min_safe_gc_grace_period` (ONLY after quiescing live
     /// uploads, `migrate-blobs`, and `rotate-gen`, e.g. Playbook B cleanup).
@@ -155,7 +156,7 @@ pub struct GcBlobsReport {
 }
 
 /// Offline orphan blob garbage collector (`myctx gc-blobs`) using default options
-/// (all configured stores, 24h grace period, live deletion).
+/// (all configured stores, the default grace period, live deletion).
 ///
 /// Delegates to [`run_gc_blobs_with_options`].
 pub async fn run_gc_blobs(config: &Config, db_url: &str) -> Result<GcStats> {
@@ -616,7 +617,8 @@ async fn load_encrypted_store_live_references(
 
 /// Core paginated GC sweep logic over [`BlobStoreGc`] (`list_page` + `delete_batch`),
 /// separated from PostgreSQL for deterministic unit testing on both local and S3 stores.
-pub async fn sweep_unreferenced_blobs(
+#[cfg(test)]
+async fn sweep_unreferenced_blobs(
     store: &dyn BlobStoreGc,
     referenced: &HashSet<BlobRef>,
     grace_period: Duration,

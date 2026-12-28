@@ -3,7 +3,7 @@ name = "myctx-files"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "File transfers, capability links, blob GC, and store migration for myctx"
+description = "File transfers and capability links for myctx"
 
 [features]
 test-util = ["myctx-blobs/test-util"]

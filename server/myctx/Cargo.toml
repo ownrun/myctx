@@ -6,16 +6,11 @@ license = { workspace = true }
 description = "Self-hosted MCP server for private and shared notes and files"
 
 [dependencies]
-aes-gcm = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
-base64 = { workspace = true }
 clap = { workspace = true }
-hex = { workspace = true }
-hmac = { workspace = true }
 http = { workspace = true }
-jiff = { workspace = true }
-jiff-sqlx = { workspace = true }
+myctx-admin = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-config = { workspace = true }
 myctx-core = { workspace = true }
@@ -28,8 +23,6 @@ myctx-oauth = { workspace = true }
 myctx-sources = { workspace = true }
 myctx-store = { workspace = true }
 myctx-types = { workspace = true }
-pbkdf2 = { workspace = true }
-rand = { workspace = true }
 reqwest = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true }
@@ -48,7 +41,10 @@ zeroize = { workspace = true }
 rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
+aes-gcm = { workspace = true }
 age = { workspace = true }
+base64 = { workspace = true }
+jiff-sqlx = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-database-tests = { workspace = true }
