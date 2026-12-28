@@ -270,7 +270,7 @@ impl EmailFeedOutcome {
     }
 }
 
-/// Full read-only preview returned by `SourceSyncEngine::get_source_email` (zero DB writes).
+/// Full read-only preview returned by `SourceSyncEngine::get_source_email`.
 #[derive(Debug, Clone)]
 pub struct GetEmailOutcome {
     pub source_id: SourceUuid,
@@ -483,7 +483,7 @@ pub struct ImportEmailThreadOutcome {
     pub messages_imported: usize,
 }
 
-/// Read-only preview returned by `SourceSyncEngine::preview_paperless_document` (zero DB writes).
+/// Read-only preview returned by `SourceSyncEngine::preview_paperless_document`.
 #[derive(Debug, Clone)]
 pub struct PaperlessPreviewOutcome {
     pub source_id: SourceUuid,

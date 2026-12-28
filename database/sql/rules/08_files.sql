@@ -62,6 +62,42 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.file_to_replace(uuid) TO myctx_user;
 
+-- Who can open what an upload link adds, for its page: a new file in p_space, or a new version of the file that
+-- has p_version. It only counts the people whom the caller cannot see, such as those of a circle that the
+-- assistant is not allowed to see, because the assistant can open the page too.
+CREATE FUNCTION context.upload_readers(p_space text, p_version uuid) RETURNS TABLE (
+  space text, sensitive boolean, people text[], others bigint
+)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  WITH me AS (
+    SELECT context._acting_enabled_user_id() AS id
+  ), target AS (
+    SELECT r.id, r.space::text, r.sensitive FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
+    WHERE v.id = p_version AND context.may_edit(r.id)
+    UNION ALL
+    SELECT NULL, p_space, false WHERE p_version IS NULL AND context.has_scope('vault:write') AND context.may_add('file', p_space, true)
+  ), circles AS (
+    SELECT c.name, context._circle_access_for_user(c.name, me.id) >= 1 AND context.agent_allows_circle(c.name) AS mine
+    FROM me CROSS JOIN target t JOIN context.circles c ON c.archived_at IS NULL AND (
+      t.id IS NULL AND c.name = t.space
+      OR EXISTS (SELECT FROM context.record_circles rc WHERE rc.record_id = t.id AND rc.circle = c.name))
+  ), readers (user_id, named) AS (
+    -- A new file belongs to the person who adds it.
+    SELECT me.id, true FROM me CROSS JOIN target t WHERE t.id IS NULL
+    UNION ALL
+    SELECT m.user_id, true FROM target t JOIN context.record_members m ON m.record_id = t.id
+    UNION ALL
+    SELECT m.user_id, c.mine FROM circles c JOIN context.circle_members m ON m.circle = c.name
+  ), people AS (
+    SELECT u.username::text AS name, u.id = me.id OR bool_or(r.named) AND context.has_scope('context:read') AS named
+    FROM me CROSS JOIN readers r JOIN context.users u ON u.id = r.user_id AND u.enabled GROUP BY u.id, u.username, me.id
+  )
+  SELECT t.space, t.sensitive, ARRAY(SELECT p.name FROM people p WHERE p.named ORDER BY p.name),
+    (SELECT count(*) FROM people p WHERE NOT p.named)
+  FROM target t
+$$;
+GRANT EXECUTE ON FUNCTION context.upload_readers(text, uuid) TO myctx_user;
+
 -- Give a file new contents, as a new version with the ID p_version. The server changes the name if the
 -- ending no longer fits. Returns the new revision.
 CREATE FUNCTION context.replace_file(

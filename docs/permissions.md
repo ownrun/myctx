@@ -294,12 +294,12 @@ The **Assistant needs** column is about ordinary records. **Edit** there means t
 | [Delete, and restore from the trash](#trash) | `owner` | Only in the console | Function |
 | See or use an `external_key` you set | `read` to see, `write` to save | Find to see, Edit to save | Row rule. Saving by function |
 | Set or remove your own `external_key` | `write` | Edit, or an approval to edit | Function |
-| Set a key reserved for mail or Paperless imports, or remove it | Owner of that source to set, `write` to remove | Edit. An approval does not count | Trigger. Removing by row rule |
+| Set a key reserved for mail or Paperless imports, or remove it | Owner of that source to set, `write` to remove | Edit. An approval does not count, and only a person removes it if a file on the document is sensitive | Trigger. Removing by row rule and trigger |
 | Change an earlier version | Nobody | - | No right in the database |
 
 A save, a replacement, a restored version, a change of the sensitive mark and a deletion are refused if the record changed since you read it. PostgreSQL checks this. For archiving, restoring and moving by ID only the server checks it. In the console, it counts for the document and for each file that you tick. Saving again under your own `external_key` and archiving several records at once skip this check.
 
-Only documents can have an `external_key`. Other people do not see one you set. In a circle there is one exception: if a member saves under the same key and can read your document, the save is refused and the answer names your document. A key stops working when the document leaves the space. Set it again by `id` if you still need it. Keys from mail and Paperless imports are different: everyone who can find the document sees them, and anyone with `write` can remove them. See [document keys](decisions/0008-document-keys.md).
+Only documents can have an `external_key`. Other people do not see one you set. In a circle there is one exception: if a member saves under the same key and can read your document, the save is refused and the answer names your document. A key stops working when the document leaves the space. Set it again by `id` if you still need it. Keys from mail and Paperless imports are different: everyone who can find the document sees them, and anyone with `write` can remove them, except an assistant if a file on the document is sensitive. See [document keys](decisions/0008-document-keys.md).
 
 Anyone who can edit an ordinary document can also change `search_aliases`, the extra words a document is found by. That leaves no version and no audit entry. A sensitive record cannot have them.
 
@@ -404,7 +404,7 @@ Archiving a document leaves its files active. On the page of the document, the c
 
 A link gives no access to the record at its other end. You see a link only if you can find both records. The note on it is as visible as the link.
 
-Adding, changing or removing a link needs the right to edit the record it starts from, also by an approval, and to find the other one. A file is attached by a link from the document to the file. For that, an assistant also needs `vault:write`. Row rules enforce this.
+Adding, changing or removing a link needs the right to edit the record it starts from, also by an approval, and to find the other one. A file is attached by a link from the document to the file. For that, an assistant also needs `vault:write`. Row rules enforce this. Only a person can detach a sensitive file, and a trigger enforces that.
 
 If a document has files that you cannot find, it does not say so. The console and `manage_record_access` tell the person who shares it.
 
@@ -431,6 +431,7 @@ Only owners can delete, only in the console, and only what they can see. A funct
 | Its approvals and open upload and download links end at once. Restoring does not bring them back. | Function and trigger |
 | An earlier version can be deleted alone. The current one cannot. | Function |
 | **Delete now** is refused if somebody restored it and deleted it again after you opened the page. | Function |
+| **Delete now** is refused if another owner can restore it too. Then it stays until its days are over. | Function |
 | How many days it stays is fixed when it is deleted. | Function. The number comes from the server's settings |
 | Only the database owner removes something for good. The daily [`myctx gc`](operations.md#background-jobs) does it, also after **Delete now**. | Grant |
 | Afterwards one log entry stays, with the title, for the people who were its owners. | Row rule |
@@ -654,6 +655,7 @@ Everything else uses a token: a download by a program and an upload link. A toke
 | A single token cannot be cancelled. Only the events above stop it, or losing access to the file. Archiving the file also stops it, and deletion or the end of an approval. | - |
 | An upload link stores one file: on its own, on one document, or as a new version of one file. | Function |
 | An upload link for a sensitive document stores a sensitive file. One that replaces a sensitive file needs an approval to edit. | Function |
+| The page of an upload link shows the space and who can open the file there at that moment, to anyone who has the link. It names no document or file. People whom the caller cannot see are only counted. | Function |
 | The number of new tokens and links per person and minute is limited, and so is the number open on the whole server. | Function |
 
 An upload in several parts belongs to one person. For each part, only the server checks the person or link, the expiry and the last sign-out. PostgreSQL checks the person again when the file is published. The person can always cancel it, also without access to the place any more.
@@ -666,7 +668,15 @@ A source belongs to one person and cannot be shared. Row rules let only that per
 
 An import that you or an assistant start uses the caller's own scopes, levels and limits, so the rules for records apply. It can save to any space where the person can write. New replies are added to a saved mail thread only if everyone who can read it can also read the chosen space. Only the server checks that.
 
-A sync in the background does not import a mail again while the first one is saved, archived or in the trash. An import that someone starts can bring back a deleted one.
+If a mail or Paperless document is saved as a sensitive record, an assistant needs an approval to read that record before it opens or imports the original. If only a file on the record is sensitive, that counts for importing the mail and for the Paperless document, but not for the text of the mail. A function finds the record, also if the assistant cannot, and each approved read is logged. While the record is archived or in the trash, only the person can open the original. Adding replies to a conversation does not ask because of its own files, because they stay as they are. The search in a source still finds the original, also by a word in its text, and shows sender, subject or title, and date.
+
+The record is found by its import key, so this has limits:
+
+- A message counts as part of a saved conversation if the text of the record lists it in the line `Message-Keys`, or if its headers name the first message. Whoever may edit the text can remove that line, and for a sensitive text an assistant needs an approval to edit. A new message that only has the same subject does not count, and neither does the list while the record is in the trash.
+- The key is for one source. It no longer fits after you removed a mailbox or Paperless server and connected it again. Edit the connection instead.
+- A record can lose its key, for example if you import the same mail again while the record is in the trash, and then restore it.
+
+A sync in the background does not import a mail again while the first one is saved, archived or in the trash. It also leaves out new messages of a conversation that is sensitive or has a sensitive file. Your feed in the console shows them. To an assistant that cannot read the conversation they look imported. To add one, import the whole conversation again while the feed shows all of it. A message that you import alone becomes an ordinary document of its own, so mark it as sensitive too. An import that someone starts can bring back a deleted one.
 
 <a name="work-without-a-request"></a>
 

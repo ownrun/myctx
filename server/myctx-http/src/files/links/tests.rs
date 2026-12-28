@@ -8,11 +8,11 @@ use bytes::Bytes;
 use myctx_blobs::BlobStore;
 use myctx_core::error::AppError;
 use myctx_files::test_support::local_files;
-use myctx_types::{UploadFilename, VersionUuid};
+use myctx_types::{SpaceName, UploadFilename, Username, VersionUuid};
 
 use super::download::gateway_download;
 use super::multipart::verify_capability_multipart_origin;
-use super::page::{UploadPageRenderParams, render_upload_page};
+use super::page::{UploadPageRenderParams, place_notice, render_upload_page};
 use super::upload::{parse_and_stage_gateway_multipart, stage_raw_body_stream};
 use super::*;
 use crate::error::HttpError as _;
@@ -591,12 +591,29 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
 }
 
 #[test]
+fn the_upload_page_names_who_can_open_the_file() -> anyhow::Result<()> {
+    let readers = |others| {
+        anyhow::Ok(myctx_files::UploadReaders {
+            space: SpaceName::try_new("family")?,
+            sensitive: others == 1,
+            people: vec![Username::try_new("alice")?, Username::try_new("bob")?],
+            others,
+        })
+    };
+    assert!(place_notice(false, &readers(0)?).contains("<strong>alice, bob</strong></div>"));
+    let one = place_notice(false, &readers(1)?);
+    assert!(one.contains("alice, bob, 1 other person") && one.contains("It is sensitive"));
+    assert!(place_notice(true, &readers(2)?).contains("alice, bob, 2 other people"));
+    Ok(())
+}
+
+#[test]
 fn render_upload_page_interpolates_all_placeholders_without_leftovers() {
     let html = render_upload_page(&UploadPageRenderParams {
         remaining: jiff::SignedDuration::from_mins(15),
         max_label: "25 MiB",
         format_hint: "PDF, JPEG, PNG, GIF, WebP, HEIC",
-        replace_notice: "",
+        place_notice: "",
         description_attr: "",
         escaped_tok: "tok123",
         accept_attr: r#" accept="application/pdf,image/*""#,

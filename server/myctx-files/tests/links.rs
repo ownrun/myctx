@@ -101,7 +101,11 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
             .get_upload(&console_token)
             .await?
             .context("console link")?;
-        assert_eq!(stored.scopes.to_strings(), ["vault:read", "vault:write"]);
+        // Never the console scope. Its page needs context:read to name people.
+        assert_eq!(
+            stored.scopes.to_strings(),
+            ["context:read", "vault:read", "vault:write"]
+        );
         assert_eq!(stored.place, request.place);
         // Attaching changes a document too.
         let mut attached = request.clone();

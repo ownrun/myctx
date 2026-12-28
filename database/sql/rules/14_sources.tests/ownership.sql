@@ -1,5 +1,8 @@
 -- Mail and Paperless sources belong to one person. The row rules decide, not the server's queries.
 BEGIN;
+\ir ../../helpers/records.sql
+\ir ../../helpers/files.sql
+\ir ../../helpers/blob.sql
 INSERT INTO context.users (username) VALUES ('src_owner'), ('src_other'), ('src_disabled');
 
 DO $$
@@ -9,6 +12,7 @@ DECLARE
   disabled uuid := context.resolve_user_id('src_disabled');
   client jsonb := '{"client_id":"app","issuer":"https://example.test","subject":"user"}';
   mail uuid; foreign_mail uuid; hidden uuid; aid text; n bigint; tbl text; key text; other_key text; doc uuid;
+  saved text; kept uuid; scan uuid; talk text; gone uuid; menu uuid; got text;
 BEGIN
   INSERT INTO ingest.sources(owner_user_id,name,kind,config,login)
     VALUES (disabled,'Mail','imap','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id INTO hidden;
@@ -87,14 +91,57 @@ BEGIN
     AND NOT has_table_privilege('ingest.audit_log','SELECT, UPDATE, DELETE'), 'log';
 
   -- A mail stays known in the trash, also after its last day, but only to who has it.
-  ASSERT NOT context.mail_is_known(key), 'known before the import';
+  ASSERT NOT context.mail_is_known(ARRAY[key]), 'known before the import';
   doc := context.add_record('document','src_owner','Trip',p_key => key);
-  ASSERT context.mail_is_known(key), 'not known after the import';
+  ASSERT context.mail_is_known(ARRAY[key]), 'not known after the import';
   PERFORM context.move_to_trash(doc,1,0);
-  ASSERT context.mail_is_known(key), 'the sync brings back what was deleted';
+  ASSERT context.mail_is_known(ARRAY[key]), 'the sync brings back what was deleted';
   PERFORM set_config('myctx.user_id',other::text,true);
-  ASSERT NOT context.mail_is_known(key), 'told someone else';
+  ASSERT NOT context.mail_is_known(ARRAY[key]), 'told someone else';
   PERFORM set_config('myctx.user_id',owner::text,true);
+
+  -- One import is sensitive, one is ordinary, and two sensitive ones were deleted, one of them for good. A person
+  -- needs no approval.
+  saved := left(key,-1) || '9';
+  kept := context.add_record('document','src_owner','Contract',p_key => saved);
+  PERFORM pg_temp.sensitive(kept);
+  PERFORM context.add_record('document','src_owner','Menu',p_key => left(key,-1) || 'a');
+  doc := context.add_record('document','src_owner','Old contract',p_key => left(key,-1) || 'b');
+  PERFORM pg_temp.sensitive(doc), context.move_to_trash(doc,2,30);
+  gone := doc;
+  doc := context.add_record('document','src_owner','Older contract',p_key => left(key,-1) || 'd');
+  PERFORM pg_temp.sensitive(doc), context.move_to_trash(doc,2,0);
+  ASSERT NOT EXISTS (SELECT FROM context.sensitive_imports(ARRAY[saved], true)), 'asked a person';
+  -- The sync leaves out a new mail only if its conversation, or a file on that, is sensitive.
+  talk := replace(key,'email:','thread:');
+  doc := context.add_record('document','src_owner','Talk',p_key => talk);
+  ASSERT NOT context.mail_is_known(ARRAY[left(key,-1) || 'c', talk]), 'an ordinary conversation';
+  scan := pg_temp.file(doc,'scan.pdf','application/pdf',pg_temp.blob('x'),true);
+  ASSERT context.mail_is_known(ARRAY[left(key,-1) || 'c', talk]), 'a conversation with a sensitive file';
+  PERFORM context.move_to_trash(scan,(SELECT revision FROM context.records WHERE id = scan),30);
+  ASSERT (SELECT array_agg(c) FROM context.sensitive_conversations(mail) c) = ARRAY[doc], 'a conversation with a deleted sensitive file';
+  PERFORM context.restore_from_trash(scan);
+  ASSERT NOT EXISTS (SELECT FROM context.sensitive_conversations(foreign_mail)), 'another mailbox';
+  PERFORM set_config('myctx.user_id',other::text,true);
+  ASSERT NOT EXISTS (SELECT FROM context.sensitive_conversations(mail)), 'conversations of someone else';
+  PERFORM set_config('myctx.user_id',owner::text,true);
+  menu := (SELECT id FROM context.records WHERE title = 'Menu');
+
+  -- An assistant that may edit takes the key from an ordinary import, but not from one with a sensitive file.
+  PERFORM set_config('myctx.scopes','context:read,context:write,vault:read,vault:write',true);
+  SELECT id INTO aid FROM context.observe_agent(client,extract(epoch FROM now())::bigint+600);
+  PERFORM set_config('myctx.agent_id',aid,true);
+  ASSERT NOT EXISTS (SELECT FROM context.sensitive_conversations(mail)), 'told an assistant';
+  UPDATE context.records SET external_key = NULL WHERE id = menu;
+  GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 1, 'an ordinary import keeps its key';
+  BEGIN
+    UPDATE context.records SET external_key = NULL WHERE id = doc;
+    RAISE EXCEPTION 'took the key' USING ERRCODE = 'P0002';
+  EXCEPTION WHEN insufficient_privilege THEN
+    GET STACKED DIAGNOSTICS got = PG_EXCEPTION_DETAIL;
+    ASSERT got = 'person_required', got;
+  END;
+  PERFORM set_config('myctx.agent_id','',true);
 
   -- An assistant needs the scope, and loses it when limited to selected documents.
   PERFORM set_config('myctx.scopes','context:read',true);
@@ -104,6 +151,17 @@ BEGIN
   ASSERT NOT EXISTS (SELECT FROM ingest.email_triage), 'read dismissed mail without sources:read';
   PERFORM set_config('myctx.scopes','sources:read',true);
   ASSERT (SELECT count(*) FROM ingest.sources) = 1, 'sources:read';
+  -- It reads the mailbox but finds no records, and still has to ask.
+  ASSERT NOT EXISTS (SELECT FROM context.records), 'found records without context:read';
+  ASSERT (SELECT array_agg((record_id, closed) ORDER BY record_id) FROM context.sensitive_imports(
+      ARRAY[saved, key, left(key,-1) || 'a', left(key,-1) || 'b', left(key,-1) || 'd', talk], false))
+    = ARRAY[(kept, false), (gone, true)], 'which imports are sensitive';
+  ASSERT (SELECT array_agg(record_id) FROM context.sensitive_imports(ARRAY[talk], true)) = ARRAY[scan], 'which files are sensitive';
+  ASSERT NOT EXISTS (SELECT FROM context.sensitive_imports(ARRAY[talk], true, doc)), 'the files of the record that gets replies';
+  ASSERT (SELECT array_agg(record_id) FROM context.sensitive_imports(ARRAY[saved, talk], true, doc)) = ARRAY[kept], 'another record';
+  PERFORM set_config('myctx.user_id',other::text,true);
+  ASSERT NOT EXISTS (SELECT FROM context.sensitive_imports(ARRAY[saved], true)), 'told the assistant of someone else';
+  PERFORM set_config('myctx.user_id',owner::text,true);
   UPDATE ingest.sources SET name = 'Again';
   GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 0, 'changed without sources:write';
   DELETE FROM ingest.email_triage;
@@ -127,7 +185,7 @@ BEGIN
   PERFORM set_config('myctx.scopes','sources:read,sources:write',true);
   UPDATE ingest.sources SET name = 'Again';
   GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 1, 'sources:write';
-  ASSERT NOT context.mail_is_known(key), 'an assistant asked about the trash';
+  ASSERT NOT context.mail_is_known(ARRAY[key]), 'an assistant asked about the trash';
 
   RESET ROLE;
   UPDATE context.agents SET selected_only = true WHERE user_id = owner AND agent_id = aid;

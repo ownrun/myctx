@@ -10,7 +10,7 @@ use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_store::files::{CannotSee, cannot_see};
 use myctx_types::{
     AuditReason, BlobPutResult, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SealedValue,
-    Sha256Hex, ShortDescription, SpaceName, UploadFilename, VersionUuid,
+    Sha256Hex, ShortDescription, SpaceName, UploadFilename, Username, VersionUuid,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
@@ -138,6 +138,42 @@ impl UploadPlace {
         }
     }
 
+    /// Who can open the file afterwards, for the person who is about to choose one.
+    pub async fn readers(
+        &self,
+        pools: &DbPools,
+        ctx: &TxContext,
+    ) -> Result<UploadReaders, AppError> {
+        let (space, sensitive) = match self {
+            Self::New {
+                space, sensitive, ..
+            } => (space.clone(), *sensitive),
+            Self::Replace { .. } => (None, false),
+        };
+        let version = self.replaced_version();
+        pools
+            .with_user_tx(ctx, move |tx| {
+                Box::pin(async move {
+                    let row = sqlx::query(
+                        "SELECT * FROM context.upload_readers(coalesce($1, context.acting_user()), $2)",
+                    )
+                    .bind(space.as_ref().map(SpaceName::as_str))
+                    .bind(version.map(VersionUuid::into_uuid))
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?
+                    .ok_or_else(unavailable)?;
+                    Ok(UploadReaders {
+                        space: row.validated("space")?,
+                        sensitive: sensitive || row.get("sensitive"),
+                        people: row.validated_vec("people")?,
+                        others: row.get("others"),
+                    })
+                })
+            })
+            .await
+    }
+
     /// Check again that the caller may still upload there. Publishing it checks too, but then all bytes are stored.
     pub async fn preflight(&self, pools: &DbPools, ctx: &TxContext) -> Result<(), AppError> {
         let place = self.clone();
@@ -165,6 +201,16 @@ impl UploadPlace {
             })
             .await
     }
+}
+
+/// Where an upload goes and who can open it there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadReaders {
+    pub space: SpaceName,
+    pub sensitive: bool,
+    pub people: Vec<Username>,
+    /// People from circles that the uploader is not in.
+    pub others: i64,
 }
 
 fn unavailable() -> AppError {

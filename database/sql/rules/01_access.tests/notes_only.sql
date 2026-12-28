@@ -59,7 +59,8 @@ INSERT INTO open VALUES
   ('context.search(text,text,text[],boolean,integer,text,text)'), ('context.set_record_key(uuid,text)'),
   -- The server calls these with an identity or a claim of its own.
   ('context.assert_upload_publishable(uuid,text)'), ('context.lock_embedding_claim(uuid,uuid,text)'),
-  ('context.lock_sync_source(uuid,timestamp with time zone,text,bigint,bigint)'), ('context.mail_is_known(text)'),
+  ('context.lock_sync_source(uuid,timestamp with time zone,text,bigint,bigint)'), ('context.mail_is_known(text[])'),
+  ('context.sensitive_conversations(uuid)'), ('context.sensitive_imports(text[],boolean,uuid)'),
   ('context.name_agent(text)'),
   ('context.observe_agent(jsonb,bigint)'), ('context.remember_agent_name(text)'),
   ('context.reserve_embedding_bytes(bigint,uuid)'), ('context.revoke_my_sessions()'),
@@ -146,6 +147,7 @@ BEGIN
     ('context.page_match(uuid,integer,integer,text)', format('SELECT context.page_match(%L, 1, 1, ''tent'')', file)),
     ('context.add_blob(text,bigint,text)', format('SELECT ''added'' FROM context.add_blob(%L, 1, ''store:s/v1/x'')', sha)),
     ('context.file_to_replace(uuid)', format('SELECT record_id FROM context.file_to_replace(%L)', file)),
+    ('context.upload_readers(text,uuid)', format('SELECT space FROM context.upload_readers(''n_mom'', %L)', pg_temp.current_version(file))),
     ('context.has_contents(uuid,text)', format('SELECT context.has_contents(%L, %L)', doc, sha)),
     ('context.lock_embedding_page(uuid,uuid,integer,integer)',
       format('SELECT context.lock_embedding_page(uuidv7(), %L, 1, 1)', pg_temp.current_version(file))),

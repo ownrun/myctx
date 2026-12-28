@@ -24,6 +24,9 @@
 - For apps that use the MCP tools: `create_upload_link` needs `expected_revision` together with `replace_file_id`, like `upload_file`. Its answer no longer has `accepted_types`, because the link takes every type of file.
 - **Search in the console no longer highlights bold text that does not match.** A match in a document with bold text is now always highlighted, also in a second search language.
 - **Docker Compose:** the first start of a new installation no longer fails now and then with `failed to mkdir ... file exists`. `worker` and `gc` now start after `myctx`.
+- **An upload link says where the file goes.** Its page shows the space, who can open the file there and whether it is sensitive.
+- **The approval for a sensitive record also covers its original.** An assistant asks before it opens or imports a mail or Paperless document that you saved as sensitive, and each read is in the list **Who opened it**. The sync leaves out new messages of a sensitive conversation. You find them in the feed of the console. Only you can detach a sensitive file from its document. See [the limits](docs/permissions.md#mail-and-paperless-sources).
+- **Delete now** in the trash is only for what no other owner can restore. The rest stays until its days are over.
 - **New replies to an imported email thread no longer get lost.** If someone removed the `Message-Keys` line from the text of the document, the feed showed new replies as imported, and an import did nothing without saying so. Now the feed shows them as new, and the import explains what to do.
 
 ## v0.2.0

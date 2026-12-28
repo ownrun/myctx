@@ -55,7 +55,7 @@ impl SourceSyncEngine {
         Ok((source, pl_cfg, creds))
     }
 
-    /// Read-only preview of a single Paperless-ngx document (zero DB writes).
+    /// Read-only preview of a single Paperless-ngx document. Writes only the log of an approved read.
     pub async fn preview_paperless_document(
         &self,
         auth: &AuthUser,
@@ -79,6 +79,8 @@ impl SourceSyncEngine {
                 .map_err(|err| AppError::Internal(err.into()))?;
         let external_uri = format_paperless_external_uri(doc.doc_id);
         let keys = [external_key.as_str().to_owned()];
+        // The text comes from the file.
+        self.require_original(auth, keys.to_vec(), true).await?;
         let (existing_map, dismissed_set) = resolve_email_statuses(self, auth, &keys).await?;
         let (import_status, existing_document_id, existing_space) =
             classify_email_status(Some(external_key.as_str()), &existing_map, &dismissed_set);
@@ -160,6 +162,7 @@ impl SourceSyncEngine {
             &common,
             "document",
             None,
+            vec![prepared.external_key.as_str().to_owned()],
         )
         .await?;
 

@@ -60,6 +60,29 @@ fn check_mock_imap_creds(creds: &ImapCredentials) -> bool {
     creds.username == "alice@gmail.com" && creds.password == "super-secret-app-pw"
 }
 
+/// What a sync of the folder finds.
+const MAIL_101: &str = concat!(
+    "From: Oakwood Elementary <notices@school-portal.example>\r\n",
+    "To: Alice <alice@gmail.com>\r\n",
+    "Subject: Field Trip Permission Slip\r\n",
+    "Date: Fri, 11 Dec 2026 14:30:00 +0000\r\n",
+    "Message-ID: <trip-e2e-101@school-portal.example>\r\n",
+    "MIME-Version: 1.0\r\n",
+    "Content-Type: multipart/mixed; boundary=\"E2EBOUND\"\r\n",
+    "\r\n",
+    "--E2EBOUND\r\n",
+    "Content-Type: text/plain; charset=utf-8\r\n",
+    "\r\n",
+    "Please sign the attached permission slip by Friday.\r\n",
+    "--E2EBOUND\r\n",
+    "Content-Type: application/pdf; name=\"permission.pdf\"\r\n",
+    "Content-Disposition: attachment; filename=\"permission.pdf\"\r\n",
+    "Content-Transfer-Encoding: base64\r\n",
+    "\r\n",
+    "JVBERi0xLjQKJSBlMmUgcGRmCg==\r\n",
+    "--E2EBOUND--\r\n"
+);
+
 impl ImapTransport for MockImapTransport {
     fn test_and_list_folders<'a>(
         &'a self,
@@ -102,33 +125,12 @@ impl ImapTransport for MockImapTransport {
                     skipped_oversized: 0,
                 });
             }
-            let raw = concat!(
-                "From: Oakwood Elementary <notices@school-portal.example>\r\n",
-                "To: Alice <alice@gmail.com>\r\n",
-                "Subject: Field Trip Permission Slip\r\n",
-                "Date: Fri, 11 Dec 2026 14:30:00 +0000\r\n",
-                "Message-ID: <trip-e2e-101@school-portal.example>\r\n",
-                "MIME-Version: 1.0\r\n",
-                "Content-Type: multipart/mixed; boundary=\"E2EBOUND\"\r\n",
-                "\r\n",
-                "--E2EBOUND\r\n",
-                "Content-Type: text/plain; charset=utf-8\r\n",
-                "\r\n",
-                "Please sign the attached permission slip by Friday.\r\n",
-                "--E2EBOUND\r\n",
-                "Content-Type: application/pdf; name=\"permission.pdf\"\r\n",
-                "Content-Disposition: attachment; filename=\"permission.pdf\"\r\n",
-                "Content-Transfer-Encoding: base64\r\n",
-                "\r\n",
-                "JVBERi0xLjQKJSBlMmUgcGRmCg==\r\n",
-                "--E2EBOUND--\r\n"
-            );
             Ok(FolderFetchResult {
                 uidvalidity: Some(uidvalidity),
                 highest_seen_uid: Some(uid_101),
                 messages: vec![FetchedMessage {
                     uid: uid_101,
-                    raw_rfc822: raw.as_bytes().to_vec(),
+                    raw_rfc822: MAIL_101.as_bytes().to_vec(),
                 }],
                 skipped_oversized: 0,
             })
@@ -245,6 +247,7 @@ impl ImapTransport for MockImapTransport {
                 )));
             }
             let raw = match message.uid.get() {
+                101 => MAIL_101,
                 202 => concat!(
                     "From: USCIS <no-reply@uscis.dhs.gov>\r\n",
                     "To: Alice <alice@gmail.com>\r\n",
@@ -289,6 +292,18 @@ impl ImapTransport for MockImapTransport {
                     "\r\n",
                     "REPLY-204\r\n"
                 ),
+                // Names only the message before it, not the first one.
+                206 => concat!(
+                    "From: Lee <lee@law.example>\r\n",
+                    "To: Alice <alice@gmail.com>\r\n",
+                    "Subject: Re: I-485 Receipt Notice\r\n",
+                    "Date: Tue, 15 Dec 2026 09:00:00 +0000\r\n",
+                    "Message-ID: <reply-206@law.example>\r\n",
+                    "In-Reply-To: <uscis-receipt-203@alice.example>\r\n",
+                    "Content-Type: text/plain; charset=utf-8\r\n",
+                    "\r\n",
+                    "PRIVATE-REPLY-206\r\n"
+                ),
                 205 => concat!(
                     "From: Lee <lee@law.example>\r\n",
                     "To: Alice <alice@gmail.com>\r\n",
@@ -300,12 +315,12 @@ impl ImapTransport for MockImapTransport {
                     "\r\n",
                     "PRIVATE-REPLY-205\r\n"
                 ),
-                206 => concat!(
+                207 => concat!(
                     "From: Lee <lee@law.example>\r\n",
                     "To: Alice <alice@gmail.com>\r\n",
                     "Subject: Two files\r\n",
                     "Date: Tue, 15 Dec 2026 09:00:00 +0000\r\n",
-                    "Message-ID: <files-206@law.example>\r\n",
+                    "Message-ID: <files-207@law.example>\r\n",
                     "MIME-Version: 1.0\r\n",
                     "Content-Type: multipart/mixed; boundary=\"TWOFILES\"\r\n",
                     "\r\n",

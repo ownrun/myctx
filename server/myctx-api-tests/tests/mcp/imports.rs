@@ -336,7 +336,7 @@ pub async fn assistants_look_into_sources(env: &TestServer) -> Result<()> {
     // One of two attachments. A number that the email does not have imports nothing.
     let some = |index: usize| {
         let mut some = import(json!([index]));
-        some["uid"] = json!(206);
+        some["uid"] = json!(207);
         some
     };
     env.tool_err(&jwt, "import_source_document", some(2), "INVALID_INPUT")
@@ -358,5 +358,168 @@ pub async fn assistants_look_into_sources(env: &TestServer) -> Result<()> {
         .await?;
     env.tool_err(&env.bob_jwt()?, "manage_source", test, "NOT_FOUND")
         .await?;
+    Ok(())
+}
+
+/// The approval for a sensitive record also counts for the mail or Paperless document that it came from.
+pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let mail = mail_source(&alice, "manual").await?;
+    let paperless = json!({
+        "kind": "paperless", "name": "Scans", "base_url": "https://paperless.example.com",
+        "api_token": "pl-test-token-secret", "save_pdf": true, "sync_mode": "manual"
+    });
+    let paperless = alice
+        .post_json("/api/sources", paperless, StatusCode::CREATED)
+        .await?;
+    let paperless = json_str(&paperless["source"], "id")?;
+    let email =
+        |uid: u32| json!({ "source_id": mail, "folder": "INBOX", "uid": uid, "uidvalidity": 9001 });
+    let import = |mut item: Value| {
+        item["reason"] = json!("test");
+        item
+    };
+    let lease = json!({ "source_id": paperless, "paperless_document_id": 418 });
+    let preview = "get_source_document";
+    let save = "import_source_document";
+
+    // While nothing is saved as sensitive, nobody asks.
+    env.tool_ok(&jwt, preview, email(202)).await?;
+    let scan = env.tool_ok(&jwt, save, import(lease.clone())).await?;
+    env.tool_ok(&jwt, preview, lease.clone()).await?;
+    let console = format!("/api/sources/{mail}/emails/import-thread");
+    let thread = json!({ "messages": messages(&[202, 203, 206]) });
+    let thread = alice.post_json(&console, thread, StatusCode::OK).await?;
+    env.tool_ok(&jwt, preview, email(203)).await?;
+    // Only its file is sensitive. The text of a mail stays open, but an import could bring the file back.
+    let receipt = attached(&alice, &thread["document_id"]).await?;
+    let receipt = json_str(&receipt, "id")?;
+    alice.set_sensitive(receipt, true).await?;
+    env.tool_ok(&jwt, preview, email(206)).await?;
+    let refused = env
+        .tool_err(&jwt, save, import(email(206)), "APPROVAL_REQUIRED")
+        .await?;
+    assert!(refused.to_string().contains(receipt), "{refused}");
+    // Also while the file is in the trash.
+    delete(&alice, &record(&alice, &json!(receipt)).await?).await?;
+    env.tool_err(&jwt, save, import(email(206)), "DOCUMENT_ARCHIVED")
+        .await?;
+    alice
+        .post_json(
+            &format!("/api/trash/{receipt}/restore"),
+            json!({}),
+            StatusCode::OK,
+        )
+        .await?;
+    alice.set_sensitive(receipt, false).await?;
+
+    let thread = json_str(&thread, "document_id")?;
+    let scan = json_str(&scan, "document_id")?;
+    alice.set_sensitive(thread, true).await?;
+    alice.set_sensitive(scan, true).await?;
+    // Also for a later reply, which is not in the document yet, and for 206, which does not name the first message.
+    for (tool, item, record) in [
+        (preview, email(206), thread),
+        (save, import(email(206)), thread),
+        (preview, email(202), thread),
+        (preview, email(204), thread),
+        (save, import(email(202)), thread),
+        (save, import(email(204)), thread),
+        (preview, lease.clone(), scan),
+    ] {
+        let refused = env.tool_err(&jwt, tool, item, "APPROVAL_REQUIRED").await?;
+        assert!(refused.to_string().contains(record), "{refused}");
+    }
+
+    let ask = json!({ "read_ids": [thread, scan], "reason": "compare" });
+    let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
+    alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+    env.tool_ok(&jwt, preview, email(202)).await?;
+    env.tool_ok(&jwt, preview, lease).await?;
+    // Each read is logged, as if the assistant had opened the record.
+    for record in [thread, scan] {
+        let reads = alice
+            .get_json(&format!("/api/content/records/{record}/reads"))
+            .await?;
+        assert_eq!(reads.as_array().map(Vec::len), Some(1), "{reads}");
+        assert!(reads[0]["reader"]["agent"].is_string(), "{reads}");
+    }
+
+    // For a Paperless document the text is in the file, which can be the only sensitive part.
+    alice.set_sensitive(scan, false).await?;
+    let file = attached(&alice, &json!(scan)).await?;
+    let file = json_str(&file, "id")?;
+    alice.set_sensitive(file, true).await?;
+    let lease = json!({ "source_id": paperless, "paperless_document_id": 418 });
+    let refused = env
+        .tool_err(&jwt, preview, lease.clone(), "APPROVAL_REQUIRED")
+        .await?;
+    assert!(refused.to_string().contains(file), "{refused}");
+    // The assistant cannot hide which document the file belongs to, or that the document came from there.
+    let detach = json!({ "action": "unlink", "from_id": scan, "to_id": file, "relation": "attachment", "reason": "test" });
+    let revision = &record(&alice, &json!(scan)).await?["revision"];
+    let clear = json!({ "id": scan, "expected_revision": revision, "clear_fields": ["external_key"], "reason": "test" });
+    for (tool, item) in [("manage_record_links", detach), ("save_record", clear)] {
+        env.tool_err(&jwt, tool, item, "WRITE_ACCESS_DENIED")
+            .await?;
+    }
+    // Nobody can approve what is archived.
+    let seen = json!({ "expected_revision": record(&alice, &json!(file)).await?["revision"] });
+    alice
+        .post_json(
+            &format!("/api/content/records/{file}/archive"),
+            seen,
+            StatusCode::OK,
+        )
+        .await?;
+    env.tool_err(&jwt, preview, lease, "DOCUMENT_ARCHIVED")
+        .await?;
+
+    // A sync runs for the person, also if an assistant starts it. It leaves the conversation alone.
+    let trip = json!({ "messages": messages(&[101]) });
+    let trip = alice.post_json(&console, trip, StatusCode::OK).await?;
+    alice
+        .set_sensitive(json_str(&trip, "document_id")?, true)
+        .await?;
+    let on = json!({ "action": "update", "source_id": mail, "sync_mode": "auto" });
+    env.tool_ok(&jwt, "manage_source", on).await?;
+    let done = env.sync_engine.sync_due_sources().await?;
+    assert_eq!(done.iter().map(|o| o.fetched_messages).sum::<u32>(), 1);
+    assert_eq!(done.iter().map(|o| o.imported_documents).sum::<u32>(), 0);
+
+    // In the trash it is still closed, until the person deletes it for good.
+    delete(&alice, &record(&alice, &json!(thread)).await?).await?;
+    for (tool, item) in [(preview, email(202)), (save, import(email(203)))] {
+        env.tool_err(&jwt, tool, item, "DOCUMENT_ARCHIVED").await?;
+    }
+    // Also if the person imported a reply meanwhile, which got the same key.
+    let reply = json!({ "messages": messages(&[204]) });
+    let reply = alice.post_json(&console, reply, StatusCode::OK).await?;
+    let whole = json!({ "source_id": mail, "thread_messages": messages(&[202, 203, 204]), "reason": "test" });
+    env.tool_err(&jwt, save, whole, "DOCUMENT_ARCHIVED").await?;
+    let reply = record(&alice, &reply["document_id"]).await?;
+    delete(&alice, &reply).await?;
+    let trash = alice.get_json("/api/trash").await?;
+    let deleted = json_arr(&trash, "entries")?
+        .iter()
+        .find(|entry| entry["id"] == json!(thread))
+        .context("the conversation in the trash")?;
+    alice
+        .post_json(
+            &format!("/api/trash/{thread}/delete-now"),
+            json!({ "purge_at": deleted["purge_at"] }),
+            StatusCode::OK,
+        )
+        .await?;
+
+    // A message saved on its own counts in a conversation too.
+    let single = env.tool_ok(&jwt, save, import(email(203))).await?;
+    let single = json_str(&single, "document_id")?;
+    alice.set_sensitive(single, true).await?;
+    let both =
+        json!({ "source_id": mail, "thread_messages": messages(&[202, 203]), "reason": "test" });
+    let refused = env.tool_err(&jwt, save, both, "APPROVAL_REQUIRED").await?;
+    assert!(refused.to_string().contains(single), "{refused}");
+    env.tool_ok(&jwt, preview, email(202)).await?;
     Ok(())
 }

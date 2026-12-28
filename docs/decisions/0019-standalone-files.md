@@ -231,7 +231,8 @@ stateDiagram-v2
 - Approvals and open questions end at once, and a restore does not bring them back.
 - Deleting a document offers to delete its files. They are not preselected.
 - **Delete now** skips the days. From then on nobody can open or restore the record. It names the day that
-  the person saw, so it does not hit a record that was restored and deleted again in the meantime.
+  the person saw, so it does not hit a record that was restored and deleted again in the meantime. If
+  another owner can restore it too, it stays until its days are over.
 - The day on which a record goes is saved when it is deleted. A later change of the setting does not
   bring back what was already gone.
 - The current version cannot be deleted alone, only an earlier one or the whole record.
