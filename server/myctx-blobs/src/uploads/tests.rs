@@ -475,12 +475,14 @@ async fn finish_tells_a_refusal_from_a_missing_start() -> Result<()> {
 #[tokio::test]
 async fn abort_drops_the_parts_and_can_be_repeated() -> Result<()> {
     let uploads = Uploads::open().await?;
-    let saved = uploads.start(PART).await?;
+    let contents = payload(PART);
+    let mut saved = uploads.start(2 * PART).await?;
+    uploads.send(&mut saved, 1, &contents).await?;
     assert_eq!(uploads.mock.active_multipart_uploads(), 1);
     let id = uploads.upload_id(&saved)?;
     uploads.store.abort_upload(&saved.s3_key, id).await?;
-    uploads.store.abort_upload(&saved.s3_key, id).await?;
     assert_eq!(uploads.mock.active_multipart_uploads(), 0);
+    uploads.store.abort_upload(&saved.s3_key, id).await?;
     Ok(())
 }
 
