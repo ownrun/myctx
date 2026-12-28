@@ -1,3 +1,7 @@
+//! Which values do the browser and the server share?
+//!
+//! Never knows: How the browser or the server works.
+
 #[macro_use]
 mod macros;
 

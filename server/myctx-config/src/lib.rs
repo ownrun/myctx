@@ -1,3 +1,7 @@
+//! What is set, and is it valid?
+//!
+//! Never knows: What it is used for.
+
 mod auth;
 mod cli_loaders;
 mod defaults;

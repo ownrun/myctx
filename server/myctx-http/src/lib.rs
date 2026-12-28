@@ -1,3 +1,7 @@
+//! What does the server do for each web address, except `/mcp`?
+//!
+//! Never knows: SQL, keys and stored secrets.
+
 mod circles;
 mod content;
 mod cookies;

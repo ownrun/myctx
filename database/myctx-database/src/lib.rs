@@ -1,3 +1,7 @@
+//! What does the database look like?
+//!
+//! Never knows: The services that use it.
+//!
 //! Migrations change tables and data. The access rules are files that an upgrade loads as a whole.
 
 use std::collections::HashMap;

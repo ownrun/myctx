@@ -1,3 +1,7 @@
+//! How do the bytes of a file get in and out?
+//!
+//! Never knows: The web addresses and tools of the server.
+
 pub mod capability;
 pub mod download;
 pub mod error;

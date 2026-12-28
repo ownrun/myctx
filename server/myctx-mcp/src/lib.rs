@@ -1,3 +1,7 @@
+//! What can an assistant do?
+//!
+//! Never knows: SQL, keys and stored secrets.
+
 mod schema;
 mod tools;
 
