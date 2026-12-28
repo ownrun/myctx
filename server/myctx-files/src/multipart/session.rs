@@ -2,31 +2,27 @@
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_blobs::crypto::{compute_gen_kek_commitment, open_lcb2_footer, wrap_session_dek};
-use myctx_blobs::s3::{CompletedPart, S3Error};
-use myctx_blobs::s3_store::S3EncryptedBlobStore;
+use myctx_blobs::uploads::{FinishedUpload, PartUpload};
+use myctx_blobs::{CompletedPart, S3EncryptedBlobStore};
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    AgentId, AuditReason, AuthScope, BlobId, BlobPutResult, BlobRef, EffectiveScopes,
-    LCB2_FOOTER_BYTES, MimeType, MultipartUploadStatus, RecordUuid, SealedValue, ShortDescription,
-    SpaceName, StoreId, StoreName, TokenHash, UploadUuid, UserId, VersionUuid, lcb2_ciphertext_len,
+    AgentId, AuditReason, AuthScope, BlobPutResult, BlobRef, EffectiveScopes, MimeType,
+    MultipartUploadStatus, RecordUuid, SealedValue, ShortDescription, SpaceName, StoreName,
+    TokenHash, UploadUuid, UserId, VersionUuid,
 };
-use rand::Rng as _;
 use sqlx::Row as _;
 use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
-use zeroize::Zeroizing;
 
 use super::FileTransfers;
 use super::UploadCompletion;
 use super::types::{
-    CompletePhaseAction, FooterReconcileOutcome, MultipartCaller, MultipartInitInput,
-    MultipartInitResponse, MultipartStatusResponse, SessionAccessRow, UploadSessionRow,
-    VerifiedSessionStore, acquire_upload_advisory_lock, compute_multipart_framing,
-    is_definite_business_rejection, is_definite_complete_rejection, load_completed_parts,
-    parse_place, parse_session_row,
+    CompletePhaseAction, MultipartCaller, MultipartInitInput, MultipartInitResponse,
+    MultipartStatusResponse, SessionAccessRow, UploadSessionRow, acquire_upload_advisory_lock,
+    compute_multipart_framing, is_definite_business_rejection, load_completed_parts, parse_place,
+    parse_session_row,
 };
 use crate::capability::FileLinks;
 use crate::error::{UploadError, UploadErrorCode};
@@ -290,50 +286,17 @@ impl FileTransfers {
             .check_file_size(&self.upload_context(caller), input.total_size_bytes)
             .await?;
 
-        let runtime = s3_store.key_runtime();
-        let store_id = runtime.store_id();
-        let (gen_id, gen_kek) = runtime.active_gen_kek().map_err(AppError::Internal)?;
-        let gen_commitment =
-            compute_gen_kek_commitment(store_id, gen_id, gen_kek).map_err(anyhow::Error::from)?;
-
         let upload_id = UploadUuid::now_v7();
         let file_id = VersionUuid::now_v7();
         let (description, sealed_description) =
             input
                 .place
                 .store_description(description, file_id, self.pools.keys())?;
-        let blob_id = BlobId::now_v7();
-        let s3_key = s3_store.store_config().blob_object_key(blob_id);
-
-        let mut per_blob_dek = Zeroizing::new([0u8; 32]);
-        rand::rng().fill_bytes(&mut *per_blob_dek);
-        let wrapped_dek = wrap_session_dek(
-            gen_kek,
-            store_id,
-            gen_id,
-            blob_id,
-            input.total_size_bytes,
-            &per_blob_dek,
-        )
-        .map_err(AppError::Internal)?;
-        drop(per_blob_dek);
+        let saved = s3_store.new_upload(&framing)?;
 
         let ttl = jiff::SignedDuration::try_from(self.config.files.multipart_session_ttl)
             .unwrap_or(jiff::SignedDuration::from_hours(24));
         let expires_at = Timestamp::now() + ttl;
-        let total_size_i64 = i64::try_from(input.total_size_bytes).map_err(|_out_of_range| {
-            AppError::PayloadTooLarge("File size exceeds BIGINT maximum.".to_string())
-        })?;
-        let part_size_i64 = i64::try_from(framing.part_size_bytes).map_err(|_out_of_range| {
-            AppError::PayloadTooLarge("Part size exceeds BIGINT maximum.".to_string())
-        })?;
-        let chunks_per_part_i32 =
-            i32::try_from(framing.chunks_per_part).map_err(|_out_of_range| {
-                AppError::PayloadTooLarge("chunks_per_part exceeds INTEGER maximum.".to_string())
-            })?;
-        let total_parts_i32 = i32::try_from(framing.total_parts).map_err(|_out_of_range| {
-            AppError::PayloadTooLarge("total_parts exceeds INTEGER maximum.".to_string())
-        })?;
         let max_open = self.config.files.max_open_uploads_per_user as i64;
 
         // Serialize per-user quota check + `initializing` row insert BEFORE calling S3.
@@ -432,20 +395,20 @@ impl FileTransfers {
         .bind(input.place.replaced_version().map(VersionUuid::into_uuid))
         .bind(caller.capability_token_hash.map(TokenHash::to_bytes))
         .bind(s3_store.store_name().as_str())
-        .bind(store_id.as_uuid())
-        .bind(blob_id.as_uuid())
-        .bind(&s3_key)
-        .bind(chunks_per_part_i32)
-        .bind(i64::from(gen_id))
-        .bind(gen_commitment.as_hex())
-        .bind(&wrapped_dek[..])
+        .bind(saved.store_id.as_uuid())
+        .bind(saved.blob_id.as_uuid())
+        .bind(&saved.s3_key)
+        .bind(saved.chunks_per_part)
+        .bind(saved.gen_id)
+        .bind(&saved.gen_commitment)
+        .bind(saved.encrypted_dek.as_deref())
         .bind(filename.as_str())
         .bind(description.as_str())
         .bind(declared_mime_type.as_ref().map(MimeType::as_str))
         .bind(reason.as_str())
-        .bind(total_size_i64)
-        .bind(part_size_i64)
-        .bind(total_parts_i32)
+        .bind(saved.total_size_bytes)
+        .bind(saved.part_size_bytes)
+        .bind(saved.total_parts)
         .bind(expected_sha256.as_ref().map(myctx_types::Sha256Hex::as_str))
         .bind(expires_at.to_sqlx())
         .bind(caller.scopes.agent_id().map(AgentId::as_str))
@@ -460,11 +423,7 @@ impl FileTransfers {
         init_tx.commit().await.map_err(AppError::from_sqlx)?;
 
         // Call S3 CreateMultipartUpload outside any DB transaction.
-        let s3_upload_id = match s3_store
-            .s3_client()
-            .create_multipart_upload(&s3_key, Some("application/octet-stream"))
-            .await
-        {
+        let s3_upload_id = match s3_store.start_upload(&saved).await {
             Ok(uid) => uid,
             Err(s3_err) => {
                 tracing::error!(
@@ -541,7 +500,7 @@ impl FileTransfers {
             // COMMIT can fail on the wire after PostgreSQL has opened the
             // session. Never abort S3 on an unknown commit outcome.
             match self
-                .reconcile_open(upload_id, &s3_store, &s3_key, &s3_upload_id)
+                .reconcile_open(upload_id, &s3_store, &saved.s3_key, &s3_upload_id)
                 .await
             {
                 Ok(true) => {}
@@ -550,10 +509,7 @@ impl FileTransfers {
                     // Before COMMIT we know this attempt cannot publish, even
                     // if the database is still unreachable during cleanup.
                     if !commit_sent
-                        && let Err(err) = s3_store
-                            .s3_client()
-                            .abort_multipart_upload(&s3_key, &s3_upload_id)
-                            .await
+                        && let Err(err) = s3_store.abort_upload(&saved.s3_key, &s3_upload_id).await
                     {
                         tracing::warn!(%upload_id,error=%err,"failed aborting unopened multipart upload");
                     }
@@ -627,7 +583,7 @@ impl FileTransfers {
             // A cancellation or stale initialization cleanup may have already
             // closed this row before S3 returned its ID.
         }
-        if let Err(err) = store.s3_client().abort_multipart_upload(key, s3_id).await {
+        if let Err(err) = store.abort_upload(key, s3_id).await {
             tracing::warn!(%upload_id,error=%err,"failed aborting unopened multipart upload");
         } else if pending {
             sqlx::query(
@@ -669,9 +625,9 @@ impl FileTransfers {
             return Err(AppError::Gone("Upload session has expired.".to_string()));
         }
 
-        let total_size_bytes = session.total_size_u64()?;
-        let part_size_bytes = session.part_size_u64()?;
-        let total_parts = session.total_parts_u32()?;
+        let total_size_bytes = session.upload.total_size_u64()?;
+        let part_size_bytes = session.upload.part_size_u64()?;
+        let total_parts = session.upload.total_parts_u32()?;
         let next_part_number = session.next_part_u32()?;
         let uploaded_bytes = session.uploaded_bytes();
         let active_in_flight = if session.lease_active {
@@ -697,7 +653,7 @@ impl FileTransfers {
                 && next_part_number > total_parts
                 && active_in_flight.is_none(),
             resolved_mime_type: session.resolved_mime_type,
-            computed_sha256: session.computed_sha256,
+            computed_sha256: session.upload.computed_sha256,
             created_at: session.created_at,
             updated_at: session.updated_at,
             expires_at: session.expires_at,
@@ -777,12 +733,7 @@ impl FileTransfers {
                             "Upload completion is already in progress.",
                         ));
                     }
-                    let VerifiedSessionStore {
-                        s3_store,
-                        store_id,
-                        gen_id,
-                        ..
-                    } = self.resolve_verified_session_store(&session, false)?;
+                    let upload = self.resume_session_upload(&session, false)?;
                     sqlx::query("UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = $1")
                         .bind(upload_id.as_uuid())
                         .execute(&mut *tx)
@@ -792,9 +743,7 @@ impl FileTransfers {
                     tx.commit().await.map_err(AppError::from_sqlx)?;
                     CompletePhaseAction::RunS3Complete {
                         session: Box::new(session),
-                        s3_store,
-                        store_id,
-                        gen_id,
+                        upload: Box::new(upload),
                         parts,
                     }
                 }
@@ -810,7 +759,7 @@ impl FileTransfers {
                             "A part upload is currently in flight; wait for it to finish before completing.",
                         ));
                     }
-                    let total_parts = session.total_parts_u32()?;
+                    let total_parts = session.upload.total_parts_u32()?;
                     let next_part = session.next_part_u32()?;
                     if next_part != total_parts + 1 {
                         return Err(UploadError::coded_with_details(
@@ -825,14 +774,9 @@ impl FileTransfers {
                         ));
                     }
 
-                    let VerifiedSessionStore {
-                        s3_store,
-                        store_id,
-                        gen_id,
-                        ..
-                    } = self.resolve_verified_session_store(&session, true)?;
+                    let upload = self.resume_session_upload(&session, true)?;
 
-                    let Some(ref computed_sha) = session.computed_sha256 else {
+                    let Some(ref computed_sha) = session.upload.computed_sha256 else {
                         return Err(AppError::Internal(anyhow::anyhow!(
                             "complete upload missing computed_sha256"
                         ))
@@ -887,9 +831,7 @@ impl FileTransfers {
 
                     CompletePhaseAction::RunS3Complete {
                         session: Box::new(session),
-                        s3_store,
-                        store_id,
-                        gen_id,
+                        upload: Box::new(upload),
                         parts,
                     }
                 }
@@ -900,15 +842,11 @@ impl FileTransfers {
             CompletePhaseAction::RunPublish { session } => session,
             CompletePhaseAction::RunS3Complete {
                 session,
-                s3_store,
-                store_id,
-                gen_id,
+                upload,
                 parts,
             } => {
-                self.advance_completing_to_object_committed(
-                    &session, &s3_store, store_id, gen_id, &parts,
-                )
-                .await?;
+                self.advance_completing_to_object_committed(&session, &upload, &parts)
+                    .await?;
                 session
             }
         };
@@ -921,33 +859,24 @@ impl FileTransfers {
     async fn advance_completing_to_object_committed(
         &self,
         session: &UploadSessionRow,
-        s3_store: &S3EncryptedBlobStore,
-        store_id: StoreId,
-        gen_id: u32,
+        upload: &PartUpload,
         parts: &[CompletedPart],
     ) -> Result<(), UploadError> {
-        let Some(ref s3_upload_id) = session.s3_upload_id else {
-            return Err(AppError::Internal(anyhow::anyhow!(
+        match upload.finish(parts).await {
+            FinishedUpload::NotStarted => Err(AppError::Internal(anyhow::anyhow!(
                 "completing session missing s3_upload_id"
             ))
-            .into());
-        };
-
-        match s3_store
-            .s3_client()
-            .complete_multipart_upload(&session.s3_key, s3_upload_id, parts)
-            .await
-        {
-            Ok(out) => {
+            .into()),
+            FinishedUpload::Stored { etag } => {
                 let res = sqlx::query(
                     "UPDATE mcp.blob_uploads
                      SET status = 'object_committed',
-                         s3_etag = $2,
+                         s3_etag = COALESCE($2, s3_etag),
                          updated_at = now()
                      WHERE id = $1 AND status = 'completing'",
                 )
                 .bind(session.id.as_uuid())
-                .bind(&out.etag)
+                .bind(etag.as_deref())
                 .execute(self.pools.main_pool())
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -956,87 +885,61 @@ impl FileTransfers {
                 }
                 Ok(())
             }
-            Err(s3_err) if s3_err.is_no_such_upload() => {
-                // Confirmed NoSuchUpload: reconcile strictly via authenticated 160B EOF footer!
-                match self
-                    .reconcile_completing_via_footer(session, s3_store, store_id, gen_id)
-                    .await
-                {
-                    FooterReconcileOutcome::Matched { etag } => {
-                        let res = sqlx::query(
-                            "UPDATE mcp.blob_uploads
-                             SET status = 'object_committed',
-                                 s3_etag = COALESCE($2, s3_etag),
-                                 updated_at = now()
-                             WHERE id = $1 AND status = 'completing'",
-                        )
-                        .bind(session.id.as_uuid())
-                        .bind(etag.as_deref())
-                        .execute(self.pools.main_pool())
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-                        if res.rows_affected() == 0 {
-                            return self.verify_concurrent_complete_transition(session.id).await;
-                        }
-                        Ok(())
-                    }
-                    FooterReconcileOutcome::ConfirmedAbsent => {
-                        sqlx::query(
-                            "UPDATE mcp.blob_uploads
-                             SET status = 'abort_requested',
-                                 updated_at = now()
-                             WHERE id = $1 AND status = 'completing'",
-                        )
-                        .bind(session.id.as_uuid())
-                        .execute(self.pools.main_pool())
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-                        Err(UploadError::coded(
-                            UploadErrorCode::UploadAborted,
-                            "Multipart upload no longer exists in object storage.",
-                        ))
-                    }
-                    FooterReconcileOutcome::Quarantine(reason) => {
-                        tracing::error!(
-                            upload_id = %session.id,
-                            blob_id = %session.blob_id,
-                            s3_key = %session.s3_key,
-                            reason = %reason,
-                            "CRITICAL: quarantined completing upload after authenticated EOF footer mismatch; leaving S3 object intact for forensic inspection"
-                        );
-                        if let Err(err) = sqlx::query(
-                            "UPDATE mcp.blob_uploads
-                             SET status = 'aborted',
-                                 encrypted_dek = NULL,
-                                 updated_at = now()
-                             WHERE id = $1 AND status = 'completing'",
-                        )
-                        .bind(session.id.as_uuid())
-                        .execute(self.pools.main_pool())
-                        .await
-                        {
-                            tracing::warn!(upload_id = %session.id, error = %err, "failed to record upload state; sweeper will reconcile");
-                        }
-                        Err(AppError::Internal(anyhow::anyhow!(
-                            "authenticated LCB2 EOF footer verification failed during completion reconciliation"
-                        ))
-                        .into())
-                    }
-                    FooterReconcileOutcome::Transient(reason) => {
-                        tracing::warn!(
-                            upload_id = %session.id,
-                            reason = %reason,
-                            "transient S3 failure during completing footer check; preserving completing status"
-                        );
-                        Err(AppError::ServiceUnavailable(
-                            "Object storage temporarily unavailable during completion verification; please retry."
-                                .to_string(),
-                        )
-                        .into())
-                    }
-                }
+            FinishedUpload::Absent => {
+                sqlx::query(
+                    "UPDATE mcp.blob_uploads
+                     SET status = 'abort_requested',
+                         updated_at = now()
+                     WHERE id = $1 AND status = 'completing'",
+                )
+                .bind(session.id.as_uuid())
+                .execute(self.pools.main_pool())
+                .await
+                .map_err(AppError::from_sqlx)?;
+                Err(UploadError::coded(
+                    UploadErrorCode::UploadAborted,
+                    "Multipart upload no longer exists in object storage.",
+                ))
             }
-            Err(s3_err) if is_definite_complete_rejection(&s3_err) => {
+            FinishedUpload::Damaged(reason) => {
+                tracing::error!(
+                    upload_id = %session.id,
+                    blob_id = %session.upload.blob_id,
+                    s3_key = %session.upload.s3_key,
+                    reason = %reason,
+                    "CRITICAL: quarantined completing upload after authenticated EOF footer mismatch; leaving S3 object intact for forensic inspection"
+                );
+                if let Err(err) = sqlx::query(
+                    "UPDATE mcp.blob_uploads
+                     SET status = 'aborted',
+                         encrypted_dek = NULL,
+                         updated_at = now()
+                     WHERE id = $1 AND status = 'completing'",
+                )
+                .bind(session.id.as_uuid())
+                .execute(self.pools.main_pool())
+                .await
+                {
+                    tracing::warn!(upload_id = %session.id, error = %err, "failed to record upload state; sweeper will reconcile");
+                }
+                Err(AppError::Internal(anyhow::anyhow!(
+                    "authenticated LCB2 EOF footer verification failed during completion reconciliation"
+                ))
+                .into())
+            }
+            FinishedUpload::Unchecked(reason) => {
+                tracing::warn!(
+                    upload_id = %session.id,
+                    reason = %reason,
+                    "transient S3 failure during completing footer check; preserving completing status"
+                );
+                Err(AppError::ServiceUnavailable(
+                    "Object storage temporarily unavailable during completion verification; please retry."
+                        .to_string(),
+                )
+                .into())
+            }
+            FinishedUpload::Rejected(s3_err) => {
                 // Definite S3 4xx rejection (e.g. InvalidPart, EntityTooSmall, InvalidPartOrder;
                 // excluding 404/NoSuchUpload and 429).
                 tracing::warn!(
@@ -1061,7 +964,7 @@ impl FileTransfers {
                     "Object storage rejected multipart completion.",
                 ))
             }
-            Err(s3_err) => {
+            FinishedUpload::Uncertain(s3_err) => {
                 // Uncertain/transient S3 error (Transport body/reset after 200, Protocol, Signing,
                 // 5xx, 429) -> MUST preserve `completing` so retry/sweeper reconciles via footer!
                 tracing::warn!(
@@ -1103,105 +1006,6 @@ impl FileTransfers {
             )
             .into()),
         }
-    }
-
-    async fn reconcile_completing_via_footer(
-        &self,
-        session: &UploadSessionRow,
-        s3_store: &S3EncryptedBlobStore,
-        expected_store_id: StoreId,
-        expected_gen_id: u32,
-    ) -> FooterReconcileOutcome {
-        let Ok(total_size_bytes) = session.total_size_u64() else {
-            return FooterReconcileOutcome::Quarantine("invalid total_size_bytes".to_string());
-        };
-        let blob_id = session.blob_id;
-        let Some(ref expected_sha) = session.computed_sha256 else {
-            return FooterReconcileOutcome::Quarantine("missing computed_sha256".to_string());
-        };
-        let Some(expected_ct_len) = lcb2_ciphertext_len(total_size_bytes) else {
-            return FooterReconcileOutcome::Quarantine("ciphertext length overflow".to_string());
-        };
-
-        let range = format!(
-            "bytes={}-{}",
-            expected_ct_len - LCB2_FOOTER_BYTES,
-            expected_ct_len - 1
-        );
-        let resp = match s3_store
-            .s3_client()
-            .get_object(&session.s3_key, Some(&range), None)
-            .await
-        {
-            Ok(r) => r,
-            Err(S3Error::NotFound { .. }) => return FooterReconcileOutcome::ConfirmedAbsent,
-            Err(S3Error::RangeNotSatisfiable { message, .. }) => {
-                return FooterReconcileOutcome::Quarantine(format!(
-                    "S3 416 Range Not Satisfiable on EOF footer fetch: {message}"
-                ));
-            }
-            Err(err) => return FooterReconcileOutcome::Transient(err.to_string()),
-        };
-
-        let Some(cr) = resp.content_range else {
-            return FooterReconcileOutcome::Quarantine(
-                "missing Content-Range header on EOF footer fetch".to_string(),
-            );
-        };
-        if cr.total != expected_ct_len
-            || cr.start != expected_ct_len - LCB2_FOOTER_BYTES
-            || cr.end_inclusive != expected_ct_len - 1
-        {
-            return FooterReconcileOutcome::Quarantine(format!(
-                "EOF footer Content-Range mismatch: got {cr:?}, expected total {expected_ct_len}"
-            ));
-        }
-        if let Some(cl) = resp.content_length
-            && cl != LCB2_FOOTER_BYTES
-        {
-            return FooterReconcileOutcome::Quarantine(format!(
-                "EOF footer Content-Length {cl} != {LCB2_FOOTER_BYTES}"
-            ));
-        }
-        let etag = resp.etag.clone();
-        let footer_bytes = match resp.into_bytes_bounded(LCB2_FOOTER_BYTES as usize).await {
-            Ok(b) => b,
-            Err(S3Error::Transport(e)) => return FooterReconcileOutcome::Transient(e.to_string()),
-            Err(e) => return FooterReconcileOutcome::Quarantine(e.to_string()),
-        };
-        if footer_bytes.len() != LCB2_FOOTER_BYTES as usize {
-            return FooterReconcileOutcome::Quarantine(format!(
-                "EOF footer truncated ({} bytes)",
-                footer_bytes.len()
-            ));
-        }
-
-        let footer = match open_lcb2_footer(&footer_bytes, s3_store.key_runtime(), blob_id) {
-            Ok(f) => f,
-            Err(e) => return FooterReconcileOutcome::Quarantine(format!("AEAD open failed: {e}")),
-        };
-        if footer.header.store_id != expected_store_id {
-            return FooterReconcileOutcome::Quarantine("footer store_id mismatch".to_string());
-        }
-        if footer.header.gen_id != expected_gen_id {
-            return FooterReconcileOutcome::Quarantine("footer gen_id mismatch".to_string());
-        }
-        if footer.header.blob_id != blob_id {
-            return FooterReconcileOutcome::Quarantine("footer blob_id mismatch".to_string());
-        }
-        if footer.header.plaintext_len != total_size_bytes {
-            return FooterReconcileOutcome::Quarantine(format!(
-                "footer plaintext_len {} != expected {total_size_bytes}",
-                footer.header.plaintext_len
-            ));
-        }
-        if !footer.matches_sha256_hex(expected_sha) {
-            return FooterReconcileOutcome::Quarantine(
-                "footer plaintext_sha256 mismatch against computed_sha256".to_string(),
-            );
-        }
-
-        FooterReconcileOutcome::Matched { etag }
     }
 
     async fn publish_object_committed_session(
@@ -1269,9 +1073,9 @@ impl FileTransfers {
         }
 
         let store_name = session.store_name.clone();
-        let blob_id = session.blob_id;
-        let total_size_bytes = session.total_size_u64()?;
-        let Some(ref computed_sha) = session.computed_sha256 else {
+        let blob_id = session.upload.blob_id;
+        let total_size_bytes = session.upload.total_size_u64()?;
+        let Some(ref computed_sha) = session.upload.computed_sha256 else {
             return Err(AppError::Internal(anyhow::anyhow!(
                 "object_committed session missing computed_sha256"
             ))
@@ -1420,14 +1224,14 @@ impl FileTransfers {
         let version = session.file_id;
         let document_id = session.place.attach_to();
         let (Some(checksum), Some(mime_type)) = (
-            session.computed_sha256.clone(),
+            session.upload.computed_sha256.clone(),
             session.resolved_mime_type.clone(),
         ) else {
             return Err(AppError::Internal(anyhow::anyhow!(
                 "published session without checksum or type"
             )));
         };
-        let size_bytes = session.total_size_u64()?;
+        let size_bytes = session.upload.total_size_u64()?;
         let keys = self.pools.keys().clone();
         self.pools
             .with_user_tx(&self.upload_context(caller), move |tx| {
@@ -1552,11 +1356,7 @@ impl FileTransfers {
                     if let Some(ref registry) = self.registry
                         && let Some(s3_store) = registry.s3_store(&store_name)
                     {
-                        s3_store
-                            .s3_client()
-                            .abort_multipart_upload(&s3_key, uid)
-                            .await
-                            .is_ok()
+                        s3_store.abort_upload(&s3_key, uid).await.is_ok()
                     } else {
                         false
                     }
@@ -1596,16 +1396,4 @@ pub async fn verify_live_write_authz(
     place: &UploadPlace,
 ) -> Result<(), AppError> {
     service.verify_live_write_authz(caller, place).await
-}
-
-pub async fn reconcile_completing_via_footer(
-    service: &FileTransfers,
-    session: &UploadSessionRow,
-    s3_store: &S3EncryptedBlobStore,
-    expected_store_id: StoreId,
-    expected_gen_id: u32,
-) -> FooterReconcileOutcome {
-    service
-        .reconcile_completing_via_footer(session, s3_store, expected_store_id, expected_gen_id)
-        .await
 }

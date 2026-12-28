@@ -1404,7 +1404,56 @@ async fn concurrent_parts(env: &TestServer, fixture: UploadFixture) -> Result<()
     let ooo_json: Value = ooo_resp.json().await?;
     assert_eq!(ooo_json["code"], "OUT_OF_ORDER_PART");
 
-    // 4d. Expired lease during in-flight S3 upload -> 409 LEASE_EXPIRED (zero part 2 row persisted).
+    // 4d. A part that is still arriving renews its lease after 4 MiB.
+    let (body_tx, body_rx) = tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(1);
+    let slow_body =
+        reqwest::Body::wrap_stream(futures_util::stream::unfold(body_rx, |mut rx| async move {
+            rx.recv().await.map(|chunk| (chunk, rx))
+        }));
+    let slow_part = tokio::spawn(
+        env.http
+            .put(format!(
+                "{}/api/content/files/multipart/{up_ls}/parts/2",
+                srv.base_url
+            ))
+            .header(header::COOKIE, &alice_cookie)
+            .header(header::ORIGIN, &srv.base_url)
+            .header("x-csrf-token", &alice_csrf)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(slow_body)
+            .send(),
+    );
+    let part_2 = &payload_lease[PART_PLAINTEXT_BYTES..2 * PART_PLAINTEXT_BYTES];
+    body_tx.send(Ok(part_2[..3 * MIB].to_vec())).await?;
+    wait_for_in_flight_part(&env.ephemeral_admin_pool, up_ls, 2).await?;
+    sqlx::query(
+        "UPDATE mcp.blob_uploads SET in_flight_until = now() + interval '30 seconds' WHERE id = $1",
+    )
+    .bind(up_ls)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    body_tx.send(Ok(part_2[3 * MIB..4 * MIB].to_vec())).await?;
+    let renewed = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT in_flight_until > now() + interval '1 minute' FROM mcp.blob_uploads WHERE id = $1",
+        )
+        .bind(up_ls)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(10), renewed)
+        .await
+        .context("the lease was not renewed")??;
+    // The body ends early, so part 2 can be sent again below.
+    drop(body_tx);
+    let short: Value = slow_part.await??.json().await?;
+    assert_eq!(short["code"], "INVALID_PART_LENGTH");
+
+    // 4e. Expired lease during in-flight S3 upload -> 409 LEASE_EXPIRED (zero part 2 row persisted).
     mock_s3.delay_next_upload_part(Duration::from_millis(600));
     let http_c = env.http.clone();
     let url_p2 = format!(
@@ -1447,7 +1496,7 @@ async fn concurrent_parts(env: &TestServer, fixture: UploadFixture) -> Result<()
     .await?;
     assert_eq!(p2_count, 0);
 
-    // 4e. DELETE during active upload clears lease so late attempt fails fenced commit.
+    // 4f. DELETE during active upload clears lease so late attempt fails fenced commit.
     mock_s3.delay_next_upload_part(Duration::from_millis(600));
     let http_d = env.http.clone();
     let url_p2_d = format!(

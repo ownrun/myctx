@@ -20,9 +20,8 @@ use std::time::Duration;
 pub use capability::{DownloadCap, FileLinks, MintUploadRequest, UploadCap, UploadState};
 pub use error::{UploadError, UploadErrorCode, UploadErrorKind};
 pub use multipart::{
-    MultipartCaller, MultipartFraming, MultipartInitInput, MultipartInitResponse,
-    MultipartPartResponse, MultipartStatusResponse, MultipartSweepStats, UploadCompletion,
-    compute_multipart_framing,
+    MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,
+    MultipartStatusResponse, MultipartSweepStats, UploadCompletion,
 };
 use myctx_blobs::StoreRegistry;
 use myctx_config::Config;

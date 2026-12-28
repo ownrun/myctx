@@ -163,7 +163,12 @@ impl S3EncryptedBlobStore {
         &self.store_config
     }
 
-    pub fn s3_client(&self) -> &S3Client {
+    #[cfg(test)]
+    pub(crate) fn set_recipient_policy(&mut self, policy: myctx_config::RecipientPolicy) {
+        self.store_config.encryption.recipient_policy = policy;
+    }
+
+    pub(crate) fn s3_client(&self) -> &S3Client {
         &self.client
     }
 
