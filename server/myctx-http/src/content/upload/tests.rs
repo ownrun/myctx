@@ -944,6 +944,7 @@ async fn single_shot_error_payload_contracts() -> anyhow::Result<()> {
 #[tokio::test]
 async fn single_shot_upload_timeout_returns_console_json_error_envelope() -> anyhow::Result<()> {
     use axum::body::{Body, to_bytes};
+    use axum::routing::post;
     use axum::{Router, middleware};
     use tower::ServiceExt as _;
 

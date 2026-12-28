@@ -2,7 +2,8 @@
 //!
 //! Never knows: How either of them works.
 //!
-//! Portable JSON wire contracts shared between the `myctx` HTTP server and web clients.
+//! Portable JSON wire contracts shared between the `myctx` HTTP server and web clients. [`endpoints`] lists
+//! every endpoint with its method, path and types.
 //!
 //! Keep this crate free of server (`axum`, `sqlx`, `tokio`) and browser (`leptos`, `web-sys`)
 //! frameworks so both native and `wasm32-unknown-unknown` builds can import it directly.
@@ -11,6 +12,9 @@ pub mod agents;
 pub mod auth;
 pub mod circles;
 pub mod content;
+pub mod endpoint;
+pub mod endpoints;
+mod query;
 pub mod sources;
 #[cfg(test)]
 mod tests;
@@ -21,6 +25,7 @@ use std::str::FromStr;
 pub use jiff::Timestamp;
 pub use jiff::civil::Date;
 use myctx_types::{AclRole, CircleAccess, CircleName, Username};
+pub use query::QueryValues;
 use serde::{Deserialize, Deserializer, Serialize};
 
 pub(crate) fn deserialize_opt_blank_as_none<'de, D, T>(

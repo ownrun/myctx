@@ -55,13 +55,7 @@ async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
     }
 
     // 2. Enabled sources, unauthenticated -> fail-fast 401 before body parsing
-    state.sources = Some(myctx_sources::SourcesHandle {
-        sync: Arc::new(SourceSyncEngine::new(
-            state.config.clone(),
-            state.pools.clone(),
-            state.blobs.clone(),
-        )),
-    });
+    state.sources = Some(sources_handle(&state));
     let enabled_app = router(Arc::new(state));
     for path in &paths {
         let resp = enabled_app
@@ -78,6 +72,72 @@ async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
             resp.status(),
             StatusCode::UNAUTHORIZED,
             "unauthenticated request must return 401 for {path}"
+        );
+    }
+    Ok(())
+}
+
+fn sources_handle(state: &ConsoleState) -> myctx_sources::SourcesHandle {
+    myctx_sources::SourcesHandle {
+        sync: Arc::new(SourceSyncEngine::new(
+            state.config.clone(),
+            state.pools.clone(),
+            state.blobs.clone(),
+        )),
+    }
+}
+
+/// `401` shows that the endpoint needs a session. The matched path shows that it is not another one with a value in
+/// its path, and the fallback that it is not another method of this path.
+#[tokio::test]
+async fn serves_every_endpoint_of_the_console_only_with_a_session() -> anyhow::Result<()> {
+    use axum::body::Body;
+    use axum::extract::MatchedPath;
+    use axum::http::{Method, Request};
+    use axum::middleware::{Next, from_fn};
+    use myctx_wire::{endpoint, endpoints};
+    use tower::ServiceExt as _;
+
+    let mut state = test_state(test_config()?)?;
+    state.sources = Some(sources_handle(&state));
+    let app = router(Arc::new(state))
+        .method_not_allowed_fallback(|| async { StatusCode::METHOD_NOT_ALLOWED })
+        .layer(from_fn(|request: Request<Body>, next: Next| async move {
+            let matched = request.extensions().get::<MatchedPath>().cloned();
+            let mut response = next.run(request).await;
+            response.extensions_mut().insert(matched);
+            response
+        }));
+    let without_session = [
+        endpoints::GET_ME.address(),
+        endpoints::LIST_AUTH_PROVIDERS.address(),
+        endpoints::LOG_OUT.address(),
+    ];
+    for address in endpoints::ALL {
+        let method = match address.method {
+            endpoint::Method::Get => Method::GET,
+            endpoint::Method::Post => Method::POST,
+            endpoint::Method::Put => Method::PUT,
+            endpoint::Method::Patch => Method::PATCH,
+            endpoint::Method::Delete => Method::DELETE,
+        };
+        let request = Request::builder()
+            .method(method)
+            .uri(address.path.replace(['{', '}'], ""))
+            .header(header::ORIGIN, "https://ctx.example.com")
+            .body(Body::empty())?;
+        let expected = if without_session.contains(address) {
+            StatusCode::OK
+        } else {
+            StatusCode::UNAUTHORIZED
+        };
+        let response = app.clone().oneshot(request).await?;
+        assert_eq!(response.status(), expected, "{address:?}");
+        let matched = response.extensions().get::<Option<MatchedPath>>();
+        assert_eq!(
+            matched.and_then(Option::as_ref).map(MatchedPath::as_str),
+            Some(address.path),
+            "{address:?}"
         );
     }
     Ok(())

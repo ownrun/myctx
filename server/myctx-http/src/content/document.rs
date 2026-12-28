@@ -4,8 +4,8 @@ use axum::Json;
 use axum::extract::DefaultBodyLimit;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
+use axum::handler::Handler as _;
 use axum::http::StatusCode;
-use axum::routing::get;
 use jiff::Timestamp;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_store::documents::save::{RecordPatch, patch_record_in_tx};
@@ -14,6 +14,7 @@ use myctx_store::documents::{
 };
 use myctx_store::{MemberOrder, VersionedMutationError, compute_body_pagination};
 use myctx_types::{AuditReason, DocumentBody, RecordPrefix, RecordTitle, RecordUuid, Tag};
+use myctx_wire::endpoints;
 use serde::{Deserialize, Deserializer};
 
 use super::dto::{
@@ -24,18 +25,19 @@ use super::parsing::parse_detail_params;
 use super::{file_view, record_ref};
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
+use crate::http::EndpointRouter as _;
 use crate::http::{
     ApiErr, ApiResult, api_error, api_error_with_code, api_json, parse_document_id, parse_query,
 };
 use crate::session::Session;
 
 pub fn router(body_limit: usize) -> ConsoleRouter {
-    ConsoleRouter::new().route(
-        "/api/content/records/{id}",
-        get(get_api_content_document)
-            .patch(patch_api_content_document)
-            .layer(DefaultBodyLimit::max(body_limit)),
-    )
+    ConsoleRouter::new()
+        .on(endpoints::GET_RECORD, get_api_content_document)
+        .on(
+            endpoints::UPDATE_RECORD,
+            patch_api_content_document.layer(DefaultBodyLimit::max(body_limit)),
+        )
 }
 
 fn detail_params(

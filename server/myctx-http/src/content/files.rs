@@ -5,7 +5,6 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
 use myctx_core::error::AppError;
 use myctx_files::download::find_contents;
 use myctx_files::security::{is_inline_preview_allowed, sniff_mime};
@@ -14,6 +13,7 @@ use myctx_store::approvals::log_opened;
 use myctx_store::files::{FileContents, FileRow, load_file};
 use myctx_types::{RecordOrVersionUuid, Sha256Hex};
 use myctx_wire::auth::ConsoleFlashError;
+use myctx_wire::endpoints;
 
 use super::dto::{ContentFileTextResponse, FileDownloadQuery};
 use super::parsing::{is_text_preview_allowed, parse_file_id};
@@ -23,6 +23,7 @@ use crate::files::download::ManagedBlob;
 use crate::files::headers::build_content_disposition;
 use crate::files::links::html_error_page;
 use crate::http::ConsoleRouter;
+use crate::http::EndpointRouter as _;
 use crate::http::{
     ApiErr, ApiResult, api_error, api_json, parse_query, redirect_found, redirect_with_err,
 };
@@ -31,13 +32,10 @@ use crate::session::Session;
 pub fn router() -> ConsoleRouter {
     let downloads = crate::http::browser_headers(
         ConsoleRouter::new()
-            .route("/api/content/files/{id}", get(get_api_content_file))
+            .on(endpoints::DOWNLOAD_FILE, get_api_content_file)
             .route_layer(crate::http::same_origin()),
     );
-    downloads.route(
-        "/api/content/files/{id}/text",
-        get(get_api_content_file_text),
-    )
+    downloads.on(endpoints::GET_FILE_TEXT, get_api_content_file_text)
 }
 
 const MAX_TEXT_PREVIEW_BYTES: usize = 64 * 1024;
@@ -198,7 +196,13 @@ pub(super) async fn open_file(
         })
         .await;
     match found {
-        Ok(Some(_)) => redirect_found(&format!("/api/content/files/{file_id}?inline=1")),
+        Ok(Some(_)) => {
+            let query = FileDownloadQuery {
+                version: None,
+                inline: Some(true),
+            };
+            redirect_found(&endpoints::DOWNLOAD_FILE.url(&file_id, &query))
+        }
         Ok(None) | Err(AppError::Tool { .. }) => unavailable(),
         Err(err) => ApiErr::from(err).into_response(),
     }

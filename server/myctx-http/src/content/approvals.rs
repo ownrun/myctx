@@ -5,7 +5,6 @@ use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::routing::{delete, get};
 use myctx_oauth::WebSessionUser;
 use myctx_store::approvals::{self, Decided};
 use myctx_store::requests;
@@ -13,12 +12,14 @@ use myctx_types::{QuestionUuid, RecordUuid};
 use myctx_wire::agents::{
     AgentApprovalsQuery, AnswerQuestionRequest, AnswerQuestionResponse, EndedApprovalsResponse,
 };
+use myctx_wire::endpoints;
 
 use super::agents::parse_agent_id;
 use super::dto::{
     approvals_view, open_question_view, question_view, record_agent_view, request_view,
 };
 use crate::ConsoleState;
+use crate::http::EndpointRouter as _;
 use crate::http::{
     ApiErr, ApiResult, ConsoleRouter, api_error, no_cache_json, parse_document_id, parse_json,
     parse_query, parse_uuid,
@@ -27,21 +28,14 @@ use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
-        .route("/api/questions", get(get_open_questions))
-        .route("/api/questions/{id}", get(get_question).post(post_answer))
-        .route(
-            "/api/agents/{agent}/approvals",
-            get(get_approvals).delete(end_all_approvals),
-        )
-        .route(
-            "/api/agents/{agent}/approvals/{record}",
-            delete(end_one_approval),
-        )
-        .route(
-            "/api/agents/{agent}/denials/{record}",
-            delete(let_ask_again),
-        )
-        .route("/api/content/records/{id}/agents", get(get_record_agents))
+        .on(endpoints::LIST_QUESTIONS, get_open_questions)
+        .on(endpoints::GET_QUESTION, get_question)
+        .on(endpoints::ANSWER_QUESTION, post_answer)
+        .on(endpoints::LIST_AGENT_APPROVALS, get_approvals)
+        .on(endpoints::END_ALL_APPROVALS, end_all_approvals)
+        .on(endpoints::END_APPROVAL, end_one_approval)
+        .on(endpoints::END_DENIAL, let_ask_again)
+        .on(endpoints::LIST_RECORD_AGENTS, get_record_agents)
 }
 
 fn no_question() -> ApiErr {
