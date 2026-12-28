@@ -130,7 +130,7 @@ GRANT EXECUTE ON FUNCTION context.search_vector(text, text[], text) TO myctx_use
 -- A document body is supplied by the caller under document RLS. Stop at
 -- the first language with a highlight and evaluate ts_headline only once
 -- per language. Keep the original fallback and whitespace handling.
--- The characters 2 and 3 enclose each match (MATCH_START and MATCH_END in Rust). Text does not contain them, but it
+-- The characters 2 and 3 enclose each match (split_matches in myctx-store reads them). Text does not contain them, but it
 -- does contain ** for bold.
 CREATE FUNCTION context.search_headline(body text, terms tsquery, languages regconfig[]) RETURNS text
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$

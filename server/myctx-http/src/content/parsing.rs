@@ -2,9 +2,7 @@ use std::collections::HashSet;
 
 use myctx_files::security::is_inline_preview_allowed;
 use myctx_store::documents::catalog::{ListingParams, OriginFilter};
-use myctx_store::documents::{
-    DocumentSortOrder as SortOrder, MATCH_END, MATCH_START, MAX_EXPIRING_FILTER_DAYS,
-};
+use myctx_store::documents::{DocumentSortOrder as SortOrder, MAX_EXPIRING_FILTER_DAYS};
 use myctx_types::{
     MAX_QUERY_CHARS, PreviewKind, RecordKind, RecordOrVersionUuid, RecordPrefix, SourcePrefix, Tag,
 };
@@ -288,37 +286,16 @@ pub fn classify_preview_kind(downloadable: bool, mime_type: &str) -> Option<Prev
     None
 }
 
-/// Split a search snippet into its matches and the text around them, without Markdown bold (never emitting raw HTML).
-pub fn parse_search_snippet(raw: &str) -> (String, Vec<SnippetSegment>) {
-    fn push_seg(segments: &mut Vec<SnippetSegment>, text: &str, highlight: bool) {
-        if text.is_empty() {
-            return;
-        }
-        if let Some(last) = segments.last_mut()
-            && last.highlight == highlight
-        {
-            last.text.push_str(text);
-            return;
-        }
-        segments.push(SnippetSegment {
-            text: text.to_string(),
-            highlight,
-        });
-    }
-
-    let mut segments = Vec::new();
-    let text = raw.replace("**", "");
-    let mut parts = text.split(MATCH_START);
-    push_seg(&mut segments, parts.next().unwrap_or_default(), false);
-    parts.for_each(|part| {
-        // A snippet can be cut off inside a match, which then does not highlight.
-        let (matched, rest) = part.split_once(MATCH_END).unwrap_or(("", part));
-        push_seg(&mut segments, matched, true);
-        push_seg(&mut segments, rest, false);
-    });
-
-    let plain: String = segments.iter().map(|s| s.text.as_str()).collect();
-    (plain, segments)
+/// The console shows previews without Markdown bold.
+pub fn strip_bold(segments: Vec<SnippetSegment>) -> Vec<SnippetSegment> {
+    segments
+        .into_iter()
+        .map(|segment| SnippetSegment {
+            text: segment.text.replace("**", ""),
+            ..segment
+        })
+        .filter(|segment| !segment.text.is_empty())
+        .collect()
 }
 
 /// Strip Markdown table pipe/divider noise and heading `#` markers from browse/expiring

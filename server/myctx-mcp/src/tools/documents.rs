@@ -12,13 +12,12 @@ use myctx_store::documents::catalog::{
 use myctx_store::documents::links::DocumentLinkDetailRow;
 use myctx_store::documents::{
     self as documents_domain, DocumentLookup, DocumentSortOrder, ExpiringDocumentsQuery,
-    ExpiringSearchFilter, GetDocumentParams, MATCH_END, MATCH_START, MAX_EXPIRING_FILTER_DAYS,
-    SearchDocumentsQuery,
+    ExpiringSearchFilter, GetDocumentParams, MAX_EXPIRING_FILTER_DAYS, SearchDocumentsQuery,
 };
 use myctx_store::{MemberOrder, load_my_circles, load_my_levels, load_whoami};
 use myctx_types::{
     AuthScope, ExternalKey, MAX_QUERY_CHARS, RecordKind, RecordOrVersionUuid, RecordPrefix,
-    SourceUuid, SpaceName, Tag,
+    SnippetSegment, SourceUuid, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
@@ -231,6 +230,15 @@ pub async fn orient(
 // 2. search_documents
 // ============================================================================
 
+/// Assistants read Markdown, so a match is bold.
+fn mark_match(segment: &SnippetSegment) -> String {
+    if segment.highlight {
+        format!("**{}**", segment.text)
+    } else {
+        segment.text.clone()
+    }
+}
+
 pub async fn search_documents(
     deps: &ToolDeps,
     auth: &AuthUser,
@@ -363,7 +371,7 @@ pub async fn search_documents(
                 snippet: r
                     .snippet
                     .filter(|_| !expiring_only)
-                    .map(|text| text.replace([MATCH_START, MATCH_END], "**")),
+                    .map(|segments| segments.iter().map(mark_match).collect()),
                 tags: r.tags,
                 external_key: if expiring_only { None } else { r.external_key },
                 starts_on: r.starts_on,

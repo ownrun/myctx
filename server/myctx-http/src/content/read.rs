@@ -17,14 +17,14 @@ use myctx_types::{AclRole, SpaceName};
 use super::dto::{
     ContentDocumentSummary, ContentDocumentsResponse, ContentVersionDetailResponse, FileListEntry,
     FilesQuery, FilesResponse, OverviewQuery, PrefixesQuery, PrefixesResponse, RecordReadView,
-    VersionDetailQuery, history_view, overview_view, prefix_summary, read_view, relations_view,
-    tag_summary, version_contents,
+    SnippetSegment, VersionDetailQuery, history_view, overview_view, prefix_summary, read_view,
+    relations_view, tag_summary, version_contents,
 };
 use super::mutations::parse_version;
 use super::parsing::{
     DEFAULT_PAGE_SIZE, MAX_DOCUMENTS_OFFSET, RawDocumentsQuery, clean_browse_snippet,
-    parse_documents_params, parse_search_params, parse_search_snippet, parse_tags_filter,
-    parse_version_detail_params,
+    parse_documents_params, parse_search_params, parse_tags_filter, parse_version_detail_params,
+    strip_bold,
 };
 use super::{file_view, record_ref};
 use crate::ConsoleState;
@@ -104,17 +104,22 @@ async fn get_prefixes(
     ))
 }
 
+fn plain_text(segments: &[SnippetSegment]) -> String {
+    segments.iter().map(|s| s.text.as_str()).collect()
+}
+
 pub(super) fn document_list_row_to_summary(
     row: DocumentListRow,
     is_search: bool,
     file_count: i64,
 ) -> ContentDocumentSummary {
-    let raw_snippet = row.snippet.as_deref().unwrap_or_default();
+    let segments = row.snippet.unwrap_or_default();
     let (snippet, snippet_segments) = if is_search {
-        let (plain, segments) = parse_search_snippet(raw_snippet);
+        let segments = strip_bold(segments);
+        let plain = plain_text(&segments);
         (plain, (!segments.is_empty()).then_some(segments))
     } else {
-        (clean_browse_snippet(raw_snippet), None)
+        (clean_browse_snippet(&plain_text(&segments)), None)
     };
     ContentDocumentSummary {
         id: row.id,
