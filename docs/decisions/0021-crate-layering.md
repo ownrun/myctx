@@ -1,117 +1,210 @@
-# Make the server one crate, with modules by topic
+# Give each crate one question and one promise
 
 **Proposed.**
 
-## 1. Context
+## 1. Goal
 
-The server is one program with one database. Its code is split into many crates, and
-most of these borders are artificial:
+People and coding agents change this code together. The structure has to help both, for
+years. We judge it only by this:
 
-- **Nobody uses the parts alone.** The program and the API tests always need
-  all of `myctx-store`, `myctx-files`, `myctx-oauth`, `myctx-sources`, `myctx-http` and
-  `myctx-mcp`.
-- **They cut through the topics.** If we group the server code only by what uses what, we
-  get groups such as sources, files, sign-in and records. Each one is spread over a
-  service, `myctx-http`, `myctx-mcp` and `myctx-wire`. A typical change touches three
-  crates.
-- **They do not protect what matters.** The services share almost no Rust code, but they
-  share the database. `myctx-files` and `myctx-sources` add records with their own SQL,
-  and no crate border can see that.
-- **They hide unused code.** Everything that another crate needs is `pub`, so the
-  compiler cannot say what nobody uses. For the same reason we merged the crates of
-  the console in [#185](https://github.com/ownrun/myctx/pull/185).
-- **Names mislead.** Since [decision 0019](0019-standalone-files.md) a file is a record,
-  and `myctx-store` owns it. `myctx-files` only moves the bytes.
+1. **Find it.** For each change there is one obvious place.
+2. **Stay inside.** Who works in a crate can only reach what it needs. The compiler says
+   no to everything else.
+3. **Check it.** A person can read one crate and know what it can and cannot do.
+4. **See it.** A change of the structure is visible in the diff.
+
+The amount of work, build times and the number of crates do not decide.
+
+Today this is hard. `myctx-store` answers three questions. The commands that bypass
+all access rules are spread over `myctx` and `myctx-files`. The settings with all secrets
+reach `myctx-http` and `myctx-mcp`, and both can use the database key. The name of a topic
+changes from layer to layer.
 
 ## 2. Decision
 
-### 2.1 A crate needs a user of its own
+### 2.1 Seven layers
 
-**A part is a crate only for one of these reasons.** Everything else is a module. Size,
-build time, a layer or a feature are no reasons.
+```mermaid
+flowchart TB
+    accTitle: Layers of the crates
+    accDescr: Seven layers. The myctx program starts either the server or the owner commands. The server and the owner commands are separate. The server uses HTTP and MCP, which use the six services. The services use the database layer. Engines know neither the database nor the settings. Shared values are at the bottom. The web console only uses the shared layer.
 
-1. Something uses it without the rest.
-2. It must stay usable outside of myctx.
-3. It reads text from strangers, and needs neither the network nor the database for that.
+    subgraph P6["6 Program"]
+        CLI["myctx"]
+    end
+    subgraph P5["5 Assembly: settings and secrets"]
+        SRV["myctx-server"]
+        ADM["myctx-admin<br>bypasses access rules"]
+        CFG["myctx-config"]
+    end
+    subgraph P4["4 Surfaces"]
+        HTTP["myctx-http"]
+        MCP["myctx-mcp"]
+    end
+    subgraph P3["3 Services"]
+        SRC["myctx-sources"] --> CON["myctx-contents"] --> REC["myctx-records"] --> ACC["myctx-access"]
+        SEA["myctx-search"] --> REC
+        AUTH["myctx-auth"] --> ACC
+    end
+    subgraph P2["2 Database"]
+        DB["myctx-db"]
+        SCH["myctx-schema"]
+    end
+    subgraph P1["1 Engines: no database, no settings"]
+        CNN["myctx-connectors"] --> EML["myctx-email"]
+        BLOBS["myctx-blobs"] --> AGE["myctx-age"]
+        KEYS["myctx-keys"] --> AGE
+    end
+    subgraph P0["0 Shared with the browser"]
+        API["myctx-console-api"] --> TYPES["myctx-types"]
+        MD["myctx-markdown"]
+    end
+    WEB["myctx-web<br>in the browser"]
 
-| Crate | What it has | Who uses it without the server |
+    CLI --> SRV & ADM
+    SRV --> P4
+    SRV & ADM --> CFG
+    P4 --> P3
+    P3 --> DB
+    P3 --> P1
+    ADM --> SCH
+    P2 --> KEYS
+    P1 --> TYPES
+    WEB --> P0
+
+    classDef program fill:#f3f4f6,stroke:#4b5563,color:#111827
+    classDef assembly fill:#ffedd5,stroke:#c2410c,color:#111827
+    classDef danger fill:#fee2e2,stroke:#b91c1c,color:#111827
+    classDef surface fill:#fef3c7,stroke:#b45309,color:#111827
+    classDef service fill:#ede9fe,stroke:#6d28d9,color:#111827
+    classDef database fill:#dbeafe,stroke:#1d4ed8,color:#111827
+    classDef engine fill:#e0f2fe,stroke:#0369a1,color:#111827
+    classDef shared fill:#dcfce7,stroke:#15803d,color:#111827
+    class CLI program
+    class SRV,CFG assembly
+    class ADM danger
+    class HTTP,MCP,WEB surface
+    class SRC,CON,REC,ACC,SEA,AUTH service
+    class DB,SCH database
+    class CNN,EML,BLOBS,AGE,KEYS engine
+    class API,TYPES,MD shared
+```
+
+A crate may only use layers below its own. In the same layer it may only follow the arrows, also over
+several steps. The arrows between layers show the main path.
+
+### 2.2 One question for each crate
+
+| Crate | Its question | Never knows | From today |
+| --- | --- | --- | --- |
+| `myctx-auth` | Who is calling? | Records | `myctx-oauth` |
+| `myctx-access` | Who may see and change what? | What a record says | Circles, sharing, approvals and assistants in `myctx-store` |
+| `myctx-records` | What is there? | Stored bytes, other systems | The rest of `myctx-store` |
+| `myctx-contents` | Where are the bytes? | Who may see them. It asks | `myctx-files` |
+| `myctx-search` | How do I find it? | How it is changed | Search and embeddings in `myctx-store` |
+| `myctx-sources` | What comes from other systems? | Protocols | `myctx-sources` |
+| `myctx-http` | What can a browser do? | SQL, keys, secrets | `myctx-http` |
+| `myctx-mcp` | What can an assistant do? | SQL, keys, secrets | `myctx-mcp` |
+| `myctx-server` | What runs, and with which settings? | Owner rights | `build_app` and the jobs in `myctx` |
+| `myctx-admin` | What can the owner of the server do? | The server | Owner commands in `myctx`, cleaning and moving in `myctx-files` |
+| `myctx-config` | What is set, and is it valid? | What it is used for | `myctx-config` |
+| `myctx-db` | With whose rights does this run? | Any topic | `myctx-core` |
+| `myctx-schema` | What does the database look like? | Services | `myctx-database` |
+| `myctx-connectors` | How do I talk to another system? | Our database, records, settings | Clients in `myctx-sources` |
+| `myctx-email` | What does this email say? | Network, database | Parser in `myctx-sources` |
+| `myctx-blobs` | How are bytes kept safely? | Whose bytes they are | `myctx-blobs`, and the store keys in `myctx` |
+| `myctx-keys` | How is a text or login encrypted? | Where it is saved | `myctx-keys` |
+| `myctx-age` | Is this a valid key? | What it opens | Key types in `myctx-blobs` and `myctx-types` |
+| `myctx-types` | Which values are allowed? | Everything else | `myctx-types` |
+| `myctx-console-api` | What do console and server say to each other? | How either works | `myctx-wire` |
+| `myctx-markdown` | How does Markdown look? | The browser | `myctx-text` |
+| `myctx-web` | What does a person see? | The server | `myctx-web` |
+
+`myctx` itself only reads the command line and starts one of the two programs.
+
+### 2.3 What a person can check
+
+Each promise needs only the crates in the last column, not the whole code.
+
+| Promise | Why it holds | Read |
 | --- | --- | --- |
-| `myctx` | The server and the owner commands. New: `myctx-store`, `myctx-files`, `myctx-oauth`, `myctx-sources`, `myctx-http` and `myctx-mcp` | |
-| `myctx-database` | The SQL files, migrations, connections, and the encryption of texts and logins. New: `myctx-core` and `myctx-keys` | The database tests |
-| `myctx-blobs` | Encrypted bytes on a disk or in S3. New: creating, rotating and recovering the keys of a store | Nobody yet. It must stay usable without myctx |
-| `myctx-email` | New: reads the raw bytes of an email | Only the server, but it reads text from strangers |
-| `myctx-config` | Settings and key files | `myctx-blobs` and `myctx-database` |
-| `myctx-types` | Names, IDs and other values with a rule | All others |
-| `myctx-wire` | What the console and the server say to each other | The console |
-| `myctx-web` | The console | It runs in the browser |
-| `myctx-text` | Markdown and differences | Only the console, but it reads text from strangers and must not need a browser |
+| The server never uses owner rights | They exist only in `myctx-admin`, and `myctx-server` cannot use that crate | `myctx-admin`, `myctx-db` |
+| All rules about who may see what are in one place | One service, and the SQL files of its topics | `myctx-access`, `database/sql/rules/` |
+| An assistant can do only what its tools allow | Every tool is in one crate without SQL | `myctx-mcp` |
+| A web request cannot use a key | Only services get the opened keys | `myctx-keys`, `myctx-db` |
+| A connector cannot read our records | It has no way to the database | `myctx-connectors` |
+| Reading a strange email cannot load anything from the network | The parser has neither network nor database | `myctx-email` |
+| Secrets stay at the top | Each crate gets only its own options | `myctx-config`, `myctx-server` |
 
-**`myctx-email` only reads.** It returns the sender, date, subject, text and attachments.
-Tags, keys and the text of the new document stay in `sources`, because they depend on the
-connection.
+The compiler cannot stop a crate from using the network or files through the standard library.
+Clippy forbids that in the crates that promise it.
 
-**The keys of a store belong to the store.** Today the code is in the commands of `myctx`,
-although it needs nothing else from the server. The commands keep the output and the
-backup list, which needs all settings.
+PostgreSQL stays the security boundary ([decision 0011](0011-database-boundary.md)). These
+borders make mistakes hard to write and easy to see.
 
-These parts look separate but stay modules:
+### 2.4 The type says whose rights apply
 
-| Part | Why |
-| --- | --- |
-| Clients for IMAP and Paperless | They need our settings, logins and errors. Only `sources` uses them |
-| Client for sign-in (OIDC) | It also finds and creates people |
-| Client for embeddings | Small, and only the search uses it |
-| Safe work with folders, and the S3 client | Only `myctx-blobs` needs most of it |
-| Types of the MCP tools | They are built from the results of `records` |
-| Logic of the console pages | It uses the API and the dialogs of the console |
+There is no plain database transaction in the services. Each function shows in its
+signature with whose rights it runs:
 
-### 2.2 The server has one module per topic
-
-| Module | Question | Owns |
+| Type | Rights | Who can create it |
 | --- | --- | --- |
-| `auth` | **Who is calling?** | People, sign-in, sessions, invites |
-| `records` | **What is there, and who may see it?** | Documents and files with their versions, links, circles, sharing, search, trash, and everything a person sets for an assistant |
-| `contents` | **Where are the bytes?** | Uploads, downloads, stored contents, the text inside a file, cleaning up |
-| `sources` | **What comes from other systems?** | Connections, their logins, live lists, import and sync |
+| `UserTx` | One person or assistant. The access rules apply | Services |
+| `SystemTx` | The server without a person. The database allows it only sign-in, links, uploads and the queues of background work | Services |
+| `OwnerTx` | The owner. The access rules do not apply | Only `myctx-admin` |
 
-Each topic keeps its work, its HTTP handlers and its MCP tools in one place, for example
-`sources/http.rs` and `sources/tools.rs`. The parts that all topics share have modules of
-their own: `http` for sessions, headers, the router and error pages, `mcp` for the
-protocol, and `commands` for the owner.
+- **A surface opens no transaction.** What must happen together is one function of one
+  service. A request may call several services one after the other.
+- **Another service takes part with a borrowed `UserTx`.** For example, `myctx-contents`
+  stores an upload, and `myctx-records` adds the version in the same transaction.
+- **Nobody waits for a network while holding one**
+  ([decision 0018](0018-locking.md#22-slow-work)).
 
-A change to email sources is then a change in `sources`, and not in four crates.
+### 2.5 One name for a topic, everywhere
 
-### 2.3 Where does it go?
+A feature still goes through several layers. So each topic has the same name in all of them,
+and nobody has to search:
 
-| Change | Module |
-| --- | --- |
-| Rename a file, go back to an earlier version | `records`. No bytes move |
-| Upload a new version of a file | `contents` stores the bytes, then `records` adds the version |
-| Read the text of a PDF for search | `contents`. The search itself is in `records` |
-| Name an assistant, or limit it to three documents | `records` |
-| Connect a calendar, with its page and its tools | `sources` |
-| Merge two people | `commands` |
+| Topic | SQL files | Modules in `myctx-http`, `myctx-mcp` and the console |
+| --- | --- | --- |
+| `auth` | `02_users` | `auth` |
+| `access` | `01_access`, `03_circles`, `05_sharing`, `09_agents`, `10_approvals` | `access` |
+| `records` | `04_records`, `06_links`, `07_history`, `13_quotas`, `16_trash` | `records` |
+| `contents` | `08_files`, `15_transfers` | `contents` |
+| `search` | `11_search`, `12_embeddings` | `search` |
+| `sources` | `14_sources` | `sources` |
 
-### 2.4 Rules that CI checks
+**Each topic has one owner.** Only that service changes its tables or calls its functions
+that change something. Everyone may read. Only `myctx-admin` may change all of them, because
+its commands work across topics. It also owns `17_keys`.
 
-One crate makes it easier to reach into another part. So a small test in CI replaces the
-borders that we lose. It checks the paths in the code and the SQL:
+Two files mix topics. Versions of a file move from `08_files` to `records`, and drafts for a
+new connection from `15_transfers` to `sources`.
 
-1. **Order of topics.** `sources` may use `contents` and `records`. `contents` may use
-   `records`. `records` and `auth` use no other topic, except in their handlers and tools.
-2. **One owner per SQL topic.** The files in [`rules/`](../../database/sql/rules/) split
-   the database into topics ([decision 0013](0013-sql-layout.md)). Only the module that
-   owns one changes its tables. Everyone may read. Today's exceptions are in a list that
-   gets shorter. Triggers, migrations, tests and owner commands are exempt.
-3. **HTTP and MCP stay outside.** Only handlers and `http` use `axum`. Only tools and
-   `mcp` use `rmcp`. Neither has SQL or opens a transaction. What must happen together
-   is one function of a topic.
+### 2.6 The plan is a file that CI checks
 
-These rules keep the code in order. The security boundary stays in the database
-([decision 0011](0011-database-boundary.md)). The crates `myctx-blobs` and `myctx-config`
-still cannot reach it.
+`crates.toml` lists for each crate its layer, its question, the crates it may use and its SQL
+topics. A test compares it with `cargo metadata` and with the SQL in the code.
 
-### 2.5 The text belongs to the person
+- **A new dependency or a new owner changes this file.** So a person sees in the diff that
+  the structure changes, and not only the code.
+- **Each `lib.rs` starts with the question of the crate and what it never knows.** The test
+  compares it with `crates.toml`. An agent that opens a crate reads its limits first.
+- **[`AGENTS.md`](../../AGENTS.md#layout) links to it** instead of repeating the list.
+- **`deny.toml` keeps its lists** for crates from others, such as `sqlx` and `axum`.
+
+### 2.7 Settings, errors and tests
+
+- **Only `myctx-server` and `myctx-admin` read the settings.** They give each crate a small
+  options type of its own. A service never sees the secrets of another one.
+- **Engines have their own errors. Services share one type** that says what happened, with a
+  code. Only `myctx-http` and `myctx-mcp` decide how to answer.
+- **Each layer has its own tests**, which do not build the layers above. The database tests
+  need only `myctx-schema`. The tests of the console with a fake server become
+  `myctx-web-tests` and need no server. Helpers move to `*-test-support` crates, so no crate
+  has a `test-util` feature.
+
+### 2.8 The text belongs to the person
 
 **myctx never keeps its own data in the text of a document.** The import of email does so
 today: the console reads sender and date from the text, and the import reads the line
@@ -120,74 +213,70 @@ today: the console reads sender and date from the text, and the import reads the
 has to know the saved messages of every imported thread, also if nobody follows it.
 Documents from before are converted once.
 
-## 3. What we measured
+## 3. Where does it go?
 
-On 2026-12-28 we compared several splits with an index of all references and with the
-past commits:
+| Change | Crate |
+| --- | --- |
+| Rename a file, go back to an earlier version | `myctx-records`. No bytes move |
+| Upload a new version | `myctx-contents` stores the bytes, `myctx-records` adds the version |
+| Limit an assistant to three documents | `myctx-access` |
+| Read the text of a PDF for search | `myctx-contents` reads it, `myctx-search` finds it |
+| Connect a calendar | The protocol in `myctx-connectors`, the rest in `myctx-sources` |
+| Merge two people, clean up old files | `myctx-admin` |
+| Give assistants a new tool | `myctx-mcp`, and one function of a service |
+| Change a limit in the settings | `myctx-config`, and the options of one crate |
 
-| Split | Crates | Uses between crates | Functions, types and constants used across crates | Crates per commit |
-| --- | --- | --- | --- | --- |
-| Today | 16 | 59 | 1482 | 3.3 |
-| One crate per topic | 14 | 73 | 1250 | 3.1 |
-| One crate for the four services | 13 | 40 | 1480 | 2.9 |
-| **This decision**, without `myctx-email` | **8** | **15** | **1026** | **2.0** |
+**A new crate needs a new question and a new promise.** Otherwise it is a module.
 
-We also tried it. In a copy we merged the server into one crate, together with
-`myctx-core`, `myctx-keys` and `myctx-database`. It compiled after small changes to paths,
-and the unit tests that need no database passed.
+## 4. Does it fit the code?
 
-| Time on a fast computer | Today | One crate |
-| --- | --- | --- |
-| Build after a small change | 2.2 to 4.1 s | 2.7 to 2.8 s |
-| Build from scratch | 31 s | 34 s |
-| Build the unit tests of the store after a small change | 0.6 s | 2.7 s, with all others |
+We assigned every function and type to its new crate and looked for uses that point the wrong
+way, on 2026-12-28:
 
-In another copy of today's crates we took out `myctx-email` and moved the keys of a store.
-Everything on the server compiled, and the unit tests of the changed crates passed.
-`myctx-email` has about 700 lines and needs 72 crates from others. `myctx-sources` needs
-290.
+- **The server and the owner commands are already separate.** No function of one uses the
+  other. Only the crates hide it.
+- **Search can be a crate** if all of it is above the records. With embeddings alone there is
+  a cycle.
+- **Access can be separate from records.** The list of files to share and the move to another
+  space go to the records, and a few small types move down.
+- **Most wrong uses are settings.** Ten of the new crates still take types from `myctx-config`.
+- **The connectors use our settings and errors.** They need small types of their own.
 
-In the first copy, the compiler reported about 40 functions, fields and variants that the program never
-uses. Some of them are only for tests.
+This shows the direction of the uses. It does not replace a build. We did build two parts in a
+copy: `myctx-email`, and the store keys in `myctx-blobs`. Both
+compiled, and their unit tests passed.
 
-**What gets worse:** the unit tests of one part build more slowly, and the compiler no
-longer stops a wrong use between two parts of the server. The test in 2.4 has to do that.
+## 5. Alternatives
 
-## 4. Alternatives
+- **One crate for the server, with modules.** We tried it, and it builds. But then every
+  function can reach the keys, the secrets and the owner rights. A person has to trust a
+  test instead of the compiler, and a new dependency between two parts is one more `use`.
+- **One crate per topic with its HTTP handlers and tools.** Then no single crate shows what
+  an assistant or a browser can do. The same names in all layers help to find things as well.
+- **Keep today's crates.** Nobody can say in one sentence what `myctx-core`, `myctx-store` or
+  `myctx-files` promises.
+- **Owner commands in the crate of their topic.** Then each service has code that bypasses
+  the access rules.
+- **The widgets of the console as a crate.** We had this and removed it in
+  [#185](https://github.com/ownrun/myctx/pull/185), because the compiler could not find unused
+  code. They stay a module that knows neither the API nor the pages.
 
-- **Keep the crates and fix their borders.** They would still cut through each topic, for
-  borders that nobody needs.
-- **One crate per topic.** The topics share sessions, errors and the router, so these
-  would need two or three more crates. Modules give the same order without that.
-- **One crate for the four services.** HTTP and MCP still need everything from it, so
-  nearly the same functions stay `pub`.
-- **More crates**, for protocols, `age` keys or the widgets of the console. We measured
-  these three. They need about 200 more public items and make no typical change smaller.
-- **Put `myctx-database` into the server too.** Then the database tests compile the whole
-  server, as today.
-- **Put `myctx-wire` into `myctx-types`.** Then the storage and the database would also
-  know the API of the console.
+## 6. Order of work
 
-## 5. Order of work
+Each step ends with a working release. A crate gets its new name when its content changes.
 
-Each step is useful alone.
+1. **`crates.toml` and its test**, with today's exceptions. Each later step removes some.
+2. **`myctx-admin`**, after [#248](https://github.com/ownrun/myctx/pull/248). It gives the most
+   important promise, and nothing stands in the way.
+3. **Engines:** `myctx-age`, `myctx-email`, `myctx-connectors`, and the store keys. Agree on
+   the connectors with [#356](https://github.com/ownrun/myctx/pull/356).
+4. **`myctx-db` and `myctx-schema`** with the three transaction types, and the test crates.
+5. **`myctx-access`, `myctx-records` and `myctx-search`** from `myctx-store`.
+6. **`myctx-contents` and `myctx-sources`** call the owner of a topic instead of its tables.
+7. **Surfaces:** transactions and keys leave `myctx-http` and `myctx-mcp`. Their modules and the
+   pages of the console get the names of the topics. Endpoints are defined once in
+   `myctx-console-api`.
+8. **`myctx-server`** and the options for each crate.
 
-1. **Database tests.** They call `myctx-database` directly, not the commands of `myctx`.
-   In a copy they then built in 14 instead of 27 seconds.
-2. **Reader for `age` keys.** It moves from `myctx-blobs` to `myctx-config`, so the
-   database code no longer needs the S3 client.
-3. **What can leave the server now.** Take out `myctx-email`, and move the keys of a store
-   to `myctx-blobs`.
-4. **Database layer.** `myctx-core` and `myctx-keys` become modules of `myctx-database`.
-5. **The test of 2.4**, with today's exceptions.
-6. **The server.** Move the six crates into `myctx` in one mechanical change, after
-   [#248](https://github.com/ownrun/myctx/pull/248) and
-   [#356](https://github.com/ownrun/myctx/pull/356) are merged. Then remove what the
-   compiler reports as unused.
-7. **Topics.** Move handlers and tools to their topic, one topic at a time. Start with
-   `sources`. Endpoints are then defined once in `myctx-wire`, for the server and the
-   console.
-
-With step 6, update the layout and the rule for HTTP in [`AGENTS.md`](../../AGENTS.md),
-[`deny.toml`](../../deny.toml), [`clippy.toml`](../../clippy.toml) and
-[the architecture](../architecture.md).
+With each step, update [`AGENTS.md`](../../AGENTS.md), [`deny.toml`](../../deny.toml),
+[`clippy.toml`](../../clippy.toml) and [the architecture](../architecture.md).
