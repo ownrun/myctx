@@ -236,12 +236,19 @@ other system, or show a password from it without saving it. We use three words:
 | Plugin | What myctx does with one kind of system | Email |
 | Connection | What one person has set up | Mom's mailbox |
 
-- **The new name is used in the crate, the modules, the SQL files, the tables, the settings and
-  the console.** `[sources]` in the settings keeps working for a while.
-- **Scopes and tools keep their names**, such as `sources:read` and `search_sources`. Assistants
-  that are already connected use them.
+- **The new name is used everywhere:** in the crate, the modules, the SQL files, the tables, the
+  settings, the console, the scopes and the tools. `[sources]` in the settings keeps working for
+  a while.
+- **`sources:read` and `sources:write` become `plugins:read` and `plugins:write`.** They mean the
+  same as before. The old names stop working at once, so there are never two names for one right.
+  A token with an old name still opens documents and files, but no plugins.
+- **The tools follow:** `search_plugins`, `get_plugin_document`, `import_plugin_document` and
+  `manage_plugin`.
+- **All of this comes in one release.** Its upgrade notes say what to do: add the new scopes at
+  the sign-in provider and in the settings, then connect the assistants that use plugins again.
 - **Sending needs a scope of its own.** Today's plugins change nothing in the other system, and
-  who allowed `sources:write` only agreed to import and to manage connections. The first plugin
+  who allowed `sources:write` only agreed to import and to manage connections. So `plugins:write`
+  does not include sending. The first plugin
   that sends also decides when a person has to confirm.
 - **Records never call a plugin.** If a change of a record has to go out, the plugin looks for
   it, as search does for its index. So the arrows stay as they are, although data goes both ways.
@@ -329,7 +336,8 @@ Each step ends with a working release. A crate gets its new name when its conten
 4. **`myctx-db` and `myctx-schema`** with the three transaction types, and the test crates.
 5. **`myctx-access`, `myctx-records` and `myctx-search`** from `myctx-store`.
 6. **`myctx-contents` and `myctx-plugins`**, today `myctx-files` and `myctx-sources`, call the
-   owner of a topic instead of its tables. A migration renames the tables of the plugins.
+   owner of a topic instead of its tables. The new names
+   of the plugins come here, with a migration for the tables.
 7. **Surfaces:** transactions and keys leave `myctx-http` and `myctx-mcp`. Their modules and the
    pages of the console get the names of the topics. Endpoints are defined once in
    `myctx-console-api`.
