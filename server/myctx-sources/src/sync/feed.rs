@@ -7,6 +7,10 @@ use jiff::tz::TimeZone;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_core::{RowEntityUuid as _, RowValidated as _};
+use myctx_email::{
+    normalize_message_id_token, normalize_thread_subject, parse_rfc5322_with_summary,
+    short_sender_name, subject_has_reply_or_forward_prefix,
+};
 use myctx_types::{
     AuthScope, ExternalKey, ImapFolder, ImapUidValidity, RecordUuid, SourceName, SourceUuid,
     SpaceName, UserId,
@@ -25,9 +29,7 @@ use super::types::{
 use crate::crypto::{ImapCredentials, PaperlessCredentials};
 use crate::email::{
     ThreadIdMember, compute_external_key, compute_external_key_from_message_id,
-    compute_thread_id_for_sorted_members, normalize_message_id_token, normalize_thread_subject,
-    parse_rfc5322_with_summary, parse_thread_message_keys_from_header, short_sender_name,
-    subject_has_reply_or_forward_prefix,
+    compute_thread_id_for_sorted_members, parse_thread_message_keys_from_header,
 };
 use crate::imap::{ImapMessageFetchRef, ImapSearchHit, ImapSearchRequest};
 use crate::store::{

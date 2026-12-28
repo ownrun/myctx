@@ -42,6 +42,18 @@ question = "How is a text or login encrypted?"
 never_knows = "Where it is saved"
 uses = ["myctx-keyfiles", "myctx-types"]
 
+[crates.myctx-email]
+layer = "engine"
+question = "What does this email say?"
+never_knows = "The network, the database, where a message comes from or what becomes of it"
+uses = ["myctx-types"]
+
+[crates.myctx-outbound]
+layer = "engine"
+question = "Is it safe to call this address?"
+never_knows = "Who asks, or why"
+uses = []
+
 [crates.myctx-core]
 layer = "database"
 question = "With whose rights does this run, and why was it refused?"
@@ -59,7 +71,7 @@ uses = ["myctx-sealing", "myctx-types"]
 layer = "service"
 question = "Who is calling?"
 never_knows = "Records"
-uses = ["myctx-core", "myctx-types"]
+uses = ["myctx-core", "myctx-outbound", "myctx-types"]
 exceptions.myctx-config = "Reads the settings of sign-in. It needs options of its own"
 
 [crates.myctx-store]
@@ -80,8 +92,15 @@ exceptions.myctx-config = "Reads the settings of files and stores. It needs opti
 layer = "service"
 question = "Which systems is a person connected to, and what comes in?"
 never_knows = "The web addresses and tools of the server"
-uses = ["myctx-blobs", "myctx-core", "myctx-sealing", "myctx-types"]
-exceptions.myctx-config = "Reads the settings of the sync and the list of non-public addresses"
+uses = [
+  "myctx-blobs",
+  "myctx-core",
+  "myctx-email",
+  "myctx-outbound",
+  "myctx-sealing",
+  "myctx-types",
+]
+exceptions.myctx-config = "Reads the settings of the sync. It needs options of its own"
 
 [crates.myctx-http]
 layer = "surface"

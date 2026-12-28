@@ -6,6 +6,7 @@ use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use myctx_core::error::AppError;
+use myctx_outbound::resolve_public_host;
 use myctx_types::mime::enforce_mime_extension;
 use myctx_types::{
     BoxFuture, DocumentTitle, ExternalKey, PaperlessDocId, SourceUuid, Tag, UploadFilename,
@@ -16,7 +17,6 @@ use tokio::time::timeout;
 use url::Url;
 
 use crate::crypto::PaperlessCredentials;
-use crate::resolve::resolve_public_host;
 use crate::store::{
     PaperlessSourceConfig, format_paperless_external_key, format_paperless_external_uri,
 };

@@ -18,6 +18,7 @@ jiff-sqlx = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-config = { workspace = true }
 myctx-core = { workspace = true }
+myctx-outbound = { workspace = true }
 myctx-types = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }

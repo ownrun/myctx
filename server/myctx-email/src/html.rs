@@ -145,3 +145,78 @@ pub fn normalize_single_line(raw: &str) -> String {
 pub fn clean_single_line(raw: &str, max_chars: usize) -> String {
     normalize_single_line(raw).chars().take(max_chars).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_to_plain_text_strips_scripts_styles_and_decodes_entities() {
+        let html = "<html><head><style>body{color:red}</style></head><body>\
+                    <h1>Hello &amp; Welcome</h1><script>alert(1)</script>\
+                    <p>Early dismissal &mdash; Friday at 1:30pm.</p>\
+                    <ul><li>Bring lunch</li><li>Wear sneakers</li></ul></body></html>";
+        let text = html_to_plain_text(html);
+        assert!(!text.contains("color:red"));
+        assert!(!text.contains("alert(1)"));
+        assert!(text.contains("Hello & Welcome"));
+        assert!(text.contains("Early dismissal \u{2014} Friday at 1:30pm."));
+        assert!(text.contains("- Bring lunch"));
+        assert!(text.contains("- Wear sneakers"));
+    }
+
+    #[test]
+    fn html_to_plain_text_handles_multibyte_utf8_in_skipped_blocks_and_self_closing_tags() {
+        // Multi-byte Cyrillic and emoji positioned so `i + end_tag.len()` lands mid-codepoint.
+        let html = concat!(
+            "<html><head><!-- П --><meta title=\"Привет\"/></head>",
+            "<style>/* \u{1F680} */ <div data-x=\"Прив\">body{color:red}</style>",
+            "<script>var s = \"<Привет мир\"; var e = \"<\u{1F389}\";</script>",
+            "<script src=\"https://example.com/tracker.js\" />",
+            "<style type=\"text/css\"/>",
+            "<body><p>Visible body after tags: Привет \u{1F680}</p></body></html>"
+        );
+        let text = html_to_plain_text(html);
+        assert!(!text.contains("color:red"));
+        assert!(!text.contains("tracker.js"));
+        assert!(!text.contains("Привет мир"));
+        assert!(text.contains("Visible body after tags: Привет \u{1F680}"));
+    }
+
+    #[test]
+    fn strips_nul_bytes_and_rejects_nul_html_entities() {
+        let html = "<p>Before\0After &#0; &#x0; &#X00; &#65;</p>";
+        let text = html_to_plain_text(html);
+        assert!(!text.contains('\0'));
+        assert!(text.contains("BeforeAfter"));
+        assert!(text.contains('A'));
+    }
+
+    #[test]
+    fn html_to_plain_text_stays_linear_on_adversarial_unclosed_delimiters() {
+        let lt_flood = "<".repeat(200_000);
+        assert_eq!(html_to_plain_text(&lt_flood).len(), 200_000);
+
+        let amp_flood = "&".repeat(200_000);
+        assert_eq!(html_to_plain_text(&amp_flood).len(), 200_000);
+
+        let comment_flood = format!("Hello {}", "<!-->".repeat(50_000));
+        assert_eq!(html_to_plain_text(&comment_flood), "Hello");
+    }
+
+    #[test]
+    fn html_to_plain_text_decodes_real_email_entities_and_strips_encoded_nul_and_bidi() {
+        let html = "<p>Caf&eacute; price: &euro;12 &rsquo;special&rsquo; &copy; 2026\0&#x200B;&#x202E;!</p>";
+        let text = html_to_plain_text(html);
+        assert_eq!(
+            text,
+            "Caf\u{00E9} price: \u{20AC}12 \u{2019}special\u{2019} \u{00A9} 2026!"
+        );
+        assert!(!text.contains('\0'));
+        assert!(!text.contains('\u{200B}'));
+        assert!(!text.contains('\u{202E}'));
+
+        let with_nul_entity = html_to_plain_text("<p>Hi&#0;There</p>");
+        assert!(!with_nul_entity.contains('\0'));
+    }
+}
