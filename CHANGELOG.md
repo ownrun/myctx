@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Search in the console no longer highlights bold text that does not match.** A match in a document with bold text is now always highlighted, also in a second search language.
 - **Docker Compose:** the first start of a new installation no longer fails now and then with `failed to mkdir ... file exists`. `worker` and `gc` now start after `myctx`.
 
 ## v0.2.0

@@ -1,4 +1,5 @@
 use nutype::nutype;
+use serde::{Deserialize, Serialize};
 
 /// Longest search text that MCP and the console accept, in characters.
 pub const MAX_QUERY_CHARS: usize = 500;
@@ -27,3 +28,10 @@ pub const IMPORTED_OCR_VERSION: i32 = 2;
     )
 )]
 pub struct PageNumber(i32);
+
+/// A piece of the preview of a search hit. The matches are the highlighted ones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetSegment {
+    pub text: String,
+    pub highlight: bool,
+}

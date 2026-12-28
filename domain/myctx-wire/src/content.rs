@@ -2,7 +2,7 @@ use jiff::Timestamp;
 pub use myctx_types::{
     AclRole, ApprovalTime, DocumentLinkDirection, DocumentSortOrder, FileKind, FileStorageKind,
     ListingMode, MultipartUploadStatus, OriginFilter, PreviewKind, RecordKind, RecordLevel,
-    RelatedDocumentKind,
+    RelatedDocumentKind, SnippetSegment,
 };
 use myctx_types::{
     AgentId, AgentName, AuditReason, CircleAccess, CircleName, DocumentBody, LinkRelation,
@@ -207,12 +207,6 @@ pub struct PrefixesResponse {
 pub struct TagSummary {
     pub tag: String,
     pub document_count: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SnippetSegment {
-    pub text: String,
-    pub highlight: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

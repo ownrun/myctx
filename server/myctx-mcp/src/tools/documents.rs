@@ -17,7 +17,7 @@ use myctx_store::documents::{
 use myctx_store::{MemberOrder, load_my_circles, load_my_levels, load_whoami};
 use myctx_types::{
     AuthScope, ExternalKey, MAX_QUERY_CHARS, RecordKind, RecordOrVersionUuid, RecordPrefix,
-    SourceUuid, SpaceName, Tag,
+    SnippetSegment, SourceUuid, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
@@ -230,6 +230,15 @@ pub async fn orient(
 // 2. search_documents
 // ============================================================================
 
+/// Assistants read Markdown, so a match is bold.
+fn mark_match(segment: &SnippetSegment) -> String {
+    if segment.highlight {
+        format!("**{}**", segment.text)
+    } else {
+        segment.text.clone()
+    }
+}
+
 pub async fn search_documents(
     deps: &ToolDeps,
     auth: &AuthUser,
@@ -359,7 +368,10 @@ pub async fn search_documents(
                 space: r.space.into_inner(),
                 prefix: r.prefix,
                 title: r.title,
-                snippet: if expiring_only { None } else { r.snippet },
+                snippet: r
+                    .snippet
+                    .filter(|_| !expiring_only)
+                    .map(|segments| segments.iter().map(mark_match).collect()),
                 tags: r.tags,
                 external_key: if expiring_only { None } else { r.external_key },
                 starts_on: r.starts_on,

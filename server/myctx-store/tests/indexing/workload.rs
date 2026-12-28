@@ -14,7 +14,7 @@ use myctx_store::sharing::shared_with;
 use myctx_store::{MemberOrder, load_my_circles, set_sensitive};
 use myctx_types::{
     CircleName, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber,
-    RecordUuid, SpaceName,
+    RecordUuid, SnippetSegment, SpaceName,
 };
 use serde_json::Value;
 use sqlx::{Connection as _, Executor as _};
@@ -25,6 +25,13 @@ use super::{StoreFixture, test_keys};
 /// So many documents, and as many files.
 const DOCUMENTS: i32 = 2048;
 const MODEL: &str = "compatible/v1/3/workload";
+
+fn plain(text: &str) -> SnippetSegment {
+    SnippetSegment {
+        text: text.to_string(),
+        highlight: false,
+    }
+}
 
 pub async fn run(env: &StoreFixture) -> Result<()> {
     let contents = store_blob(&env.ephemeral_admin_pool, "abcdefgh").await?;
@@ -348,14 +355,14 @@ async fn passage_search(env: &StoreFixture) -> Result<()> {
     load_search_previews(&mut tx, &mut hits, query.query.as_deref()).await?;
     assert_eq!(hits[0].title, "Observatory");
     assert_eq!(
-        hits[0].snippet.as_deref(),
-        Some(&"quiet garden path ".repeat(14)[..240])
+        hits[0].snippet,
+        Some(vec![plain(&"quiet garden path ".repeat(14)[..240])])
     );
     assert!(
         hits[1]
             .snippet
             .as_deref()
-            .is_some_and(|s| s.contains("**Observatory**"))
+            .is_some_and(|s| s.iter().any(|s| s.highlight && s.text == "Observatory"))
     );
     let after: (i64, i64) = sqlx::query_as(calls).fetch_one(&mut *tx).await?;
     assert_eq!(
@@ -418,8 +425,8 @@ async fn keyword_search(env: &StoreFixture) -> Result<()> {
     tx.execute("SET LOCAL myctx.scopes='vault:read'").await?;
     load_search_previews(&mut tx, &mut hits[6..7], query.query.as_deref()).await?;
     hits.iter().enumerate().for_each(|(pos, hit)| {
-        let shown = (3..5).contains(&pos).then_some("abcdefgh");
-        assert_eq!(hit.snippet.as_deref(), shown);
+        let shown = (3..5).contains(&pos).then(|| vec![plain("abcdefgh")]);
+        assert_eq!(hit.snippet, shown);
         assert_eq!(hit.match_type.as_deref(), Some("title+fts"));
     });
     let (rendered, normalized): (i64, i64) = sqlx::query_as(calls).fetch_one(&mut *tx).await?;

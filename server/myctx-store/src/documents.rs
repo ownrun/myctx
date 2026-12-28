@@ -16,8 +16,8 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
 pub use myctx_types::DocumentSortOrder;
 use myctx_types::{
-    AclRole, OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid, SourcePrefix,
-    SpaceName, VersionUuid,
+    AclRole, OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid, SnippetSegment,
+    SourcePrefix, SpaceName, VersionUuid,
 };
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
@@ -64,7 +64,7 @@ pub struct DocumentListRow {
     pub space: SpaceName,
     pub prefix: RecordPrefix,
     pub title: String,
-    pub snippet: Option<String>,
+    pub snippet: Option<Vec<SnippetSegment>>,
     pub(crate) preview: Option<SearchPreview>,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
@@ -308,7 +308,7 @@ pub(crate) fn map_document_list_row(
         snippet: if with_search_meta {
             None
         } else {
-            r.get("snippet")
+            r.get::<Option<&str>, _>("snippet").map(split_matches)
         },
         preview: None,
         tags: r.get("tags"),
@@ -453,6 +453,24 @@ pub async fn query_search_documents(
     result
 }
 
+/// `context.search_headline` encloses each match in the characters 2 and 3. Nothing else knows them.
+fn split_matches(marked: &str) -> Vec<SnippetSegment> {
+    let segment = |text: &str, highlight| SnippetSegment {
+        text: text.to_string(),
+        highlight,
+    };
+    let mut parts = marked.split('\u{2}');
+    let before = segment(parts.next().unwrap_or_default(), false);
+    std::iter::once(before)
+        .chain(parts.flat_map(|part| {
+            // A snippet can be cut off inside a match, which then does not highlight.
+            let (matched, rest) = part.split_once('\u{3}').unwrap_or(("", part));
+            [segment(matched, true), segment(rest, false)]
+        }))
+        .filter(|segment| !segment.text.is_empty())
+        .collect()
+}
+
 /// Fetch the snippets of the final page together. Access revoked or a change since ranking leaves the snippet absent.
 pub async fn load_search_previews(
     tx: &mut Transaction<'_, Postgres>,
@@ -491,7 +509,7 @@ pub async fn load_search_previews(
         .collect::<Result<HashMap<_, _>, AppError>>()?;
     rows.iter_mut().for_each(|row| {
         if let Some(preview) = previews.remove(&row.id) {
-            row.snippet = preview.get("snippet");
+            row.snippet = preview.get::<Option<&str>, _>("snippet").map(split_matches);
             row.excerpt = preview.get("excerpt");
         }
     });
@@ -1032,4 +1050,27 @@ pub async fn open_document(
         log_opened(tx, text.version_id).await?;
     }
     Ok((record, text))
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::split_matches;
+
+    #[rstest]
+    #[case::empty("", &[])]
+    #[case::no_match("Plain text", &[("Plain text", false)])]
+    #[case::one_match("Renew \u{2}passport\u{3} soon", &[("Renew ", false), ("passport", true), (" soon", false)])]
+    #[case::bold_is_no_match("**Policy** for the \u{2}car\u{3}", &[("**Policy** for the ", false), ("car", true)])]
+    #[case::several_matches("\u{2}паспорт\u{3} до \u{2}весны\u{3}", &[("паспорт", true), (" до ", false), ("весны", true)])]
+    #[case::cut_off("Truncated \u{2}passpor", &[("Truncated ", false), ("passpor", false)])]
+    fn matches_are_split(#[case] marked: &str, #[case] expected: &[(&str, bool)]) {
+        let segments = split_matches(marked);
+        let segments: Vec<_> = segments
+            .iter()
+            .map(|s| (s.text.as_str(), s.highlight))
+            .collect();
+        assert_eq!(segments, expected);
+    }
 }

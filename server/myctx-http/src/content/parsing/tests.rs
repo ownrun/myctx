@@ -13,23 +13,17 @@ fn seg(text: &str, highlight: bool) -> SnippetSegment {
     }
 }
 
-#[rstest]
-#[case::empty("", "", vec![])]
-#[case::plain_only("Plain summary text", "Plain summary text", vec![seg("Plain summary text", false)])]
-#[case::single_match("Renew **passport** soon", "Renew passport soon", vec![seg("Renew ", false), seg("passport", true), seg(" soon", false)])]
-#[case::multiple_matches("**Alice** renewed **passport** in **2026**", "Alice renewed passport in 2026", vec![seg("Alice", true), seg(" renewed ", false), seg("passport", true), seg(" in ", false), seg("2026", true)])]
-#[case::unterminated_trailing("Truncated **passpor", "Truncated passpor", vec![seg("Truncated passpor", false)])]
-#[case::empty_markers("Before **** after", "Before  after", vec![seg("Before  after", false)])]
-#[case::bilingual_ru("Нужно продлить **паспорт** до **весны**", "Нужно продлить паспорт до весны", vec![seg("Нужно продлить ", false), seg("паспорт", true), seg(" до ", false), seg("весны", true)])]
-#[case::literal_html_untouched("Check <b>tag</b> and **match**", "Check <b>tag</b> and match", vec![seg("Check <b>tag</b> and ", false), seg("match", true)])]
-fn parse_search_snippet_cases(
-    #[case] raw: &str,
-    #[case] expected_plain: &str,
-    #[case] expected_segments: Vec<SnippetSegment>,
-) {
-    let (plain, segments) = parse_search_snippet(raw);
-    assert_eq!(plain, expected_plain);
-    assert_eq!(segments, expected_segments);
+#[test]
+fn bold_is_stripped_and_matches_stay() {
+    let segments = vec![
+        seg("**Policy** for ", false),
+        seg("car", true),
+        seg("**", false),
+    ];
+    assert_eq!(
+        strip_bold(segments),
+        [seg("Policy for ", false), seg("car", true)]
+    );
 }
 
 #[rstest]

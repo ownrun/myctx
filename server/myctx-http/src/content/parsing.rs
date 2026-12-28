@@ -286,35 +286,16 @@ pub fn classify_preview_kind(downloadable: bool, mime_type: &str) -> Option<Prev
     None
 }
 
-/// Parse `context.search`'s `ts_headline` highlight markers (`StartSel=**`, `StopSel=**`)
-/// into structured segments and a stripped plain-text snippet (never emitting raw HTML).
-pub fn parse_search_snippet(raw: &str) -> (String, Vec<SnippetSegment>) {
-    fn push_seg(segments: &mut Vec<SnippetSegment>, text: &str, highlight: bool) {
-        if text.is_empty() {
-            return;
-        }
-        if let Some(last) = segments.last_mut()
-            && last.highlight == highlight
-        {
-            last.text.push_str(text);
-            return;
-        }
-        segments.push(SnippetSegment {
-            text: text.to_string(),
-            highlight,
-        });
-    }
-
-    let mut segments = Vec::new();
-    let parts: Vec<_> = raw.split("**").collect();
-    parts.iter().enumerate().for_each(|(idx, text)| {
-        // An unmatched trailing `**` (e.g. truncated by `left(..., 260)`) does not highlight.
-        let highlight = idx % 2 == 1 && idx + 1 < parts.len();
-        push_seg(&mut segments, text, highlight);
-    });
-
-    let plain: String = segments.iter().map(|s| s.text.as_str()).collect();
-    (plain, segments)
+/// The console shows previews without Markdown bold.
+pub fn strip_bold(segments: Vec<SnippetSegment>) -> Vec<SnippetSegment> {
+    segments
+        .into_iter()
+        .map(|segment| SnippetSegment {
+            text: segment.text.replace("**", ""),
+            ..segment
+        })
+        .filter(|segment| !segment.text.is_empty())
+        .collect()
 }
 
 /// Strip Markdown table pipe/divider noise and heading `#` markers from browse/expiring
