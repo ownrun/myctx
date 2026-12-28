@@ -12,6 +12,8 @@ pub struct DocumentHistory {
     pub current_version: i32,
     pub revision: i32,
     pub hidden_earlier_versions: bool,
+    /// Older versions than those in the list.
+    pub has_more: bool,
     pub versions: Vec<VersionSummary>,
 }
 
@@ -59,14 +61,14 @@ impl VersionContents {
     }
 }
 
-const MAX_VERSIONS_LIST_LIMIT: i64 = 100;
+const MAX_VERSIONS_LIST_LIMIT: usize = 100;
 
 pub async fn list(
     tx: &mut Transaction<'_, Postgres>,
     document_id: RecordUuid,
 ) -> Result<Option<DocumentHistory>, AppError> {
     let current = sqlx::query(
-        "SELECT r.revision, v.version, context.my_record_added_at(r.id) AS added_at FROM context.records r
+        "SELECT r.revision, r.title, v.version, context.my_record_added_at(r.id) AS added_at FROM context.records r
          JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
          WHERE r.id = $1",
     )
@@ -78,6 +80,7 @@ pub async fn list(
         return Ok(None);
     };
     let current_version: i32 = current.get("version");
+    let current_title: String = current.get("title");
 
     // Leave the body out of the list.
     let rows = sqlx::query(
@@ -105,13 +108,15 @@ pub async fn list(
          LIMIT $2",
     )
     .bind(document_id.as_uuid())
-    .bind(MAX_VERSIONS_LIST_LIMIT)
+    .bind(MAX_VERSIONS_LIST_LIMIT as i64 + 1)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
 
+    let has_more = rows.len() > MAX_VERSIONS_LIST_LIMIT;
     let versions: Vec<VersionSummary> = rows
         .into_iter()
+        .take(MAX_VERSIONS_LIST_LIMIT)
         .map(|r| {
             Ok(VersionSummary {
                 contents: VersionContents::from_row(&r)?,
@@ -122,7 +127,12 @@ pub async fn list(
                 actor_app: r.get("actor_app"),
                 change_reason: r.get("change_reason"),
                 changed_fields: r.get("changed_fields"),
-                title: r.get("title"),
+                // A file can get a new name without a new version.
+                title: if r.get::<i32, _>("version") == current_version {
+                    current_title.clone()
+                } else {
+                    r.get("title")
+                },
                 tags: r.get("tags"),
                 starts_on: r.opt_timestamp("starts_on"),
                 ends_on: r.opt_timestamp("ends_on"),
@@ -142,6 +152,7 @@ pub async fn list(
         current_version,
         revision: current.get("revision"),
         hidden_earlier_versions,
+        has_more,
         versions,
     }))
 }

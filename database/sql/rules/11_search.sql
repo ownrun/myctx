@@ -342,7 +342,7 @@ BEGIN
             AND (p_days IS NULL OR (r.ends_on IS NOT NULL AND CASE WHEN p_console_window
                 THEN floor(extract(epoch FROM (r.ends_on-now()))/86400)::integer<=p_days
                      AND NOT ('travel'=ANY(r.tags) AND r.ends_on<now())
-                ELSE r.ends_on<=now()+make_interval(days=>p_days) AND (p_overdue OR r.ends_on>=now())
+                ELSE r.ends_on<now()+make_interval(days=>p_days+1) AND (p_overdue OR r.ends_on>=now())
             END))
             AND (p_origin IS NULL OR (p_origin='email' AND starts_with(r.external_key,'email:'))
                  OR (p_origin='note' AND (r.external_key IS NULL OR NOT starts_with(r.external_key,'email:'))))

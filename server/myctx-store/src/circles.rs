@@ -8,8 +8,7 @@ use myctx_types::{AclRole, CircleAccess, CircleName, RecordUuid, SpaceName, User
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 
-use crate::files::RecordName;
-use crate::sharing::{check_assistant, files_by_share, with_attached};
+use crate::sharing::{FileToShare, check_assistant, files_by_share, with_attached};
 use crate::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, VersionConflictDetails,
     VersionedMutationError, check_access_each, check_access_once, is_sensitive,
@@ -94,9 +93,9 @@ pub struct DocumentAclResult {
     pub circles: Vec<DocumentCircleRow>,
     pub sensitive: bool,
     /// Attached files that the caller could share, and the new person or circle cannot see.
-    pub files_not_shared: Vec<RecordName>,
+    pub files_not_shared: Vec<FileToShare>,
     /// Attached files that the caller could share, and the removed person or circle can still see.
-    pub files_still_shared: Vec<RecordName>,
+    pub files_still_shared: Vec<FileToShare>,
 }
 
 #[derive(Debug, Clone)]
@@ -156,7 +155,7 @@ pub struct MoveDocumentSpaceResult {
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
     /// Attached files that the caller could share, and the new circle cannot see.
-    pub files_not_shared: Vec<RecordName>,
+    pub files_not_shared: Vec<FileToShare>,
 }
 
 #[derive(Clone, Copy)]
@@ -982,7 +981,7 @@ pub async fn leave_circle(
 // Document Access (document_members & document_circles)
 // ============================================================================
 
-async fn fetch_document_access_meta(
+pub(crate) async fn fetch_document_access_meta(
     tx: &mut Transaction<'_, Postgres>,
     document_id: RecordUuid,
 ) -> Result<(Option<Timestamp>, i16), AppError> {
@@ -1005,6 +1004,16 @@ pub(crate) async fn require_document_owner(
     owner_msg: &'static str,
     archived_msg: Option<&'static str>,
 ) -> Result<(), AppError> {
+    require_owner(tx, document_id, owner_msg, archived_msg).await?;
+    check_assistant(tx, document_id, true).await
+}
+
+pub(crate) async fn require_owner(
+    tx: &mut Transaction<'_, Postgres>,
+    document_id: RecordUuid,
+    owner_msg: &'static str,
+    archived_msg: Option<&'static str>,
+) -> Result<(), AppError> {
     let (archived_at, my_access) = fetch_document_access_meta(tx, document_id).await?;
     if my_access < 3 {
         return Err(AppError::tool(ErrorCode::OwnerAccessRequired, owner_msg));
@@ -1014,7 +1023,7 @@ pub(crate) async fn require_document_owner(
     {
         return Err(AppError::tool(ErrorCode::DocumentArchived, msg));
     }
-    check_assistant(tx, document_id, true).await
+    Ok(())
 }
 
 async fn finish_document_acl(
@@ -1738,7 +1747,7 @@ pub async fn move_document_space(
     ctx: &TxContext,
     params: MoveDocumentSpaceParams,
 ) -> Result<MoveDocumentSpaceResult, VersionedMutationError> {
-    let (out, changed) = pools
+    let out = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 let id = params.document_id;
@@ -1755,7 +1764,8 @@ pub async fn move_document_space(
                 let mut moved = moved
                     .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
 
-                if moved.changed
+                moved.changed = changed;
+                if changed
                     && let Ok(circle) = CircleName::try_new(moved.to_space.as_str())
                     && document_circle_exists(tx, id, &circle).await?
                 {
@@ -1769,12 +1779,12 @@ pub async fn move_document_space(
                     moved.members = acl.members;
                     moved.circles = acl.circles;
                 }
-                Ok((moved, changed))
+                Ok(moved)
             })
         })
         .await
         .map_err(VersionedMutationError::from_tx_error)?;
-    if changed {
+    if out.changed {
         pools.wake_file_indexing();
     }
     Ok(out)

@@ -194,4 +194,32 @@ BEGIN
     SELECT string_agg(g.binding || CASE WHEN g.last_read_at IS NULL THEN ' new' ELSE ' used' END, ', ' ORDER BY g.binding)
     FROM context.record_grants g WHERE g.record_id = other), 'first new, second used');
 END $$;
+-- The pages of an ordinary scan, for an assistant that may only find files.
+DO $$
+DECLARE
+  mom uuid := context.resolve_user_id('r_mom');
+  dad uuid := context.resolve_user_id('r_dad');
+  scan uuid;
+  first uuid;
+BEGIN
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.console(mom);
+  scan := context.add_record('file', 'r_mom', 'scan.pdf', p_mime => 'application/pdf', p_checksum => pg_temp.blob('pdf'));
+  first := pg_temp.version_of(scan, 1);
+  PERFORM pg_temp.page(scan, 2, 'second', 2), pg_temp.page(scan, 1, 'first', 2);
+  PERFORM pg_temp.assistant(mom, 'finder');
+  RESET ROLE;
+  UPDATE context.agents SET files_level = 'find' WHERE user_id = mom AND client_id = 'finder';
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.same('pages without an approval', context.read_approved_pages(first), NULL);
+  PERFORM pg_temp.approve(scan, 'read');
+  PERFORM pg_temp.same('pages with an approval', context.read_approved_pages(first), E'first\n\nsecond');
+  PERFORM pg_temp.same('the table stays closed', (SELECT count(*)::text FROM context.record_pages), '0');
+  PERFORM pg_temp.assistant(dad, 'finder');
+  PERFORM pg_temp.same('pages for another person', context.read_approved_pages(first), NULL);
+  PERFORM pg_temp.console(mom);
+  PERFORM pg_temp.replace_file(scan, 'application/pdf', pg_temp.blob('better pdf'));
+  PERFORM pg_temp.assistant(mom, 'finder');
+  PERFORM pg_temp.same('pages of an earlier version', context.read_approved_pages(first), NULL);
+END $$;
 ROLLBACK;

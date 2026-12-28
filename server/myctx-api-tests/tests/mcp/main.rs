@@ -4,6 +4,7 @@ mod console_circles_api;
 mod console_reads;
 mod core_flows;
 mod email_and_archive;
+mod file_text;
 mod imports;
 mod protocol;
 mod reading;
@@ -21,7 +22,7 @@ async fn archived_document(env: &TestServer, token: &str) -> Result<String> {
     let doc = env
         .tool_ok(
             token,
-            "save_document",
+            "save_record",
             json!({
                 "title":"Archived", "reason":"create archive fixture"
             }),
@@ -30,7 +31,7 @@ async fn archived_document(env: &TestServer, token: &str) -> Result<String> {
     let id = json_str(&doc, "id")?;
     env.tool_ok(
         token,
-        "manage_document",
+        "manage_record",
         json!({
             "id":id, "action":"archive", "expected_revision":1, "reason":"archive fixture"
         }),
@@ -65,6 +66,11 @@ async fn a_text_of_a_million_characters() -> Result<()> {
 #[tokio::test]
 async fn saving_sensitive_records() -> Result<()> {
     with_server(async |env| saving::sensitive_records_need_an_approval(env).await).await
+}
+
+#[tokio::test]
+async fn assistants_mark_as_sensitive() -> Result<()> {
+    with_server(async |env| saving::assistants_mark_as_sensitive(env).await).await
 }
 
 #[tokio::test]
@@ -204,7 +210,7 @@ async fn direct_and_raw_uploads() -> Result<()> {
         let family = env
             .tool_ok(
                 &alice,
-                "save_document",
+                "save_record",
                 json!({
                     "space":"family","title":"Family upload","reason":"test upload scope"
                 }),
@@ -317,6 +323,11 @@ async fn many_files() -> Result<()> {
 }
 
 #[tokio::test]
+async fn pages_and_versions() -> Result<()> {
+    with_server(async |env| reading::pages_and_versions(env).await).await
+}
+
+#[tokio::test]
 async fn lists_read_one_page() -> Result<()> {
     with_server(async |env| reading::lists_read_one_page(env).await).await
 }
@@ -379,4 +390,34 @@ async fn attaching_a_file() -> Result<()> {
 #[tokio::test]
 async fn archived_and_deleted() -> Result<()> {
     with_server(async |env| reading::archived_and_deleted(env).await).await
+}
+
+#[tokio::test]
+async fn text_of_files() -> Result<()> {
+    with_server(async |env| file_text::text_of_files(env).await).await
+}
+
+#[tokio::test]
+async fn details_of_files() -> Result<()> {
+    with_server(async |env| file_text::details_of_files(env).await).await
+}
+
+#[tokio::test]
+async fn overdue_travel() -> Result<()> {
+    with_server(async |env| file_text::overdue_travel(env).await).await
+}
+
+#[tokio::test]
+async fn many_at_once() -> Result<()> {
+    with_server(async |env| sharing::many_at_once(env).await).await
+}
+
+#[tokio::test]
+async fn assistants_change_files_too() -> Result<()> {
+    with_server(async |env| sharing::assistants_change_files_too(env).await).await
+}
+
+#[tokio::test]
+async fn assistants_look_into_sources() -> Result<()> {
+    with_server(async |env| imports::assistants_look_into_sources(env).await).await
 }

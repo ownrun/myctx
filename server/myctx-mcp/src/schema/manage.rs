@@ -8,28 +8,27 @@ use super::sharing::AttachedFilesOutput;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(inline)]
-pub enum ManageDocumentAction {
+pub enum ManageRecordAction {
     Archive,
     Restore,
     MoveSpace,
+    MarkSensitive,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ManageDocumentInput {
-    pub action: ManageDocumentAction,
-    /// Document or file.
+pub struct ManageRecordInput {
+    pub action: ManageRecordAction,
     pub id: Option<String>,
-    /// Bulk `archive` (1..=100 UUIDs).
+    /// 1..=100. With `id`: its attached files that change too. Without: bulk `archive`.
     pub ids: Option<Vec<String>>,
     pub expected_revision: Option<i32>,
-    /// For `move_space`.
     pub target_space: Option<String>,
     pub reason: String,
 }
 
 #[derive(Debug, Serialize)]
-pub struct MoveDocumentSpaceOutput {
+pub struct MoveRecordSpaceOutput {
     pub id: RecordUuid,
     pub title: String,
     pub from_space: String,
@@ -42,9 +41,20 @@ pub struct MoveDocumentSpaceOutput {
     pub files_not_shared: Option<AttachedFilesOutput>,
 }
 
+/// A document or file after `mark_sensitive`.
+#[derive(Debug, Serialize)]
+pub struct MarkSensitiveOutput {
+    pub id: RecordUuid,
+    pub revision: i32,
+    pub sensitive: bool,
+    /// Attached files that are still ordinary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_not_sensitive: Option<AttachedFilesOutput>,
+}
+
 /// A document or file after `archive` or `restore`.
 #[derive(Debug, Serialize)]
-pub struct ArchiveDocumentOutput {
+pub struct ArchiveRecordOutput {
     pub id: RecordUuid,
     pub space: String,
     pub title: String,
@@ -56,6 +66,9 @@ pub struct ArchiveDocumentOutput {
     /// Attached files that did not come back with the document.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files_archived: Option<AttachedFilesOutput>,
+    /// Attached files that stay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_not_archived: Option<AttachedFilesOutput>,
 }
 
 #[derive(Debug, Serialize)]

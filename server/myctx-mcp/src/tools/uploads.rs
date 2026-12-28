@@ -13,24 +13,33 @@ use rmcp::model::CallToolResult;
 use super::{ToolDeps, json_success, reject_if, require_scopes, ro_ctx};
 use crate::schema::parse_opt_uuid;
 use crate::schema::uploads::{
-    ACCEPTED_UPLOAD_MIME_TYPES, CannotSeeOutput, CreateUploadLinkInput, CreateUploadLinkOutput,
-    UploadFileInput, UploadFileOutput, decode_upload_content,
+    CannotSeeOutput, CreateUploadLinkInput, CreateUploadLinkOutput, UploadFileInput,
+    UploadFileOutput, decode_upload_content,
 };
 
-fn upload_place(
-    auth: &AuthUser,
-    document_id: Option<&str>,
-    replace_file_id: Option<&str>,
-    space: Option<&str>,
-    prefix: Option<&str>,
-    description: Option<&str>,
-) -> Result<PlaceRequest, AppError> {
+/// Where a tool wants to put a file, as it came in.
+struct Place<'a> {
+    document_id: Option<&'a str>,
+    replace_file_id: Option<&'a str>,
+    expected_revision: Option<i32>,
+    sensitive: Option<bool>,
+    space: Option<&'a str>,
+    prefix: Option<&'a str>,
+    has_description: bool,
+}
+
+fn upload_place(auth: &AuthUser, place: Place<'_>) -> Result<PlaceRequest, AppError> {
     require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
+    let replaces = place.replace_file_id.is_some();
     reject_if(
-        replace_file_id.is_some() && description.is_some(),
-        "A new version keeps the description of the file. Leave out `description`.",
+        replaces && (place.has_description || place.sensitive.is_some()),
+        "A new version keeps the description of the file and stays as sensitive as it is. Leave out `description` and `sensitive`.",
     )?;
-    let attach_to = parse_opt_uuid(document_id, "document_id")?;
+    reject_if(
+        replaces != place.expected_revision.is_some(),
+        "`replace_file_id` and `expected_revision` belong together.",
+    )?;
+    let attach_to = parse_opt_uuid(place.document_id, "document_id")?;
     if attach_to.is_some() {
         // Attaching also changes the document.
         require_scopes(
@@ -44,12 +53,12 @@ fn upload_place(
         )?;
     }
     Ok(PlaceRequest {
-        space: SpaceName::try_optional(space)?,
-        prefix: prefix.map(RecordPrefix::try_new).transpose()?,
-        sensitive: false,
+        space: SpaceName::try_optional(place.space)?,
+        prefix: place.prefix.map(RecordPrefix::try_new).transpose()?,
+        sensitive: place.sensitive.unwrap_or(false),
         attach_to,
-        replace_file_id: parse_opt_uuid(replace_file_id, "replace_file_id")?,
-        expected_revision: None,
+        replace_file_id: parse_opt_uuid(place.replace_file_id, "replace_file_id")?,
+        expected_revision: place.expected_revision,
     })
 }
 
@@ -60,11 +69,15 @@ pub async fn create_upload_link(
 ) -> Result<CallToolResult, AppError> {
     let request = upload_place(
         auth,
-        input.document_id.as_deref(),
-        input.replace_file_id.as_deref(),
-        input.space.as_deref(),
-        input.prefix.as_deref(),
-        input.description.as_deref(),
+        Place {
+            document_id: input.document_id.as_deref(),
+            replace_file_id: input.replace_file_id.as_deref(),
+            expected_revision: input.expected_revision,
+            sensitive: input.sensitive,
+            space: input.space.as_deref(),
+            prefix: input.prefix.as_deref(),
+            has_description: input.description.is_some(),
+        },
     )?;
     let description = ShortDescription::try_new(input.description.unwrap_or_default())?;
     let reason = match AuditReason::try_optional(input.reason.as_deref())? {
@@ -134,7 +147,6 @@ pub async fn create_upload_link(
         prefix,
         cannot_see: CannotSeeOutput::new(cannot_see),
         max_bytes: deps.config.files.max_blob_bytes,
-        accepted_types: ACCEPTED_UPLOAD_MIME_TYPES,
     })
 }
 
@@ -145,20 +157,16 @@ pub async fn upload_file(
 ) -> Result<CallToolResult, AppError> {
     let place = upload_place(
         auth,
-        input.document_id.as_deref(),
-        input.replace_file_id.as_deref(),
-        input.space.as_deref(),
-        input.prefix.as_deref(),
-        input.description.as_deref(),
+        Place {
+            document_id: input.document_id.as_deref(),
+            replace_file_id: input.replace_file_id.as_deref(),
+            expected_revision: input.expected_revision,
+            sensitive: input.sensitive,
+            space: input.space.as_deref(),
+            prefix: input.prefix.as_deref(),
+            has_description: input.description.is_some(),
+        },
     )?;
-    reject_if(
-        place.replace_file_id.is_some() != input.expected_revision.is_some(),
-        "`replace_file_id` and `expected_revision` belong together.",
-    )?;
-    let place = PlaceRequest {
-        expected_revision: input.expected_revision,
-        ..place
-    };
     let filename = UploadFilename::try_new(&input.filename)?.into_inner();
     let reason = AuditReason::try_new(&input.reason)?.into_inner();
     let description =

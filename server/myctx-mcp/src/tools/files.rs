@@ -2,15 +2,15 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_store::approvals::read_approved;
 use myctx_store::files::{FileFilter, FileRow, FileSearch, RecordName, browse_files, load_file};
-use myctx_types::{AuthScope, RecordOrVersionUuid, RecordPrefix, SpaceName};
+use myctx_types::{AuthScope, RecordKind, RecordOrVersionUuid, RecordPrefix, SpaceName};
 use rmcp::model::{CallToolResult, ContentBlock};
 
-use super::downloads::download;
-use super::{ToolDeps, json_success, require_scopes, ro_ctx, rw_ctx};
+use super::downloads::{download, text_page};
+use super::{ToolDeps, console_url, json_success, reject_if, require_scopes, ro_ctx, rw_ctx};
 use crate::schema::files::{
     AttachedDocument, FileHit, GetFileInput, GetFileOutput, SearchFilesInput, SearchFilesOutput,
 };
-use crate::schema::parse_uuid;
+use crate::schema::{parse_opt_uuid, parse_uuid};
 
 /// A file can be found with either scope. PostgreSQL decides what the assistant sees of it.
 fn require_find_files(auth: &AuthUser) -> Result<(), AppError> {
@@ -21,7 +21,7 @@ fn require_find_files(auth: &AuthUser) -> Result<(), AppError> {
 }
 
 fn not_found() -> AppError {
-    AppError::tool(ErrorCode::NotFound, "File not found.")
+    AppError::tool(ErrorCode::NotFound, "File or version not found.")
 }
 
 fn attached_to(file: &mut FileRow) -> Vec<AttachedDocument> {
@@ -40,12 +40,23 @@ pub async fn search_files(
     input: SearchFilesInput,
 ) -> Result<CallToolResult, AppError> {
     require_find_files(auth)?;
+    reject_if(
+        input.attached == Some(false) && input.document_id.is_some(),
+        "`attached: false` finds files on no document, so omit `document_id`.",
+    )?;
+    if input.attached.is_some() || input.document_id.is_some() {
+        // Without it no document is visible, so every file would look loose and no document would have files.
+        require_scopes(auth, &[AuthScope::ContextRead])?;
+    }
     let search = FileSearch::new(
         input.query,
         FileFilter {
             kind: input.kind,
             space: SpaceName::try_optional(input.space.as_deref())?.map(SpaceName::into_inner),
             prefix: input.prefix.map(RecordPrefix::try_new).transpose()?,
+            document: parse_opt_uuid(input.document_id.as_deref(), "document_id")?,
+            attached: input.attached,
+            archived: input.archived.unwrap_or(false),
             ..FileFilter::default()
         },
         input.cursor,
@@ -63,7 +74,7 @@ pub async fn search_files(
             .files
             .into_iter()
             .map(|mut hit| FileHit {
-                file_id: hit.file.id,
+                id: hit.file.id,
                 attached_to: attached_to(&mut hit.file),
                 file: hit.file.into(),
                 page: hit.page,
@@ -80,7 +91,7 @@ pub async fn get_file(
     input: GetFileInput,
 ) -> Result<CallToolResult, AppError> {
     require_find_files(auth)?;
-    let id: RecordOrVersionUuid = parse_uuid(&input.file_id, "file_id")?;
+    let id: RecordOrVersionUuid = parse_uuid(&input.id, "id")?;
     let version = input.version;
     let ctx = ro_ctx(deps, auth);
     let keys = deps.pools.keys().clone();
@@ -117,20 +128,26 @@ pub async fn get_file(
     };
     let mut file = found.ok_or_else(not_found)?;
 
-    let (download, image) = match &file.contents {
+    let (download, image, text) = match &file.contents {
         Some(contents) => {
+            let text = match input.text_offset {
+                Some(offset) => Some(text_page(deps, &ctx, contents, offset).await?),
+                None => None,
+            };
             let inline_image = input.inline_image.unwrap_or(false);
             let (download, image) =
                 download(deps, auth, &ctx, file.id, contents, inline_image).await?;
-            (Some(download), image)
+            (Some(download), image, text)
         }
-        None => (None, None),
+        None => (None, None, None),
     };
     let output = GetFileOutput {
         id: file.id,
+        console_url: console_url(deps, RecordKind::File, file.id),
         attached_to: attached_to(&mut file),
         file: file.into(),
         download,
+        text,
     };
     let json_text = serde_json::to_string(&output).map_err(|e| AppError::Internal(e.into()))?;
     Ok(CallToolResult::success(

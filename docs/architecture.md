@@ -108,13 +108,13 @@ sequenceDiagram
     participant B as Lee's chat assistant (claude-myctx)
     L-->>A: EXP-42, revision 1
     L-->>B: EXP-42, revision 1
-    B->>L: save_document(expected_revision=1, importer dependency)
+    B->>L: save_record(expected_revision=1, importer dependency)
     L-->>B: Saved, revision 2 (actor_app=claude-myctx)
-    A->>L: save_document(expected_revision=1, export decision)
+    A->>L: save_record(expected_revision=1, export decision)
     L-->>A: Conflict (current revision is 2)
-    A->>L: get_document(EXP-42)
+    A->>L: get_record(EXP-42)
     L-->>A: Revision 2 with Lee's importer note
-    A->>L: save_document(expected_revision=2, merged decision)
+    A->>L: save_record(expected_revision=2, merged decision)
     L-->>A: Saved, revision 3 (actor_app=codex-cli)
 ```
 
@@ -175,7 +175,7 @@ documents and files as results of their own. An assistant finds each record by t
 prefix and tags, and by its text only if it may read it. [Decision 0006](decisions/0006-search-execution.md)
 explains [what can match](decisions/0006-search-execution.md#21-what-can-match)
 and [whose permissions apply](decisions/0006-search-execution.md#22-who-can-search-each-source).
-The [MCP handler](../server/myctx-mcp/src/tools/documents.rs) applies
+The [MCP handler](../server/myctx-mcp/src/tools/records.rs) applies
 `expiring_within_days` as a document filter.
 
 <a name="semantic-search"></a>

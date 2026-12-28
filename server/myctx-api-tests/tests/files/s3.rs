@@ -137,7 +137,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let (is_err, created_document, _) = env
         .call_tool(
             &alice_jwt_local,
-            "save_document",
+            "save_record",
             json!({
                 "space": env.alice_space,
                 "title": "S3 Phase 1 Coexistence Dossier",
@@ -147,7 +147,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
             }),
         )
         .await?;
-    assert!(!is_err, "save_document failed: {created_document}");
+    assert!(!is_err, "save_record failed: {created_document}");
     let document_id_str = created_document["id"]
         .as_str()
         .context("missing document id")?
@@ -457,7 +457,7 @@ recipients = [{recipients_toml}]
     let (is_err, png_gf, png_raw_result) = mcp_call_s3(
         "get_file",
         json!({
-            "file_id": png_file_id.to_string(),
+            "id": png_file_id.to_string(),
             "inline_image": true
         }),
     )
@@ -620,8 +620,7 @@ recipients = [{recipients_toml}]
     //    - Permanent coexistence: pre-existing `blob:sha256/...` + new `store:myb2/v1/...`
     // ------------------------------------------------------------------------
     let program_auth = |fid: Uuid| async move {
-        let (is_err, gf, _) =
-            mcp_call_s3("get_file", json!({ "file_id": fid.to_string() })).await?;
+        let (is_err, gf, _) = mcp_call_s3("get_file", json!({ "id": fid.to_string() })).await?;
         assert!(!is_err, "get_file failed: {gf}");
         gf["raw_download_header"]
             .as_str()

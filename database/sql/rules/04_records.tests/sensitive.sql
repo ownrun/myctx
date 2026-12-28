@@ -1,5 +1,5 @@
--- Only an owner in the console makes a record sensitive or ordinary. An assistant never archives, moves or
--- shares a sensitive one.
+-- Only an owner makes a record sensitive, also with an assistant that may change it. Only the console makes it
+-- ordinary. An assistant never archives, moves or shares a sensitive one.
 BEGIN;
 \ir ../../helpers/records.sql
 \ir ../../helpers/blob.sql
@@ -8,6 +8,7 @@ INSERT INTO context.users (username) VALUES ('fp_owner'), ('fp_writer'), ('fp_re
 DO $$
 DECLARE
   aid text := repeat('a', 64);
+  writers text := repeat('b', 64);
   every text := 'context:read,context:write,vault:read,vault:write,sharing:write';
   doc uuid;
   file uuid;
@@ -17,7 +18,8 @@ DECLARE
   seen integer[];
   problems text := '';
 BEGIN
-  INSERT INTO context.agents (user_id, agent_id, default_name) VALUES (context.resolve_user_id('fp_owner'), aid, 'Helper');
+  INSERT INTO context.agents (user_id, agent_id, default_name) VALUES
+    (context.resolve_user_id('fp_owner'), aid, 'Helper'), (context.resolve_user_id('fp_writer'), writers, 'Helper');
   PERFORM set_config('myctx.scopes', 'console:full', true);
   PERFORM set_config('myctx.user_id', context.resolve_user_id('fp_owner')::text, true);
   SET LOCAL ROLE myctx_user;
@@ -28,9 +30,10 @@ BEGIN
     SELECT r.id, context.resolve_user_id(p.name), p.role FROM context.records r, (VALUES ('fp_writer', 'write'), ('fp_reader', 'read')) p (name, role);
 
   FOR attempt IN SELECT * FROM (VALUES
-      ('fp_owner', 'console:full', NULL, true), ('fp_owner', every, NULL, false), ('fp_owner', 'console:full', aid, false),
-      ('fp_owner', every, aid, false), ('fp_writer', 'console:full', NULL, false), ('fp_reader', 'console:full', NULL, false)
-    ) p (person, scopes, agent, allowed), (VALUES (doc), (file)) r (id), (VALUES (true), (false)) s (before) LOOP
+      ('fp_owner', 'console:full', NULL, 'both'), ('fp_owner', every, NULL, ''), ('fp_owner', 'console:full', aid, 'mark'),
+      ('fp_owner', every, aid, 'mark'), ('fp_owner', 'context:read,vault:read', aid, ''), ('fp_writer', every, writers, ''),
+      ('fp_writer', 'console:full', NULL, ''), ('fp_reader', 'console:full', NULL, '')
+    ) p (person, scopes, agent, can), (VALUES (doc), (file)) r (id), (VALUES (true), (false)) s (before) LOOP
     PERFORM set_config('myctx.user_id', context.resolve_user_id('fp_owner')::text, true), set_config('myctx.scopes', 'console:full', true),
       set_config('myctx.agent_id', '', true);
     PERFORM pg_temp.sensitive(attempt.id, attempt.before);
@@ -40,7 +43,7 @@ BEGIN
       n := pg_temp.sensitive(attempt.id, NOT attempt.before);
     EXCEPTION WHEN insufficient_privilege THEN n := 0;
     END;
-    IF (n > 0) IS DISTINCT FROM attempt.allowed THEN problems := problems || format(E'\n%s: revision %s', attempt, n); END IF;
+    IF (n > 0) IS DISTINCT FROM (attempt.can = 'both' OR attempt.can = 'mark' AND NOT attempt.before) THEN problems := problems || format(E'\n%s: revision %s', attempt, n); END IF;
   END LOOP;
 
   -- What an assistant with all rights does with a record that is ordinary, and not when it is sensitive.
@@ -69,13 +72,20 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- It can add an ordinary record and not a sensitive one.
-  PERFORM context.add_record('document', 'fp_owner', 'Mine');
+  -- It can add a sensitive record, and then only find it.
+  n := pg_temp.sensitive(context.add_record('document', 'fp_owner', 'Mine'));
+  file := context.add_record('document', 'fp_owner', 'Hers', p_sensitive => true, p_sealed => pg_temp.seal('pin'));
+  IF NOT EXISTS (SELECT FROM context.records WHERE id = file) OR EXISTS (SELECT FROM context.record_texts WHERE record_id = file) THEN
+    problems := problems || E'\nan assistant cannot find the sensitive record it added, or reads it';
+  END IF;
+  PERFORM context.set_record_key(file, 'hers');
+  PERFORM set_config('myctx.scopes', 'context:read', true);
   BEGIN
-    PERFORM context.add_record('document', 'fp_owner', 'Mine', p_sensitive => true, p_sealed => pg_temp.seal(''));
-    problems := problems || E'\nan assistant added a sensitive record';
+    PERFORM context.set_record_key(file, 'other');
+    problems := problems || E'\nan assistant that only reads set a key';
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
+  SELECT id INTO file FROM context.records WHERE kind = 'file';
 
   -- Aliases tell what a text is about, so a sensitive one has none.
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.agent_id', '', true);

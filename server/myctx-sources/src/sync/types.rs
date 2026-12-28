@@ -107,6 +107,8 @@ pub struct SearchEmailsOutcome {
     pub uidvalidity: Option<ImapUidValidity>,
     pub total_matches: usize,
     pub messages: Vec<SearchEmailHit>,
+    /// `before_uid` for the next page, if there is one.
+    pub next_before_uid: Option<ImapUid>,
 }
 
 /// Request parameters for `SourceSyncEngine::fetch_email_feed` / `fetch_sources_feed`.

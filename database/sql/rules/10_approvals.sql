@@ -336,10 +336,19 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     AND l.record_id = p_record AND l.action = 'READ' AND l.changed_at >= (SELECT context.my_record_added_at(p_record))
   ORDER BY l.changed_at DESC, l.id DESC LIMIT 50
 $$;
+-- What an import read from a file, with an approval. Like the pages themselves only for the current version. This is
+-- for ordinary files above the level of the assistant, because a sensitive file has no pages.
+CREATE FUNCTION context.read_approved_pages(p_version uuid) RETURNS text
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT string_agg(p.body, E'\n\n' ORDER BY p.page_no)
+  FROM context.read_approved(p_version) a JOIN context.record_pages p ON p.version_id = a.version_id
+  WHERE a.version_id = p_version AND a.replaced_at IS NULL
+$$;
 GRANT EXECUTE ON FUNCTION context.ask_access(uuid[], uuid[], text),
 context.answer_question(uuid, uuid[], text[], text[]),
 context.end_approvals(uuid[]),
-context.read_approved(uuid, integer), context.log_opened(uuid), context.record_reads(uuid) TO myctx_user;
+context.read_approved(uuid, integer), context.read_approved_pages(uuid),
+context.log_opened(uuid), context.record_reads(uuid) TO myctx_user;
 
 -- context.record_grants
 GRANT SELECT ON context.record_grants TO myctx_user;

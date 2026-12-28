@@ -189,6 +189,29 @@ impl ImapTransport for MockImapTransport {
                     has_attachments: true,
                 });
             }
+            // A newsletter, for a search with more than one page. The dates do not follow the UIDs.
+            messages.extend(
+                [(303, 10), (302, 12), (301, 10)]
+                    .into_iter()
+                    .filter(|_| req.query.as_deref() == Some("weekly"))
+                    .filter_map(|(uid, day)| {
+                        let uid = ImapUid::new(uid)?;
+                        Some(ImapSearchHit {
+                            uid,
+                            from: "News <news@letters.example>".to_string(),
+                            to: "Alice <alice@gmail.com>".to_string(),
+                            subject: format!("Weekly {uid}"),
+                            date: format!("2026-12-{day}T09:00:00Z").parse().ok(),
+                            message_id: Some(format!("<weekly-{uid}@letters.example>")),
+                            in_reply_to: None,
+                            references: Vec::new(),
+                            size_bytes: 640,
+                            unseen: true,
+                            has_attachments: false,
+                        })
+                    }),
+            );
+            messages.retain(|m| req.before_uid.is_none_or(|before| m.uid < before));
             let total_matches = messages.len();
             if req.limit > 0 && messages.len() > req.limit {
                 messages.truncate(req.limit);
@@ -291,6 +314,33 @@ impl ImapTransport for MockImapTransport {
                     "Content-Type: text/plain; charset=utf-8\r\n",
                     "\r\n",
                     "PRIVATE-REPLY-205\r\n"
+                ),
+                207 => concat!(
+                    "From: Lee <lee@law.example>\r\n",
+                    "To: Alice <alice@gmail.com>\r\n",
+                    "Subject: Two files\r\n",
+                    "Date: Tue, 15 Dec 2026 09:00:00 +0000\r\n",
+                    "Message-ID: <files-207@law.example>\r\n",
+                    "MIME-Version: 1.0\r\n",
+                    "Content-Type: multipart/mixed; boundary=\"TWOFILES\"\r\n",
+                    "\r\n",
+                    "--TWOFILES\r\n",
+                    "Content-Type: text/plain; charset=utf-8\r\n",
+                    "\r\n",
+                    "The offer and the plan.\r\n",
+                    "--TWOFILES\r\n",
+                    "Content-Type: application/pdf; name=\"offer.pdf\"\r\n",
+                    "Content-Disposition: attachment; filename=\"offer.pdf\"\r\n",
+                    "Content-Transfer-Encoding: base64\r\n",
+                    "\r\n",
+                    "JVBERi0xLjQKJSBvZmZlcgolJUVPRgo=\r\n",
+                    "--TWOFILES\r\n",
+                    "Content-Type: application/pdf; name=\"plan.pdf\"\r\n",
+                    "Content-Disposition: attachment; filename=\"plan.pdf\"\r\n",
+                    "Content-Transfer-Encoding: base64\r\n",
+                    "\r\n",
+                    "JVBERi0xLjQKJSBwbGFuCiUlRU9GCg==\r\n",
+                    "--TWOFILES--\r\n"
                 ),
                 _ => {
                     return Err(AppError::NotFound(format!(

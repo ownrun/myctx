@@ -23,7 +23,7 @@ and which permissions apply. Only document search uses embeddings.
 
 | Intent | Entry point | What comes back |
 | --- | --- | --- |
-| Find saved information across sources | Main search or `search_documents` | Documents and files, each as a result of its own, with the page that matched |
+| Find saved information across sources | Main search or `search_records` | Documents and files, each as a result of its own, with the page that matched |
 | Browse saved records without text | Lists or the same tool with filters only | Records the caller can find, including an expiry view when requested |
 | Browse files | Files library or `search_files` | Files only, newest first |
 | Check a connected system | Live feed or `search_sources` | Source records or email threads with import status |

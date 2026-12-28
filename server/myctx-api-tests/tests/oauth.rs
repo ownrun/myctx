@@ -488,11 +488,11 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
         .context("missing db_user on JIT orient")?
         .to_string();
 
-    // `save_document` requires `context:write` -> INSUFFICIENT_SCOPE.
+    // `save_record` requires `context:write` -> INSUFFICIENT_SCOPE.
     let save_denied = srv
         .call_tool(
             &jit_read,
-            "save_document",
+            "save_record",
             json!({ "title": "Denied", "body": "x", "reason": "test" }),
         )
         .await?;
@@ -513,7 +513,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     let saved = srv
         .call_tool(
             &jit_rw,
-            "save_document",
+            "save_record",
             json!({ "title": "Passport Record", "body": "Main doc", "reason": "create" }),
         )
         .await?;
@@ -557,17 +557,17 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
 
     let found = srv.call_tool(&jit_read, "search_files", json!({})).await?;
     let found = &found["payload"]["files"][0];
-    assert_eq!(found["file_id"], file_id);
+    assert_eq!(found["id"], file_id);
     assert_eq!(found["filename"], "passport.pdf");
     assert_eq!(found["needs_approval"], true);
     assert!(found.get("mime_type").is_none() && found.get("size_bytes").is_none());
     let visible = srv
         .call_tool(&jit_vault, "search_files", json!({"query":"passport"}))
         .await?;
-    assert_eq!(visible["payload"]["files"][0]["file_id"], file_id);
+    assert_eq!(visible["payload"]["files"][0]["id"], file_id);
 
     let dl_link = srv
-        .call_tool(&jit_vault, "get_file", json!({ "file_id": file_id }))
+        .call_tool(&jit_vault, "get_file", json!({ "id": file_id }))
         .await?;
     let program_auth = dl_link["payload"]["raw_download_header"]
         .as_str()

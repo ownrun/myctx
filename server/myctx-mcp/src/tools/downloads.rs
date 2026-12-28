@@ -1,16 +1,48 @@
-//! The download link and the inline image of `get_file`.
+//! The download link, the text and the inline image of `get_file`.
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 use myctx_files::download::find_contents;
+use myctx_files::text::read_text;
 use myctx_store::files::FileContents;
 use myctx_types::{FileStorageKind, RecordUuid};
 use rmcp::model::ContentBlock;
 
 use super::ToolDeps;
-use crate::schema::files::{DownloadInfo, INLINE_IMAGE_MIME_TYPES};
+use crate::schema::files::{DownloadInfo, FileTextOutput, INLINE_IMAGE_MIME_TYPES};
+use crate::schema::records::DEFAULT_GET_BODY_CHARS;
+
+/// The part of the text of a file that starts at `offset`. The caller has checked that the assistant may read the file.
+pub(super) async fn text_page(
+    deps: &ToolDeps,
+    ctx: &TxContext,
+    file: &FileContents,
+    offset: u32,
+) -> Result<FileTextOutput, AppError> {
+    let text = match read_text(&deps.pools, &deps.blobs, ctx, file).await? {
+        Ok(text) => text,
+        Err(text_skipped_reason) => {
+            return Ok(FileTextOutput::Skipped {
+                text_skipped_reason,
+            });
+        }
+    };
+    let total = text.chars().count();
+    let page: String = text
+        .chars()
+        .skip(offset as usize)
+        .take(DEFAULT_GET_BODY_CHARS as usize)
+        .collect();
+    let end = offset as usize + page.chars().count();
+    Ok(FileTextOutput::Text {
+        text: page,
+        text_offset: offset,
+        text_total_chars: total,
+        next_text_offset: (end < total).then_some(end),
+    })
+}
 
 pub(super) async fn download(
     deps: &ToolDeps,

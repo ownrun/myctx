@@ -71,9 +71,7 @@ async fn alice_edits_and_attaches_a_file_then_grants_bob_read_access() -> Result
 
 async fn edit_attach_and_share(env: &TestServer) -> Result<()> {
     let note = json!({"title": TITLE, "body": "Check the filter.", "reason": "test"});
-    let saved = env
-        .tool_ok(&env.alice_jwt()?, "save_document", note)
-        .await?;
+    let saved = env.tool_ok(&env.alice_jwt()?, "save_record", note).await?;
     env.add_document(env.alice_id, &env.alice_space, "Packing list", false)
         .await?;
     // Search and direct reads use separate access rules, so check both.
@@ -313,7 +311,7 @@ async fn ask_for_two_and_allow_one(env: &TestServer) -> Result<()> {
         .get_by_text(NameMatch::contains("Passport: read until tomorrow,"))
         .wait_for()
         .await?;
-    let open = |id| env.tool_ok(&jwt, "get_document", json!({"id": id}));
+    let open = |id| env.tool_ok(&jwt, "get_record", json!({"id": id}));
     assert_eq!(open(passport).await?["body"], "Passport");
     assert_eq!(open(login).await?["needs_approval"], true);
     assert!(open(login).await?.get("body").is_none());
@@ -434,7 +432,7 @@ async fn places_and_trash(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let save = |title: &'static str, prefix: &'static str| {
         let note = json!({"title": title, "body": "Text.", "prefix": prefix, "reason": "test"});
-        env.tool_ok(&jwt, "save_document", note)
+        env.tool_ok(&jwt, "save_record", note)
     };
     let (packing, clinic) = tokio::try_join!(
         save("Packing list", "Travel/2026"),

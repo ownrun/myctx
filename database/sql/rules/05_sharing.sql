@@ -320,16 +320,18 @@ FOR EACH ROW EXECUTE FUNCTION context.trg_recheck_record_owner();
 CREATE TRIGGER trg_record_circles_recheck_owner BEFORE INSERT ON context.record_circles
 FOR EACH ROW EXECUTE FUNCTION context.trg_recheck_record_owner();
 
--- For the offer to share the files of a document together with it, or to stop sharing them: its files that the
--- caller can share, whether a person, or everybody in a circle, already has each of them, and whether taking away
--- their own share would hide it. It would not from an owner, or if a circle shows it too. It runs with the rights
--- of the caller, so it does not count a circle of the person that the caller is not in.
+-- For the offer to share the files of a document together with it, or to stop sharing them: the files on it that
+-- the caller can find, whether a person, or everybody in a circle, already has each of them, whether taking away
+-- their own share would hide it, and whether the caller can share it. Taking it away would not hide it from an owner,
+-- or if a circle shows it too. It runs with the rights of the caller, so it does not count a circle of the person that
+-- the caller is not in.
 CREATE FUNCTION context.files_to_share(
   p_document uuid, p_user uuid DEFAULT null, p_circle text DEFAULT null
-) RETURNS TABLE (record_id uuid, shared boolean, can_stop boolean)
+) RETURNS TABLE (record_id uuid, shared boolean, can_stop boolean, can_share boolean)
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT r.id, s.role IS NOT NULL OR s.circle OR s.through,
-    coalesce(s.role <> 'owner', s.circle) AND NOT s.through
+    coalesce(s.role <> 'owner', s.circle) AND NOT s.through,
+    context.my_record_access(r.id) = 3 AND context.may_share(r.id)
   FROM context.record_links l JOIN context.records r ON r.id = l.to_id
   CROSS JOIN LATERAL (SELECT
     (SELECT m.role FROM context.record_members m WHERE m.record_id = r.id AND m.user_id = p_user) AS role,
@@ -339,6 +341,5 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
       JOIN context.circle_members m ON m.circle = c.name
       WHERE rc.record_id = r.id AND c.archived_at IS NULL AND m.user_id = p_user) AS through) s
   WHERE l.from_id = p_document AND l.relation = 'attachment' AND r.archived_at IS NULL
-    AND context.my_record_access(r.id) = 3 AND context.may_share(r.id)
 $$;
 GRANT EXECUTE ON FUNCTION context.files_to_share(uuid, uuid, text) TO myctx_user;

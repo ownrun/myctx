@@ -5,7 +5,10 @@ use myctx_sources::store::{
     SourceChange, SourceConfig, SourceKind, SyncMode, TriageTarget, get_user_source,
     insert_audit_event, validate_paperless_doc_id,
 };
-use myctx_sources::sync::{ImportLink, ImportOptions, ThreadMessages};
+use myctx_sources::sync::{
+    ConnectionTest, ImportLink, ImportOptions, ThreadMessages, sanitize_feed_source_error,
+    sanitize_paperless_feed_error,
+};
 use myctx_sources::{
     EmailFeedHit, EmailFeedRequest, EmailImportStatus, EmailThreadMember, ImapMessageFetchRef,
     ImapSearchRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportPaperlessRequest,
@@ -18,14 +21,15 @@ use myctx_types::{
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
-use super::{ToolDeps, json_success, require_scopes, ro_ctx, rw_ctx};
-use crate::schema::documents::MAX_GET_BODY_CHARS;
+use super::{ToolDeps, json_success, reject_if, require_field, require_scopes, ro_ctx, rw_ctx};
+use crate::schema::records::MAX_GET_BODY_CHARS;
 use crate::schema::sources::{
     EmailAttachmentSummary, EmailSearchThreadMember, GetSourceDocumentInput,
     GetSourceDocumentOutput, ImportSourceDocumentInput, ImportSourceDocumentOutput,
     ManageSourceAction, ManageSourceInput, ManageSourceSetupLinkOutput, ManageSourceSyncOutput,
-    ManageSourceTriageOutput, ManageSourceUpdateOutput, SearchSourceStatus, SearchSourcesInput,
-    SearchSourcesOutput, SourceSearchHit, parse_opt_imap_date_filter, validate_imap_search_term,
+    ManageSourceTestOutput, ManageSourceTriageOutput, ManageSourceUpdateOutput, SearchSourceStatus,
+    SearchSourcesInput, SearchSourcesOutput, SourceSearchHit, parse_opt_imap_date_filter,
+    validate_imap_search_term,
 };
 use crate::schema::{parse_opt_uuid, parse_uuid};
 
@@ -191,6 +195,8 @@ pub async fn search_sources(
                 uidvalidity: None,
                 total_matches: Some(0),
                 returned: 0,
+                has_more: false,
+                next_before_uid: None,
                 sources: Vec::new(),
                 documents: Vec::new(),
             });
@@ -204,6 +210,7 @@ pub async fn search_sources(
                 subject: None,
                 since,
                 before,
+                before_uid: input.before_uid,
                 unseen_only: false,
                 limit: limit as usize,
             };
@@ -275,12 +282,18 @@ pub async fn search_sources(
                 uidvalidity: outcome.uidvalidity,
                 total_matches: Some(outcome.total_matches),
                 returned,
+                has_more: outcome.next_before_uid.is_some(),
+                next_before_uid: outcome.next_before_uid,
                 sources,
                 documents,
             });
         }
     }
 
+    reject_if(
+        input.before_uid.is_some(),
+        "`before_uid` is only valid with the `source_id` of a mailbox.",
+    )?;
     let effective_kind = if has_imap_only_filters {
         Some(SourceKind::Imap)
     } else {
@@ -331,6 +344,8 @@ pub async fn search_sources(
         uidvalidity: None,
         total_matches: None,
         returned,
+        has_more: outcome.has_more,
+        next_before_uid: None,
         sources,
         documents,
     })
@@ -392,7 +407,9 @@ pub async fn get_source_document(
             let attachments = outcome
                 .attachments
                 .into_iter()
-                .map(|a| EmailAttachmentSummary {
+                .enumerate()
+                .map(|(index, a)| EmailAttachmentSummary {
+                    index,
                     filename: a.filename,
                     mime_type: a.mime_type,
                     size_bytes: a.size_bytes,
@@ -518,7 +535,11 @@ pub async fn import_source_document(
     let reason = AuditReason::try_new(input.reason)?;
     let options = ImportOptions {
         space,
-        prefix: RecordPrefix::default(),
+        prefix: input
+            .prefix
+            .map(RecordPrefix::try_new)
+            .transpose()?
+            .unwrap_or_default(),
         title,
         tags,
         link,
@@ -535,6 +556,13 @@ pub async fn import_source_document(
         session_jti: None,
     };
 
+    reject_if(
+        input.attachment_indices.is_some()
+            && (src.kind != SourceKind::Imap
+                || input.thread_messages.is_some()
+                || input.save_attachments == Some(false)),
+        "`attachment_indices` is only valid for one email, and not with `save_attachments: false`.",
+    )?;
     match src.kind {
         SourceKind::Imap => {
             if input.paperless_document_id.is_some() {
@@ -619,7 +647,7 @@ pub async fn import_source_document(
                             message,
                             options,
                             save_attachments: input.save_attachments,
-                            attachment_indices: None,
+                            attachment_indices: input.attachment_indices,
                         },
                         audit_ctx,
                     )
@@ -703,6 +731,7 @@ pub async fn manage_source(
     match input.action {
         ManageSourceAction::SetupLink => manage_source_setup_link(deps, enabled, auth, input).await,
         ManageSourceAction::Sync => manage_source_sync(deps, enabled, auth, input).await,
+        ManageSourceAction::Test => manage_source_test(deps, enabled, auth, input).await,
         ManageSourceAction::Update => manage_source_update(deps, enabled, auth, input).await,
         ManageSourceAction::Dismiss | ManageSourceAction::Undismiss => {
             manage_source_triage(enabled, auth, input).await
@@ -993,6 +1022,60 @@ async fn manage_source_sync(
         attached_files: outcome.attached_files,
         skipped_filtered: outcome.skipped_filtered,
         skipped_oversized: outcome.skipped_oversized,
+    })
+}
+
+async fn manage_source_test(
+    deps: &ToolDeps,
+    enabled: &SourcesHandle,
+    auth: &AuthUser,
+    input: ManageSourceInput,
+) -> Result<CallToolResult, AppError> {
+    reject_if(
+        input.kind.is_some()
+            || input.name.is_some()
+            || input.host_or_url.is_some()
+            || input.username.is_some()
+            || input.sync_mode.is_some()
+            || input.enabled.is_some()
+            || input.external_key.is_some(),
+        "`action: \"test\"` only accepts `source_id`.",
+    )?;
+    let raw_id = require_field(
+        input.source_id,
+        "`source_id` is required for `action: \"test\"`.",
+    )?;
+    let source_id = parse_uuid(&raw_id, "source_id")?;
+    let source = get_user_source(&deps.pools, &ro_ctx(deps, auth), source_id)
+        .await?
+        .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Source not found in your account."))?;
+    let audit = SourceAuditMeta {
+        actor: SourceAuditActor::McpClient(auth.actor.as_str()),
+        auth_key_id: auth.credential_id.as_deref(),
+        session_jti: None,
+        enc_key_id: None,
+    };
+    let tested = enabled
+        .sync
+        .test_source(auth, source_id, audit)
+        .await
+        // The answer of the other server does not belong in a chat.
+        .map_err(|err| {
+            tracing::warn!(%source_id, error = %format!("{err:#}"), "testing a source failed");
+            AppError::BadGateway(match source.kind {
+                SourceKind::Imap => sanitize_feed_source_error(&err),
+                SourceKind::Paperless => sanitize_paperless_feed_error(&err),
+            })
+        })?;
+    let (folders, document_count) = match tested {
+        ConnectionTest::Imap(folders) => (Some(folders), None),
+        ConnectionTest::Paperless(found) => (None, Some(found.document_count)),
+    };
+    json_success(&ManageSourceTestOutput {
+        action: input.action.as_str(),
+        source_id,
+        folders,
+        document_count,
     })
 }
 

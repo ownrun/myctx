@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
+pub use feed::{sanitize_feed_source_error, sanitize_paperless_feed_error};
 pub use import::query_source_import_stats;
 pub use management::ConnectionTest;
 use myctx_blobs::BlobStore;

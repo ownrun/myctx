@@ -8,23 +8,23 @@ use myctx_store::documents::save::{
     update_document, upsert_document,
 };
 use myctx_types::{
-    AuditReason, AuthScope, CircleName, DocumentBody, DocumentTitle, ExternalKey, RecordPrefix,
-    RecordTitle, RecordUuid, SpaceName, Tag, Username,
+    AuditReason, AuthScope, CircleName, DocumentBody, DocumentTitle, ExternalKey, RecordKind,
+    RecordPrefix, RecordTitle, RecordUuid, SpaceName, Tag, Username,
 };
 use rmcp::model::CallToolResult;
 
-use super::{ToolDeps, json_success, require_scopes, rw_ctx};
+use super::{RELOAD, ToolDeps, console_url, json_success, require_scopes, rw_ctx};
 use crate::schema::save::{
-    ClearableField, MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS, SaveDocumentCircleLink,
-    SaveDocumentInput, SaveDocumentOutput, normalize_search_aliases,
+    ClearableField, MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS, SaveRecordCircleLink,
+    SaveRecordInput, SaveRecordOutput, normalize_search_aliases,
 };
 use crate::schema::sharing::CircleLinkAccess;
 use crate::schema::{normalize_member_role, parse_opt_timestamp, parse_opt_uuid};
 
-pub async fn save_document(
+pub async fn save_record(
     deps: &ToolDeps,
     auth: &AuthUser,
-    mut input: SaveDocumentInput,
+    mut input: SaveRecordInput,
 ) -> Result<CallToolResult, AppError> {
     // A file needs the right to write files. Only the database knows what the ID is.
     if input.id.is_none() || !auth.scopes.has(AuthScope::VaultWrite) {
@@ -63,8 +63,9 @@ pub async fn save_document(
     create_or_upsert_document(deps, auth, &ctx, input, title, fields).await
 }
 
-fn saved_document(saved: SavedDocument) -> Result<CallToolResult, AppError> {
-    json_success(&SaveDocumentOutput {
+fn saved_document(deps: &ToolDeps, saved: SavedDocument) -> Result<CallToolResult, AppError> {
+    json_success(&SaveRecordOutput {
+        console_url: console_url(deps, saved.kind, saved.id),
         id: saved.id,
         space: saved.space.into_inner(),
         title: saved.title,
@@ -84,6 +85,12 @@ fn saved_document(saved: SavedDocument) -> Result<CallToolResult, AppError> {
             "unchanged"
         },
         changed: saved.changed,
+        // Only documents keep their old texts. An approval does not show the version.
+        earlier_versions_kept: saved.sensitive
+            && saved.changed
+            && !saved.created
+            && saved.kind == RecordKind::Document
+            && saved.version != Some(1),
         created_at: saved.created_at,
         updated_at: saved.updated_at,
         updated_by: saved.updated_by,
@@ -94,26 +101,32 @@ async fn update_existing_document(
     deps: &ToolDeps,
     ctx: &TxContext,
     id: RecordUuid,
-    input: SaveDocumentInput,
+    input: SaveRecordInput,
     title: Option<String>,
     fields: DocumentFields,
 ) -> Result<CallToolResult, AppError> {
     if input.space.is_some() {
         return Err(AppError::tool(
             ErrorCode::InvalidInput,
-            "`space` cannot be changed via `save_document`; call `manage_document` with `action: \"move_space\"` instead.",
+            "`space` cannot be changed via `save_record`; call `manage_record` with `action: \"move_space\"` instead.",
         ));
     }
     if input.circles.is_some() || input.co_owners.is_some() {
         return Err(AppError::tool(
             ErrorCode::InvalidInput,
-            "`circles` and `co_owners` are only valid when creating a new document; use `manage_document_access` to modify sharing on an existing document.",
+            "`circles` and `co_owners` are only valid when creating a new document; use `manage_record_access` to modify sharing on an existing document.",
+        ));
+    }
+    if input.sensitive.is_some() {
+        return Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            "`sensitive` is only valid when creating. Call `manage_record` with `action: \"mark_sensitive\"`.",
         ));
     }
     let expected_revision = input.expected_revision.ok_or_else(|| {
         AppError::tool(
             ErrorCode::InvalidInput,
-            "`expected_revision` is required when updating a document or file (call `get_document` first).",
+            "`expected_revision` is required when updating a document or file (call `get_record` or `get_file` first).",
         )
     })?;
     if expected_revision < 1 {
@@ -175,9 +188,9 @@ async fn update_existing_document(
         },
     )
     .await
-    .map_err(|e| e.into_app_error("Call `get_document` to reload before retrying."))?;
+    .map_err(|e| e.into_app_error(RELOAD))?;
 
-    saved_document(saved)
+    saved_document(deps, saved)
 }
 
 /// What changes in a field: `Some(None)` clears it, `None` keeps it.
@@ -186,7 +199,7 @@ fn clear_or_set<T>(clear: bool, new: Option<T>) -> Option<Option<T>> {
 }
 
 fn parse_create_circles(
-    raw: Option<Vec<SaveDocumentCircleLink>>,
+    raw: Option<Vec<SaveRecordCircleLink>>,
 ) -> Result<Vec<(CircleName, CircleLinkAccess)>, AppError> {
     let Some(raw) = raw else {
         return Ok(Vec::new());
@@ -241,7 +254,7 @@ async fn create_or_upsert_document(
     deps: &ToolDeps,
     auth: &AuthUser,
     ctx: &TxContext,
-    input: SaveDocumentInput,
+    input: SaveRecordInput,
     title: Option<String>,
     fields: DocumentFields,
 ) -> Result<CallToolResult, AppError> {
@@ -264,7 +277,14 @@ async fn create_or_upsert_document(
             .map_err(|err| AppError::Internal(err.into()))?,
     };
 
-    let create_circles = parse_create_circles(input.circles)?;
+    let sensitive = input.sensitive.unwrap_or(false);
+    let mut create_circles = parse_create_circles(input.circles)?;
+    if sensitive {
+        // The space gives this already, and only the person can share something sensitive.
+        create_circles.retain(|(circle, access)| {
+            circle.as_str() != space.as_str() || *access != CircleLinkAccess::Write
+        });
+    }
     let (co_owners_supplied, create_co_owners) =
         parse_create_co_owners(input.co_owners, &auth.db_role)?;
 
@@ -283,6 +303,10 @@ async fn create_or_upsert_document(
         )?;
     }
 
+    if sensitive && (co_owners_supplied || !create_circles.is_empty()) {
+        return Err(AppError::person_required());
+    }
+
     let Some(title) = title.map(DocumentTitle::try_new).transpose()? else {
         return Err(AppError::tool(
             ErrorCode::InvalidInput,
@@ -296,6 +320,7 @@ async fn create_or_upsert_document(
         UpsertDocumentParams {
             space,
             title,
+            sensitive,
             fields,
             co_owners: create_co_owners,
             circles: create_circles,
@@ -303,5 +328,5 @@ async fn create_or_upsert_document(
     )
     .await?;
 
-    saved_document(saved)
+    saved_document(deps, saved)
 }

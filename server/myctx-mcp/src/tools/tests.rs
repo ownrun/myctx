@@ -12,13 +12,13 @@ use uuid::Uuid;
 
 use super::*;
 use crate::schema::approvals::CreateApprovalLinkInput;
-use crate::schema::documents::{GetDocumentInput, OrientInput, SearchDocumentsInput};
 use crate::schema::files::{GetFileInput, SearchFilesInput};
-use crate::schema::manage::{ManageDocumentAction, ManageDocumentInput};
-use crate::schema::save::SaveDocumentInput;
+use crate::schema::manage::{ManageRecordAction, ManageRecordInput};
+use crate::schema::records::{GetRecordInput, OrientInput, SearchRecordsInput};
+use crate::schema::save::SaveRecordInput;
 use crate::schema::sharing::{
-    AclRole, ManageCircleAction, ManageCircleInput, ManageDocumentAccessAction,
-    ManageDocumentAccessInput, ManageDocumentLinksAction, ManageDocumentLinksInput,
+    AclRole, ManageCircleAction, ManageCircleInput, ManageRecordAccessAction,
+    ManageRecordAccessInput, ManageRecordLinksAction, ManageRecordLinksInput,
 };
 use crate::schema::uploads::{CreateUploadLinkInput, UploadFileInput};
 
@@ -113,7 +113,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     let ctx_rw = auth_with_scopes(&[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     let vault_read = auth_with_scopes(&[AuthScope::VaultRead])?;
 
-    // 1. orient / search_documents / get_document require context:read
+    // 1. orient / search_records / get_record require context:read
     let err = orient(
         &deps,
         &vault_read,
@@ -129,48 +129,52 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("orient must reject vault-only token")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
-    let err = search_documents(
+    let err = search_records(
         &deps,
         &vault_read,
-        SearchDocumentsInput {
+        SearchRecordsInput {
             query: None,
+            kind: None,
             space: None,
             prefix: None,
             tags: None,
             expiring_within_days: None,
             include_overdue: None,
             include_archived: None,
+            shared_with: None,
             limit: None,
+            offset: None,
         },
     )
     .await
     .err()
-    .context("search_documents must reject vault-only token")?;
+    .context("search_records must reject vault-only token")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
-    let err = get_document(
+    let err = get_record(
         &deps,
         &vault_read,
-        GetDocumentInput {
+        GetRecordInput {
             id: Some(Uuid::now_v7().to_string()),
             space: None,
             external_key: None,
             include_archived: None,
             version: None,
+            include_versions: None,
             body_offset: None,
             max_body_chars: None,
         },
     )
     .await
     .err()
-    .context("get_document must reject vault-only token")?;
+    .context("get_record must reject vault-only token")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
-    // 2. save_document requires context:read + context:write (+ sharing:write for co_owners)
-    let err = save_document(
+    // 2. save_record requires context:read + context:write (+ sharing:write for co_owners)
+    let err = save_record(
         &deps,
         &ctx_read,
-        SaveDocumentInput {
+        SaveRecordInput {
             id: None,
             expected_revision: None,
             space: None,
@@ -183,6 +187,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             starts_on: None,
             ends_on: None,
             clear_fields: None,
+            sensitive: None,
             circles: None,
             co_owners: None,
             reason: "test".to_string(),
@@ -190,13 +195,13 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("save_document must reject read-only token")?;
+    .context("save_record must reject read-only token")?;
     assert_insufficient_scope(err, &["context:read", "context:write"])?;
 
-    let err = save_document(
+    let err = save_record(
         &deps,
         &ctx_rw,
-        SaveDocumentInput {
+        SaveRecordInput {
             id: None,
             expected_revision: None,
             space: None,
@@ -209,6 +214,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             starts_on: None,
             ends_on: None,
             clear_fields: None,
+            sensitive: None,
             circles: None,
             co_owners: Some(vec!["bob".to_string()]),
             reason: "test".to_string(),
@@ -216,15 +222,15 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("save_document with co_owners must require sharing:write")?;
+    .context("save_record with co_owners must require sharing:write")?;
     assert_insufficient_scope(err, &["context:read", "context:write", "sharing:write"])?;
 
-    // 3. manage_document & manage_document_links
-    let err = manage_document(
+    // 3. manage_record & manage_record_links
+    let err = manage_record(
         &deps,
         &ctx_read,
-        ManageDocumentInput {
-            action: ManageDocumentAction::Archive,
+        ManageRecordInput {
+            action: ManageRecordAction::Archive,
             id: Some(Uuid::now_v7().to_string()),
             expected_revision: Some(1),
             ids: None,
@@ -234,15 +240,15 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("manage_document must reject read-only token")?;
+    .context("manage_record must reject read-only token")?;
     assert_insufficient_scope(err, &["context:read", "context:write"])?;
 
     // A token with only the scopes for files works with files. To move one it needs `sharing:write` too.
-    let err = manage_document(
+    let err = manage_record(
         &deps,
         &auth_with_scopes(&[AuthScope::VaultRead, AuthScope::VaultWrite])?,
-        ManageDocumentInput {
-            action: ManageDocumentAction::MoveSpace,
+        ManageRecordInput {
+            action: ManageRecordAction::MoveSpace,
             id: Some(Uuid::now_v7().to_string()),
             expected_revision: Some(1),
             ids: None,
@@ -255,11 +261,11 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("moving a file must require sharing:write")?;
     assert_insufficient_scope(err, &["vault:read", "vault:write", "sharing:write"])?;
 
-    let err = manage_document(
+    let err = manage_record(
         &deps,
         &ctx_rw,
-        ManageDocumentInput {
-            action: ManageDocumentAction::MoveSpace,
+        ManageRecordInput {
+            action: ManageRecordAction::MoveSpace,
             id: Some(Uuid::now_v7().to_string()),
             expected_revision: Some(1),
             ids: None,
@@ -269,14 +275,14 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("manage_document move_space must require sharing:write")?;
+    .context("manage_record move_space must require sharing:write")?;
     assert_insufficient_scope(err, &["context:read", "context:write", "sharing:write"])?;
 
-    let err = manage_document_links(
+    let err = manage_record_links(
         &deps,
         &ctx_read,
-        ManageDocumentLinksInput {
-            action: ManageDocumentLinksAction::Link,
+        ManageRecordLinksInput {
+            action: ManageRecordLinksAction::Link,
             from_id: Uuid::now_v7().to_string(),
             to_id: Uuid::now_v7().to_string(),
             relation: "related_to".to_string(),
@@ -286,10 +292,10 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("manage_document_links must reject read-only token")?;
+    .context("manage_record_links must reject read-only token")?;
     assert_insufficient_scope(err, &["context:read", "context:write"])?;
 
-    // 4. manage_circle per-action scopes & manage_document_access
+    // 4. manage_circle per-action scopes & manage_record_access
     let err = manage_circle(
         &deps,
         &vault_read,
@@ -363,12 +369,13 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         )?;
     }
 
-    let err = manage_document_access(
+    let err = manage_record_access(
         &deps,
         &ctx_rw,
-        ManageDocumentAccessInput {
-            action: ManageDocumentAccessAction::AddMember,
-            id: Uuid::now_v7().to_string(),
+        ManageRecordAccessInput {
+            action: ManageRecordAccessAction::AddMember,
+            id: Some(Uuid::now_v7().to_string()),
+            ids: None,
             member: Some("bob".to_string()),
             role: Some(AclRole::Read),
             circle: None,
@@ -378,7 +385,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("manage_document_access must require sharing:write")?;
+    .context("manage_record_access must require sharing:write")?;
     assert_insufficient_scope(err, &["context:read", "sharing:write"])?;
 
     // 5. Files are found with either scope, and stored with the one for files
@@ -387,8 +394,9 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         &deps,
         &sources_only,
         GetFileInput {
-            file_id: Uuid::now_v7().to_string(),
+            id: Uuid::now_v7().to_string(),
             inline_image: None,
+            text_offset: None,
             version: None,
         },
     )
@@ -397,29 +405,41 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("get_file must reject a source-only token")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
-    let err = search_files(
-        &deps,
-        &sources_only,
-        SearchFilesInput {
-            query: None,
-            kind: None,
-            space: None,
-            prefix: None,
-            cursor: None,
-            limit: None,
-        },
-    )
-    .await
-    .err()
-    .context("search_files must reject a source-only token")?;
+    let search = |document_id: Option<String>, attached| SearchFilesInput {
+        query: None,
+        kind: None,
+        space: None,
+        prefix: None,
+        document_id,
+        attached,
+        archived: None,
+        cursor: None,
+        limit: None,
+    };
+    let err = search_files(&deps, &sources_only, search(None, None))
+        .await
+        .err()
+        .context("search_files must reject a source-only token")?;
     assert_insufficient_scope(err, &["context:read"])?;
+    // Without the right to find documents, an empty list would look like a document without files.
+    let files_only = auth_with_scopes(&[AuthScope::VaultRead])?;
+    let document = Some(Uuid::now_v7().to_string());
+    for input in [search(document, None), search(None, Some(false))] {
+        let err = search_files(&deps, &files_only, input)
+            .await
+            .err()
+            .context("search_files must not hide that the right is missing")?;
+        assert_insufficient_scope(err, &["context:read"])?;
+    }
 
     let upload_link = |document_id: Option<String>| CreateUploadLinkInput {
         document_id,
+        sensitive: None,
         space: None,
         prefix: None,
         description: None,
         replace_file_id: None,
+        expected_revision: None,
         reason: None,
     };
     let err = create_upload_link(&deps, &vault_read, upload_link(None))
@@ -445,6 +465,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
 
     let upload = |replace_file_id: Option<String>, expected_revision| UploadFileInput {
         document_id: None,
+        sensitive: None,
         space: None,
         prefix: None,
         filename: "note.txt".to_string(),

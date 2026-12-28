@@ -384,7 +384,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         &env.http,
         &srv.base_url,
         &alice_jwt,
-        "save_document",
+        "save_record",
         json!({
             "space": env.alice_space,
             "title": "Phase 2 Multipart Primary Dossier",
@@ -394,10 +394,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         }),
     )
     .await?;
-    assert!(
-        !is_err,
-        "save_document document_a failed: {document_a_json}"
-    );
+    assert!(!is_err, "save_record document_a failed: {document_a_json}");
     let document_a = Uuid::parse_str(
         document_a_json["id"]
             .as_str()
@@ -408,7 +405,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         &env.http,
         &srv.base_url,
         &bob_jwt,
-        "save_document",
+        "save_record",
         json!({
             "space": env.bob_role,
             "title": "Bob Multipart Dossier",
@@ -420,7 +417,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     .await?;
     assert!(
         !is_err,
-        "save_document bob_document failed: {bob_document_json}"
+        "save_record bob_document failed: {bob_document_json}"
     );
     let bob_document = Uuid::parse_str(
         bob_document_json["id"]
@@ -831,7 +828,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         &srv.base_url,
         &alice_jwt,
         "get_file",
-        json!({ "file_id": file_5m_id.to_string() }),
+        json!({ "id": file_5m_id.to_string() }),
     )
     .await?;
     assert!(!is_err, "get_file failed: {gf_5m}");
@@ -2926,7 +2923,7 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         let allow = json!({"allow": [{"id": file, "level": "edit", "time": "ten_minutes"}]});
         alice.post(&question, allow, StatusCode::OK).await
     };
-    let link = json!({"replace_file_id": file, "reason": "a sharp scan"});
+    let link = json!({"replace_file_id": file, "expected_revision": 1, "reason": "a sharp scan"});
     let (failed, refused) = tool("create_upload_link", link.clone()).await?;
     assert!(failed);
     assert_eq!(refused["error"]["code"], "APPROVAL_REQUIRED");

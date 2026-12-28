@@ -86,6 +86,7 @@ pub fn parse_email_search_payload(
         subject,
         since,
         before,
+        before_uid: None,
         unseen_only: payload.unseen_only,
         limit,
     })

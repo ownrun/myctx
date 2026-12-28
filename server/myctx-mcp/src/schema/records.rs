@@ -3,13 +3,13 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_store::documents::RecordChange;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use myctx_types::{
-    AclRole, PageNumber, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SourceKind, SourceUuid,
-    SyncMode,
+    AclRole, ImapFolder, PageNumber, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SourceKind,
+    SourceUuid, SyncMode, Username,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::files::FileLinkInfo;
+use super::files::{FileContentsInfo, FileLinkInfo};
 use super::sharing::CircleSummary;
 
 pub const DEFAULT_GET_BODY_CHARS: u32 = 12_000;
@@ -30,38 +30,42 @@ pub struct OrientInput {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SearchDocumentsInput {
-    /// Words from titles, names, tags or readable text. Omit to browse.
+pub struct SearchRecordsInput {
+    /// Omit to browse.
     pub query: Option<String>,
+    /// Default both, or only documents with no filter but `space`.
+    pub kind: Option<RecordKind>,
     pub space: Option<String>,
     /// This prefix and below.
     pub prefix: Option<String>,
-    /// All required lowercase tags.
+    /// All of them.
     pub tags: Option<Vec<String>>,
-    /// Expiring within N days (1..=3650).
+    /// 1..=3650.
     pub expiring_within_days: Option<i32>,
-    /// Default true.
+    /// Default true. A list leaves out past travel unless you set it.
     pub include_overdue: Option<bool>,
-    /// Default false.
     pub include_archived: Option<bool>,
+    /// Username: what they see directly or through your circles. Your own: what others share with you. Only with `limit`, `offset`.
+    pub shared_with: Option<String>,
     /// 1..=30 (default 10).
     pub limit: Option<u32>,
+    /// From `next_offset`. A `query` finds its best 100.
+    pub offset: Option<u32>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetDocumentInput {
+pub struct GetRecordInput {
     /// Pass `id`, or `space` + `external_key`.
     pub id: Option<String>,
     pub space: Option<String>,
     pub external_key: Option<String>,
     pub include_archived: Option<bool>,
-    /// Body char offset (default 0).
     pub body_offset: Option<u32>,
     /// 200..=40000 (default 12000).
     pub max_body_chars: Option<u32>,
-    /// Historical version (`>= 1`).
     pub version: Option<i32>,
+    pub include_versions: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -115,11 +119,16 @@ pub struct OrientSourceSummary {
     pub id: SourceUuid,
     pub kind: SourceKind,
     pub name: String,
+    /// Those that `search_sources` can take. Only for a mailbox.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folders: Option<Vec<ImapFolder>>,
     pub sync_mode: SyncMode,
     pub enabled: bool,
     pub imported_count: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_sync_at: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_success_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
 }
@@ -129,7 +138,11 @@ pub struct OrientOutput {
     pub db_user: String,
     pub allowed_spaces: Vec<String>,
     pub circles: Vec<CircleSummary>,
+    /// Everybody that a record can be shared with.
+    pub known_users: Vec<Username>,
     pub effective_scopes: Vec<String>,
+    /// The person lets the assistant use only some records and circles.
+    pub selected_only: bool,
     /// What the assistant may do without asking.
     pub documents: Option<RecordLevel>,
     pub files: Option<RecordLevel>,
@@ -169,6 +182,8 @@ pub struct SearchHit {
     pub needs_approval: bool,
     pub updated_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
@@ -183,15 +198,18 @@ pub struct SearchHit {
 }
 
 #[derive(Debug, Serialize)]
-pub struct SearchDocumentsOutput {
-    pub documents: Vec<SearchHit>,
+pub struct SearchRecordsOutput {
+    pub records: Vec<SearchHit>,
     pub returned: usize,
     pub has_more: bool,
+    /// Missing at the end, and where only a narrower search helps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct DocumentLinkEntry {
-    pub document_id: RecordUuid,
+pub struct RecordLinkEntry {
+    pub id: RecordUuid,
     pub kind: RecordKind,
     pub title: String,
     pub space: String,
@@ -204,9 +222,9 @@ pub struct DocumentLinkEntry {
 }
 
 #[derive(Debug, Serialize)]
-pub struct DocumentLinks {
-    pub outgoing: Vec<DocumentLinkEntry>,
-    pub incoming: Vec<DocumentLinkEntry>,
+pub struct RecordLinks {
+    pub outgoing: Vec<RecordLinkEntry>,
+    pub incoming: Vec<RecordLinkEntry>,
 }
 
 /// The text of a document. Withheld from an assistant that must ask first.
@@ -222,13 +240,43 @@ pub struct DocumentText {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latest_version: Option<i32>,
     pub is_historical: bool,
+    /// Only for the current version, and not after an approval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_aliases: Option<Vec<String>>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub change: Option<RecordChange>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct GetDocumentOutput {
+pub struct VersionEntry {
+    pub version: i32,
+    pub title: String,
+    pub changed_at: Timestamp,
+    pub changed_by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor_app: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change_reason: Option<String>,
+    pub changed_fields: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Versions {
+    pub versions: Vec<VersionEntry>,
+    pub versions_has_more: bool,
+    /// There are versions from before the person got access.
+    pub hidden_earlier_versions: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GetRecordOutput {
     pub id: RecordUuid,
+    /// The page for the person.
+    pub console_url: String,
     pub kind: RecordKind,
     pub space: String,
     pub prefix: RecordPrefix,
@@ -239,6 +287,9 @@ pub struct GetDocumentOutput {
     pub needs_approval: bool,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub text: Option<DocumentText>,
+    /// What a file holds. Its `body` is the description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contents: Option<FileContentsInfo>,
     pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_key: Option<String>,
@@ -254,13 +305,18 @@ pub struct GetDocumentOutput {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub files: Vec<FileLinkInfo>,
+    /// Get all with `search_files` and `document_id`.
+    pub files_has_more: bool,
+    /// Newest first. Missing if the assistant may not read the record without an approval.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub versions: Option<Versions>,
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub links: Option<DocumentLinks>,
+    pub links: Option<RecordLinks>,
 }
 
-/// Convert `get_document.body_offset` to a PostgreSQL `INTEGER`. One less than the largest leaves room for the
+/// Convert `get_record.body_offset` to a PostgreSQL `INTEGER`. One less than the largest leaves room for the
 /// first character, which PostgreSQL counts as 1.
 pub fn validate_body_offset(body_offset: u32) -> Result<i32, AppError> {
     i32::try_from(body_offset)

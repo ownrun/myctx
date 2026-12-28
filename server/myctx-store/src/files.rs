@@ -200,14 +200,14 @@ async fn may_read(tx: &mut Transaction<'_, Postgres>, id: RecordUuid) -> Result<
         .map_err(AppError::from_sqlx)
 }
 
-/// Load the files attached to a document, those attached last first. Archived ones only if the document is archived
-/// too, because then they went with it.
+/// Load the files attached to a document, those attached last first, and whether there are more. Archived ones only if
+/// the document is archived too, because then they went with it.
 pub async fn load_document_files(
     tx: &mut Transaction<'_, Postgres>,
     document_id: RecordUuid,
-) -> Result<Vec<FileRow>, AppError> {
-    const MAX_DETAIL_FILES: i64 = 50;
-    sqlx::query(concat!(
+) -> Result<(Vec<FileRow>, bool), AppError> {
+    const MAX_DETAIL_FILES: usize = 50;
+    let mut files = sqlx::query(concat!(
         "SELECT ",
         file_columns!(),
         " FROM context.record_links a JOIN context.records r ON r.id = a.to_id
@@ -217,13 +217,16 @@ pub async fn load_document_files(
           ORDER BY a.created_at DESC, a.to_id DESC LIMIT $2"
     ))
     .bind(document_id.as_uuid())
-    .bind(MAX_DETAIL_FILES)
+    .bind(MAX_DETAIL_FILES as i64 + 1)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
     .iter()
     .map(map_file)
-    .collect()
+    .collect::<Result<Vec<_>, _>>()?;
+    let has_more = files.len() > MAX_DETAIL_FILES;
+    files.truncate(MAX_DETAIL_FILES);
+    Ok((files, has_more))
 }
 
 pub struct FileMatch {

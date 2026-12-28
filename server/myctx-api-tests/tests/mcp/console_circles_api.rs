@@ -64,7 +64,7 @@ async fn circle_with_secret_asks_before_opening(
     let document = env
         .tool_ok(
             bob_jwt,
-            "save_document",
+            "save_record",
             json!({ "title": "Bob's locker", "body": "Locker code.", "reason": "test" }),
         )
         .await?;
@@ -337,7 +337,7 @@ async fn run_flow_15a_circles_api(
     let kid_document = env
         .tool_ok(
             kid_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "title": "Flow 15 Kid Linked Note",
                 "body": "Owned solely by kid and linked to flow15-circle.",
@@ -535,7 +535,7 @@ async fn run_flow_15b_document_access(
     let sec_document = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "title": "Flow 15 Secret Sharing Target",
                 "body": "Contains a vault secret for testing share confirmation.",
@@ -797,7 +797,7 @@ async fn run_flow_15b_document_access(
     let arch_document = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "title": "Flow 15 Archived Share Guard",
                 "body": "Archived documents must reject sharing.",
@@ -809,7 +809,7 @@ async fn run_flow_15b_document_access(
     let arch_document_id = json_str(&arch_document, "id")?.to_string();
     env.tool_ok(
         alice_jwt,
-        "manage_document",
+        "manage_record",
         json!({ "action": "archive", "id": arch_document_id, "expected_revision": 1, "reason": "archive before share" }),
     )
     .await?;
@@ -845,7 +845,7 @@ async fn run_flow_15d_space_move(
     let new_document = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "title": "Flow 15d Secret & Space Move Target",
                 "body": "Testing web console secret CRUD and space move.",
@@ -975,7 +975,7 @@ async fn run_flow_15e_document_links_api(
     bob: &WebClient<'_>,
 ) -> Result<()> {
     // 1. Seed documents
-    let save_document = |jwt: &str, title: &str, space: &str| {
+    let save_record = |jwt: &str, title: &str, space: &str| {
         let jwt = jwt.to_string();
         let title = title.to_string();
         let space = space.to_string();
@@ -983,7 +983,7 @@ async fn run_flow_15e_document_links_api(
             let res = env
                 .tool_ok(
                     &jwt,
-                    "save_document",
+                    "save_record",
                     json!({
                         "space": space,
                         "title": title,
@@ -997,11 +997,11 @@ async fn run_flow_15e_document_links_api(
         }
     };
 
-    let src_id = save_document(alice_jwt, "Flow15e Source Doc", &env.alice_space).await?;
-    let dst_id = save_document(alice_jwt, "Flow15e Target Doc", &env.alice_space).await?;
-    let arch_id = save_document(alice_jwt, "Flow15e Archived Doc", &env.alice_space).await?;
-    let priv_id = save_document(alice_jwt, "Flow15e Alice Private Doc", &env.alice_space).await?;
-    let bob_id = save_document(bob_jwt, "Flow15e Bob Personal Doc", &env.bob_role).await?;
+    let src_id = save_record(alice_jwt, "Flow15e Source Doc", &env.alice_space).await?;
+    let dst_id = save_record(alice_jwt, "Flow15e Target Doc", &env.alice_space).await?;
+    let arch_id = save_record(alice_jwt, "Flow15e Archived Doc", &env.alice_space).await?;
+    let priv_id = save_record(alice_jwt, "Flow15e Alice Private Doc", &env.alice_space).await?;
+    let bob_id = save_record(bob_jwt, "Flow15e Bob Personal Doc", &env.bob_role).await?;
 
     for shared_id in [&src_id, &dst_id] {
         alice

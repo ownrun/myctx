@@ -5,33 +5,36 @@ use myctx_core::types::AuthUser;
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
 use myctx_store::approvals::read_approved;
-use myctx_store::circles::load_members_by_circle;
+use myctx_store::circles::{list_known_users, load_members_by_circle};
 use myctx_store::documents::catalog::{
     load_catalog, load_expiring_soon, load_prefixes, load_recent_documents,
 };
+use myctx_store::documents::history;
 use myctx_store::documents::links::DocumentLinkDetailRow;
 use myctx_store::documents::{
     self as documents_domain, DocumentLookup, DocumentSortOrder, ExpiringDocumentsQuery,
     ExpiringSearchFilter, GetDocumentParams, MAX_EXPIRING_FILTER_DAYS, SearchDocumentsQuery,
 };
-use myctx_store::{MemberOrder, load_my_circles, load_my_levels, load_whoami};
+use myctx_store::sharing::shared_with_person;
+use myctx_store::{MemberOrder, load_my_circles, load_my_levels, load_whoami, only_selected};
 use myctx_types::{
     AuthScope, ExternalKey, MAX_QUERY_CHARS, RecordKind, RecordOrVersionUuid, RecordPrefix,
     SnippetSegment, SourceUuid, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
-use super::{ToolDeps, json_success, reject_if, require_scopes, ro_ctx, rw_ctx};
-use crate::schema::documents::{
-    CatalogEntry, DEFAULT_GET_BODY_CHARS, DocumentLinkEntry, DocumentLinks, DocumentText,
-    ExpiringDocumentSummary, GetDocumentInput, GetDocumentOutput, MAX_GET_BODY_CHARS,
-    MIN_GET_BODY_CHARS, OrientInput, OrientOutput, OrientSourceSummary, PrefixEntry,
-    RecentDocumentSummary, SearchDocumentsInput, SearchDocumentsOutput, SearchHit,
+use super::{ToolDeps, console_url, json_success, reject_if, require_scopes, ro_ctx, rw_ctx};
+use crate::schema::files::FileContentsInfo;
+use crate::schema::files::FileLinkInfo;
+use crate::schema::records::{
+    CatalogEntry, DEFAULT_GET_BODY_CHARS, DocumentText, ExpiringDocumentSummary, GetRecordInput,
+    GetRecordOutput, MAX_GET_BODY_CHARS, MIN_GET_BODY_CHARS, OrientInput, OrientOutput,
+    OrientSourceSummary, PrefixEntry, RecentDocumentSummary, RecordLinkEntry, RecordLinks,
+    SearchHit, SearchRecordsInput, SearchRecordsOutput, VersionEntry, Versions,
     validate_body_offset,
 };
-use crate::schema::files::FileLinkInfo;
-use crate::schema::parse_opt_uuid;
 use crate::schema::sharing::{CircleMemberSummary, CircleSummary};
+use crate::schema::{normalize_member_role, parse_opt_uuid};
 
 // ============================================================================
 // 1. orient
@@ -65,6 +68,7 @@ pub async fn orient(
     let effective_scopes = auth.scopes.to_strings();
     let ctx = ro_ctx(deps, auth);
 
+    let known_users = list_known_users(&deps.pools).await?;
     let mut output = deps
         .pools
         .with_user_tx(&ctx, move |tx| {
@@ -78,6 +82,7 @@ pub async fn orient(
                     .collect();
 
                 let (documents, files) = load_my_levels(tx).await?;
+                let selected_only = only_selected(tx).await?;
                 let circle_rows = load_my_circles(tx).await?;
                 let (mut members_by_circle, _) =
                     load_members_by_circle(tx, None, None, MemberOrder::UsernameAsc).await?;
@@ -175,7 +180,9 @@ pub async fn orient(
                     db_user,
                     allowed_spaces,
                     circles,
+                    known_users,
                     effective_scopes,
+                    selected_only,
                     documents,
                     files,
                     prefixes,
@@ -209,11 +216,13 @@ pub async fn orient(
                 OrientSourceSummary {
                     id: src.id,
                     kind: src.kind,
+                    folders: src.imap_config().map(|imap| imap.folders.clone()),
                     name: src.name.into_inner(),
                     sync_mode: src.config.sync_mode(),
                     enabled: src.enabled,
                     imported_count,
                     last_sync_at: src.last_sync_at,
+                    last_success_at: src.last_success_at,
                     last_error: src.last_error,
                 }
             })
@@ -227,7 +236,7 @@ pub async fn orient(
 }
 
 // ============================================================================
-// 2. search_documents
+// 2. search_records
 // ============================================================================
 
 /// Assistants read Markdown, so a match is bold.
@@ -239,10 +248,13 @@ fn mark_match(segment: &SnippetSegment) -> String {
     }
 }
 
-pub async fn search_documents(
+/// How far a list without words goes. PostgreSQL returns no more.
+const MAX_BROWSED: u32 = 1000;
+
+pub async fn search_records(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: SearchDocumentsInput,
+    input: SearchRecordsInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead])?;
     let query = input
@@ -291,15 +303,65 @@ pub async fn search_documents(
         ));
     }
 
+    let offset = input.offset.unwrap_or(0);
+    // PostgreSQL ranks this many records, and lists more without words.
+    let searching = query.is_some();
+    let most = if searching {
+        documents_domain::SEARCH_CANDIDATES as u32
+    } else {
+        MAX_BROWSED
+    };
+    if offset >= most {
+        return Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            format!("`offset` must be below {most}. Narrow the search instead."),
+        ));
+    }
+    let end = (offset + limit).min(most);
+
     let include_overdue = input.include_overdue.unwrap_or(true);
     let include_archived = input.include_archived.unwrap_or(false);
     let expiring_within_days = input.expiring_within_days;
     let ctx = ro_ctx(deps, auth);
     let expiring_only = query.is_none() && expiring_within_days.is_some();
-    // `expiring_soon` holds only active records.
-    let rows = if let Some(days) = expiring_within_days
+    let shared_with = input
+        .shared_with
+        .as_deref()
+        .map(|name| normalize_member_role(name, "shared_with"))
+        .transpose()?;
+    reject_if(
+        shared_with.is_some()
+            && (query.is_some()
+                || input.kind.is_some()
+                || space.is_some()
+                || prefix.is_some()
+                || tags.is_some()
+                || expiring_within_days.is_some()
+                || input.include_overdue.is_some()
+                || input.include_archived.is_some()),
+        "`shared_with` is only valid with `limit` and `offset`.",
+    )?;
+    let sharing = shared_with.is_some();
+    // `expiring_soon` holds only active records, and no past travel.
+    let rows = if let Some(person) = shared_with {
+        let person = (person != auth.db_role).then_some(person);
+        deps.pools
+            .with_user_tx(&ctx, move |tx| {
+                Box::pin(async move {
+                    shared_with_person(
+                        tx,
+                        person.as_ref(),
+                        i64::from(end - offset) + 1,
+                        i64::from(offset),
+                    )
+                    .await
+                })
+            })
+            .await?
+    } else if let Some(days) = expiring_within_days
         && query.is_none()
         && !include_archived
+        && input.include_overdue != Some(true)
     {
         deps.pools
             .with_user_tx(&ctx, move |tx| {
@@ -307,7 +369,7 @@ pub async fn search_documents(
                     documents_domain::query_expiring_documents(
                         tx,
                         &ExpiringDocumentsQuery {
-                            kind: None,
+                            kind: input.kind,
                             days,
                             include_overdue,
                             include_snippet: false,
@@ -317,8 +379,8 @@ pub async fn search_documents(
                             origin: None,
                             source_prefix: None,
                             sort: DocumentSortOrder::Expiring,
-                            limit: i64::from(limit) + 1,
-                            offset: 0,
+                            limit: i64::from(end - offset) + 1,
+                            offset: i64::from(offset),
                         },
                     )
                     .await
@@ -332,34 +394,45 @@ pub async fn search_documents(
             &deps.config,
             SearchDocumentsQuery {
                 // Files would fill a list of a whole space.
-                kind: (query.is_none() && prefix.is_none() && tags.is_none() && !expiring_only)
-                    .then_some(RecordKind::Document),
+                kind: input.kind.or((query.is_none()
+                    && prefix.is_none()
+                    && tags.is_none()
+                    && !expiring_only)
+                    .then_some(RecordKind::Document)),
+                sort: if expiring_only {
+                    DocumentSortOrder::Expiring
+                } else if query.is_none() {
+                    DocumentSortOrder::Updated
+                } else {
+                    DocumentSortOrder::Relevance
+                },
                 query,
                 space,
                 prefix,
                 tags,
                 include_archived,
-                sql_limit: (limit + 1) as i32,
+                // The number of candidates changes their order, so each page of a search needs the same number.
+                sql_limit: if searching { most } else { (end + 1).min(most) } as i32,
                 expiring: expiring_within_days.map(|days| ExpiringSearchFilter::McpWindow {
                     days,
                     include_overdue,
                 }),
                 origin: None,
                 source_prefix: None,
-                sort: if expiring_only {
-                    DocumentSortOrder::Expiring
-                } else {
-                    DocumentSortOrder::Relevance
-                },
             },
-            0..limit as usize,
+            offset as usize..end as usize,
         ))
         .await?
-    };
-    let has_more = rows.len() > limit as usize;
-    let documents: Vec<SearchHit> = rows
         .into_iter()
-        .take(limit as usize)
+        .skip(offset as usize)
+        .collect()
+    };
+    let shown = (end - offset) as usize;
+    // At the limit PostgreSQL cannot return one row more, so a full page may not be the last.
+    let has_more = rows.len() > shown || (end == most && rows.len() == shown);
+    let records: Vec<SearchHit> = rows
+        .into_iter()
+        .take(shown)
         .map(|r| {
             let my_access = r.my_access;
             SearchHit {
@@ -381,9 +454,12 @@ pub async fn search_documents(
                 sensitive: r.sensitive,
                 needs_approval: !r.can_read,
                 updated_at: r.updated_at,
+                archived_at: r.archived_at,
                 updated_by: (!expiring_only).then_some(r.updated_by),
                 score: r.score,
-                match_type: if expiring_only {
+                match_type: if sharing {
+                    "shared".to_string()
+                } else if expiring_only {
                     "expiring".to_string()
                 } else {
                     r.match_type.unwrap_or_default()
@@ -394,22 +470,23 @@ pub async fn search_documents(
             }
         })
         .collect();
-    let output = SearchDocumentsOutput {
-        returned: documents.len(),
-        documents,
+    let output = SearchRecordsOutput {
+        returned: records.len(),
+        records,
         has_more,
+        next_offset: (has_more && end < most).then_some(end),
     };
     json_success(&output)
 }
 
 // ============================================================================
-// 3. get_document
+// 3. get_record
 // ============================================================================
 
-pub async fn get_document(
+pub async fn get_record(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: GetDocumentInput,
+    input: GetRecordInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead])?;
     let parsed_id = parse_opt_uuid(input.id.as_deref(), "id")?;
@@ -508,6 +585,39 @@ pub async fn get_document(
         }
     }
 
+    let versions = if input.include_versions.unwrap_or(false) {
+        let id = rec.id;
+        deps.pools
+            .with_user_tx(&ctx, move |tx| Box::pin(history::list(tx, id)))
+            .await?
+            .map(|history| Versions {
+                versions_has_more: history.has_more,
+                hidden_earlier_versions: history.hidden_earlier_versions,
+                versions: history
+                    .versions
+                    .into_iter()
+                    .map(|v| {
+                        let (mime_type, size_bytes) = v
+                            .contents
+                            .map_or((None, None), |file| (file.mime_type, file.size_bytes));
+                        VersionEntry {
+                            version: v.version,
+                            title: v.title,
+                            changed_at: v.changed_at,
+                            changed_by: v.changed_by,
+                            actor_app: v.actor_app,
+                            mime_type,
+                            size_bytes,
+                            change_reason: v.change_reason,
+                            changed_fields: v.changed_fields,
+                        }
+                    })
+                    .collect(),
+            })
+    } else {
+        None
+    };
+
     let files = rec
         .files
         .into_iter()
@@ -530,12 +640,13 @@ pub async fn get_document(
             version: text.version,
             latest_version: text.latest_version,
             is_historical: text.change.is_some(),
+            search_aliases: text.search_aliases,
             change: text.change,
         }
     });
 
-    let map_link = |l: DocumentLinkDetailRow| DocumentLinkEntry {
-        document_id: l.document_id,
+    let map_link = |l: DocumentLinkDetailRow| RecordLinkEntry {
+        id: l.document_id,
         kind: l.kind,
         title: l.title,
         space: l.space.into_inner(),
@@ -544,16 +655,17 @@ pub async fn get_document(
         relation: l.relation.into_inner(),
         note: l.note,
     };
-    let outgoing: Vec<DocumentLinkEntry> = rec.outgoing_links.into_iter().map(map_link).collect();
-    let incoming: Vec<DocumentLinkEntry> = rec.incoming_links.into_iter().map(map_link).collect();
+    let outgoing: Vec<RecordLinkEntry> = rec.outgoing_links.into_iter().map(map_link).collect();
+    let incoming: Vec<RecordLinkEntry> = rec.incoming_links.into_iter().map(map_link).collect();
     let links = if outgoing.is_empty() && incoming.is_empty() {
         None
     } else {
-        Some(DocumentLinks { outgoing, incoming })
+        Some(RecordLinks { outgoing, incoming })
     };
 
-    let document = GetDocumentOutput {
+    let document = GetRecordOutput {
         id: rec.id,
+        console_url: console_url(deps, rec.kind, rec.id),
         kind: rec.kind,
         space: rec.space.into_inner(),
         prefix: rec.prefix,
@@ -562,6 +674,13 @@ pub async fn get_document(
         sensitive: rec.sensitive,
         needs_approval: text.is_none(),
         text,
+        contents: rec
+            .file
+            .and_then(|file| file.contents)
+            .map(|contents| FileContentsInfo {
+                description: None,
+                ..contents.into()
+            }),
         tags: rec.tags,
         external_key: rec.external_key,
         starts_on: rec.starts_on,
@@ -573,6 +692,8 @@ pub async fn get_document(
         created_at: rec.created_at,
         updated_at: rec.updated_at,
         files,
+        files_has_more: rec.files_has_more,
+        versions,
         members: rec.members,
         circles: rec.circles,
         links,

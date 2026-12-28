@@ -13,6 +13,7 @@ use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
     DocumentAclResult, LinkDocumentCircleParams, MoveDocumentSpaceParams,
 };
+use myctx_store::sharing::FileToShare;
 use myctx_types::{AuditReason, CircleName, ShortDescription, SpaceName, Username};
 use myctx_wire::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleEnvelope, CircleMemberView, CircleView,
@@ -21,7 +22,7 @@ use myctx_wire::circles::{
     MoveDocumentSpaceResponse, OptionalReasonRequest, RemoveCircleMemberResponse,
     RestoreCircleRequest, SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
 };
-use myctx_wire::content::AttachedRecordChange;
+use myctx_wire::content::{AttachedRecordChange, RecordRef};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -104,8 +105,17 @@ fn acl_mutation_response(r: DocumentAclResult) -> DocumentAclMutationResponse {
         members: r.members.into_iter().map(document_member_view).collect(),
         circles: r.circles.into_iter().map(document_circle_view).collect(),
         sensitive: r.sensitive,
-        files_not_shared: r.files_not_shared.into_iter().map(record_ref).collect(),
+        files_not_shared: can_share(r.files_not_shared),
     }
+}
+
+/// The console offers to share these too.
+fn can_share(files: Vec<FileToShare>) -> Vec<RecordRef> {
+    files
+        .into_iter()
+        .filter(|found| found.can_share)
+        .map(|found| record_ref(found.file))
+        .collect()
 }
 
 fn reason_or_default(reason: Option<AuditReason>, default: &'static str) -> String {
@@ -831,7 +841,7 @@ async fn put_api_move_document_space(
                 .map(document_circle_view)
                 .collect(),
             sensitive: moved.sensitive,
-            files_not_shared: moved.files_not_shared.into_iter().map(record_ref).collect(),
+            files_not_shared: can_share(moved.files_not_shared),
         },
     ))
 }

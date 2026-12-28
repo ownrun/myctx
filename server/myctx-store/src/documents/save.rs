@@ -44,6 +44,8 @@ pub struct UpdateDocumentParams {
 pub struct UpsertDocumentParams {
     pub space: SpaceName,
     pub title: DocumentTitle,
+    /// Encrypts the text of a new document. One that is already there must be sensitive.
+    pub sensitive: bool,
     pub fields: DocumentFields,
     /// Applied only when the save creates the document.
     pub co_owners: Vec<Username>,
@@ -54,6 +56,7 @@ pub struct UpsertDocumentParams {
 #[derive(Debug)]
 pub struct SavedDocument {
     pub id: RecordUuid,
+    pub kind: RecordKind,
     pub space: SpaceName,
     pub prefix: RecordPrefix,
     pub title: String,
@@ -100,7 +103,7 @@ async fn load_saved(
     changed: bool,
 ) -> Result<SavedDocument, AppError> {
     let row = sqlx::query(
-        "SELECT r.space, r.prefix, r.title, r.tags,
+        "SELECT r.kind, r.space, r.prefix, r.title, r.tags,
                 context.record_key(r.id, r.space, r.external_key) AS external_key,
                 r.starts_on, r.ends_on, v.version, r.revision, r.sensitive, r.created_at, r.updated_at,
                 context.person_name(r.updated_by) AS updated_by
@@ -114,6 +117,7 @@ async fn load_saved(
     .map_err(AppError::from_sqlx)?;
     Ok(SavedDocument {
         id,
+        kind: row.validated("kind")?,
         space: row.validated("space")?,
         prefix: row.validated("prefix")?,
         title: row.get("title"),
@@ -158,10 +162,7 @@ async fn save_fields(
         None => false,
         Some([]) if before.get("sensitive") => false,
         Some(_) if before.get("sensitive") => {
-            return Err(AppError::tool(
-                ErrorCode::InvalidInput,
-                "Nothing was saved. A sensitive record cannot have `search_aliases`, because assistants can find it by them.",
-            ));
+            return Err(aliases_refused());
         }
         // They do not count as a change of the record, so ask before the save.
         Some(aliases) => sqlx::query_scalar(
@@ -439,6 +440,7 @@ pub async fn upsert_document(
                 let UpsertDocumentParams {
                     space,
                     title,
+                    sensitive,
                     fields,
                     co_owners,
                     circles,
@@ -451,6 +453,13 @@ pub async fn upsert_document(
                     // A document that has just lost the key, left the space or was archived must not receive this save.
                     if document_to_update(tx, &space, key).await? != Some(id) {
                         return Err(key_moved());
+                    }
+                    if sensitive && !before.get::<bool, _>("sensitive") {
+                        return Err(AppError::tool_with_details(
+                            ErrorCode::InvalidInput,
+                            "Nothing was saved. This external_key names a document that is not sensitive. Mark it first with `manage_record` (`mark_sensitive`).",
+                            json!({ "document_id": id, "revision": before.get::<i32, _>("revision") }),
+                        ));
                     }
                     let patch = RecordPatch {
                         title: Some(RecordTitle::try_new(title.as_str())?),
@@ -469,20 +478,30 @@ pub async fn upsert_document(
                     });
                 }
 
+                if sensitive && fields.aliases.as_ref().is_some_and(|aliases| !aliases.is_empty()) {
+                    return Err(aliases_refused());
+                }
+                let id = RecordUuid::now_v7();
+                let body = fields.body.as_ref().map_or("", DocumentBody::as_str);
+                let (body, sealed) = keys.stored_text(id, sensitive, body)?;
                 let id: Option<Uuid> = sqlx::query_scalar(
                     "SELECT context.add_record(
                        p_kind => 'document', p_space => $1, p_title => $2, p_body => $3, p_tags => $4,
-                       p_prefix => $5, p_starts => $6, p_ends => $7, p_key => $8, p_aliases => $9)",
+                       p_prefix => $5, p_starts => $6, p_ends => $7, p_key => $8, p_aliases => $9,
+                       p_sensitive => $10, p_sealed => $11, p_id => $12)",
                 )
                 .bind(space.as_str())
                 .bind(title.as_str())
-                .bind(fields.body.as_ref().map_or("", DocumentBody::as_str))
+                .bind(body)
                 .bind(fields.tags.as_deref().unwrap_or_default())
                 .bind(fields.prefix.as_ref().map_or("", RecordPrefix::as_str))
                 .bind(fields.starts_on.map(ToSqlx::to_sqlx))
                 .bind(fields.ends_on.map(ToSqlx::to_sqlx))
                 .bind(import_key)
                 .bind(fields.aliases.as_deref().unwrap_or_default())
+                .bind(sensitive)
+                .bind(sealed.as_ref().map(SealedValue::as_bytes))
+                .bind(id.as_uuid())
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -501,6 +520,13 @@ pub async fn upsert_document(
         .await?;
 
     Ok(finish_save(pools, out))
+}
+
+fn aliases_refused() -> AppError {
+    AppError::tool(
+        ErrorCode::InvalidInput,
+        "Nothing was saved. A sensitive record cannot have `search_aliases`, because assistants can find it by them.",
+    )
 }
 
 fn key_moved() -> AppError {

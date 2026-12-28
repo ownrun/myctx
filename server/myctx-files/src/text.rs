@@ -5,10 +5,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use myctx_blobs::BlobStore;
-use myctx_core::db::{DbPools, TxContext};
+use myctx_core::db::{DbPools, TxContext, TxMode};
 use myctx_core::error::AppError;
 use myctx_store::check_access_once;
-use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, UserId, VersionUuid};
+use myctx_store::files::FileContents;
+use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, Sha256Hex, UserId, VersionUuid};
 use sqlx::{Postgres, Transaction};
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -48,6 +49,60 @@ fn readable_text(bytes: &[u8]) -> Option<String> {
     // A replacement character is longer than the byte it stands for.
     text.truncate(text.floor_char_boundary(MAX_TEXT));
     (!bytes.contains(&0)).then_some(text)
+}
+
+/// Why there is no text to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoText {
+    /// Not a text file, and nothing was imported with it, as for a PDF that somebody uploaded.
+    NoText,
+    TooLarge,
+}
+
+/// The text of a version that the caller may read: that of a text file, or what Paperless read from a scan.
+pub async fn read_text(
+    pools: &DbPools,
+    blobs: &Arc<dyn BlobStore>,
+    ctx: &TxContext,
+    file: &FileContents,
+) -> Result<Result<String, NoText>, AppError> {
+    let is_text = file.mime_type.starts_with("text/")
+        || file
+            .mime_type
+            .strip_prefix("application/")
+            .and_then(|kind| kind.rsplit('+').next())
+            .is_some_and(|kind| matches!(kind, "json" | "xml" | "yaml" | "x-yaml"));
+    if is_text
+        && let Some(stored) = find_contents(pools, blobs, ctx, file.version_id).await?
+        // With an approval, the ID of an old file means its current version, and this may be the first one.
+        && file.checksum.as_ref().map(Sha256Hex::as_str) == Some(stored.checksum.as_str())
+    {
+        let bytes = stored.read_all(MAX_TEXT as u64).await?;
+        return Ok(bytes
+            .ok_or(NoText::TooLarge)
+            .and_then(|bytes| readable_text(&bytes).ok_or(NoText::NoText)));
+    }
+    let version = file.version_id;
+    let mut ctx = ctx.clone();
+    // A read with an approval is logged.
+    ctx.mode = TxMode::ReadWrite;
+    let pages: Option<String> = pools
+        .with_user_tx(&ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT coalesce(
+                       (SELECT string_agg(body, E'\\n\\n' ORDER BY page_no) FROM context.record_pages WHERE version_id = $1),
+                       context.read_approved_pages($1))",
+                )
+                .bind(version.as_uuid())
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)
+            })
+        })
+        .await?;
+    Ok(pages.filter(|text| !text.is_empty()).ok_or(NoText::NoText))
 }
 
 /// The next file after `after` that has no text yet.

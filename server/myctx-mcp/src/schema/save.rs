@@ -22,15 +22,15 @@ pub enum ClearableField {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(inline)]
-pub struct SaveDocumentCircleLink {
+pub struct SaveRecordCircleLink {
     pub circle: String,
     pub access: Option<CircleLinkAccess>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SaveDocumentInput {
-    /// Omit to create/upsert. Pass a document or file with `expected_revision` to update.
+pub struct SaveRecordInput {
+    /// Document or file to update.
     pub id: Option<String>,
     pub expected_revision: Option<i32>,
     /// Create only (default personal).
@@ -39,28 +39,30 @@ pub struct SaveDocumentInput {
     pub prefix: Option<String>,
     /// Title or file name.
     pub title: Option<String>,
-    /// Markdown (no raw secrets). For a file, its description.
+    /// Markdown. For a file, its description.
     pub body: Option<String>,
-    /// Lowercase tags.
+    /// Lowercase.
     pub tags: Option<Vec<String>>,
-    /// Synonyms, translations and name variants. No secrets. [] clears.
+    /// Synonyms, translations, name variants. No secrets. Send all again with a new title or body.
     pub search_aliases: Option<Vec<String>>,
     /// `YYYY-MM-DD` or RFC 3339.
     pub starts_on: Option<String>,
     pub ends_on: Option<String>,
-    /// Your own upsert slug in `space`. Omitted fields keep their values.
+    /// Your upsert slug, while it is in `space`.
     pub external_key: Option<String>,
-    /// Create-only circle links.
-    pub circles: Option<Vec<SaveDocumentCircleLink>>,
-    /// Create-only co-owner roles.
+    /// Create only: encrypt the body. Later reads need approval.
+    pub sensitive: Option<bool>,
+    /// Create only.
+    pub circles: Option<Vec<SaveRecordCircleLink>>,
+    /// Create only.
     pub co_owners: Option<Vec<String>>,
-    /// Fields to set NULL on update.
+    /// Update only.
     pub clear_fields: Option<Vec<ClearableField>>,
     pub reason: String,
 }
 
 #[derive(Debug, Serialize)]
-pub struct SaveDocumentOutput {
+pub struct SaveRecordOutput {
     pub id: RecordUuid,
     pub space: String,
     pub title: String,
@@ -73,12 +75,17 @@ pub struct SaveDocumentOutput {
     pub ends_on: Option<Timestamp>,
     pub prefix: RecordPrefix,
     pub sensitive: bool,
+    /// The page for the person.
+    pub console_url: String,
     /// Missing if the assistant needed an approval.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<i32>,
     pub revision: i32,
     pub outcome: &'static str,
     pub changed: bool,
+    /// What was there before, such as an old password, stays in the history. Only the person can delete it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub earlier_versions_kept: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub updated_by: String,

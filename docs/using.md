@@ -71,7 +71,7 @@ Under **Versions** you can open the earlier versions you can see. Writers can ch
 
 ## 4. Find things again
 
-The main search box looks for documents and files. It searches titles, filenames, tags, prefixes, the text of notes, descriptions of files and [indexed file text](operations/search.md#index-pdf-text-and-scans). Each file is a result of its own: a note is not found by the text of a file on it. Assistants use `search_documents` for both, and `search_files` to browse files.
+The main search box looks for documents and files. It searches titles, filenames, tags, prefixes, the text of notes, descriptions of files and [indexed file text](operations/search.md#index-pdf-text-and-scans). Each file is a result of its own: a note is not found by the text of a file on it. Assistants use `search_records` for both, and `search_files` to browse files.
 
 You can search by title, filename and every word of a note as soon as you save, however long the note is. With results sorted by relevance, `review repo` puts "Review repo" ahead of "How to review a repository", even while indexing is in progress. Searching inside files and finding matches by meaning can take longer. If you just uploaded a file, try its name first.
 
@@ -94,6 +94,8 @@ Put it in the text of a note and mark the note as sensitive. Your assistants can
 1. Ask your assistant to save an empty private note called "Studio key". Do not tell it the code.
 2. In the web console, open the note, choose **Access and sharing** and then **Mark as sensitive**.
 3. Choose **Edit** and type the code into the text. Keep it out of the title and tags.
+
+An assistant that knows the code already can also save it in a sensitive note itself. It then has to ask you before it reads the note again. The code stays in that chat.
 
 The code is [encrypted](operations/secrets.md#what-is-encrypted) in the database and its backups. The title and tags are not. [Approvals](sharing.md#vault-access-and-attachments) explains what happens when an assistant asks. Try it with [a fictional door code](agent-setup.md#studio-vault).
 

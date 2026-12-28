@@ -243,20 +243,20 @@ async fn measure(env: &TestServer, mode: &str, case: &Case, samples: u32) -> Res
             );
             env.tool_ok(
                 jwt,
-                "save_document",
+                "save_record",
                 json!({"title":query,"external_key":"bench","body":body,"reason":"benchmark"}),
             )
             .await
         }
         Some(jwt) => {
-            env.tool_ok(jwt, "search_documents", json!({"query":query}))
+            env.tool_ok(jwt, "search_records", json!({"query":query}))
                 .await
         }
         None => web.get_json(&path).await,
     };
     for _ in 0..3 {
         let page = request().await?;
-        let docs = ["documents", "files", "related", "tags"]
+        let docs = ["records", "documents", "files", "related", "tags"]
             .iter()
             .find_map(|list| page[list].as_array())
             .map_or(&[][..], Vec::as_slice);
@@ -312,7 +312,7 @@ async fn selected_client(env: &TestServer, web: &WebClient<'_>) -> Result<String
         SCOPES,
         "bench-selected",
     )?;
-    env.tool_ok(&jwt, "search_documents", json!({"query":"survey"}))
+    env.tool_ok(&jwt, "search_records", json!({"query":"survey"}))
         .await?;
     let agents = web.get_json("/api/agents").await?;
     let agent = agents

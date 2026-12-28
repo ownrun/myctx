@@ -31,13 +31,11 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::schema::approvals::CreateApprovalLinkInput;
-use crate::schema::documents::{GetDocumentInput, OrientInput, SearchDocumentsInput};
 use crate::schema::files::{GetFileInput, SearchFilesInput};
-use crate::schema::manage::ManageDocumentInput;
-use crate::schema::save::SaveDocumentInput;
-use crate::schema::sharing::{
-    ManageCircleInput, ManageDocumentAccessInput, ManageDocumentLinksInput,
-};
+use crate::schema::manage::ManageRecordInput;
+use crate::schema::records::{GetRecordInput, OrientInput, SearchRecordsInput};
+use crate::schema::save::SaveRecordInput;
+use crate::schema::sharing::{ManageCircleInput, ManageRecordAccessInput, ManageRecordLinksInput};
 use crate::schema::sources::{
     GetSourceDocumentInput, ImportSourceDocumentInput, ManageSourceInput, SearchSourcesInput,
 };
@@ -102,18 +100,18 @@ myctx stores private and shared documents and files.
 
 Workflow:
 1. Start with `orient` for spaces, circles, prefixes, recent documents, tags and sources.
-2. Use `search_documents` (stemmed FTS, \"phrase\", OR, -exclude, typos, `expiring_within_days`) before `get_document`. Page bodies with `body_offset=next_body_offset`.
+2. Use `search_records` (stemmed FTS, \"phrase\", OR, -exclude, typos, `expiring_within_days`) before `get_record`. Page bodies with `body_offset=next_body_offset`.
 3. `needs_approval`: use `create_approval_link` once for all records of the task.
 
 Writing:
-- Lead `body` with a short summary. Reuse tags and prefixes from `orient` and lowercase `external_key` slugs for `save_document` upserts.
+- Lead `body` with a short summary. Reuse tags and prefixes from `orient` and lowercase `external_key` slugs for `save_record` upserts.
 - Derive `search_aliases` only from the document. Use requested languages or infer them from the document and conversation. All readers can search them. Exclude secrets and private chat details.
-- Write ID, passport and policy numbers, PINs and passwords only into a sensitive document, never into titles, names or tags. Save it without them, ask the person to mark it sensitive, then use `create_approval_link`.
-- Pass `expected_revision` + `reason` on updates and `manage_document` (`archive`, `restore`, `move_space`).
+- Write ID, passport and policy numbers, PINs and passwords only into the body of a document created with `sensitive: true`, never into titles, names, tags, prefixes, notes or reasons.
+- Pass `expected_revision` + `reason` on updates and `manage_record` (`archive`, `restore`, `move_space`, `mark_sensitive`).
 
 Access, Files & Sources:
-- Use `manage_circle`/`manage_document_access` only if asked. Attached files are not shared with their document. Confirm before adding an `owner` or `move_space`.
-- Files: `search_files`, `get_file`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT or mobile `upload_url`). Attach with `manage_document_links`.
+- Use `manage_circle`/`manage_record_access` only if asked. Attached files are not shared with their document. Confirm before adding an `owner` or `move_space`.
+- Files: `search_files`, `get_file`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT or mobile `upload_url`). Attach with `manage_record_links`.
 - Sources (IMAP + Paperless): `search_sources`, `get_source_document`, `import_source_document`, `manage_source` (never ask for passwords/tokens in chat).";
 
 /// Stateless `rmcp 3.13` server handler exposing the typed myctx tools.
@@ -130,7 +128,7 @@ impl MyctxMcpServer {
         blobs: Arc<dyn BlobStore>,
         sources: Option<SourcesHandle>,
     ) -> Self {
-        let mut tool_router = Self::tool_router();
+        let mut tool_router = Self::tools();
         if sources.is_none() {
             tool_router.remove_route("search_sources");
             tool_router.remove_route("get_source_document");
@@ -146,6 +144,15 @@ impl MyctxMcpServer {
             },
             tool_router,
         }
+    }
+
+    /// The tools without the `$schema` of each input. MCP already says that it is JSON Schema 2020-12.
+    fn tools() -> ToolRouter<Self> {
+        let mut router = Self::tool_router();
+        router.map.values_mut().for_each(|route| {
+            Arc::make_mut(&mut route.attr.input_schema).remove("$schema");
+        });
+        router
     }
 
     // Keep rmcp's unpaginated response and version-dependent cache hints.
@@ -171,6 +178,7 @@ impl MyctxMcpServer {
     /// Resolve the authenticated caller and run one tool, mapping [`AppError`] into an MCP
     /// tool-level error result (never a protocol error).
     async fn dispatch<'a, Fut>(
+        &self,
         parts: &'a Parts,
         call: impl FnOnce(&'a AuthUser) -> Fut,
     ) -> Result<CallToolResult, McpError>
@@ -181,9 +189,12 @@ impl MyctxMcpServer {
             Ok(auth) => auth,
             Err(err) => return Ok(err.to_mcp_call_result()),
         };
-        Ok(call(auth)
-            .await
-            .unwrap_or_else(|err| err.to_mcp_call_result()))
+        Ok(match call(auth).await {
+            Ok(result) => result,
+            Err(err) => tools::explain_scope_error(&self.deps, auth, err)
+                .await
+                .to_mcp_call_result(),
+        })
     }
 }
 
@@ -191,7 +202,7 @@ impl MyctxMcpServer {
 impl MyctxMcpServer {
     #[tool(
         name = "orient",
-        description = "Call once at start to list spaces, circles, prefixes, tag catalog, recent documents, expirations, and connected external sources.",
+        description = "Call once at start to list spaces, circles, prefixes, tags, recent documents, expirations and sources.",
         annotations(
             title = "Orient",
             read_only_hint = true,
@@ -205,94 +216,95 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<OrientInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::orient(&self.deps, auth, input)).await
+        self.dispatch(&parts, |auth| tools::orient(&self.deps, auth, input))
+            .await
     }
 
     #[tool(
-        name = "search_documents",
-        description = "Search documents and files by title, tags and readable text. Sensitive ones match only by title, prefix and tags. Browse by space/prefix/tags or expiry.",
+        name = "search_records",
+        description = "Search documents and files by title, tags and readable text. Sensitive ones match only by title, prefix and tags. Browse by prefix, tags or expiry.",
         annotations(
-            title = "Search Documents",
+            title = "Search Records",
             read_only_hint = true,
             destructive_hint = false,
             idempotent_hint = true,
             open_world_hint = false
         )
     )]
-    async fn search_documents(
+    async fn search_records(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<SearchDocumentsInput>,
+        Parameters(input): Parameters<SearchRecordsInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
-            tools::search_documents(&self.deps, auth, input)
+        self.dispatch(&parts, |auth| {
+            tools::search_records(&self.deps, auth, input)
         })
         .await
     }
 
     #[tool(
-        name = "get_document",
-        description = "Read a document's metadata, ACLs, links, files and chunked Markdown body. `needs_approval` means the text is withheld. Optional `version` reads history.",
+        name = "get_record",
+        description = "Read a document's or file's metadata, ACLs, links, files and chunked Markdown body. `needs_approval` means the text is withheld. `include_versions` lists history, `version` reads it.",
         annotations(
-            title = "Get Document",
+            title = "Get Record",
             read_only_hint = true,
             destructive_hint = false,
             idempotent_hint = true,
             open_world_hint = false
         )
     )]
-    async fn get_document(
+    async fn get_record(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<GetDocumentInput>,
+        Parameters(input): Parameters<GetRecordInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::get_document(&self.deps, auth, input)).await
+        self.dispatch(&parts, |auth| tools::get_record(&self.deps, auth, input))
+            .await
     }
 
     #[tool(
-        name = "save_document",
+        name = "save_record",
         description = "Create/upsert a document (omit `id`; optional `external_key`) or update a document or file (`id` + `expected_revision`).",
         annotations(
-            title = "Save Document",
+            title = "Save Record",
             read_only_hint = false,
             destructive_hint = false,
             idempotent_hint = false,
             open_world_hint = false
         )
     )]
-    async fn save_document(
+    async fn save_record(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<SaveDocumentInput>,
+        Parameters(input): Parameters<SaveRecordInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::save_document(&self.deps, auth, input)).await
+        self.dispatch(&parts, |auth| tools::save_record(&self.deps, auth, input))
+            .await
     }
 
     #[tool(
-        name = "manage_document",
-        description = "Archive (`id` or bulk `ids`), restore, or move a document or file across spaces (`move_space`). Attached files do not follow.",
+        name = "manage_record",
+        description = "Archive (`id` or bulk `ids`), restore, move a document or file across spaces (`move_space`), or make it sensitive (`mark_sensitive`). Attached files follow only if `ids` names them. Only the person can undo `mark_sensitive` or delete, in the console.",
         annotations(
-            title = "Manage Document",
+            title = "Manage Record",
             read_only_hint = false,
             destructive_hint = true,
             idempotent_hint = true,
             open_world_hint = false
         )
     )]
-    async fn manage_document(
+    async fn manage_record(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<ManageDocumentInput>,
+        Parameters(input): Parameters<ManageRecordInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
-            tools::manage_document(&self.deps, auth, input)
-        })
-        .await
+        self.dispatch(&parts, |auth| tools::manage_record(&self.deps, auth, input))
+            .await
     }
 
     #[tool(
         name = "search_files",
-        description = "Browse files or find names, descriptions and indexed file text. kind: pdf/image/text/other. Use next_cursor to page.",
+        description = "Browse files, newest first, or find names, descriptions and indexed file text. `kind` leaves out files that need approval. Page with `next_cursor`.",
         annotations(
             idempotent_hint = true,
             read_only_hint = true,
@@ -305,12 +317,13 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<SearchFilesInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::search_files(&self.deps, auth, input)).await
+        self.dispatch(&parts, |auth| tools::search_files(&self.deps, auth, input))
+            .await
     }
 
     #[tool(
         name = "get_file",
-        description = "Get file metadata and a download link that needs sign-in (programs use `raw_download_url`). Set `inline_image: true` to inspect small raster images.",
+        description = "Get file metadata, its text (`text_offset`) and a download link that needs sign-in (programs use `raw_download_url`). `inline_image: true` shows small raster images.",
         annotations(
             title = "Get File Link",
             read_only_hint = true,
@@ -324,12 +337,13 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<GetFileInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::get_file(&self.deps, auth, input)).await
+        self.dispatch(&parts, |auth| tools::get_file(&self.deps, auth, input))
+            .await
     }
 
     #[tool(
         name = "create_upload_link",
-        description = "Create a short-lived upload link (`upload_url` browser form + `raw_upload_url` HTTP PUT) for files above the direct-upload limit.",
+        description = "Create a short-lived upload link (`upload_url` browser form + `raw_upload_url` HTTP PUT) for files above the direct-upload limit. Afterwards find the file with `search_files`.",
         annotations(
             title = "Create Upload Link",
             read_only_hint = false,
@@ -343,7 +357,7 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<CreateUploadLinkInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
+        self.dispatch(&parts, |auth| {
             tools::create_upload_link(&self.deps, auth, input)
         })
         .await
@@ -365,12 +379,13 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<UploadFileInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::upload_file(&self.deps, auth, input)).await
+        self.dispatch(&parts, |auth| tools::upload_file(&self.deps, auth, input))
+            .await
     }
 
     #[tool(
         name = "create_approval_link",
-        description = "Ask the person to let you read or change records marked `needs_approval`. Name all records of a task at once. Show approval_url and ask them to review it and reply here. Never poll. After approval, repeat your call. Stop on denied or rate_limited.",
+        description = "Ask the person to let you read or change records marked `needs_approval`. Name all records of a task at once. Show approval_url and ask them to review it and reply here. Never poll. After approval, repeat your call. Lists keep showing `needs_approval`. Stop on denied or rate_limited.",
         annotations(
             title = "Ask for Access",
             read_only_hint = false,
@@ -384,7 +399,7 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<CreateApprovalLinkInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
+        self.dispatch(&parts, |auth| {
             tools::create_approval_link(&self.deps, auth, input)
         })
         .await
@@ -392,7 +407,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "search_sources",
-        description = "Read-only live search across connected IMAP mailboxes (with thread grouping) and Paperless-ngx sources.",
+        description = "Live search in connected IMAP mailboxes (grouped by thread) and Paperless-ngx.",
         annotations(
             title = "Search Sources",
             read_only_hint = true,
@@ -406,7 +421,7 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<SearchSourcesInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
+        self.dispatch(&parts, |auth| {
             tools::search_sources(&self.deps, auth, input)
         })
         .await
@@ -414,7 +429,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "get_source_document",
-        description = "Read-only preview of an IMAP email (`folder`+`uid`+`uidvalidity`) or Paperless document (`paperless_document_id`). Zero DB writes.",
+        description = "Preview an IMAP email (`folder`+`uid`+`uidvalidity`) or Paperless document (`paperless_document_id`). Stores nothing.",
         annotations(
             title = "Get Source Document",
             read_only_hint = true,
@@ -428,7 +443,7 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<GetSourceDocumentInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
+        self.dispatch(&parts, |auth| {
             tools::get_source_document(&self.deps, auth, input)
         })
         .await
@@ -436,7 +451,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "import_source_document",
-        description = "Idempotently import an IMAP email, IMAP `thread_messages`, or Paperless `paperless_document_id` with optional tags, attachments, and document link.",
+        description = "Import an IMAP email, `thread_messages` or a `paperless_document_id` with optional tags, attachments and document link. Repeating it adds attachments only from new thread messages.",
         annotations(
             title = "Import Source Document",
             read_only_hint = false,
@@ -450,7 +465,7 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ImportSourceDocumentInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
+        self.dispatch(&parts, |auth| {
             tools::import_source_document(&self.deps, auth, input)
         })
         .await
@@ -458,7 +473,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_source",
-        description = "Manage connected sources: `setup_link` (15-min passkey link; never ask for passwords/tokens), `sync` (`auto` IMAP), `update` (name/sync_mode/enabled), or `dismiss`/`undismiss` feed items.",
+        description = "Manage connected sources: `setup_link` (15-min passkey link; never ask for passwords/tokens), `sync` (`auto` IMAP), `test` (lists all folders), `update` (name/sync_mode/enabled), or `dismiss`/`undismiss` feed items.",
         annotations(
             title = "Manage Source",
             read_only_hint = false,
@@ -472,7 +487,8 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ManageSourceInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::manage_source(&self.deps, auth, input)).await
+        self.dispatch(&parts, |auth| tools::manage_source(&self.deps, auth, input))
+            .await
     }
 
     #[tool(
@@ -491,49 +507,50 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ManageCircleInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::manage_circle(&self.deps, auth, input)).await
+        self.dispatch(&parts, |auth| tools::manage_circle(&self.deps, auth, input))
+            .await
     }
 
     #[tool(
-        name = "manage_document_access",
-        description = "Manage direct user ACLs or circle links on a document or file when asked. Attached files are shared one by one (see `files_not_shared`). Only the person can share a sensitive one, in the console.",
+        name = "manage_record_access",
+        description = "Manage direct user ACLs or circle links on a document or file when asked. Attached files do not follow (see `files_not_shared`). Only the person can share a sensitive one, in the console.",
         annotations(
-            title = "Manage Document Access",
+            title = "Manage Record Access",
             read_only_hint = false,
             destructive_hint = true,
             idempotent_hint = false,
             open_world_hint = false
         )
     )]
-    async fn manage_document_access(
+    async fn manage_record_access(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<ManageDocumentAccessInput>,
+        Parameters(input): Parameters<ManageRecordAccessInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
-            tools::manage_document_access(&self.deps, auth, input)
+        self.dispatch(&parts, |auth| {
+            tools::manage_record_access(&self.deps, auth, input)
         })
         .await
     }
 
     #[tool(
-        name = "manage_document_links",
+        name = "manage_record_links",
         description = "Upsert (`link`) or remove (`unlink`) a typed link between two documents, or attach a file. Gives nobody access.",
         annotations(
-            title = "Manage Document Links",
+            title = "Manage Record Links",
             read_only_hint = false,
             destructive_hint = false,
             idempotent_hint = true,
             open_world_hint = false
         )
     )]
-    async fn manage_document_links(
+    async fn manage_record_links(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<ManageDocumentLinksInput>,
+        Parameters(input): Parameters<ManageRecordLinksInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
-            tools::manage_document_links(&self.deps, auth, input)
+        self.dispatch(&parts, |auth| {
+            tools::manage_record_links(&self.deps, auth, input)
         })
         .await
     }
@@ -632,27 +649,27 @@ mod tests {
     #[test]
     fn server_instructions_cover_core_rules_and_stay_concise() {
         assert!(SERVER_INSTRUCTIONS.contains("orient"));
-        assert!(SERVER_INSTRUCTIONS.contains("search_documents"));
-        assert!(SERVER_INSTRUCTIONS.contains("get_document"));
+        assert!(SERVER_INSTRUCTIONS.contains("search_records"));
+        assert!(SERVER_INSTRUCTIONS.contains("get_record"));
         assert!(SERVER_INSTRUCTIONS.contains("stemmed FTS"));
         assert!(SERVER_INSTRUCTIONS.contains("external_key"));
         assert!(SERVER_INSTRUCTIONS.contains("search_aliases"));
         assert!(SERVER_INSTRUCTIONS.contains("document and conversation"));
         assert!(!SERVER_INSTRUCTIONS.contains("orient.search_languages"));
-        assert!(SERVER_INSTRUCTIONS.contains("only into a sensitive document"));
+        assert!(SERVER_INSTRUCTIONS.contains("created with `sensitive: true`"));
         assert!(SERVER_INSTRUCTIONS.contains("create_approval_link"));
         assert!(SERVER_INSTRUCTIONS.contains("needs_approval"));
         assert!(!SERVER_INSTRUCTIONS.contains("get_secret"));
         assert!(SERVER_INSTRUCTIONS.contains("expected_revision"));
-        assert!(SERVER_INSTRUCTIONS.contains("manage_document"));
+        assert!(SERVER_INSTRUCTIONS.contains("manage_record"));
         assert!(SERVER_INSTRUCTIONS.contains("move_space"));
         assert!(SERVER_INSTRUCTIONS.contains("create_upload_link"));
         assert!(SERVER_INSTRUCTIONS.contains("upload_file"));
         assert!(SERVER_INSTRUCTIONS.contains("raw_upload_url"));
         assert!(SERVER_INSTRUCTIONS.contains("get_file"));
         assert!(SERVER_INSTRUCTIONS.contains("manage_circle"));
-        assert!(SERVER_INSTRUCTIONS.contains("manage_document_access"));
-        assert!(SERVER_INSTRUCTIONS.contains("manage_document_links"));
+        assert!(SERVER_INSTRUCTIONS.contains("manage_record_access"));
+        assert!(SERVER_INSTRUCTIONS.contains("manage_record_links"));
         assert!(SERVER_INSTRUCTIONS.contains("search_sources"));
         assert!(SERVER_INSTRUCTIONS.contains("get_source_document"));
         assert!(SERVER_INSTRUCTIONS.contains("import_source_document"));
@@ -667,7 +684,7 @@ mod tests {
     #[test]
     fn tool_router_registers_all_tools_with_expected_annotations_and_budget() -> anyhow::Result<()>
     {
-        let router = MyctxMcpServer::tool_router();
+        let router = MyctxMcpServer::tools();
         let tools = router.list_all();
         assert_eq!(tools.len(), 17);
 
@@ -677,18 +694,18 @@ mod tests {
             "create_upload_link",
             "search_files",
             "get_file",
-            "get_document",
+            "get_record",
             "create_approval_link",
             "get_source_document",
             "import_source_document",
             "manage_circle",
-            "manage_document",
-            "manage_document_access",
-            "manage_document_links",
+            "manage_record",
+            "manage_record_access",
+            "manage_record_links",
             "manage_source",
             "orient",
-            "save_document",
-            "search_documents",
+            "save_record",
+            "search_records",
             "search_sources",
             "upload_file",
         ];
@@ -720,8 +737,8 @@ mod tests {
 
         [
             "orient",
-            "search_documents",
-            "get_document",
+            "search_records",
+            "get_record",
             "search_files",
             "get_file",
         ]
@@ -735,7 +752,7 @@ mod tests {
             anyhow::Ok(())
         })?;
 
-        ["manage_document", "manage_circle", "manage_document_access"]
+        ["manage_record", "manage_circle", "manage_record_access"]
             .into_iter()
             .try_for_each(|destructive| {
                 let ann = by_name(destructive)?
@@ -760,13 +777,13 @@ mod tests {
                 anyhow::Ok(())
             })?;
 
-        let manage_document_ann = by_name("manage_document")?
+        let manage_record_ann = by_name("manage_record")?
             .annotations
             .as_ref()
             .context("annotations")?;
-        assert_eq!(manage_document_ann.idempotent_hint, Some(true));
+        assert_eq!(manage_record_ann.idempotent_hint, Some(true));
 
-        ["manage_circle", "manage_document_access"]
+        ["manage_circle", "manage_record_access"]
             .into_iter()
             .try_for_each(|non_idempotent_acl| {
                 let ann = by_name(non_idempotent_acl)?
@@ -782,11 +799,11 @@ mod tests {
             })?;
 
         [
-            "save_document",
+            "save_record",
             "create_upload_link",
             "upload_file",
             "create_approval_link",
-            "manage_document_links",
+            "manage_record_links",
         ]
         .into_iter()
         .try_for_each(|non_destructive_write| {
@@ -885,7 +902,7 @@ mod tests {
             .context("annotations")?;
         assert_eq!(upload_file_ann.idempotent_hint, Some(false));
 
-        let links_ann = by_name("manage_document_links")?
+        let links_ann = by_name("manage_record_links")?
             .annotations
             .as_ref()
             .context("annotations")?;

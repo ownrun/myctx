@@ -48,7 +48,10 @@ BEGIN
   -- Wait for an open move. It cannot see this key yet, so it would not end it.
   SELECT r.space INTO v_space FROM context.records r
   WHERE r.id = p_record_id AND r.kind = 'document' FOR NO KEY UPDATE;
-  IF NOT FOUND OR NOT context.may_edit(p_record_id) THEN
+  -- The key tells nothing about the text. So an assistant that adds a sensitive document can set its key.
+  IF NOT FOUND OR NOT (
+    context.may_edit(p_record_id) OR context.my_record_access(p_record_id) >= 2 AND context.my_level('document') >= 3
+  ) THEN
     RAISE EXCEPTION 'permission denied: write access to document % is required', p_record_id
       USING ERRCODE = '42501';
   END IF;
@@ -475,9 +478,6 @@ BEGIN
     END IF;
   END IF;
   PERFORM context.check_may_add(p_kind, p_space, p_attach_to IS NOT NULL);
-  IF p_sensitive AND context.is_assistant() AND doc.sensitive IS NOT TRUE THEN
-    RAISE EXCEPTION 'permission denied: cannot add a sensitive %', p_kind USING ERRCODE = '42501';
-  END IF;
 
   INSERT INTO context.records (id, kind, space, prefix, title, tags, sensitive, starts_on, ends_on, external_key)
   VALUES (p_id, p_kind, p_space, context._known_prefix(p_space, p_prefix), p_title, p_tags, p_sensitive, p_starts, p_ends, p_key)
@@ -568,14 +568,18 @@ BEGIN
 END;
 $$;
 
--- Lock records that an owner in the console wants to make sensitive or ordinary. The revisions are those that the
--- caller saw.
-CREATE FUNCTION context._lock_to_convert(p_ids uuid[], p_revisions integer[]) RETURNS void
+-- Lock records that an owner wants to make sensitive or ordinary. An assistant can only make them sensitive, if it
+-- may change them without asking. The revisions are those that the caller saw.
+CREATE FUNCTION context._lock_to_convert(p_ids uuid[], p_revisions integer[], p_sensitive boolean) RETURNS void
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   PERFORM FROM context.records WHERE id = ANY(p_ids) ORDER BY id FOR NO KEY UPDATE;
-  IF NOT context.is_console() OR EXISTS (SELECT FROM unnest(p_ids) x (id) WHERE context.my_record_access(x.id) < 3) THEN
-    RAISE EXCEPTION 'Only an owner in the console can make a record sensitive or ordinary' USING ERRCODE = '42501';
+  IF EXISTS (
+    SELECT FROM unnest(p_ids) x (id) WHERE context.my_record_access(x.id) < 3
+      OR NOT (context.is_console() OR p_sensitive AND context.is_assistant() AND context.may_change(x.id))
+  ) THEN
+    RAISE EXCEPTION 'Only an owner can make a record sensitive, and only in the console make it ordinary'
+      USING ERRCODE = '42501';
   END IF;
   IF EXISTS (
     SELECT FROM unnest(p_ids, p_revisions) x (id, seen) LEFT JOIN context.records r ON r.id = x.id
@@ -592,7 +596,7 @@ CREATE FUNCTION context.texts_to_convert(p_ids uuid[], p_revisions integer[], p_
 RETURNS TABLE (record_id uuid, body text, sealed bytea)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-  PERFORM context._lock_to_convert(p_ids, p_revisions);
+  PERFORM context._lock_to_convert(p_ids, p_revisions, p_sensitive);
   RETURN QUERY
     SELECT x.record_id, x.body, x.sealed FROM (
       SELECT t.record_id, t.body::text, t.sealed::bytea FROM context.record_texts t WHERE t.record_id = ANY(p_ids)
@@ -613,7 +617,7 @@ DECLARE
   ids uuid[] := p_also || p_id;
   now_at integer;
 BEGIN
-  PERFORM context._lock_to_convert(ids, p_also_revisions || p_revision);
+  PERFORM context._lock_to_convert(ids, p_also_revisions || p_revision, p_sensitive);
   UPDATE context.records SET sensitive = p_sensitive WHERE id = ANY(ids) AND sensitive <> p_sensitive;
   IF FOUND THEN
     UPDATE context.record_texts t SET body = CASE WHEN p_sensitive THEN '' ELSE x.body END,

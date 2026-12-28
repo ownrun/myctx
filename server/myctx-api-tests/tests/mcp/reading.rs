@@ -74,6 +74,116 @@ fn has(list: &[Value], key: &str, id: RecordUuid) -> bool {
     list.iter().any(|hit| hit[key] == json!(id))
 }
 
+/// An assistant pages through a list, picks a kind, and gets the versions and search aliases of a document.
+pub async fn pages_and_versions(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    for (kind, title) in [
+        (RecordKind::Document, "Tent list"),
+        (RecordKind::Document, "Tent repair"),
+        (RecordKind::File, "tent.pdf"),
+    ] {
+        let seed = Seed {
+            prefix: "Camping",
+            ..Seed::new(kind, &env.alice_space, title, "tent")
+        };
+        add(env, env.alice_id, seed).await?;
+    }
+    for (query, kind, expected) in [
+        (None, None, 3),
+        (Some("tent"), None, 3),
+        (None, Some("document"), 2),
+        (Some("tent"), Some("file"), 1),
+    ] {
+        let page = async |offset: i32| {
+            let search = json!({
+                "query": query, "kind": kind, "prefix": "Camping", "limit": 1, "offset": offset
+            });
+            env.tool_ok(&jwt, "search_records", search).await
+        };
+        let mut seen = std::collections::HashSet::new();
+        for offset in 0..expected {
+            let found = page(offset).await?;
+            let last = offset + 1 == expected;
+            assert_eq!(found["has_more"], !last, "{found}");
+            assert_eq!(
+                found.get("next_offset"),
+                (!last).then_some(&json!(offset + 1)),
+                "{found}"
+            );
+            seen.insert(found["records"][0]["id"].to_string());
+        }
+        assert_eq!(seen.len(), usize::try_from(expected)?, "{query:?} {kind:?}");
+    }
+    // Titles that match less well than short notes keep their places from page to page.
+    for n in 1..=20 {
+        let (title, tags, text): (_, &'static [&'static str], _) = if n <= 12 {
+            (format!("Lantern {n}"), &[], "wick and oil ".repeat(n * 40))
+        } else {
+            (
+                format!("Note {n}"),
+                &["lantern"],
+                "lantern lantern lantern".to_owned(),
+            )
+        };
+        let seed = Seed {
+            tags,
+            ..Seed::new(RecordKind::Document, &env.alice_space, &title, &text)
+        };
+        add(env, env.alice_id, seed).await?;
+    }
+    let mut seen = std::collections::HashSet::new();
+    for offset in [0, 5, 10, 15] {
+        let search = json!({ "query": "lantern", "limit": 5, "offset": offset });
+        let found = env.tool_ok(&jwt, "search_records", search).await?;
+        seen.extend(
+            json_arr(&found, "records")?
+                .iter()
+                .map(|hit| hit["title"].to_string()),
+        );
+    }
+    assert_eq!(seen.len(), 20, "{seen:?}");
+    for (query, offset) in [(Some("tent"), 100), (None, 1000)] {
+        let search = json!({ "query": query, "offset": offset });
+        env.tool_err(&jwt, "search_records", search, "INVALID_INPUT")
+            .await?;
+    }
+
+    let save = json!({
+        "title": "Stove", "body": "Gas", "search_aliases": ["cooker"], "reason": "first"
+    });
+    let saved = env.tool_ok(&jwt, "save_record", save).await?;
+    let id = json_str(&saved, "id")?;
+    let save = json!({
+        "id": id, "expected_revision": 1, "body": "Petrol", "search_aliases": ["burner"],
+        "reason": "changed the fuel"
+    });
+    env.tool_ok(&jwt, "save_record", save).await?;
+    let read = json!({ "id": id, "include_versions": true });
+    let found = env.tool_ok(&jwt, "get_record", read.clone()).await?;
+    assert_eq!(found["search_aliases"], json!(["burner"]));
+    let versions: Vec<_> = json_arr(&found, "versions")?
+        .iter()
+        .map(|v| (&v["version"], &v["change_reason"]))
+        .collect();
+    assert_eq!(
+        versions,
+        [
+            (&json!(2), &json!("changed the fuel")),
+            (&json!(1), &json!("first"))
+        ]
+    );
+    let first = json!({ "id": id, "version": 1 });
+    let first = env.tool_ok(&jwt, "get_record", first).await?;
+    assert_eq!(first["body"], "Gas");
+    assert!(first.get("search_aliases").is_none(), "{first}");
+    assert!(first.get("versions").is_none(), "{first}");
+    alice.set_sensitive(id, true).await?;
+    let closed = env.tool_ok(&jwt, "get_record", read).await?;
+    assert_eq!(closed.get("versions"), None, "{closed}");
+    assert!(!closed.to_string().contains("changed the fuel"), "{closed}");
+    Ok(())
+}
+
 /// Files have the tags, dates, spaces and prefixes of documents, but no list or count of documents in the console may
 /// show them. An assistant gets both when it browses by something that files have.
 pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
@@ -132,7 +242,7 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
         seen.push(orient["catalog"][0]["document_count"].clone());
         seen.push(orient["recent_documents"].clone());
         for args in [json!({}), json!({ "space": space })] {
-            seen.push(env.tool_ok(&jwt, "search_documents", args).await?);
+            seen.push(env.tool_ok(&jwt, "search_records", args).await?);
         }
         Ok(seen)
     };
@@ -160,8 +270,8 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
         json!({ "prefix": "house" }),
         json!({ "expiring_within_days": 30 }),
     ] {
-        let found = env.tool_ok(&jwt, "search_documents", args.clone()).await?;
-        assert_eq!(kinds(&found, "documents")?, (4, 3), "{args}");
+        let found = env.tool_ok(&jwt, "search_records", args.clone()).await?;
+        assert_eq!(kinds(&found, "records")?, (4, 3), "{args}");
     }
     let old = Seed {
         days_left: Some(2),
@@ -172,9 +282,9 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
     let path = format!("/api/content/records/{old}/archive");
     alice.post_json(&path, archive, StatusCode::OK).await?;
     let args = json!({ "expiring_within_days": 30, "include_archived": true });
-    let found = env.tool_ok(&jwt, "search_documents", args).await?;
-    assert_eq!(kinds(&found, "documents")?, (5, 4), "{found}");
-    assert_eq!(found["documents"][0]["id"], json!(old), "{found}");
+    let found = env.tool_ok(&jwt, "search_records", args).await?;
+    assert_eq!(kinds(&found, "records")?, (5, 4), "{found}");
+    assert_eq!(found["records"][0]["id"], json!(old), "{found}");
 
     let overview = alice
         .get_json(&format!("/api/content/overview?space={}", env.alice_space))
@@ -264,26 +374,17 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
     let tools = [
         (
             RecordKind::Document,
-            "search_documents",
-            "documents",
-            "id",
-            "get_document",
-            "id",
+            "search_records",
+            "records",
+            "get_record",
         ),
-        (
-            RecordKind::File,
-            "search_files",
-            "files",
-            "file_id",
-            "get_file",
-            "file_id",
-        ),
+        (RecordKind::File, "search_files", "files", "get_file"),
     ];
     let web_list = |kind| match kind {
         RecordKind::Document => ("/api/content/documents", "documents"),
         RecordKind::File => ("/api/content/files", "files"),
     };
-    for (kind, search, list, key, get, arg) in tools {
+    for (kind, search, list, get) in tools {
         for sensitive in [false, true] {
             let title = format!("Wombat {} {sensitive}", kind.as_str());
             let word = format!("quokka{}{sensitive}", kind.as_str());
@@ -298,11 +399,11 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
                 let found = json_arr(&found, list)?;
                 Ok(found
                     .iter()
-                    .filter(|hit| hit[key] == json!(id))
+                    .filter(|hit| hit["id"] == json!(id))
                     .cloned()
                     .collect())
             };
-            let open = async |jwt: &str| env.tool_ok(jwt, get, json!({ arg: id })).await;
+            let open = async |jwt: &str| env.tool_ok(jwt, get, json!({ "id": id })).await;
             let case = format!("{title}, by its text");
 
             // Everybody who sees the record finds it by its name.
@@ -348,7 +449,7 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
 
             // Nobody else learns of it.
             assert!(hits(&bob_jwt, &title).await?.is_empty(), "{title}");
-            env.tool_err(&bob_jwt, get, json!({ arg: id }), "NOT_FOUND")
+            env.tool_err(&bob_jwt, get, json!({ "id": id }), "NOT_FOUND")
                 .await?;
             let found = bob.get_json(&format!("{page}?q={word}")).await?;
             assert_eq!(found[rows], json!([]), "{case}");
@@ -364,7 +465,7 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
 
     // At the level Find, ordinary records are withheld like sensitive ones.
     set_level(0, "find").await?;
-    for (kind, search, list, _, get, arg) in tools {
+    for (kind, search, list, get) in tools {
         let word = format!("quokka{}false", kind.as_str());
         let found = env.tool_ok(&jwt, search, json!({ "query": word })).await?;
         assert_eq!(found[list], json!([]));
@@ -375,8 +476,8 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
             .find(|hit| hit["title"] == title.as_str() || hit["filename"] == title.as_str())
             .context("found by its name")?;
         assert_eq!(hit["needs_approval"], true);
-        let id = hit.get("file_id").unwrap_or(&hit["id"]).clone();
-        let opened = env.tool_ok(&jwt, get, json!({ arg: id })).await?;
+        let id = hit["id"].clone();
+        let opened = env.tool_ok(&jwt, get, json!({ "id": id })).await?;
         assert_eq!(opened["needs_approval"], true);
         assert!(!opened.to_string().contains(&word), "{opened}");
     }
@@ -435,7 +536,7 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
     tx.rollback().await?;
 
     let documents_only = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read")?;
-    let id = json!({ "file_id": file });
+    let id = json!({ "id": file });
     let opened = env.tool_ok(&documents_only, "get_file", id).await?;
     assert_eq!(opened["filename"], "payslip.pdf");
     assert_eq!(opened["attached_to"][0]["title"], "Tax return");
@@ -446,6 +547,9 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
     let args = json!({ "query": "bilby" });
     let found = env.tool_ok(&documents_only, "search_files", args).await?;
     assert_eq!(found["files"], json!([]));
+    let args = json!({ "document_id": document });
+    let found = env.tool_ok(&env.alice_jwt()?, "search_files", args).await?;
+    assert_eq!(json_arr(&found, "files")?.len(), 1, "{found}");
 
     // Neither the count nor the list of a shared document tells that it has a file that is not shared.
     let web = env.alice_web().await?;
@@ -526,6 +630,12 @@ pub async fn many_files(env: &TestServer) -> Result<()> {
         assert_eq!(names.len(), 120, "{filter}");
     }
 
+    let jwt = env.alice_jwt()?;
+    let read = json!({ "id": document });
+    let read = env.tool_ok(&jwt, "get_record", read).await?;
+    assert_eq!(json_arr(&read, "files")?.len(), 50);
+    assert_eq!(read["files_has_more"], true);
+
     // The kind is a filter of the list, so it must reach behind any number of newer hits.
     let old = Seed::new(RecordKind::File, &env.alice_space, "invoice.pdf", "");
     let old = add(env, env.alice_id, old).await?;
@@ -544,6 +654,22 @@ pub async fn many_files(env: &TestServer) -> Result<()> {
     let files = json_arr(&found, "files")?;
     assert_eq!(files.len(), 1, "{found}");
     assert!(has(files, "id", old), "{found}");
+
+    // The last page that an assistant can get says that there is more.
+    for (query, offset) in [(Some("invoice"), 90), (None, 990)] {
+        let search = json!({ "query": query, "kind": "file", "limit": 10, "offset": offset });
+        let page = env.tool_ok(&jwt, "search_records", search).await?;
+        assert_eq!(json_arr(&page, "records")?.len(), 10);
+        assert_eq!(page["has_more"], true, "{query:?}");
+        assert!(page.get("next_offset").is_none(), "{query:?}");
+    }
+    // The newest files are on no document.
+    let search = json!({ "document_id": document, "limit": 1 });
+    let on = env.tool_ok(&jwt, "search_files", search).await?;
+    assert_eq!(
+        on["files"][0]["attached_to"][0]["document_id"],
+        json!(document)
+    );
     Ok(())
 }
 
@@ -646,10 +772,9 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
         search(query)
             .await?
             .iter()
-            .zip(["id", "file_id"])
-            .try_for_each(|(found, key)| -> Result<()> {
+            .try_for_each(|found| -> Result<()> {
                 let hit = &found["files"][0];
-                assert_eq!((&hit[key], &hit["page"]), (&json!(file), &json!(page)));
+                assert_eq!((&hit["id"], &hit["page"]), (&json!(file), &json!(page)));
                 assert!(json_str(hit, "excerpt")?.ends_with(excerpt), "{hit}");
                 assert!(hit.get("external_uri").is_none_or(Value::is_null), "{hit}");
                 Ok(())
@@ -692,7 +817,7 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
     let by_name = env.tool_ok(&jwt, "search_files", args).await?;
     let hit = &by_name["files"][0];
     assert_eq!(
-        (&hit["file_id"], &hit["needs_approval"]),
+        (&hit["id"], &hit["needs_approval"]),
         (&json!(file), &json!(true))
     );
     assert!(hit.get("excerpt").is_none(), "{hit}");
@@ -703,15 +828,15 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
 pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
     let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;
     let jwt = env.alice_jwt()?;
-    let list = |rows: &'static str, search, key, get, arg| (rows, search, key, get, arg);
-    for (kind, (rows, search, key, get, arg)) in [
+    let list = |rows: &'static str, search, hits, get| (rows, search, hits, get);
+    for (kind, (rows, search, hits, get)) in [
         (
             RecordKind::Document,
-            list("documents", "search_documents", "id", "get_document", "id"),
+            list("documents", "search_records", "records", "get_record"),
         ),
         (
             RecordKind::File,
-            list("files", "search_files", "file_id", "get_file", "file_id"),
+            list("files", "search_files", "files", "get_file"),
         ),
     ] {
         let title = format!("Numbat {}", kind.as_str());
@@ -735,7 +860,7 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
             Ok([
                 has(json_arr(&listed, rows)?, "id", id),
                 has(json_arr(&searched, rows)?, "id", id),
-                has(json_arr(&assistant, rows)?, key, id),
+                has(json_arr(&assistant, hits)?, "id", id),
             ])
         };
         assert_eq!(found().await?, [true; 3], "{title}");
@@ -751,7 +876,7 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
             .await?;
         assert!(shown["archived_at"].is_string(), "{shown}");
         // Whoever has the ID can still open it. A document has to be asked for as archived.
-        let mut open = json!({ arg: id });
+        let mut open = json!({ "id": id });
         if kind == RecordKind::Document {
             let missing = env.tool_err(&jwt, get, open.clone(), "NOT_FOUND").await?;
             assert!(

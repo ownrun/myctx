@@ -389,11 +389,11 @@ pub async fn sources_ui_and_sync(
     let search_school = env
         .tool_ok(
             &alice_jwt,
-            "search_documents",
+            "search_records",
             json!({ "query": "Field Trip Permission", "space": env.alice_role, "tags": ["school"] }),
         )
         .await?;
-    let hits = json_arr(&search_school, "documents")?;
+    let hits = json_arr(&search_school, "records")?;
     assert_eq!(
         hits.len(),
         1,
@@ -404,7 +404,7 @@ pub async fn sources_ui_and_sync(
     let synced_document = env
         .tool_ok(
             &alice_jwt,
-            "get_document",
+            "get_record",
             json!({ "id": synced_document_id }),
         )
         .await?;
@@ -418,11 +418,11 @@ pub async fn sources_ui_and_sync(
     let bob_search_school = env
         .tool_ok(
             bob_jwt,
-            "search_documents",
+            "search_records",
             json!({ "query": "Field Trip Permission" }),
         )
         .await?;
-    assert_eq!(json_arr(&bob_search_school, "documents")?.len(), 0);
+    assert_eq!(json_arr(&bob_search_school, "records")?.len(), 0);
 
     // A request queued before the other server completed must re-read
     // the current mailbox and cursor before it contacts IMAP.
@@ -829,7 +829,7 @@ pub async fn sources_ui_and_sync(
     let still_there = env
         .tool_ok(
             &alice_jwt,
-            "get_document",
+            "get_record",
             json!({ "id": synced_document_id }),
         )
         .await?;

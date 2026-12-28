@@ -203,8 +203,8 @@ pub async fn is_sensitive(
     .map_err(AppError::from_sqlx)
 }
 
-/// Make a document or file sensitive or ordinary, as one of its owners, and attached files with it. Returns
-/// the new revision.
+/// Make a document or file sensitive or ordinary, as one of its owners, and attached files with it. An assistant can
+/// only make it sensitive. Returns the new revision.
 pub async fn set_sensitive(
     tx: &mut Transaction<'_, Postgres>,
     record_id: RecordUuid,
@@ -213,54 +213,116 @@ pub async fn set_sensitive(
     also: &[(RecordUuid, i32)],
     keys: &Keys,
 ) -> Result<i32, AppError> {
-    circles::require_document_owner(tx, record_id, "Only an owner can do this.", None).await?;
+    circles::require_owner(tx, record_id, "Only an owner can do this.", None).await?;
     // This also checks that they are attached.
-    let (ids, revisions): (Vec<_>, Vec<_>) =
-        sharing::with_attached(tx, record_id, expected_revision, also)
-            .await?
-            .into_iter()
-            .unzip();
+    let records = sharing::with_attached(tx, record_id, expected_revision, also).await?;
+    let (ids, _): (Vec<_>, Vec<_>) = records.iter().copied().unzip();
+    // The others are like this already, and an assistant may not change what is sensitive.
+    let changing =
+        sqlx::query("SELECT id FROM context.records WHERE id = ANY($1) AND sensitive <> $2")
+            .bind(to_raw_uuids(&ids))
+            .bind(sensitive)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?
+            .iter()
+            .map(|row| row.entity_uuid("id"))
+            .collect::<Result<Vec<RecordUuid>, _>>()?;
+    let (ids, revisions): (Vec<_>, Vec<_>) = records
+        .into_iter()
+        .filter(|(id, _)| changing.contains(id))
+        .unzip();
+    for id in &ids {
+        sharing::check_assistant(tx, *id, false).await?;
+    }
+    if !ids.is_empty() && !ids.contains(&record_id) {
+        check_revision(tx, record_id, expected_revision).await?;
+    }
+    if let (Some(id), Some(revision)) = (ids.first(), revisions.first()) {
+        convert_texts(tx, (*id, *revision), sensitive, (&ids, &revisions), keys).await?;
+    }
+    sqlx::query_scalar("SELECT revision FROM context.records WHERE id = $1")
+        .bind(record_id.as_uuid())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)
+}
+
+/// For a document that stays as it is while its files change. The caller must know it as it is now. A retry finds
+/// everything done and needs no check.
+pub(crate) async fn check_revision(
+    tx: &mut Transaction<'_, Postgres>,
+    record_id: RecordUuid,
+    expected_revision: i32,
+) -> Result<(), AppError> {
+    let row = sqlx::query(
+        "SELECT revision, updated_at, context.person_name(updated_by) AS updated_by
+         FROM context.records WHERE id = $1",
+    )
+    .bind(record_id.as_uuid())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    let current_revision = row.get("revision");
+    if current_revision == expected_revision {
+        return Ok(());
+    }
+    Err(VersionConflictDetails {
+        expected_revision,
+        current_revision,
+        updated_by: row.get("updated_by"),
+        updated_at: row.timestamp("updated_at"),
+    }
+    .into_app_error(None))
+}
+
+/// Change the records together with their texts.
+async fn convert_texts(
+    tx: &mut Transaction<'_, Postgres>,
+    (first, first_revision): (RecordUuid, i32),
+    sensitive: bool,
+    (ids, revisions): (&[RecordUuid], &[i32]),
+    keys: &Keys,
+) -> Result<(), AppError> {
     if sensitive {
         keys.require()?;
     }
     // PostgreSQL has no key, so the server converts the current texts and those of all versions. This locks them.
-    let texts = sqlx::query(
-        "SELECT record_id, body, sealed FROM context.texts_to_convert($1 || $2, $3 || $4, $5)",
-    )
-    .bind(to_raw_uuids(&ids))
-    .bind(record_id.as_uuid())
-    .bind(&revisions)
-    .bind(expected_revision)
-    .bind(sensitive)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?
-    .iter()
-    .map(|row| {
-        let id: RecordUuid = row.entity_uuid("record_id")?;
-        let body = keys.text(id, row)?.unwrap_or_default();
-        let sealed = match keys::sealed(row)? {
-            Some(sealed) => sealed,
-            None => keys.seal_text(id, &body)?,
-        };
-        Ok((id, body, sealed))
-    })
-    .collect::<Result<Vec<_>, AppError>>()?;
+    let texts =
+        sqlx::query("SELECT record_id, body, sealed FROM context.texts_to_convert($1, $2, $3)")
+            .bind(to_raw_uuids(ids))
+            .bind(revisions)
+            .bind(sensitive)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?
+            .iter()
+            .map(|row| {
+                let id: RecordUuid = row.entity_uuid("record_id")?;
+                let body = keys.text(id, row)?.unwrap_or_default();
+                let sealed = match keys::sealed(row)? {
+                    Some(sealed) => sealed,
+                    None => keys.seal_text(id, &body)?,
+                };
+                Ok((id, body, sealed))
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
     let records: Vec<_> = texts.iter().map(|(id, ..)| id.into_uuid()).collect();
     let bodies: Vec<_> = texts.iter().map(|(_, body, _)| body.as_str()).collect();
     let sealed: Vec<_> = texts.iter().map(|(.., sealed)| sealed.as_bytes()).collect();
-    sqlx::query_scalar("SELECT context.set_sensitive($1, $2, $3, $4, $5, $6, $7, $8)")
-        .bind(record_id.as_uuid())
-        .bind(expected_revision)
+    sqlx::query("SELECT context.set_sensitive($1, $2, $3, $4, $5, $6, $7, $8)")
+        .bind(first.as_uuid())
+        .bind(first_revision)
         .bind(sensitive)
-        .bind(to_raw_uuids(&ids))
+        .bind(to_raw_uuids(ids))
         .bind(revisions)
         .bind(records)
         .bind(bodies)
         .bind(sealed)
-        .fetch_one(&mut **tx)
+        .execute(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)
+        .map_err(AppError::from_sqlx)?;
+    Ok(())
 }
 
 /// Lock a document row `FOR SHARE` (after write access is confirmed) to serialize against concurrent
@@ -337,6 +399,14 @@ pub async fn load_my_levels(
             .and_then(|index| RecordLevel::VARIANTS.get(index).copied())
     };
     Ok((level(documents), level(files)))
+}
+
+/// Whether the person lets this assistant use only a selection of records and circles.
+pub async fn only_selected(tx: &mut Transaction<'_, Postgres>) -> Result<bool, AppError> {
+    sqlx::query_scalar("SELECT NOT context.agent_allows_circle(NULL::text)")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)
 }
 
 /// Load active circle memberships from `context.my_circles()`.
@@ -475,7 +545,7 @@ mod tests {
             console_err.public_message(),
             "It was changed in the meantime (expected revision 2, current revision 5). Reload and try again."
         );
-        assert!(!console_err.public_message().contains("get_document"));
+        assert!(!console_err.public_message().contains("get_record"));
         assert_eq!(
             console_err
                 .details()
@@ -483,13 +553,12 @@ mod tests {
             5
         );
 
-        let mcp_err = VersionedMutationError::VersionConflict(details).into_app_error(
-            "Call `get_document(include_archived=true)` to reload before retrying.",
-        );
+        let mcp_err = VersionedMutationError::VersionConflict(details)
+            .into_app_error("Call `get_record(include_archived=true)` to reload before retrying.");
         assert!(
             mcp_err
                 .public_message()
-                .contains("get_document(include_archived=true)")
+                .contains("get_record(include_archived=true)")
         );
         Ok(())
     }

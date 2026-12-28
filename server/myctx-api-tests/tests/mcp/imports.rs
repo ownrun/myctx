@@ -168,7 +168,7 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     assert_eq!(second["file_ids"], json!([file["id"]]));
     same_place(&file, &document);
     // The assistant may edit the conversation, not read its attachment.
-    let open = json!({ "file_id": file["id"] });
+    let open = json!({ "id": file["id"] });
     assert_eq!(
         env.tool_ok(&jwt, "get_file", open).await?["needs_approval"],
         true
@@ -210,7 +210,8 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
         .await?;
     let paperless = json_str(&paperless["source"], "id")?;
     let email = json!({
-        "source_id": mail, "folder": "INBOX", "uid": 202, "uidvalidity": 9001, "reason": "receipt"
+        "source_id": mail, "folder": "INBOX", "uid": 202, "uidvalidity": 9001, "prefix": "Receipts",
+        "reason": "receipt"
     });
     let lease = json!({ "source_id": paperless, "paperless_document_id": 418, "reason": "lease" });
     env.tool_ok(&jwt, "orient", json!({})).await?;
@@ -265,15 +266,98 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
 
     limit(2, "edit", "edit").await?;
     env.tool_ok(&jwt, "manage_source", update).await?;
-    for (import, left_out) in [email, lease].into_iter().zip(left_out) {
+    for ((import, prefix), left_out) in [(email, "Receipts"), (lease, "")].into_iter().zip(left_out)
+    {
         let done = env.tool_ok(&jwt, "import_source_document", import).await?;
         assert_eq!(done["attachments_not_allowed"], json!([]));
         let document = record(&alice, &done["document_id"]).await?;
         let file = attached(&alice, &done["document_id"]).await?;
         assert_eq!(done["file_ids"], json!([file["id"]]));
         assert_eq!(left_out, json!([file["title"]]));
+        assert_eq!(document["prefix"], prefix);
         same_place(&file, &document);
     }
+    Ok(())
+}
+
+/// Paging through a mailbox, choosing attachments and testing a connection.
+pub async fn assistants_look_into_sources(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let source = mail_source(&alice, "manual").await?;
+    let mut args = json!({ "query": "weekly", "limit": 2 });
+    // Without a mailbox there is no next page.
+    let all = env.tool_ok(&jwt, "search_sources", args.clone()).await?;
+    assert_eq!(all["has_more"], true, "{all}");
+    assert!(all.get("next_before_uid").is_none(), "{all}");
+    let mut wrong = args.clone();
+    wrong["before_uid"] = json!(302);
+    env.tool_err(&jwt, "search_sources", wrong, "INVALID_INPUT")
+        .await?;
+    args["source_id"] = json!(source);
+    // The filter applies to one page, so an empty page does not mean that there is nothing more.
+    let mut imported = args.clone();
+    imported["status"] = json!("imported");
+    let empty = env.tool_ok(&jwt, "search_sources", imported).await?;
+    assert_eq!(empty["documents"], json!([]));
+    assert_eq!(empty["has_more"], true, "{empty}");
+    let first = env.tool_ok(&jwt, "search_sources", args.clone()).await?;
+    assert_eq!(first["next_before_uid"], 302, "{first}");
+    args["before_uid"] = first["next_before_uid"].clone();
+    let second = env.tool_ok(&jwt, "search_sources", args).await?;
+    assert_eq!(second["has_more"], false, "{second}");
+    assert_eq!(second["documents"][0]["uid"], 301, "{second}");
+
+    let mail = json!({ "source_id": source, "folder": "INBOX", "uid": 202, "uidvalidity": 9001 });
+    let shown = env
+        .tool_ok(&jwt, "get_source_document", mail.clone())
+        .await?;
+    assert_eq!(shown["attachments"][0]["index"], 0);
+    let import = |indices: Value| {
+        let mut import = mail.clone();
+        import["attachment_indices"] = indices;
+        import["reason"] = json!("test");
+        import
+    };
+    let mut without = import(json!([0]));
+    without["save_attachments"] = json!(false);
+    let thread = json!({
+        "source_id": source, "thread_messages": messages(&[202]), "attachment_indices": [0], "reason": "test"
+    });
+    for wrong in [without, thread] {
+        env.tool_err(&jwt, "import_source_document", wrong, "INVALID_INPUT")
+            .await?;
+    }
+    let imported = env
+        .tool_ok(&jwt, "import_source_document", import(json!([])))
+        .await?;
+    assert_eq!(imported["outcome"], "created");
+    assert_eq!(imported["file_ids"], json!([]));
+
+    // One of two attachments. A number that the email does not have imports nothing.
+    let some = |index: usize| {
+        let mut some = import(json!([index]));
+        some["uid"] = json!(207);
+        some
+    };
+    env.tool_err(&jwt, "import_source_document", some(2), "INVALID_INPUT")
+        .await?;
+    let imported = env.tool_ok(&jwt, "import_source_document", some(1)).await?;
+    assert_eq!(imported["outcome"], "created", "{imported}");
+    let file = attached(&alice, &imported["document_id"]).await?;
+    assert_eq!(imported["file_ids"], json!([file["id"]]));
+    assert_eq!(file["title"], "plan.pdf");
+
+    let start = env.tool_ok(&jwt, "orient", json!({})).await?;
+    assert_eq!(start["sources"][0]["folders"], json!(["INBOX"]), "{start}");
+    let test = json!({ "action": "test", "source_id": source });
+    let tested = env.tool_ok(&jwt, "manage_source", test.clone()).await?;
+    assert_eq!(tested["folders"], json!(["INBOX", "School"]), "{tested}");
+    let mut wrong = test.clone();
+    wrong["name"] = json!("Mail");
+    env.tool_err(&jwt, "manage_source", wrong, "INVALID_INPUT")
+        .await?;
+    env.tool_err(&env.bob_jwt()?, "manage_source", test, "NOT_FOUND")
+        .await?;
     Ok(())
 }
 
@@ -375,7 +459,7 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     let detach = json!({ "action": "unlink", "from_id": scan, "to_id": file, "relation": "attachment", "reason": "test" });
     let revision = &record(&alice, &json!(scan)).await?["revision"];
     let clear = json!({ "id": scan, "expected_revision": revision, "clear_fields": ["external_key"], "reason": "test" });
-    for (tool, item) in [("manage_document_links", detach), ("save_document", clear)] {
+    for (tool, item) in [("manage_record_links", detach), ("save_record", clear)] {
         env.tool_err(&jwt, tool, item, "WRITE_ACCESS_DENIED")
             .await?;
     }

@@ -203,6 +203,8 @@ pub struct RecordText {
     pub latest_version: Option<i32>,
     pub body: String,
     pub body_total_chars: i32,
+    /// Only of the current version. An approved read does not return them.
+    pub search_aliases: Option<Vec<String>>,
     /// Only for a version that was asked for by its number.
     pub change: Option<RecordChange>,
 }
@@ -250,6 +252,7 @@ pub struct DocumentDetailRecord {
     pub outgoing_links: Vec<DocumentLinkDetailRow>,
     pub incoming_links: Vec<DocumentLinkDetailRow>,
     pub files: Vec<FileRow>,
+    pub files_has_more: bool,
     /// The contents of a file, and what it is attached to.
     pub file: Option<FileRow>,
 }
@@ -258,6 +261,9 @@ impl DocumentDetailRecord {
     /// Show a version that the person approved, in place of a withheld text.
     pub fn show_approved(&mut self, approved: ApprovedRecord, page: Range<usize>, by_number: bool) {
         let is_current = approved.replaced_at.is_none();
+        if let Some(file) = &mut self.file {
+            file.contents = Some(approved.clone().into());
+        }
         self.title = approved.title;
         // A file has the same tags and dates in all its versions.
         if self.kind == RecordKind::Document {
@@ -280,6 +286,7 @@ impl DocumentDetailRecord {
                 .skip(page.start)
                 .take(page.len())
                 .collect(),
+            search_aliases: None,
             change: by_number.then_some(RecordChange {
                 changed_at: approved.changed_at,
                 changed_by: approved.changed_by,
@@ -877,7 +884,7 @@ pub async fn get_document_detail_in_tx(
                 "::integer + 1) FOR $",
                 $len_param,
                 "::integer) AS body,
-                   char_length(t.body)::integer AS body_total_chars, t.sealed,
+                   char_length(t.body)::integer AS body_total_chars, t.sealed, t.search_aliases,
                    r.tags, context.record_key(r.id, r.space, r.external_key) AS external_key,
                    r.starts_on, r.ends_on,
                    CASE WHEN r.ends_on IS NOT NULL
@@ -943,6 +950,7 @@ pub async fn get_document_detail_in_tx(
                 latest_version: row.get("version"),
                 body,
                 body_total_chars,
+                search_aliases: row.get("search_aliases"),
                 change: None,
             })
         })
@@ -957,11 +965,11 @@ pub async fn get_document_detail_in_tx(
     };
 
     let kind: RecordKind = row.validated("kind")?;
-    let (files, file) = match kind {
+    let ((files, files_has_more), file) = match kind {
         RecordKind::Document => (load_document_files(tx, document_id).await?, None),
         RecordKind::File => (
-            Vec::new(),
-            load_file(tx, document_id.into(), None, keys).await?,
+            (Vec::new(), false),
+            load_file(tx, document_id.into(), params.requested_version, keys).await?,
         ),
     };
 
@@ -990,6 +998,7 @@ pub async fn get_document_detail_in_tx(
         outgoing_links,
         incoming_links,
         files,
+        files_has_more,
         file,
     };
 
@@ -1012,6 +1021,7 @@ pub async fn get_document_detail_in_tx(
             latest_version: text.latest_version,
             body: ver.body,
             body_total_chars: ver.body_total_chars,
+            search_aliases: None,
             change: Some(RecordChange {
                 changed_at: ver.changed_at,
                 changed_by: ver.changed_by.clone(),
