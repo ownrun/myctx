@@ -201,11 +201,14 @@ async fn sizes_that_do_not_fit_together_are_refused() -> Result<()> {
         chunks_per_part: saved.chunks_per_part + 1,
         ..saved.clone()
     };
-    for bad in [long_final_part, no_final_part, other_chunks] {
-        let upload = uploads.store.resume_upload(&bad)?;
-        assert!(upload.part(1).is_err());
-        assert!(upload.part(2).is_err());
-    }
+    [long_final_part, no_final_part, other_chunks]
+        .iter()
+        .try_for_each(|bad| {
+            let upload = uploads.store.resume_upload(bad)?;
+            assert!(upload.part(1).is_err());
+            assert!(upload.part(2).is_err());
+            anyhow::Ok(())
+        })?;
     assert!(uploads.store.resume_upload(&saved)?.part(2).is_ok());
     Ok(())
 }
