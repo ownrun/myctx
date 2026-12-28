@@ -1,3 +1,7 @@
+//! Which systems is a person connected to, and what comes in?
+//!
+//! Never knows: The web addresses and tools of the server.
+
 pub mod crypto;
 pub mod draft;
 pub mod email;

@@ -4,6 +4,8 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 
 ## Layout
 
+[`crates.toml`](crates.toml) says for each crate which question it answers, what must stay out of it and which of our crates it may use. A [test](domain/myctx-types/tests/crates.rs) compares it with the code.
+
 - `domain/myctx-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers.
 - `domain/myctx-wire/` - portable JSON request, response, and error wire contracts shared between the server and web console (no server or browser framework dependencies).
 - `server/myctx/` - unified `myctx` binary (`myctx --help`).

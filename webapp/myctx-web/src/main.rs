@@ -1,3 +1,7 @@
+//! What does a person see?
+//!
+//! Never knows: How the server works.
+
 mod api;
 mod app;
 mod components;

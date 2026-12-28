@@ -1,3 +1,7 @@
+//! Which records are there, who may open them, and how are they found?
+//!
+//! Never knows: Stored bytes and other systems.
+
 pub mod agents;
 pub mod approvals;
 pub mod circles;

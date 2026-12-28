@@ -1,3 +1,7 @@
+//! How are bytes kept safely?
+//!
+//! Never knows: Whose bytes they are.
+//!
 //! Standalone-oriented encrypted blob storage engine.
 //!
 //! `myctx-blobs` stores opaque blobs on a hardened POSIX local disk (content-addressed or

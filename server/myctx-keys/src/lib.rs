@@ -1,3 +1,7 @@
+//! How is a text or login encrypted?
+//!
+//! Never knows: Where it is saved.
+//!
 //! The only place that encrypts and opens sensitive texts and the logins of services.
 //!
 //! One random database key does both. The database holds it sealed with `age` for the key of the server and

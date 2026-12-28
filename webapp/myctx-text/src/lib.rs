@@ -1,3 +1,7 @@
+//! What of a text is safe to show, and what changed in it?
+//!
+//! Never knows: The browser and the server.
+//!
 //! Pure Rust text engines for the myctx web console: safe Markdown parsing/link sanitization
 //! and Myers line/metadata diffing.
 //!
