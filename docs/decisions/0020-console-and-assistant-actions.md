@@ -8,7 +8,7 @@ What a person can do in the console, what an assistant can do over MCP, who conf
 | If you want to know | Read |
 | --- | --- |
 | Who has to confirm what | [Section 2](#decision), one page |
-| How the API works | [Section 3](#api) |
+| How the API works | [Section 3](#api), and "Calls and inputs" of each topic in section 4 |
 | One certain action | [Section 4](#all-actions) |
 | What happens when the person has to allow something | [Section 5](#one-click) |
 | What changes for programs that use the API | [Section 7](#changes) |
@@ -35,6 +35,31 @@ Sensitive is about assistants: they find such a record, but do not read it witho
 
 **An assistant asks before it shows something sensitive to more people, gives somebody lasting power, or gives up what belongs to
 the person.** People stop reading questions that come often, so everything else needs none.
+
+```mermaid
+flowchart LR
+    accTitle: What happens when an assistant wants to do something
+    accDescr: Five outcomes. Most things with ordinary records happen at once. Reading or editing something sensitive needs an approval. Showing something sensitive to more people, or what the person cannot take back, needs a click. Passwords are entered by the person on a page that the assistant links to. Deleting and answering requests is never possible.
+    A(["An assistant wants to"])
+    A --> F["Find any record<br/>Read, edit or share<br/>something ordinary<br/>Archive, or make sensitive"]
+    A --> S["Read or edit<br/>something sensitive"]
+    A --> K["Share something sensitive<br/>Make somebody an owner<br/>Give up the person's access<br/>Get more rights for itself"]
+    A --> L["Connect a mailbox<br/>Show sign-ins and logs"]
+    A --> D["Delete<br/>Answer a request<br/>Enter a password"]
+    F --> YES["<b>yes</b><br/>It happens at once"]
+    S --> APP["<b>approval</b><br/>The person allows it<br/>for some time"]
+    K --> CLICK["<b>click</b><br/>The person allows<br/>this one change"]
+    L --> LINK["<b>link</b><br/>The person does it<br/>in the console"]
+    D --> NO["<b>no</b><br/>Only the person can"]
+    classDef now fill:#dcfce7,stroke:#15803d,color:#111827
+    classDef person fill:#fef3c7,stroke:#b45309,color:#111827
+    classDef never fill:#fee2e2,stroke:#b91c1c,color:#111827
+    class F,YES now
+    class S,K,L,APP,CLICK,LINK person
+    class D,NO never
+```
+
+The picture shows the usual cases. The tables have all of them.
 
 | An assistant wants to | Ordinary | Sensitive |
 | --- | --- | --- |
@@ -182,8 +207,8 @@ So for access to records and circles both ask in the same cases. The tables show
 
 ## 4. All actions
 
-Each topic has two tables: who confirms, and the calls. `?` means optional. The [words in the cells](#answers) are explained above. A
-number points to the note below the table.
+Each topic shows who confirms. The [words in the cells](#answers) are explained above, and a number points to the note below the table.
+**Open "Calls and inputs" to see the routes, tools and inputs.** `?` means optional there.
 
 ### 4.1 Find and read
 
@@ -198,6 +223,9 @@ number points to the note below the table.
 
 1. Only by title, prefix and tags.
 2. With the notes on the links, but without the text.
+
+<details>
+<summary><b>Calls and inputs</b></summary>
 
 | | Web | MCP | Inputs |
 | --- | --- | --- | --- |
@@ -231,6 +259,8 @@ number points to the note below the table.
   `people_truncated: true` if there are more. Sharing also takes a name that is not in the list.
 - `GET /api/overview` also returns the prefixes, without `space` those of all spaces. F5 also returns related documents in the console.
 
+</details>
+
 ### 4.2 Write
 
 | | Action | Role | Console | Ordinary | Sensitive |
@@ -246,6 +276,9 @@ number points to the note below the table.
 1. And on the document, if it is attached to one.
 2. **approval** to attach it to a sensitive document.
 3. Only if the first record is sensitive.
+
+<details>
+<summary><b>Calls and inputs</b></summary>
 
 | | Web | MCP | Inputs |
 | --- | --- | --- | --- |
@@ -270,6 +303,8 @@ number points to the note below the table.
   `POST /api/files/multipart/{upload_id}/complete`. `GET /api/files/multipart/{upload_id}/status` tells where to go on, and
   `DELETE /api/files/multipart/{upload_id}` gives up.
 
+</details>
+
 ### 4.3 Share and move
 
 | | Action | Role | Console | Ordinary | Sensitive |
@@ -289,6 +324,9 @@ number points to the note below the table.
    somebody else.
 5. **click** unless it goes to the person's own space or to a circle that it is shared with already.
 
+<details>
+<summary><b>Calls and inputs</b></summary>
+
 | | Web | MCP | Inputs |
 | --- | --- | --- | --- |
 | S1, S2 | `POST /api/records/share` | `manage_record_access: share` | `ids`, `member` or `circle`, `role` |
@@ -296,6 +334,8 @@ number points to the note below the table.
 | S4, S5 | `POST /api/records/unshare` | `manage_record_access: unshare` | `ids`, `member` or `circle` |
 | S6 | `POST /api/records/leave` | `manage_record_access: leave` | `ids` |
 | S7 | `POST /api/records/move` | `manage_record_access: move` | `ids`, `space` |
+
+</details>
 
 - `role` is `read`, `write` or `owner`. A circle gets `read` or `write`.
 - **Owners:** nobody can remove another owner or lower their role. They can only step down (S3) or leave (S6) themselves, if another owner stays.
@@ -322,6 +362,9 @@ number points to the note below the table.
    it until it is restored. Comparing roles does not show that, so a function in PostgreSQL decides it with the record locked.
 4. asks only for something sensitive that somebody can open who could not before it was deleted. The same function decides it.
 
+<details>
+<summary><b>Calls and inputs</b></summary>
+
 | | Web | MCP | Inputs |
 | --- | --- | --- | --- |
 | P1 | `POST /api/records/mark_sensitive` | `manage_record: mark_sensitive` | `ids` |
@@ -335,6 +378,8 @@ number points to the note below the table.
 - P2 and P5 need `expected_revisions` for every ID in the web API.
 - P5 with `version` takes one ID, and only that earlier version goes to the trash. The answer has `purge_at`: until then an owner can restore it.
 - For P7, `purge_at` is the date that the trash showed. The call fails if somebody restored the record and deleted it again since.
+
+</details>
 
 ### 4.5 Circles
 
@@ -359,6 +404,9 @@ it too. An archived file counts only for C9, if a member could open it before th
 4. **click** to raise the role or to step down.
 5. **click** if records leave the circle with them. Those are the ones without an owner among the members who stay.
 
+<details>
+<summary><b>Calls and inputs</b></summary>
+
 | | Web | MCP | Inputs |
 | --- | --- | --- | --- |
 | C1 | `GET /api/circles` | `orient` | Web: `include_archived?` |
@@ -371,6 +419,8 @@ it too. An archived file counts only for C9, if a member could open it before th
 | C8 | `POST /api/circles/archive` | `manage_circle: archive` | `circle` |
 | C9 | `POST /api/circles/restore` | `manage_circle: restore` | `circle` |
 
+</details>
+
 - The rules for owners are those of 4.3. C3 to C6 need a circle that is not archived.
 - `add_member` never lowers a role, like `share`.
 
@@ -380,6 +430,23 @@ it too. An archived file counts only for C9, if a member could open it before th
 
 A plugin is one connection that a person made, such as the mailbox of Mom. Its `kind` says what it connects to: `imap` or `paperless`. Nobody installs one. The person
 connects it, and it belongs only to them. If the server has plugins turned off, these routes answer "not found" and the four tools do not exist.
+
+```mermaid
+flowchart LR
+    accTitle: How an assistant gets to mail
+    accDescr: The person connects a mailbox once, and enters the password in the console. For each assistant the person turns on Use plugins with one click. Then the assistant can search the mailbox and import from it. Automatic sync, if it is on, saves documents without an assistant, and every assistant that can read documents can read these.
+    C["The person connects<br/>a mailbox"] --> U{"Use plugins<br/>for this assistant?"}
+    U -- "off, as at first" --> N["It sees no mail,<br/>but can ask for one click"]
+    U -- "on" --> Y["It searches, reads<br/>and imports mail"]
+    Y --> D["Saved documents,<br/>for every assistant that<br/>can read documents"]
+    C -- "automatic sync, if it is on" --> D
+    classDef now fill:#dcfce7,stroke:#15803d,color:#111827
+    classDef person fill:#fef3c7,stroke:#b45309,color:#111827
+    classDef never fill:#fee2e2,stroke:#b91c1c,color:#111827
+    class C,U person
+    class Y,D now
+    class N never
+```
 
 | | Action | Console | Assistant |
 | --- | --- | --- | --- |
@@ -399,6 +466,15 @@ connects it, and it belongs only to them. If the server has plugins turned off, 
 2. Only a plugin that syncs by itself.
 3. For another server, the person enters the password or token again.
 4. **link** to turn it or its automatic sync on. It is the link of M5, and the password stays.
+
+- **Which assistants can use them:** those for which the person turned "Use plugins" on. It is off at first, because mail holds login codes, and anybody can send one. The assistant
+  asks with A4, and one click turns it on for all plugins of the person, also later ones. It is always off for one with a [selection](#limited) and for an app that cannot be
+  identified. The levels do not limit plugins, but M4 and M9 need `edit` for what they save. Nothing has to be set up at the sign-in provider.
+- **Automatic sync** runs for the person, not for an assistant, and goes on when an assistant loses its rights. Every assistant that can read documents can read what it saved, also
+  with "Use plugins" off.
+
+<details>
+<summary><b>Calls and inputs</b></summary>
 
 | | Web | MCP | Inputs |
 | --- | --- | --- | --- |
@@ -420,13 +496,10 @@ connects it, and it belongs only to them. If the server has plugins turned off, 
   mails of one conversation, which become one document. Adding new replies to a saved conversation is an edit like W2.
 - `attachment_indices` works for one mail and uses the `index` from M3. `save_files` is about all attachments, or the PDF of Paperless.
 - `folder`, `from`, `since` and `before` work only for mailboxes. A plugin that cannot be reached is in the answer with its error.
-- **Which assistants can use them:** those for which the person turned "Use plugins" on. It is off at first, because mail holds login codes, and anybody can send one. The assistant
-  asks with A4, and one click turns it on for all plugins of the person, also later ones. It is always off for one with a [selection](#limited) and for an app that cannot be
-  identified. The levels do not limit plugins, but M4 and M9 need `edit` for what they save. Nothing has to be set up at the sign-in provider.
-- **Automatic sync** runs for the person, not for an assistant, and goes on when an assistant loses its rights. Every assistant that can read documents can read what it saved, also
-  with "Use plugins" off.
 - A page has a part of each plugin, and the cursor remembers the place in each of them.
 - The description of each tool starts with the words mailbox and Paperless, because many apps have plugins of their own. No action is called install or enable.
+
+</details>
 
 ### 4.7 Assistants, approvals and logs
 
@@ -450,6 +523,12 @@ All of this is about the person's own assistants. Only A6 also shows other peopl
 2. yes for its own.
 3. Only one that is not connected any more and has no limits, open requests, approvals or denials.
 
+- **An assistant limits itself more** if no level goes up, `use_plugins` is not turned on, and it only removes records and circles from its selection or gets its first one. Adding one needs a click,
+  also if it can reach it already. Otherwise it could keep a record that the person later takes out of a selected circle.
+
+<details>
+<summary><b>Calls and inputs</b></summary>
+
 | | Web | MCP | Inputs |
 | --- | --- | --- | --- |
 | A1 | - | `create_approval_link` | `read_ids?`, `edit_ids?`, `reason` |
@@ -470,11 +549,11 @@ All of this is about the person's own assistants. Only A6 also shows other peopl
   `seen` the request is denied.
 - **A4:** what is left out stays. `circles` or `record_ids` limits the assistant to a selection and replaces the old list. An empty list means none, not all.
   Only `selected_only: false` ends the limit. An assistant does not see the selection of another one, so there it can only set a new one.
-- **An assistant limits itself more** if no level goes up, `use_plugins` is not turned on, and it only removes records and circles from its selection or gets its first one. Adding one needs a click,
-  also if it can reach it already. Otherwise it could keep a record that the person later takes out of a selected circle.
 - `GET /api/assistants` also returns the setting of A10, and which assistants can be forgotten.
 - The web API sends `expected_revision` with A4. For A5 without `record_id`, all approvals of that assistant end. For A7 without it, all
   denials end, also those for circles.
+
+</details>
 
 ### 4.8 Account
 
@@ -491,6 +570,9 @@ All of this is about the person's own assistants. Only A6 also shows other peopl
 1. This also ends the access of all assistants until they connect again, and upload and download links.
 2. With a new sign-in if the last one is not recent.
 
+<details>
+<summary><b>Calls and inputs</b></summary>
+
 | | Web | Inputs |
 | --- | --- | --- |
 | U1, U2 | `GET /api/account`, `GET /api/me` | - |
@@ -501,6 +583,8 @@ All of this is about the person's own assistants. Only A6 also shows other peopl
 | U7 | `POST /api/account/remove_sign_in` | `id` |
 
 `GET /api/auth/providers` serves the sign-in page. The links for an assistant are in `orient`.
+
+</details>
 
 <a name="actions-list"></a>
 
