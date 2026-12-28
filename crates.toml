@@ -128,9 +128,9 @@ uses = [
   "myctx-types",
 ]
 
-[crates.myctx-text]
+[crates.myctx-markdown]
 layer = "browser"
-question = "What of a text is safe to show, and what changed in it?"
+question = "What of a Markdown text is safe to show?"
 never_knows = "The browser and the server"
 uses = []
 
@@ -138,7 +138,7 @@ uses = []
 layer = "browser"
 question = "What does a person see?"
 never_knows = "How the server works"
-uses = ["myctx-text", "myctx-types", "myctx-wire"]
+uses = ["myctx-markdown", "myctx-types", "myctx-wire"]
 
 # Crates for tests may use any crate. No crate above may use them, except in its [dev-dependencies].
 [tests]

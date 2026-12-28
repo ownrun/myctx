@@ -3181,6 +3181,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "myctx-markdown"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "url",
+]
+
+[[package]]
 name = "myctx-mcp"
 version = "0.2.0"
 dependencies = [
@@ -3340,14 +3348,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "myctx-text"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "url",
-]
-
-[[package]]
 name = "myctx-types"
 version = "0.2.0"
 dependencies = [
@@ -3377,7 +3377,7 @@ dependencies = [
  "gloo-net 0.8.0",
  "js-sys",
  "leptos",
- "myctx-text",
+ "myctx-markdown",
  "myctx-types",
  "myctx-wire",
  "serde",

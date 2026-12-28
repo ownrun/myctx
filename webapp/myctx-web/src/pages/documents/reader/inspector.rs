@@ -4,11 +4,11 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_text::email::ParsedEmailBody;
-use myctx_text::markdown::{HeadingEntry, parse_markdown_with};
+use myctx_markdown::{HeadingEntry, parse_markdown_with};
 use myctx_types::{RecordUuid, SpaceName};
 use myctx_wire::content::ContentDocumentDetailResponse;
 
+use super::email::ParsedEmailBody;
 use super::model::{
     DocPanel, build_heading_ancestors, default_inspector_open, load_initial_inspector_open,
     save_inspector_open_pref, source_prefix_from_external_key,

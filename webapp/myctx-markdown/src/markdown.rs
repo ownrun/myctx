@@ -6,9 +6,9 @@ const MAX_NESTING_DEPTH: usize = 8;
 const MAX_INLINE_SCAN: usize = 2048;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SanitizedLink {
-    pub href: String,
-    pub internal: bool,
+struct SanitizedLink {
+    href: String,
+    internal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,7 +245,7 @@ fn sanitize_link(raw: &str) -> Option<SanitizedLink> {
     sanitize_link_with(raw, None)
 }
 
-pub fn sanitize_link_with(
+fn sanitize_link_with(
     raw: &str,
     canonicalize_internal: Option<InternalLinkCanonicalizer>,
 ) -> Option<SanitizedLink> {
@@ -284,7 +284,7 @@ pub fn sanitize_link_with(
     }
 }
 
-pub fn flatten_inline_text(nodes: &[InlineNode]) -> String {
+fn flatten_inline_text(nodes: &[InlineNode]) -> String {
     let mut out = String::new();
     nodes.iter().for_each(|node| match node {
         InlineNode::Text(s) | InlineNode::Code(s) => out.push_str(s),
@@ -364,7 +364,7 @@ fn parse_inlines(src: &str) -> Vec<InlineNode> {
     parse_inlines_with(src, None)
 }
 
-pub fn parse_inlines_with(
+fn parse_inlines_with(
     src: &str,
     canonicalize_internal: Option<InternalLinkCanonicalizer>,
 ) -> Vec<InlineNode> {

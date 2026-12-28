@@ -1,5 +1,6 @@
 mod body;
 mod edit;
+mod email;
 mod inspector;
 mod model;
 #[cfg(test)]
@@ -11,7 +12,6 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_text::email::extract_email_envelope;
 use myctx_types::{RecordKind, RecordUuid, SpaceName, UserId, Username};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{ContentDocumentDetailResponse, DocumentDetailQuery};
@@ -20,6 +20,7 @@ use wasm_bindgen::closure::Closure;
 
 use self::body::{ReaderDocActionBar, ReaderReadContent};
 use self::edit::{DiscardConflictModal, DocumentInlineEditor, EditorBanners, EditorController};
+use self::email::extract_email_envelope;
 use self::inspector::{InspectorState, ReaderInspector};
 pub use self::model::*;
 use self::toolbar::ReaderTopbarAndConfirm;

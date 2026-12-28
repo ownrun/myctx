@@ -5,6 +5,7 @@
 mod api;
 mod app;
 mod components;
+mod diff;
 mod editor;
 mod pages;
 mod routes;

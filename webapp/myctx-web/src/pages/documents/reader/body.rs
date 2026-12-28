@@ -3,11 +3,11 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_text::email::ParsedEmailBody;
 use myctx_types::{RecordUuid, SpaceName, Username};
 use myctx_wire::content::ContentDocumentDetailResponse;
 
 use super::edit::EditorController;
+use super::email::ParsedEmailBody;
 use super::model::documents_at;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::RouteLink;
