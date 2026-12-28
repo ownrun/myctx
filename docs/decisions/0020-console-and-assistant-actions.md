@@ -146,8 +146,10 @@ If an assistant attaches a new file to a sensitive document, the file becomes se
 
 - `space` can name a circle. Sharing a new document with somebody else is a second call. Without `space`, a file goes to the person's own space.
 - For a file, `text` is its description. What is left out stays, but a new title or text removes the search aliases unless they are sent again.
-- The same `external_key` in the same `space` changes the document of the person that has it. That is W2, without `expected_revision`. If only another member of the
-  circle uses this key, the call is refused.
+- The same `external_key` in the same `space` changes the document of the person that has it. That is W2, without `expected_revision`. If only another member of
+  the circle uses this key, the call is refused.
+- If a sensitive document is archived or moved to another space, its key stays taken where it was: a save with it is refused and names that document. A save with
+  `sensitive: true` that would change an ordinary document is refused too.
 - `search_aliases` and `sensitive` exclude each other. With `save_record`, only W1 takes `space` and `sensitive`. S7 and P1 change them later.
 - `relation` is `attachment`, `part_of`, `evidence_for`, `supersedes` or `related_to`.
 - `upload_file` is for a small file, `create_upload_link` for a large one or one that the person has. `upload_file` takes `filename`, `mime_type?` and
@@ -302,7 +304,7 @@ flowchart LR
 | M2 | Search and browse | `POST /plugins/search` | yes | `search_plugin_items` | yes |
 | M3 | Look at one item without saving it | `POST /plugins/preview` | yes | `get_plugin_item` | yes |
 | M4 | Import | `/plugins/import` | yes | `import_plugin_items` | yes |
-| M5 | Connect a plugin, or change its login | `/plugins/open_draft`, `/plugins/save` | yes | `manage_plugin: setup_link` | **link**. The person enters the password there. It works once. If the assistant filled in the server, the page says so |
+| M5 | Connect a plugin, or change its login | `/plugins/open_draft`, `/plugins/save` | yes | `manage_plugin: setup_link` | **link**. The person enters the password there. It works once. The page says what the assistant filled in, above all the server and automatic sync |
 | M6 | Change the name, or turn it or its automatic sync on or off | `/plugins/update` | yes | `manage_plugin: update` | yes. **click** to turn something on |
 | M7 | Change the server, folders or rules | `/plugins/save` | yes, with the password again for another server | `manage_plugin: setup_link` | **link** of M5. The assistant cannot fill in another server |
 | M8 | Test the connection | `/plugins/test` | yes | `manage_plugin: test` | yes |
@@ -326,7 +328,7 @@ flowchart LR
 | M2 | `plugin_id?`, `kind?`, `query?`, `folder?`, `from?`, `since?`, `before?`, `status?`. Web: `refresh?` |
 | M3 | `item`, `max_text_chars?` |
 | M4 | `items`, `space?`, `prefix?`, `title?`, `tags?`, `save_files?`, `attachment_indices?`, `link_to_id?`, `link_relation?`, `link_note?` |
-| M5 | MCP: `kind?`, `name?`, `host_or_url?`, `username?`, `sync_mode?`, `enabled?`. For a new login: `plugin_id`, without `kind` and `host_or_url` |
+| M5 | MCP: `kind?`, `name?`, `host_or_url?`, `username?`, `sync_mode?`, `enabled?`. For a new login only `plugin_id`. The rest is for a new plugin, and M6 turns things on |
 | M6 | `plugin_id`, `name?`, `sync_mode?`, `enabled?` |
 | M7 | Web: `plugin_id?`, all settings. MCP: `plugin_id` |
 | M8, M9, M11 | `plugin_id` |
@@ -391,8 +393,8 @@ first one. Adding one needs a click, also if it can reach it already. Otherwise 
 - **A4:** what is left out stays. `circles` or `record_ids` limits the assistant to a selection and replaces the old list. An empty list means none, not all. Only
   `selected_only: false` ends the limit.
 - `GET /assistants` also returns the setting of A10, and which assistants can be forgotten.
-- For A5 without `record_id`, all approvals of that assistant end. For A7, `request_id` ends only that denial, and the link in `REQUEST_DENIED` uses it, but
-  after 5 denials in one day that link ends all of them. Without both, all denials end, also those for circles.
+- For A5 without `record_id`, all approvals of that assistant end. For A7, `request_id` ends only that denial, and the link in `REQUEST_DENIED` uses it. After 5
+  denials in one day that link also ends the pause, but not the other denials. Without both, all denials end, also those for circles.
 
 </details>
 
@@ -479,13 +481,15 @@ sequenceDiagram
 
 - **The page** says who asks, why in the words of the assistant, what would change for whom, and if the person cannot take it back. For a circle the person allows
   everything in it, now and later, and the page says so.
-- **For deleting**, the page also links to the record or the earlier version, and says when an assistant last changed it. An assistant could have given it
-  another title before.
+- **It names what matters first:** the records that need the click with the reason, such as "sensitive", and then the others. It links to each record or earlier
+  version, says when an assistant last changed it, and shows the title or name from before that change if it was recent.
 - **The server makes the change itself**, with the rights of the person. The assistant does not get the right, except with A4. If the change would not do
   exactly what the page showed, nothing happens, and the page has to be loaded again. P2, P5 and W7 cannot be allowed any more if the record changed since the
   assistant asked.
-- **What cannot work is refused at once**, and the person gets no question.
+- **What cannot work is refused at once**, and the person gets no question. Only for A4 the answer is always `PERSON_REQUIRED`, also for a circle or record that
+  does not exist. Otherwise a limited assistant could find out what it may not see. The page tells the person.
 - **A call with `request_id` only returns the result.** It never changes anything, so it can be repeated safely.
+- **For making a record ordinary**, the page says that assistants can then read it and share it with anybody on the server without asking.
 - **Making a record ordinary is only checked and not tried**, because PostgreSQL may not get a readable text for a look, not even in a transaction that is undone.
 
 <a name="click-rules"></a>
@@ -495,11 +499,11 @@ sequenceDiagram
 | What does the assistant need to ask? | The level and scopes of the action itself. An approval replaces only the level, and only for reading and editing. For A4 only `context:read` or `vault:read`, at any level |
 | Which call is the same request? | While it waits, the same action with the same values. `reason` and the order of a list do not matter |
 | How long does it stay open? | One day, or until the assistant is limited more. Turning "Use plugins" off counts too |
-| How many can be open? | 5 for each assistant. After 5 denials in one day it cannot ask for any click for a day, or until the person ends all denials (A7) |
+| How many can be open? | 5 for each assistant. After 5 denials in one day it cannot ask for any click for a day, or until the person ends the pause (A7) |
 | Who can get the result? | Only the assistant that asked, for one day after the answer, also after its limits changed. For everybody else and after that day, `request_id` is not found |
 | What does a call with `request_id` return? | `PERSON_REQUIRED` while it waits, the result once the person allowed it, `REQUEST_DENIED` after a denial, and `NOT_FOUND` if it ended, or for P2, P5 and W7 if the record changed before the person answered |
 | What if it repeats the call without `request_id`? | That is a new call. What is already so mostly stays, and what the person undid needs a new click if it still needs one |
-| When can it ask again after a denial? | After one day, or when the person allows it (A7). A denial counts for any change that needs a click and names one of these records, or changes the same circle. Sharing with a circle counts only for the records. For A4, for every request for more rights. For M6, for the same plugin |
+| When can it ask again after a denial? | After one day, or when the person allows it (A7). A denial, also of an approval, counts for any change that needs a click and names one of these records, or changes the same circle. Sharing with a circle counts only for the records. For A4, for every request for more rights. For M6, for the same plugin |
 | What if one of several records needs a click? | Then the whole call needs it. It is one request |
 
 <details>
@@ -650,7 +654,7 @@ The schemas that the server sends with its tools are the reference for the input
 | `records` | Each record with its new `revision`. It has none if the person lost access |
 | `effects` | Sentences for the person: who can do more or less now, and what followed, such as a new space or records that left a circle. Only if access changed. The words can change at any time, so a program uses the other fields |
 | `kept` | For `share`: records where they already have a higher role |
-| `files_left_out` | Attached files that were not named, but that the same change would affect. After `share` those that they cannot open yet, after `unshare` those that they still can, and after `delete` those that stay. `cannot_change: true` if the person may not change it, or if the other one keeps access as an owner or through a circle |
+| `files_left_out` | Attached files that were not named, but that the same change would affect. After `share` those that they cannot open yet, after `unshare` those that they still can, and after `delete` those that stay. `cannot_change: true` if the person may not change it, or if the other one keeps access as an owner or through a circle. This and `effects` count only circles whose members the caller may see. For any other circle they always say that others may have access through it |
 
 </details>
 
@@ -824,8 +828,8 @@ These keep their names:
 - It can also send the person a link. The page shows what would really happen, but cannot know whether the person wanted it. A link can also lead to a copy of
   the console: check the address before you sign in or enter a password. Open requests are in the console too (A2).
 - Over MCP only the calls that need `expected_revision` notice that a record changed since the assistant read it. Sharing and moving do not.
-- When a record becomes ordinary, the assistants of everybody who has access can read it without asking, if their level allows reading, with the earlier
-  versions that this person can see.
+- When a record becomes ordinary, assistants can share it without asking, and the assistants of everybody who has access can read it, if their level allows
+  reading, with the earlier versions that this person can see.
 - Whoever has an open console session can allow a request, as they can make the same change there. That includes an assistant that controls the browser of the
   person.
 
