@@ -183,11 +183,14 @@ the database pools.
 
 ### 2.7 The text belongs to the person
 
-**myctx never keeps its own data in the text of a document.** Sender, date and message
-IDs of an imported email become columns of `myctx-ingest`, and the console gets them as
-fields. The message table that [#356](https://github.com/ownrun/myctx/pull/356)
-plans is the place for them. Then the console no longer parses them from the text, and
-the import no longer reads the line `Message-Keys`. Documents from before are
+**myctx never keeps its own data in the text of a document.** The import of email does so
+today: the console reads sender and date from the text, and the import reads the line
+`Message-Keys`. Both become fields in the database.
+
+Phase 2 of the plan in [#356](https://github.com/ownrun/myctx/pull/356) is the place for
+this. The database then has to know the saved messages of every imported thread, also if
+nobody follows it or the original messages are not kept. A list of the messages in a
+document is made from these fields and never read back. Documents from before are
 converted once.
 
 ### 2.8 Checks in CI
@@ -235,7 +238,7 @@ Each step is useful alone. Renames come last, so that open branches keep working
 8. **`myctx-server`, then the new names.**
 
 Two changes need no step of their own. Endpoints move to the console API when somebody
-changes them. The fields of emails come with the message table.
+changes them. The fields of emails come with phase 2 of the plugins.
 
 With each step, update [`AGENTS.md`](../../AGENTS.md#layout),
 [`deny.toml`](../../deny.toml), [`clippy.toml`](../../clippy.toml) and
