@@ -80,7 +80,7 @@ pub struct GcBlobsOptions {
     /// Explicitly sweep all configured stores (mutually exclusive with `store: Some(_)`).
     pub all_stores: bool,
     /// Optional override for minimum orphan age before deletion. When `None`, defaults to
-    /// [`min_safe_gc_grace_period`] (`max(24h, files.multipart_session_ttl)`).
+    /// `max(24h, files.multipart_session_ttl)`.
     pub grace_period: Option<Duration>,
     /// Explicitly permit `grace_period < min_safe_gc_grace_period` (ONLY after quiescing live
     /// uploads, `migrate-blobs`, and `rotate-gen`, e.g. Playbook B cleanup).
@@ -156,7 +156,7 @@ pub struct GcBlobsReport {
 }
 
 /// Offline orphan blob garbage collector (`myctx gc-blobs`) using default options
-/// (all configured stores, 24h grace period, live deletion).
+/// (all configured stores, the default grace period, live deletion).
 ///
 /// Delegates to [`run_gc_blobs_with_options`].
 pub async fn run_gc_blobs(config: &Config, db_url: &str) -> Result<GcStats> {
