@@ -253,7 +253,16 @@ pub async fn update_document(
                     aliases,
                     external_key,
                 } = params;
-                let before = check_edit(tx, id, expected_revision).await?;
+                let before = check_edit(tx, id, expected_revision).await;
+                if let Err(err) = &before
+                    && err.code() == ErrorCode::ApprovalRequired
+                    && let Some(key) = &external_key
+                    && changes_import_key(tx, id, key.as_ref()).await?
+                {
+                    // An approval to edit does not cover this key, so do not send the assistant to ask for one.
+                    check_assistant(tx, id, false).await?;
+                }
+                let before = before?;
                 if external_key.is_some()
                     && before.validated::<RecordKind>("kind")? == RecordKind::File
                 {
@@ -262,32 +271,21 @@ pub async fn update_document(
                         "Nothing was saved. A file has no `external_key`.",
                     ));
                 }
-                let mut changes = save_fields(tx, &before, &patch, aliases.as_deref(), &keys).await?;
+                let mut changes =
+                    save_fields(tx, &before, &patch, aliases.as_deref(), &keys).await?;
 
                 if let Some(key) = external_key {
                     let (import_key, own_key) = split_key(key.as_ref());
-                    if key.is_none() || import_key.is_some() {
-                        let other: bool = sqlx::query_scalar(
-                            "SELECT external_key IS DISTINCT FROM $2 FROM context.records WHERE id = $1",
-                        )
-                        .bind(id.as_uuid())
-                        .bind(import_key)
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-                        if other {
-                            // An approval does not cover this key. PostgreSQL would only skip the row.
-                            check_assistant(tx, id, false).await?;
-                            sqlx::query(
-                                "UPDATE context.records SET external_key = $2 WHERE id = $1",
-                            )
+                    if changes_import_key(tx, id, key.as_ref()).await? {
+                        // An approval does not cover this key. PostgreSQL would only skip the row.
+                        check_assistant(tx, id, false).await?;
+                        sqlx::query("UPDATE context.records SET external_key = $2 WHERE id = $1")
                             .bind(id.as_uuid())
                             .bind(import_key)
                             .execute(&mut **tx)
                             .await
                             .map_err(AppError::from_sqlx)?;
-                            changes.any = true;
-                        }
+                        changes.any = true;
                     }
                     if key.is_none() || own_key.is_some() {
                         changes.any |= set_document_key(tx, id, own_key).await?;
@@ -304,6 +302,27 @@ pub async fn update_document(
         .map_err(VersionedMutationError::from_tx_error)?;
 
     Ok(finish_save(pools, out))
+}
+
+/// Whether this sets another import key, or removes the one that the document has.
+async fn changes_import_key(
+    tx: &mut Transaction<'_, Postgres>,
+    id: RecordUuid,
+    key: Option<&ExternalKey>,
+) -> Result<bool, AppError> {
+    let (import_key, _) = split_key(key);
+    if key.is_some() && import_key.is_none() {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM context.records
+         WHERE id = $1 AND kind = 'document' AND external_key IS DISTINCT FROM $2)",
+    )
+    .bind(id.as_uuid())
+    .bind(import_key)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)
 }
 
 /// The key of an import belongs to the document, any other to the caller.
