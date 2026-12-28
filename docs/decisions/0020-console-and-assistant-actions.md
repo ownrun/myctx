@@ -10,7 +10,7 @@ What a person can do in the console, what an assistant can do over MCP, who conf
 | How the API works | [Section 3](#api) |
 | One certain action | [Section 4](#all-actions) |
 | What happens when the person has to allow something | [Section 5](#one-click) |
-| What changes for programs that use the API today | [Section 7](#changes) |
+| What changes for programs that use the API | [Section 7](#changes) |
 | What is not possible | [Section 8](#limitations) |
 | What a word means | [Section 11](#words) |
 
@@ -64,7 +64,7 @@ the person.** People stop reading questions that come often, so everything else 
 | --- | --- |
 | yes | It happens at once |
 | asks | Only in the console: it shows what will happen and asks first |
-| **approval** | The person allows reading or editing the named records for a time that they choose. This exists today |
+| **approval** | The person allows reading or editing the named records for a time that they choose. This existed before |
 | **click** | The person sees what one request would change, and allows it. Then the server does it, once. [How it works](#one-click) |
 | **link** | The assistant gives a link to the page of the console. It learns nothing about what is there |
 | no | An assistant cannot do it and cannot ask for it |
@@ -79,7 +79,7 @@ the person.** People stop reading questions that come often, so everything else 
    - Going back to an earlier version. People who got access later could then read that.
    - Restoring it, if somebody can open it who could not before.
    - For a circle that holds it: inviting somebody, raising a role, restoring the circle.
-2. **What the person cannot take back alone, also for something ordinary.** Today nobody is asked for these.
+2. **What the person cannot take back alone, also for something ordinary.** Before, nobody was asked for these.
    - A new owner of a circle or of a record that exists, and turning on joint ownership, which makes new owners later.
    - Giving up ownership, and leaving.
    - Taking a record out of a place where the person cannot put it back.
@@ -104,7 +104,7 @@ The person sees this afterwards in [the list of what assistants did](#actions-li
 
 ### 2.3 When the person has limited the assistant
 
-- **A lower level:** reading and editing something ordinary needs an approval too, as today. Going back to an earlier version counts as
+- **A lower level:** reading and editing something ordinary needs an approval too, as before. Going back to an earlier version counts as
   editing. Every other change of a record or circle is refused. It can still ask for a higher level.
 - **A selection of records and circles:** it can still read, edit, link, archive and restore these, and add a new file to a document in it. It cannot write
   new documents, share, move, change circles or use sources. See also [the rules for a click](#click-rules).
@@ -661,7 +661,7 @@ An old name is refused, not ignored. Assistants have to connect again, and saved
 
 ### 7.1 MCP
 
-| Today | New |
+| Before | After |
 | --- | --- |
 | `search_documents`, `search_files` | `search_records` |
 | `get_document`, `get_file` | `get_record` |
@@ -673,7 +673,7 @@ An old name is refused, not ignored. Assistants have to connect again, and saved
 | `manage_document_links` | `manage_record_links` |
 | `manage_circle`: `invite`, `remove`, `list` | `add_member`, `remove_member`, and `orient` |
 
-| Input today | New |
+| Input before | After |
 | --- | --- |
 | `id`, `file_id`, `target_space`, `access` | `ids`, `id`, `space`, `role` |
 | `body`, `body_offset`, `max_body_chars` | `text`, `text_offset`, `max_text_chars` |
@@ -688,7 +688,7 @@ An old name is refused, not ignored. Assistants have to connect again, and saved
 | `expected_revision` to archive, restore or move | Gone |
 | `role` for a circle was optional and meant `write` | Required |
 
-**These calls work at once today and will need a click:** what has a **click** in the column for something ordinary, and C3, C6, C7 and stepping down in C5 also for a circle with
+**These calls worked at once before and need a click after:** what has a **click** in the column for something ordinary, and C3, C6, C7 and stepping down in C5 also for a circle with
 something sensitive.
 
 ### 7.2 Errors in MCP
@@ -710,7 +710,7 @@ something sensitive.
 
 Only the console uses it, and it comes with the server. The names change as in section 3, and these calls become one:
 
-| Today | New |
+| Before | After |
 | --- | --- |
 | Four lists: search, documents, records shared with somebody, files | `GET /api/records` |
 | A record, an earlier version, the text of a file | `GET /api/records/{id}` |
@@ -777,7 +777,7 @@ Only the console uses it, and it comes with the server. The names change as in s
 - **Keep two APIs and only align the names.** Each change would still be written, checked and tested twice.
 - **One tool for all changes of a record.** Then a client that always allows archiving also always allows sharing.
 - **One `share` that sets exactly this role.** Sharing 12 notes for reading would take away the right to write where somebody had it.
-- **`expected_revision` for every change.** An assistant would have to load each record before it archives it, and sharing has none today either.
+- **`expected_revision` for every change.** An assistant would have to load each record before it archives it, and sharing had none before either.
 
 ## 10. Consequences
 
