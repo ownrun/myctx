@@ -1,0 +1,11 @@
+//! Is it safe to call this address?
+//!
+//! Never knows: Who asks, or why.
+//!
+//! Keeps connections to addresses that a person entered out of our own network.
+
+mod net;
+mod resolve;
+
+pub use net::is_non_public_ip;
+pub use resolve::{ResolveError, resolve_public_host};

@@ -11,11 +11,13 @@ members = [
   "server/myctx-blobs",
   "server/myctx-config",
   "server/myctx-core",
+  "server/myctx-email",
   "server/myctx-files",
   "server/myctx-http",
   "server/myctx-keyfiles",
   "server/myctx-mcp",
   "server/myctx-oauth",
+  "server/myctx-outbound",
   "server/myctx-sealing",
   "server/myctx-sources",
   "server/myctx-store",
@@ -75,11 +77,13 @@ myctx-api-tests = { path = "server/myctx-api-tests" }
 myctx-blobs = { path = "server/myctx-blobs" }
 myctx-config = { path = "server/myctx-config" }
 myctx-core = { path = "server/myctx-core" }
+myctx-email = { path = "server/myctx-email" }
 myctx-files = { path = "server/myctx-files" }
 myctx-http = { path = "server/myctx-http" }
 myctx-keyfiles = { path = "server/myctx-keyfiles" }
 myctx-mcp = { path = "server/myctx-mcp" }
 myctx-oauth = { path = "server/myctx-oauth" }
+myctx-outbound = { path = "server/myctx-outbound" }
 myctx-database = { path = "database/myctx-database" }
 myctx-database-tests = { path = "database/myctx-database-tests" }
 myctx-sealing = { path = "server/myctx-sealing" }

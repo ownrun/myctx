@@ -3027,7 +3027,6 @@ dependencies = [
  "anyhow",
  "base16ct",
  "base64 0.23.1",
- "ipnet",
  "jiff",
  "myctx-keyfiles",
  "myctx-types",
@@ -3115,6 +3114,18 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "myctx-email"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "html-escape 0.3.1",
+ "jiff",
+ "mail-parser",
+ "myctx-types",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -3263,6 +3274,7 @@ dependencies = [
  "jsonwebtoken",
  "myctx-config",
  "myctx-core",
+ "myctx-outbound",
  "myctx-types",
  "rand 0.10.5",
  "reqwest",
@@ -3278,6 +3290,17 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "myctx-outbound"
+version = "0.2.0"
+dependencies = [
+ "ipnet",
+ "rstest",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -3312,15 +3335,15 @@ dependencies = [
  "base64 0.23.1",
  "futures-util",
  "hex",
- "html-escape 0.3.1",
  "jiff",
  "jiff-sqlx",
  "log",
- "mail-parser",
  "myctx-blobs",
  "myctx-config",
  "myctx-core",
  "myctx-database-tests",
+ "myctx-email",
+ "myctx-outbound",
  "myctx-sealing",
  "myctx-types",
  "rand 0.10.5",
@@ -3330,7 +3353,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "sqlx",
- "thiserror 2.0.24",
  "tokio",
  "tokio-rustls",
  "tracing",

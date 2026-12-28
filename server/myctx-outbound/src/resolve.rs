@@ -2,12 +2,13 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use myctx_config::is_non_public_ip;
 use tokio::time::timeout;
+
+use crate::is_non_public_ip;
 
 /// Messages reach the user, so they never contain the resolved address.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ResolveError {
+pub enum ResolveError {
     #[error("DNS resolution for {0} timed out")]
     TimedOut(String),
     #[error("DNS resolution for {host} failed")]
@@ -23,7 +24,7 @@ pub(crate) enum ResolveError {
 /// Resolve a host that a user supplied. One non-public address refuses the whole host, unless it is
 /// in `allowed_private_hosts`. Connect only to the returned addresses, or DNS rebinding gets past
 /// the check.
-pub(crate) async fn resolve_public_host(
+pub async fn resolve_public_host(
     host: &str,
     port: u16,
     allowed_private_hosts: &[String],

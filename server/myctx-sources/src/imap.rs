@@ -11,6 +11,8 @@ use futures_util::TryStreamExt;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_core::error::AppError;
+use myctx_email::parse_rfc5322_header_preview;
+use myctx_outbound::resolve_public_host;
 use myctx_types::{BoxFuture, ImapFolder, ImapUid, ImapUidValidity};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
@@ -19,8 +21,6 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::{self, pki_types::ServerName};
 
 use crate::crypto::ImapCredentials;
-use crate::email::parse_rfc5322_header_preview;
-use crate::resolve::resolve_public_host;
 use crate::store::{ImapCursor, ImapSourceConfig, ImapTlsMode};
 
 /// `async-imap` logs passwords and emails at trace level, so `log/max_level_debug` compiles that out.

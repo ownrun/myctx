@@ -3,7 +3,7 @@ name = "myctx-sources"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "Per-user encrypted IMAP and Paperless-ngx ingestion sources, parser, and sync engine for myctx"
+description = "Per-user encrypted IMAP and Paperless-ngx ingestion sources and sync engine for myctx"
 
 [dependencies]
 aes-gcm = { workspace = true }
@@ -12,23 +12,22 @@ async-imap = { workspace = true }
 base64 = { workspace = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
-html-escape = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
 log = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-config = { workspace = true }
 myctx-core = { workspace = true }
+myctx-email = { workspace = true }
+myctx-outbound = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-types = { workspace = true }
-mail-parser = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 sqlx = { workspace = true, features = ["uuid", "json"] }
-thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 tokio-rustls = { workspace = true }
 tracing = { workspace = true }
