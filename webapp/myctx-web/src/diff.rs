@@ -1,3 +1,5 @@
+//! Compares two versions of a document. Keep browser types out, so that the tests run natively.
+
 pub const MAX_DIFF_LINES: usize = 1500;
 const MAX_MYERS_D: usize = 800;
 const COLLAPSE_MIN_RUN: usize = 7;

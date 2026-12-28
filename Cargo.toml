@@ -19,7 +19,7 @@ members = [
   "server/myctx-store",
   "server/myctx-test-support",
   "webapp/myctx-browser-tests",
-  "webapp/myctx-text",
+  "webapp/myctx-markdown",
   "webapp/myctx-web",
 ]
 default-members = ["server/myctx"]
@@ -82,7 +82,7 @@ myctx-database-tests = { path = "database/myctx-database-tests" }
 myctx-sources = { path = "server/myctx-sources" }
 myctx-store = { path = "server/myctx-store" }
 myctx-test-support = { path = "server/myctx-test-support" }
-myctx-text = { path = "webapp/myctx-text" }
+myctx-markdown = { path = "webapp/myctx-markdown" }
 myctx-types = { path = "domain/myctx-types" }
 myctx-wire = { path = "domain/myctx-wire" }
 mail-parser = "1"

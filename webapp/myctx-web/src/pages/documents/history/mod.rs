@@ -8,7 +8,6 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_text::diff::{VersionMetaSnapshot, compute_line_diff, compute_metadata_changes};
 use myctx_types::RecordUuid;
 use myctx_wire::content::{ContentDocumentVersionsResponse, ContentVersionDetailResponse};
 
@@ -16,6 +15,7 @@ pub(crate) use self::actions::{VersionChange, VersionChangeDialog};
 use self::model::{BaseVersionState, resolve_compare_base, resolve_initial_version_selection};
 pub use self::model::{HistoryMode, HistoryStateUpdate};
 use crate::api::{ApiClientError, ConsoleApi};
+use crate::diff::{VersionMetaSnapshot, compute_line_diff, compute_metadata_changes};
 use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
     AliveGuard, DiffView, DropdownAlign, DropdownMenu, DropdownOption, DropdownSize,

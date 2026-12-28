@@ -54,7 +54,7 @@ COPY --parents database/*/Cargo.toml e2e/Cargo.toml server/*/Cargo.toml webapp/m
 RUN for crate in database/* e2e server/* webapp/myctx-browser-tests; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
     mkdir -p server/myctx-api-tests/benches/search && touch server/myctx-api-tests/benches/search/main.rs
 COPY domain ./domain
-COPY webapp/myctx-text ./webapp/myctx-text
+COPY webapp/myctx-markdown ./webapp/myctx-markdown
 COPY --exclude=dist webapp/myctx-web ./webapp/myctx-web
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=myctx-cargo-git,target=/usr/local/cargo/git \

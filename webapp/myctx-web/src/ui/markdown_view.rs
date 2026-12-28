@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_text::markdown::{BlockNode, InlineNode, InternalLinkCanonicalizer, parse_markdown_with};
+use myctx_markdown::{BlockNode, InlineNode, InternalLinkCanonicalizer, parse_markdown_with};
 
 use crate::ui::copy_button::{CopyButton, CopyFeedback};
 use crate::ui::hooks::consume_spa_click;
@@ -73,7 +73,7 @@ fn resolve_markdown_link(
     ResolvedLink::External(href.to_string())
 }
 
-/// Safe Markdown renderer converting `myctx_text::markdown` AST directly to Leptos DOM nodes
+/// Safe Markdown renderer converting `myctx_markdown` AST directly to Leptos DOM nodes
 /// with zero raw `inner_html`.
 #[component]
 pub fn MarkdownBodyView(
