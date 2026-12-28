@@ -9,6 +9,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `domain/myctx-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers.
 - `domain/myctx-wire/` - portable JSON request, response, and error wire contracts shared between the server and web console (no server or browser framework dependencies).
 - `server/myctx/` - unified `myctx` binary (`myctx --help`).
+- `server/myctx-admin/` - all commands that work as the database owner `context` and so bypass the access rules. Only `myctx` and tests may use it.
 - `server/myctx-api-tests/` - HTTP and MCP contract tests.
 - `server/myctx-test-support/` - service fixtures, clients and test doubles for API and administrative tests.
 - `server/myctx/tests/` - CLI, administrative operations and storage recovery tests.

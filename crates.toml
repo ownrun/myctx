@@ -109,11 +109,28 @@ question = "What is set, and is it valid?"
 never_knows = "What it is used for"
 uses = ["myctx-types"]
 
+[crates.myctx-admin]
+layer = "assembly"
+question = "What can the owner of the server do?"
+never_knows = "The running server, its routes and tools"
+uses = [
+  "myctx-blobs",
+  "myctx-config",
+  "myctx-core",
+  "myctx-database",
+  "myctx-keys",
+  "myctx-oauth",
+  "myctx-sources",
+  "myctx-store",
+  "myctx-types",
+]
+
 [crates.myctx]
 layer = "program"
-question = "What runs, with which settings, and what can the owner of the server do?"
+question = "What runs, and with which settings?"
 never_knows = "Which records a person may see"
 uses = [
+  "myctx-admin",
   "myctx-blobs",
   "myctx-config",
   "myctx-core",

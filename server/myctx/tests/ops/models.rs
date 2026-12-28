@@ -1,6 +1,6 @@
 //! The commands for the models of semantic search count and remove the vectors of documents and files.
 use anyhow::Result;
-use myctx::admin_cli::embedding_models::{ModelAction, run_models};
+use myctx_admin::embedding_models::{ModelAction, run_models};
 use myctx_config::EmbeddingBackend;
 use myctx_database_tests::{begin_role_tx, enroll_embeddings, isolated, store_blob};
 use myctx_types::{EmbeddingProfile, FILE_EXTRACTOR_VERSION};

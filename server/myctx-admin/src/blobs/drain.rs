@@ -1,11 +1,12 @@
 use anyhow::{Context as _, Result};
 use myctx_blobs::S3Client;
 use myctx_config::S3StoreCliConfig;
-use myctx_core::owner::assert_owner;
 use myctx_core::{RowEntityUuid, RowValidated};
 use myctx_types::{MultipartUploadStatus, StoreId, StoreName, UploadUuid, VersionUuid};
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
+
+use crate::owner::assert_owner;
 
 /// Summary report returned by `myctx keys --store <name> drain-uploads`.
 #[derive(Debug, Clone, Serialize)]

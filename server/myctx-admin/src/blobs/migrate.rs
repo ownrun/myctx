@@ -5,13 +5,14 @@ use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::blob_store::{BlobRangeStream, BlobStore as _, encode_hex_lower};
 use myctx_blobs::registry::StoreRegistry;
 use myctx_config::{Config, StoreConfig};
-use myctx_core::owner::{assert_owner, begin_owner_tx};
 use myctx_types::{BlobPutResult, BlobRef, StoreName};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use sqlx::PgPool;
 use subtle::ConstantTimeEq as _;
 use tokio::io::AsyncReadExt as _;
+
+use crate::owner::{assert_owner, begin_owner_tx};
 
 /// Default bounded row concurrency for `migrate-blobs`.
 pub const DEFAULT_MIGRATE_CONCURRENCY: usize = 4;

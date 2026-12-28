@@ -11,9 +11,13 @@ use std::time::Duration;
 use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
 use myctx::blobs_cli::{
-    KeysInitOutcome, RecoverBlobFromStoreOptions, VerifyBlobsOptions, run_keys_init_encrypted,
-    run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store, run_verify_blobs_encrypted,
-    validate_all_referenced_encrypted_stores,
+    KeysInitOutcome, RecoverBlobFromStoreOptions, run_keys_init_encrypted,
+    run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store,
+};
+use myctx_admin::blobs::{
+    GcBlobsOptions, MigrateBlobsOptions, RotateGenReencryptOptions, VerifyBlobsOptions,
+    run_gc_blobs_with_options, run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs,
+    run_verify_blobs_encrypted, validate_all_referenced_encrypted_stores,
 };
 use myctx_blobs::MockS3Server;
 use myctx_blobs::test_helpers::{TestTempDir, test_s3_credentials};
@@ -22,10 +26,6 @@ use myctx_blobs::{
 };
 use myctx_config::{Config, StoreSecrets};
 use myctx_database_tests::replace_db_and_creds;
-use myctx_files::{
-    GcBlobsOptions, MigrateBlobsOptions, RotateGenReencryptOptions, run_gc_blobs_with_options,
-    run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs,
-};
 use myctx_test_support::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, default_test_runtime_secrets,
     encryption_toml_block, sha256_hex,
@@ -645,7 +645,7 @@ async fn restore_snapshot(
             let reopened =
                 LocalEncryptedBlobStore::open(name.clone(), local, &files, identities).await?;
             let store = EncryptedStore::Local(Arc::new(reopened));
-            let pool = myctx::admin_cli::database::connect(&db.owner_url).await?;
+            let pool = myctx_admin::database::connect(&db.owner_url).await?;
             let report = Box::pin(run_verify_blobs_encrypted(
                 &store,
                 &pool,

@@ -3,12 +3,13 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result};
 use clap::Subcommand;
 use myctx_config::EmbeddingBackend;
-use myctx_core::owner::assert_owner;
 use myctx_store::embeddings::model_identity;
 use myctx_types::{
     EmbeddingModelState, EmbeddingProfile, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION,
 };
 use sqlx::{PgConnection, PgPool, Row};
+
+use crate::owner::assert_owner;
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum ModelAction {

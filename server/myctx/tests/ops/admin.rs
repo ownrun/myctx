@@ -1,10 +1,10 @@
 use anyhow::Result;
-use myctx::admin_cli::auth::{
+use myctx_admin::auth::{
     UsersInviteArgs, UsersLinkArgs, UsersUnlinkArgs, create_user_invite, link_user_identity,
     list_user_identities, revoke_user_sessions, unlink_user_identity,
 };
-use myctx::admin_cli::database::connect;
-use myctx::admin_cli::users::{
+use myctx_admin::database::connect;
+use myctx_admin::users::{
     MergePersonalDocumentsPolicy, OrphansReport, OwnershipTransferCircleArgs,
     OwnershipTransferDocumentArgs, UsersAddArgs, UsersMergeArgs, UsersUpdateArgs, add_user,
     disable_user, enable_user, list_users, merge_users, ownership_inspect, ownership_orphans,

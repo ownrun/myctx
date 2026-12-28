@@ -2,12 +2,12 @@ use anyhow::{Context as _, Result};
 use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::{BlobStore as _, EncryptedStore};
 use myctx_config::RecipientPolicy;
-use myctx_core::owner::assert_owner;
 use myctx_types::{BlobRef, StoreId, StoreName};
 use serde::Serialize;
 use sqlx::PgPool;
 
-use crate::migrate::record_file_sizes;
+use super::migrate::record_file_sizes;
+use crate::owner::assert_owner;
 
 /// Default bounded concurrent row workers for `keys rotate-gen --from <X> --to <Y>`.
 pub const DEFAULT_ROTATE_GEN_CONCURRENCY: usize = 4;

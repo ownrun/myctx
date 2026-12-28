@@ -1,7 +1,6 @@
 mod backup_manifest;
 mod keys;
 mod recover;
-mod verify;
 
 #[cfg(test)]
 mod tests;
@@ -20,8 +19,4 @@ pub use keys::{
 pub use recover::{
     RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, run_recover_blob_from_store,
     run_recover_blob_offline,
-};
-pub use verify::{
-    VerifyBlobFailure, VerifyBlobsOptions, VerifyBlobsReport, run_verify_blobs_encrypted,
-    validate_all_referenced_encrypted_stores, validate_referenced_store_uris,
 };
