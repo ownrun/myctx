@@ -114,7 +114,7 @@ The person sees this afterwards in [the list of what assistants did](#actions-li
 - **A lower level:** reading and editing something ordinary needs an approval too, as before. Going back to an earlier version counts as
   editing. Every other change of a record or circle is refused. It can still ask for a higher level.
 - **A selection of records and circles:** it can still read, edit, link, archive and restore these, and add a new file to a document in it. It cannot write
-  new documents, share, move, change circles or use sources. See also [the rules for a click](#click-rules).
+  new documents, share, move, change circles or use plugins. See also [the rules for a click](#click-rules).
 
 <a name="api"></a>
 
@@ -212,7 +212,7 @@ number points to the note below the table.
   then `narrow_search: true` says that there may be more.
 - `shared_with` is a person or a circle and goes only with `limit` and `cursor`. Your own name shows what others share with you.
 - `file_type` leaves out files that need an approval, and `needs_approval_left_out: true` says so.
-- Only the web API also has `attached?`, `sensitive?`, `origin?`, `source_prefix?` and `sort?`.
+- Only the web API also has `attached?`, `sensitive?`, `origin?`, `plugin_id?` and `sort?`.
 
 **Read**
 
@@ -222,7 +222,7 @@ number points to the note below the table.
 - An assistant can name a document by `space` and `external_key` instead of `id`.
 - Without an approval, the answer has `needs_approval: true`, but not the text, the search aliases or the number of the version. For a file, its type,
   size, checksum and address are missing too.
-- `orient` also returns the limits of the assistant with its selection, the names of archived circles, recent and expiring documents, sources, and the links to
+- `orient` also returns the limits of the assistant with its selection, the names of archived circles, recent and expiring documents, plugins, and the links to
   the pages of the console. Of the people to share with it returns the first ones, those from the circles of the person before others, and
   `people_truncated: true` if there are more. Sharing also takes a name that is not in the list.
 - `GET /api/overview` also returns the prefixes, without `space` those of all spaces. F5 also returns related documents in the console.
@@ -370,48 +370,50 @@ it too. An archived file counts only for C9, if a member could open it before th
 - The rules for owners are those of 4.3. C3 to C6 need a circle that is not archived.
 - `add_member` never lowers a role, like `share`.
 
-### 4.6 Mail and Paperless
+### 4.6 Plugins: mail and Paperless
 
-Each source belongs to one person. If the server has sources turned off, these routes answer "not found" and the four tools do not exist.
+A plugin is one connection that a person made, such as the mailbox of Mom. Its `kind` says what it connects to: `imap` or `paperless`. Nobody installs one. The person
+connects it, and it belongs only to them. If the server has plugins turned off, these routes answer "not found" and the four tools do not exist.
 
 | | Action | Console | Assistant |
 | --- | --- | --- | --- |
-| M1 | See the sources | yes | yes |
+| M1 | See the plugins | yes | yes |
 | M2 | Search and browse | yes | yes |
 | M3 | Look at one item without saving it | yes | yes |
 | M4 | Import | yes | yes |
-| M5 | Connect a source, or change its login | yes | **link** (1) |
+| M5 | Connect a plugin, or change its login | yes | **link** (1) |
 | M6 | Change the name, or turn it or its sync on or off | yes | yes |
 | M7 | Change the server, folders or rules | yes (3) | no |
 | M8 | Test the connection | yes | yes |
 | M9 | Sync now | yes | yes (2) |
 | M10 | Hide items, or show them again | yes | yes |
-| M11 | Delete a source | asks | no |
+| M11 | Delete a plugin | asks | no |
 
 1. The assistant prepares it, and the person enters the password there. The link works once.
-2. Only a source that syncs by itself.
+2. Only a plugin that syncs by itself.
 3. For another server, the person enters the password or token again.
 
 | | Web | MCP | Inputs |
 | --- | --- | --- | --- |
-| M1 | `GET /api/sources` | `orient` | - |
-| M2 | `POST /api/sources/search` | `search_sources` | `source_id?`, `kind?`, `query?`, `folder?`, `from?`, `since?`, `before?`, `status?`. Web: `refresh?` |
-| M3 | `POST /api/sources/preview` | `get_source_document` | `item`, `max_text_chars?` |
-| M4 | `POST /api/sources/import` | `import_source_document` | `items`, `space?`, `prefix?`, `title?`, `tags?`, `save_files?`, `attachment_indices?`, `link_to_id?`, `link_relation?`, `link_note?` |
-| M5 | `POST /api/sources/open_draft`, `POST /api/sources/save` | `manage_source: setup_link` | MCP: `kind?`, `name?`, `host_or_url?`, `username?`, `sync_mode?`, `enabled?`. For a new login `source_id`, without `kind` and `host_or_url` |
-| M6 | `POST /api/sources/update` | `manage_source: update` | `source_id`, `name?`, `sync_mode?`, `enabled?` |
-| M7 | `POST /api/sources/save` | - | `source_id?`, all settings |
-| M8 | `POST /api/sources/test` | `manage_source: test` | `source_id` |
-| M9 | `POST /api/sources/sync` | `manage_source: sync` | `source_id` |
-| M10 | `POST /api/sources/dismiss`, `POST /api/sources/undismiss` | `manage_source: dismiss`, `manage_source: undismiss` | `items` |
-| M11 | `POST /api/sources/delete` | - | `source_id` |
+| M1 | `GET /api/plugins` | `orient` | - |
+| M2 | `POST /api/plugins/search` | `search_plugin_items` | `plugin_id?`, `kind?`, `query?`, `folder?`, `from?`, `since?`, `before?`, `status?`. Web: `refresh?` |
+| M3 | `POST /api/plugins/preview` | `get_plugin_item` | `item`, `max_text_chars?` |
+| M4 | `POST /api/plugins/import` | `import_plugin_items` | `items`, `space?`, `prefix?`, `title?`, `tags?`, `save_files?`, `attachment_indices?`, `link_to_id?`, `link_relation?`, `link_note?` |
+| M5 | `POST /api/plugins/open_draft`, `POST /api/plugins/save` | `manage_plugin: setup_link` | MCP: `kind?`, `name?`, `host_or_url?`, `username?`, `sync_mode?`, `enabled?`. For a new login `plugin_id`, without `kind` and `host_or_url` |
+| M6 | `POST /api/plugins/update` | `manage_plugin: update` | `plugin_id`, `name?`, `sync_mode?`, `enabled?` |
+| M7 | `POST /api/plugins/save` | - | `plugin_id?`, all settings |
+| M8 | `POST /api/plugins/test` | `manage_plugin: test` | `plugin_id` |
+| M9 | `POST /api/plugins/sync` | `manage_plugin: sync` | `plugin_id` |
+| M10 | `POST /api/plugins/dismiss`, `POST /api/plugins/undismiss` | `manage_plugin: dismiss`, `manage_plugin: undismiss` | `items` |
+| M11 | `POST /api/plugins/delete` | - | `plugin_id` |
 
-- **`item`** is a text that names one mail or Paperless document, with its source. The caller copies it and does not take it apart. It is neither secret nor signed:
-  the server checks each time that the source belongs to the person.
-- **A conversation** has the item of its newest mail, and one for each mail in `thread_messages`. Several mails of one source in `items` become one document.
+- **`item`** is a text that names one mail or Paperless document, with its plugin. The caller copies it and does not take it apart. It is neither secret nor signed:
+  the server checks each time that the plugin belongs to the person.
+- **A conversation** has the item of its newest mail, and one for each mail in `thread_messages`. Several mails of one mailbox in `items` become one document.
 - `attachment_indices` works for one mail and uses the `index` from M3. `save_files` is about all attachments, or the PDF of Paperless.
-- `folder`, `from`, `since` and `before` work only for mailboxes. A source that cannot be reached is in the answer with its error.
-- A page has a part of each source, and the cursor remembers the place in each of them.
+- `folder`, `from`, `since` and `before` work only for mailboxes. A plugin that cannot be reached is in the answer with its error.
+- A page has a part of each plugin, and the cursor remembers the place in each of them.
+- The description of each tool starts with the words mailbox and Paperless, because many apps have plugins of their own. No action is called install or enable.
 
 ### 4.7 Assistants, approvals and logs
 
@@ -533,7 +535,7 @@ A new page of the console lists what the person's assistants changed, the latest
 **What is not in it**
 
 - What an assistant read. For something sensitive, A6 shows that.
-- Changes of search aliases, of an `external_key` and of sources, and what a sync brought in.
+- Changes of search aliases, of an `external_key` and of plugins, and what a sync brought in.
 - Changed limits, ended approvals and requests. They are in U1.
 - Records that were removed for good, and everything from before this is built.
 
@@ -647,7 +649,7 @@ If one of several records needs a click, the whole call needs it. It is one requ
 
 | Tool | Actions | Scopes |
 | --- | --- | --- |
-| `orient` | F1, C1, M1, links to pages | `context:read`. For sources also `sources:read` |
+| `orient` | F1, C1, M1, links to pages | `context:read`. For plugins also `plugins:read` |
 | `search_records` | F2, F3 | `context:read` or `vault:read` (1) |
 | `get_record` | F4 to F6, link for A6 | `context:read` or `vault:read` (1) |
 | `save_record` | W1, W2 | `context:write`. For a file `vault:write` |
@@ -659,14 +661,14 @@ If one of several records needs a click, the whole call needs it. It is one requ
 | `create_approval_link` | A1 | For each record the scope to read or edit it |
 | `manage_assistant` | A4, A5 | `context:read` or `vault:read` |
 | `manage_circle` | C2 to C9 | C2: `context:write`. C7: `sharing:write`. Others: `sharing:write`, `context:write` and `vault:write` |
-| `search_sources` | M2 | `sources:read` |
-| `get_source_document` | M3 | `sources:read` |
-| `import_source_document` | M4 | `sources:write` and `context:write`. For attachments also `vault:write` |
-| `manage_source` | M5, M6, M8 to M10 | `sources:write` (2) |
+| `search_plugin_items` | M2 | `plugins:read` |
+| `get_plugin_item` | M3 | `plugins:read` |
+| `import_plugin_items` | M4 | `plugins:write` and `context:write`. For attachments also `vault:write` |
+| `manage_plugin` | M5, M6, M8 to M10 | `plugins:write` (2) |
 
 1. With only `vault:read` they work only on files. `document_id` and `shared_with` are refused, and `get_record` leaves out who has access, links and circles instead of
    showing them empty. With only `context:read`, a file has no contents.
-2. For M9, and for M6 if it turns on automatic sync, also `context:write`, and `vault:write` if the source saves attachments.
+2. For M9, and for M6 if it turns on automatic sync, also `context:write`, and `vault:write` if the plugin saves attachments.
 
 A write scope also needs its read scope, and `sharing:write` needs `context:read`.
 
@@ -681,7 +683,7 @@ Each tool also has the standard hints of MCP. A tool that can change, replace or
 | "Share these 12 notes with Dad for reading" | `manage_record_access: share` |
 | "Move the note with its two files to the circle" | `manage_record_access: move` |
 | "Make the passport scan and its note sensitive" | `search_records`, `manage_record: mark_sensitive` |
-| "Save this mail with one attachment" | `search_sources`, `get_source_document`, `import_source_document` |
+| "Save this mail with one attachment" | `search_plugin_items`, `get_plugin_item`, `import_plugin_items` |
 | "What did you change yesterday?" | None. The link is in `orient` |
 
 <a name="changes"></a>
@@ -698,7 +700,7 @@ Each tool also has the standard hints of MCP. A tool that can change, replace or
   as one that it knows.
 
 **With this change** assistants have to load the list of tools again. Some apps do this by themselves, others need a new chat, or a refresh in their settings.
-Nobody has to sign in again. Saved prompts and lists of allowed tools need the new names.
+Only those that use mail or Paperless have to [sign in again](#plugins). Saved prompts and lists of allowed tools need the new names.
 
 ### 7.1 MCP
 
@@ -712,6 +714,10 @@ Nobody has to sign in again. Saved prompts and lists of allowed tools need the n
 | `set_member_role`, `set_circle_access` | `set_role` |
 | `remove_member`, `unlink_circle` | `unshare` |
 | `manage_document_links` | `manage_record_links` |
+| `search_sources` | `search_plugin_items` |
+| `get_source_document` | `get_plugin_item` |
+| `import_source_document` | `import_plugin_items` |
+| `manage_source` | `manage_plugin` |
 | `manage_circle`: `invite`, `remove`, `list` | `add_member`, `remove_member`, and `orient` |
 
 | Input before | After |
@@ -722,6 +728,7 @@ Nobody has to sign in again. Saved prompts and lists of allowed tools need the n
 | `kind` of `search_files` | `file_type`. `kind` is now `document` or `file` |
 | `inline_image` | `file_as: image` |
 | `source_id`, `folder`, `uid`, `uidvalidity`, `paperless_document_id`, `external_key` of a mail, `thread_messages` | `item` or `items` |
+| `source_id` where the plugin itself is meant | `plugin_id` |
 | `save_attachments` | `save_files` |
 | `auto_co_own` | `joint_ownership` |
 | `co_owners` and `circles` of `save_document` | Gone. Use `share` |
@@ -759,8 +766,43 @@ with the upgrade:** files go to `/api/files` and long texts to `/api/records/sav
 | The route for files that are not shared | `files_left_out` in the answer |
 | `confirm_share_sensitive` | `seen` |
 | Nine routes to preview, import and hide mail and Paperless documents | Four |
-| Two searches in sources | `POST /api/sources/search` |
+| Two searches in mail and Paperless | `POST /api/plugins/search` |
 | Sessions, linked sign-ins and events | `GET /api/account` |
+
+<a name="plugins"></a>
+
+### 7.4 "Source" becomes "plugin" on all levels
+
+The same thing was called source in the code and connector in the console. Now it has one word everywhere.
+
+| Level | Before | After |
+| --- | --- | --- |
+| Console | Connectors, Sources, `/?tab=sources` | Plugins, `/?tab=plugins` |
+| Scopes | `sources:read`, `sources:write` | `plugins:read`, `plugins:write` |
+| Web API | `/api/sources`, `/api/draft/{tok}` | `/api/plugins` |
+| Configuration | `[sources]`, `max_sources_per_user` | `[plugins]`, `max_plugins_per_user` |
+| Commands | `sync-sources`, `upsert-source` | `sync-plugins`, `upsert-plugin` |
+| Database | `ingest.sources`, `source_id`, `context.source_name`, `context.source_kind` | `ingest.plugins`, `plugin_id`, `context.plugin_name`, `context.plugin_kind` |
+| Code | `myctx-sources`, `SourceKind` and the like | `myctx-plugins`, `PluginKind` and the like |
+| New imported documents | The lines "Source" and "Source-ID" | "Plugin" and "Plugin-ID" |
+
+In the code, the part that talks to one kind of server is a **connector**, such as `ImapConnector`. So a plugin is always what a person connected.
+
+**What keeps its name**
+
+- The labels in the encryption of old logins, and the name of the old key for them. With other labels, logins in old backups could not be opened any more.
+- Import keys such as `email:<ID>:...`, applied migrations, and old entries in the logs and the changelog.
+- Documents that are imported already. The console reads the old and the new lines.
+
+**What the administrator does at the upgrade**
+
+1. Add `plugins:read` and `plugins:write` at the sign-in provider, if assistants use mail or Paperless.
+2. Stop the server and the worker. Rename `[sources]` in the configuration, and the scopes if they are named there.
+3. Run `myctx db migrate` and start the new version. With an old name in the configuration it does not start, and the message names the new one.
+4. Sign in again with each assistant that uses mail or Paperless. The others go on. Then remove the old scopes at the provider.
+
+The migration renames the table, so the connected mailboxes and their logins stay. It also renames the scopes in the stored list of the console. A token that has only
+the old scopes is refused, and does not get the default ones instead.
 
 <a name="limitations"></a>
 
@@ -769,7 +811,7 @@ with the upgrade:** files go to `/api/files` and long texts to `/api/records/sav
 **What an assistant cannot do**
 
 - **On purpose:** delete, use the trash, answer requests, enter passwords, change the account, or read the lists of A3, A6, A11 and U1.
-- **For now:** rename or forget an assistant, let it ask again, limit new ones, and change the server, folders and rules of a source.
+- **For now:** rename or forget an assistant, let it ask again, limit new ones, and change the server, folders and rules of a plugin.
 
 **What the console cannot do for now:** write a new document, and change the search aliases or `external_key` of one.
 
@@ -817,6 +859,10 @@ with the upgrade:** files go to `/api/files` and long texts to `/api/records/sav
 
 **The API**
 
+- **Keep the word source, or use plugin only in the console.** Then people, assistants and contributors have several words for one thing. "Source" also does not fit a later
+  kind that holds no documents, such as a password manager.
+- **`search_plugins` as the name of the tool.** It sounds like a search for plugins to install.
+- **Accept the old scopes for a while.** Only a few installations exist, and a second name for a right is easy to forget.
 - **Keep two APIs and only align the names.** Each change would still be written, checked and tested twice.
 - **One tool for all changes of a record.** Then a client that always allows archiving also always allows sharing. For the same reason `move` is in
   `manage_record_access`: it can show an ordinary record to more people without a click.
@@ -859,7 +905,7 @@ with the upgrade:** files go to `/api/files` and long texts to `/api/records/sav
 | **`external_key`** | A name that an assistant gives a document, to find it again. Each person has their own keys in each space ([decision 0008](0008-document-keys.md)) |
 | **Version** | An older or the current state of a text or of the contents of a file |
 | **Revision** | A number that goes up with each change of a record |
-| **Source** | A mailbox, or a Paperless server with scanned documents, that a person connected |
+| **Plugin** | One connection that a person made: a mailbox, or a Paperless server with scanned documents. `kind` says which. Before, it was called source or connector |
 | **Level** | What the person lets one assistant do with ordinary records: find, read or edit. A new assistant starts with edit |
 | **Selection** | The person can limit an assistant to some records and circles |
 | **Scope** | What the sign-in of the assistant allows, such as `context:write` |
