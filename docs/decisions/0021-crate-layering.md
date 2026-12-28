@@ -27,8 +27,11 @@ changes from layer to layer.
 ```mermaid
 flowchart TB
     accTitle: Layers of the crates
-    accDescr: Seven layers. The myctx program starts either the server or the owner commands. The server and the owner commands are separate. The server uses the routes and MCP, which use the six services. The services use the database layer. Engines know neither the database nor the settings. Shared values are at the bottom. The web console only uses the shared layer.
+    accDescr: Seven layers. The myctx program starts either the server or the owner commands. The server and the owner commands are separate. The server uses the routes and MCP, which use the six services. The services use the database layer. Engines know neither the database nor the settings. Shared values are at the bottom. The web app runs in the browser. It calls the routes over HTTP and shares only the types of layer 0 with the server.
 
+    subgraph BR["In the browser: the web app"]
+        WEB["myctx-console"] --> MD["myctx-console-text"]
+    end
     subgraph P6["6 Program"]
         CLI["myctx"]
     end
@@ -60,9 +63,7 @@ flowchart TB
     end
     subgraph P0["0 Shared with the browser"]
         API["myctx-console-api"] --> TYPES["myctx-types"]
-        MD["myctx-console-text"]
     end
-    WEB["myctx-console<br>in the browser"]
 
     CLI --> SRV & ADM
     SRV --> P4
@@ -74,7 +75,9 @@ flowchart TB
     P2 --> SEAL
     P2 --> CALLER
     P1 --> TYPES
-    WEB --> P0
+    WEB -. "HTTP" .-> ROU
+    WEB --> API
+    ROU --> API
 
     classDef program fill:#f3f4f6,stroke:#4b5563,color:#111827
     classDef assembly fill:#ffedd5,stroke:#c2410c,color:#111827
@@ -87,15 +90,18 @@ flowchart TB
     class CLI program
     class SRV,CFG assembly
     class ADM danger
-    class ROU,MCP,WEB surface
+    class ROU,MCP,WEB,MD surface
     class PLG,TRA,REC,ACC,SEA,AUTH service
     class DB,SCH database
     class PIM,PPA,PBW,PAPI,EML,BLOBS,KF,SEAL,OUT,CALLER engine
-    class API,TYPES,MD shared
+    class API,TYPES shared
 ```
 
 A crate may only use layers below its own. In the same layer it may only follow the arrows, also over
 several steps. The arrows between layers show the main path.
+The web app is a program of its own. It shares only layer 0 with the
+server and talks to the server over HTTP. The
+server contains its finished files and sends them to the browser.
 
 ### 2.2 One question for each crate
 
