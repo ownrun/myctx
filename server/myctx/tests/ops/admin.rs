@@ -21,7 +21,7 @@ use myctx_sources::{
 };
 use myctx_test_support::fixtures::TestServer;
 use myctx_types::{EffectiveScopes, RecordKind, TokenHash, UserId};
-use sqlx::{Postgres, Transaction};
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 fn console_ctx(env: &TestServer, user: UserId) -> TxContext {
@@ -38,7 +38,7 @@ const ARCHIVE: &str = "UPDATE context.records SET archived_at = now() WHERE id =
 
 /// Add a document or file as this person.
 async fn add(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut PgConnection,
     user: UserId,
     kind: &str,
     space: &str,
@@ -47,7 +47,7 @@ async fn add(
 ) -> Result<Uuid> {
     sqlx::query("SELECT pg_catalog.set_config('myctx.user_id', $1, true)")
         .bind(user.to_string())
-        .execute(&mut **tx)
+        .execute(&mut *tx)
         .await?;
     Ok(sqlx::query_scalar(
         "SELECT context.add_record($1, $2, $3, p_key => $4, p_mime => m.mime,
@@ -58,7 +58,7 @@ async fn add(
     .bind(space)
     .bind(title)
     .bind(import_key)
-    .fetch_one(&mut **tx)
+    .fetch_one(&mut *tx)
     .await?)
 }
 

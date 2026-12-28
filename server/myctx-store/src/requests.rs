@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
 use myctx_types::{
     AUDIT_ACTOR_UI, AclRole, AgentId, AssistantAction, AuditReason, CircleAccess, CircleName,
@@ -13,8 +14,8 @@ use myctx_types::{
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use sqlx::Row;
 use sqlx::types::Json;
-use sqlx::{Postgres, Row, Transaction};
 
 use crate::agents::{self, AgentDirectoryEntry, AgentLimits};
 use crate::approvals::{self, Decided, approvals};
@@ -286,7 +287,7 @@ pub async fn answer_request(
 
 /// `None` if it cannot be done any more. The log says why.
 async fn run_if_possible(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     user: UserId,
     id: QuestionUuid,
     action: &AssistantAction,
@@ -303,7 +304,7 @@ async fn run_if_possible(
 
 /// Decrypt the records that the person saw, now that they allowed it.
 async fn make_ordinary(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     records: &[ChangedRecord],
     keys: &Keys,
 ) -> Result<(), AppError> {
@@ -338,10 +339,7 @@ struct State {
 }
 
 /// The records that the person can see, in the order of `ids`.
-async fn states(
-    tx: &mut Transaction<'_, Postgres>,
-    ids: &[RecordUuid],
-) -> Result<Vec<State>, AppError> {
+async fn states(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<Vec<State>, AppError> {
     sqlx::query(
         "SELECT r.id, r.kind, r.title, r.revision, r.space, (
            SELECT coalesce(jsonb_object_agg(p.name, p.level), '{}') FROM (
@@ -386,7 +384,7 @@ async fn states(
 }
 
 /// `Dad (dad)`. Anyone can choose a display name, so the username is always there.
-async fn person(tx: &mut Transaction<'_, Postgres>, member: &Username) -> Result<String, AppError> {
+async fn person(tx: &mut UserTx, member: &Username) -> Result<String, AppError> {
     sqlx::query_scalar(
         "SELECT context.person_label(username, display_name) FROM context.user_directory WHERE username = $1",
     )
@@ -398,10 +396,7 @@ async fn person(tx: &mut Transaction<'_, Postgres>, member: &Username) -> Result
 }
 
 /// Whether there is still something to do. Somebody can have done it since the assistant asked.
-async fn is_due(
-    tx: &mut Transaction<'_, Postgres>,
-    action: &AssistantAction,
-) -> Result<bool, AppError> {
+async fn is_due(tx: &mut UserTx, action: &AssistantAction) -> Result<bool, AppError> {
     let (sql, name) = match action {
         AssistantAction::MarkOrdinary { .. } => (
             "SELECT EXISTS (SELECT FROM context.records WHERE id = ANY($1) AND sensitive)",
@@ -432,11 +427,7 @@ async fn is_due(
 /// Make the change and say what is different afterwards. The caller commits or undoes it. Making a record ordinary is
 /// only checked here, because PostgreSQL may not get a readable text for a look, not even in what is undone. After the
 /// person allowed what they saw, [`make_ordinary`] does it.
-async fn run(
-    tx: &mut Transaction<'_, Postgres>,
-    user: UserId,
-    action: &AssistantAction,
-) -> Result<Change, AppError> {
+async fn run(tx: &mut UserTx, user: UserId, action: &AssistantAction) -> Result<Change, AppError> {
     let before = states(tx, action.records()).await?;
     if before.len() != action.records().len() {
         return Err(AppError::tool(ErrorCode::NotFound, "Not found."));
@@ -801,10 +792,7 @@ fn moved(before: &[State], after: &[State]) -> Vec<String> {
 
 const READ_ONCE: &str = "It can read this once, in the next 10 minutes.";
 
-async fn assistant_now(
-    tx: &mut Transaction<'_, Postgres>,
-    id: &AgentId,
-) -> Result<AgentDirectoryEntry, AppError> {
+async fn assistant_now(tx: &mut UserTx, id: &AgentId) -> Result<AgentDirectoryEntry, AppError> {
     agents::all(tx)
         .await?
         .into_iter()
@@ -835,7 +823,7 @@ fn merged(now: &AgentDirectoryEntry, new: &NewLimits) -> Result<AgentLimits, App
 
 /// Old and new settings in words.
 async fn limit_changes(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     now: &AgentDirectoryEntry,
     next: &AgentLimits,
 ) -> Result<Vec<String>, AppError> {
@@ -914,7 +902,7 @@ async fn limit_changes(
 
 /// Circles and titles with their spaces, for the person, by their name or ID.
 async fn selection(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     circles: &[CircleName],
     records: &[RecordUuid],
 ) -> Result<BTreeMap<String, String>, AppError> {
@@ -941,7 +929,7 @@ async fn selection(
 }
 
 async fn perform(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     user: UserId,
     action: &AssistantAction,
     before: &[State],

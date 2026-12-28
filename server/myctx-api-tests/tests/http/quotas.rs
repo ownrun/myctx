@@ -2,6 +2,7 @@ use anyhow::Result;
 use http::{StatusCode, header};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
+use myctx_core::tx::UserTx;
 use myctx_test_support::fixtures::{TestServer, build_multipart_body, count_disk_blobs, json_str};
 use myctx_types::EffectiveScopes;
 use serde_json::json;
@@ -56,9 +57,7 @@ pub async fn run(env: &TestServer) -> Result<()> {
     let b = ctx(env.bob_id);
     let second = DbPools::connect(&env.config).await?;
     // Both pools must reset write policy before ordinary reads.
-    fn read<'a>(
-        tx: &'a mut sqlx::Transaction<'_, sqlx::Postgres>,
-    ) -> myctx_types::BoxFuture<'a, Result<bool, AppError>> {
+    fn read<'a>(tx: &'a mut UserTx) -> myctx_types::BoxFuture<'a, Result<bool, AppError>> {
         Box::pin(async move {
             sqlx::query_scalar::<_, bool>(
                 "SELECT current_setting('myctx.quotas') = ''

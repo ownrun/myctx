@@ -1,4 +1,8 @@
 //! Do the access rules, migrations and upgrades of the database work?
+#![expect(
+    clippy::disallowed_types,
+    reason = "the tests of the database switch between all roles"
+)]
 
 use std::ops::AsyncFnOnce;
 use std::panic::AssertUnwindSafe;

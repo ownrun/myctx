@@ -4,14 +4,15 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
     CircleAccess, CircleName, DocumentBody, DocumentTitle, ExternalKey, RecordKind, RecordLevel,
     RecordPrefix, RecordTitle, RecordUuid, SealedValue, SpaceName, UserId, Username,
 };
 use serde_json::json;
+use sqlx::Row;
 use sqlx::postgres::PgRow;
-use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::archive::{check_edit, lock_record};
@@ -97,7 +98,7 @@ fn finish_save(pools: &DbPools, saved: SavedRow) -> SavedDocument {
 }
 
 async fn load_saved(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     id: RecordUuid,
     created: bool,
     changed: bool,
@@ -144,7 +145,7 @@ struct Changes {
 
 /// Change what the patch holds, of a record that `lock_record` returned.
 async fn save_fields(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     before: &PgRow,
     patch: &RecordPatch,
     aliases: Option<&[String]>,
@@ -224,14 +225,14 @@ async fn save_fields(
 }
 
 async fn set_document_key(
-    tx: &mut sqlx::PgConnection,
+    tx: &mut UserTx,
     id: RecordUuid,
     key: Option<&str>,
 ) -> Result<bool, AppError> {
     sqlx::query_scalar("SELECT context.set_record_key($1, $2)")
         .bind(id.as_uuid())
         .bind(key)
-        .fetch_one(tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)
 }
@@ -315,7 +316,7 @@ fn split_key(key: Option<&ExternalKey>) -> (Option<&str>, Option<&str>) {
 }
 
 async fn apply_create_only_acls(
-    tx: &mut sqlx::PgConnection,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     create_co_owners: &[Username],
     create_circles: &[(CircleName, CircleAccess)],
@@ -324,7 +325,7 @@ async fn apply_create_only_acls(
         let co_owner_id: Option<UserId> =
             sqlx::query("SELECT context.resolve_user_id($1) AS user_id")
                 .bind(co_owner.as_str())
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?
                 .opt_entity_uuid("user_id")?;
@@ -341,7 +342,7 @@ async fn apply_create_only_acls(
         )
         .bind(document_id.as_uuid())
         .bind(co_owner_id.as_uuid())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
     }
@@ -357,7 +358,7 @@ async fn apply_create_only_acls(
         .bind(document_id.as_uuid())
         .bind(circle_name.as_str())
         .bind(access.as_str())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
     }
@@ -366,7 +367,7 @@ async fn apply_create_only_acls(
 
 /// The document that the key names in this space, if there is one to update.
 async fn document_to_update(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     space: &SpaceName,
     key: &ExternalKey,
 ) -> Result<Option<RecordUuid>, AppError> {
@@ -550,7 +551,7 @@ pub struct RecordPatch {
 
 /// Change a document or file at the revision that the caller has seen.
 pub async fn patch_record_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     id: RecordUuid,
     expected_revision: i32,
     patch: RecordPatch,

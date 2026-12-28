@@ -3,9 +3,10 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::circles::require_document_owner;
@@ -36,9 +37,7 @@ pub struct OverdueTrash {
     pub since: Option<Timestamp>,
 }
 
-pub async fn list(
-    tx: &mut Transaction<'_, Postgres>,
-) -> Result<(Vec<TrashEntry>, OverdueTrash), AppError> {
+pub async fn list(tx: &mut UserTx) -> Result<(Vec<TrashEntry>, OverdueTrash), AppError> {
     let entries = sqlx::query("SELECT * FROM context.my_trash()")
         .fetch_all(&mut **tx)
         .await
@@ -74,7 +73,7 @@ pub async fn list(
 
 /// Delete a record and the attached files that the caller names. Returns when they will be gone for good.
 pub async fn delete(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     id: RecordUuid,
     expected_revision: i32,
     days: u16,
@@ -91,7 +90,7 @@ pub async fn delete(
 
 /// Delete one earlier version of a record. Returns when it will be gone for good.
 pub async fn delete_version(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     id: RecordUuid,
     expected_revision: i32,
     days: u16,
@@ -111,7 +110,7 @@ pub async fn delete_version(
 }
 
 async fn move_to_trash(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     id: RecordUuid,
     expected_revision: i32,
     days: u16,

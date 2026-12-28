@@ -7,16 +7,16 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
 use myctx_config::EmbeddingBackend;
-use myctx_database_tests::{begin_role_tx, enroll_embeddings};
+use myctx_database_tests::enroll_embeddings;
 use myctx_store::embeddings::{model_identity, run_indexer};
-use myctx_types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, UserId};
+use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, UserId};
 use serde_json::{Value, json};
 use sqlx::{Executor as _, PgPool};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 
-use super::{StoreFixture, protect};
+use super::{StoreFixture, begin_as, protect};
 
 #[expect(
     clippy::disallowed_methods,
@@ -332,7 +332,7 @@ pub async fn long_text(env: &StoreFixture) -> Result<()> {
 }
 
 async fn set_sensitive(db: &PgPool, user: UserId, title: &str) -> Result<()> {
-    let mut tx = begin_role_tx(db, "myctx_user", user).await?;
+    let mut tx = begin_as(db, user, EffectiveScopes::console_full().for_background()).await?;
     let found: Option<(Uuid, i32)> = sqlx::query_as(
         "SELECT id, revision FROM context.records WHERE title = $1 AND NOT sensitive",
     )

@@ -14,6 +14,7 @@ pub mod trash;
 
 use jiff::Timestamp;
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, keys, to_raw_uuids};
 use myctx_types::{
     AclRole, AuthScope, CircleAccess, CircleName, RecordLevel, RecordUuid, SpaceName, UserId,
@@ -21,7 +22,7 @@ use myctx_types::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::Row;
 
 /// Ordering strategy for member lists (`circle_members` and `document_members`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,10 +161,7 @@ pub fn compute_body_pagination(
 }
 
 /// Check whether the current transaction's effective scope set includes `scope`.
-pub async fn has_scope(
-    tx: &mut Transaction<'_, Postgres>,
-    scope: AuthScope,
-) -> Result<bool, AppError> {
+pub async fn has_scope(tx: &mut UserTx, scope: AuthScope) -> Result<bool, AppError> {
     sqlx::query_scalar("SELECT context.has_scope($1)")
         .bind(scope.as_str())
         .fetch_one(&mut **tx)
@@ -173,7 +171,7 @@ pub async fn has_scope(
 
 /// Check the access to all records once for the rest of the transaction, instead of for each row. The answers are
 /// the same. For lists and counts, not for one record.
-pub async fn check_access_once(tx: &mut Transaction<'_, Postgres>) -> Result<(), AppError> {
+pub async fn check_access_once(tx: &mut UserTx) -> Result<(), AppError> {
     sqlx::query("SELECT set_config('myctx.keyword_search','on',true)")
         .execute(&mut **tx)
         .await
@@ -182,7 +180,7 @@ pub async fn check_access_once(tx: &mut Transaction<'_, Postgres>) -> Result<(),
 }
 
 /// The opposite, for a few single records after a list.
-pub(crate) async fn check_access_each(tx: &mut Transaction<'_, Postgres>) -> Result<(), AppError> {
+pub(crate) async fn check_access_each(tx: &mut UserTx) -> Result<(), AppError> {
     sqlx::query("SELECT set_config('myctx.keyword_search','off',true)")
         .execute(&mut **tx)
         .await
@@ -191,10 +189,7 @@ pub(crate) async fn check_access_each(tx: &mut Transaction<'_, Postgres>) -> Res
 }
 
 /// Whether sharing the record needs a confirmation.
-pub async fn is_sensitive(
-    tx: &mut Transaction<'_, Postgres>,
-    record_id: RecordUuid,
-) -> Result<bool, AppError> {
+pub async fn is_sensitive(tx: &mut UserTx, record_id: RecordUuid) -> Result<bool, AppError> {
     sqlx::query_scalar(
         "SELECT coalesce((SELECT sensitive FROM context.records WHERE id = $1), false)",
     )
@@ -207,7 +202,7 @@ pub async fn is_sensitive(
 /// Make a document or file sensitive or ordinary, as one of its owners, and attached files with it. An assistant can
 /// only make it sensitive. Returns the new revision.
 pub async fn set_sensitive(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     record_id: RecordUuid,
     expected_revision: i32,
     sensitive: bool,
@@ -226,7 +221,7 @@ pub async fn set_sensitive(
 
 /// The record and its attached files, if the caller may mark them.
 pub(crate) async fn records_to_mark(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     record_id: RecordUuid,
     expected_revision: i32,
     also: &[(RecordUuid, i32)],
@@ -239,7 +234,7 @@ pub(crate) async fn records_to_mark(
 /// Make many documents and files sensitive as they are now, all or none. Returns those that changed, and those that were
 /// sensitive already.
 pub async fn mark_many_sensitive(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     ids: Vec<RecordUuid>,
     keys: &Keys,
 ) -> Result<(Vec<RecordUuid>, Vec<RecordUuid>), AppError> {
@@ -260,7 +255,7 @@ pub async fn mark_many_sensitive(
 
 /// Returns the records that changed. `document` is the one that the others are attached to, if they are.
 async fn change_sensitive(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document: Option<(RecordUuid, i32)>,
     records: Vec<(RecordUuid, i32)>,
     sensitive: bool,
@@ -300,7 +295,7 @@ async fn change_sensitive(
 /// For a document that stays as it is while its files change. The caller must know it as it is now. A retry finds
 /// everything done and needs no check.
 pub(crate) async fn check_revision(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     record_id: RecordUuid,
     expected_revision: i32,
 ) -> Result<(), AppError> {
@@ -327,7 +322,7 @@ pub(crate) async fn check_revision(
 
 /// Change the records together with their texts.
 async fn convert_texts(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     (first, first_revision): (RecordUuid, i32),
     sensitive: bool,
     (ids, revisions): (&[RecordUuid], &[i32]),
@@ -377,7 +372,7 @@ async fn convert_texts(
 /// Lock a document row `FOR SHARE` (after write access is confirmed) to serialize against concurrent
 /// archive or space move. Fails closed with `DocumentArchived` if archived or `WriteAccessDenied` if vanished.
 pub async fn lock_active_document_for_share(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     archived_msg: &'static str,
 ) -> Result<(), AppError> {
@@ -400,7 +395,7 @@ pub async fn lock_active_document_for_share(
 
 /// Resolve an enabled user's UUID by username via `context.resolve_user_id($1)`.
 pub async fn resolve_enabled_user_id(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     member: &Username,
     not_found_msg: &'static str,
 ) -> Result<UserId, AppError> {
@@ -415,7 +410,7 @@ pub async fn resolve_enabled_user_id(
 
 /// Load `context.whoami()` inside an active RLS user transaction.
 /// Fails closed with `UserDisabled` when `username` is `NULL` (e.g. account disabled concurrently under `READ COMMITTED`).
-pub async fn load_whoami(tx: &mut Transaction<'_, Postgres>) -> Result<WhoamiRow, AppError> {
+pub async fn load_whoami(tx: &mut UserTx) -> Result<WhoamiRow, AppError> {
     let row = sqlx::query("SELECT user_id, username, allowed_spaces FROM context.whoami()")
         .fetch_one(&mut **tx)
         .await
@@ -435,7 +430,7 @@ pub async fn load_whoami(tx: &mut Transaction<'_, Postgres>) -> Result<WhoamiRow
 
 /// What the caller may do with ordinary documents and files without asking. `None` hides them.
 pub async fn load_my_levels(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
 ) -> Result<(Option<RecordLevel>, Option<RecordLevel>), AppError> {
     let (documents, files): (i16, i16) =
         sqlx::query_as("SELECT context.my_level('document'), context.my_level('file')")
@@ -451,7 +446,7 @@ pub async fn load_my_levels(
 }
 
 /// Whether the person lets this assistant use only a selection of records and circles.
-pub async fn only_selected(tx: &mut Transaction<'_, Postgres>) -> Result<bool, AppError> {
+pub async fn only_selected(tx: &mut UserTx) -> Result<bool, AppError> {
     sqlx::query_scalar("SELECT NOT context.agent_allows_circle(NULL::text)")
         .fetch_one(&mut **tx)
         .await
@@ -459,9 +454,7 @@ pub async fn only_selected(tx: &mut Transaction<'_, Postgres>) -> Result<bool, A
 }
 
 /// Load active circle memberships from `context.my_circles()`.
-pub async fn load_my_circles(
-    tx: &mut Transaction<'_, Postgres>,
-) -> Result<Vec<MyCircleRow>, AppError> {
+pub async fn load_my_circles(tx: &mut UserTx) -> Result<Vec<MyCircleRow>, AppError> {
     check_access_once(tx).await?;
     let rows = sqlx::query(
         "SELECT circle, role, auto_co_own, description, member_count, document_count, file_count
@@ -487,7 +480,7 @@ pub async fn load_my_circles(
 
 /// Load direct member and circle ACL rows for a document.
 pub async fn load_document_acl_rows(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     order: MemberOrder,
 ) -> Result<(Vec<DocumentMemberRow>, Vec<DocumentCircleRow>), AppError> {

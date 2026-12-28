@@ -6,11 +6,12 @@ use anyhow::Result;
 use myctx_config::EmbeddingBackend;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
+use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, collect_entity_uuids};
 use myctx_types::{
     EffectiveScopes, EmbeddingModelKey, EmbeddingProfile, RecordUuid, UserId, VersionUuid,
 };
-use sqlx::{PgConnection, Row};
+use sqlx::Row;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -214,7 +215,7 @@ async fn index_one(
 
 /// Save the chunks if nobody changed their source while the model worked.
 async fn publish(
-    tx: &mut PgConnection,
+    tx: &mut UserTx,
     ticket: Uuid,
     model: &EmbeddingModelKey,
     target: Target,
@@ -232,7 +233,7 @@ async fn publish(
     .bind(target.page)
     .bind(&target.title)
     .bind(&target.body)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
     if current.is_none() {
@@ -244,7 +245,7 @@ async fn publish(
             .bind(target.version.as_uuid())
             .bind(target.extractor)
             .bind(target.page)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?;
         if !live {
@@ -256,7 +257,7 @@ async fn publish(
         .bind(ticket)
         .bind(target.record.as_uuid())
         .bind(model.as_str())
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
     if !claimed {
@@ -277,7 +278,7 @@ async fn publish(
         .bind(part.start)
         .bind(part.end)
         .bind(vector.as_slice())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
     }

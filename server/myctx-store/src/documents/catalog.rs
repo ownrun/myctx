@@ -5,10 +5,11 @@ use jiff::Timestamp;
 use myctx_config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
+use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 pub use myctx_types::{ListingMode, OriginFilter};
 use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SourcePrefix, SpaceName};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::Row;
 
 use super::{
     BrowseDocumentsQuery, DocumentListRow, DocumentSortOrder as SortOrder, ExpiringDocumentsQuery,
@@ -78,7 +79,7 @@ pub struct ListingParams {
 }
 
 pub async fn overview(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     space_filter: Option<String>,
     prefix_filter: Option<RecordPrefix>,
     tags_filter: Vec<String>,
@@ -263,7 +264,7 @@ pub async fn overview(
 
 /// The prefixes in use, of one space or of all.
 pub async fn load_prefixes(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     space: Option<&str>,
 ) -> Result<Vec<PrefixSummary>, AppError> {
     check_access_once(tx).await?;
@@ -293,7 +294,7 @@ pub async fn load_prefixes(
 }
 
 async fn load_related_tags(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     params: &ListingParams,
 ) -> Result<Vec<TagSummary>, AppError> {
     let tags = (!params.tags.is_empty()).then_some(&params.tags);
@@ -428,7 +429,7 @@ fn search_facets(rows: &[DocumentListRow], selected: &[String]) -> Vec<TagSummar
 }
 
 async fn page(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     mode: ListingMode,
     sort: SortOrder,
     mut rows: Vec<DocumentListRow>,
@@ -614,7 +615,7 @@ pub struct ExpiringDocumentRow {
 
 /// Load the tags of each space, and whether there are more than `limit`.
 pub async fn load_catalog(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     space: Option<&str>,
     limit: u32,
 ) -> Result<(Vec<CatalogRow>, bool), AppError> {
@@ -651,7 +652,7 @@ pub async fn load_catalog(
 
 /// Load the active documents changed last, in a space or linked to that circle.
 pub async fn load_recent_documents(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     space: Option<&str>,
     limit: u32,
 ) -> Result<Vec<RecentDocumentRow>, AppError> {
@@ -694,7 +695,7 @@ pub async fn load_recent_documents(
 
 /// Load the next ten documents and files that expire within `days`, and whether there are more.
 pub async fn load_expiring_soon(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     space: Option<&str>,
     days: i32,
 ) -> Result<(Vec<ExpiringDocumentRow>, bool), AppError> {

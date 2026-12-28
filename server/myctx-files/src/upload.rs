@@ -5,6 +5,7 @@ use myctx_blobs::BlobStore;
 use myctx_config::FilesConfig;
 use myctx_core::db::{DbPools, TxContext, add_blob};
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::tx::UserTx;
 use myctx_core::types::AuthUser;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_store::files::{CannotSee, cannot_see};
@@ -13,7 +14,7 @@ use myctx_types::{
     SealedValue, Sha256Hex, ShortDescription, SpaceName, UploadFilename, Username, VersionUuid,
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::error::{UploadError, UploadErrorCode};
@@ -50,10 +51,7 @@ impl PlaceRequest {
     /// Check that the caller may upload there, before any bytes are read. A new file goes to the personal space if
     /// no other was given, also when it is attached to a shared document, because attaching shares nothing. It gets
     /// the prefix of its document if both are in the same space.
-    pub async fn resolve(
-        self,
-        tx: &mut Transaction<'_, Postgres>,
-    ) -> Result<UploadPlace, AppError> {
+    pub async fn resolve(self, tx: &mut UserTx) -> Result<UploadPlace, AppError> {
         let new_file = self
             .replace_file_id
             .is_none()
@@ -233,7 +231,7 @@ struct Uploader {
 
 /// Checked before any bytes are stored. `new_file` is the space of a new file and whether it goes to a document.
 async fn require_uploader(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     new_file: Option<(Option<&SpaceName>, bool)>,
 ) -> Result<Uploader, AppError> {
     let (space, attached) = new_file.unwrap_or_default();
@@ -265,10 +263,7 @@ struct CurrentFile {
 }
 
 /// The file that still has this version, if the caller may replace it.
-async fn file_to_replace(
-    tx: &mut Transaction<'_, Postgres>,
-    version: VersionUuid,
-) -> Result<CurrentFile, AppError> {
+async fn file_to_replace(tx: &mut UserTx, version: VersionUuid) -> Result<CurrentFile, AppError> {
     let file = current_file(tx, version.into_uuid()).await?;
     require_edit(tx, file.id, RecordKind::File).await?;
     if file.version != version {
@@ -278,10 +273,7 @@ async fn file_to_replace(
 }
 
 /// The file with this ID, or with this ID of a version.
-async fn current_file(
-    tx: &mut Transaction<'_, Postgres>,
-    id: Uuid,
-) -> Result<CurrentFile, AppError> {
+async fn current_file(tx: &mut UserTx, id: Uuid) -> Result<CurrentFile, AppError> {
     let row =
         sqlx::query("SELECT record_id, version_id, revision FROM context.file_to_replace($1)")
             .bind(id)
@@ -304,7 +296,7 @@ struct EditTarget {
 
 /// Explain early why the caller cannot change a document or file. The change itself checks again.
 async fn require_edit(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     id: RecordUuid,
     kind: RecordKind,
 ) -> Result<EditTarget, AppError> {
@@ -442,7 +434,7 @@ pub(crate) async fn commit_upload(
 }
 
 async fn publish_multipart_upload(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     params: CommitUploadParams,
     staged: BlobPutResult,
     version: VersionUuid,
@@ -466,7 +458,7 @@ async fn publish_multipart_upload(
 }
 
 async fn publish_upload(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     params: CommitUploadParams,
     staged: BlobPutResult,
     origin: UploadOrigin,
@@ -483,7 +475,7 @@ async fn publish_upload(
 }
 
 async fn publish_version(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     params: CommitUploadParams,
     staged: BlobPutResult,
     version: VersionUuid,
@@ -565,7 +557,7 @@ async fn publish_version(
 /// The file of an upload that has published this version. An assistant with an approval, or one that adds a
 /// sensitive file, may not read all of it.
 pub(crate) async fn uploaded_file(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     version: VersionUuid,
     document_id: Option<RecordUuid>,
     mime_type: String,

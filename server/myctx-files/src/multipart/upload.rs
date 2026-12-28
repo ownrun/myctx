@@ -119,8 +119,7 @@ impl FileTransfers {
     ) -> Result<(ClaimedPartUpload, LeaseGuard), UploadError> {
         let mut tx = self
             .pools
-            .main_pool()
-            .begin()
+            .begin_system_tx()
             .await
             .map_err(AppError::from_sqlx)?;
         let row = sqlx::query(session_select_sql!("WHERE id = $1 FOR UPDATE"))
@@ -483,8 +482,7 @@ impl FileTransfers {
         let next_part_after = part_number + 1;
         let mut commit_tx = self
             .pools
-            .main_pool()
-            .begin()
+            .begin_system_tx()
             .await
             .map_err(AppError::from_sqlx)?;
 

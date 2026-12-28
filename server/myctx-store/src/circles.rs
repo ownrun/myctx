@@ -3,10 +3,11 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{AclRole, CircleAccess, CircleName, RecordUuid, SpaceName, UserId, Username};
 use serde_json::{Value, json};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::Row;
 
 use crate::sharing::{FileToShare, check_assistant, files_by_share, with_attached};
 use crate::{
@@ -204,7 +205,7 @@ pub async fn list_known_users(pools: &DbPools) -> Result<Vec<KnownUser>, AppErro
 
 /// Load circle members grouped by circle name inside an active RLS transaction.
 pub async fn load_members_by_circle(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     circle_names: Option<&[CircleName]>,
     caller_user_id: Option<UserId>,
     order: MemberOrder,
@@ -274,7 +275,7 @@ pub async fn load_members_by_circle(
 
 /// Load a single circle's detail inside an active RLS transaction.
 pub async fn load_circle_detail(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     circle: &CircleName,
     caller_user_id: UserId,
     options: CircleDetailOptions,
@@ -327,7 +328,7 @@ pub async fn load_circle_detail(
 }
 
 async fn count_detached_for_departure(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     circle: &CircleName,
     departing_user_id: UserId,
 ) -> Result<RecordCounts, AppError> {
@@ -353,7 +354,7 @@ async fn count_detached_for_departure(
 }
 
 async fn require_circle_owner(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     circle: &CircleName,
     owner_err_msg: &'static str,
 ) -> Result<Option<Timestamp>, AppError> {
@@ -383,7 +384,7 @@ async fn require_circle_owner(
 
 /// Plain SELECT owner pre-check + canonical `FOR UPDATE` lock on parent circle. Tells whether it is archived.
 async fn lock_circle_as_owner(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     circle: &CircleName,
     owner_err_msg: &'static str,
 ) -> Result<bool, AppError> {
@@ -399,7 +400,7 @@ async fn lock_circle_as_owner(
 }
 
 async fn lock_active_circle_as_owner(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     circle: &CircleName,
     owner_err_msg: &'static str,
     archived_err_code: ErrorCode,
@@ -412,7 +413,7 @@ async fn lock_active_circle_as_owner(
 }
 
 async fn load_scoped_member(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     scope: MemberScope<'_>,
     member: &Username,
 ) -> Result<(UserId, AclRole), AppError> {
@@ -443,7 +444,7 @@ async fn load_scoped_member(
 }
 
 async fn scoped_member_recheck_err(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     scope: MemberScope<'_>,
     target_user_id: UserId,
     allow_self_owner: Option<UserId>,
@@ -483,7 +484,7 @@ async fn scoped_member_recheck_err(
 }
 
 async fn mutate_scoped_member_role(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     scope: MemberScope<'_>,
     caller_user_id: UserId,
     member: &Username,
@@ -722,7 +723,7 @@ pub async fn update_circle(
 }
 
 pub(crate) async fn archive_circle(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     name: &CircleName,
     archive: bool,
     confirm_share_sensitive: bool,
@@ -786,7 +787,7 @@ pub async fn set_circle_archived(
 }
 
 pub(crate) async fn add_to_circle(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     params: &InviteCircleMemberParams,
 ) -> Result<(), AppError> {
     let InviteCircleMemberParams {
@@ -852,7 +853,7 @@ pub async fn invite_circle_member(
 }
 
 pub(crate) async fn change_circle_role(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     caller_user_id: UserId,
     circle: &CircleName,
     member: &Username,
@@ -1022,7 +1023,7 @@ pub async fn leave_circle(
 // ============================================================================
 
 pub(crate) async fn fetch_document_access_meta(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
 ) -> Result<(Option<Timestamp>, i16), AppError> {
     let row = sqlx::query(
@@ -1039,7 +1040,7 @@ pub(crate) async fn fetch_document_access_meta(
 }
 
 pub(crate) async fn require_document_owner(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     owner_msg: &'static str,
     archived_msg: Option<&'static str>,
@@ -1049,7 +1050,7 @@ pub(crate) async fn require_document_owner(
 }
 
 pub(crate) async fn require_owner(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     owner_msg: &'static str,
     archived_msg: Option<&'static str>,
@@ -1067,7 +1068,7 @@ pub(crate) async fn require_owner(
 }
 
 async fn finish_document_acl(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     order: MemberOrder,
     sensitive: bool,
@@ -1107,7 +1108,7 @@ async fn finish_document_acl(
 }
 
 pub(crate) async fn document_circle_exists(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     circle: &CircleName,
 ) -> Result<bool, AppError> {
@@ -1121,10 +1122,7 @@ pub(crate) async fn document_circle_exists(
     .map_err(AppError::from_sqlx)
 }
 
-async fn circle_has_sensitive(
-    tx: &mut Transaction<'_, Postgres>,
-    circle: &CircleName,
-) -> Result<bool, AppError> {
+async fn circle_has_sensitive(tx: &mut UserTx, circle: &CircleName) -> Result<bool, AppError> {
     sqlx::query_scalar("SELECT context.circle_has_sensitive($1)")
         .bind(circle.as_str())
         .fetch_one(&mut **tx)
@@ -1137,7 +1135,7 @@ fn sensitive_confirm_err(msg: String, details: Value) -> AppError {
 }
 
 pub(crate) async fn document_member_exists(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     member: &Username,
 ) -> Result<bool, AppError> {
@@ -1154,7 +1152,7 @@ pub(crate) async fn document_member_exists(
 
 /// Returns whether the record is sensitive.
 pub(crate) async fn add_member(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     params: &AddDocumentMemberParams,
 ) -> Result<bool, AppError> {
     require_document_owner(
@@ -1223,7 +1221,7 @@ pub async fn add_document_member(
 }
 
 pub(crate) async fn change_member_role(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     caller_user_id: UserId,
     document_id: RecordUuid,
     member: &Username,
@@ -1271,7 +1269,7 @@ pub async fn set_document_member_role(
 
 /// Returns whether the record is sensitive.
 pub(crate) async fn remove_member(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     member: &Username,
 ) -> Result<bool, AppError> {
@@ -1340,10 +1338,7 @@ pub async fn remove_document_member(
 }
 
 /// Returns whether the record is sensitive.
-pub(crate) async fn leave(
-    tx: &mut Transaction<'_, Postgres>,
-    document_id: RecordUuid,
-) -> Result<bool, AppError> {
+pub(crate) async fn leave(tx: &mut UserTx, document_id: RecordUuid) -> Result<bool, AppError> {
     fetch_document_access_meta(tx, document_id).await?;
     check_assistant(tx, document_id, true).await?;
     let sensitive = is_sensitive(tx, document_id).await?;
@@ -1384,7 +1379,7 @@ pub async fn leave_document(
 
 /// Returns whether the record is sensitive.
 pub(crate) async fn link_circle(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     params: &LinkDocumentCircleParams,
 ) -> Result<bool, AppError> {
     require_document_owner(
@@ -1484,7 +1479,7 @@ pub async fn link_document_circle(
 }
 
 pub(crate) async fn change_circle_access(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     circle: &CircleName,
     access: CircleAccess,
@@ -1545,7 +1540,7 @@ pub async fn set_document_circle_access(
 
 /// Returns whether the record is sensitive.
 pub(crate) async fn unlink_circle(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     circle: &CircleName,
 ) -> Result<bool, AppError> {
@@ -1627,7 +1622,7 @@ pub async fn unlink_document_circle(
 // ============================================================================
 
 async fn move_record(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     params: &MoveDocumentSpaceParams,
     document_id: RecordUuid,
     expected_revision: Option<i32>,
@@ -1811,7 +1806,7 @@ async fn move_record(
 }
 
 pub(crate) async fn move_records(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     params: &MoveDocumentSpaceParams,
 ) -> Result<MoveDocumentSpaceResult, AppError> {
     let id = params.document_id;

@@ -11,6 +11,7 @@ use axum::body::{Body, to_bytes};
 use http::{StatusCode, header};
 use myctx::server::{ServerComponents, build_app};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
+use myctx_core::tx::UserTx;
 use myctx_files::FilesState;
 use myctx_test_support::fixtures::{
     NewFile, TestServer, WebClient, assert_no_store_headers, header_str, json_arr, json_str,
@@ -18,7 +19,6 @@ use myctx_test_support::fixtures::{
 };
 use myctx_types::RecordUuid;
 use serde_json::{Value, json};
-use sqlx::{Postgres, Transaction};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
@@ -105,7 +105,7 @@ pub async fn console_previews(env: &TestServer) -> Result<()> {
 
 /// Attach a file whose contents are in the database, or in another system.
 async fn attach(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document: RecordUuid,
     name: &str,
     mime: &str,

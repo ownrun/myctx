@@ -5,6 +5,7 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::db::{DbPools, TxContext, UploadTarget, add_blob};
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::tx::UserTx;
 use myctx_core::types::AuthUser;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_email::{
@@ -615,7 +616,7 @@ impl SourceSyncEngine {
 /// on the record, for a caller that gets their contents. `checked` is a record that the caller may read and that keeps
 /// its files, so neither counts.
 pub(super) async fn require_original_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     saved_keys: &[String],
     files: bool,
     checked: Option<RecordUuid>,
@@ -1028,7 +1029,7 @@ impl CommonImportParams {
 // Not scoped by space on purpose: a record moved to a circle must still be found. Safe because
 // only the source owner can set a source-shaped key (context.trg_records_source_key_guard).
 async fn query_existing_document_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     external_key: &ExternalKey,
     thread_header_with: Option<&Keys>,
 ) -> Result<Option<ExistingDocumentRow>, AppError> {
@@ -1089,7 +1090,7 @@ async fn query_existing_document_in_tx(
 /// circle, or a direct grant to a user other than the caller who is not in `target_space`.
 /// (auto_co_own adds circle owners as direct members, hence the circle_members exclusion.)
 async fn document_has_readers_outside_space_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     target_space: &SpaceName,
 ) -> Result<bool, AppError> {
@@ -1115,7 +1116,7 @@ async fn document_has_readers_outside_space_in_tx(
 }
 
 async fn verify_link_target_exists_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     to_id: RecordUuid,
 ) -> Result<(), AppError> {
     let target_ok = sqlx::query("SELECT 1 FROM context.records WHERE id = $1")
@@ -1133,7 +1134,7 @@ async fn verify_link_target_exists_in_tx(
 }
 
 async fn existing_with_link(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     existing: ExistingDocumentRow,
     meta: &OnDemandDocumentMeta<'_>,
 ) -> Result<OnDemandDocumentUpsert, AppError> {
@@ -1153,7 +1154,7 @@ async fn existing_with_link(
 }
 
 pub async fn upsert_on_demand_document_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     meta: &OnDemandDocumentMeta<'_>,
 ) -> Result<OnDemandDocumentUpsert, AppError> {
     // Re-check across all visible spaces inside the write tx to handle concurrent imports cleanly.
@@ -1212,7 +1213,7 @@ struct OnDemandEmailInsert {
 }
 
 pub async fn upsert_document_link_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     from_id: RecordUuid,
     link: &ImportLink,
 ) -> Result<bool, AppError> {
@@ -1249,7 +1250,7 @@ pub async fn upsert_document_link_in_tx(
 }
 
 async fn insert_on_demand_email_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     payload: OnDemandEmailInsert,
 ) -> Result<ImportEmailOutcome, AppError> {
     add_attachment_blobs(tx, &payload.attachments).await?;
@@ -1336,10 +1337,7 @@ struct ExistingThreadUpdate {
 }
 
 /// Whether the caller may add the attachments of an imported document to the space where it is.
-pub async fn may_add_files(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    space: &SpaceName,
-) -> Result<bool, AppError> {
+pub async fn may_add_files(tx: &mut UserTx, space: &SpaceName) -> Result<bool, AppError> {
     sqlx::query_scalar("SELECT context.may_add('file', $1, true)")
         .bind(space.as_str())
         .fetch_one(&mut **tx)
@@ -1350,7 +1348,7 @@ pub async fn may_add_files(
 /// Record the contents of the attachments. This comes before the document, as in an upload. Otherwise the two can
 /// wait for each other, because a saved document holds the counters of the quota.
 pub async fn add_attachment_blobs(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     attachments: &[StagedAttachment],
 ) -> Result<(), AppError> {
     // Two imports with the same attachments must lock them in the same order.
@@ -1362,10 +1360,7 @@ pub async fn add_attachment_blobs(
     Ok(())
 }
 
-async fn is_sensitive(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    document: RecordUuid,
-) -> Result<Option<bool>, AppError> {
+async fn is_sensitive(tx: &mut UserTx, document: RecordUuid) -> Result<Option<bool>, AppError> {
     sqlx::query_scalar(
         "SELECT sensitive FROM context.records WHERE id = $1 AND archived_at IS NULL",
     )
@@ -1378,7 +1373,7 @@ async fn is_sensitive(
 /// Attach files whose contents [`add_attachment_blobs`] has recorded. The transaction has added or saved the document,
 /// so nobody else can change it until the end.
 pub async fn insert_staged_attachments_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     attachments: Vec<StagedAttachment>,
     keys: &Keys,
@@ -1415,7 +1410,7 @@ pub async fn insert_staged_attachments_in_tx(
 }
 
 async fn update_existing_thread_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     payload: ExistingThreadUpdate,
 ) -> Result<ImportEmailThreadOutcome, AppError> {
     add_attachment_blobs(tx, &payload.attachments).await?;
@@ -1521,7 +1516,8 @@ mod tests {
     use std::time::Duration;
 
     use anyhow::Context as _;
-    use myctx_database_tests::{begin_role_tx, isolated};
+    use myctx_core::db::DbPools;
+    use myctx_database_tests::isolated;
     use myctx_types::{BlobRef, Sha256Hex};
 
     use super::*;
@@ -1567,9 +1563,16 @@ mod tests {
                 keys: Keys::default(),
             };
 
-            let mut upload = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+            let timeout = Duration::from_secs(30);
+            let pools = DbPools::from_pools(db.admin.clone(), db.admin.clone(), timeout, timeout);
+            let begin = async |user: Uuid| -> anyhow::Result<UserTx> {
+                let scopes = EffectiveScopes::console_full().for_background();
+                let ctx = TxContext::read_write(UserId::from_non_nil(user)?, scopes, "test".into(), None, timeout);
+                Ok(pools.begin_user_tx(&ctx).await?)
+            };
+            let mut upload = begin(mom).await?;
             add_blob(&mut upload, &blob).await?;
-            let mut import = begin_role_tx(&db.admin, "myctx_user", dad).await?;
+            let mut import = begin(dad).await?;
             let (uploaded, imported) = tokio::time::timeout(Duration::from_secs(20), async {
                 tokio::join!(
                     async {

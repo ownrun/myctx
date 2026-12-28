@@ -264,7 +264,7 @@ impl FileTransfers {
         for row in &committed_rows {
             let session = parse_session_row(row)?;
             let reconcile_res: Result<(), AppError> = async {
-                let mut tx = self.pools.main_pool().begin().await?;
+                let mut tx = self.pools.begin_system_tx().await?;
                 sqlx::query(
                     "SELECT pg_advisory_xact_lock(
                        hashtextextended('myctx:blob_upload:' || $1::text, 0)
@@ -422,7 +422,7 @@ impl FileTransfers {
             session.s3_etag.is_some() || session.next_part_number > session.upload.total_parts;
         if may_have_assembled {
             let check_res: Result<Option<bool>, AppError> = async {
-                let mut tx = self.pools.main_pool().begin().await?;
+                let mut tx = self.pools.begin_system_tx().await?;
                 sqlx::query(
                     "SELECT pg_advisory_xact_lock(
                        hashtextextended('myctx:blob_upload:' || $1::text, 0)

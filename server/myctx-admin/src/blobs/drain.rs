@@ -6,6 +6,7 @@ use myctx_types::{MultipartUploadStatus, StoreId, StoreName, UploadUuid, Version
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
 
+use crate::owner::OwnerTx;
 use crate::owner::assert_owner;
 
 /// Summary report returned by `myctx keys --store <name> drain-uploads`.
@@ -95,8 +96,7 @@ pub async fn run_keys_drain_uploads(
             .entity_uuid("file_id")
             .context("invalid file_id in mcp.blob_uploads")?;
 
-        let mut tx = pool
-            .begin()
+        let mut tx = OwnerTx::begin(pool)
             .await
             .context("failed starting drain-uploads transaction")?;
         sqlx::query(

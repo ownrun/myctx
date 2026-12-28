@@ -4,6 +4,7 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
+use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
     ImapFolder, ImapUid, ImapUidValidity, SealedValue, SourceName, SourceUuid, UserId,
@@ -194,7 +195,7 @@ fn source_audit_details(
 }
 
 pub async fn insert_source_audit_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     owner: SourceOwner<'_>,
     source_id: SourceUuid,
     action: SourceAuditAction,
@@ -320,9 +321,9 @@ pub async fn create_source_with_limit(
 /// row, reset cursors if IMAP endpoint or credentials changed, and record `source.updated` in
 /// `ingest.audit_log`.
 /// Preserve the locked row's sync mode when the caller omitted it.
-/// `tx` comes from `begin_user_tx` and is committed here.
+/// `tx` is committed here.
 pub async fn update_source_tx(
-    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    mut tx: UserTx,
     keys: &Keys,
     owner: SourceOwner<'_>,
     source_id: SourceUuid,

@@ -3,6 +3,7 @@ use std::io::Cursor;
 use jiff::Timestamp;
 use myctx_core::db::add_blob;
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::tx::UserTx;
 use myctx_core::types::AuthUser;
 use myctx_types::{
     BlobPutResult, ExternalKey, IMPORTED_OCR_VERSION, PaperlessDocId, RecordPrefix, RecordUuid,
@@ -313,7 +314,7 @@ struct OnDemandPaperlessInsert {
 }
 
 async fn insert_on_demand_paperless_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut UserTx,
     payload: OnDemandPaperlessInsert,
 ) -> Result<ImportPaperlessOutcome, AppError> {
     // Before the document, as in an upload. See `add_attachment_blobs`.

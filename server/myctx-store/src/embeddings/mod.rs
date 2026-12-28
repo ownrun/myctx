@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use myctx_config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
+use myctx_core::tx::UserTx;
 use myctx_types::{EmbeddingModelKey, RecordKind, RecordPrefix};
 use sqlx::Row;
 use tokio::sync::Semaphore;
@@ -81,7 +82,7 @@ enum Selection<'a> {
 }
 
 async fn set_search_scope(
-    conn: &mut sqlx::PgConnection,
+    tx: &mut UserTx,
     selection: Selection<'_>,
     q: &SearchDocumentsQuery,
 ) -> Result<Option<(String, EmbeddingModelKey, bool)>, AppError> {
@@ -98,7 +99,7 @@ async fn set_search_scope(
         .bind(q.kind.map(RecordKind::as_str))
         .bind(&q.tags)
         .bind(q.include_archived)
-        .fetch_optional(conn)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
     scope

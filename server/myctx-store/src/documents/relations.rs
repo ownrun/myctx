@@ -3,11 +3,12 @@ use std::collections::HashSet;
 
 use jiff::Timestamp;
 use myctx_core::error::AppError;
+use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
 use myctx_types::{
     DocumentLinkDirection, LinkRelation, RecordKind, RecordUuid, RelatedDocumentKind, SpaceName,
 };
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::Row;
 use uuid::Uuid;
 
 use super::links::load_document_links_by_dir;
@@ -72,7 +73,7 @@ const MAX_REFERENCE_LIMIT: i64 = 5;
 const MAX_SHARED_TAGS_CANDIDATES: i64 = 24;
 
 pub async fn load(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     document_id: RecordUuid,
     keys: &Keys,
 ) -> Result<Option<DocumentRelations>, AppError> {

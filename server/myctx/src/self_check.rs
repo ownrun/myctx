@@ -5,7 +5,7 @@
 )]
 
 use anyhow::{Context, Result};
-use myctx_core::db::{DbPools, DbUser, roll_back};
+use myctx_core::db::{DbPools, DbUser};
 use sqlx::Connection as _;
 
 /// Check the login, its rights and that a request without a person gets nothing. Then return the
@@ -35,7 +35,7 @@ async fn refuse_unknown_caller(pools: &DbPools) -> Result<()> {
         Some(("not-a-uuid", "")),
         Some(("", "vault:read")),
     ] {
-        let mut tx = pools.main_pool().begin().await?;
+        let mut tx = pools.begin_system_tx().await?;
         sqlx::query(
             "SELECT pg_catalog.set_config('role', 'myctx_user', true),
                     pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
@@ -128,7 +128,7 @@ async fn refuse_unknown_caller(pools: &DbPools) -> Result<()> {
                 ),
             }
         }
-        roll_back(tx).await;
+        tx.roll_back().await;
     }
     Ok(())
 }
