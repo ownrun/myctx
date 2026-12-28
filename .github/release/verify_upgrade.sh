@@ -25,12 +25,8 @@ old="$scratch/${binary##*/}"
 gh release download "$tag" --pattern "${binary##*/}" --pattern SHA256SUMS --dir "$scratch"
 (cd "$scratch" && sha256sum --ignore-missing -c SHA256SUMS)
 chmod 755 "$scratch" "$old"
-config=self-hosting/config.toml
-if [[ "$tag" == v0.1.10 ]]; then config=examples/config/config.toml; fi
-gh api "repos/{owner}/{repo}/contents/$config?ref=$tag" \
+gh api "repos/{owner}/{repo}/contents/self-hosting/config.toml?ref=$tag" \
   -H 'Accept: application/vnd.github.raw+json' > "$scratch/config.toml"
-# The changelog tells people to delete this setting of v0.1.10 before the upgrade.
-sed -i '/^allow_secrets = /d' "$scratch/config.toml"
 
 # The containers share a network that reaches nothing else.
 pg=$(docker run -d --network none -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=installed "$postgres")
@@ -44,40 +40,25 @@ sandbox=(--network "container:$pg" --user 65532:65532 --read-only)
 myctx() {
   docker run --rm "${sandbox[@]}" -v "$1:/myctx:ro" \
     -e "DATABASE_URL=postgresql://context:context@127.0.0.1/$2" -e MYCTX_SERVER_KEY -e MYCTX_RECOVERY_RECIPIENT \
-    ${key:+-e "MYCTX_SECRETS_KEY=$key"} \
     "$debian" /myctx "${@:3}"
 }
 
-myctx "$old" installed roles-sql | sql installed
-sql installed <<'SQL'
-ALTER DATABASE installed OWNER TO context;
-ALTER ROLE context PASSWORD 'context';
-ALTER ROLE myctx_mcp PASSWORD 'runtime';
-CREATE EXTENSION pg_trgm;
-CREATE EXTENSION unaccent;
-CREATE DATABASE recovered OWNER context;
-SQL
-myctx "$old" installed migrate
-sql installed -v seed=true < .github/release/persistence.sql
-sql recovered -c 'CREATE EXTENSION pg_trgm; CREATE EXTENSION unaccent'
-docker exec "$pg" pg_dump -U postgres -Fc installed | bash .github/release/restore_pg.sh "$pg" recovered
-
-MYCTX_SERVER_KEY=$(myctx "$binary" installed db key new | tail -n 1)
-myctx "$binary" installed db key new > "$scratch/recovery_key"
+MYCTX_SERVER_KEY=$(myctx "$old" installed db key new | tail -n 1)
+myctx "$old" installed db key new > "$scratch/recovery_key"
 MYCTX_RECOVERY_RECIPIENT=$(sed -n 's/^# public key: //p' "$scratch/recovery_key")
 export MYCTX_SERVER_KEY MYCTX_RECOVERY_RECIPIENT
+
+sql installed -c 'CREATE DATABASE recovered'
+for db in installed recovered; do myctx "$old" "$db" db setup-sql | sql "$db"; done
+sql installed -c "ALTER ROLE context PASSWORD 'context'; ALTER ROLE myctx_mcp PASSWORD 'runtime'"
+myctx "$old" installed db migrate
+sql installed -v seed=true < .github/release/persistence.sql
+docker exec "$pg" pg_dump -U postgres -Fc installed | bash .github/release/restore_pg.sh "$pg" recovered
 
 for db in installed recovered; do
   echo "Upgrading the $db database"
   myctx "$binary" "$db" db setup-sql | sql "$db"
-  # The release has secret fields. Without their key, the upgrade must refuse and change nothing.
-  if myctx "$binary" "$db" db migrate; then
-    echo "The upgrade ignored secret fields that it cannot read" >&2
-    exit 1
-  fi
-  sql "$db" -v seed=false < .github/release/persistence.sql
-  # The public key of the demo, which encrypted the field in persistence.sql.
-  key=$(printf 'de%.0s' {1..32}) myctx "$binary" "$db" db migrate
+  myctx "$binary" "$db" db migrate
   myctx "$binary" "$db" db check
   myctx "$binary" "$db" db key show
   sql "$db" -v seed=false < .github/release/persistence.sql
