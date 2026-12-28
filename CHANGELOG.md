@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Docker Compose:** the first start of a new installation no longer fails now and then with `failed to mkdir ... file exists`. The other containers now wait for `myctx`.
+- **Docker Compose:** the first start of a new installation no longer fails now and then with `failed to mkdir ... file exists`. `worker` and `gc` now start after `myctx`.
 
 ## v0.2.0
 
