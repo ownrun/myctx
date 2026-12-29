@@ -55,8 +55,12 @@ jobs:
         with:
           shared-key: search-benchmarks
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build once to save the cache
+        if: github.event_name == 'push'
+        run: cargo bench --locked --no-run -p myctx-api-tests --bench search
       # Service containers cannot preload pg_stat_statements.
       - name: Start PostgreSQL
+        if: github.event_name != 'push'
         run: |
           set -euo pipefail
           image=$(docker compose -f self-hosting/docker/docker-compose.yml config --no-interpolate --images postgres)
@@ -64,6 +68,7 @@ jobs:
             "docker.io/$image" -c shared_preload_libraries=pg_stat_statements
           timeout 60 bash -c 'until docker exec search-db pg_isready -q -h 127.0.0.1 -U postgres; do sleep 1; done'
       - name: Compare with the base revision
+        if: github.event_name != 'push'
         env:
           DOCS: ${{ inputs.docs || 2000 }}
         run: |
