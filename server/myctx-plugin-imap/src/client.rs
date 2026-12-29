@@ -14,8 +14,8 @@ use myctx_email::parse_rfc5322_header_preview;
 use myctx_outbound::{ResolveError, resolve_public_host};
 use myctx_plugin_api::{FIND_NEW_TIMEOUT, Failure, PluginError, Reason};
 use myctx_types::{
-    BoxFuture, ImapFolder, ImapMessageFetchRef, ImapTlsMode, ImapUid, ImapUidValidity,
-    ValidationError,
+    BoxFuture, ImapFolder, ImapMessageFetchRef, ImapTlsMode, ImapUid, ImapUidValidity, MailLogin,
+    MailSettings, ValidationError,
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
@@ -23,8 +23,7 @@ use tokio::time::{Instant as TokioInstant, timeout, timeout_at};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::{self, pki_types::ServerName};
 
-use crate::login::ImapCredentials;
-use crate::settings::{ImapCursor, ImapPluginConfig};
+use crate::settings::ImapCursor;
 
 /// `async-imap` logs passwords and emails at trace level, so `log/max_level_debug` compiles that out.
 const _: () = assert!(!matches!(log::STATIC_MAX_LEVEL, log::LevelFilter::Trace));
@@ -116,15 +115,15 @@ pub struct FetchedSingleMessage {
 pub trait ImapTransport: Send + Sync {
     fn test_and_list_folders<'a>(
         &'a self,
-        cfg: &'a ImapPluginConfig,
-        creds: &'a ImapCredentials,
+        cfg: &'a MailSettings,
+        creds: &'a MailLogin,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<String>, PluginError>>;
 
     fn fetch_folder<'a>(
         &'a self,
-        cfg: &'a ImapPluginConfig,
-        creds: &'a ImapCredentials,
+        cfg: &'a MailSettings,
+        creds: &'a MailLogin,
         folder: &'a ImapFolder,
         cursor: Option<&'a ImapCursor>,
         max_message_bytes: usize,
@@ -133,8 +132,8 @@ pub trait ImapTransport: Send + Sync {
 
     fn search_messages<'a>(
         &'a self,
-        _cfg: &'a ImapPluginConfig,
-        _creds: &'a ImapCredentials,
+        _cfg: &'a MailSettings,
+        _creds: &'a MailLogin,
         _req: &'a ImapSearchRequest,
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<ImapSearchResult, PluginError>> {
@@ -147,8 +146,8 @@ pub trait ImapTransport: Send + Sync {
 
     fn fetch_single_message<'a>(
         &'a self,
-        _cfg: &'a ImapPluginConfig,
-        _creds: &'a ImapCredentials,
+        _cfg: &'a MailSettings,
+        _creds: &'a MailLogin,
         _message: &'a ImapMessageFetchRef,
         _max_message_bytes: usize,
         _allowed_private_hosts: &'a [String],
@@ -164,8 +163,8 @@ pub trait ImapTransport: Send + Sync {
     /// Default implementation delegates to `fetch_single_message` so test mocks need no extra code.
     fn fetch_messages_by_uid<'a>(
         &'a self,
-        cfg: &'a ImapPluginConfig,
-        creds: &'a ImapCredentials,
+        cfg: &'a MailSettings,
+        creds: &'a MailLogin,
         refs: &'a [ImapMessageFetchRef],
         max_message_bytes: usize,
         allowed_private_hosts: &'a [String],
@@ -197,8 +196,8 @@ pub struct LiveImapTransport;
 impl ImapTransport for LiveImapTransport {
     fn test_and_list_folders<'a>(
         &'a self,
-        cfg: &'a ImapPluginConfig,
-        creds: &'a ImapCredentials,
+        cfg: &'a MailSettings,
+        creds: &'a MailLogin,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<String>, PluginError>> {
         Box::pin(async move {
@@ -250,8 +249,8 @@ impl ImapTransport for LiveImapTransport {
 
     fn fetch_folder<'a>(
         &'a self,
-        cfg: &'a ImapPluginConfig,
-        creds: &'a ImapCredentials,
+        cfg: &'a MailSettings,
+        creds: &'a MailLogin,
         folder: &'a ImapFolder,
         cursor: Option<&'a ImapCursor>,
         max_message_bytes: usize,
@@ -284,8 +283,8 @@ impl ImapTransport for LiveImapTransport {
 
     fn search_messages<'a>(
         &'a self,
-        cfg: &'a ImapPluginConfig,
-        creds: &'a ImapCredentials,
+        cfg: &'a MailSettings,
+        creds: &'a MailLogin,
         req: &'a ImapSearchRequest,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<ImapSearchResult, PluginError>> {
@@ -395,8 +394,8 @@ impl ImapTransport for LiveImapTransport {
 
     fn fetch_single_message<'a>(
         &'a self,
-        cfg: &'a ImapPluginConfig,
-        creds: &'a ImapCredentials,
+        cfg: &'a MailSettings,
+        creds: &'a MailLogin,
         message: &'a ImapMessageFetchRef,
         max_message_bytes: usize,
         allowed_private_hosts: &'a [String],
@@ -421,8 +420,8 @@ impl ImapTransport for LiveImapTransport {
 
     fn fetch_messages_by_uid<'a>(
         &'a self,
-        cfg: &'a ImapPluginConfig,
-        creds: &'a ImapCredentials,
+        cfg: &'a MailSettings,
+        creds: &'a MailLogin,
         refs: &'a [ImapMessageFetchRef],
         max_message_bytes: usize,
         allowed_private_hosts: &'a [String],
@@ -498,8 +497,8 @@ async fn logout_best_effort<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debu
 }
 
 async fn connect_and_login_app(
-    cfg: &ImapPluginConfig,
-    creds: &ImapCredentials,
+    cfg: &MailSettings,
+    creds: &MailLogin,
     allowed_private_hosts: &[String],
 ) -> Result<ImapSession, PluginError> {
     connect_and_login(cfg, creds, allowed_private_hosts)
@@ -647,7 +646,7 @@ async fn uid_fetch_bounded_app<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::D
 
 async fn fetch_folder_on_session<S: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug>(
     session: &mut async_imap::Session<S>,
-    cfg: &ImapPluginConfig,
+    cfg: &MailSettings,
     folder: &ImapFolder,
     cursor: Option<&ImapCursor>,
     max_message_bytes: usize,
@@ -837,8 +836,8 @@ async fn fetch_folder_on_session<S: AsyncRead + AsyncWrite + Unpin + Send + fmt:
 }
 
 async fn fetch_messages_by_uid_inner(
-    cfg: &ImapPluginConfig,
-    creds: &ImapCredentials,
+    cfg: &MailSettings,
+    creds: &MailLogin,
     refs: &[ImapMessageFetchRef],
     max_message_bytes: usize,
     allowed_private_hosts: &[String],
@@ -1298,8 +1297,8 @@ async fn step<T, E: Into<anyhow::Error>>(
 }
 
 async fn connect_and_login(
-    cfg: &ImapPluginConfig,
-    creds: &ImapCredentials,
+    cfg: &MailSettings,
+    creds: &MailLogin,
     allowed_private_hosts: &[String],
 ) -> Result<ImapSession, Failure> {
     let addrs = resolve_public_host(
@@ -1458,8 +1457,8 @@ mod tests {
 
     #[tokio::test]
     async fn connect_refuses_private_hosts() -> anyhow::Result<()> {
-        let cfg: ImapPluginConfig = serde_json::from_str(r#"{"host":"localhost"}"#)?;
-        let creds = ImapCredentials {
+        let cfg: MailSettings = serde_json::from_str(r#"{"host":"localhost"}"#)?;
+        let creds = MailLogin {
             username: "alice".into(),
             password: "test".into(),
         };
@@ -1904,8 +1903,8 @@ mod tests {
         );
     }
 
-    fn mock_folder_cfg() -> anyhow::Result<ImapPluginConfig> {
-        Ok(ImapPluginConfig {
+    fn mock_folder_cfg() -> anyhow::Result<MailSettings> {
+        Ok(MailSettings {
             host: "imap.example.com".to_string(),
             port: 993,
             tls_mode: ImapTlsMode::Implicit,

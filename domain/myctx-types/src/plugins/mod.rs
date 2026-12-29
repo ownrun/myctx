@@ -1,9 +1,15 @@
+mod bitwarden;
 mod ids;
+mod mail;
+mod paperless;
 #[cfg(test)]
 mod tests;
 
+pub use bitwarden::*;
 pub use ids::*;
+pub use mail::*;
 use nutype::nutype;
+pub use paperless::*;
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 

@@ -1,19 +1,20 @@
 use myctx_email::{EmailAttachment, ParsedEmail, clean_single_line};
 use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage};
-use myctx_types::{DocumentTitle, ExternalKey, PluginUuid, Tag, ValidationError};
+use myctx_types::{
+    DocumentTitle, ExternalKey, MailSettings, PluginUuid, SenderRule, Tag, ValidationError,
+};
 use serde_json::Map;
 use sha2::{Digest as _, Sha256};
 
 use super::EmailSource;
 use super::thread::keys_of_message;
-use crate::settings::{ImapPluginConfig, SenderRule};
 
 // Part of the persisted fallback key format, independent of the displayed title.
 pub const KEY_SUBJECT_CHARS: usize = 200;
 pub const MAX_BODY_CHARS: usize = 80_000;
 
 pub fn matching_rules<'a>(
-    config: &'a ImapPluginConfig,
+    config: &'a MailSettings,
     parsed: &'a ParsedEmail,
 ) -> impl Iterator<Item = &'a SenderRule> {
     let subject_lower = parsed.subject.to_lowercase();
@@ -37,7 +38,7 @@ pub fn matching_rules<'a>(
 }
 
 pub fn merge_email_tags<'a>(
-    config: &ImapPluginConfig,
+    config: &MailSettings,
     rules: impl Iterator<Item = &'a SenderRule>,
     extra_tags: &[String],
 ) -> Result<Vec<String>, ValidationError> {
@@ -57,7 +58,7 @@ pub fn merge_email_tags<'a>(
 pub fn prepare_email_document(
     source: EmailSource<'_>,
     folder: &str,
-    config: &ImapPluginConfig,
+    config: &MailSettings,
     parsed: ParsedEmail,
 ) -> Result<Option<Draft<'static>>, ValidationError> {
     if config.only_matching_rules && matching_rules(config, &parsed).next().is_none() {
@@ -70,7 +71,7 @@ pub fn prepare_email_document(
 pub fn prepare_email_document_for_import(
     source: EmailSource<'_>,
     folder: &str,
-    config: &ImapPluginConfig,
+    config: &MailSettings,
     parsed: ParsedEmail,
     title_override: Option<DocumentTitle>,
     extra_tags: &[String],

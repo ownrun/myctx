@@ -17,18 +17,16 @@ use myctx_plugin_api::{
 use myctx_plugin_bitwarden::BitwardenPlugin;
 use myctx_plugin_host::Plugins;
 use myctx_plugin_imap::{
-    FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCredentials, ImapCursor,
-    ImapPluginConfig, ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapTransport,
-    MailPlugin,
+    FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCursor, ImapSearchHit,
+    ImapSearchRequest, ImapSearchResult, ImapTransport, MailPlugin,
 };
 use myctx_plugin_paperless::{
-    PaperlessCredentials, PaperlessDocumentDetail, PaperlessDocumentSummary,
-    PaperlessDownloadedPdf, PaperlessListResult, PaperlessPlace, PaperlessPlugin,
-    PaperlessPluginConfig, PaperlessTestResult, PaperlessTransport,
+    PaperlessDocumentDetail, PaperlessDocumentSummary, PaperlessDownloadedPdf, PaperlessListResult,
+    PaperlessPlace, PaperlessPlugin, PaperlessTestResult, PaperlessTransport,
 };
 use myctx_types::{
-    BoxFuture, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, PaperlessDocId,
-    PluginKind, ValidationError,
+    BoxFuture, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MailLogin, MailSettings,
+    PaperlessDocId, PaperlessLogin, PaperlessSettings, PluginKind, ValidationError,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -314,7 +312,7 @@ fn connects() {
 
 pub struct MockImapTransport;
 
-fn check_mock_imap_creds(creds: &ImapCredentials) -> Result<(), PluginError> {
+fn check_mock_imap_creds(creds: &MailLogin) -> Result<(), PluginError> {
     connects();
     if creds.username != "alice@gmail.com" || creds.password != "super-secret-app-pw" {
         return Err(PluginError::unavailable(
@@ -493,8 +491,8 @@ fn mock_message(message: &ImapMessageFetchRef) -> Result<FetchedSingleMessage, P
 impl ImapTransport for MockImapTransport {
     fn test_and_list_folders<'a>(
         &'a self,
-        _cfg: &'a ImapPluginConfig,
-        creds: &'a ImapCredentials,
+        _cfg: &'a MailSettings,
+        creds: &'a MailLogin,
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<String>, PluginError>> {
         Box::pin(async move {
@@ -505,8 +503,8 @@ impl ImapTransport for MockImapTransport {
 
     fn fetch_folder<'a>(
         &'a self,
-        _cfg: &'a ImapPluginConfig,
-        creds: &'a ImapCredentials,
+        _cfg: &'a MailSettings,
+        creds: &'a MailLogin,
         _folder: &'a ImapFolder,
         cursor: Option<&'a ImapCursor>,
         _max_message_bytes: usize,
@@ -540,8 +538,8 @@ impl ImapTransport for MockImapTransport {
 
     fn search_messages<'a>(
         &'a self,
-        _cfg: &'a ImapPluginConfig,
-        creds: &'a ImapCredentials,
+        _cfg: &'a MailSettings,
+        creds: &'a MailLogin,
         req: &'a ImapSearchRequest,
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<ImapSearchResult, PluginError>> {
@@ -619,8 +617,8 @@ impl ImapTransport for MockImapTransport {
 
     fn fetch_single_message<'a>(
         &'a self,
-        _cfg: &'a ImapPluginConfig,
-        creds: &'a ImapCredentials,
+        _cfg: &'a MailSettings,
+        creds: &'a MailLogin,
         message: &'a ImapMessageFetchRef,
         _max_message_bytes: usize,
         _allowed_private_hosts: &'a [String],
@@ -633,8 +631,8 @@ impl ImapTransport for MockImapTransport {
 
     fn fetch_messages_by_uid<'a>(
         &'a self,
-        _cfg: &'a ImapPluginConfig,
-        creds: &'a ImapCredentials,
+        _cfg: &'a MailSettings,
+        creds: &'a MailLogin,
         refs: &'a [ImapMessageFetchRef],
         _max_message_bytes: usize,
         _allowed_private_hosts: &'a [String],
@@ -648,7 +646,7 @@ impl ImapTransport for MockImapTransport {
 
 pub struct MockPaperlessTransport;
 
-fn check_paperless_token(creds: &PaperlessCredentials) -> Result<(), PluginError> {
+fn check_paperless_token(creds: &PaperlessLogin) -> Result<(), PluginError> {
     connects();
     if creds.api_token != "pl-test-token-secret" {
         return Err(PluginError::unavailable(
@@ -673,8 +671,8 @@ fn mock_paperless_doc_id() -> Result<PaperlessDocId, PluginError> {
 impl PaperlessTransport for MockPaperlessTransport {
     fn test_connection<'a>(
         &'a self,
-        _cfg: &'a PaperlessPluginConfig,
-        creds: &'a PaperlessCredentials,
+        _cfg: &'a PaperlessSettings,
+        creds: &'a PaperlessLogin,
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>> {
         Box::pin(async move {
@@ -688,8 +686,8 @@ impl PaperlessTransport for MockPaperlessTransport {
 
     fn list_documents<'a>(
         &'a self,
-        _cfg: &'a PaperlessPluginConfig,
-        creds: &'a PaperlessCredentials,
+        _cfg: &'a PaperlessSettings,
+        creds: &'a PaperlessLogin,
         query: Option<&'a str>,
         place: PaperlessPlace,
         _allowed_private_hosts: &'a [String],
@@ -725,8 +723,8 @@ impl PaperlessTransport for MockPaperlessTransport {
 
     fn get_document<'a>(
         &'a self,
-        _cfg: &'a PaperlessPluginConfig,
-        creds: &'a PaperlessCredentials,
+        _cfg: &'a PaperlessSettings,
+        creds: &'a PaperlessLogin,
         doc_id: PaperlessDocId,
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, PluginError>> {
@@ -750,8 +748,8 @@ impl PaperlessTransport for MockPaperlessTransport {
 
     fn download_document_pdf<'a>(
         &'a self,
-        _cfg: &'a PaperlessPluginConfig,
-        creds: &'a PaperlessCredentials,
+        _cfg: &'a PaperlessSettings,
+        creds: &'a PaperlessLogin,
         doc_id: PaperlessDocId,
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, PluginError>> {

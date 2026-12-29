@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::*;
 use crate::error::ValidationError;
 use crate::macros::assert_enum_roundtrip;
@@ -259,4 +261,107 @@ fn paperless_doc_id_validates_boundaries_and_serde() -> anyhow::Result<()> {
     let set: std::collections::HashSet<PaperlessDocId> = [min_id, max_id].into_iter().collect();
     assert_eq!(set.len(), 2);
     Ok(())
+}
+
+/// The database has settings and logins with these names, so a new name needs a migration. A login that did not change
+/// must also seal to the same value, so its fields keep their order.
+#[test]
+fn saved_settings_and_logins_keep_their_names() -> anyhow::Result<()> {
+    let mail = serde_json::json!({
+        "host": "imap.example.com",
+        "port": 143,
+        "tls_mode": "starttls",
+        "folders": ["INBOX", "School"],
+        "default_tags": ["email"],
+        "sender_rules": [
+            {"from_contains": "school.example", "subject_contains": "trip", "tags": ["school"]},
+            {"from_contains": "bank.example", "tags": []}
+        ],
+        "only_matching_rules": true,
+        "save_attachments": false,
+        "max_initial_messages": 20,
+        "poll_interval_secs": 600,
+        "sync_mode": "manual"
+    });
+    let read: MailSettings = serde_json::from_value(mail.clone())?;
+    assert_eq!(serde_json::to_value(read)?, mail);
+    let paperless = serde_json::json!({
+        "base_url": "https://paperless.example.com",
+        "default_tags": ["paperless"],
+        "include_tags": ["tax"],
+        "save_pdf": true,
+        "sync_mode": "manual"
+    });
+    let read: PaperlessSettings = serde_json::from_value(paperless.clone())?;
+    assert_eq!(serde_json::to_value(read)?, paperless);
+    let bitwarden = serde_json::json!({"base_url": "https://vault.example.com"});
+    let read: BitwardenSettings = serde_json::from_value(bitwarden.clone())?;
+    assert_eq!(serde_json::to_value(read)?, bitwarden);
+
+    let login = r#"{"username":"alice@example.com","password":"p"}"#;
+    assert_eq!(
+        serde_json::to_string(&serde_json::from_str::<MailLogin>(login)?)?,
+        login
+    );
+    let login = r#"{"api_token":"t"}"#;
+    assert_eq!(
+        serde_json::to_string(&serde_json::from_str::<PaperlessLogin>(login)?)?,
+        login
+    );
+    let login = r#"{"email":"alice@example.com","client_id":"i","client_secret":"s"}"#;
+    assert_eq!(
+        serde_json::to_string(&serde_json::from_str::<BitwardenLogin>(login)?)?,
+        login
+    );
+    Ok(())
+}
+
+/// Older settings do not have all fields. A mailbox from then syncs on its own, and a Paperless server never does.
+#[test]
+fn older_settings_keep_what_they_meant() -> anyhow::Result<()> {
+    let mail: MailSettings = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
+    assert_eq!(
+        mail,
+        MailSettings {
+            host: "imap.example.com".to_owned(),
+            port: 993,
+            tls_mode: ImapTlsMode::Implicit,
+            folders: vec![ImapFolder::try_new("INBOX")?],
+            default_tags: vec!["email".to_owned()],
+            sender_rules: Vec::new(),
+            only_matching_rules: false,
+            save_attachments: true,
+            max_initial_messages: 50,
+            poll_interval: Duration::from_secs(300),
+            sync_mode: SyncMode::Auto,
+        }
+    );
+    let base_url = "https://paperless.example.com".to_owned();
+    let paperless: PaperlessSettings =
+        serde_json::from_value(serde_json::json!({"base_url": base_url}))?;
+    assert_eq!(
+        paperless,
+        PaperlessSettings {
+            base_url,
+            default_tags: vec!["paperless".to_owned()],
+            include_tags: Vec::new(),
+            save_pdf: false,
+            sync_mode: SyncMode::Manual,
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn a_login_shows_no_secret() {
+    let mail = MailLogin {
+        username: "alice@example.com".to_owned(),
+        password: "secret-password".to_owned(),
+    };
+    let shown = format!("{mail:?}");
+    assert!(shown.contains("alice@example.com") && !shown.contains("secret-password"));
+    let paperless = PaperlessLogin {
+        api_token: "secret-token".to_owned(),
+    };
+    assert!(!format!("{paperless:?}").contains("secret-token"));
 }

@@ -5,12 +5,12 @@ use myctx_plugin_host::store::{LoginChange, PluginChange};
 use myctx_plugin_host::sync::{EmailFeedRequest, ImportOptions, ImportRequest};
 use myctx_plugin_host::{Connections, Login, service_error};
 use myctx_records::imports::ImportLink;
-use myctx_types::{AuditReason, PluginKind, SyncMode, Tag};
-
-use super::settings::{
-    BitwardenLogin, BitwardenSettings, MailLogin, MailSettings, PaperlessLogin, PaperlessSettings,
-    parse_sender_rules,
+use myctx_types::{
+    AuditReason, BitwardenLogin, BitwardenSettings, MailLogin, MailSettings, PaperlessLogin,
+    PaperlessSettings, PluginKind, SyncMode, Tag,
 };
+
+use super::sender_rules::parse_sender_rules;
 use crate::options::PluginDefaults;
 
 const MAX_EMAIL_SEARCH_TERM_CHARS: usize = 200;
@@ -128,16 +128,13 @@ pub fn parse_plugin_payload(
                     .max_initial_messages
                     .unwrap_or(defaults.max_initial_messages)
                     .min(defaults.max_initial_messages),
-                poll_interval_secs: payload
-                    .poll_interval
-                    .unwrap_or(defaults.poll_interval)
-                    .as_secs(),
+                poll_interval: payload.poll_interval.unwrap_or(defaults.poll_interval),
                 sync_mode,
             }),
             (!payload.password.is_empty() || require_secret).then(|| {
                 Login::of(&MailLogin {
-                    username: payload.username.trim(),
-                    password: &payload.password,
+                    username: payload.username.trim().to_owned(),
+                    password: payload.password.clone(),
                 })
             }),
             Some(payload.username.clone()),
@@ -152,7 +149,7 @@ pub fn parse_plugin_payload(
             }),
             (!payload.api_token.trim().is_empty() || require_secret).then(|| {
                 Login::of(&PaperlessLogin {
-                    api_token: payload.api_token.trim(),
+                    api_token: payload.api_token.trim().to_owned(),
                 })
             }),
             None,
@@ -166,9 +163,9 @@ pub fn parse_plugin_payload(
                 || !payload.client_secret.trim().is_empty())
             .then(|| {
                 Login::of(&BitwardenLogin {
-                    email: &payload.username,
-                    client_id: &payload.client_id,
-                    client_secret: &payload.client_secret,
+                    email: payload.username.clone(),
+                    client_id: payload.client_id.clone(),
+                    client_secret: payload.client_secret.clone(),
                 })
             }),
             Some(payload.username.clone()),

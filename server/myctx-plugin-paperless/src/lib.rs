@@ -16,6 +16,4 @@ pub use client::{
     PaperlessDownloadedPdf, PaperlessListResult, PaperlessPlace, PaperlessTestResult,
     PaperlessTransport,
 };
-pub use login::PaperlessCredentials;
 pub use plugin::PaperlessPlugin;
-pub use settings::PaperlessPluginConfig;

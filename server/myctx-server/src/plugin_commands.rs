@@ -13,10 +13,13 @@ use myctx_plugin_host::{
     Connections, Login, LoginChange, PluginAuditActor, PluginAuditMeta, PluginRecord,
     PluginSyncEngine, SyncOutcome,
 };
-use myctx_plugin_imap::{ImapCredentials, ImapPluginConfig, ImapTransport as _, LiveImapTransport};
+use myctx_plugin_imap::{
+    ImapTransport as _, LiveImapTransport, check_login, settings_of, validate_and_normalize,
+};
 use myctx_transfers::FileStore;
 use myctx_types::{
-    EffectiveScopes, ImapTlsMode, PluginKind, PluginName, PluginUuid, SyncMode, UserId, Username,
+    EffectiveScopes, ImapTlsMode, MailLogin, MailSettings, PluginKind, PluginName, PluginUuid,
+    SyncMode, UserId, Username,
 };
 use zeroize::Zeroizing;
 
@@ -129,11 +132,11 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
         anyhow::bail!("IMAP password read from stdin must not be empty");
     }
 
-    let creds = ImapCredentials {
+    let creds = MailLogin {
         username: args.username.trim().to_string(),
         password: raw_password.to_string(),
     };
-    creds.validate()?;
+    check_login(&creds)?;
 
     let config = Arc::new(Config::load_from_env()?);
     if config.plugins.enabled == Some(false) {
@@ -169,7 +172,7 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
             .collect::<Result<Vec<_>, _>>()?
     };
 
-    let mut imap_cfg = ImapPluginConfig {
+    let mut imap_cfg = MailSettings {
         host: args.host,
         port: args.port,
         tls_mode,
@@ -186,9 +189,7 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
         poll_interval: config.plugins.default_poll_interval,
         sync_mode,
     };
-    imap_cfg
-        .validate_and_normalize()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    validate_and_normalize(&mut imap_cfg).map_err(|e| anyhow::anyhow!("{e}"))?;
 
     if !args.no_test {
         LiveImapTransport
@@ -231,7 +232,7 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
                 prev.kind.as_str()
             );
         }
-        let kept: ImapPluginConfig = serde_json::from_value(prev.settings.saved)?;
+        let kept: MailSettings = serde_json::from_value(prev.settings.saved)?;
         imap_cfg.sender_rules = kept.sender_rules;
         imap_cfg.only_matching_rules = kept.only_matching_rules;
         imap_cfg.max_initial_messages = kept.max_initial_messages;
@@ -244,7 +245,7 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
             PluginChange {
                 name,
                 kind: PluginKind::Imap,
-                settings: imap_cfg.settings()?,
+                settings: settings_of(&imap_cfg)?,
                 login: LoginChange::New(Login::of(&creds)?),
                 enabled: true,
             },
@@ -265,7 +266,7 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
             PluginChange {
                 name,
                 kind: PluginKind::Imap,
-                settings: imap_cfg.settings()?,
+                settings: settings_of(&imap_cfg)?,
                 login: LoginChange::New(Login::of(&creds)?),
                 enabled: true,
             },

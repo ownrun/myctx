@@ -10,8 +10,8 @@ use myctx_outbound::{ResolveError, resolve_public_host};
 use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage, PluginError, Reason};
 use myctx_types::mime::enforce_mime_extension;
 use myctx_types::{
-    BoxFuture, DocumentTitle, ExternalKey, PaperlessDocId, PluginUuid, Tag, UploadFilename,
-    ValidationError,
+    BoxFuture, DocumentTitle, ExternalKey, PaperlessDocId, PaperlessLogin, PaperlessSettings,
+    PluginUuid, Tag, UploadFilename, ValidationError,
 };
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, HeaderValue};
 use serde::{Deserialize, Serialize};
@@ -19,8 +19,7 @@ use serde_json::Map;
 use tokio::time::timeout;
 use url::Url;
 
-use crate::login::PaperlessCredentials;
-use crate::settings::PaperlessPluginConfig;
+use crate::login::validate;
 
 const PAPERLESS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PAPERLESS_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -91,15 +90,15 @@ pub struct PaperlessDownloadedPdf {
 pub trait PaperlessTransport: Send + Sync {
     fn test_connection<'a>(
         &'a self,
-        cfg: &'a PaperlessPluginConfig,
-        creds: &'a PaperlessCredentials,
+        cfg: &'a PaperlessSettings,
+        creds: &'a PaperlessLogin,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>>;
 
     fn list_documents<'a>(
         &'a self,
-        cfg: &'a PaperlessPluginConfig,
-        creds: &'a PaperlessCredentials,
+        cfg: &'a PaperlessSettings,
+        creds: &'a PaperlessLogin,
         query: Option<&'a str>,
         place: PaperlessPlace,
         allowed_private_hosts: &'a [String],
@@ -107,16 +106,16 @@ pub trait PaperlessTransport: Send + Sync {
 
     fn get_document<'a>(
         &'a self,
-        cfg: &'a PaperlessPluginConfig,
-        creds: &'a PaperlessCredentials,
+        cfg: &'a PaperlessSettings,
+        creds: &'a PaperlessLogin,
         doc_id: PaperlessDocId,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, PluginError>>;
 
     fn download_document_pdf<'a>(
         &'a self,
-        cfg: &'a PaperlessPluginConfig,
-        creds: &'a PaperlessCredentials,
+        cfg: &'a PaperlessSettings,
+        creds: &'a PaperlessLogin,
         doc_id: PaperlessDocId,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, PluginError>>;
@@ -127,8 +126,8 @@ pub trait PaperlessTransport: Send + Sync {
 pub struct LivePaperlessTransport;
 
 async fn build_paperless_session(
-    cfg: &PaperlessPluginConfig,
-    creds: &PaperlessCredentials,
+    cfg: &PaperlessSettings,
+    creds: &PaperlessLogin,
     allowed_private_hosts: &[String],
 ) -> Result<(String, reqwest::Client, HeaderValue), PluginError> {
     let base = validate_and_normalize_base_url(&cfg.base_url)?;
@@ -140,8 +139,8 @@ async fn build_paperless_session(
 impl PaperlessTransport for LivePaperlessTransport {
     fn test_connection<'a>(
         &'a self,
-        cfg: &'a PaperlessPluginConfig,
-        creds: &'a PaperlessCredentials,
+        cfg: &'a PaperlessSettings,
+        creds: &'a PaperlessLogin,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>> {
         Box::pin(async move {
@@ -172,8 +171,8 @@ impl PaperlessTransport for LivePaperlessTransport {
 
     fn list_documents<'a>(
         &'a self,
-        cfg: &'a PaperlessPluginConfig,
-        creds: &'a PaperlessCredentials,
+        cfg: &'a PaperlessSettings,
+        creds: &'a PaperlessLogin,
         query: Option<&'a str>,
         place: PaperlessPlace,
         allowed_private_hosts: &'a [String],
@@ -292,8 +291,8 @@ impl PaperlessTransport for LivePaperlessTransport {
 
     fn get_document<'a>(
         &'a self,
-        cfg: &'a PaperlessPluginConfig,
-        creds: &'a PaperlessCredentials,
+        cfg: &'a PaperlessSettings,
+        creds: &'a PaperlessLogin,
         doc_id: PaperlessDocId,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, PluginError>> {
@@ -328,8 +327,8 @@ impl PaperlessTransport for LivePaperlessTransport {
 
     fn download_document_pdf<'a>(
         &'a self,
-        cfg: &'a PaperlessPluginConfig,
-        creds: &'a PaperlessCredentials,
+        cfg: &'a PaperlessSettings,
+        creds: &'a PaperlessLogin,
         doc_id: PaperlessDocId,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, PluginError>> {
@@ -485,8 +484,8 @@ fn names_or_empty(
     })
 }
 
-fn build_auth_header(creds: &PaperlessCredentials) -> Result<HeaderValue, PluginError> {
-    creds.validate()?;
+fn build_auth_header(creds: &PaperlessLogin) -> Result<HeaderValue, PluginError> {
+    validate(creds)?;
     let mut val = HeaderValue::from_str(&format!("Token {}", creds.api_token.trim())).map_err(
         |_invalid| {
             PluginError::Invalid("Paperless API token contains invalid HTTP header bytes.".into())
@@ -832,7 +831,7 @@ pub fn sanitize_pdf_filename(raw: Option<&str>, doc_id: PaperlessDocId) -> Strin
 pub fn prepare_paperless_document_for_import(
     plugin_id: PluginUuid,
     plugin_name: &str,
-    cfg: &PaperlessPluginConfig,
+    cfg: &PaperlessSettings,
     doc: &PaperlessDocumentDetail,
     title_override: Option<DocumentTitle>,
     extra_tags: &[String],
@@ -1049,7 +1048,7 @@ mod tests {
 
     #[test]
     fn paperless_rejects_invalid_or_excess_tags_instead_of_dropping_them() -> anyhow::Result<()> {
-        let cfg: PaperlessPluginConfig =
+        let cfg: PaperlessSettings =
             serde_json::from_str(r#"{"base_url":"https://paperless.example.com"}"#)?;
         let mut doc = PaperlessDocumentDetail {
             doc_id: PaperlessDocId::try_new(1)?,
@@ -1195,9 +1194,9 @@ mod tests {
             (200, "application/json", body.as_bytes().to_vec())
         })
         .await?;
-        let cfg: PaperlessPluginConfig =
+        let cfg: PaperlessSettings =
             serde_json::from_value(serde_json::json!({ "base_url": base_url }))?;
-        let creds = PaperlessCredentials {
+        let creds = PaperlessLogin {
             api_token: "example-token".into(),
         };
         let allow = ["127.0.0.1".to_string()];
@@ -1247,9 +1246,9 @@ mod tests {
             (200, "application/json", body.as_bytes().to_vec())
         })
         .await?;
-        let cfg: PaperlessPluginConfig =
+        let cfg: PaperlessSettings =
             serde_json::from_value(serde_json::json!({ "base_url": base_url }))?;
-        let creds = PaperlessCredentials {
+        let creds = PaperlessLogin {
             api_token: "example-token".into(),
         };
         let allow = ["127.0.0.1".to_string()];
@@ -1278,10 +1277,10 @@ mod tests {
                 (200, "application/json", response.as_bytes().to_vec())
             })
             .await?;
-            let cfg: PaperlessPluginConfig = serde_json::from_value(serde_json::json!({
+            let cfg: PaperlessSettings = serde_json::from_value(serde_json::json!({
                 "base_url": base_url, "include_tags": ["missing"]
             }))?;
-            let creds = PaperlessCredentials {
+            let creds = PaperlessLogin {
                 api_token: "example-token".into(),
             };
             let allow = ["127.0.0.1".to_string()];
@@ -1315,9 +1314,9 @@ mod tests {
             };
             (200, "application/json", body.as_bytes().to_vec())
         }).await?;
-        let mut cfg: PaperlessPluginConfig =
+        let mut cfg: PaperlessSettings =
             serde_json::from_value(serde_json::json!({ "base_url": base_url }))?;
-        let creds = PaperlessCredentials {
+        let creds = PaperlessLogin {
             api_token: "example-token".into(),
         };
         let allow = ["127.0.0.1".to_string()];
@@ -1419,14 +1418,14 @@ mod tests {
         .await?;
 
         let transport = LivePaperlessTransport;
-        let cfg = PaperlessPluginConfig {
+        let cfg = PaperlessSettings {
             base_url,
             default_tags: vec!["paperless".to_string()],
             include_tags: vec!["taxes".to_string()],
             save_pdf: false,
             sync_mode: SyncMode::Manual,
         };
-        let creds = PaperlessCredentials {
+        let creds = PaperlessLogin {
             api_token: "secret-paperless-tok".to_string(),
         };
         let allow = vec!["127.0.0.1".to_string()];
@@ -1524,7 +1523,7 @@ mod tests {
         ));
 
         // 6. Wrong token returns clean 401 error without leaking token
-        let bad_creds = PaperlessCredentials {
+        let bad_creds = PaperlessLogin {
             api_token: "wrong-token-value".to_string(),
         };
         let auth_err = transport.test_connection(&cfg, &bad_creds, &allow).await;

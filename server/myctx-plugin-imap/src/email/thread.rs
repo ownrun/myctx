@@ -8,7 +8,9 @@ use myctx_email::{
     short_sender_name, strip_subject_prefixes_preserve_case,
 };
 use myctx_plugin_api::{Draft, DraftFile};
-use myctx_types::{DocumentTitle, ExternalKey, ImapFolder, ImapUid, PluginUuid, ValidationError};
+use myctx_types::{
+    DocumentTitle, ExternalKey, ImapFolder, ImapUid, MailSettings, PluginUuid, ValidationError,
+};
 use serde_json::Map;
 use sha2::{Digest as _, Sha256};
 
@@ -18,7 +20,6 @@ use super::document::{
     append_source_meta_lines, compute_external_key, draft_file, draft_message, matching_rules,
     merge_email_tags,
 };
-use crate::settings::ImapPluginConfig;
 
 const MAX_THREAD_BODY_CHARS: usize = 150_000;
 pub const MAX_ATTACHMENTS_PER_THREAD: usize = 20;
@@ -117,7 +118,7 @@ pub fn keys_of_message(plugin_id: PluginUuid, parsed: &ParsedEmail) -> Vec<Strin
 /// chain into one clean Markdown document with deduplicated attachments (capped `<= 20`).
 pub fn prepare_email_thread_document_for_import(
     source: EmailSource<'_>,
-    config: &ImapPluginConfig,
+    config: &MailSettings,
     messages_oldest_first: Vec<(ImapFolder, ImapUid, ParsedEmail)>,
     title_override: Option<DocumentTitle>,
     extra_tags: &[String],

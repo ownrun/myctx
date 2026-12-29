@@ -70,7 +70,7 @@ async fn parse_plugin_payload_validates_fields_and_password_requirement() -> any
     assert_eq!(parsed_cfg.folders, vec!["INBOX", "receipts"]);
     assert_eq!(parsed_cfg.sender_rules.len(), 2);
     assert_eq!(parsed_cfg.max_initial_messages, 25);
-    assert_eq!(parsed_cfg.poll_interval_secs, 600);
+    assert_eq!(parsed_cfg.poll_interval, Duration::from_secs(600));
     assert_eq!(parsed_cfg.sync_mode, SyncMode::Manual);
     assert!(parsed_cfg.save_attachments);
     assert!(!parsed_cfg.only_matching_rules);
@@ -99,7 +99,7 @@ async fn parse_plugin_payload_validates_fields_and_password_requirement() -> any
     let short = parse_plugin_payload(&connections, &short, &defaults, true, SyncMode::Manual)?;
     let short: MailSettings = saved(&short)?;
     assert_eq!(short.max_initial_messages, 40);
-    assert_eq!(short.poll_interval_secs, 420);
+    assert_eq!(short.poll_interval, Duration::from_secs(420));
     let mut greedy = sample_payload()?;
     greedy.max_initial_messages = Some(41);
     let greedy = parse_plugin_payload(&connections, &greedy, &defaults, true, SyncMode::Manual)?;
