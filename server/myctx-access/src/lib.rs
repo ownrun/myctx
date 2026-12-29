@@ -7,6 +7,7 @@ pub mod agents;
 pub mod approvals;
 pub mod approved_files;
 pub mod circles;
+pub mod readers;
 pub mod requests;
 pub mod rights;
 pub mod sharing;

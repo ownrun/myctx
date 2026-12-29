@@ -1,3 +1,4 @@
+use myctx_access::readers::VersionReaders;
 use myctx_console_api::records::{
     AttachedToView, ContentDocumentVersionsResponse, ContentFileView, ContentVersionSummary,
     OverdueTrashView, TrashEntryView, TrashResponse, VersionContentsView,
@@ -5,7 +6,6 @@ use myctx_console_api::records::{
 use myctx_records::documents::history;
 use myctx_records::files::{AttachedTo, FileRow};
 use myctx_records::trash;
-use myctx_requests::VersionReaders;
 use myctx_types::FileStorageKind;
 
 use crate::transfers::preview::classify_preview_kind;

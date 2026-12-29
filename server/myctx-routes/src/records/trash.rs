@@ -13,7 +13,6 @@ use myctx_console_api::records::{
 };
 use myctx_console_api::{OkResponse, endpoints};
 use myctx_records::trash;
-use myctx_requests::who_can_open_restored;
 use myctx_types::{AssistantAction, AuditReason, Sha256Hex};
 
 use super::mutations::{parse_version, reason_or_default, records_to_change};
@@ -63,7 +62,7 @@ async fn who_can_open(
     let id = parse_document_id(&raw_id)?;
     let version = parse_query(query)?.version_id;
     let who_can_open =
-        who_can_open_restored(&state.requests, &session.caller(), id, version).await?;
+        trash::who_can_open_restored(&state.records, &session.caller(), id, version).await?;
     Ok(no_cache_json(&WhoCanOpenResponse { who_can_open }))
 }
 

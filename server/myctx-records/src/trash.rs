@@ -2,6 +2,7 @@
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_access::circles::require_document_owner;
+use myctx_access::readers::who_can_open_in_tx;
 use myctx_access::rights::{RecordsToChange, check_assistant_all, check_seen, read_owned};
 use myctx_access::sharing::{FileLeftOut, RecordName};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
@@ -94,7 +95,7 @@ pub async fn restorable_until(
 }
 
 /// The files on these documents that stay when the documents are deleted, as far as the caller can see them.
-pub async fn attached_in_tx(
+pub(crate) async fn attached_in_tx(
     tx: &mut UserTx,
     documents: &[RecordUuid],
 ) -> Result<Vec<FileLeftOut>, ServiceError> {
@@ -125,7 +126,7 @@ pub async fn attached_in_tx(
 }
 
 /// The titles of the other documents that these files are on, as far as the caller can see them.
-pub async fn documents_with_in_tx(
+pub(crate) async fn documents_with_in_tx(
     tx: &mut UserTx,
     files: &[RecordUuid],
 ) -> Result<Vec<String>, ServiceError> {
@@ -143,7 +144,10 @@ pub async fn documents_with_in_tx(
 }
 
 /// Lock what a deletion changes, before anything of it is read.
-pub async fn lock_to_delete(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<(), ServiceError> {
+pub(crate) async fn lock_to_delete(
+    tx: &mut UserTx,
+    ids: &[RecordUuid],
+) -> Result<(), ServiceError> {
     sqlx::query("SELECT context.lock_to_delete($1)")
         .bind(to_raw_uuids(ids))
         .execute(&mut **tx)
@@ -153,7 +157,7 @@ pub async fn lock_to_delete(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<(), S
 }
 
 /// Delete records, all or none, after [`lock_to_delete`]. Returns when they will be gone for good.
-pub async fn delete_in_tx(
+pub(crate) async fn delete_in_tx(
     tx: &mut UserTx,
     records: &RecordsToChange,
     days: u16,
@@ -179,7 +183,7 @@ pub async fn check_ask_to_delete(
 }
 
 /// Delete one earlier version of a record. Returns when it will be gone for good.
-pub async fn delete_version_in_tx(
+pub(crate) async fn delete_version_in_tx(
     tx: &mut UserTx,
     id: RecordUuid,
     expected_revision: i32,
@@ -244,7 +248,7 @@ pub async fn restore(
     Ok(revision)
 }
 
-pub async fn restore_in_tx(
+async fn restore_in_tx(
     tx: &mut UserTx,
     id: RecordUuid,
     version: Option<VersionUuid>,
@@ -255,6 +259,33 @@ pub async fn restore_in_tx(
         .fetch_one(&mut **tx)
         .await
         .map_err(|err| not_there(err, "It is not in your trash."))
+}
+
+/// Who can open a record, or one version of it, after a restore from the trash. It restores it and undoes that, so the
+/// database decides who may do this and whose names they see.
+pub async fn who_can_open_restored(
+    Records { pools }: &Records,
+    caller: &Caller,
+    id: RecordUuid,
+    version: Option<VersionUuid>,
+) -> Result<String, ServiceError> {
+    // Nothing commits this transaction, so it is undone.
+    let mut tx = pools.begin_write_tx(caller).await?;
+    let _ = restore_in_tx(&mut tx, id, version).await?;
+    let replaced_at = match version {
+        Some(version) => {
+            sqlx::query("SELECT replaced_at FROM context.record_versions WHERE id = $1")
+                .bind(version.as_uuid())
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(from_sqlx)?
+                .opt_timestamp("replaced_at")
+        }
+        None => None,
+    };
+    let line = who_can_open_in_tx(&mut tx, id, replaced_at).await?;
+    tx.rollback().await.map_err(from_sqlx)?;
+    Ok(line)
 }
 
 /// Delete a record or version in the trash for good, if it has been there since the caller saw it with this

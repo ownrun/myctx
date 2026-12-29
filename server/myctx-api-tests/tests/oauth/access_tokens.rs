@@ -19,7 +19,7 @@ use myctx_auth::{OAuthState, SignIns};
 use myctx_caller::AuthUser;
 use myctx_plugins::Connections;
 use myctx_records::Records;
-use myctx_requests::Requests;
+use myctx_records::changes::Changes;
 use myctx_routes::{Readiness, WebServer, router};
 use myctx_search::Search;
 use myctx_server::options::{http_options, oauth_options};
@@ -161,7 +161,7 @@ fn protected(env: &TestServer, options: OAuthOptions) -> Result<Router> {
         options: Arc::new(web),
         access: Access::new(pools.clone()),
         records: Records::new(pools.clone()),
-        requests: Requests::new(pools.clone(), env.config.server.trash_days),
+        changes: Changes::new(pools.clone(), env.config.server.trash_days),
         search: Search::new(Arc::default(), pools.clone()),
         sign_ins: SignIns::new(pools.clone()),
         connections: Connections::new(pools.clone(), mock_plugins()),

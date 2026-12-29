@@ -1,10 +1,10 @@
 //! `search_passwords`: what the person has in their password managers, without any secret. `get_password`: one of the
 //! secrets, once, after the person allowed it in the console and on their phone.
 use myctx_access::Switch;
+use myctx_access::requests::{RequestAnswer, request_answer};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_plugins::PluginSyncEngine;
 use myctx_plugins::sync::PasswordForAssistant;
-use myctx_requests::{RequestAnswer, request_answer};
 use myctx_types::{AskedSecret, AssistantAction, AuthScope, MAX_QUERY_CHARS, QuestionUuid};
 use rmcp::model::CallToolResult;
 use serde_json::json;
@@ -110,7 +110,7 @@ async fn allowed_password(
     auth: &AuthUser,
     id: QuestionUuid,
 ) -> Result<CallToolResult, ServiceError> {
-    let answer = request_answer(&deps.requests, &auth.caller, id)
+    let answer = request_answer(&deps.access, &auth.caller, id)
         .await?
         .ok_or_else(no_request)?;
     match answer {

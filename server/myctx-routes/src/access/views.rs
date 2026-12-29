@@ -11,7 +11,7 @@ use myctx_console_api::access::{
     FileLeftOutView, InactiveAgentView, OpenQuestionView, QuestionRecordView, QuestionView,
     RecordAgentView, RecordReadView, RecordReader, RecordRef,
 };
-use myctx_requests::{AccessChanged, Change};
+use myctx_records::changes::{AccessChanged, Change, Request};
 use myctx_types::AUDIT_ACTOR_UI;
 
 pub fn document_member_view(row: DocumentMemberRow) -> DocumentMemberView {
@@ -206,7 +206,7 @@ fn file_left_out_view(left: FileLeftOut) -> FileLeftOutView {
 }
 
 pub fn request_view(
-    row: myctx_requests::Request,
+    row: Request,
     password: Option<AskedPasswordView>,
 ) -> Result<QuestionView, ServiceError> {
     let change = match row.change {

@@ -10,7 +10,7 @@ use myctx_auth::WebSessionUser;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_console_api::access::{ChangeAccessRequest, LeaveRecordsRequest, MoveRecordsRequest};
 use myctx_console_api::endpoints;
-use myctx_requests::{AccessChanged, ConsoleAnswer, change_in_console};
+use myctx_records::changes::{AccessChanged, ConsoleAnswer, change_in_console};
 use myctx_types::{
     AclRole, AssistantAction, AuditReason, CircleAccess, MAX_BULK_ARCHIVE_IDS, RecordUuid,
     Sha256Hex, ShareWith,
@@ -185,7 +185,7 @@ pub(crate) async fn change(
     shown: &RecordsToChange,
     seen: Option<Sha256Hex>,
 ) -> Result<AccessChanged, ApiErr> {
-    match change_in_console(&state.requests, caller, action, shown, seen.as_ref()).await? {
+    match change_in_console(&state.changes, caller, action, shown, seen.as_ref()).await? {
         ConsoleAnswer::Done(done) => Ok(done),
         ConsoleAnswer::Look {
             change,

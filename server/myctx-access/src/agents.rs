@@ -1,5 +1,7 @@
 //! Console access inventory. Read records under the person's own RLS and
 //! evaluate the same eligibility predicate used for the agent's requests.
+pub mod limits;
+
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;

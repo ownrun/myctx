@@ -1,9 +1,9 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
-use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx};
 use myctx_types::{AclRole, CircleAccess, CircleName, RecordUuid, SpaceName, UserId, Username};
 use sqlx::Row;
 
@@ -121,6 +121,18 @@ pub async fn list_known_users(Access { pools }: &Access) -> Result<Vec<KnownUser
         .collect::<Result<Vec<_>, ServiceError>>()?;
     users.sort_by(|a, b| a.username.as_str().cmp(b.username.as_str()));
     Ok(users)
+}
+
+/// `Dad (dad)`. Anyone can choose a display name, so the username is always there.
+pub async fn person_label(tx: &mut UserTx, member: &Username) -> Result<String, ServiceError> {
+    sqlx::query_scalar(
+        "SELECT context.person_label(username, display_name) FROM context.user_directory WHERE username = $1",
+    )
+    .bind(member.as_str())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(from_sqlx)?
+    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Member does not exist."))
 }
 
 /// Load circle members grouped by circle name inside an active RLS transaction.
@@ -1018,6 +1030,69 @@ pub async fn circle_has_sensitive(
         .fetch_one(&mut **tx)
         .await
         .map_err(from_sqlx)
+}
+
+/// The sensitive records of a circle, by title.
+pub async fn sensitive_in(
+    tx: &mut UserTx,
+    circle: &CircleName,
+) -> Result<Vec<RecordUuid>, ServiceError> {
+    let ids = sqlx::query_scalar(
+        "SELECT r.id FROM context.record_circles l JOIN context.records r ON r.id = l.record_id
+         WHERE l.circle = $1 AND r.sensitive ORDER BY lower(r.title), r.id",
+    )
+    .bind(circle.as_str())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(from_sqlx)?;
+    collect_entity_uuids(ids)
+}
+
+/// The other members of a circle, or only its other owners.
+pub async fn other_members(
+    tx: &mut UserTx,
+    circle: &CircleName,
+    owners: bool,
+) -> Result<Vec<String>, ServiceError> {
+    sqlx::query_scalar(
+        "SELECT context.person_label(u.username, u.display_name)
+         FROM context.circle_members m JOIN context.user_directory u ON u.id = m.user_id
+         WHERE m.circle = $1 AND m.user_id <> context.acting_user_id() AND (m.role = 'owner' OR NOT $2) ORDER BY 1",
+    )
+    .bind(circle.as_str())
+    .bind(owners)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(from_sqlx)
+}
+
+/// Whether a member of a circle stays an owner with this role, or stays none. PostgreSQL leaves only the rest to the person.
+pub async fn ownership_stays(
+    tx: &mut UserTx,
+    circle: &CircleName,
+    member: &Username,
+    role: AclRole,
+) -> Result<bool, ServiceError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM context.circle_members m JOIN context.user_directory u ON u.id = m.user_id
+         WHERE m.circle = $1 AND u.username = $2 AND (m.role = 'owner') = $3)",
+    )
+    .bind(circle.as_str())
+    .bind(member.as_str())
+    .bind(role.is_owner())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(from_sqlx)
+}
+
+/// The records that left the circle in this transaction, when somebody left it or was removed.
+pub async fn left_circle(tx: &mut UserTx) -> Result<BTreeSet<RecordUuid>, ServiceError> {
+    let left: Vec<uuid::Uuid> =
+        sqlx::query_scalar("SELECT current_setting('myctx.left_circle')::uuid[]")
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(from_sqlx)?;
+    Ok(collect_entity_uuids(left)?.into_iter().collect())
 }
 
 /// The role that somebody has directly, not through a circle.
