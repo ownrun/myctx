@@ -32,30 +32,35 @@ fn content_mutation_validation_and_access_level_mapping() -> anyhow::Result<()> 
     assert!(validate_reason(Some("bad\nnewline"), "d").is_err());
     assert!(validate_reason(Some("bad\0nul"), "d").is_err());
 
-    // Bulk archive IDs validation: 1..=100, deduplicates preserving order
-    assert!(validate_bulk_archive_ids(&[]).is_err());
-    let a = RecordUuid::now_v7();
-    let b = RecordUuid::now_v7();
-    let c = RecordUuid::now_v7();
-    assert_eq!(validate_bulk_archive_ids(&[a, b, a, c, b])?, vec![a, b, c]);
-    let over_limit: Vec<RecordUuid> = (0..101).map(|_| RecordUuid::now_v7()).collect();
-    assert!(validate_bulk_archive_ids(&over_limit).is_err());
-    let at_limit: Vec<RecordUuid> = (0..100).map(|_| RecordUuid::now_v7()).collect();
-    assert_eq!(validate_bulk_archive_ids(&at_limit)?.len(), 100);
+    // Between 1 and 100 records, each once, with the revisions of the page.
+    let (a, b) = (RecordUuid::now_v7(), RecordUuid::now_v7());
+    let some = |ids: &[RecordUuid], shown: &[(RecordUuid, i32)], all| {
+        records_to_change(ids, shown.iter().copied().collect(), all).ok()
+    };
+    let both = RecordsToChange::from([(a, Some(3)), (b, None)]);
+    assert_eq!(some(&[a, b, a, b], &[(a, 3)], false), Some(both));
+    assert!(some(&[a, a], &[(a, 3)], true).is_some());
+    assert_eq!(some(&[a, b], &[(a, 3)], true), None);
+    assert!(some(&[a, b], &[(a, 3), (b, 1)], true).is_some());
+    assert_eq!(some(&[a], &[(b, 1)], false), None);
+    assert_eq!(some(&[], &[], false), None);
+    let many: Vec<_> = (0..101).map(|_| RecordUuid::now_v7()).collect();
+    assert_eq!(some(&many, &[], false), None);
+    assert_eq!(some(&many[1..], &[], false).map(|all| all.len()), Some(100));
 
-    // Request payloads reject unknown fields
-    let ok_mut: ContentDocumentMutationRequest =
-        serde_json::from_str(r#"{"expected_revision": 3}"#)?;
-    assert_eq!(ok_mut.expected_revision, 3);
-    assert!(ok_mut.reason.is_none());
-    assert!(
-        serde_json::from_str::<ContentDocumentMutationRequest>(
-            r#"{"expected_revision": 3, "extra": true}"#
-        )
-        .is_err()
+    let request = serde_json::json!({ "ids": [a], "expected_revisions": { a.to_string(): 3 } });
+    let parsed: ChangeRecordsRequest = serde_json::from_value(request.clone())?;
+    assert_eq!(parsed.expected_revisions, BTreeMap::from([(a, 3)]));
+    assert!(parsed.reason.is_none());
+    assert_eq!(
+        serde_json::to_value(&parsed)?["expected_revisions"],
+        request["expected_revisions"]
     );
     assert!(
-        serde_json::from_str::<ContentBulkArchiveRequest>(r#"{"ids": [], "unknown": 1}"#).is_err()
+        serde_json::from_value::<ChangeRecordsRequest>(
+            serde_json::json!({ "ids": [a], "extra": 1 })
+        )
+        .is_err()
     );
     Ok(())
 }

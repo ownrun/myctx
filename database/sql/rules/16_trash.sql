@@ -2,6 +2,19 @@
 -- Every other rule hides a record in the trash. Deleting is one step for each record, so the server calls
 -- these in the order of the IDs when a person deletes several.
 
+-- Lock what deleting records of the caller changes. For several, call it for all of them first.
+CREATE FUNCTION context.lock_to_delete(p_ids uuid[]) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  own uuid[] := ARRAY(SELECT x.id FROM unnest(p_ids) x (id) WHERE context.my_record_access(x.id) = 3);
+BEGIN
+  -- An upload spends its link before it locks the record, so take the links first here too.
+  PERFORM FROM mcp.file_links WHERE target_id = ANY(own)
+    OR target_id IN (SELECT v.id FROM context.record_versions v WHERE v.record_id = ANY(own)) ORDER BY digest FOR UPDATE;
+  PERFORM context.lock_approvals(own);
+END;
+$$;
+
 -- Move a record or, with p_version, one of its earlier versions to the trash for some days. Returns the day on
 -- which it goes. It is saved here, so another setting later does not change it. The approvals of the record
 -- end by a trigger.
@@ -17,9 +30,7 @@ BEGIN
   IF coalesce(p_days < 0, true) THEN
     RAISE EXCEPTION 'The number of days in the trash cannot be %', p_days USING ERRCODE = '22023';
   END IF;
-  -- An upload spends its link before it locks the record, so take the links first here too.
-  PERFORM FROM mcp.file_links WHERE target_id = p_id
-    OR target_id IN (SELECT v.id FROM context.record_versions v WHERE v.record_id = p_id) FOR UPDATE;
+  PERFORM context.lock_to_delete(ARRAY[p_id]);
   SELECT r.revision INTO current_revision FROM context.records r WHERE r.id = p_id FOR NO KEY UPDATE;
   IF NOT FOUND OR NOT context.is_console() OR context.my_record_access(p_id) < 3 THEN
     RAISE EXCEPTION 'Only an owner in the console can delete' USING ERRCODE = '42501';
@@ -173,7 +184,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       AND v.replaced_at > context.my_record_added_at(v.record_id)
   ) d (earlier, purge_at)
 $$;
-GRANT EXECUTE ON FUNCTION context.move_to_trash(uuid, integer, integer, uuid),
+GRANT EXECUTE ON FUNCTION context.lock_to_delete(uuid[]), context.move_to_trash(uuid, integer, integer, uuid),
 context.restore_from_trash(uuid, uuid),
 context.delete_now(uuid, timestamptz, uuid),
 context.my_trash(),

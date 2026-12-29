@@ -1,52 +1,40 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use axum::handler::Handler as _;
 use axum::http::StatusCode;
 use myctx_oauth::WebSessionUser;
-use myctx_store::documents::archive::{bulk_archive_documents, set_document_archived};
+use myctx_store::documents::archive::archive_records;
 use myctx_store::documents::links::{delete_document_link, upsert_document_link};
 use myctx_store::files::restore_version;
 use myctx_store::set_sensitive;
-use myctx_types::{AuditReason, MAX_BULK_ARCHIVE_IDS, RecordUuid};
+use myctx_store::sharing::{ChangedRecords, RecordsToChange};
+use myctx_types::{AuditReason, RecordUuid};
 use myctx_wire::content::DocumentLinkDirection;
 use myctx_wire::endpoints;
 
 use super::document::reload_first;
 use super::dto::{
-    ContentBulkArchiveRequest, ContentBulkArchiveResponse, ContentDocumentLinkMutationResponse,
-    ContentDocumentMutationRequest, ContentDocumentMutationResponse, CreateDocumentLinkRequest,
-    DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, SetSensitiveRequest,
-    VersionMutationRequest, seen_by_caller,
+    ChangeRecordsRequest, ChangedRecordsResponse, ContentDocumentLinkMutationResponse,
+    ContentDocumentMutationResponse, CreateDocumentLinkRequest, DeleteDocumentLinkRequest,
+    DeleteDocumentLinkResponse, RecordChangeView, SetSensitiveRequest, VersionMutationRequest,
 };
+use super::sharing::check_count;
 use crate::ConsoleState;
 use crate::files::views::cannot_see_view;
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
-use crate::http::{
-    ApiErr, ApiResult, api_json, bad_request, many_ids, parse_document_id, parse_json,
-};
+use crate::http::{ApiErr, ApiResult, api_json, bad_request, parse_document_id, parse_json};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
         .on(endpoints::RESTORE_VERSION, restore_record_version)
-        .on(
-            endpoints::SET_SENSITIVE,
-            put_record_sensitive.layer(many_ids()),
-        )
-        .on(endpoints::ARCHIVE_RECORDS, post_api_content_bulk_archive)
-        .on(
-            endpoints::ARCHIVE_RECORD,
-            post_api_content_document_archive.layer(many_ids()),
-        )
-        .on(
-            endpoints::RESTORE_RECORD,
-            post_api_content_document_restore.layer(many_ids()),
-        )
+        .on(endpoints::SET_SENSITIVE, put_records_sensitive)
+        .on(endpoints::ARCHIVE_RECORDS, post_archive_records)
+        .on(endpoints::RESTORE_RECORDS, post_restore_records)
         .on(endpoints::LINK_RECORD, post_api_content_document_link)
         .on(endpoints::UNLINK_RECORD, delete_api_content_document_link)
 }
@@ -64,57 +52,71 @@ pub(super) fn reason_or_default(reason: Option<&AuditReason>, default: &'static 
 
 #[derive(Debug, thiserror::Error)]
 enum MutationError {
-    #[error("At least one document ID is required.")]
-    EmptyIds,
-    #[error("At most {MAX_BULK_ARCHIVE_IDS} document IDs may be archived in one request.")]
-    TooManyIds,
     #[error("Cannot link a document to itself.")]
     SelfLink,
     #[error("Cannot unlink a document from itself.")]
     SelfUnlink,
 }
 
-fn validate_bulk_archive_ids(ids: &[RecordUuid]) -> Result<Vec<RecordUuid>, MutationError> {
-    if ids.is_empty() {
-        return Err(MutationError::EmptyIds);
+/// The records of a call that changes several, with the revisions that the page showed.
+pub(crate) fn records_to_change(
+    ids: &[RecordUuid],
+    mut shown: BTreeMap<RecordUuid, i32>,
+    all_shown: bool,
+) -> Result<RecordsToChange, ApiErr> {
+    check_count(ids)?;
+    // Each once, or the second one would find no revision.
+    let ids: BTreeSet<_> = ids.iter().copied().collect();
+    let records: RecordsToChange = ids.into_iter().map(|id| (id, shown.remove(&id))).collect();
+    if all_shown && records.values().any(Option::is_none) {
+        return Err(bad_request(
+            "`expected_revisions` must name the revision of each record.",
+        ));
     }
-    if ids.len() > MAX_BULK_ARCHIVE_IDS {
-        return Err(MutationError::TooManyIds);
+    if !shown.is_empty() {
+        return Err(bad_request(
+            "`expected_revisions` names a record that is not in `ids`.",
+        ));
     }
-    let mut seen = HashSet::with_capacity(ids.len());
-    Ok(ids.iter().copied().filter(|id| seen.insert(*id)).collect())
+    Ok(records)
 }
 
-async fn post_api_content_document_archive(
+pub(crate) fn changed_records<F>(done: ChangedRecords<F>) -> axum::response::Response {
+    let records = done
+        .records
+        .into_iter()
+        .map(|record| RecordChangeView {
+            id: record.id,
+            revision: record.revision,
+            changed: record.changed,
+        })
+        .collect();
+    api_json(StatusCode::OK, &ChangedRecordsResponse { records })
+}
+
+async fn post_archive_records(
     State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<ContentDocumentMutationRequest>, JsonRejection>,
+    payload: Result<Json<ChangeRecordsRequest>, JsonRejection>,
 ) -> ApiResult {
-    mutate_document_archive_state(state, raw_id, session, payload, true).await
+    archive_or_restore(&state, &session, parse_json(payload)?, true).await
 }
 
-async fn post_api_content_document_restore(
+async fn post_restore_records(
     State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<ContentDocumentMutationRequest>, JsonRejection>,
+    payload: Result<Json<ChangeRecordsRequest>, JsonRejection>,
 ) -> ApiResult {
-    mutate_document_archive_state(state, raw_id, session, payload, false).await
+    archive_or_restore(&state, &session, parse_json(payload)?, false).await
 }
 
-async fn mutate_document_archive_state(
-    state: Arc<ConsoleState>,
-    raw_id: String,
-    session: WebSessionUser,
-    payload: Result<Json<ContentDocumentMutationRequest>, JsonRejection>,
+async fn archive_or_restore(
+    state: &ConsoleState,
+    session: &WebSessionUser,
+    req: ChangeRecordsRequest,
     archive: bool,
 ) -> ApiResult {
-    let document_id = parse_document_id(&raw_id)?;
-    let req = parse_json(payload)?;
-    if req.expected_revision < 1 {
-        return Err(bad_request("expected_revision must be >= 1."));
-    }
+    let records = records_to_change(&req.ids, req.expected_revisions, false)?;
     let default_reason = if archive {
         "Archived from web console"
     } else {
@@ -122,47 +124,10 @@ async fn mutate_document_archive_state(
     };
     let reason = reason_or_default(req.reason.as_ref(), default_reason);
     let caller = session.caller().with_reason(reason);
-
-    let res = set_document_archived(
-        &state.pools,
-        &caller,
-        document_id,
-        req.expected_revision,
-        archive,
-        seen_by_caller(req.also),
-    )
-    .await
-    .map_err(|e| e.into_app_error("Reload and try again."))?;
-    Ok(api_json(
-        StatusCode::OK,
-        &ContentDocumentMutationResponse {
-            id: res.id,
-            revision: res.revision,
-            archived_at: res.archived_at,
-            changed: res.changed,
-        },
-    ))
-}
-
-async fn post_api_content_bulk_archive(
-    State(state): State<Arc<ConsoleState>>,
-    Session(session): Session,
-    payload: Result<Json<ContentBulkArchiveRequest>, JsonRejection>,
-) -> ApiResult {
-    let req = parse_json(payload)?;
-    let dedup_ids = validate_bulk_archive_ids(&req.ids).map_err(bad_request)?;
-    let reason = reason_or_default(req.reason.as_ref(), "Bulk archived from web console");
-    let caller = session.caller().with_reason(reason);
-
-    let res = bulk_archive_documents(&state.pools, &caller, dedup_ids, false).await?;
-    Ok(api_json(
-        StatusCode::OK,
-        &ContentBulkArchiveResponse {
-            archived_ids: res.archived_ids,
-            already_archived_ids: res.already_archived_ids,
-            skipped_ids: res.skipped_ids,
-        },
-    ))
+    let done = archive_records(&state.pools, &caller, records, archive)
+        .await
+        .map_err(reload_first)?;
+    Ok(changed_records(done))
 }
 
 // =====================================================================// 13. POST /api/content/records/{id}/links
@@ -314,14 +279,13 @@ async fn restore_record_version(
     Ok(mutation(id, revision, revision != req.expected_revision))
 }
 
-async fn put_record_sensitive(
+async fn put_records_sensitive(
     State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
     Session(session): Session,
     payload: Result<Json<SetSensitiveRequest>, JsonRejection>,
 ) -> ApiResult {
-    let id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
+    let records = records_to_change(&req.ids, req.expected_revisions, !req.sensitive)?;
     let default_reason = if req.sensitive {
         "Marked as sensitive"
     } else {
@@ -330,17 +294,10 @@ async fn put_record_sensitive(
     let caller = session
         .caller()
         .with_reason(reason_or_default(req.reason.as_ref(), default_reason));
-    let also = seen_by_caller(req.also);
-    let revision = set_sensitive(
-        &state.pools,
-        &caller,
-        id,
-        req.expected_revision,
-        req.sensitive,
-        &also,
-    )
-    .await?;
-    Ok(mutation(id, revision, true))
+    let done = set_sensitive(&state.pools, &caller, &records, req.sensitive)
+        .await
+        .map_err(reload_first)?;
+    Ok(changed_records(done))
 }
 
 fn mutation(id: RecordUuid, revision: i32, changed: bool) -> axum::response::Response {

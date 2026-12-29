@@ -1,4 +1,3 @@
-use jiff::Timestamp;
 use myctx_types::RecordUuid;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -21,50 +20,40 @@ pub enum ManageRecordAction {
 #[serde(deny_unknown_fields)]
 pub struct ManageRecordInput {
     pub action: ManageRecordAction,
-    pub id: Option<String>,
-    /// Instead of `id`: `archive` or `mark_sensitive` 1..=100.
+    /// All or none, 1..=100. Not for `restore_version`.
     pub ids: Option<Vec<String>>,
-    /// Files on the document `id` that change too.
-    pub file_ids: Option<Vec<String>>,
-    /// Required with `id`.
+    /// `restore_version` only, with `expected_revision` and `version`.
+    pub id: Option<String>,
     pub expected_revision: Option<i32>,
-    /// `restore_version` only.
     pub version: Option<i32>,
     pub target_space: Option<String>,
     pub reason: String,
 }
 
-#[derive(Debug, Serialize)]
-pub struct MoveRecordSpaceOutput {
-    pub id: RecordUuid,
-    pub title: String,
-    pub from_space: String,
-    pub to_space: String,
-    pub revision: i32,
-    pub changed: bool,
-    pub sensitive: bool,
-    pub updated_at: Timestamp,
+/// The documents and files of one call. The files are on them, but the call did not name them.
+#[derive(Debug, Default, Serialize)]
+pub struct ChangedRecordsOutput {
+    pub records: Vec<ChangedRecordOutput>,
+    /// After `archive`: these stay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_not_archived: Option<AttachedFilesOutput>,
+    /// After `restore`: these did not come back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_archived: Option<AttachedFilesOutput>,
+    /// After `move_space`: the circle cannot see these.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files_not_shared: Option<AttachedFilesOutput>,
-}
-
-/// A document or file after `mark_sensitive` or `mark_ordinary`.
-#[derive(Debug, Serialize)]
-pub struct MarkSensitiveOutput {
-    pub id: RecordUuid,
-    pub revision: i32,
-    pub sensitive: bool,
-    /// Attached files that are still ordinary.
+    /// After `mark_sensitive`: these are still ordinary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files_not_sensitive: Option<AttachedFilesOutput>,
 }
 
-/// Documents and files after `mark_sensitive` with `ids`.
 #[derive(Debug, Serialize)]
-pub struct MarkManySensitiveOutput {
-    pub sensitive: bool,
-    pub marked_ids: Vec<RecordUuid>,
-    pub already_sensitive_ids: Vec<RecordUuid>,
+pub struct ChangedRecordOutput {
+    pub id: RecordUuid,
+    pub revision: i32,
+    /// False if it was like this already.
+    pub changed: bool,
 }
 
 /// A document or file after `restore_version`.
@@ -74,33 +63,4 @@ pub struct RestoreVersionOutput {
     pub revision: i32,
     /// False if the version holds the same as the current one.
     pub changed: bool,
-}
-
-/// A document or file after `archive` or `restore`.
-#[derive(Debug, Serialize)]
-pub struct ArchiveRecordOutput {
-    pub id: RecordUuid,
-    pub space: String,
-    pub title: String,
-    pub revision: i32,
-    pub archived: bool,
-    pub changed: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub archived_at: Option<Timestamp>,
-    /// Attached files that did not come back with the document.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub files_archived: Option<AttachedFilesOutput>,
-    /// Attached files that stay.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub files_not_archived: Option<AttachedFilesOutput>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct BulkArchiveOutput {
-    pub outcome: &'static str,
-    pub archived_ids: Vec<RecordUuid>,
-    pub already_archived_ids: Vec<RecordUuid>,
-    pub skipped_ids: Vec<RecordUuid>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub skipped_reason: Option<&'static str>,
 }

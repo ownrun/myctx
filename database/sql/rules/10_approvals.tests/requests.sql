@@ -2,6 +2,7 @@
 BEGIN;
 \ir ../../helpers/records.sql
 \ir ../../helpers/assistants.sql
+\ir ../../helpers/blob.sql
 INSERT INTO context.users (username) VALUES ('r_mom'), ('r_dad');
 
 CREATE FUNCTION pg_temp.want(p_do text, p_records uuid[], p_circle text DEFAULT null) RETURNS text
@@ -18,7 +19,8 @@ DO $$
 DECLARE
   mom uuid := context.resolve_user_id('r_mom');
   dad uuid := context.resolve_user_id('r_dad');
-  bank uuid; visa uuid; dads uuid;
+  bank uuid; visa uuid; dads uuid; scan uuid;
+  attic uuid[];
   asked uuid;
   sign_ins jsonb := '{"do":"list_sign_ins"}';
   item record;
@@ -30,6 +32,7 @@ BEGIN
   INSERT INTO context.circles (name, created_by) VALUES ('family', mom);
   bank := context.add_record('document', 'r_mom', 'Bank', p_sensitive => true, p_sealed => pg_temp.seal('5'));
   visa := context.add_record('document', 'r_mom', 'Visa', p_sensitive => true, p_sealed => pg_temp.seal('6'));
+  scan := context.add_record('file', 'r_mom', 'scan', p_mime => 'text/plain', p_checksum => pg_temp.blob('x'));
   PERFORM pg_temp.same('the console asks', pg_temp.refusal(format('SELECT pg_temp.want(''share'', ARRAY[%L::uuid])', bank)), '42501');
 
   -- The sign-in, the settings and the person must allow the same with an ordinary record.
@@ -44,6 +47,20 @@ BEGIN
     ) c (what, record, app, scopes, expected) LOOP
     PERFORM pg_temp.assistant(mom, item.app, item.scopes);
     PERFORM pg_temp.same(item::text, pg_temp.refusal(format('SELECT pg_temp.want(%L, ARRAY[%L::uuid])', item.what, item.record)), item.expected);
+  END LOOP;
+
+  -- One record of a kind that the assistant may not change refuses the whole request, also beside a sensitive one.
+  FOR item IN SELECT * FROM (VALUES
+      ('context:read,context:write,vault:read,sharing:write', 'edit', '42501'),
+      ('context:read,vault:read,vault:write,sharing:write', 'edit', '42501'),
+      ('context:read,context:write,vault:read,vault:write,sharing:write', 'read', '42501'),
+      ('context:read,context:write,vault:read,vault:write,sharing:write', 'edit', 'allowed')
+    ) c (scopes, files, expected) LOOP
+    PERFORM pg_temp.assistant(mom, 'mixed', item.scopes);
+    RESET ROLE;
+    UPDATE context.agents SET files_level = item.files WHERE user_id = mom AND agent_id = current_setting('myctx.agent_id');
+    SET LOCAL ROLE myctx_user;
+    PERFORM pg_temp.same(item::text, pg_temp.refusal(format('SELECT pg_temp.want(''move'', ARRAY[%L, %L]::uuid[])', bank, scan)), item.expected);
   END LOOP;
 
   -- The same request stays, and the assistant neither sees nor answers it.
@@ -63,7 +80,7 @@ BEGIN
 
   -- An answer works once, and only the same request is done.
   PERFORM pg_temp.console(mom);
-  PERFORM pg_temp.same('the person sees requests', (SELECT count(*)::text FROM context.action_requests), '3');
+  PERFORM pg_temp.same('the person sees requests', (SELECT count(*)::text FROM context.action_requests), '4');
   PERFORM pg_temp.same('allow', context.answer_request(asked, true) ->> 'do', 'share');
   PERFORM pg_temp.same('the history says who asked', (current_setting('myctx.reason') ~ '^Asked by .+: To help$')::text, 'true');
   PERFORM pg_temp.same('allow twice', context.answer_request(asked, true)::text, NULL);
@@ -72,6 +89,51 @@ BEGIN
   PERFORM pg_temp.same('another record', pg_temp.want('share', ARRAY[visa]), 'pending');
   PERFORM pg_temp.assistant(mom, 'work');
   PERFORM pg_temp.same('another assistant', pg_temp.want('share', ARRAY[bank]), 'pending');
+
+  -- The order of the records does not count, but which ones they are does.
+  PERFORM pg_temp.same('two records', pg_temp.want('leave', ARRAY[bank, visa]), 'pending');
+  asked := pg_temp.request('leave');
+  PERFORM pg_temp.same('the other way round', pg_temp.want('leave', ARRAY[visa, bank]), 'pending');
+  PERFORM pg_temp.same('still one request', pg_temp.request('leave')::text, asked::text);
+  PERFORM pg_temp.same('one of them', pg_temp.want('leave', ARRAY[visa]), 'pending');
+  PERFORM pg_temp.same('is another request', (pg_temp.request('leave') <> asked)::text, 'true');
+
+  -- Only an owner can lock the approvals of a record.
+  RESET ROLE;
+  INSERT INTO context.record_grants (user_id, agent_id, record_id, asked)
+    SELECT mom, agent_id, bank, 'read' FROM context.agents WHERE user_id = mom LIMIT 1;
+  FOR item IN SELECT * FROM (VALUES (dad, 'false'), (mom, 'true')) c (person, expected) LOOP
+    PERFORM pg_temp.console(item.person);
+    SET LOCAL ROLE myctx_user;
+    PERFORM context.lock_approvals(ARRAY[bank]);
+    RESET ROLE;
+    PERFORM pg_temp.same('locked by ' || item.person, (SELECT (xmax <> 0)::text FROM context.record_grants WHERE record_id = bank), item.expected);
+  END LOOP;
+  DELETE FROM context.record_grants WHERE record_id = bank;
+  -- The owner of a circle can also lock what others have in it, but not a file that was archived before they joined,
+  -- because they cannot find it.
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.console(mom);
+  INSERT INTO context.circles (name) VALUES ('attic');
+  attic := ARRAY[context.add_record('document', 'attic', 'Lamp'),
+    context.add_record('file', 'attic', 'lamp', p_mime => 'text/plain', p_checksum => pg_temp.blob('lamp'))];
+  RESET ROLE;
+  UPDATE context.records SET archived_at = now() - interval '1 day' WHERE id = attic[2];
+  SET LOCAL ROLE myctx_user;
+  INSERT INTO context.circle_members (circle, user_id, role) VALUES ('attic', dad, 'owner');
+  RESET ROLE;
+  INSERT INTO context.record_grants (user_id, agent_id, record_id, asked)
+    SELECT mom, g.agent_id, a.id, 'read' FROM unnest(attic) a (id),
+      (SELECT agent_id FROM context.agents WHERE user_id = mom LIMIT 1) g;
+  PERFORM pg_temp.console(dad);
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.same('he finds', context.my_record_access(attic[1]) || ' ' || context.my_record_access(attic[2]), '2 0');
+  PERFORM context.lock_approvals(attic, 'attic');
+  RESET ROLE;
+  PERFORM pg_temp.same('he locks', (SELECT string_agg((xmax <> 0)::text, ' ' ORDER BY array_position(attic, record_id))
+    FROM context.record_grants WHERE record_id = ANY(attic)), 'true false');
+  DELETE FROM context.record_grants WHERE record_id = ANY(attic);
+  SET LOCAL ROLE myctx_user;
 
   -- A denial covers everything about the same record or circle, for this assistant.
   PERFORM pg_temp.console(mom);

@@ -1,12 +1,12 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::{AclRole, CircleAccess, CircleName, MAX_BULK_ARCHIVE_IDS, RecordUuid, Username};
 use myctx_wire::content::{
-    AttachedRecordChange, AttachedRecordView, CannotSee, RecordRef, ShareRecordsRequest,
-    UnshareRecordsRequest, UnsharedFileView,
+    AttachedRecordView, CannotSee, RecordRef, ShareRecordsRequest, UnshareRecordsRequest,
+    UnsharedFileView,
 };
 
 use crate::api::{ApiClientError, ConsoleApi};
@@ -185,6 +185,7 @@ pub(crate) fn SharingOfferDialog(
             return;
         };
         let chosen = ticked.get_untracked();
+        let stop = asked.stop;
         let mut requests: Vec<(ShareTarget, bool, Vec<RecordUuid>)> = Vec::new();
         asked
             .rows
@@ -192,22 +193,22 @@ pub(crate) fn SharingOfferDialog(
             .enumerate()
             .filter(|(number, _)| chosen.contains(number))
             .for_each(|(_, asked)| {
-                // The server takes this many in one request. Those that the question did not call sensitive
-                // go on their own, so that the server refuses them if they are sensitive now.
-                match requests.iter_mut().find(|(known, sensitive, ids)| {
-                    *known == asked.with
-                        && *sensitive == asked.sensitive
-                        && ids.len() < MAX_BULK_ARCHIVE_IDS
-                }) {
+                // One request is for one person or circle. When sharing, those that the question did not call
+                // sensitive go on their own, so that the server refuses them if they are sensitive now.
+                let confirmed = asked.sensitive && !stop;
+                match requests
+                    .iter_mut()
+                    .find(|(known, sensitive, _)| *known == asked.with && *sensitive == confirmed)
+                {
                     Some((_, _, ids)) => ids.push(asked.file),
-                    None => requests.push((asked.with, asked.sensitive, vec![asked.file])),
+                    None => requests.push((asked.with, confirmed, vec![asked.file])),
                 }
             });
         busy.set(true);
         spawn_local(async move {
             let mut failed = None;
             for (with, sensitive, ids) in requests {
-                let res = change_sharing(&client, asked.stop, with, sensitive, ids).await;
+                let res = change_sharing(&client, stop, with, sensitive, ids).await;
                 if let Err(err) = res {
                     failed = Some(err);
                     break;
@@ -236,7 +237,7 @@ pub(crate) fn SharingOfferDialog(
                 }
                 None => {
                     offer.set(None);
-                    let _ = on_flash.try_run(FlashMessage::ok(if asked.stop {
+                    let _ = on_flash.try_run(FlashMessage::ok(if stop {
                         "Stopped sharing the files."
                     } else {
                         "Shared."
@@ -273,6 +274,8 @@ pub(crate) fn SharingOfferDialog(
                         legend=if asked.stop { "Stop sharing" } else { "Share" }
                         rows=rows
                         ticked=ticked
+                        limit=MAX_BULK_ARCHIVE_IDS
+                        busy=busy
                     />
                 </ConfirmModal>
             }
@@ -312,20 +315,20 @@ async fn change_sharing(
     client.share_records(&req).await.map(|_| ())
 }
 
-/// The ticked files with the revisions that the person saw.
-pub(crate) fn as_shown(also: RwSignal<Vec<AttachedRecordView>>) -> Vec<AttachedRecordChange> {
-    also.with_untracked(|files| {
-        files
-            .iter()
-            .map(|file| AttachedRecordChange {
-                id: file.record.id,
-                expected_revision: file.revision,
-            })
-            .collect()
-    })
+/// The open record and the ticked files for one request, with the revisions that the page showed.
+pub(crate) fn shown(
+    open: (RecordUuid, i32),
+    ticked: &[AttachedRecordView],
+) -> (Vec<RecordUuid>, BTreeMap<RecordUuid, i32>) {
+    let revisions: BTreeMap<_, _> = ticked
+        .iter()
+        .map(|file| (file.record.id, file.revision))
+        .chain([open])
+        .collect();
+    (revisions.keys().copied().collect(), revisions)
 }
 
-/// The files that can change together with a document, none ticked at first. It names only what the person owns,
+/// The files on a document that the person can change too, none ticked at first. It names only what the person owns,
 /// and where else a file is used, because the others lose it too.
 #[component]
 pub(crate) fn AlsoFiles(
@@ -334,6 +337,7 @@ pub(crate) fn AlsoFiles(
     #[prop(into)] legend: String,
     keep: fn(&AttachedRecordView) -> bool,
     also: RwSignal<Vec<AttachedRecordView>>,
+    #[prop(into)] busy: Signal<bool>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     also.set(Vec::new());
@@ -359,7 +363,9 @@ pub(crate) fn AlsoFiles(
                             .collect(),
                     );
                 });
-                view! { <TickList legend=legend.clone() rows=rows ticked=ticked /> }.into_any()
+                // The record itself is in the same request.
+                let limit = MAX_BULK_ARCHIVE_IDS - 1;
+                view! { <TickList legend=legend.clone() rows=rows ticked=ticked limit=limit busy=busy /> }.into_any()
             }
         />
     }

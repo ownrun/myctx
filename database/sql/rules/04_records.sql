@@ -623,6 +623,7 @@ DECLARE
   now_at integer;
 BEGIN
   PERFORM context._lock_to_convert(ids, p_also_revisions || p_revision, p_sensitive);
+  IF p_sensitive THEN PERFORM context.lock_approvals(ids); END IF;
   UPDATE context.records SET sensitive = p_sensitive WHERE id = ANY(ids) AND sensitive <> p_sensitive;
   IF FOUND THEN
     UPDATE context.record_texts t SET body = CASE WHEN p_sensitive THEN '' ELSE x.body END,

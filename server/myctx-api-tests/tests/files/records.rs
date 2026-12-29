@@ -8,7 +8,7 @@ use myctx_database_tests::enroll_embeddings;
 use myctx_files::text::{Extractor, UnreadableFiles};
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, build_multipart_body, count_disk_blobs,
-    json_str, protect,
+    json_str, protect, shown,
 };
 use myctx_types::{ApprovalTime, RecordUuid};
 use reqwest::Response;
@@ -294,13 +294,9 @@ pub async fn versions_of_a_file(env: &TestServer) -> Result<()> {
     assert_eq!(page["version"], 4);
 
     // An archived file cannot be replaced.
-    let archive = json!({"expected_revision": page["revision"]});
+    let archive = shown([(id, page["revision"].clone())], json!({}));
     alice
-        .post_status(
-            &format!("/api/content/records/{id}/archive"),
-            archive,
-            StatusCode::OK,
-        )
+        .post_status("/api/content/records/archive", archive, StatusCode::OK)
         .await?;
     let revision = page["revision"].as_i64().context("revision")?;
     let refused = upload(&alice, &replace(revision), "lease.txt", "x").await?;
@@ -546,9 +542,16 @@ pub async fn download_links_stop(env: &TestServer) -> Result<()> {
     assert_eq!(open(&token, None).await?.text().await?, "two");
     let path = format!("/api/content/records/{id}");
     let change = async |action: &str| {
-        let body = json!({"expected_revision": alice.get_json(&format!("{path}?include_archived=true")).await?["revision"]});
+        let now = alice
+            .get_json(&format!("{path}?include_archived=true"))
+            .await?;
+        let body = shown([(id, now["revision"].clone())], json!({}));
         alice
-            .post_status(&format!("{path}/{action}"), body, StatusCode::OK)
+            .post_status(
+                &format!("/api/content/records/{action}"),
+                body,
+                StatusCode::OK,
+            )
             .await
     };
     change("archive").await?;

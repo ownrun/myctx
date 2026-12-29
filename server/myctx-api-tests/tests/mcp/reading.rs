@@ -6,7 +6,7 @@ use myctx_search::documents::{
 };
 use myctx_search::files::{FileFilter, FileSearch, browse_files_in_tx};
 use myctx_store::files::load_file_in_tx;
-use myctx_test_support::fixtures::{NewFile, TestServer, json_arr, json_str, protect};
+use myctx_test_support::fixtures::{NewFile, TestServer, json_arr, json_str, protect, shown};
 use myctx_types::{FILE_EXTRACTOR_VERSION, RecordKind, RecordUuid, UserId};
 use serde_json::{Value, json};
 use sqlx::Executor;
@@ -279,9 +279,10 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
         ..Seed::new(RecordKind::File, &env.alice_space, "old pass.pdf", "")
     };
     let old = add(env, env.alice_id, old).await?;
-    let archive = json!({ "expected_revision": 1 });
-    let path = format!("/api/content/records/{old}/archive");
-    alice.post_json(&path, archive, StatusCode::OK).await?;
+    let archive = shown([(old, 1)], json!({}));
+    alice
+        .post_json("/api/content/records/archive", archive, StatusCode::OK)
+        .await?;
     let args = json!({ "expiring_within_days": 30, "include_archived": true });
     let found = env.tool_ok(&jwt, "search_records", args).await?;
     assert_eq!(kinds(&found, "records")?, (5, 4), "{found}");
@@ -856,16 +857,16 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
         };
         assert_eq!(found().await?, [true; 3], "{title}");
 
-        let change = json!({ "expected_revision": 1 });
+        let change = shown([(id, 1)], json!({}));
         alice
-            .post_json(&format!("{record}/archive"), change, StatusCode::OK)
+            .post_json("/api/content/records/archive", change, StatusCode::OK)
             .await?;
         assert_eq!(found().await?, [false; 3], "{title}");
         alice.get_status(&record, StatusCode::NOT_FOUND).await?;
-        let shown = alice
+        let page = alice
             .get_json(&format!("{record}?include_archived=true"))
             .await?;
-        assert!(shown["archived_at"].is_string(), "{shown}");
+        assert!(page["archived_at"].is_string(), "{page}");
         // Whoever has the ID can still open it.
         let open = json!({ "id": id });
         assert!(env.tool_ok(&jwt, get, open.clone()).await?["archived_at"].is_string());
@@ -887,9 +888,9 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
         bob.get_status(&format!("{record}?include_archived=true"), expected)
             .await?;
 
-        let change = json!({ "expected_revision": shown["revision"] });
+        let change = shown([(id, page["revision"].clone())], json!({}));
         alice
-            .post_json(&format!("{record}/delete"), change, StatusCode::OK)
+            .post_json("/api/content/records/delete", change, StatusCode::OK)
             .await?;
         assert_eq!(found().await?, [false; 3], "{title}");
         env.tool_err(&jwt, get, open, "NOT_FOUND").await?;

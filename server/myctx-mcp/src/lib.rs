@@ -323,7 +323,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_record",
-        description = "Archive, restore, move a document or file across spaces (`move_space`), go back to an earlier `version`, or change if it is sensitive. Attached files follow only if `file_ids` names them. Only the person can delete. For something sensitive the person may first have to allow it (`approval_url`).",
+        description = "Archive, restore, move a document or file across spaces (`move_space`), go back to an earlier `version`, or change if it is sensitive. Attached files are records of their own: name them in `ids` to change them too. Only the person can delete. For something sensitive the person may first have to allow it (`approval_url`).",
         annotations(
             title = "Manage Record",
             read_only_hint = false,

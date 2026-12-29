@@ -25,8 +25,6 @@ pub enum UnshareWith {
 /// A change to sensitive records that an assistant may only ask for. The server makes it after the person allows it.
 /// PostgreSQL keeps it as JSON until then. Nothing here deletes, and nothing holds the text of a record. Changes to
 /// assistants and reading the logs are asked for in the same way.
-///
-/// If `ids` can name attached files, their document is the first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AssistantAction {

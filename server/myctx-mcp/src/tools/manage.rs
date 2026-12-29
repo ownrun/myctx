@@ -1,72 +1,43 @@
 //! `manage_record`: archive, restore, move and mark documents and files as sensitive, and bring back earlier versions.
-use myctx_caller::{AuthUser, Caller, ServiceError};
-use myctx_store::MemberOrder;
-use myctx_store::circles::{self as circles_domain, MoveDocumentSpaceParams};
-use myctx_store::documents::archive::{bulk_archive_documents, set_document_archived};
+use myctx_caller::{AuthUser, ServiceError};
+use myctx_store::circles::{MoveRecordsParams, move_records};
+use myctx_store::documents::archive::archive_records;
 use myctx_store::files::restore_version;
-use myctx_store::sharing::own_attached;
-use myctx_store::{mark_many_sensitive, set_sensitive_and_list_files};
-use myctx_types::{AssistantAction, AuditReason, AuthScope, RecordUuid, SpaceName};
+use myctx_store::set_sensitive;
+use myctx_store::sharing::{RecordChange, RecordsToChange};
+use myctx_types::{AssistantAction, AuditReason, AuthScope, SpaceName};
 use rmcp::model::CallToolResult;
 
 use super::sharing::SENSITIVE_IS_REFUSED;
 use super::{
-    RELOAD, ToolDeps, invalid_input, json_success, or_ask, reject_if, require_field, require_scopes,
+    ToolDeps, invalid_input, json_success, or_ask, reject_if, require_field, require_scopes,
 };
 use crate::schema::manage::{
-    ArchiveRecordOutput, BulkArchiveOutput, ManageRecordAction, ManageRecordInput,
-    MarkManySensitiveOutput, MarkSensitiveOutput, MoveRecordSpaceOutput, RestoreVersionOutput,
+    ChangedRecordOutput, ChangedRecordsOutput, ManageRecordAction, ManageRecordInput,
+    RestoreVersionOutput,
 };
 use crate::schema::sharing::AttachedFilesOutput;
 use crate::schema::{parse_ids, parse_uuid};
 
-/// The revisions of attached files that should change with their document. The store checks them again, so nothing
-/// that somebody changes in between gets lost.
-async fn attached_revisions(
-    deps: &ToolDeps,
-    caller: &Caller,
-    document: RecordUuid,
-    ids: Vec<RecordUuid>,
-) -> Result<Vec<(RecordUuid, i32)>, ServiceError> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let attached = own_attached(&deps.pools, caller, document).await?;
-    ids.into_iter()
-        .map(|id| {
-            attached
-                .iter()
-                .find(|file| file.record.id == id)
-                .map(|file| (id, file.revision))
-                .ok_or_else(|| {
-                    invalid_input(
-                        "`file_ids` can only name files on the document `id` that the person owns.",
-                    )
-                })
-        })
-        .collect()
-}
-
-/// What to ask the person for if the record is sensitive. Input that is not valid is refused before that.
+/// What to ask the person for if a record is sensitive. Input that is not valid is refused before that.
 fn to_ask(input: &ManageRecordInput) -> Option<AssistantAction> {
-    let ids: Vec<RecordUuid> = input
-        .id
-        .iter()
-        .chain(input.file_ids.iter().flatten())
-        .map(|id| parse_uuid(id, "id").ok())
-        .collect::<Option<_>>()?;
+    if input.action == ManageRecordAction::RestoreVersion {
+        return Some(AssistantAction::RestoreVersion {
+            ids: [parse_uuid(input.id.as_deref()?, "id").ok()?],
+            version: input.version?,
+        });
+    }
+    let ids = parse_ids(input.ids.as_deref()?).ok()?;
     match input.action {
         ManageRecordAction::Restore => Some(AssistantAction::Restore { ids }),
-        ManageRecordAction::RestoreVersion => Some(AssistantAction::RestoreVersion {
-            ids: ids.try_into().ok()?,
-            version: input.version?,
-        }),
         ManageRecordAction::MoveSpace => Some(AssistantAction::Move {
             ids,
             space: SpaceName::try_new(input.target_space.as_deref()?).ok()?,
         }),
         ManageRecordAction::MarkOrdinary => Some(AssistantAction::MarkOrdinary { ids }),
-        ManageRecordAction::Archive | ManageRecordAction::MarkSensitive => None,
+        ManageRecordAction::RestoreVersion
+        | ManageRecordAction::Archive
+        | ManageRecordAction::MarkSensitive => None,
     }
 }
 
@@ -91,76 +62,45 @@ async fn change_record(
 ) -> Result<CallToolResult, ServiceError> {
     let moving = input.action == ManageRecordAction::MoveSpace;
     // The change itself asks for the right of the kind. Without the one for documents, only files are left.
-    let [read, write] = if auth.caller.scopes().has(AuthScope::VaultWrite)
-        && !auth.caller.scopes().has(AuthScope::ContextWrite)
-    {
-        [AuthScope::VaultRead, AuthScope::VaultWrite]
-    } else {
-        [AuthScope::ContextRead, AuthScope::ContextWrite]
+    let has = |scope| auth.caller.scopes().has(scope);
+    let only_files = !has(AuthScope::ContextWrite)
+        && (has(AuthScope::VaultWrite)
+            || has(AuthScope::VaultRead) && !has(AuthScope::ContextRead));
+    // `sharing:write` does not work without `context:read`.
+    let scopes: &[AuthScope] = match (only_files, moving) {
+        (true, true) => &[
+            AuthScope::ContextRead,
+            AuthScope::VaultRead,
+            AuthScope::VaultWrite,
+            AuthScope::SharingWrite,
+        ],
+        (true, false) => &[AuthScope::VaultRead, AuthScope::VaultWrite],
+        (false, true) => &[
+            AuthScope::ContextRead,
+            AuthScope::ContextWrite,
+            AuthScope::SharingWrite,
+        ],
+        (false, false) => &[AuthScope::ContextRead, AuthScope::ContextWrite],
     };
-    let scopes = [read, write, AuthScope::SharingWrite];
-    require_scopes(auth, if moving { &scopes } else { &scopes[..2] })?;
+    require_scopes(auth, scopes)?;
     reject_if(
         !moving && input.target_space.is_some(),
         "`target_space` is only valid for `action: \"move_space\"`.",
-    )?;
-    let restoring_version = input.action == ManageRecordAction::RestoreVersion;
-    reject_if(
-        restoring_version != input.version.is_some(),
-        "`version` belongs to `action: \"restore_version\"`. `get_record` with `include_versions` lists them.",
     )?;
     let caller = auth
         .caller
         .with_reason(AuditReason::try_new(&input.reason)?.into_inner());
 
-    if let Some(ids) = input.ids {
-        let marking = input.action == ManageRecordAction::MarkSensitive;
-        reject_if(
-            !(marking || input.action == ManageRecordAction::Archive)
-                || input.id.is_some()
-                || input.file_ids.is_some()
-                || input.expected_revision.is_some(),
-            "`ids` is only valid for `archive` and `mark_sensitive`, without `id`, `file_ids` and `expected_revision`.",
-        )?;
-        let requested_ids = parse_ids(&ids)?;
-        if marking {
-            let (marked_ids, already_sensitive_ids) =
-                mark_many_sensitive(&deps.pools, &caller, requested_ids).await?;
-            return json_success(&MarkManySensitiveOutput {
-                sensitive: true,
-                marked_ids,
-                already_sensitive_ids,
-            });
-        }
-        let res = bulk_archive_documents(&deps.pools, &caller, requested_ids, true).await?;
-        return json_success(&BulkArchiveOutput {
-            outcome: "bulk_archived",
-            archived_ids: res.archived_ids,
-            already_archived_ids: res.already_archived_ids,
-            // One answer for all, because it must not tell which of them exist.
-            skipped_reason: (!res.skipped_ids.is_empty()).then_some(
-                "Not found, not owned by the person, or not yours to change. Archive one by `id` to see why.",
-            ),
-            skipped_ids: res.skipped_ids,
-        });
-    }
-
-    let id: RecordUuid = parse_uuid(
-        &require_field(input.id, "`id` or `ids` is required.")?,
-        "id",
-    )?;
-    let expected_revision = require_field(
-        input.expected_revision,
-        "`expected_revision` is required with `id`.",
-    )?;
-    if expected_revision < 1 {
-        return Err(invalid_input("`expected_revision` must be >= 1."));
-    }
-    if let Some(version) = input.version {
-        reject_if(
-            input.file_ids.is_some(),
-            "`file_ids` is not valid for `action: \"restore_version\"`.",
-        )?;
+    if input.action == ManageRecordAction::RestoreVersion {
+        let (None, Some(id), Some(expected_revision), Some(version)) =
+            (input.ids, input.id, input.expected_revision, input.version)
+        else {
+            return Err(invalid_input(
+                "`restore_version` needs `id`, `expected_revision` and `version`. `get_record` with `include_versions` lists the versions.",
+            ));
+        };
+        reject_if(expected_revision < 1, "`expected_revision` must be >= 1.")?;
+        let id = parse_uuid(&id, "id")?;
         let revision =
             restore_version(&deps.pools, &caller, id, expected_revision, version).await?;
         return json_success(&RestoreVersionOutput {
@@ -169,84 +109,66 @@ async fn change_record(
             changed: revision != expected_revision,
         });
     }
-    let files = input
-        .file_ids
-        .map(|ids| parse_ids(&ids))
-        .transpose()?
-        .unwrap_or_default();
-    let also = attached_revisions(deps, &caller, id, files).await?;
 
-    if moving {
-        let target_space = require_field(
-            input.target_space,
-            "`target_space` is required for `action: \"move_space\"`.",
-        )?;
-        let moved = circles_domain::move_document_space(
-            &deps.pools,
-            &caller,
-            MoveDocumentSpaceParams {
-                document_id: id,
-                also,
+    reject_if(
+        input.id.is_some() || input.expected_revision.is_some() || input.version.is_some(),
+        "`id`, `expected_revision` and `version` are only valid for `restore_version`. Name the records in `ids`.",
+    )?;
+    let ids = require_field(input.ids, "`ids` is required.")?;
+    // The assistant names no revision, because these actions change no content.
+    let records: RecordsToChange = parse_ids(&ids)?.into_iter().map(|id| (id, None)).collect();
+    let output = match input.action {
+        ManageRecordAction::MoveSpace => {
+            let target_space = require_field(
+                input.target_space,
+                "`target_space` is required for `action: \"move_space\"`.",
+            )?;
+            let params = MoveRecordsParams {
+                records,
                 target_space: SpaceName::try_new(&target_space)?,
-                expected_revision: Some(expected_revision),
                 confirm_share_sensitive: SENSITIVE_IS_REFUSED,
                 skip_confirm_space: None,
-                include_acl: false,
-                member_order: MemberOrder::UsernameAsc,
-            },
-        )
-        .await
-        .map_err(|e| e.into_app_error(RELOAD))?;
-        return json_success(&MoveRecordSpaceOutput {
-            id: moved.document_id,
-            title: moved.title,
-            from_space: moved.from_space.into_inner(),
-            to_space: moved.to_space.into_inner(),
-            revision: moved.revision,
-            changed: moved.changed,
-            sensitive: moved.sensitive,
-            updated_at: moved.updated_at,
-            files_not_shared: AttachedFilesOutput::new(moved.files_not_shared),
-        });
-    }
+            };
+            let moved = move_records(&deps.pools, &caller, params).await?;
+            ChangedRecordsOutput {
+                records: changed(moved.records),
+                files_not_shared: AttachedFilesOutput::new(moved.files_left_out),
+                ..Default::default()
+            }
+        }
+        ManageRecordAction::MarkSensitive | ManageRecordAction::MarkOrdinary => {
+            let sensitive = input.action == ManageRecordAction::MarkSensitive;
+            let marked = set_sensitive(&deps.pools, &caller, &records, sensitive).await?;
+            ChangedRecordsOutput {
+                records: changed(marked.records),
+                files_not_sensitive: AttachedFilesOutput::new(marked.files_left_out),
+                ..Default::default()
+            }
+        }
+        action => {
+            let archive = action == ManageRecordAction::Archive;
+            let done = archive_records(&deps.pools, &caller, records, archive).await?;
+            let left = AttachedFilesOutput::new(done.files_left_out);
+            let (files_not_archived, files_archived) =
+                if archive { (left, None) } else { (None, left) };
+            ChangedRecordsOutput {
+                records: changed(done.records),
+                files_not_archived,
+                files_archived,
+                ..Default::default()
+            }
+        }
+    };
+    json_success(&output)
+}
 
-    let sensitive = input.action == ManageRecordAction::MarkSensitive;
-    if sensitive || input.action == ManageRecordAction::MarkOrdinary {
-        let (revision, attached) = set_sensitive_and_list_files(
-            &deps.pools,
-            &caller,
-            id,
-            expected_revision,
-            sensitive,
-            &also,
-        )
-        .await?;
-        return json_success(&MarkSensitiveOutput {
-            id,
-            revision,
-            sensitive,
-            files_not_sensitive: AttachedFilesOutput::new(
-                attached
-                    .into_iter()
-                    .filter(|file| sensitive && !file.record.sensitive)
-                    .collect(),
-            ),
-        });
-    }
-
-    let archive = input.action == ManageRecordAction::Archive;
-    let res = set_document_archived(&deps.pools, &caller, id, expected_revision, archive, also)
-        .await
-        .map_err(|e| e.into_app_error(RELOAD))?;
-    json_success(&ArchiveRecordOutput {
-        id: res.id,
-        space: res.space.into_inner(),
-        title: res.title,
-        revision: res.revision,
-        archived: archive,
-        changed: res.changed,
-        archived_at: res.archived_at,
-        files_archived: AttachedFilesOutput::new(res.files_archived),
-        files_not_archived: AttachedFilesOutput::new(res.files_not_archived),
-    })
+fn changed(records: Vec<RecordChange>) -> Vec<ChangedRecordOutput> {
+    records
+        .into_iter()
+        .map(|record| ChangedRecordOutput {
+            id: record.id,
+            revision: record.revision,
+            changed: record.changed,
+        })
+        .collect()
 }

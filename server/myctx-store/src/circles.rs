@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
@@ -9,11 +9,13 @@ use myctx_types::{AclRole, CircleAccess, CircleName, RecordUuid, SpaceName, User
 use serde_json::{Value, json};
 use sqlx::Row;
 
-use crate::sharing::{FileToShare, check_assistant, files_by_share, with_attached};
+use crate::sharing::{
+    ChangedRecords, FileToShare, OwnedRecord, RecordChange, RecordsToChange, check_assistant,
+    check_assistant_all, check_seen, files_by_share, lock_approvals, lock_owned,
+};
 use crate::{
-    DocumentCircleRow, DocumentMemberRow, MemberOrder, VersionConflictDetails,
-    VersionedMutationError, check_access_each, check_access_once, check_revision, is_sensitive,
-    load_document_acl_rows, resolve_enabled_user_id,
+    DocumentCircleRow, DocumentMemberRow, MemberOrder, check_access_each, check_access_once,
+    is_sensitive, load_document_acl_rows, resolve_enabled_user_id,
 };
 
 #[derive(Debug, Clone)]
@@ -128,35 +130,12 @@ pub struct LinkDocumentCircleParams {
 }
 
 #[derive(Debug, Clone)]
-pub struct MoveDocumentSpaceParams {
-    pub document_id: RecordUuid,
-    /// Attached files that move with the document, and their revisions.
-    pub also: Vec<(RecordUuid, i32)>,
+pub struct MoveRecordsParams {
+    pub records: RecordsToChange,
     pub target_space: SpaceName,
-    pub expected_revision: Option<i32>,
     pub confirm_share_sensitive: bool,
     /// When set (Console), moving to this personal space bypasses the confirmation for sensitive records.
     pub skip_confirm_space: Option<SpaceName>,
-    /// When true (Console), reload full document ACL after move.
-    pub include_acl: bool,
-    pub member_order: MemberOrder,
-}
-
-#[derive(Debug, Clone)]
-pub struct MoveDocumentSpaceResult {
-    pub document_id: RecordUuid,
-    pub title: String,
-    pub from_space: SpaceName,
-    pub to_space: SpaceName,
-    pub revision: i32,
-    pub changed: bool,
-    pub sensitive: bool,
-    pub updated_at: Timestamp,
-    pub my_access: Option<AclRole>,
-    pub members: Vec<DocumentMemberRow>,
-    pub circles: Vec<DocumentCircleRow>,
-    /// Attached files that the caller could share, and the new circle cannot see.
-    pub files_not_shared: Vec<FileToShare>,
 }
 
 #[derive(Clone, Copy)]
@@ -1273,7 +1252,7 @@ pub async fn set_document_member_role(
         .await
 }
 
-/// Returns whether the record is sensitive.
+/// Returns whether the record is sensitive. The caller has called [`lock_approvals`].
 pub(crate) async fn remove_member(
     tx: &mut UserTx,
     document_id: RecordUuid,
@@ -1330,6 +1309,7 @@ pub async fn remove_document_member(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
+                lock_approvals(tx, &[document_id], None).await?;
                 let sensitive = remove_member(tx, document_id, &member).await?;
                 let files_still_shared =
                     files_by_share(tx, document_id, Some(&member), None, true).await?;
@@ -1544,7 +1524,7 @@ pub async fn set_document_circle_access(
         .await
 }
 
-/// Returns whether the record is sensitive.
+/// Returns whether the record is sensitive. The caller has called [`lock_approvals`].
 pub(crate) async fn unlink_circle(
     tx: &mut UserTx,
     document_id: RecordUuid,
@@ -1610,6 +1590,7 @@ pub async fn unlink_document_circle(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
+                lock_approvals(tx, &[document_id], Some(&circle)).await?;
                 let sensitive = unlink_circle(tx, document_id, &circle).await?;
                 let files_still_shared =
                     files_by_share(tx, document_id, None, Some(&circle), true).await?;
@@ -1624,247 +1605,139 @@ pub async fn unlink_document_circle(
 }
 
 // ============================================================================
-// Move Document Space
+// Move Records
 // ============================================================================
 
-async fn move_record(
-    tx: &mut UserTx,
-    params: &MoveDocumentSpaceParams,
-    document_id: RecordUuid,
-    expected_revision: Option<i32>,
-) -> Result<MoveDocumentSpaceResult, ServiceError> {
-    // Plain SELECT first so read-only / non-owner members get 403 instead of 404,
-    // and no-op moves (`target_space == current_space`) skip acquiring any locks.
-    let preflight = sqlx::query(
-        "SELECT space, title, revision, archived_at, updated_at,
-                context.person_name(updated_by) AS updated_by,
-                context.my_record_access(id) AS my_access
-         FROM context.records WHERE id = $1::uuid",
-    )
-    .bind(document_id.as_uuid())
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(from_sqlx)?
-    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Document not found."))?;
-
-    if preflight.get::<i16, _>("my_access") < 3 {
-        return Err(ServiceError::tool(
-            ErrorCode::OwnerAccessRequired,
-            "Only a document owner can move a document to another space.",
-        ));
-    }
-    if preflight.opt_timestamp("archived_at").is_some() {
-        return Err(ServiceError::tool(
-            ErrorCode::DocumentArchived,
-            "Archived documents cannot be moved; restore the document first.",
-        ));
-    }
-    let mut from_space: SpaceName = preflight.validated("space")?;
-    let mut title: String = preflight.get("title");
-    let mut current_revision: i32 = preflight.get("revision");
-    let mut current_updated_at: Timestamp = preflight.timestamp("updated_at");
-    let mut updated_by: String = preflight.get("updated_by");
-
-    let mut is_move = from_space != params.target_space;
-    if is_move {
-        check_assistant(tx, document_id, true).await?;
-        if let Some(expected) = expected_revision
-            && current_revision != expected
-        {
-            return Err(VersionConflictDetails {
-                expected_revision: expected,
-                current_revision,
-                updated_by,
-                updated_at: current_updated_at,
-            }
-            .into_app_error(None));
-        }
-
-        // Canonical lock order: lock target circle FOR SHARE before locking document FOR UPDATE.
-        let _ = sqlx::query("SELECT 1 FROM context.circles WHERE name = $1 FOR SHARE")
-            .bind(params.target_space.as_str())
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(from_sqlx)?;
-
-        let row = sqlx::query(
-            "SELECT space, title, revision, archived_at, updated_at,
-                    context.person_name(updated_by) AS updated_by
-             FROM context.records WHERE id = $1::uuid FOR UPDATE",
-        )
-        .bind(document_id.as_uuid())
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(from_sqlx)?
-        .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Document not found."))?;
-
-        if row.opt_timestamp("archived_at").is_some() {
-            return Err(ServiceError::tool(
-                ErrorCode::DocumentArchived,
-                "Archived documents cannot be moved; restore the document first.",
-            ));
-        }
-
-        from_space = row.validated("space")?;
-        title = row.get("title");
-        current_revision = row.get("revision");
-        current_updated_at = row.timestamp("updated_at");
-        updated_by = row.get("updated_by");
-
-        if let Some(expected) = expected_revision
-            && current_revision != expected
-        {
-            return Err(VersionConflictDetails {
-                expected_revision: expected,
-                current_revision,
-                updated_by,
-                updated_at: current_updated_at,
-            }
-            .into_app_error(None));
-        }
-
-        is_move = from_space != params.target_space;
-    }
-
-    let sensitive = is_sensitive(tx, document_id).await?;
-
-    let (to_space, title, revision, updated_at) = if is_move {
-        let skip_confirm = params
-            .skip_confirm_space
-            .as_ref()
-            .is_some_and(|sp| sp == &params.target_space);
-        if sensitive && !skip_confirm && !params.confirm_share_sensitive {
-            // Plain SELECT (not FOR SHARE) so write-only circle members still see active circles via rls_circles_select.
-            let target_is_active_circle: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM context.circles WHERE name = $1 AND archived_at IS NULL)",
-                )
-                .bind(params.target_space.as_str())
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(from_sqlx)?;
-            let msg = if target_is_active_circle {
-                format!(
-                    "It is sensitive. Moving it from `{from_space}` to circle `{}` lets the members of `{}` read it. Confirm with the user and retry with `confirm_share_sensitive: true`.",
-                    params.target_space, params.target_space
-                )
-            } else {
-                format!(
-                    "It is sensitive. Moving it from `{from_space}` to `{}` changes who can read it. Confirm with the user and retry with `confirm_share_sensitive: true`.",
-                    params.target_space
-                )
-            };
-            return Err(sensitive_confirm_err(
-                msg,
-                json!({
-                    "id": document_id,
-                    "document_id": document_id,
-                    "from_space": from_space,
-                    "to_space": params.target_space,
-                    "space": params.target_space,
-                    "sensitive": true,
-                }),
-            ));
-        }
-
-        let moved = sqlx::query(
-            "UPDATE context.records SET space = $2
-                 WHERE id = $1::uuid
-                   AND ($3::integer IS NULL OR revision = $3::integer)
-                   AND archived_at IS NULL
-                 RETURNING space, title, revision, updated_at",
-        )
-        .bind(document_id.as_uuid())
-        .bind(params.target_space.as_str())
-        .bind(expected_revision)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
-
-        (
-            moved.validated("space")?,
-            moved.get("title"),
-            moved.get("revision"),
-            moved.timestamp("updated_at"),
-        )
-    } else {
-        (
-            from_space.clone(),
-            title,
-            current_revision,
-            current_updated_at,
-        )
-    };
-
-    Ok(MoveDocumentSpaceResult {
-        document_id,
-        title,
-        from_space,
-        to_space,
-        revision,
-        changed: is_move,
-        sensitive,
-        updated_at,
-        my_access: None,
-        members: Vec::new(),
-        circles: Vec::new(),
-        files_not_shared: Vec::new(),
-    })
-}
-
-pub(crate) async fn move_records(
-    tx: &mut UserTx,
-    params: &MoveDocumentSpaceParams,
-) -> Result<MoveDocumentSpaceResult, ServiceError> {
-    let id = params.document_id;
-    let records = with_attached(tx, id, params.expected_revision, &params.also).await?;
-    // The first move locks the circle before the records.
-    let (mut moved, mut changed) = (None, false);
-    for (record, revision) in records {
-        let result = move_record(tx, params, record, revision).await?;
-        changed |= result.changed;
-        if record == id {
-            moved = Some(result);
-        }
-    }
-    let mut moved =
-        moved.ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Document not found."))?;
-
-    if changed
-        && !moved.changed
-        && let Some(expected) = params.expected_revision
-    {
-        check_revision(tx, id, expected).await?;
-    }
-    moved.changed = changed;
-    if changed
-        && let Ok(circle) = CircleName::try_new(moved.to_space.as_str())
-        && document_circle_exists(tx, id, &circle).await?
-    {
-        moved.files_not_shared = files_by_share(tx, id, None, Some(&circle), false).await?;
-    }
-    if params.include_acl {
-        let acl = finish_document_acl(tx, id, params.member_order, moved.sensitive).await?;
-        moved.my_access = acl.my_access;
-        moved.members = acl.members;
-        moved.circles = acl.circles;
-    }
-    Ok(moved)
-}
-
-/// Move a document or file, and the attached files that the caller names, to another space.
-pub async fn move_document_space(
+/// Move records to another space, all or none, as an owner of each. The files that are left out are those on the
+/// records that the circle cannot see.
+pub async fn move_records(
     pools: &DbPools,
     caller: &Caller,
-    params: MoveDocumentSpaceParams,
-) -> Result<MoveDocumentSpaceResult, VersionedMutationError> {
+    params: MoveRecordsParams,
+) -> Result<ChangedRecords<FileToShare>, ServiceError> {
     let out = pools
         .with_write_tx(caller, move |tx| {
-            Box::pin(async move { move_records(tx, &params).await })
+            Box::pin(async move { move_records_in_tx(tx, &params).await })
         })
-        .await
-        .map_err(VersionedMutationError::from_tx_error)?;
-    if out.changed {
+        .await?;
+    if out.changed() {
         pools.wake_file_indexing();
     }
     Ok(out)
+}
+
+pub(crate) async fn move_records_in_tx(
+    tx: &mut UserTx,
+    params: &MoveRecordsParams,
+) -> Result<ChangedRecords<FileToShare>, ServiceError> {
+    let target = &params.target_space;
+    // The circle comes before the records in the order of the locks.
+    sqlx::query("SELECT context.lock_circle($1)")
+        .bind(target.as_str())
+        .execute(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    let owned = lock_owned(tx, &params.records).await?;
+    if owned.iter().any(|record| record.archived) {
+        return Err(ServiceError::tool(
+            ErrorCode::DocumentArchived,
+            "Archived records cannot be moved. Restore them first.",
+        ));
+    }
+    let moving: Vec<_> = owned
+        .iter()
+        .filter(|record| record.space != *target)
+        .map(|record| record.id)
+        .collect();
+    if !moving.is_empty() {
+        check_seen(&owned)?;
+    }
+    check_assistant_all(tx, &owned, true, |record| record.space != *target).await?;
+    // Moving ends the approvals of those who lose a record.
+    lock_approvals(tx, &moving, None).await?;
+    let confirmed =
+        params.confirm_share_sensitive || params.skip_confirm_space.as_ref() == Some(target);
+    let mut records = Vec::with_capacity(owned.len());
+    for record in owned {
+        let changed = record.space != *target;
+        let (id, mut revision) = (record.id, record.revision);
+        if changed {
+            if record.sensitive && !confirmed {
+                return Err(confirm_move(tx, &record, target).await?);
+            }
+            revision = sqlx::query_scalar(
+                "UPDATE context.records SET space = $2 WHERE id = $1 RETURNING revision",
+            )
+            .bind(id.as_uuid())
+            .bind(target.as_str())
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(from_sqlx)?;
+        }
+        records.push(RecordChange {
+            id,
+            revision,
+            changed,
+        });
+    }
+    let mut out = ChangedRecords {
+        records,
+        files_left_out: Vec::new(),
+    };
+    if let Ok(circle) = CircleName::try_new(target.as_str())
+        && out.changed()
+    {
+        out.files_left_out = files_not_in(tx, &params.records, &circle).await?;
+    }
+    Ok(out)
+}
+
+/// Files on the records that the circle does not see, each once.
+async fn files_not_in(
+    tx: &mut UserTx,
+    records: &RecordsToChange,
+    circle: &CircleName,
+) -> Result<Vec<FileToShare>, ServiceError> {
+    let mut files = BTreeMap::new();
+    for id in records.keys() {
+        if document_circle_exists(tx, *id, circle).await? {
+            let left = files_by_share(tx, *id, None, Some(circle), false).await?;
+            files.extend(left.into_iter().map(|found| (found.file.id, found)));
+        }
+    }
+    Ok(files.into_values().collect())
+}
+
+async fn confirm_move(
+    tx: &mut UserTx,
+    record: &OwnedRecord,
+    target: &SpaceName,
+) -> Result<ServiceError, ServiceError> {
+    let from = &record.space;
+    // Plain SELECT (not FOR SHARE) so write-only circle members still see active circles via rls_circles_select.
+    let target_is_active_circle: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM context.circles WHERE name = $1 AND archived_at IS NULL)",
+    )
+    .bind(target.as_str())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(from_sqlx)?;
+    let effect = if target_is_active_circle {
+        format!("to circle `{target}` lets the members of `{target}` read it")
+    } else {
+        format!("to `{target}` changes who can read it")
+    };
+    Ok(sensitive_confirm_err(
+        format!(
+            "It is sensitive. Moving it from `{from}` {effect}. Confirm with the user and retry with `confirm_share_sensitive: true`."
+        ),
+        json!({
+            "id": record.id,
+            "document_id": record.id,
+            "from_space": from,
+            "to_space": target,
+            "space": target,
+            "sensitive": true,
+        }),
+    ))
 }

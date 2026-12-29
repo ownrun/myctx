@@ -19,11 +19,11 @@ use sqlx::types::Json;
 
 use crate::agents::{self, AgentDirectoryEntry, AgentLimits};
 use crate::approvals::{self, Decided, approvals_in_tx};
-use crate::circles::{self, InviteCircleMemberParams, MoveDocumentSpaceParams};
-use crate::documents::archive::archive_records;
+use crate::circles::{self, InviteCircleMemberParams, MoveRecordsParams};
+use crate::documents::archive::archive_records_in_tx;
 use crate::files::restore_version_in_tx;
-use crate::sharing::{share, unshare};
-use crate::{MemberOrder, set_sensitive_in_tx};
+use crate::set_sensitive_in_tx;
+use crate::sharing::{RecordsToChange, lock_owned, share, unshare};
 
 /// The person has seen who gets access, so nothing asks again.
 const CONFIRMED: bool = true;
@@ -311,10 +311,11 @@ async fn make_ordinary(
     records: &[ChangedRecord],
     keys: &Keys,
 ) -> Result<(), ServiceError> {
-    let mut records = records.iter().map(|record| (record.id, record.revision));
-    let (id, revision) = records.next().ok_or_else(no_record)?;
-    let also: Vec<_> = records.collect();
-    set_sensitive_in_tx(tx, id, revision, false, &also, keys).await?;
+    let records = records
+        .iter()
+        .map(|record| (record.id, Some(record.revision)))
+        .collect();
+    set_sensitive_in_tx(tx, &records, false, keys).await?;
     Ok(())
 }
 
@@ -941,38 +942,28 @@ async fn perform(
     action: &AssistantAction,
     before: &[State],
 ) -> Result<(), ServiceError> {
-    // The first record can bring attached files.
-    let mut records = before
+    let records: RecordsToChange = before
         .iter()
-        .map(|state| (state.record.id, state.record.revision));
-    let first = records.next();
-    let also: Vec<_> = records.collect();
-    let first = || first.ok_or_else(no_record);
+        .map(|state| (state.record.id, Some(state.record.revision)))
+        .collect();
     match action.clone() {
         AssistantAction::Move { space, .. } => {
-            let (document_id, revision) = first()?;
-            let params = MoveDocumentSpaceParams {
-                document_id,
-                also,
+            let params = MoveRecordsParams {
+                records,
                 target_space: space,
-                expected_revision: Some(revision),
                 confirm_share_sensitive: CONFIRMED,
                 skip_confirm_space: None,
-                include_acl: false,
-                member_order: MemberOrder::UsernameAsc,
             };
-            circles::move_records(tx, &params).await?;
+            circles::move_records_in_tx(tx, &params).await?;
         }
         AssistantAction::MarkOrdinary { .. } => {
-            let (id, revision) = first()?;
-            crate::records_to_mark(tx, id, revision, &also).await?;
+            lock_owned(tx, &records).await?;
         }
         AssistantAction::Restore { .. } => {
-            let (id, revision) = first()?;
-            archive_records(tx, id, revision, false, &also).await?;
+            archive_records_in_tx(tx, &records, false).await?;
         }
-        AssistantAction::RestoreVersion { version, .. } => {
-            let (id, revision) = first()?;
+        AssistantAction::RestoreVersion { ids: [id], version } => {
+            let revision = before.first().ok_or_else(no_record)?.record.revision;
             restore_version_in_tx(tx, id, revision, version).await?;
         }
         AssistantAction::Share { ids, with } => {

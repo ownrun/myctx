@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, api_error_with_code, empty_documents_response, file_list_entry,
-    signed_in_me_builder, uploaded_file, utc_ts,
+    DEFAULT_TIMESTAMP, api_error, api_error_with_code, changed, empty_documents_response,
+    file_list_entry, signed_in_me_builder, uploaded_file, utc_ts,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use super::document_access::{
-    CODES, DOC, POLICY, also, attached, files, insurance, open_document, serve_document,
+    CODES, DOC, POLICY, attached, files, insurance, open_document, serve_document, shown_with,
 };
 
 const VERSION_TEXTS: [&str; 3] = ["The first text.", "The second text.", "The current text."];
@@ -145,7 +145,7 @@ async fn deleting_a_document_names_what_else_would_be_lost() -> Result<()> {
     .await?;
     let deleted = page
         .record_json(
-            format!("**/api/content/records/{DOC}/delete"),
+            "**/api/content/records/delete",
             "POST",
             DeleteRecordResponse {
                 purge_at: utc_ts(2027, 2, 3, 0, 0, 0),
@@ -175,7 +175,10 @@ async fn deleting_a_document_names_what_else_would_be_lost() -> Result<()> {
         .wait_for()
         .await?;
     page.wait_for_url(|url| !url.as_str().contains(DOC)).await?;
-    assert_eq!(deleted.lock().await[0]["also"], also(CODES));
+    assert_eq!(
+        deleted.lock().await[0]["expected_revisions"],
+        shown_with(&doc, CODES)
+    );
     page.close().await
 }
 
@@ -192,14 +195,9 @@ async fn archiving_offers_the_files() -> Result<()> {
     .await?;
     let archived = page
         .record_json(
-            format!("**/api/content/records/{DOC}/archive"),
+            "**/api/content/records/archive",
             "POST",
-            ContentDocumentMutationResponse {
-                id: doc.id,
-                revision: doc.revision + 1,
-                archived_at: Some(DEFAULT_TIMESTAMP),
-                changed: true,
-            },
+            changed(doc.id, doc.revision + 1),
         )
         .await?;
     button(&page, "Archive document").click().await?;
@@ -210,7 +208,10 @@ async fn archiving_offers_the_files() -> Result<()> {
         .click()
         .await?;
     page.get_by_text("Document archived.").wait_for().await?;
-    assert_eq!(archived.lock().await[0]["also"], also(POLICY));
+    assert_eq!(
+        archived.lock().await[0]["expected_revisions"],
+        shown_with(&doc, POLICY)
+    );
     page.close().await
 }
 
@@ -592,7 +593,7 @@ async fn a_refused_change_loads_the_document_again() -> Result<()> {
     doc.revision += 1;
     doc.body = "Somebody else changed this.".to_string();
     serve_document(&page, &doc).await?;
-    page.route(format!("**/api/content/records/{DOC}/delete"), |_| async {
+    page.route("**/api/content/records/delete", |_| async {
         let message = "It was changed or removed in the meantime. Reload it and try again.";
         RouteAction::json_status(409, api_error_with_code(message, "version_conflict"))
     })

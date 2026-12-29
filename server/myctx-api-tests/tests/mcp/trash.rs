@@ -1,7 +1,7 @@
 //! The trash. Its owners reach it in the console. For everybody else, a deleted record never existed.
 use anyhow::Result;
 use http::{Method, StatusCode};
-use myctx_test_support::fixtures::{NewFile, TestServer, WebClient, json_arr, json_str};
+use myctx_test_support::fixtures::{NewFile, TestServer, WebClient, json_arr, json_str, shown};
 use myctx_types::{RecordKind, RecordUuid};
 use serde_json::{Value, json};
 
@@ -30,11 +30,6 @@ pub async fn add_scan(
     env.add_file(env.alice_id, file, filename.as_bytes()).await
 }
 
-/// An attached file that changes with its document, with the revision that the person saw.
-pub fn seen(file: RecordUuid, revision: impl Into<Value>) -> Value {
-    json!({ "id": file, "expected_revision": revision.into() })
-}
-
 async fn trash(web: &WebClient<'_>) -> Result<Vec<Value>> {
     Ok(json_arr(&web.get_json("/api/trash").await?, "entries")?.clone())
 }
@@ -49,7 +44,7 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
     for (number, (kind, title, tool)) in cases.into_iter().enumerate() {
         let id = add(env, kind, title).await?;
         let path = format!("/api/content/records/{id}");
-        let delete = format!("{path}/delete");
+        let delete = "/api/content/records/delete";
         let shared = json!({ "member": env.bob_role, "role": "write" });
         alice
             .post_status(&format!("{path}/members"), shared, StatusCode::CREATED)
@@ -58,10 +53,10 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
         env.tool_ok(&bob_jwt, tool, open.clone()).await?;
 
         // Only an owner, only in the console, and only the revision they saw.
-        let seen = json!({ "expected_revision": 1 });
+        let seen = shown([(id, 1)], json!({}));
         bob.expect_err(
             Method::POST,
-            &delete,
+            delete,
             Some(seen.clone()),
             StatusCode::FORBIDDEN,
             "owner_access_required",
@@ -69,18 +64,16 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
         .await?;
         let assistant = env
             .http
-            .post(env.url(&delete))
+            .post(env.url(delete))
             .bearer_auth(&alice_jwt)
             .json(&seen)
             .send()
             .await?;
         assert_eq!(assistant.status(), StatusCode::UNAUTHORIZED);
-        let old = json!({ "expected_revision": 7 });
-        alice
-            .post_status(&delete, old, StatusCode::CONFLICT)
-            .await?;
+        let old = shown([(id, 7)], json!({}));
+        alice.post_status(delete, old, StatusCode::CONFLICT).await?;
         assert_eq!(trash(&alice).await?.len(), 0);
-        let deleted = alice.post_json(&delete, seen, StatusCode::OK).await?;
+        let deleted = alice.post_json(delete, seen, StatusCode::OK).await?;
 
         alice.get_status(&path, StatusCode::NOT_FOUND).await?;
         bob.get_status(&path, StatusCode::NOT_FOUND).await?;
@@ -90,7 +83,7 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
             let found = env.tool_ok(jwt, "search_records", search).await?;
             assert!(!found.to_string().contains(&id.to_string()), "{found}");
             let args = json!({
-                "action": "restore", "id": id, "expected_revision": 2, "reason": "test"
+                "action": "restore", "ids": [id], "reason": "test"
             });
             env.tool_err(jwt, "manage_record", args, "NOT_FOUND")
                 .await?;
@@ -128,11 +121,7 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
         // After "delete now", it only waits for the purge, and the console counts it without its title.
         let revision = alice.get_json(&path).await?["revision"].clone();
         let again = alice
-            .post_json(
-                &delete,
-                json!({ "expected_revision": revision }),
-                StatusCode::OK,
-            )
+            .post_json(delete, shown([(id, revision)], json!({})), StatusCode::OK)
             .await?;
         // Somebody confirms "delete now" for the first deletion, which he saw before the restore.
         alice
@@ -159,22 +148,19 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
-pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
+/// Also a file that is on no document. All or none is tested with the other actions on several records.
+pub async fn several_at_once(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
     let document = add(env, RecordKind::Document, "House").await?;
     let plan = add_scan(env, "plan.txt", Some(document)).await?;
     let deed = add_scan(env, "deed.txt", Some(document)).await?;
-    let other = add_scan(env, "other.txt", None).await?;
+    let loose = add_scan(env, "loose.txt", None).await?;
     let path = |id: RecordUuid| format!("/api/content/records/{id}");
-    let delete = format!("{}/delete", path(document));
-    let with = |file: RecordUuid| json!({ "expected_revision": 1, "also": [seen(file, 1)] });
-
+    let three = shown([(loose, 1), (document, 1), (plan, 1)], json!({}));
     alice
-        .post_status(&delete, with(other), StatusCode::BAD_REQUEST)
+        .post_json("/api/content/records/delete", three, StatusCode::OK)
         .await?;
-    assert_eq!(trash(&alice).await?.len(), 0);
-    alice.post_json(&delete, with(plan), StatusCode::OK).await?;
-    assert_eq!(trash(&alice).await?.len(), 2);
+    assert_eq!(trash(&alice).await?.len(), 3);
     alice.get_status(&path(plan), StatusCode::NOT_FOUND).await?;
     // The other file stays, and does not tell where it was.
     let kept = alice.get_json(&path(deed)).await?;
@@ -271,9 +257,10 @@ pub async fn delete_now_with_another_owner(env: &TestServer) -> Result<()> {
     alice
         .post_status(&format!("{path}/members"), owner, StatusCode::CREATED)
         .await?;
-    let seen = json!({ "expected_revision": alice.get_json(&path).await?["revision"] });
+    let revision = alice.get_json(&path).await?["revision"].clone();
+    let seen = shown([(id, revision)], json!({}));
     let deleted = alice
-        .post_json(&format!("{path}/delete"), seen, StatusCode::OK)
+        .post_json("/api/content/records/delete", seen, StatusCode::OK)
         .await?;
     assert_eq!(trash(&alice).await?[0]["other_owners"], true);
     alice

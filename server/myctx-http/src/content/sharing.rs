@@ -179,7 +179,7 @@ fn one_of_two() -> ApiErr {
     bad_request("Name either `member` or `circle`.")
 }
 
-fn check_count(ids: &[RecordUuid]) -> Result<(), ApiErr> {
+pub(super) fn check_count(ids: &[RecordUuid]) -> Result<(), ApiErr> {
     if ids.is_empty() || ids.len() > MAX_BULK_ARCHIVE_IDS {
         return Err(bad_request(format!(
             "Name between 1 and {MAX_BULK_ARCHIVE_IDS} records."

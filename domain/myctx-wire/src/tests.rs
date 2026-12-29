@@ -14,8 +14,8 @@ use crate::agents::{
 };
 use crate::auth::{ConsoleFlashError, LinkIdentityPayload, MeResponse, UploadCapabilitiesView};
 use crate::circles::{
-    AclRole, CircleAccess, CreateCircleRequest, InviteCircleMemberRequest,
-    MoveDocumentSpaceRequest, SetCircleAccessRequest,
+    AclRole, CircleAccess, CreateCircleRequest, InviteCircleMemberRequest, MoveRecordsRequest,
+    SetCircleAccessRequest,
 };
 use crate::content::{
     AgentNameRequest, CreateDocumentLinkRequest, DocumentsQuery, FileStorageKind,
@@ -154,8 +154,8 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
             .is_err()
     );
 
-    let moved: MoveDocumentSpaceRequest = serde_json::from_value(serde_json::json!({
-        "space": "  Family ", "expected_revision": 1
+    let moved: MoveRecordsRequest = serde_json::from_value(serde_json::json!({
+        "ids": [Uuid::now_v7()], "space": "  Family "
     }))?;
     assert_eq!(moved.space, SpaceName::try_new("family")?);
 
@@ -1000,15 +1000,15 @@ fn auth_wire_views_validate_typed_oidc_and_display_fields() -> TestResult {
 #[test]
 fn entity_uuid_wire_fields_reject_nil_and_invalid_uuids() -> TestResult {
     use crate::auth::WebSessionView;
-    use crate::content::{ContentBulkArchiveRequest, MultipartInitResponse};
+    use crate::content::{ChangeRecordsRequest, MultipartInitResponse};
     use crate::sources::PaperlessTriageResponse;
 
     let nil = Uuid::nil();
     let valid = Uuid::now_v7();
 
-    // RecordUuid in bulk archive request
+    // RecordUuid in a list of records
     assert!(
-        serde_json::from_value::<ContentBulkArchiveRequest>(serde_json::json!({
+        serde_json::from_value::<ChangeRecordsRequest>(serde_json::json!({
             "ids": [nil]
         }))
         .is_err()

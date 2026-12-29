@@ -1,20 +1,21 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    ALICE_USER_UUID, api_error, api_error_with_code, body_page, content_file_view, document_detail,
-    empty_circles_response, empty_documents_response, empty_overview, empty_relations_response,
-    owner_member, signed_in_me, version_conflict,
+    ALICE_USER_UUID, api_error, api_error_with_code, body_page, changed, content_file_view,
+    document_detail, empty_circles_response, empty_documents_response, empty_overview,
+    empty_relations_response, owner_member, signed_in_me, version_conflict,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_types::RecordUuid;
 use myctx_wire::DocumentMemberView;
 use myctx_wire::circles::DocumentAclMutationResponse;
 use myctx_wire::content::{
-    ContentDocumentDetailResponse, ContentDocumentMutationRequest, ContentDocumentMutationResponse,
-    ContentFileTextResponse, UpdateContentDocumentRequest,
+    ChangeRecordsRequest, ContentDocumentDetailResponse, ContentFileTextResponse,
+    UpdateContentDocumentRequest,
 };
 use serde_json::json;
 use tokio::sync::{Mutex, Notify, watch};
@@ -245,8 +246,7 @@ async fn document_reader_owner_only_archive_confirms_with_reason() -> Result<()>
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let doc_id = RecordUuid::parse("01950000-0000-7000-8000-000000000921")?;
-    let archive_payloads: Arc<Mutex<Vec<ContentDocumentMutationRequest>>> =
-        Arc::new(Mutex::new(Vec::new()));
+    let archive_payloads: Arc<Mutex<Vec<ChangeRecordsRequest>>> = Arc::new(Mutex::new(Vec::new()));
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
@@ -260,38 +260,28 @@ async fn document_reader_owner_only_archive_confirms_with_reason() -> Result<()>
     .await?;
 
     let archive_payloads_route = Arc::clone(&archive_payloads);
-    page.route(
-        format!("**/api/content/records/{doc_id}/archive"),
-        move |req| {
-            let archive_payloads_route = Arc::clone(&archive_payloads_route);
-            async move {
-                if req.method != "POST" {
-                    return RouteAction::method_not_allowed(&req.method);
-                }
-                if !req.has_csrf("fixture") {
-                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
-                }
-                let payload = match req.post_data_as::<ContentDocumentMutationRequest>() {
-                    Ok(payload) => payload,
-                    Err(err) => {
-                        return RouteAction::json_status(
-                            400,
-                            api_error(format!("Invalid archive payload: {err}")),
-                        );
-                    }
-                };
-                archive_payloads_route.lock().await.push(payload);
-                RouteAction::json(ContentDocumentMutationResponse {
-                    id: doc_id,
-                    revision: 3,
-                    archived_at: Some(myctx_browser_tests::fixtures::utc_ts(
-                        2026, 12, 20, 11, 0, 0,
-                    )),
-                    changed: true,
-                })
+    page.route("**/api/content/records/archive", move |req| {
+        let archive_payloads_route = Arc::clone(&archive_payloads_route);
+        async move {
+            if req.method != "POST" {
+                return RouteAction::method_not_allowed(&req.method);
             }
-        },
-    )
+            if !req.has_csrf("fixture") {
+                return RouteAction::json_status(403, api_error("Missing CSRF token"));
+            }
+            let payload = match req.post_data_as::<ChangeRecordsRequest>() {
+                Ok(payload) => payload,
+                Err(err) => {
+                    return RouteAction::json_status(
+                        400,
+                        api_error(format!("Invalid archive payload: {err}")),
+                    );
+                }
+            };
+            archive_payloads_route.lock().await.push(payload);
+            RouteAction::json(changed(doc_id, 3))
+        }
+    })
     .await?;
 
     page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
@@ -319,9 +309,9 @@ async fn document_reader_owner_only_archive_confirms_with_reason() -> Result<()>
     let payloads_after = archive_payloads.lock().await.clone();
     assert_eq!(
         payloads_after,
-        vec![ContentDocumentMutationRequest {
-            expected_revision: 2,
-            also: Vec::new(),
+        vec![ChangeRecordsRequest {
+            ids: vec![doc_id],
+            expected_revisions: BTreeMap::from([(doc_id, 2)]),
             reason: Some(myctx_types::AuditReason::try_new("Replaced router")?),
         }]
     );

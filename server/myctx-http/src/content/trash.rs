@@ -4,7 +4,6 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use axum::handler::Handler as _;
 use myctx_caller::Caller;
 use myctx_oauth::WebSessionUser;
 use myctx_store::trash;
@@ -12,16 +11,15 @@ use myctx_types::AuditReason;
 use myctx_wire::OkResponse;
 use myctx_wire::endpoints;
 
+use super::document::reload_first;
 use super::dto::{
-    DeleteNowRequest, DeleteRecordRequest, DeleteRecordResponse, RestoreFromTrashRequest,
-    VersionMutationRequest, seen_by_caller, trash_view,
+    ChangeRecordsRequest, DeleteNowRequest, DeleteRecordResponse, RestoreFromTrashRequest,
+    VersionMutationRequest, trash_view,
 };
-use super::mutations::{parse_version, reason_or_default};
+use super::mutations::{parse_version, reason_or_default, records_to_change};
 use crate::ConsoleState;
 use crate::http::EndpointRouter as _;
-use crate::http::{
-    ApiResult, ConsoleRouter, many_ids, no_cache_json, parse_document_id, parse_json,
-};
+use crate::http::{ApiResult, ConsoleRouter, no_cache_json, parse_document_id, parse_json};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
@@ -29,7 +27,7 @@ pub fn router() -> ConsoleRouter {
         .on(endpoints::LIST_TRASH, get_trash)
         .on(endpoints::RESTORE_FROM_TRASH, restore)
         .on(endpoints::DELETE_NOW, delete_now)
-        .on(endpoints::DELETE_RECORD, delete_record.layer(many_ids()))
+        .on(endpoints::DELETE_RECORDS, delete_records)
         .on(endpoints::DELETE_VERSION, delete_version)
 }
 
@@ -64,26 +62,18 @@ async fn delete_now(
     Ok(no_cache_json(&OkResponse::OK))
 }
 
-async fn delete_record(
+async fn delete_records(
     State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<DeleteRecordRequest>, JsonRejection>,
+    payload: Result<Json<ChangeRecordsRequest>, JsonRejection>,
 ) -> ApiResult {
-    let id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
+    let records = records_to_change(&req.ids, req.expected_revisions, true)?;
     let days = state.options.trash_days;
     let caller = delete_caller(&session, req.reason);
-    let also = seen_by_caller(req.also);
-    let purge_at = trash::delete(
-        &state.pools,
-        &caller,
-        id,
-        req.expected_revision,
-        days,
-        &also,
-    )
-    .await?;
+    let purge_at = trash::delete(&state.pools, &caller, &records, days)
+        .await
+        .map_err(reload_first)?;
     Ok(no_cache_json(&DeleteRecordResponse { purge_at }))
 }
 

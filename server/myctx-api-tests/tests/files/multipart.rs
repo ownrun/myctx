@@ -22,11 +22,11 @@ use myctx_files::{
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
 use myctx_options::stores;
-use myctx_test_support::fixtures::with_fixture;
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets, mint_web_cookie,
     sha256_hex,
 };
+use myctx_test_support::fixtures::{shown, with_fixture};
 use myctx_types::{
     BlobPutResult, BlobRef, EffectiveScopes, LCB2_FULL_RECORD_BYTES, RecordPrefix, SealedValue,
     StoreName, TokenHash, VersionUuid, lcb2_ciphertext_len,
@@ -1970,14 +1970,14 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     let revision = &uploaded["revision"];
     let protected = env
         .http
-        .put(format!(
-            "{}/api/content/records/{id}/sensitive",
-            srv.base_url
-        ))
+        .put(format!("{}/api/content/records/sensitive", srv.base_url))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
-        .json(&json!({"expected_revision": revision, "sensitive": true}))
+        .json(&shown(
+            [(id, revision.clone())],
+            json!({ "sensitive": true }),
+        ))
         .send()
         .await?;
     assert_eq!(protected.status(), StatusCode::OK);

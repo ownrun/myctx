@@ -1,7 +1,9 @@
 //! Mail and Paperless documents become records, and their attachments become files in the same place.
 use anyhow::{Context, Result};
 use http::StatusCode;
-use myctx_test_support::fixtures::{TestServer, WebClient, count_disk_blobs, json_arr, json_str};
+use myctx_test_support::fixtures::{
+    TestServer, WebClient, count_disk_blobs, json_arr, json_str, shown,
+};
 use myctx_types::ApprovalTime;
 use serde_json::{Value, json};
 
@@ -47,9 +49,10 @@ fn same_place(file: &Value, document: &Value) {
 }
 
 async fn delete(web: &WebClient<'_>, record: &Value) -> Result<()> {
-    let path = format!("/api/content/records/{}/delete", json_str(record, "id")?);
-    let seen = json!({ "expected_revision": record["revision"] });
-    web.post_json(&path, seen, StatusCode::OK).await?;
+    let id = json_str(record, "id")?;
+    let seen = shown([(id, record["revision"].clone())], json!({}));
+    web.post_json("/api/content/records/delete", seen, StatusCode::OK)
+        .await?;
     Ok(())
 }
 
@@ -82,10 +85,12 @@ pub async fn sync_after_deleting(env: &TestServer) -> Result<()> {
     same_place(&file, &document);
     assert_eq!(sync().await?, (0, 0));
 
-    let path = format!("/api/content/records/{}", json_str(&document, "id")?);
-    let moved = json!({ "space": "family", "expected_revision": document["revision"] });
+    let moved = shown(
+        [(json_str(&document, "id")?, document["revision"].clone())],
+        json!({ "space": "family" }),
+    );
     alice
-        .put_json(&format!("{path}/space"), moved, StatusCode::OK)
+        .put_json("/api/content/records/space", moved, StatusCode::OK)
         .await?;
     assert_eq!(sync().await?, (0, 0));
     delete(&alice, &record(&alice, id).await?).await?;
@@ -118,11 +123,13 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     assert_eq!(first["outcome"], "created");
     assert_eq!(first["file_ids"], json!([]));
     let id = &first["document_id"];
-    let path = format!("/api/content/records/{}", json_str(&first, "document_id")?);
     alice
         .put_json(
-            &format!("{path}/space"),
-            json!({ "space": "family", "expected_revision": 1 }),
+            "/api/content/records/space",
+            shown(
+                [(json_str(&first, "document_id")?, 1)],
+                json!({ "space": "family" }),
+            ),
             StatusCode::OK,
         )
         .await?;
@@ -433,8 +440,7 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
 
     // The person can let the assistant move the records. Their originals stay closed.
     for (id, original) in [(thread, email(202)), (scan, lease.clone())] {
-        let revision = &record(&alice, &json!(id)).await?["revision"];
-        let into = json!({ "id": id, "action": "move_space", "target_space": "family", "expected_revision": revision, "reason": "test" });
+        let into = json!({ "ids": [id], "action": "move_space", "target_space": "family", "reason": "test" });
         let out =
             json!({ "id": id, "action": "unlink_circle", "circle": "family", "reason": "test" });
         for (tool, args, space) in [
@@ -478,8 +484,7 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
         .await?;
     assert!(refused.to_string().contains(file), "{refused}");
     // It moves the ordinary document without asking, and the file still protects the original.
-    let revision = &record(&alice, &json!(scan)).await?["revision"];
-    let into = json!({ "id": scan, "action": "move_space", "target_space": "family", "expected_revision": revision, "reason": "test" });
+    let into = json!({ "ids": [scan], "action": "move_space", "target_space": "family", "reason": "test" });
     env.tool_ok(&jwt, "manage_record", into).await?;
     env.tool_err(&jwt, preview, lease.clone(), "APPROVAL_REQUIRED")
         .await?;
@@ -536,13 +541,10 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
         }
     }
     // Nobody can approve what is archived.
-    let seen = json!({ "expected_revision": record(&alice, &json!(file)).await?["revision"] });
+    let revision = record(&alice, &json!(file)).await?["revision"].clone();
+    let seen = shown([(file, revision)], json!({}));
     alice
-        .post_json(
-            &format!("/api/content/records/{file}/archive"),
-            seen,
-            StatusCode::OK,
-        )
+        .post_json("/api/content/records/archive", seen, StatusCode::OK)
         .await?;
     env.tool_err(&jwt, preview, lease, "DOCUMENT_ARCHIVED")
         .await?;

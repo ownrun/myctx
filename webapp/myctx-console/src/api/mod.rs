@@ -25,25 +25,24 @@ use myctx_wire::auth::{
 use myctx_wire::circles::{
     AddDocumentMemberRequest, CircleEnvelope, CirclesListQuery, CirclesListResponse,
     CreateCircleRequest, DocumentAclMutationResponse, InviteCircleMemberRequest,
-    LinkDocumentCircleRequest, MoveDocumentSpaceRequest, MoveDocumentSpaceResponse,
-    OptionalReasonRequest, RemoveCircleMemberResponse, RestoreCircleRequest,
-    SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
+    LinkDocumentCircleRequest, MoveRecordsRequest, OptionalReasonRequest,
+    RemoveCircleMemberResponse, RestoreCircleRequest, SetCircleAccessRequest, SetRoleRequest,
+    UpdateCircleRequest,
 };
 use myctx_wire::content::{
-    AgentNameRequest, AttachedRecordView, ContentBulkArchiveRequest, ContentBulkArchiveResponse,
+    AgentNameRequest, AttachedRecordView, ChangeRecordsRequest, ChangedRecordsResponse,
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
-    ContentDocumentMutationRequest, ContentDocumentMutationResponse,
-    ContentDocumentRelationsResponse, ContentDocumentVersionsResponse, ContentDocumentsResponse,
-    ContentFileTextResponse, ContentOverviewResponse, ContentVersionDetailResponse,
-    CreateDocumentLinkRequest, DeleteDocumentLinkRequest, DeleteDocumentLinkResponse,
-    DeleteNowRequest, DeleteRecordRequest, DeleteRecordResponse, DocumentDetailQuery,
-    DocumentsQuery, FileDownloadQuery, FilesQuery, FilesResponse, MultipartInitRequest,
-    MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse, OverviewQuery,
-    PrefixesQuery, PrefixesResponse, RecordAgentView, RecordReadView, RestoreFromTrashRequest,
-    SetSensitiveRequest, ShareRecordsRequest, SharedRecordsQuery, SharedRecordsResponse,
-    TrashResponse, UnshareRecordsRequest, UnsharedFilesQuery, UnsharedFilesResponse,
-    UpdateContentDocumentRequest, UploadFileQuery, UploadedFileView, VersionDetailQuery,
-    VersionMutationRequest,
+    ContentDocumentMutationResponse, ContentDocumentRelationsResponse,
+    ContentDocumentVersionsResponse, ContentDocumentsResponse, ContentFileTextResponse,
+    ContentOverviewResponse, ContentVersionDetailResponse, CreateDocumentLinkRequest,
+    DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, DeleteNowRequest, DeleteRecordResponse,
+    DocumentDetailQuery, DocumentsQuery, FileDownloadQuery, FilesQuery, FilesResponse,
+    MultipartInitRequest, MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse,
+    OverviewQuery, PrefixesQuery, PrefixesResponse, RecordAgentView, RecordReadView,
+    RestoreFromTrashRequest, SetSensitiveRequest, ShareRecordsRequest, SharedRecordsQuery,
+    SharedRecordsResponse, TrashResponse, UnshareRecordsRequest, UnsharedFilesQuery,
+    UnsharedFilesResponse, UpdateContentDocumentRequest, UploadFileQuery, UploadedFileView,
+    VersionDetailQuery, VersionMutationRequest,
 };
 use myctx_wire::endpoint::EmptyJson;
 use myctx_wire::endpoints;
@@ -269,7 +268,7 @@ impl ConsoleApi {
         self.call(ApiRequest::get(endpoints::LIST_UNSHARED_FILES, id, query))
     }
 
-    /// What the person owns of a document and can change together with it.
+    /// The files on a document that the person owns.
     pub fn attached(&self, id: RecordUuid) -> ApiCall<Vec<AttachedRecordView>> {
         self.call(ApiRequest::get(endpoints::LIST_ATTACHED, id, &()))
     }
@@ -284,21 +283,13 @@ impl ConsoleApi {
         self.call(ApiRequest::get(endpoints::LIST_RECORD_AGENTS, id, &()))
     }
 
-    pub fn set_sensitive(
-        &self,
-        id: RecordUuid,
-        req: &SetSensitiveRequest,
-    ) -> ApiCall<ContentDocumentMutationResponse> {
-        self.call(ApiRequest::send(endpoints::SET_SENSITIVE, id, req))
+    pub fn set_sensitive(&self, req: &SetSensitiveRequest) -> ApiCall<ChangedRecordsResponse> {
+        self.call(ApiRequest::send(endpoints::SET_SENSITIVE, (), req))
     }
 
-    /// Move a record to the trash.
-    pub fn delete_record(
-        &self,
-        id: RecordUuid,
-        req: &DeleteRecordRequest,
-    ) -> ApiCall<DeleteRecordResponse> {
-        self.call(ApiRequest::send(endpoints::DELETE_RECORD, id, req))
+    /// Move records to the trash.
+    pub fn delete_records(&self, req: &ChangeRecordsRequest) -> ApiCall<DeleteRecordResponse> {
+        self.call(ApiRequest::send(endpoints::DELETE_RECORDS, (), req))
     }
 
     pub fn restore_version(
@@ -469,27 +460,12 @@ impl ConsoleApi {
         self.call(ApiRequest::send(endpoints::UPDATE_RECORD, id, req))
     }
 
-    pub fn archive_document(
-        &self,
-        id: RecordUuid,
-        req: &ContentDocumentMutationRequest,
-    ) -> ApiCall<ContentDocumentMutationResponse> {
-        self.call(ApiRequest::send(endpoints::ARCHIVE_RECORD, id, req))
-    }
-
-    pub fn restore_document(
-        &self,
-        id: RecordUuid,
-        req: &ContentDocumentMutationRequest,
-    ) -> ApiCall<ContentDocumentMutationResponse> {
-        self.call(ApiRequest::send(endpoints::RESTORE_RECORD, id, req))
-    }
-
-    pub fn bulk_archive_documents(
-        &self,
-        req: &ContentBulkArchiveRequest,
-    ) -> ApiCall<ContentBulkArchiveResponse> {
+    pub fn archive_records(&self, req: &ChangeRecordsRequest) -> ApiCall<ChangedRecordsResponse> {
         self.call(ApiRequest::send(endpoints::ARCHIVE_RECORDS, (), req))
+    }
+
+    pub fn restore_records(&self, req: &ChangeRecordsRequest) -> ApiCall<ChangedRecordsResponse> {
+        self.call(ApiRequest::send(endpoints::RESTORE_RECORDS, (), req))
     }
 
     pub fn document_versions(&self, id: RecordUuid) -> ApiCall<ContentDocumentVersionsResponse> {
@@ -579,12 +555,8 @@ impl ConsoleApi {
         self.call(ApiRequest::send(endpoints::UNLINK_RECORD, id, req))
     }
 
-    pub fn move_document_space(
-        &self,
-        id: RecordUuid,
-        req: &MoveDocumentSpaceRequest,
-    ) -> ApiCall<MoveDocumentSpaceResponse> {
-        self.call(ApiRequest::send(endpoints::MOVE_RECORD, id, req))
+    pub fn move_records(&self, req: &MoveRecordsRequest) -> ApiCall<ChangedRecordsResponse> {
+        self.call(ApiRequest::send(endpoints::MOVE_RECORDS, (), req))
     }
 
     pub fn add_document_member(

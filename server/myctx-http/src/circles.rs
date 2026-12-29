@@ -1,37 +1,40 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use axum::handler::Handler as _;
 use axum::http::StatusCode;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_oauth::WebSessionUser;
 use myctx_store::MemberOrder;
 use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
-    DocumentAclResult, LinkDocumentCircleParams, MoveDocumentSpaceParams,
+    DocumentAclResult, LinkDocumentCircleParams, MoveRecordsParams,
 };
 use myctx_store::sharing::FileToShare;
-use myctx_types::{AuditReason, CircleName, ShortDescription, SpaceName, Username};
+use myctx_types::{AuditReason, CircleName, RecordUuid, ShortDescription, SpaceName, Username};
 use myctx_wire::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleEnvelope, CircleMemberView, CircleView,
     CirclesListQuery, CirclesListResponse, CreateCircleRequest, DocumentAclMutationResponse,
-    InviteCircleMemberRequest, LinkDocumentCircleRequest, MoveDocumentSpaceRequest,
-    MoveDocumentSpaceResponse, OptionalReasonRequest, RemoveCircleMemberResponse,
-    RestoreCircleRequest, SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
+    InviteCircleMemberRequest, LinkDocumentCircleRequest, MoveRecordsRequest,
+    OptionalReasonRequest, RemoveCircleMemberResponse, RestoreCircleRequest,
+    SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
 };
-use myctx_wire::content::{AttachedRecordChange, RecordRef};
+use myctx_wire::content::RecordRef;
 use myctx_wire::endpoints;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::ConsoleState;
-use crate::content::{document_circle_view, document_member_view, record_ref, seen_by_caller};
+use crate::content::{
+    changed_records, document_circle_view, document_member_view, record_ref, records_to_change,
+    reload_first,
+};
 use crate::http::EndpointRouter as _;
 use crate::http::{ApiErr, ApiResult, ConsoleRouter, parse_document_id, parse_json, parse_query};
-use crate::http::{api_error, api_json, many_ids};
+use crate::http::{api_error, api_json};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
@@ -53,10 +56,7 @@ pub fn router() -> ConsoleRouter {
             endpoints::REMOVE_CIRCLE_MEMBER,
             delete_api_remove_circle_member,
         )
-        .on(
-            endpoints::MOVE_RECORD,
-            put_api_move_document_space.layer(many_ids()),
-        )
+        .on(endpoints::MOVE_RECORDS, put_api_move_records)
         .on(endpoints::ADD_RECORD_MEMBER, post_api_add_document_member)
         .on(
             endpoints::SET_RECORD_MEMBER_ROLE,
@@ -298,25 +298,25 @@ impl TryFrom<RawSetCircleAccessInput> for SetCircleAccessRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawMoveDocumentSpaceInput {
-    space: String,
-    expected_revision: i32,
+struct RawMoveRecordsInput {
+    ids: Vec<RecordUuid>,
     #[serde(default)]
-    also: Vec<AttachedRecordChange>,
+    expected_revisions: BTreeMap<RecordUuid, i32>,
+    space: String,
     #[serde(default)]
     confirm_share_sensitive: Option<bool>,
     #[serde(default)]
     reason: Option<String>,
 }
 
-impl TryFrom<RawMoveDocumentSpaceInput> for MoveDocumentSpaceRequest {
+impl TryFrom<RawMoveRecordsInput> for MoveRecordsRequest {
     type Error = ServiceError;
 
-    fn try_from(raw: RawMoveDocumentSpaceInput) -> Result<Self, Self::Error> {
+    fn try_from(raw: RawMoveRecordsInput) -> Result<Self, Self::Error> {
         Ok(Self {
+            ids: raw.ids,
+            expected_revisions: raw.expected_revisions,
             space: SpaceName::try_new(raw.space)?,
-            expected_revision: raw.expected_revision,
-            also: raw.also,
             confirm_share_sensitive: raw.confirm_share_sensitive,
             reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
@@ -801,58 +801,26 @@ async fn delete_api_unlink_document_circle(
     Ok(api_json(StatusCode::OK, &acl_mutation_response(acl)))
 }
 
-async fn put_api_move_document_space(
+async fn put_api_move_records(
     State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<RawMoveDocumentSpaceInput>, JsonRejection>,
+    payload: Result<Json<RawMoveRecordsInput>, JsonRejection>,
 ) -> ApiResult {
-    let document_id = parse_document_id(&raw_id)?;
-    let req = MoveDocumentSpaceRequest::try_from(parse_json(payload)?)?;
+    let req = MoveRecordsRequest::try_from(parse_json(payload)?)?;
     let personal_space = SpaceName::try_new(session.db_role.as_str())
         .map_err(|err| ServiceError::Internal(err.into()))?;
-    let reason = reason_or_default(req.reason, "Moved document space in web console");
+    let params = MoveRecordsParams {
+        records: records_to_change(&req.ids, req.expected_revisions, false)?,
+        target_space: req.space,
+        confirm_share_sensitive: req.confirm_share_sensitive.unwrap_or(false),
+        skip_confirm_space: Some(personal_space),
+    };
+    let reason = reason_or_default(req.reason, "Moved from web console");
     let caller = session.caller().with_reason(reason);
-
-    let moved = circles_domain::move_document_space(
-        &state.pools,
-        &caller,
-        MoveDocumentSpaceParams {
-            document_id,
-            also: seen_by_caller(req.also),
-            target_space: req.space,
-            expected_revision: Some(req.expected_revision),
-            confirm_share_sensitive: req.confirm_share_sensitive.unwrap_or(false),
-            skip_confirm_space: Some(personal_space),
-            include_acl: true,
-            member_order: MemberOrder::RoleThenUsername,
-        },
-    )
-    .await
-    .map_err(|e| e.into_app_error("Reload and try again."))?;
-
-    Ok(api_json(
-        StatusCode::OK,
-        &MoveDocumentSpaceResponse {
-            record_id: moved.document_id,
-            space: moved.to_space,
-            revision: moved.revision,
-            updated_at: moved.updated_at,
-            my_access: moved.my_access,
-            members: moved
-                .members
-                .into_iter()
-                .map(document_member_view)
-                .collect(),
-            circles: moved
-                .circles
-                .into_iter()
-                .map(document_circle_view)
-                .collect(),
-            sensitive: moved.sensitive,
-            files_not_shared: can_share(moved.files_not_shared),
-        },
-    ))
+    let moved = circles_domain::move_records(&state.pools, &caller, params)
+        .await
+        .map_err(reload_first)?;
+    Ok(changed_records(moved))
 }
 
 // ============================================================================
@@ -972,13 +940,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn move_document_space_validation_and_schema() -> anyhow::Result<()> {
-        let parsed = MoveDocumentSpaceRequest::try_from(serde_json::from_str::<
-            RawMoveDocumentSpaceInput,
-        >(
-            r#"{"space":"  Family-2026 ","expected_revision":1,"confirm_share_sensitive":true,"reason":"Promote to family"}"#,
-        )?)?;
+    async fn move_records_validation_and_schema() -> anyhow::Result<()> {
+        let id = RecordUuid::now_v7();
+        let parse = |mut body: serde_json::Value| {
+            body["ids"] = serde_json::json!([id]);
+            serde_json::from_value::<RawMoveRecordsInput>(body)
+        };
+        let parsed = MoveRecordsRequest::try_from(parse(serde_json::json!({
+            "space": "  Family-2026 ", "expected_revisions": { id.to_string(): 1 },
+            "confirm_share_sensitive": true, "reason": "Promote to family"
+        }))?)?;
         assert_eq!(parsed.space.as_str(), "family-2026");
+        assert_eq!(parsed.expected_revisions, BTreeMap::from([(id, 1)]));
         assert_eq!(parsed.confirm_share_sensitive, Some(true));
         assert_eq!(
             parsed.reason.as_ref().map(AuditReason::as_str),
@@ -986,22 +959,14 @@ mod tests {
         );
 
         let max_len =
-            MoveDocumentSpaceRequest::try_from(serde_json::from_str::<RawMoveDocumentSpaceInput>(
-                &format!(r#"{{"space":"{}","expected_revision":1}}"#, "a".repeat(63)),
-            )?)?;
+            MoveRecordsRequest::try_from(parse(serde_json::json!({ "space": "a".repeat(63) }))?)?;
         assert_eq!(max_len.space.as_str().len(), 63);
 
         for bad_space in ["", "1space", "bad space", "bad/slash", &"a".repeat(64)] {
-            let raw = RawMoveDocumentSpaceInput {
-                space: bad_space.to_string(),
-                expected_revision: 1,
-                also: Vec::new(),
-                confirm_share_sensitive: None,
-                reason: None,
-            };
-            let err = MoveDocumentSpaceRequest::try_from(raw)
-                .err()
-                .context("expected invalid MoveDocumentSpaceRequest")?;
+            let err =
+                MoveRecordsRequest::try_from(parse(serde_json::json!({ "space": bad_space }))?)
+                    .err()
+                    .context("expected invalid MoveRecordsRequest")?;
             let resp = crate::http::app_error_response(err);
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
             let body = axum::body::to_bytes(resp.into_body(), 4096).await?;
@@ -1011,19 +976,12 @@ mod tests {
         }
 
         let minimal =
-            MoveDocumentSpaceRequest::try_from(serde_json::from_str::<RawMoveDocumentSpaceInput>(
-                r#"{"space":"alice","expected_revision":1}"#,
-            )?)?;
+            MoveRecordsRequest::try_from(parse(serde_json::json!({ "space": "alice" }))?)?;
         assert_eq!(minimal.space.as_str(), "alice");
         assert_eq!(minimal.confirm_share_sensitive, None);
         assert_eq!(minimal.reason, None);
 
-        assert!(
-            serde_json::from_str::<RawMoveDocumentSpaceInput>(
-                r#"{"space":"family","expected_revision":1,"extra":1}"#
-            )
-            .is_err()
-        );
+        assert!(parse(serde_json::json!({ "space": "family", "extra": 1 })).is_err());
         Ok(())
     }
 

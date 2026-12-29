@@ -298,7 +298,7 @@ The **Assistant needs** column is about ordinary records. **Edit** there means t
 | Set a key reserved for mail or Paperless imports, or remove it | Owner of that source to set, `write` to remove | Edit. An approval does not count, and only a person removes it if a file on the document is sensitive | Trigger. Removing by row rule and trigger |
 | Change an earlier version | Nobody | - | No right in the database |
 
-A save, a replacement, a restored version, a change of the sensitive mark and a deletion are refused if the record changed since you read it. PostgreSQL checks this. For archiving, restoring and moving by ID only the server checks it. In the console, it counts for the document and for each file that you tick. Saving again under your own `external_key` and archiving several records at once skip this check.
+The console refuses a change if the record changed since the page showed it. That counts for the text, a replacement, an earlier version, moving, archiving, restoring, the sensitive mark and deleting, and for each file that you tick. Then nothing changes. Archiving several documents in the list skips this check. An assistant has to name the revision that it read to save by `id`, to replace a file and to go back to a version. It moves, archives, restores and marks records as they are at that moment, and so does saving again under your own `external_key`. If you allow a change that it asked for, it has to be as the page showed it to you.
 
 Only documents can have an `external_key`. Other people do not see one you set. In a circle there is one exception: if a member saves under the same key and can read your document, the save is refused and the answer names your document. A key stops working when the document leaves the space. Set it again by `id` if you still need it. Keys from mail and Paperless imports are different: everyone who can find the document sees them, and anyone with `write` can remove them, except an assistant if the document or a file on it is sensitive. See [document keys](decisions/0008-document-keys.md).
 
@@ -334,7 +334,7 @@ What happens automatically, by trigger:
 - **Creating** a record in a circle shares it with that circle. This does not need `sharing:write`.
 - **Joint ownership** makes the circle's current owners direct owners when a `write` link is added to a circle with `auto_co_own`.
 
-Nothing is shared together with something else. When you share, move or archive a document with files, the console offers to do the same with its files, one by one or all. Archiving several documents in the list does not. `manage_record_access` returns the files that were not shared if it shares one document and nobody has to allow it.
+Nothing is shared together with something else. When you share, move or archive a document with files, the console offers to do the same with its files, one by one or all. Archiving several documents in the list does not. An assistant names each document and file that should change. `manage_record_access` returns the files that were not shared if it shares one document and nobody has to allow it.
 
 <a name="44-what-gives-more-people-access"></a>
 
@@ -625,7 +625,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `save_record` | `context:write`. For a file, `vault:write` is enough. Adding co-owners or other circles also needs `sharing:write` |
 | `manage_record`: everything but moving | `context:write` for documents, `vault:write` for files |
 | `manage_record`: move | The same, plus `sharing:write` |
-| `manage_record` with attached files | The same for each of them. All change or none, and only files that the person owns |
+| `manage_record` with several records | The same for each of them. The person has to own all of them, and one refusal changes none |
 | `manage_record_links` | `context:write`. To attach or detach a file also `vault:write` |
 | `manage_circle`: create | `context:write` |
 | `manage_circle`: leave | `sharing:write` |

@@ -206,6 +206,13 @@ BEGIN
 END;
 $$;
 
+-- Whether two requests are the same. The order of the records does not count.
+CREATE FUNCTION context._same_request(a jsonb, b jsonb) RETURNS boolean
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT a - 'ids' = b - 'ids' AND coalesce(a -> 'ids', '[]') @> coalesce(b -> 'ids', '[]')
+    AND coalesce(b -> 'ids', '[]') @> coalesce(a -> 'ids', '[]')
+$$;
+
 -- An assistant asks the person to let the server do something with sensitive records that it may not do itself. The
 -- server tries the change as the person first and undoes it, so the person is asked only for what can work. To know
 -- whether it has to, it first calls this without p_create.
@@ -265,7 +272,7 @@ BEGIN
       THEN q.records && p_records OR q.circle = p_circle
         OR cardinality(p_records) = 0 AND p_circle IS NULL AND q.action ->> 'do' = what
       -- A change of its own settings is done, although it ends the requests that wait.
-      ELSE q.action = p_action AND (q.access_revision = agent.access_revision
+      ELSE context._same_request(q.action, p_action) AND (q.access_revision = agent.access_revision
         OR what = 'set_assistant_access' AND q.done_at IS NOT NULL) END
     ORDER BY q.denied_at DESC NULLS LAST, q.asked_at DESC LIMIT 1;
   IF NOT FOUND THEN
@@ -334,7 +341,7 @@ CREATE FUNCTION context.take_request(p_action jsonb) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WITH taken AS (
     DELETE FROM context.action_requests q USING context.agents a
-    WHERE q.action = p_action AND q.user_id = context._acting_enabled_user_id()
+    WHERE context._same_request(q.action, p_action) AND q.user_id = context._acting_enabled_user_id()
       AND q.agent_id = nullif(current_setting('myctx.agent_id', true), '') AND q.done_at IS NOT NULL
       AND q.answer_until > clock_timestamp() AND a.user_id = q.user_id AND a.agent_id = q.agent_id
       -- A change of its own settings is done, although it counts as new settings.
@@ -354,6 +361,21 @@ BEGIN
     FROM context.record_grants g WHERE g.id = ANY(locked) AND NOT context.grant_ended(g);
   DELETE FROM context.record_grants WHERE id = ANY(locked);
   RETURN cardinality(locked);
+END;
+$$;
+
+-- Lock the records of an owner that one transaction changes, and then all their approvals. The owner of p_circle can
+-- take any record out of it that they can find, so those count too. The triggers below end the approvals record by
+-- record, but everybody else locks them by ID. Without this, each could wait for the other.
+CREATE FUNCTION context.lock_approvals(p_records uuid[], p_circle text DEFAULT null) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  own uuid[] := ARRAY(SELECT x.id FROM unnest(p_records) x (id) WHERE context.my_record_access(x.id) = 3
+    OR context.my_circle_access(p_circle) = 3 AND context.may_share(x.id)
+      AND EXISTS (SELECT FROM context.record_circles l WHERE l.record_id = x.id AND l.circle = p_circle));
+BEGIN
+  PERFORM FROM context.records WHERE id = ANY(own) ORDER BY id FOR UPDATE;
+  PERFORM FROM context.record_grants WHERE record_id = ANY(own) ORDER BY id FOR UPDATE;
 END;
 $$;
 
@@ -497,7 +519,7 @@ context.ask_action(jsonb, uuid[], text, text, boolean),
 context.request_open(context.action_requests),
 context.answer_request(uuid, boolean),
 context.take_request(jsonb),
-context.end_approvals(uuid[]),
+context.end_approvals(uuid[]), context.lock_approvals(uuid[], text),
 context.read_approved(uuid, integer), context.read_approved_pages(uuid),
 context.log_opened(uuid), context.record_reads(uuid) TO myctx_user;
 

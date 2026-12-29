@@ -264,7 +264,7 @@ fn unprocessable_entity(msg: ServiceError) -> ApiErr {
 }
 
 /// Tell someone who changed an old state what to do.
-pub(super) fn reload_first(err: ServiceError) -> ServiceError {
+pub(crate) fn reload_first(err: ServiceError) -> ServiceError {
     VersionedMutationError::from_tx_error(err).into_app_error("Reload and try again.")
 }
 

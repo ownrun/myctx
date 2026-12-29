@@ -1,11 +1,30 @@
+use std::fmt::Display;
+
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_types::ApprovalTime;
 use reqwest::{Method, Response};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::fixtures::{TestServer, json_str};
+
+/// The body of a console request that names records with the revisions that the page showed, and `more` fields.
+pub fn shown<I: Display, R: Into<Value>>(
+    records: impl IntoIterator<Item = (I, R)>,
+    more: Value,
+) -> Value {
+    let revisions: Map<String, Value> = records
+        .into_iter()
+        .map(|(id, revision)| (id.to_string(), revision.into()))
+        .collect();
+    let ids: Vec<_> = revisions.keys().collect();
+    let mut body = json!({ "ids": ids, "expected_revisions": revisions });
+    if let (Value::Object(body), Value::Object(more)) = (&mut body, more) {
+        body.extend(more);
+    }
+    body
+}
 
 #[derive(Clone)]
 pub struct WebClient<'a> {
@@ -19,8 +38,11 @@ impl<'a> WebClient<'a> {
     pub async fn set_sensitive(&self, record: &str, sensitive: bool) -> Result<()> {
         let path = format!("/api/content/records/{record}");
         let revision = &self.get_json(&path).await?["revision"];
-        let body = json!({ "expected_revision": revision, "sensitive": sensitive });
-        self.put_json(&format!("{path}/sensitive"), body, StatusCode::OK)
+        let body = shown(
+            [(record, revision.clone())],
+            json!({ "sensitive": sensitive }),
+        );
+        self.put_json("/api/content/records/sensitive", body, StatusCode::OK)
             .await?;
         Ok(())
     }

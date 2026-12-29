@@ -4,7 +4,7 @@ use myctx_store::documents::history;
 use myctx_store::{
     DocumentCircleRow, DocumentMemberRow, MyCircleRow, agents, approvals, requests, trash,
 };
-use myctx_types::{AUDIT_ACTOR_UI, RecordUuid};
+use myctx_types::AUDIT_ACTOR_UI;
 use myctx_wire::agents::{
     AgentApprovalView, AgentApprovalsResponse, AgentRecordView, AgentRecordsView, AgentTokenView,
     AgentView, ChangeView, ChangedRecordView, InactiveAgentView, OpenQuestionView,
@@ -14,14 +14,6 @@ pub use myctx_wire::content::*;
 pub use myctx_wire::{DocumentCircleView, DocumentMemberView};
 
 use super::parsing::classify_preview_kind;
-
-/// Attached files that change with their document, with the revisions that the person saw.
-pub fn seen_by_caller(files: Vec<AttachedRecordChange>) -> Vec<(RecordUuid, i32)> {
-    files
-        .into_iter()
-        .map(|file| (file.id, file.expected_revision))
-        .collect()
-}
 
 pub fn document_member_view(row: DocumentMemberRow) -> DocumentMemberView {
     DocumentMemberView {

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use jiff::Timestamp;
 pub use myctx_types::{
     AclRole, ApprovalTime, DocumentLinkDirection, DocumentSortOrder, FileKind, FileStorageKind,
@@ -360,23 +362,30 @@ pub struct UpdateContentDocumentRequest {
     pub reason: Option<AuditReason>,
 }
 
-/// An attached file that changes with its document, with the revision that the person saw.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AttachedRecordChange {
-    pub id: RecordUuid,
-    pub expected_revision: i32,
-}
-
+/// Archive, restore or delete records, all or none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ContentDocumentMutationRequest {
-    pub expected_revision: i32,
-    /// Attached files that archiving or restoring a document takes along.
+pub struct ChangeRecordsRequest {
+    pub ids: Vec<RecordUuid>,
+    /// The revisions that the page showed. If a record has another one now, nothing changes. Deleting needs all of them.
     #[serde(default)]
-    pub also: Vec<AttachedRecordChange>,
+    pub expected_revisions: BTreeMap<RecordUuid, i32>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
+}
+
+/// The records of one call that archived, restored, moved or marked them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedRecordsResponse {
+    pub records: Vec<RecordChangeView>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordChangeView {
+    pub id: RecordUuid,
+    pub revision: i32,
+    /// False if it was like this already.
+    pub changed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,21 +394,6 @@ pub struct ContentDocumentMutationResponse {
     pub revision: i32,
     pub archived_at: Option<Timestamp>,
     pub changed: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContentBulkArchiveRequest {
-    pub ids: Vec<RecordUuid>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub reason: Option<AuditReason>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContentBulkArchiveResponse {
-    pub archived_ids: Vec<RecordUuid>,
-    pub already_archived_ids: Vec<RecordUuid>,
-    pub skipped_ids: Vec<RecordUuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -537,11 +531,11 @@ pub struct VersionMutationRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetSensitiveRequest {
-    pub expected_revision: i32,
-    pub sensitive: bool,
-    /// Attached files that change with the document.
+    pub ids: Vec<RecordUuid>,
+    /// As in [`ChangeRecordsRequest`]. Making records ordinary needs all of them.
     #[serde(default)]
-    pub also: Vec<AttachedRecordChange>,
+    pub expected_revisions: BTreeMap<RecordUuid, i32>,
+    pub sensitive: bool,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }
@@ -566,8 +560,7 @@ pub struct UnsharedFilesResponse {
     pub files: Vec<UnsharedFileView>,
 }
 
-/// A file on a document that the person owns. It can be archived, moved, deleted or made sensitive together with
-/// the document.
+/// A file on a document that the person owns, so the console offers to change it too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachedRecordView {
     #[serde(flatten)]
@@ -613,19 +606,8 @@ pub struct UnshareRecordsRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeleteRecordRequest {
-    pub expected_revision: i32,
-    /// Attached files that go to the trash with the document.
-    #[serde(default)]
-    pub also: Vec<AttachedRecordChange>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub reason: Option<AuditReason>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteRecordResponse {
-    /// Until then, an owner can restore it.
+    /// Until then, an owner can restore what was deleted.
     pub purge_at: Timestamp,
 }
 

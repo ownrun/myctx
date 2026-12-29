@@ -170,13 +170,10 @@ endpoints! {
     pub const UNLINK_RECORD:
         Endpoint<RecordUuid, (), DeleteDocumentLinkRequest, DeleteDocumentLinkResponse> =
         Endpoint::delete("/api/content/records/{id}/links");
-    /// What the person owns of a document and can change together with it.
+    /// The files on a document that the person owns.
     pub const LIST_ATTACHED:
         Endpoint<RecordUuid, (), NoBody, Vec<AttachedRecordView>> =
         Endpoint::get("/api/content/records/{id}/attached");
-    pub const SET_SENSITIVE:
-        Endpoint<RecordUuid, (), SetSensitiveRequest, ContentDocumentMutationResponse> =
-        Endpoint::put("/api/content/records/{id}/sensitive");
     /// Who opened a sensitive record, for its owners.
     pub const LIST_RECORD_READS:
         Endpoint<RecordUuid, (), NoBody, Vec<RecordReadView>> =
@@ -186,21 +183,21 @@ endpoints! {
         Endpoint<RecordUuid, (), NoBody, Vec<RecordAgentView>> =
         Endpoint::get("/api/content/records/{id}/agents");
 
-    // Archive and trash
+    // Sensitive, archive and trash. A call that names several records changes all or none.
 
-    pub const ARCHIVE_RECORD:
-        Endpoint<RecordUuid, (), ContentDocumentMutationRequest, ContentDocumentMutationResponse> =
-        Endpoint::post("/api/content/records/{id}/archive");
-    pub const RESTORE_RECORD:
-        Endpoint<RecordUuid, (), ContentDocumentMutationRequest, ContentDocumentMutationResponse> =
-        Endpoint::post("/api/content/records/{id}/restore");
+    pub const SET_SENSITIVE:
+        Endpoint<(), (), SetSensitiveRequest, ChangedRecordsResponse> =
+        Endpoint::put("/api/content/records/sensitive");
     pub const ARCHIVE_RECORDS:
-        Endpoint<(), (), ContentBulkArchiveRequest, ContentBulkArchiveResponse> =
-        Endpoint::post("/api/content/records/bulk-archive");
-    /// Move a record to the trash.
-    pub const DELETE_RECORD:
-        Endpoint<RecordUuid, (), DeleteRecordRequest, DeleteRecordResponse> =
-        Endpoint::post("/api/content/records/{id}/delete");
+        Endpoint<(), (), ChangeRecordsRequest, ChangedRecordsResponse> =
+        Endpoint::post("/api/content/records/archive");
+    pub const RESTORE_RECORDS:
+        Endpoint<(), (), ChangeRecordsRequest, ChangedRecordsResponse> =
+        Endpoint::post("/api/content/records/restore");
+    /// Move records to the trash.
+    pub const DELETE_RECORDS:
+        Endpoint<(), (), ChangeRecordsRequest, DeleteRecordResponse> =
+        Endpoint::post("/api/content/records/delete");
     /// Move an earlier version to the trash.
     pub const DELETE_VERSION:
         Endpoint<(RecordUuid, i32), (), VersionMutationRequest, DeleteRecordResponse> =
@@ -218,9 +215,10 @@ endpoints! {
 
     // Who can see a record
 
-    pub const MOVE_RECORD:
-        Endpoint<RecordUuid, (), MoveDocumentSpaceRequest, MoveDocumentSpaceResponse> =
-        Endpoint::put("/api/content/records/{id}/space");
+    /// Move records to another space, all or none.
+    pub const MOVE_RECORDS:
+        Endpoint<(), (), MoveRecordsRequest, ChangedRecordsResponse> =
+        Endpoint::put("/api/content/records/space");
     pub const ADD_RECORD_MEMBER:
         Endpoint<RecordUuid, (), AddDocumentMemberRequest, DocumentAclMutationResponse> =
         Endpoint::post("/api/content/records/{id}/members");
