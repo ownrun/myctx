@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- **A file now has the same versions as a document.** Every saved change of its name, description, tags, dates or contents makes a version. Going back to a version brings all of them back, and the console shows what each version changed. The contents are not stored, read or embedded again. See [replace or restore a file](docs/using.md#replace-or-restore-a-file).
+- **A file now has the same versions as a document.** Every saved change of its name, description, tags, dates or contents makes a version. Going back to a version brings all of them back, and the console shows what each version changed. A version with the same contents stores, reads and embeds nothing again. See [replace or restore a file](docs/using.md#replace-or-restore-a-file).
 - **A new file takes a title, description, tags, dates and search aliases right away**, in the console, in `upload_file` and in `create_upload_link`. The description can be long and have several lines, as it could when you edited it.
-- **Files count in the limits like documents.** `documents` in `[quotas]` counts both, and `content_bytes` also counts the names and descriptions of files. The same contents in several versions of a file count only once in `file_bytes`, so going back to an earlier version is free. [Check your limits](#upgrade-from-v020) before you upgrade.
+- **Files count in the limits like documents.** `documents` in `[quotas]` counts both, and `content_bytes` also counts the names and descriptions of files. The same contents in several versions of a file count only once in `file_bytes`, so going back to an earlier version needs no more of `file_bytes`. The name and description that are current then count in `content_bytes`. [Check your limits](#upgrade-from-v020) before you upgrade.
 - Replacing a file with the same contents and the same type changes nothing, and makes no version.
 - **An assistant can mark a document or file as sensitive** if it may edit it and you own it, and save a new one as sensitive right away. See [sensitive records](docs/sharing.md#sensitive).
 - **You no longer have to repeat in the console what you asked your assistant for.** When it wants to share or move something sensitive, make it ordinary, restore it or go back to an earlier version, it gives you a link. The page says who gets access, and one click makes the change. The same counts for inviting to a circle that holds something sensitive. See [allow a change](docs/sharing.md#allow-a-change). It can now archive something sensitive on its own, and can never delete anything.
@@ -51,9 +51,9 @@ Follow the [upgrade guide](docs/operations.md#upgrade). The migration saves the 
 
 ```sql
 WITH files AS (
-  SELECT coalesce((
+  SELECT coalesce(r.created_by, (
            SELECT q.user_id FROM context.quota_objects q JOIN context.record_versions v ON v.id = q.object_id
-           WHERE q.kind = 'file_bytes' AND v.record_id = r.id ORDER BY v.id LIMIT 1), r.created_by) AS user_id,
+           WHERE q.kind = 'file_bytes' AND v.record_id = r.id ORDER BY v.version LIMIT 1)) AS user_id,
          octet_length(r.title) + octet_length(t.body) + coalesce(octet_length(t.sealed) - 49, 0) AS bytes
   FROM context.records r JOIN context.record_texts t ON t.record_id = r.id
   WHERE r.kind = 'file'
@@ -72,7 +72,7 @@ GROUP BY 1, 2 ORDER BY 2, 1;
 
 Raise the limits that are too low before you start the new server. `file_bytes` can only go down.
 
-You can [go back](docs/operations.md#upgrade) with `myctx db revert` as long as no earlier version of a file has tags or dates, and no upload with such details is open. After that it refuses, and you need the backup.
+You can [go back](docs/operations.md#upgrade) with `myctx db revert` as long as no earlier version of a file has tags or dates. After that it refuses, and you need the backup. It also refuses while an upload in parts is open that has a title, tags, dates, search aliases, or a description that is long or has several lines. Finish or cancel these uploads and try again. Afterwards the server no longer knows whether an earlier version of a file had no tags or whether they were never saved.
 
 ## v0.2.0
 

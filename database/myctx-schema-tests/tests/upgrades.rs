@@ -776,14 +776,15 @@ async fn the_present_state_of_each_file_becomes_a_version() -> Result<()> {
         };
         cmd_revert(&owner, &to_before).await?;
         // same.txt never changed, tags.txt got other tags, and new.txt was changed after its second version, which has
-        // the same contents as its first one.
+        // the same contents as its first one. Nobody knows who added same.txt, and dad added tags.txt with contents of mom.
         sqlx::raw_sql(
             "INSERT INTO context.users (username) VALUES ('mom'), ('dad');
              INSERT INTO context.blobs (sha256, size_bytes, data) VALUES (encode(sha256('one'), 'hex'), 3, 'one');
              INSERT INTO context.records (id, kind, space, title, tags, ends_on, revision, created_by, updated_by, updated_at)
-               SELECT ('00000000-0000-7000-8000-00000000000' || n)::uuid, 'file', 'mom', title, tags::text[], ends::timestamptz, 2, m.id, m.id, '2026-05-01'
+               SELECT ('00000000-0000-7000-8000-00000000000' || n)::uuid, 'file', 'mom', title, tags::text[], ends::timestamptz, 2,
+                 (ARRAY[NULL, d.id, m.id])[n], m.id, '2026-05-01'
                FROM (VALUES (1, 'same.txt', '{}', NULL), (2, 'tags.txt', '{red}', '2028-01-01'), (3, 'new.txt', '{red}', NULL)) x (n, title, tags, ends),
-                 context.users m WHERE m.username = 'mom';
+                 context.users m, context.users d WHERE m.username = 'mom' AND d.username = 'dad';
              INSERT INTO context.record_texts (record_id, body) SELECT id, 'text' FROM context.records;
              INSERT INTO context.record_versions (record_id, kind, version, title, body, mime_type, checksum, size_bytes, created_by, created_at, replaced_at)
                SELECT r.id, 'file', v, CASE WHEN r.title = 'new.txt' THEN 'old.txt' ELSE r.title END, 'text', 'text/plain', encode(sha256('one'), 'hex'), 3,
@@ -831,17 +832,17 @@ async fn the_present_state_of_each_file_becomes_a_version() -> Result<()> {
                  (SELECT version FROM context.record_versions JOIN context.record_chunks ON version_id = id))",
         );
         assert_eq!(moved.await?, "33", "the page text and the vectors belong to the newest version");
-        // Each file counts with 'text' and its title. The contents of new.txt count once.
+        // Each file counts with 'text' and its title, for the person who added it. The contents of new.txt count once.
         assert_eq!(
             text(QUOTA).await?,
-            "mom content_bytes 35, mom documents 3, mom file_bytes 9, \
+            "dad content_bytes 12, dad documents 1, mom content_bytes 23, mom documents 2, mom file_bytes 9, \
              server content_bytes 35, server documents 3, server file_bytes 9; 6"
         );
 
-        // Going back keeps the versions. Each one counts again.
+        // Going back keeps the versions. Each one counts again, for the person who made it.
         MIGRATOR.undo(&owner, BEFORE).await?;
         assert_eq!(text(FILES).await?, files);
-        assert_eq!(text(QUOTA).await?, "mom file_bytes 15, server file_bytes 15; 5");
+        assert_eq!(text(QUOTA).await?, "dad file_bytes 6, mom file_bytes 9, server file_bytes 15; 5");
         MIGRATOR.run_to(AFTER, &owner).await?;
         assert_eq!(
             text("SELECT count(*)::text FROM context.record_versions").await?,

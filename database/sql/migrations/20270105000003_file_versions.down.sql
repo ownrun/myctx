@@ -16,7 +16,7 @@ WHERE char_length(description) > 500 OR description ~ '[[:cntrl:]]';
 ALTER TABLE mcp.blob_uploads DROP COLUMN details, DROP COLUMN published_version_id,
 ALTER COLUMN description TYPE context.short_description;
 
--- Each version of a file counts, and its title and text do not.
+-- Each version of a file counts for the person who made it, and its title and text do not.
 CREATE TEMP TABLE added ON COMMIT DROP AS
 SELECT
   q.user_id,
@@ -29,7 +29,7 @@ WHERE q.kind = 'content_bytes' AND r.id = q.object_id AND r.kind = 'file';
 CREATE TEMP TABLE uncounted ON COMMIT DROP AS
 SELECT
   v.id,
-  c.user_id,
+  coalesce(v.created_by, c.user_id) AS user_id,
   coalesce(v.size_bytes, 0) AS bytes
 FROM context.record_versions v JOIN LATERAL (
   SELECT q.user_id FROM context.record_versions x
@@ -45,24 +45,27 @@ SELECT
   id,
   user_id
 FROM uncounted;
-UPDATE context.quota_usage u SET
-  used = u.used + CASE u.resource
-    WHEN 'documents'
-      THEN (
-        SELECT -count(*) FROM added a
-        WHERE u.user_id IS null OR a.user_id = u.user_id
-      )
-    WHEN 'content_bytes'
-      THEN (
-        SELECT -coalesce(sum(a.bytes), 0) FROM added a
-        WHERE u.user_id IS null OR a.user_id = u.user_id
-      )
-    ELSE (
-      SELECT coalesce(sum(x.bytes), 0) FROM uncounted x
-      WHERE u.user_id IS null OR x.user_id = u.user_id
-    )
-  END
-WHERE u.resource IN ('documents', 'content_bytes', 'file_bytes');
+-- The row without a user counts for the whole server.
+UPDATE context.quota_usage u SET used = u.used - gone.used
+FROM (
+  SELECT
+    CASE WHEN NOT p.everybody THEN a.user_id END AS user_id,
+    n.resource,
+    sum(n.used) AS used
+  FROM added a
+  CROSS JOIN LATERAL (VALUES ('documents', 1::bigint), ('content_bytes', a.bytes)) n (resource, used)
+  JOIN (VALUES (true), (false)) p (everybody) ON p.everybody OR a.user_id IS NOT null
+  GROUP BY CASE WHEN NOT p.everybody THEN a.user_id END, n.resource
+) gone
+WHERE u.resource = gone.resource AND u.user_id IS NOT DISTINCT FROM gone.user_id;
+INSERT INTO context.quota_usage AS u (user_id, resource, used)
+SELECT
+  CASE WHEN NOT p.everybody THEN x.user_id END AS user_id,
+  'file_bytes' AS resource,
+  sum(x.bytes)
+FROM uncounted x JOIN (VALUES (true), (false)) p (everybody) ON p.everybody OR x.user_id IS NOT null
+GROUP BY CASE WHEN NOT p.everybody THEN x.user_id END
+ON CONFLICT (user_id, resource) DO UPDATE SET used = u.used + excluded.used;
 
 ALTER TABLE context.record_versions DROP CONSTRAINT record_versions_contents, DROP CONSTRAINT record_versions_details;
 UPDATE context.record_versions SET tags = null, starts_on = null, ends_on = null

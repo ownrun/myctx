@@ -54,7 +54,7 @@ JOIN context.record_versions v ON v.id = c.old_id
 LEFT JOIN LATERAL (
   SELECT a.* FROM context.audit_log a
   WHERE
-    a.record_id = r.id AND a.version_id IS null AND a.action = 'UPDATE'
+    a.record_id = r.id AND a.changed_at >= v.created_at AND a.version_id IS null AND a.action = 'UPDATE'
     AND a.changed_fields && '{title,body,tags,starts_on,ends_on}'
   ORDER BY a.changed_at DESC, a.id DESC LIMIT 1
 ) l ON true;
@@ -83,6 +83,7 @@ SELECT
   q.object_id,
   q.user_id,
   v.record_id,
+  v.version,
   coalesce(v.size_bytes, 0) AS bytes,
   row_number() OVER (
     PARTITION BY v.record_id, coalesce(v.checksum, v.external_uri) ORDER BY v.size_bytes DESC NULLS LAST, v.version
@@ -92,25 +93,30 @@ WHERE q.kind = 'file_bytes';
 DELETE FROM context.quota_objects q USING counted c
 WHERE q.kind = 'file_bytes' AND q.object_id = c.object_id AND c.place > 1;
 -- The row without a user counts for the whole server.
-UPDATE context.quota_usage u SET
-  used = u.used - (
-    SELECT coalesce(sum(c.bytes), 0) FROM counted c
-    WHERE c.place > 1 AND (u.user_id IS null OR c.user_id = u.user_id)
-  )
-WHERE u.resource = 'file_bytes';
--- A file counts as a record, with its title and text, for the person who added it. Nobody checks the limits here.
+UPDATE context.quota_usage u SET used = u.used - twice.bytes
+FROM (
+  SELECT
+    CASE WHEN NOT p.everybody THEN c.user_id END AS user_id,
+    sum(c.bytes) AS bytes
+  FROM counted c JOIN (VALUES (true), (false)) p (everybody) ON p.everybody OR c.user_id IS NOT null
+  WHERE c.place > 1
+  GROUP BY CASE WHEN NOT p.everybody THEN c.user_id END
+) twice
+WHERE u.resource = 'file_bytes' AND u.user_id IS NOT DISTINCT FROM twice.user_id;
+-- A file counts as a record, with its title and text, for the person who added it. If nobody knows who that was, it is
+-- the one who pays for the first contents. Nobody checks the limits here.
 CREATE TEMP TABLE added ON COMMIT DROP AS
 WITH payers AS (
   SELECT DISTINCT ON (record_id)
     record_id,
     user_id
   FROM counted
-  ORDER BY record_id, object_id
+  ORDER BY record_id, version
 )
 
 SELECT
   r.id,
-  coalesce(c.user_id, r.created_by) AS user_id,
+  coalesce(r.created_by, c.user_id) AS user_id,
   octet_length(r.title)::bigint + octet_length(t.body) + coalesce(octet_length(t.sealed) - 49, 0) AS bytes
 FROM context.records r JOIN context.record_texts t ON t.record_id = r.id
 LEFT JOIN payers c ON c.record_id = r.id

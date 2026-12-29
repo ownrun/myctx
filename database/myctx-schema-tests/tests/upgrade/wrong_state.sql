@@ -9,13 +9,13 @@ SELECT format('quota of %s for %s: %s, expected %s', test.person(u.user_id), u.r
   ON u.user_id IS NOT DISTINCT FROM x.user_id AND u.resource = x.resource
 WHERE u.used IS DISTINCT FROM x.used
 UNION ALL SELECT format('server quota of files: %s, expected %s', u.used, x.used) FROM context.quota_usage u, (
-  SELECT sum(size_bytes) AS used FROM (SELECT DISTINCT record_id, checksum, external_uri, size_bytes FROM context.record_versions WHERE kind = 'file') v) x
+  SELECT coalesce(sum(size_bytes), 0) AS used FROM (SELECT DISTINCT record_id, coalesce(checksum, external_uri), size_bytes FROM context.record_versions WHERE kind = 'file') v) x
 WHERE u.user_id IS NULL AND u.resource = 'file_bytes' AND u.used IS DISTINCT FROM x.used
 UNION ALL SELECT 'not the present state in the newest version: ' || r.title FROM context.records r
 JOIN context.record_texts t ON t.record_id = r.id JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
 WHERE (r.title, t.body, t.sealed::bytea, r.tags, r.starts_on, r.ends_on) IS DISTINCT FROM (v.title, v.body, v.sealed::bytea, v.tags, v.starts_on, v.ends_on)
 UNION ALL SELECT 'record without a quota: ' || title FROM context.records r
-WHERE NOT EXISTS (SELECT FROM context.quota_objects WHERE object_id = r.id)
+WHERE NOT EXISTS (SELECT FROM context.quota_objects WHERE object_id = r.id AND kind = 'content_bytes')
 UNION ALL SELECT concat('text in the log: ', table_name, ' ', new_data, old_data) FROM context.audit_log
 WHERE concat(new_data, old_data) ~ 'zq|\.pdf|title|body|"name"|description|note' AND table_name NOT IN ('context.circles', 'mcp.user_invites')
 UNION ALL SELECT 'field in the log: ' || a.changed_fields::text FROM context.audit_log a
