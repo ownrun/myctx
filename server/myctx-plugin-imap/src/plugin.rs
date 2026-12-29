@@ -11,8 +11,8 @@ use myctx_plugin_api::{
     Wording,
 };
 use myctx_types::{
-    BoxFuture, ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, PluginKind,
-    PluginUuid, SyncPart, ValidationError,
+    BoxFuture, ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, MailLogin,
+    MailSettings, PluginKind, PluginUuid, SyncPart, ValidationError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -23,8 +23,8 @@ use crate::email::{
     prepare_email_document_for_import, prepare_email_thread_document_for_import,
 };
 use crate::group::{Listed, MailItem, group_into_conversations};
-use crate::login::ImapCredentials;
-use crate::settings::{ImapCursor, ImapPluginConfig};
+use crate::login::validate;
+use crate::settings::{ImapCursor, settings_of, validate_and_normalize};
 
 const MAX_ATTACHMENT_INDICES: usize = 64;
 
@@ -53,12 +53,12 @@ struct MailPlace {
     before_uid: ImapUid,
 }
 
-/// What nearly every call needs, in the types of this crate.
-fn open(connection: &Connection<'_>) -> Result<(ImapPluginConfig, ImapCredentials), PluginError> {
+/// What nearly every call needs.
+fn open(connection: &Connection<'_>) -> Result<(MailSettings, MailLogin), PluginError> {
     Ok((connection.settings()?, connection.login.read()?))
 }
 
-fn source<'a>(connection: &Connection<'a>, login: &'a ImapCredentials) -> EmailSource<'a> {
+fn source<'a>(connection: &Connection<'a>, login: &'a MailLogin) -> EmailSource<'a> {
     EmailSource {
         id: connection.id,
         name: connection.name,
@@ -76,23 +76,23 @@ impl Plugin for MailPlugin {
     }
 
     fn check_settings(&self, entered: Value) -> Result<Settings, PluginError> {
-        let mut settings: ImapPluginConfig = serde_json::from_value(entered)
+        let mut settings: MailSettings = serde_json::from_value(entered)
             .map_err(|err| PluginError::Invalid(format!("Invalid mailbox settings: {err}.")))?;
-        settings.validate_and_normalize()?;
-        settings.settings()
+        validate_and_normalize(&mut settings)?;
+        settings_of(&settings)
     }
 
     fn read_settings(&self, saved: Value) -> Result<Settings, PluginError> {
-        serde_json::from_value::<ImapPluginConfig>(saved)
-            .map_err(|err| anyhow::anyhow!("invalid ingest.plugins.config IMAP JSON: {err}"))?
-            .settings()
+        let settings = serde_json::from_value(saved)
+            .map_err(|err| anyhow::anyhow!("invalid ingest.plugins.config IMAP JSON: {err}"))?;
+        settings_of(&settings)
     }
 
     fn check_login(&self, entered: &Login) -> Result<Login, PluginError> {
-        let login: ImapCredentials = entered.read().map_err(|_other_fields| {
+        let login: MailLogin = entered.read().map_err(|_other_fields| {
             PluginError::Invalid("A mailbox needs a username and a password.".to_owned())
         })?;
-        login.validate()?;
+        validate(&login)?;
         Login::of(&login)
     }
 
@@ -379,14 +379,14 @@ impl Items for MailPlugin {
 
 impl Accounts for MailPlugin {
     fn name(&self, login: &Login) -> Result<String, PluginError> {
-        let login: ImapCredentials = login.read()?;
+        let login: MailLogin = login.read()?;
         Ok(login.username.clone())
     }
 
     fn rename(&self, login: &Login, name: &str) -> Result<Login, PluginError> {
-        let mut login: ImapCredentials = login.read()?;
+        let mut login: MailLogin = login.read()?;
         login.username = name.to_owned();
-        login.validate()?;
+        validate(&login)?;
         Login::of(&login)
     }
 }

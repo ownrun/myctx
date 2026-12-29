@@ -1,13 +1,14 @@
 use anyhow::Context as _;
 use myctx_email::{EmailAttachment, ParsedEmail, parse_rfc5322, parse_rfc5322_header_preview};
 use myctx_types::{
-    DocumentTitle, ImapFolder, ImapTlsMode, ImapUid, PluginUuid, Tag, TagError, ValidationError,
+    DocumentTitle, ImapFolder, ImapTlsMode, ImapUid, MailSettings, PluginUuid, SenderRule, Tag,
+    TagError, ValidationError,
 };
 
 use super::document::MAX_BODY_CHARS;
 use super::thread::MAX_ATTACHMENTS_PER_THREAD;
 use super::*;
-use crate::settings::{ImapPluginConfig, SenderRule};
+use crate::settings::validate_and_normalize;
 
 #[test]
 fn prepares_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
@@ -40,7 +41,7 @@ fn prepares_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
     let parsed =
         parse_rfc5322(raw.as_bytes(), true, 10_000_000).context("expected parsed email")?;
 
-    let cfg = ImapPluginConfig {
+    let cfg = MailSettings {
         host: "imap.gmail.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
@@ -120,7 +121,7 @@ fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyh
         compute_external_key(id, &current)
     );
 
-    let cfg: ImapPluginConfig = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
+    let cfg: MailSettings = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
     let saved = prepare_email_document(
         EmailSource {
             id,
@@ -150,11 +151,11 @@ fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyh
 
 #[test]
 fn email_imports_reject_invalid_and_excess_merged_tags() -> anyhow::Result<()> {
-    let mut cfg: ImapPluginConfig = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
+    let mut cfg: MailSettings = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
     let parsed =
         parse_rfc5322(b"Subject: Trip\r\n\r\nItinerary", false, 1024).context("expected email")?;
     let id = PluginUuid::now_v7();
-    let sync = |config: &ImapPluginConfig| {
+    let sync = |config: &MailSettings| {
         prepare_email_document(
             EmailSource {
                 id,
@@ -178,7 +179,7 @@ fn email_imports_reject_invalid_and_excess_merged_tags() -> anyhow::Result<()> {
             tags: tags.to_vec(),
         })
         .collect();
-    cfg.validate_and_normalize()?;
+    validate_and_normalize(&mut cfg)?;
     let doc = sync(&cfg)?.context("matching email should be imported")?;
     assert_eq!(doc.tags.len(), Tag::MAX_PER_DOCUMENT);
 
@@ -253,7 +254,7 @@ fn only_matching_rules_filters_out_non_matching_email() -> anyhow::Result<()> {
     );
     let parsed =
         parse_rfc5322(raw.as_bytes(), false, 1024).context("expected parsed promo email")?;
-    let cfg = ImapPluginConfig {
+    let cfg = MailSettings {
         host: "imap.gmail.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
@@ -335,7 +336,7 @@ fn external_key_fallback_and_distinct_for_close_uuidv7_plugins() -> anyhow::Resu
 #[test]
 fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
     let inbox = ImapFolder::try_new("INBOX")?;
-    let base_cfg = |rules: Vec<SenderRule>| ImapPluginConfig {
+    let base_cfg = |rules: Vec<SenderRule>| MailSettings {
         host: "imap.example.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
@@ -472,7 +473,7 @@ fn truncates_80k_body() -> anyhow::Result<()> {
     );
     let parsed_long =
         parse_rfc5322(raw_long.as_bytes(), false, 1024).context("expected parsed long email")?;
-    let cfg = ImapPluginConfig {
+    let cfg = MailSettings {
         host: "imap.example.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
@@ -553,7 +554,7 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
 -> anyhow::Result<()> {
     let src_id = PluginUuid::now_v7();
     let inbox = ImapFolder::try_new("INBOX")?;
-    let cfg = ImapPluginConfig {
+    let cfg = MailSettings {
         host: "imap.gmail.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,

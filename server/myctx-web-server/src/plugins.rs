@@ -1,5 +1,5 @@
 mod input;
-mod settings;
+mod sender_rules;
 mod views;
 
 use std::sync::Arc;
@@ -33,13 +33,16 @@ use myctx_plugin_host::sync::{
     SyncOutcome,
 };
 use myctx_records::changes::open_request;
-use myctx_types::{AssistantAction, ImapTlsMode, PluginKind, SyncMode, UserId};
+use myctx_types::{
+    AssistantAction, BitwardenSettings, ImapTlsMode, MailSettings, PaperlessSettings, PluginKind,
+    SyncMode, UserId,
+};
 use serde::de::DeserializeOwned;
 
 use self::input::{
     PluginPayload, parse_item_import, parse_item_search, parse_plugin_payload, preview_limit,
 };
-use self::settings::{BitwardenSettings, MailSettings, PaperlessSettings, format_sender_rules};
+use self::sender_rules::format_sender_rules;
 use self::views::{feed_view, imported_view, preview_view};
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
@@ -138,7 +141,7 @@ fn plugin_view(src: &PluginRecord, username: Option<String>) -> Result<PluginVie
                 sender_rules_text: format_sender_rules(&mail.sender_rules),
                 only_matching_rules: mail.only_matching_rules,
                 max_initial_messages: mail.max_initial_messages,
-                poll_interval: Duration::from_secs(mail.poll_interval_secs),
+                poll_interval: mail.poll_interval,
                 ..shared
             }
         }

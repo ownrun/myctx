@@ -1,62 +1,6 @@
-//! The saved settings of each kind of plugin, as the console shows and enters them. The plugin of the kind checks them.
+//! The sender rules of a mailbox as the text that a person edits.
 
-use myctx_types::{ImapFolder, ImapTlsMode, SyncMode};
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MailSettings {
-    pub host: String,
-    pub port: u16,
-    pub tls_mode: ImapTlsMode,
-    pub folders: Vec<ImapFolder>,
-    pub default_tags: Vec<String>,
-    pub sender_rules: Vec<SenderRule>,
-    pub only_matching_rules: bool,
-    pub save_attachments: bool,
-    pub max_initial_messages: u32,
-    pub poll_interval_secs: u64,
-    pub sync_mode: SyncMode,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SenderRule {
-    pub from_contains: String,
-    #[serde(default)]
-    pub subject_contains: Option<String>,
-    pub tags: Vec<String>,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PaperlessSettings {
-    pub base_url: String,
-    pub default_tags: Vec<String>,
-    pub include_tags: Vec<String>,
-    pub save_pdf: bool,
-    pub sync_mode: SyncMode,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BitwardenSettings {
-    pub base_url: String,
-}
-
-#[derive(Serialize)]
-pub struct MailLogin<'a> {
-    pub username: &'a str,
-    pub password: &'a str,
-}
-
-#[derive(Serialize)]
-pub struct PaperlessLogin<'a> {
-    pub api_token: &'a str,
-}
-
-#[derive(Serialize)]
-pub struct BitwardenLogin<'a> {
-    pub email: &'a str,
-    pub client_id: &'a str,
-    pub client_secret: &'a str,
-}
+use myctx_types::SenderRule;
 
 /// Rules as lines that a person can edit (`from_contains[|subject_contains]=tag1,tag2`).
 pub fn format_sender_rules(rules: &[SenderRule]) -> String {

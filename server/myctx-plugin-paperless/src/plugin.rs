@@ -7,7 +7,8 @@ use myctx_plugin_api::{
     Plugin, PluginError, Preview, Query, Reason, Settings, Tested, Wish, Wording,
 };
 use myctx_types::{
-    BoxFuture, ExternalKey, PaperlessDocId, PaperlessDocumentRef, PluginKind, PluginUuid,
+    BoxFuture, ExternalKey, PaperlessDocId, PaperlessDocumentRef, PaperlessLogin,
+    PaperlessSettings, PluginKind, PluginUuid,
 };
 use serde::Deserialize as _;
 use serde_json::{Map, Value};
@@ -17,8 +18,8 @@ use crate::client::{
     format_paperless_external_key, format_paperless_external_uri,
     prepare_paperless_document_for_import,
 };
-use crate::login::PaperlessCredentials;
-use crate::settings::PaperlessPluginConfig;
+use crate::login::validate;
+use crate::settings::{settings_of, validate_and_normalize};
 
 static WORDING: Wording = Wording {
     paused: "Paperless plugin is paused; enable it in Settings before accessing documents.",
@@ -38,10 +39,8 @@ impl PaperlessPlugin {
     }
 }
 
-/// What every call needs, in the types of this crate.
-fn open(
-    connection: &Connection<'_>,
-) -> Result<(PaperlessPluginConfig, PaperlessCredentials), PluginError> {
+/// What every call needs.
+fn open(connection: &Connection<'_>) -> Result<(PaperlessSettings, PaperlessLogin), PluginError> {
     Ok((connection.settings()?, connection.login.read()?))
 }
 
@@ -60,23 +59,24 @@ impl Plugin for PaperlessPlugin {
     }
 
     fn check_settings(&self, entered: Value) -> Result<Settings, PluginError> {
-        let mut settings: PaperlessPluginConfig = serde_json::from_value(entered)
+        let mut settings: PaperlessSettings = serde_json::from_value(entered)
             .map_err(|err| PluginError::Invalid(format!("Invalid Paperless settings: {err}.")))?;
-        settings.validate_and_normalize()?;
-        settings.settings()
+        validate_and_normalize(&mut settings)?;
+        settings_of(&settings)
     }
 
     fn read_settings(&self, saved: Value) -> Result<Settings, PluginError> {
-        serde_json::from_value::<PaperlessPluginConfig>(saved)
-            .map_err(|err| anyhow::anyhow!("invalid ingest.plugins.config Paperless JSON: {err}"))?
-            .settings()
+        let settings = serde_json::from_value(saved).map_err(|err| {
+            anyhow::anyhow!("invalid ingest.plugins.config Paperless JSON: {err}")
+        })?;
+        settings_of(&settings)
     }
 
     fn check_login(&self, entered: &Login) -> Result<Login, PluginError> {
-        let login: PaperlessCredentials = entered.read().map_err(|_other_fields| {
+        let login: PaperlessLogin = entered.read().map_err(|_other_fields| {
             PluginError::Invalid("A Paperless-ngx server needs an API token.".to_owned())
         })?;
-        login.validate()?;
+        validate(&login)?;
         Login::of(&login)
     }
 
@@ -229,7 +229,7 @@ impl Items for PaperlessPlugin {
                 &wish.tags,
             )?;
             if wish.files.unwrap_or(settings.save_pdf) {
-                let login: PaperlessCredentials = connection.login.read()?;
+                let login: PaperlessLogin = connection.login.read()?;
                 let settings = Arc::new(settings);
                 draft.files.iter_mut().for_each(|file| {
                     let (settings, login) = (settings.clone(), login.clone());
@@ -263,7 +263,7 @@ impl PaperlessPlugin {
         &self,
         connection: &Connection<'_>,
         item: &ItemRef,
-    ) -> Result<(PaperlessPluginConfig, PaperlessDocumentDetail), PluginError> {
+    ) -> Result<(PaperlessSettings, PaperlessDocumentDetail), PluginError> {
         let (settings, login) = open(connection)?;
         let PaperlessDocumentRef { doc_id } = item.read()?;
         let hosts = &connection.limits.allowed_private_hosts;
@@ -411,8 +411,8 @@ mod tests {
     impl PaperlessTransport for Mixed {
         fn test_connection<'a>(
             &'a self,
-            _cfg: &'a PaperlessPluginConfig,
-            _creds: &'a PaperlessCredentials,
+            _cfg: &'a PaperlessSettings,
+            _creds: &'a PaperlessLogin,
             _allowed_private_hosts: &'a [String],
         ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>> {
             Box::pin(async { Err(PluginError::NotFound) })
@@ -420,8 +420,8 @@ mod tests {
 
         fn list_documents<'a>(
             &'a self,
-            _cfg: &'a PaperlessPluginConfig,
-            _creds: &'a PaperlessCredentials,
+            _cfg: &'a PaperlessSettings,
+            _creds: &'a PaperlessLogin,
             _query: Option<&'a str>,
             _place: PaperlessPlace,
             _allowed_private_hosts: &'a [String],
@@ -431,8 +431,8 @@ mod tests {
 
         fn get_document<'a>(
             &'a self,
-            _cfg: &'a PaperlessPluginConfig,
-            _creds: &'a PaperlessCredentials,
+            _cfg: &'a PaperlessSettings,
+            _creds: &'a PaperlessLogin,
             _doc_id: PaperlessDocId,
             _allowed_private_hosts: &'a [String],
         ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, PluginError>> {
@@ -453,8 +453,8 @@ mod tests {
 
         fn download_document_pdf<'a>(
             &'a self,
-            _cfg: &'a PaperlessPluginConfig,
-            _creds: &'a PaperlessCredentials,
+            _cfg: &'a PaperlessSettings,
+            _creds: &'a PaperlessLogin,
             _doc_id: PaperlessDocId,
             _allowed_private_hosts: &'a [String],
         ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, PluginError>> {

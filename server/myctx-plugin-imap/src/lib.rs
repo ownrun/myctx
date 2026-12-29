@@ -17,6 +17,6 @@ pub use client::{
     FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapSearchHit, ImapSearchRequest,
     ImapSearchResult, ImapTransport, LiveImapTransport,
 };
-pub use login::ImapCredentials;
+pub use login::validate as check_login;
 pub use plugin::MailPlugin;
-pub use settings::{ImapCursor, ImapPluginConfig, SenderRule};
+pub use settings::{ImapCursor, settings_of, validate_and_normalize};

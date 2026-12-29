@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -71,7 +70,7 @@ async fn parse_plugin_payload_validates_fields_and_password_requirement() -> any
     assert_eq!(parsed_cfg.folders, vec!["INBOX", "receipts"]);
     assert_eq!(parsed_cfg.sender_rules.len(), 2);
     assert_eq!(parsed_cfg.max_initial_messages, 25);
-    assert_eq!(parsed_cfg.poll_interval_secs, 600);
+    assert_eq!(parsed_cfg.poll_interval, Duration::from_secs(600));
     assert_eq!(parsed_cfg.sync_mode, SyncMode::Manual);
     assert!(parsed_cfg.save_attachments);
     assert!(!parsed_cfg.only_matching_rules);
@@ -100,7 +99,7 @@ async fn parse_plugin_payload_validates_fields_and_password_requirement() -> any
     let short = parse_plugin_payload(&connections, &short, &defaults, true, SyncMode::Manual)?;
     let short: MailSettings = saved(&short)?;
     assert_eq!(short.max_initial_messages, 40);
-    assert_eq!(short.poll_interval_secs, 420);
+    assert_eq!(short.poll_interval, Duration::from_secs(420));
     let mut greedy = sample_payload()?;
     greedy.max_initial_messages = Some(41);
     let greedy = parse_plugin_payload(&connections, &greedy, &defaults, true, SyncMode::Manual)?;
@@ -286,40 +285,5 @@ fn an_import_is_checked() -> anyhow::Result<()> {
     ]
     .into_iter()
     .for_each(|bad| assert!(import(bad.clone()).is_err(), "{bad}"));
-    Ok(())
-}
-
-/// A save replaces all settings, so one that is missing here would go back to its default.
-#[tokio::test]
-async fn a_save_keeps_every_setting_of_the_plugin() -> anyhow::Result<()> {
-    fn names(settings: impl serde::Serialize) -> anyhow::Result<BTreeSet<String>> {
-        let settings = serde_json::to_value(settings)?;
-        let settings = settings.as_object().context("settings")?;
-        Ok(settings.keys().cloned().collect())
-    }
-    let connections = test_connections()?;
-    let defaults = PluginDefaults {
-        max_initial_messages: 40,
-        poll_interval: Duration::from_secs(420),
-    };
-    let parse = |payload: &PluginPayload| {
-        parse_plugin_payload(&connections, payload, &defaults, true, SyncMode::Manual)
-    };
-    let mail = parse(&sample_payload()?)?;
-    assert_eq!(
-        names(saved::<MailSettings>(&mail)?)?,
-        names(saved::<myctx_plugin_imap::ImapPluginConfig>(&mail)?)?
-    );
-    let mut scans = PluginPayload::new(PluginName::try_new("Scans")?);
-    scans.kind = Some(PluginKind::Paperless);
-    scans.base_url = "https://paperless.example.com".to_string();
-    scans.api_token = "token".to_string();
-    let scans = parse(&scans)?;
-    assert_eq!(
-        names(saved::<PaperlessSettings>(&scans)?)?,
-        names(saved::<myctx_plugin_paperless::PaperlessPluginConfig>(
-            &scans
-        )?)?
-    );
     Ok(())
 }

@@ -185,8 +185,8 @@ struct Folder;
 impl ImapTransport for Folder {
     fn test_and_list_folders<'a>(
         &'a self,
-        _cfg: &'a ImapPluginConfig,
-        _creds: &'a ImapCredentials,
+        _cfg: &'a MailSettings,
+        _creds: &'a MailLogin,
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<String>, PluginError>> {
         Box::pin(async { Ok(Vec::new()) })
@@ -194,8 +194,8 @@ impl ImapTransport for Folder {
 
     fn fetch_folder<'a>(
         &'a self,
-        _cfg: &'a ImapPluginConfig,
-        _creds: &'a ImapCredentials,
+        _cfg: &'a MailSettings,
+        _creds: &'a MailLogin,
         _folder: &'a ImapFolder,
         _cursor: Option<&'a ImapCursor>,
         _max_message_bytes: usize,
@@ -219,8 +219,8 @@ impl ImapTransport for Folder {
 
     fn search_messages<'a>(
         &'a self,
-        _cfg: &'a ImapPluginConfig,
-        _creds: &'a ImapCredentials,
+        _cfg: &'a MailSettings,
+        _creds: &'a MailLogin,
         req: &'a ImapSearchRequest,
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<ImapSearchResult, PluginError>> {
