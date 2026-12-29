@@ -260,20 +260,23 @@ fn without_tests(source: &str) -> String {
 }
 
 /// The public fields, types and functions that hand out the database. To take it is fine, because routes and tools have
-/// none to give. An enum or a trait can still hide one.
+/// none to give. This finds mistakes, not code that hides them, for example in an enum or behind an alias.
 fn gives_database(code: &str) -> Vec<String> {
     let lines: Vec<_> = code.lines().map(str::trim).collect();
     lines
         .iter()
         .enumerate()
         .filter(|(_, line)| {
-            let is_item = line.starts_with("pub ") || line.starts_with("type ");
+            let is_item = ["pub ", "type ", "impl ", "impl<"]
+                .iter()
+                .any(|start| line.starts_with(start));
             is_item && !line.starts_with("pub trait ")
         })
         .filter_map(|(start, line)| {
             let is_function = line.split('(').next()?.contains("fn ");
-            let ends: &[char] = if is_function {
-                &['{', ';']
+            let is_impl = line.starts_with("impl");
+            let ends: &[char] = if is_function || is_impl {
+                &['{', '}', ';']
             } else {
                 &['{', ';', ',']
             };
@@ -288,6 +291,18 @@ fn gives_database(code: &str) -> Vec<String> {
                     .flatten()
                     .min()?;
                 &item[given..]
+            } else if is_impl {
+                // `From` gives the type that has it. All other traits give what they name.
+                let (gives, receiver) = item.split_once(" for ")?;
+                if gives.contains("From<") {
+                    receiver
+                } else {
+                    gives
+                }
+            } else if item.starts_with("pub use ")
+                && ["myctx_core", "sqlx"].iter().any(|all| item.contains(all))
+            {
+                return Some(item);
             } else if item.starts_with("pub struct ") {
                 item[4..].split_once("pub ")?.1
             } else {
@@ -839,6 +854,19 @@ fn changes_are_found(#[case] code: &str, #[case] expected: &[&str]) {
 )]
 #[case::reference_to_the_field("type Target = DbPools;", true)]
 #[case::other_name("pub use myctx_core::db::DbPools;", true)]
+#[case::whole_crate("pub use sqlx;", true)]
+#[case::glob("pub use myctx_core::*;", true)]
+#[case::module("pub use myctx_core::db;", true)]
+#[case::as_ref("impl AsRef<DbPools> for Records {", true)]
+#[case::borrow(
+    "impl<T> Borrow<DbPools>\n    for Files<T>\nwhere\n    T: Copy,\n{",
+    true
+)]
+#[case::deref("impl Deref for Records {\n    type Target = DbPools;\n}", true)]
+#[case::from_a_service("impl From<Records> for DbPools {", true)]
+#[case::from_the_database("impl From<DbPools> for Records {", false)]
+#[case::trait_of_a_transaction("impl UploadTx for UserTx {}", false)]
+#[case::own_methods("impl Records {\n    fn pools(&self) -> &DbPools {", false)]
 #[case::private_field(
     "pub struct Files {\n    pools: DbPools,\n    pub(crate) keys: Keys,\n}",
     false

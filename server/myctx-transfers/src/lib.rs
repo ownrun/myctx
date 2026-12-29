@@ -23,7 +23,7 @@ pub use multipart::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,
     MultipartStatusResponse, MultipartSweepStats, UploadCompletion,
 };
-use myctx_blobs::{BlobStore, StoreRegistry};
+use myctx_blobs::{BlobError, BlobStore, StoreRegistry};
 use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_records::Records;
@@ -116,9 +116,12 @@ impl FileTransfers {
         download::find_contents(&self.pools, blobs, caller, file_id).await
     }
 
-    /// Optional [`StoreRegistry`] backing this multipart service.
-    pub fn registry(&self) -> Option<&Arc<StoreRegistry>> {
-        self.registry.as_ref()
+    /// Whether the stores on this machine work. Nobody gets the stores themselves, because they hold their keys.
+    pub fn check_local_stores(&self) -> Result<(), BlobError> {
+        self.registry
+            .as_ref()
+            .ok_or_else(|| BlobError::Internal(anyhow::anyhow!("no stores are open")))?
+            .verify_local_stores_health()
     }
 
     /// Acquire a bounded transfer concurrency semaphore permit, mapping shutdown and timeout

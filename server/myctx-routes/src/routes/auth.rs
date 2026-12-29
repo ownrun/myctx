@@ -10,7 +10,7 @@ use myctx_access::approvals::activity_names;
 use myctx_caller::ServiceError;
 use myctx_oauth::audit::{AuthAuditRow, list_user_auth_audit_log};
 use myctx_oauth::db::{
-    OidcIdentityRecord, WebSessionRecord, list_user_identities, list_user_web_sessions,
+    ActiveWebSession, OidcIdentityRecord, list_user_identities, list_user_web_sessions,
 };
 use myctx_oauth::{ConsoleSessionError, WebSessionUser, encode_identity_id};
 use myctx_types::{AgentId, RecordUuid, SessionUuid, SpaceName};
@@ -53,7 +53,7 @@ pub fn public_routes() -> ConsoleRouter {
 }
 
 fn web_session_view(
-    rec: WebSessionRecord,
+    rec: ActiveWebSession,
     current_session_id: SessionUuid,
     options: &HttpOptions,
 ) -> WebSessionView {

@@ -112,6 +112,18 @@ pub struct WebSessionRecord {
     pub created_at: Timestamp,
 }
 
+/// What a person sees of an active session of theirs. It has no secret.
+#[derive(Debug, Clone)]
+pub struct ActiveWebSession {
+    pub id: SessionUuid,
+    pub identity_issuer: StoredOidcIssuer,
+    pub last_seen_at: Timestamp,
+    pub idle_expires_at: Timestamp,
+    pub absolute_expires_at: Timestamp,
+    pub user_agent: String,
+    pub created_at: Timestamp,
+}
+
 /// Durable OIDC PKCE / invite / link / reauth transaction stored in `mcp.auth_transactions`.
 #[derive(Debug, Clone)]
 pub struct AuthTransactionRecord {
@@ -566,12 +578,11 @@ pub(crate) async fn touch_web_session(
 pub async fn list_user_web_sessions(
     SignIns { pools }: &SignIns,
     user_id: UserId,
-) -> Result<Vec<WebSessionRecord>, ServiceError> {
+) -> Result<Vec<ActiveWebSession>, ServiceError> {
     let rows = sqlx::query(
         "SELECT
-           id, user_id, identity_issuer, identity_subject, upstream_sid, csrf_secret,
-           authenticated_at, eligibility_checked_at, last_seen_at, idle_expires_at,
-           absolute_expires_at, revoked_at, user_agent, created_at
+           id, identity_issuer, last_seen_at, idle_expires_at, absolute_expires_at,
+           user_agent, created_at
          FROM mcp.web_sessions
          WHERE user_id = $1
            AND revoked_at IS NULL
@@ -584,7 +595,19 @@ pub async fn list_user_web_sessions(
     .await
     .map_err(from_sqlx)?;
 
-    rows.into_iter().map(parse_web_session_row).collect()
+    rows.into_iter()
+        .map(|row| {
+            Ok(ActiveWebSession {
+                id: row.entity_uuid("id")?,
+                identity_issuer: session_issuer(&row)?,
+                last_seen_at: row.timestamp("last_seen_at"),
+                idle_expires_at: row.timestamp("idle_expires_at"),
+                absolute_expires_at: row.timestamp("absolute_expires_at"),
+                user_agent: row.get("user_agent"),
+                created_at: row.timestamp("created_at"),
+            })
+        })
+        .collect()
 }
 
 pub(crate) async fn revoke_web_session(
@@ -749,6 +772,14 @@ fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, ServiceError> {
     })
 }
 
+fn session_issuer(row: &PgRow) -> Result<StoredOidcIssuer, ServiceError> {
+    StoredOidcIssuer::try_new(row.get::<String, _>("identity_issuer")).map_err(|err| {
+        ServiceError::Internal(anyhow::anyhow!(
+            "invalid mcp.web_sessions.identity_issuer: {err}"
+        ))
+    })
+}
+
 fn parse_web_session_row(row: PgRow) -> Result<WebSessionRecord, ServiceError> {
     let raw_uid: Uuid = row.get("user_id");
     let user_id =
@@ -756,12 +787,7 @@ fn parse_web_session_row(row: PgRow) -> Result<WebSessionRecord, ServiceError> {
     Ok(WebSessionRecord {
         id: row.entity_uuid("id")?,
         user_id,
-        identity_issuer: StoredOidcIssuer::try_new(row.get::<String, _>("identity_issuer"))
-            .map_err(|err| {
-                ServiceError::Internal(anyhow::anyhow!(
-                    "invalid mcp.web_sessions.identity_issuer: {err}"
-                ))
-            })?,
+        identity_issuer: session_issuer(&row)?,
         identity_subject: OidcSubject::try_new(row.get::<String, _>("identity_subject")).map_err(
             |err| {
                 ServiceError::Internal(anyhow::anyhow!(

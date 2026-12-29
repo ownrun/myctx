@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use myctx_access::Access;
-use myctx_blobs::{BlobStore, StoreRegistry};
+use myctx_blobs::BlobStore;
 use myctx_config::Config;
 use myctx_core::db::DbPools;
 use myctx_mcp::ToolDeps;
@@ -28,7 +28,7 @@ use myctx_routes::file_links;
 use myctx_routes::oauth;
 use myctx_search::Search;
 use myctx_sources::{Connections, SourcesHandle};
-use myctx_transfers::FilesState;
+use myctx_transfers::{FileTransfers, FilesState};
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::request_id::{
@@ -66,7 +66,7 @@ pub struct ServerComponents {
 struct HealthState {
     config: Arc<Config>,
     pools: DbPools,
-    registry: Option<Arc<StoreRegistry>>,
+    transfers: Arc<FileTransfers>,
 }
 
 #[derive(Clone, Default)]
@@ -129,8 +129,6 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
             StatusCode::REQUEST_TIMEOUT,
             Duration::from_secs(30),
         ));
-
-    let registry = files.transfers.registry().cloned();
 
     // 2. /mcp Streamable HTTP service (Bearer auth -> concurrency/timeout -> security headers -> strict CORS).
     let mcp_service = myctx_mcp::streamable_http_service(ToolDeps {
@@ -201,7 +199,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let health_state = HealthState {
         config,
         pools,
-        registry,
+        transfers: transfers.clone(),
     };
     let health_routes = Router::new()
         .route("/healthz", get(healthz))
@@ -428,18 +426,15 @@ async fn readyz(State(state): State<HealthState>, headers: HeaderMap) -> Respons
     .and_then(|res| Ok(res?));
     let db_ok = ready_or_warn("database", db_check);
 
-    let blob_ok = match state.registry.clone() {
-        Some(registry) if !state.config.files.stores.is_empty() => {
-            let blob_check = tokio::time::timeout(
-                Duration::from_secs(2),
-                tokio::task::spawn_blocking(move || registry.verify_local_stores_health()),
-            )
-            .await
-            .map_err(anyhow::Error::from)
-            .and_then(|joined| Ok(joined??));
-            ready_or_warn("blob_store", blob_check)
-        }
-        _ => false,
+    let blob_ok = !state.config.files.stores.is_empty() && {
+        let blob_check = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::task::spawn_blocking(move || state.transfers.check_local_stores()),
+        )
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|joined| Ok(joined??));
+        ready_or_warn("blob_store", blob_check)
     };
 
     let (status, overall) = if db_ok && blob_ok {
