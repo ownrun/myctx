@@ -602,7 +602,12 @@ fn render_upload_page_interpolates_all_placeholders_without_leftovers() {
         myctx_types::ShortDescription::MAX_CHARS
     )));
     assert!(html.contains("var maxBytes = 26214400;"));
-    assert!(html.find(r#"name="description""#) < html.find(r#"name="file""#));
+    assert!(
+        html.split_once(r#"name="description""#)
+            .is_some_and(|(before, after)| {
+                !before.contains(r#"name="file""#) && after.contains(r#"name="file""#)
+            })
+    );
     assert!(html.contains("var multipartEnabled = true;"));
     assert!(html.contains("var uploadCutoffBytes = 5242880;"));
 }
