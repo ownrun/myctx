@@ -27,6 +27,11 @@ async fn new_files_have_details() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_document_becomes_sensitive() -> Result<()> {
+    with_server(records::a_document_becomes_sensitive).await
+}
+
+#[tokio::test]
 async fn versions_of_a_file() -> Result<()> {
     with_server(records::versions_of_a_file).await
 }

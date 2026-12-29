@@ -10,7 +10,7 @@ use myctx_types::{
 };
 use sqlx::Row;
 
-use crate::files::place::{UploadPlace, current_file, file_to_replace};
+use crate::files::place::{UploadPlace, current_file, file_to_replace, require_document};
 
 /// A file after an upload.
 #[derive(Debug, Clone)]
@@ -70,6 +70,9 @@ pub async fn add_contents(
             attach_to,
             details,
         } => {
+            if let Some(document) = attach_to {
+                require_document(tx, *document, *sensitive).await?;
+            }
             let title = match &details.title {
                 Some(title) => {
                     UploadFilename::for_contents(title.as_str(), &mime_type)?.into_inner()

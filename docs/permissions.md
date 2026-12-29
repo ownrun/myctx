@@ -673,8 +673,8 @@ Everything else uses a token: a download by a program and an upload link. A toke
 | A download token lasts at most one hour. | Server |
 | It names one version of a file and still opens that one after the file is replaced. | Function |
 | A single token cannot be cancelled. Only the events above stop it, or losing access to the file. Archiving the file also stops it, and deletion or the end of an approval. | - |
-| An upload link stores one file: on its own, on one document, or as a new version of one file. The assistant that made the link chose the title, tags, dates and search aliases of a new file. A new version keeps those of the file. | Function |
-| An upload link for a sensitive document stores a sensitive file. One that replaces a sensitive file needs an approval to edit. | Function |
+| An upload link stores one file: on its own, on one document, or as a new version of one file. The assistant that made the link chose the title, description, tags, dates and search aliases of a new file. A new version keeps those of the file. | Function |
+| An upload link for a sensitive document stores a sensitive file. If the document became sensitive after the link was made, the upload is refused. One that replaces a sensitive file needs an approval to edit. | Function |
 | The page of an upload link shows the space and who can open the file there at that moment, to anyone who has the link. It names no document or file. People whom the caller cannot see are only counted. | Function |
 | The number of new tokens and links per person and minute is limited, and so is the number open on the whole server. | Function |
 

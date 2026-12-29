@@ -339,6 +339,44 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
+/// An assistant made an upload link for an ordinary document, and then the person marked the document as sensitive. The
+/// file would be ordinary, so its readable description must not get into the database.
+pub async fn a_document_becomes_sensitive(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let document = env
+        .add_document(env.alice_id, &env.alice_space, "Passport", false)
+        .await?;
+    let place = json!({"document_id": document, "description": "The number is on page 2", "reason": "test"});
+    let link = async || env.tool_ok(&jwt, "create_upload_link", place.clone()).await;
+    let old = link().await?;
+    alice.set_sensitive(&document.to_string(), true).await?;
+    allow(&alice, &jwt, "edit_ids", document).await?;
+    let before = count_disk_blobs(&env.blob_dir);
+    let refused = put(env, &old, "scan.txt", "A1").await?;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let refused = refused.text().await?;
+    assert!(refused.contains("became sensitive"), "{refused}");
+    assert_eq!(count_disk_blobs(&env.blob_dir), before);
+
+    let new = created(put(env, &link().await?, "scan.txt", "A1").await?).await?;
+    let id = json_str(&new, "file_id")?;
+    let shown = alice
+        .get_json(&format!("/api/content/records/{id}"))
+        .await?;
+    assert_eq!(
+        (&shown["sensitive"], &shown["body"]),
+        (&json!(true), &json!("The number is on page 2"))
+    );
+    let files: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT r.title, nullif(t.body, '') FROM context.records r JOIN context.record_texts t ON t.record_id = r.id
+         WHERE r.kind = 'file'",
+    )
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(files, [("scan.txt".to_owned(), None)]);
+    Ok(())
+}
+
 /// People replace a file with write access, and see the versions since they got access.
 pub async fn versions_of_a_file(env: &TestServer) -> Result<()> {
     let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;

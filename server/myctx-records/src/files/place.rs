@@ -135,9 +135,7 @@ impl PlaceRequest {
             .as_ref()
             .filter(|document| document.space.as_str() == place)
             .map(|document| document.prefix.clone());
-        // Nobody asks an assistant whether a file is sensitive, so it is if its document is.
-        let sensitive =
-            self.sensitive || uploader.is_assistant && document.is_some_and(|d| d.sensitive);
+        let sensitive = self.sensitive || document.is_some_and(|document| document.only_sensitive);
         UploadPlace::New {
             prefix: self.prefix.or(beside).unwrap_or_default(),
             sensitive,
@@ -267,10 +265,9 @@ impl UploadPlace {
                     match place {
                         Self::New {
                             attach_to: Some(document),
+                            sensitive,
                             ..
-                        } => require_edit(tx, document, RecordKind::Document)
-                            .await
-                            .map(drop),
+                        } => require_document(tx, document, sensitive).await,
                         Self::New { .. } => Ok(()),
                         Self::Replace { version } => file_to_replace(tx, version).await.map(drop),
                     }
@@ -305,7 +302,6 @@ fn file_replaced() -> ServiceError {
 struct Uploader {
     may_upload: bool,
     personal_space: String,
-    is_assistant: bool,
 }
 
 /// Checked before any bytes are stored. `new_file` is the space of a new file and whether it goes to a document.
@@ -315,7 +311,7 @@ async fn require_uploader(
 ) -> Result<Uploader, ServiceError> {
     let (space, attached) = new_file.unwrap_or_default();
     let caller: Uploader = sqlx::query_as(
-        "SELECT s.may_upload, coalesce(context.acting_user(), '') AS personal_space, context.is_assistant() AS is_assistant,
+        "SELECT s.may_upload, coalesce(context.acting_user(), '') AS personal_space,
                 CASE WHEN s.may_upload AND $3
                   THEN context.check_may_add('file', coalesce($1, context.acting_user()), $2) END
          FROM (SELECT context.has_scope('vault:write') AS may_upload) s",
@@ -378,7 +374,25 @@ pub(crate) async fn current_file(tx: &mut UserTx, id: Uuid) -> Result<CurrentFil
 struct EditTarget {
     space: SpaceName,
     prefix: RecordPrefix,
+    /// Nobody asks an assistant whether a file is sensitive, so what it adds to a sensitive document is.
+    only_sensitive: bool,
+}
+
+/// Check the document of a new file again. It can have become sensitive after the upload was prepared, and then
+/// PostgreSQL must not get the readable description.
+pub(crate) async fn require_document(
+    tx: &mut UserTx,
+    document: RecordUuid,
     sensitive: bool,
+) -> Result<(), ServiceError> {
+    let document = require_edit(tx, document, RecordKind::Document).await?;
+    if document.only_sensitive && !sensitive {
+        return Err(ServiceError::Conflict(
+            "The document became sensitive after this upload was prepared. Start a new upload, and the file will be sensitive too."
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Explain early why the caller cannot change a document or file. The change itself checks again.
@@ -388,7 +402,7 @@ async fn require_edit(
     kind: RecordKind,
 ) -> Result<EditTarget, ServiceError> {
     let row = sqlx::query(
-        "SELECT r.space, r.prefix, r.sensitive, r.archived_at IS NOT NULL AS archived,
+        "SELECT r.space, r.prefix, r.sensitive AND context.is_assistant() AS only_sensitive, r.archived_at IS NOT NULL AS archived,
                 context.my_record_access(r.id) >= 2 AS can_write, context.may_edit(r.id) AS may_edit
          FROM context.records r WHERE r.id = $1 AND r.kind = $2",
     )
@@ -416,6 +430,6 @@ async fn require_edit(
     Ok(EditTarget {
         space: row.validated("space")?,
         prefix: row.validated("prefix")?,
-        sensitive: row.get("sensitive"),
+        only_sensitive: row.get("only_sensitive"),
     })
 }

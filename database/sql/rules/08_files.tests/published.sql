@@ -52,4 +52,27 @@ BEGIN
   RESET ROLE;
 END $$;
 
+-- An assistant cannot attach an ordinary file to a sensitive document. The person can.
+DO $$
+DECLARE
+  mom uuid := context.resolve_user_id('p_mom');
+  doc uuid; refused boolean := false;
+BEGIN
+  INSERT INTO context.agents (user_id, agent_id, default_name) VALUES (mom, repeat('a', 64), 'Helper');
+  PERFORM set_config('myctx.user_id', mom::text, true), set_config('myctx.scopes', 'console:full', true);
+  SET LOCAL ROLE myctx_user;
+  doc := context.add_record('document', 'p_mom', 'Passport', p_sensitive => true, p_sealed => pg_temp.seal('text'));
+  PERFORM pg_temp.file(doc, 'person.pdf', 'application/pdf', pg_temp.blob('one'));
+  RESET ROLE;
+  INSERT INTO context.record_grants (user_id, agent_id, record_id, asked, level, granted_at) VALUES (mom, repeat('a', 64), doc, 'edit', 'edit', now());
+  PERFORM set_config('myctx.scopes', 'context:read,context:write,vault:read,vault:write', true), set_config('myctx.agent_id', repeat('a', 64), true);
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.file(doc, 'sensitive.pdf', 'application/pdf', pg_temp.blob('one'), true);
+  BEGIN
+    PERFORM pg_temp.file(doc, 'ordinary.pdf', 'application/pdf', pg_temp.blob('one'));
+  EXCEPTION WHEN check_violation THEN refused := true;
+  END;
+  RESET ROLE;
+  ASSERT refused, 'an ordinary file on a sensitive document';
+END $$;
 ROLLBACK;

@@ -476,6 +476,8 @@ BEGIN
       RAISE EXCEPTION 'permission denied: cannot attach to %', p_attach_to USING ERRCODE = '42501';
     ELSIF doc.archived_at IS NOT NULL THEN
       RAISE EXCEPTION 'The record is archived' USING ERRCODE = '23514', DETAIL = 'record_archived';
+    ELSIF doc.sensitive AND NOT p_sensitive AND context.is_assistant() THEN
+      RAISE EXCEPTION 'What an assistant adds to a sensitive document is sensitive too' USING ERRCODE = '23514';
     END IF;
   END IF;
   PERFORM context.check_may_add(p_kind, p_space, p_attach_to IS NOT NULL);
