@@ -731,7 +731,6 @@ async fn post_api_link_document_circle(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let req = LinkDocumentCircleRequest::try_from(parse_json(payload)?)?;
-    let access = req.access.unwrap_or(CircleAccess::Write);
     let reason = reason_or_default(req.reason, "Linked document to circle from web console");
     let caller = session.caller().with_reason(reason);
     let acl = circles_domain::link_document_circle(
@@ -740,9 +739,8 @@ async fn post_api_link_document_circle(
         LinkDocumentCircleParams {
             document_id,
             circle: req.circle,
-            access,
+            access: req.access,
             confirm_share_sensitive: req.confirm_share_sensitive.unwrap_or(false),
-            archived_circle_code: ErrorCode::DocumentArchived,
             member_order: MemberOrder::RoleThenUsername,
         },
     )

@@ -3,11 +3,10 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_access::circles::require_document_owner;
 use myctx_access::rights::{RecordsToChange, check_assistant_all, check_seen, read_owned};
+use myctx_access::sharing::RecordName;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
-use myctx_db::{
-    RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
-};
+use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
 use sqlx::Row;
 use uuid::Uuid;
@@ -94,9 +93,9 @@ pub async fn delete(
 pub async fn attached_in_tx(
     tx: &mut UserTx,
     documents: &[RecordUuid],
-) -> Result<Vec<RecordUuid>, ServiceError> {
-    let ids = sqlx::query_scalar(
-        "SELECT r.id FROM context.records r
+) -> Result<Vec<RecordName>, ServiceError> {
+    sqlx::query(
+        "SELECT r.id, r.title, r.sensitive FROM context.records r
          WHERE r.id <> ALL($1) AND r.deleted_at IS NULL AND EXISTS (
            SELECT FROM context.record_links l
            WHERE l.to_id = r.id AND l.from_id = ANY($1) AND l.relation = 'attachment')
@@ -105,8 +104,16 @@ pub async fn attached_in_tx(
     .bind(to_raw_uuids(documents))
     .fetch_all(&mut **tx)
     .await
-    .map_err(from_sqlx)?;
-    collect_entity_uuids(ids)
+    .map_err(from_sqlx)?
+    .iter()
+    .map(|row| {
+        Ok(RecordName {
+            id: row.entity_uuid("id")?,
+            title: row.get("title"),
+            sensitive: row.get("sensitive"),
+        })
+    })
+    .collect()
 }
 
 pub async fn delete_in_tx(

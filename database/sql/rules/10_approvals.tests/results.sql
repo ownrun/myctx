@@ -83,15 +83,16 @@ BEGIN
   PERFORM context.finish_request(asked, ARRAY[bank], ARRAY[scan]);
   PERFORM pg_temp.same('an assistant cannot write it', (SELECT files_left_out::text FROM context.request_result(asked)), '[]');
   PERFORM pg_temp.console(mom);
-  PERFORM context.finish_request(asked, ARRAY[visa], ARRAY[scan, far]);
+  PERFORM context.finish_request(asked, ARRAY[visa], ARRAY[scan, far], p_kept => ARRAY[visa, bank], p_files_stuck => ARRAY[far]);
   PERFORM pg_temp.same('no text is stored', (pg_temp.stored(asked) ~ 'zqtext|Bank|Visa|Scan')::text, 'false');
   PERFORM pg_temp.assistant(mom, 'bot');
   FOR n IN 1..2 LOOP
     PERFORM pg_temp.same('allowed ' || n, pg_temp.result(asked), format(
       'done [{"id": "%s", "kind": "document", "title": "Bank", "changed": true, "revision": 2}, '
       '{"id": "%s", "kind": "document", "title": "Visa", "changed": false, "revision": 1}] '
-      '[{"id": "%s", "title": "Far", "sensitive": false}, {"id": "%s", "title": "Scan", "sensitive": false}]', bank, visa, far, scan));
+      '[{"id": "%s", "title": "Far", "sensitive": false, "cannot_change": true}, {"id": "%s", "title": "Scan", "sensitive": false}]', bank, visa, far, scan));
   END LOOP;
+  PERFORM pg_temp.same('who keeps a higher role', (SELECT kept::text FROM context.request_result(asked)), ARRAY[visa, bank]::text);
   -- The same assistant with a sign-in for files, for documents or for neither.
   PERFORM pg_temp.assistant(mom, 'bot', 'vault:read,vault:write,sharing:write');
   PERFORM pg_temp.same('documents for a token for files', pg_temp.result(asked), NULL);
@@ -107,6 +108,7 @@ BEGIN
   PERFORM pg_temp.same('with new limits', pg_temp.result(asked), format(
     'done [{"id": "%s"}, {"id": "%s", "kind": "document", "title": "Visa", "changed": false, "revision": 1}] '
     '[{"id": "%s", "title": "Scan", "sensitive": false}]', bank, visa, scan));
+  PERFORM pg_temp.same('and of what it finds', (SELECT kept::text FROM context.request_result(asked)), ARRAY[visa]::text);
   PERFORM pg_temp.older(asked, interval '23 hours 59 minutes');
   PERFORM pg_temp.same('at the end of the day', (pg_temp.result(asked) IS NOT NULL)::text, 'true');
   PERFORM pg_temp.older(asked, interval '1 minute');

@@ -64,11 +64,11 @@ A transaction takes only the locks it needs, and skips the rest:
 - A few rare actions still take two of these locks in the other order. PostgreSQL then stops one of
   them, and nothing is lost: choosing records for an assistant while the daily clean-up removes
   one of them, deleting a document in the moment its upload link is used, removing one for good while the person allows a
-  request about it, asking for a record while it is moved together with another one, saving a file, replacing it
-  or going back to an earlier version while somebody uploads the same contents to this file, giving up access in the moment an owner takes it
-  away, leaving a circle in the moment an owner removes the person, asking for a record while the person leaves its circle
-  and somebody else takes away their access to it, remembering what a file was imported from while the clean-up removes that file, and changing records of a circle when, while the change waits, somebody else puts one of them into the circle or
-  lets the person write to it.
+  request about it, asking for a record while it is moved together with another one, saving a file, replacing it or
+  going back to an earlier version while somebody uploads the same contents to this file, leaving a circle in the moment
+  an owner removes the person, asking for a record while the person leaves its circle and somebody else takes away their
+  access to it, remembering what a file was imported from while the clean-up removes that file, and changing records of a
+  circle when, while the change waits, somebody else puts one of them into the circle or lets the person write to it.
 
 ### 2.2 Slow work
 

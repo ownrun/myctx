@@ -125,7 +125,7 @@ INSERT INTO allowed VALUES
   ('context.refresh_preview_passages()'),
   ('context.remember_agent_name(text)'),
   ('context.reserve_embedding_bytes(bigint,uuid)'),
-  ('context.finish_request(uuid,uuid[],uuid[],timestamp with time zone)'),
+  ('context.finish_request(uuid,uuid[],uuid[],timestamp with time zone,uuid[],uuid[])'),
   ('context.request_action(context.action_requests)'),
   ('context.request_result(uuid)'),
   ('context.reset_embedding_queue()'),

@@ -11,7 +11,6 @@ pub enum ManageRecordAction {
     Archive,
     Restore,
     RestoreVersion,
-    MoveSpace,
     MarkSensitive,
     MarkOrdinary,
     Delete,
@@ -28,7 +27,6 @@ pub struct ManageRecordInput {
     pub expected_revision: Option<i32>,
     /// With `delete`, only this earlier version goes.
     pub version: Option<i32>,
-    pub target_space: Option<String>,
     pub reason: String,
     /// Only get the result.
     pub request_id: Option<String>,
@@ -44,9 +42,6 @@ pub struct ChangedRecordsOutput {
     /// After `restore`: these did not come back.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files_archived: Option<AttachedFilesOutput>,
-    /// After `move_space`: the circle cannot see these.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub files_not_shared: Option<AttachedFilesOutput>,
     /// After `mark_sensitive`: these are still ordinary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files_not_sensitive: Option<AttachedFilesOutput>,

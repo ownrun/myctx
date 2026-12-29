@@ -2,6 +2,7 @@
 //!
 //! Never knows: SQL, keys and stored secrets.
 
+mod old_names;
 pub mod options;
 mod schema;
 mod tools;
@@ -12,12 +13,12 @@ use anyhow::Result;
 use http::request::Parts;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use rmcp::handler::server::router::tool::ToolRouter;
-use rmcp::handler::server::tool::Extension;
+use rmcp::handler::server::tool::{Extension, ToolCallContext};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CacheScope, CallToolResult, ContentBlock, Icon, Implementation, InitializeRequestParams,
-    InitializeResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities,
-    ServerConfig,
+    CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Icon,
+    Implementation, InitializeRequestParams, InitializeResult, ListToolsResult,
+    PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
@@ -108,7 +109,7 @@ Writing:
 - A PDF or scan without text is found only by its name. Save what it says as its `body`, or offer that.
 
 Access, Files & Plugins:
-- Use `manage_circle`/`manage_record_access` only if asked. Attached files are not shared with their document. Confirm before `move_space`.
+- Use `manage_circle`/`manage_record_access` only if asked. Attached files are not shared with their document (`files_left_out`). Confirm before `move`.
 - Files: `get_record` with `file_as`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT, or `upload_url` for a phone). Attach with `manage_record_links`.
 - Plugins (IMAP + Paperless): `search_plugin_items`, `get_plugin_item`, `import_plugin_items`, `manage_plugin` (never ask for passwords).";
 
@@ -300,7 +301,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_record",
-        description = "Archive, restore, move a document or file across spaces (`move_space`), go back to an earlier `version`, or change if it is sensitive. Attached files are records of their own: name them in `ids` to change them too. The person may first have to allow it (`approval_url`), always to delete.",
+        description = "Archive or restore documents and files, go back to an earlier `version`, or change if they are sensitive. Attached files are records of their own: name them in `ids` to change them too. The person may first have to allow it (`approval_url`), always to delete.",
         annotations(
             title = "Manage Record",
             read_only_hint = false,
@@ -512,7 +513,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_record_access",
-        description = "Manage direct user ACLs or circle links on a document or file when asked. Attached files do not follow (see `files_not_shared`). The person may first have to allow it (`approval_url`).",
+        description = "When asked: share documents and files with people or circles, change that, or move them to another space. Attached files do not follow: name them in `ids`. Tell the person `effects` and `files_left_out`. The person may first have to allow it (`approval_url`).",
         annotations(
             title = "Manage Record Access",
             read_only_hint = false,
@@ -557,6 +558,19 @@ impl MyctxMcpServer {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for MyctxMcpServer {
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        if let Some(why) = old_names::refuse(&request) {
+            let refused = ServiceError::tool(ErrorCode::InvalidInput, why);
+            return Ok(refused.to_mcp_call_result().into());
+        }
+        let call = ToolCallContext::new(self, request, context);
+        self.tool_router.call(call).await
+    }
+
     fn list_tools(
         &self,
         request: Option<PaginatedRequestParams>,
@@ -663,7 +677,7 @@ mod tests {
         assert!(!SERVER_INSTRUCTIONS.contains("get_secret"));
         assert!(SERVER_INSTRUCTIONS.contains("expected_revision"));
         assert!(SERVER_INSTRUCTIONS.contains("manage_record"));
-        assert!(SERVER_INSTRUCTIONS.contains("move_space"));
+        assert!(SERVER_INSTRUCTIONS.contains("before `move`"));
         assert!(SERVER_INSTRUCTIONS.contains("create_upload_link"));
         assert!(SERVER_INSTRUCTIONS.contains("upload_file"));
         assert!(SERVER_INSTRUCTIONS.contains("raw_upload_url"));

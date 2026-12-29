@@ -2,7 +2,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
-use myctx_access::circles::records_that_leave;
+use myctx_access::circles::{lock_target, records_that_leave};
+use myctx_access::requests::{FoundRecord, RequestedRecord};
+use myctx_access::rights::lock_records;
+use myctx_access::sharing::{FileLeftOut, lock_access};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{
@@ -97,7 +100,7 @@ async fn states(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<Vec<State>, Servi
                  JOIN context.circle_members m ON m.circle = l.circle WHERE l.record_id = r.id
                ) a JOIN context.user_directory u ON u.id = a.user_id
                UNION ALL
-               SELECT 'the members of the circle ' || l.circle, context.role_rank(l.access)
+               SELECT $4 || l.circle, context.role_rank(l.access)
                FROM context.record_circles l WHERE l.record_id = r.id AND NOT EXISTS (
                  SELECT FROM context.circle_members m WHERE m.circle = l.circle AND m.user_id = context.acting_user_id())
              ) x GROUP BY x.name
@@ -116,6 +119,7 @@ async fn states(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<Vec<State>, Servi
     .bind(to_raw_uuids(ids))
     .bind(YOU)
     .bind(SERVER_ACTORS)
+    .bind(MEMBERS_OF)
     .fetch_all(&mut **tx)
     .await
     .map_err(from_sqlx)?
@@ -254,6 +258,92 @@ fn like_this() -> ServiceError {
     ServiceError::tool(ErrorCode::InvalidInput, "It is like this already.")
 }
 
+/// What a change of access did, in the words of the page for a click.
+#[derive(Debug)]
+pub struct AccessChanged {
+    pub records: Vec<RequestedRecord>,
+    /// Who can do more or less now, and what followed. Empty if that stays as it was.
+    pub effects: Vec<String>,
+    /// Records where somebody keeps a higher role.
+    pub kept: Vec<RecordUuid>,
+    pub files_left_out: Vec<FileLeftOut>,
+}
+
+/// Take the locks of a change of access before anything is read. Otherwise the person allows, and `effects` names, what
+/// somebody else changes while this waits. The other actions compare revisions after their locks.
+async fn lock(tx: &mut UserTx, action: &AssistantAction) -> Result<(), ServiceError> {
+    let (into, out_of) = match action {
+        // All in one pass, also those that they may change but do not own. The approvals of those that move come later.
+        AssistantAction::Move { ids, space } => {
+            lock_target(tx, space.as_str()).await?;
+            lock_records(tx, ids).await?;
+            return Ok(());
+        }
+        AssistantAction::Share {
+            with: ShareWith::Circle(circle, _),
+            ..
+        } => (Some(circle.as_str()), None),
+        AssistantAction::Unshare { circle, .. } => (None, Some(circle)),
+        AssistantAction::Share { .. }
+        | AssistantAction::UnshareMember { .. }
+        | AssistantAction::SetMemberRole { .. }
+        | AssistantAction::SetCircleAccess { .. }
+        | AssistantAction::Leave { .. } => (None, None),
+        _ => return Ok(()),
+    };
+    lock_access(tx, action.records(), into, out_of).await
+}
+
+/// Change who has access to records, or where they are. The caller commits it.
+pub(crate) async fn make(
+    tx: &mut UserTx,
+    user: UserId,
+    action: &AssistantAction,
+) -> Result<AccessChanged, ServiceError> {
+    let ids = action.records();
+    lock(tx, action).await?;
+    let before = states(tx, ids).await?;
+    // Whoever calls names no revision. What is not found is an error there, with all IDs.
+    let records = ids.iter().map(|id| (*id, None)).collect();
+    let outcome = perform(tx, user, action, records, 0).await?;
+    let after = after(&before, states(tx, ids).await?, false);
+    let mut effects = differences(&before, &after);
+    if !matches!(action, AssistantAction::Move { .. }) {
+        effects.extend(moved(&before, &after));
+    }
+    let records = after
+        .into_iter()
+        .map(|State { record, .. }| RequestedRecord {
+            id: record.id,
+            found: Some(FoundRecord {
+                kind: record.kind,
+                title: record.title,
+                revision: Some(record.revision),
+                changed: !outcome.unchanged.contains(&record.id),
+            }),
+        })
+        .collect();
+    Ok(AccessChanged {
+        records,
+        effects,
+        kept: outcome.kept,
+        files_left_out: outcome.files_left_out,
+    })
+}
+
+/// The records after a change, in the order from before. One that is missing then is gone for the person.
+fn after(before: &[State], found: Vec<State>, deleted: bool) -> Vec<State> {
+    let mut found = found.into_iter().peekable();
+    before
+        .iter()
+        .map(|was| {
+            found
+                .next_if(|now| now.record.id == was.record.id)
+                .unwrap_or_else(|| was.gone(deleted))
+        })
+        .collect()
+}
+
 /// Make the change and say what is different afterwards. The caller commits or undoes it. Making a record ordinary is
 /// only checked here, because PostgreSQL may not get a readable text for a look, not even in what is undone. After the
 /// person allowed what they saw, `make_ordinary` does it.
@@ -263,6 +353,7 @@ pub(crate) async fn run(
     action: &AssistantAction,
     trash_days: u16,
 ) -> Result<(Change, Outcome), ServiceError> {
+    lock(tx, action).await?;
     let before = states(tx, action.records()).await?;
     if before.len() != action.records().len() {
         return Err(ServiceError::tool(ErrorCode::NotFound, "Not found."));
@@ -281,11 +372,10 @@ pub(crate) async fn run(
         }
         _ => None,
     };
-    let leaving = match leaving {
-        Some(found) => {
-            let ids: Vec<RecordUuid> = found.into_iter().map(|(id, _)| id).collect();
-            Some(listed(tx, &ids).await?)
-        }
+    let ids: Option<Vec<RecordUuid>> =
+        leaving.map(|found| found.into_iter().map(|(id, _)| id).collect());
+    let leaving = match &ids {
+        Some(ids) => Some(listed(tx, ids).await?),
         None => None,
     };
     match (action, action.records()) {
@@ -304,7 +394,20 @@ pub(crate) async fn run(
         _ => {}
     }
 
-    let outcome = perform(tx, user, action, &before, trash_days).await?;
+    let records = before
+        .iter()
+        .map(|state| (state.record.id, Some(state.record.revision)))
+        .collect();
+    let outcome = perform(tx, user, action, records, trash_days).await?;
+    // Nothing locks who owns the records of a circle, so others can leave it than the list says.
+    if let Some(ids) = ids
+        && left_circle(tx).await? != ids.into_iter().collect()
+    {
+        return Err(ServiceError::tool(
+            ErrorCode::VersionConflict,
+            "Somebody just changed who owns a record of this circle. Try again.",
+        ));
+    }
     let (same, before): (Vec<State>, Vec<_>) = before
         .into_iter()
         .partition(|state| outcome.unchanged.contains(&state.record.id));
@@ -313,15 +416,8 @@ pub(crate) async fn run(
     }
     let mut found = states(tx, action.records()).await?;
     found.retain(|now| !outcome.unchanged.contains(&now.record.id));
-    let mut found = found.into_iter().peekable();
-    let after: Vec<State> = before
-        .iter()
-        .map(|was| {
-            found
-                .next_if(|now| now.record.id == was.record.id)
-                .unwrap_or_else(|| was.gone(matches!(action, AssistantAction::Delete { .. })))
-        })
-        .collect();
+    let deleted = matches!(action, AssistantAction::Delete { .. });
+    let after = after(&before, found, deleted);
     // From here on only the records that change count.
     effects.extend((!same.is_empty()).then(|| format!("Nothing changes for {}.", titles(&same))));
     let what = match before.as_slice() {
@@ -402,11 +498,17 @@ pub(crate) async fn run(
         }
         AssistantAction::SetMemberRole { member, role, .. } => match role {
             AclRole::Owner => format!("Make {} an owner of {what}", person(tx, member).await?),
-            role => format!(
-                "Step down as an owner of {what}, and only {} it",
-                to_do(role.can_write())
-            ),
+            // A circle can let them do more, so this names only the role. `effects` has the rest.
+            // For somebody else only a new owner needs a click, so this is their own role.
+            role => format!("Change your own role for {what} from owner to {role}"),
         },
+        AssistantAction::UnshareMember { member, .. } => {
+            format!("Stop sharing {what} with {}", person(tx, member).await?)
+        }
+        AssistantAction::SetCircleAccess { circle, access, .. } => format!(
+            "Let the circle {circle} {} {what}",
+            to_do(*access == CircleAccess::Write)
+        ),
         AssistantAction::Leave { .. } => format!("Give up your own access to {what}"),
         AssistantAction::AddCircleMember {
             circle,
@@ -516,10 +618,11 @@ pub(crate) async fn run(
             effects.extend(who_can_open(&after));
         }
         AssistantAction::Delete { version: None, .. } => {
-            effects.extend(differences(&before, &after));
-            let files = states(tx, &outcome.files_left_out).await?;
+            effects.extend(differences_or_none(&before, &after));
+            let files = outcome.files_left_out.iter().map(|left| &left.file.title);
             effects.extend(
-                (!files.is_empty()).then(|| format!("Attached files stay: {}.", titles(&files))),
+                (!outcome.files_left_out.is_empty())
+                    .then(|| format!("Attached files stay: {}.", quoted(files))),
             );
         }
         AssistantAction::Delete { .. }
@@ -531,7 +634,7 @@ pub(crate) async fn run(
         | AssistantAction::LeaveCircle { .. }
         | AssistantAction::SetAssistantAccess { .. } => {}
         _ => {
-            effects.extend(differences(&before, &after));
+            effects.extend(differences_or_none(&before, &after));
             lasting.extend(not_yours_again(&before, &after));
             if !matches!(action, AssistantAction::Move { .. }) {
                 effects.extend(moved(&before, &after));
@@ -647,10 +750,11 @@ pub(crate) fn all(names: &[String]) -> String {
 
 /// `"Visa", "Bank" and "Alarm"`.
 fn titles<'a>(records: impl IntoIterator<Item = &'a State>) -> String {
-    let titles: Vec<_> = records
-        .into_iter()
-        .map(|state| format!("\"{}\"", state.record.title))
-        .collect();
+    quoted(records.into_iter().map(|state| &state.record.title))
+}
+
+fn quoted<'a>(titles: impl Iterator<Item = &'a String>) -> String {
+    let titles: Vec<_> = titles.map(|title| format!("\"{title}\"")).collect();
     all(&titles)
 }
 
@@ -703,6 +807,29 @@ fn who_can_open(records: &[State]) -> Vec<String> {
     })
 }
 
+/// The other circles that have the record and that the person is not in.
+const UNSEEN: &str = "a circle that you are not in";
+const MEMBERS_OF: &str = "the members of the circle ";
+
+/// The most that such a circle lets its members do. The person cannot see if `name` is one of them.
+fn elsewhere(state: &State, name: &str) -> i16 {
+    let circles = state
+        .people
+        .iter()
+        .filter(|(circle, _)| name != YOU && circle.starts_with(MEMBERS_OF));
+    circles.map(|(_, level)| *level).max().unwrap_or_default()
+}
+
+/// The records that left the circle in this transaction, when somebody left it or was removed.
+async fn left_circle(tx: &mut UserTx) -> Result<BTreeSet<RecordUuid>, ServiceError> {
+    let left: Vec<sqlx::types::Uuid> =
+        sqlx::query_scalar("SELECT current_setting('myctx.left_circle')::uuid[]")
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(from_sqlx)?;
+    Ok(collect_entity_uuids(left)?.into_iter().collect())
+}
+
 /// Who can do more or less with the records than before.
 fn differences(before: &[State], after: &[State]) -> Vec<String> {
     let changes = before
@@ -714,23 +841,34 @@ fn differences(before: &[State], after: &[State]) -> Vec<String> {
                 .people
                 .keys()
                 .filter(|name| !now.people.contains_key(*name))
-                .map(|name| (name.clone(), None));
+                .map(|name| ((name.clone(), None, elsewhere(now, name) >= 1), index));
             let changed = now
                 .people
                 .iter()
                 .filter(|(name, level)| was.people.get(*name) != Some(level))
-                .map(|(name, level)| (name.clone(), AclRole::from_level(*level)));
-            changed
-                .chain(lost)
-                .map(|change| (change, index))
-                .collect::<Vec<_>>()
+                .map(|(name, level)| {
+                    let more = elsewhere(now, name) > *level;
+                    ((name.clone(), AclRole::from_level(*level), more), index)
+                });
+            changed.chain(lost).collect::<Vec<_>>()
         });
-    let lines = about(before, changes, |(name, role), it| {
+    about(before, changes, |(name, role, more), it| {
+        let circle = name.starts_with(MEMBERS_OF);
         // A sentence starts with it.
         let name = name
             .strip_prefix("the ")
             .map_or_else(|| name.clone(), |rest| format!("The {rest}"));
         match role {
+            // Some of them can have it directly too.
+            None if circle => {
+                format!("{name} lose their access to {it} through that circle.")
+            }
+            Some(AclRole::Read) if circle => {
+                format!("{name} can only read {it} through that circle.")
+            }
+            None if *more => {
+                format!("{name} loses this access to {it}, but {UNSEEN} can still give some.")
+            }
             None => format!("{name} can no longer open {it}."),
             Some(AclRole::Owner) if name == YOU => format!("You become an owner of {it}."),
             Some(AclRole::Owner) => {
@@ -740,9 +878,17 @@ fn differences(before: &[State], after: &[State]) -> Vec<String> {
                 format!("You can only read and change {it}, and no longer share or delete {it}.")
             }
             Some(AclRole::Write) => format!("{name} can read and change {it}."),
+            Some(AclRole::Read) if *more => {
+                format!("{name} can read {it}, and {UNSEEN} can allow more.")
+            }
             Some(AclRole::Read) => format!("{name} can only read {it}."),
         }
-    });
+    })
+}
+
+/// The same for the page, which also says that there is nothing.
+fn differences_or_none(before: &[State], after: &[State]) -> Vec<String> {
+    let lines = differences(before, after);
     if lines.is_empty() {
         return vec!["Nobody gets or loses access now.".into()];
     }
@@ -808,6 +954,40 @@ fn moved(before: &[State], after: &[State]) -> Vec<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn it_does_not_promise_what_an_unseen_circle_can_give() -> anyhow::Result<()> {
+        let team = "the members of the circle team";
+        let states = |bob: Option<i16>, of_team: i16| {
+            let bob = bob.map(|level| ("bob", level));
+            let people: Vec<_> = bob.into_iter().chain([(YOU, 3), (team, of_team)]).collect();
+            anyhow::Ok([state(&people)?])
+        };
+        [
+            (
+                (Some(1), None, 1),
+                "bob loses this access to it, but a circle that you are not in can still give some.",
+            ),
+            (
+                (Some(2), Some(1), 2),
+                "bob can read it, and a circle that you are not in can allow more.",
+            ),
+            ((Some(2), Some(1), 1), "bob can only read it."),
+            ((Some(1), Some(2), 2), "bob can read and change it."),
+        ]
+        .into_iter()
+        .try_for_each(|((before, after, of_team), said)| {
+            let (before, after) = (states(before, of_team)?, states(after, of_team)?);
+            assert_eq!(differences(&before, &after), [said]);
+            anyhow::Ok(())
+        })?;
+        // Some of its members can own it.
+        assert_eq!(
+            differences(&[state(&[(YOU, 3), (team, 1)])?], &[state(&[(YOU, 3)])?]),
+            ["The members of the circle team lose their access to it through that circle."]
+        );
+        Ok(())
+    }
+
     fn state(people: &[(&str, i16)]) -> anyhow::Result<State> {
         Ok(State {
             record: ChangedRecord {
@@ -850,7 +1030,7 @@ mod tests {
             Some("lee can read and change it.")
         );
         assert_eq!(
-            differences(&before, &before),
+            differences_or_none(&before, &before),
             ["Nobody gets or loses access now."]
         );
         assert_eq!(
@@ -879,7 +1059,7 @@ mod tests {
             differences(&before, &after),
             [
                 "\"Bank\": You can only read and change it, and no longer share or delete it.",
-                "\"Bank\": The members of the circle team can no longer open it.",
+                "\"Bank\": The members of the circle team lose their access to it through that circle.",
             ]
         );
         assert_eq!(

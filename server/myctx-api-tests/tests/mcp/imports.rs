@@ -944,16 +944,15 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
 
     // The person can let the assistant move the records. Their originals stay closed.
     for (id, original) in [(thread, email(202)), (scan, lease.clone())] {
-        let into = json!({ "ids": [id], "action": "move_space", "target_space": "family", "reason": "test" });
-        let out =
-            json!({ "id": id, "action": "unlink_circle", "circle": "family", "reason": "test" });
+        let into = json!({ "ids": [id], "action": "move", "space": "family", "reason": "test" });
+        let out = json!({ "ids": [id], "action": "unshare", "circle": "family", "reason": "test" });
         let space = async || {
             env.tool_err(&jwt, preview, original.clone(), "APPROVAL_REQUIRED")
                 .await?;
             anyhow::Ok(record(&alice, &json!(id)).await?["space"].clone())
         };
         let asked = env
-            .tool_err(&jwt, "manage_record", into, "PERSON_REQUIRED")
+            .tool_err(&jwt, "manage_record_access", into, "PERSON_REQUIRED")
             .await?;
         alice.answer_change(&asked, true).await?;
         assert_eq!(space().await?, "family");
@@ -989,8 +988,8 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
         .await?;
     assert!(refused.to_string().contains(file), "{refused}");
     // It moves the ordinary document without asking, and the file still protects the original.
-    let into = json!({ "ids": [scan], "action": "move_space", "target_space": "family", "reason": "test" });
-    env.tool_ok(&jwt, "manage_record", into).await?;
+    let into = json!({ "ids": [scan], "action": "move", "space": "family", "reason": "test" });
+    env.tool_ok(&jwt, "manage_record_access", into).await?;
     env.tool_err(&jwt, preview, lease.clone(), "APPROVAL_REQUIRED")
         .await?;
     // It may detach the file and take the import key away, but the server still knows where both came from.

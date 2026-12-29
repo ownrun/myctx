@@ -6,7 +6,7 @@ use crate::auth::Username;
 use crate::content::{RecordLevel, ShortDescription};
 use crate::ids::RecordUuid;
 
-/// Who gets access to a record.
+/// Who has access to a record, and which.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShareWith {
@@ -22,8 +22,8 @@ pub enum UnshareWith {
     Circle(CircleName),
 }
 
-/// A change that an assistant may only ask for. The server makes it after the person allows it.
-/// PostgreSQL keeps it as JSON until then. Nothing here holds the text of a record.
+/// A change that an assistant asks for. If only the person can allow it, PostgreSQL keeps it as JSON until they do, and
+/// the server makes it then. Nothing here holds the text of a record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AssistantAction {
@@ -48,14 +48,24 @@ pub enum AssistantAction {
         ids: Vec<RecordUuid>,
         circle: CircleName,
     },
-    /// A new owner, or the person steps down.
+    /// An assistant may do this itself, like [`Self::SetCircleAccess`].
+    UnshareMember {
+        ids: Vec<RecordUuid>,
+        member: Username,
+    },
+    /// The person is asked about a new owner, and before they step down.
     SetMemberRole {
-        ids: [RecordUuid; 1],
+        ids: Vec<RecordUuid>,
         member: Username,
         role: AclRole,
     },
+    SetCircleAccess {
+        ids: Vec<RecordUuid>,
+        circle: CircleName,
+        access: CircleAccess,
+    },
     Leave {
-        ids: [RecordUuid; 1],
+        ids: Vec<RecordUuid>,
     },
     AddCircleMember {
         circle: CircleName,
@@ -114,8 +124,11 @@ impl AssistantAction {
             | Self::MarkOrdinary { ids }
             | Self::Delete { ids, .. }
             | Self::Share { ids, .. }
-            | Self::Unshare { ids, .. } => ids,
-            Self::SetMemberRole { ids, .. } | Self::Leave { ids } => ids,
+            | Self::Unshare { ids, .. }
+            | Self::UnshareMember { ids, .. }
+            | Self::SetMemberRole { ids, .. }
+            | Self::SetCircleAccess { ids, .. }
+            | Self::Leave { ids } => ids,
             Self::AddCircleMember { .. }
             | Self::SetCircleMemberRole { .. }
             | Self::JoinOwnership { .. }

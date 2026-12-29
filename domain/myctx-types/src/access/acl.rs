@@ -103,6 +103,14 @@ pub enum CircleAccess {
 impl CircleAccess {
     pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
 
+    /// The same numbers as [`AclRole::level`].
+    pub const fn level(self) -> i16 {
+        match self {
+            Self::Read => AclRole::Read.level(),
+            Self::Write => AclRole::Write.level(),
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         self.into()
     }

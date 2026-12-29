@@ -95,7 +95,7 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
             });
             env.tool_err(jwt, "manage_record", args, "NOT_FOUND")
                 .await?;
-            let args = json!({ "id": id, "action": "leave", "reason": "test" });
+            let args = json!({ "ids": [id], "action": "leave", "reason": "test" });
             env.tool_err(jwt, "manage_record_access", args, "NOT_FOUND")
                 .await?;
         }
@@ -579,8 +579,8 @@ pub async fn an_assistant_cannot_tell(env: &TestServer) -> Result<()> {
             json!({ "action": "mark_ordinary", "ids": ["ID"], "reason": "test" }),
         ),
         (
-            "manage_record",
-            json!({ "action": "move_space", "ids": ["ID"], "target_space": "family", "reason": "test" }),
+            "manage_record_access",
+            json!({ "action": "move", "ids": ["ID"], "space": "family", "reason": "test" }),
         ),
         (
             "manage_record",
@@ -596,23 +596,31 @@ pub async fn an_assistant_cannot_tell(env: &TestServer) -> Result<()> {
         ),
         (
             "manage_record_access",
-            json!({ "action": "add_member", "id": "ID", "member": env.bob_role, "role": "read", "reason": "test" }),
+            json!({ "action": "share", "ids": ["ID"], "member": env.bob_role, "role": "read", "reason": "test" }),
         ),
         (
             "manage_record_access",
-            json!({ "action": "remove_member", "id": "ID", "member": env.bob_role, "reason": "test" }),
+            json!({ "action": "unshare", "ids": ["ID"], "member": env.bob_role, "reason": "test" }),
         ),
         (
             "manage_record_access",
-            json!({ "action": "link_circle", "id": "ID", "circle": "family", "reason": "test" }),
+            json!({ "action": "share", "ids": ["ID"], "circle": "family", "role": "write", "reason": "test" }),
         ),
         (
             "manage_record_access",
-            json!({ "action": "unlink_circle", "id": "ID", "circle": "family", "reason": "test" }),
+            json!({ "action": "unshare", "ids": ["ID"], "circle": "family", "reason": "test" }),
         ),
         (
             "manage_record_access",
-            json!({ "action": "leave", "id": "ID", "reason": "test" }),
+            json!({ "action": "set_role", "ids": ["ID"], "member": env.bob_role, "role": "read", "reason": "test" }),
+        ),
+        (
+            "manage_record_access",
+            json!({ "action": "set_role", "ids": ["ID"], "circle": "family", "role": "write", "reason": "test" }),
+        ),
+        (
+            "manage_record_access",
+            json!({ "action": "leave", "ids": ["ID"], "reason": "test" }),
         ),
     ];
     let answer = async |tool: &str, args: &Value, id: RecordUuid| -> Result<(bool, String)> {

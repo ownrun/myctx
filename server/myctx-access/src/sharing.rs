@@ -1,22 +1,25 @@
-//! Share records or stop it, several at once, all or none, and find the files that somebody cannot see.
-use std::collections::BTreeSet;
+//! Change who has access to records, several at once, all or none, and find the files that somebody cannot see.
+use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
-    CircleAccess, CircleName, RecordUuid, ShareWith, SpaceName, UnshareWith, UserId, Username,
+    AclRole, CircleAccess, CircleName, RecordUuid, ShareWith, SpaceName, UnshareWith, UserId,
+    Username,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::Row;
 
 use crate::Access;
-use crate::circles::{self, AddDocumentMemberParams, LinkDocumentCircleParams};
-use crate::{MemberOrder, check_access_once, is_sensitive};
+use crate::circles::{self, AddDocumentMemberParams};
+use crate::rights::Failed;
+use crate::{MemberOrder, check_access_once, is_sensitive, resolve_enabled_user_id};
 
-/// Lock the approvals of the records that this transaction takes away from somebody, or from this circle.
+/// Lock the records whose access this transaction changes, and their approvals. `circle` is one that loses them, because
+/// its owner can take out what somebody else owns.
 pub(crate) async fn lock_approvals(
     tx: &mut UserTx,
     ids: &[RecordUuid],
@@ -29,6 +32,20 @@ pub(crate) async fn lock_approvals(
         .await
         .map_err(from_sqlx)?;
     Ok(())
+}
+
+/// Take the locks of a change of access in their order: the circle that gets the records, then the records and their
+/// approvals. Before that, somebody else can still change them. `out_of` is a circle that loses them.
+pub async fn lock_access(
+    tx: &mut UserTx,
+    ids: &[RecordUuid],
+    into: Option<&str>,
+    out_of: Option<&CircleName>,
+) -> Result<(), ServiceError> {
+    if let Some(circle) = into {
+        circles::lock_target(tx, circle).await?;
+    }
+    lock_approvals(tx, ids, out_of).await
 }
 
 /// Whether somebody who cannot read `space` can read the document: it is in another circle, or somebody got it who is
@@ -146,85 +163,273 @@ pub(crate) async fn files_by_share(
     Ok(files)
 }
 
+/// An attached file that a change did not name, so that it stayed as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileLeftOut {
+    #[serde(flatten)]
+    pub file: RecordName,
+    /// It is not theirs, or the other one keeps it as an owner or through a circle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cannot_change: bool,
+}
+
+impl From<RecordName> for FileLeftOut {
+    fn from(file: RecordName) -> Self {
+        Self {
+            file,
+            cannot_change: false,
+        }
+    }
+}
+
+impl From<FileToShare> for FileLeftOut {
+    fn from(found: FileToShare) -> Self {
+        Self {
+            file: found.file,
+            cannot_change: !found.can_share || found.shared && !found.can_stop,
+        }
+    }
+}
+
 /// Files on several records that the same change did not name, each once.
-pub async fn files_left_out(
+async fn files_left_out(
     tx: &mut UserTx,
     ids: &[RecordUuid],
     member: Option<&Username>,
     circle: Option<&CircleName>,
     shared: bool,
-) -> Result<Vec<RecordUuid>, ServiceError> {
-    let mut files = BTreeSet::new();
+) -> Result<Vec<FileLeftOut>, ServiceError> {
+    let mut files = BTreeMap::new();
     for id in ids {
         let found = files_by_share(tx, *id, member, circle, shared).await?;
-        files.extend(found.into_iter().map(|found| found.file.id));
+        files.extend(found.into_iter().map(|found| (found.file.id, found)));
     }
-    files.retain(|id| !ids.contains(id));
-    Ok(files.into_iter().collect())
+    files.retain(|id, _| !ids.contains(id));
+    Ok(files.into_values().map(FileLeftOut::from).collect())
 }
 
-fn in_lock_order(mut ids: Vec<RecordUuid>) -> Vec<RecordUuid> {
-    ids.sort_unstable();
-    ids.dedup();
-    ids
+/// Who gets, keeps or loses access to the records of one call.
+#[derive(Debug, Clone)]
+pub enum AccessChange {
+    /// At least this role. Who can do more already keeps that.
+    Share(ShareWith),
+    /// Exactly this role, for somebody who has access already.
+    SetRole(ShareWith),
+    Unshare(UnshareWith),
+    Leave,
 }
 
-/// Share records with one person or circle. What they have already keeps its role, and is the answer.
-pub async fn share_records(
+impl AccessChange {
+    pub(crate) async fn lock(
+        &self,
+        tx: &mut UserTx,
+        ids: &[RecordUuid],
+    ) -> Result<(), ServiceError> {
+        let (into, out_of) = match self {
+            Self::Share(ShareWith::Circle(circle, _)) => (Some(circle.as_str()), None),
+            Self::Unshare(UnshareWith::Circle(circle)) => (None, Some(circle)),
+            _ => (None, None),
+        };
+        lock_access(tx, ids, into, out_of).await
+    }
+}
+
+/// What a call changed about who has access.
+#[derive(Debug, Clone, Default)]
+pub struct ChangedAccess {
+    /// They were like this already.
+    pub unchanged: Vec<RecordUuid>,
+    /// Those of them where a higher role stays.
+    pub kept: Vec<RecordUuid>,
+    pub files_left_out: Vec<FileLeftOut>,
+}
+
+/// Change who has access to records, all or none.
+pub async fn change_access(
     Access { pools }: &Access,
     caller: &Caller,
     ids: Vec<RecordUuid>,
-    with: ShareWith,
+    change: AccessChange,
     confirm_share_sensitive: bool,
-) -> Result<Vec<RecordUuid>, ServiceError> {
+) -> Result<ChangedAccess, ServiceError> {
+    let user = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
-            Box::pin(async move { share(tx, ids, &with, confirm_share_sensitive).await })
+            Box::pin(async move {
+                change_access_in_tx(tx, user, ids, &change, confirm_share_sensitive).await
+            })
         })
         .await
 }
 
-pub async fn share(
+pub async fn change_access_in_tx(
     tx: &mut UserTx,
-    ids: Vec<RecordUuid>,
-    with: &ShareWith,
+    user: UserId,
+    mut ids: Vec<RecordUuid>,
+    change: &AccessChange,
     confirm_share_sensitive: bool,
-) -> Result<Vec<RecordUuid>, ServiceError> {
-    let mut skipped = Vec::new();
-    for document_id in in_lock_order(ids) {
-        match with {
-            ShareWith::Member(member, role) => {
-                if !circles::document_member_exists(tx, document_id, member).await? {
-                    let params = AddDocumentMemberParams {
-                        document_id,
-                        member: member.clone(),
-                        role: *role,
-                        confirm_share_sensitive,
-                        member_order: MemberOrder::RoleThenUsername,
-                    };
-                    circles::add_member(tx, &params).await?;
-                } else {
-                    skipped.push(document_id);
-                }
+) -> Result<ChangedAccess, ServiceError> {
+    ids.sort_unstable();
+    ids.dedup();
+    change.lock(tx, &ids).await?;
+    let mut out = ChangedAccess::default();
+    let mut failed = Failed::default();
+    for id in ids.iter().copied() {
+        Failed::try_one(tx).await?;
+        let done = change_one(tx, user, id, change, confirm_share_sensitive).await;
+        match failed.keep(tx, id, done).await? {
+            Some(Done::Same) => out.unchanged.push(id),
+            Some(Done::Kept) => {
+                out.unchanged.push(id);
+                out.kept.push(id);
             }
-            ShareWith::Circle(circle, access) => {
-                if !circles::document_circle_exists(tx, document_id, circle).await? {
-                    let params = LinkDocumentCircleParams {
-                        document_id,
-                        circle: circle.clone(),
-                        access: *access,
-                        confirm_share_sensitive,
-                        archived_circle_code: ErrorCode::DocumentArchived,
-                        member_order: MemberOrder::RoleThenUsername,
-                    };
-                    circles::link_circle(tx, &params).await?;
-                } else {
-                    skipped.push(document_id);
-                }
-            }
+            Some(Done::Changed) | None => {}
         }
     }
-    Ok(skipped)
+    failed.finish(ids.len())?;
+    out.files_left_out = match change {
+        AccessChange::Share(ShareWith::Member(member, _)) => {
+            files_left_out(tx, &ids, Some(member), None, false).await?
+        }
+        AccessChange::Share(ShareWith::Circle(circle, _)) => {
+            files_left_out(tx, &ids, None, Some(circle), false).await?
+        }
+        AccessChange::Unshare(UnshareWith::Member(member)) => {
+            files_left_out(tx, &ids, Some(member), None, true).await?
+        }
+        AccessChange::Unshare(UnshareWith::Circle(circle)) => {
+            files_left_out(tx, &ids, None, Some(circle), true).await?
+        }
+        AccessChange::SetRole(_) | AccessChange::Leave => Vec::new(),
+    };
+    Ok(out)
+}
+
+pub(crate) enum Done {
+    Changed,
+    Same,
+    /// A higher role stays.
+    Kept,
+}
+
+impl Done {
+    fn changed(changed: bool) -> Self {
+        if changed { Self::Changed } else { Self::Same }
+    }
+}
+
+/// The caller has called [`AccessChange::lock`].
+pub(crate) async fn change_one(
+    tx: &mut UserTx,
+    user: UserId,
+    id: RecordUuid,
+    change: &AccessChange,
+    confirm_share_sensitive: bool,
+) -> Result<Done, ServiceError> {
+    match change {
+        AccessChange::Share(with) => share(tx, user, id, with, confirm_share_sensitive).await,
+        AccessChange::SetRole(ShareWith::Member(member, role)) => {
+            let changed = circles::change_member_role(tx, user, id, member, *role).await?;
+            Ok(Done::changed(changed))
+        }
+        AccessChange::SetRole(ShareWith::Circle(circle, access)) => {
+            let changed = circles::change_circle_access(tx, id, circle, *access).await?;
+            Ok(Done::changed(changed))
+        }
+        AccessChange::Unshare(with) => unshare(tx, id, with).await,
+        AccessChange::Leave => {
+            circles::leave(tx, id).await?;
+            Ok(Done::Changed)
+        }
+    }
+}
+
+async fn share(
+    tx: &mut UserTx,
+    user: UserId,
+    document_id: RecordUuid,
+    with: &ShareWith,
+    confirm_share_sensitive: bool,
+) -> Result<Done, ServiceError> {
+    let (now, wanted) = match with {
+        ShareWith::Member(member, role) => (
+            circles::shared_with_member(tx, document_id, member)
+                .await?
+                .map(AclRole::level),
+            role.level(),
+        ),
+        ShareWith::Circle(circle, access) => (
+            circles::shared_with_circle(tx, document_id, circle)
+                .await?
+                .map(CircleAccess::level),
+            access.level(),
+        ),
+    };
+    if let Some(now) = now {
+        let raises = now < wanted;
+        // Changing something archived needs a restore first, but repeating what is so already does not.
+        let archived = raises.then_some(ARCHIVED);
+        circles::require_document_owner(tx, document_id, ONLY_OWNERS_SHARE, archived).await?;
+        if !raises {
+            return Ok(if now > wanted { Done::Kept } else { Done::Same });
+        }
+    }
+    match with {
+        // Raising a role needs the same as sharing.
+        ShareWith::Member(member, role) if now.is_some() => {
+            resolve_enabled_user_id(tx, member, "The person does not exist or is disabled.")
+                .await?;
+            circles::change_member_role(tx, user, document_id, member, *role).await?;
+        }
+        ShareWith::Circle(circle, access) if now.is_some() => {
+            circles::require_circle_to_share(tx, circle).await?;
+            circles::change_circle_access(tx, document_id, circle, *access).await?;
+        }
+        ShareWith::Member(member, role) => {
+            let params = AddDocumentMemberParams {
+                document_id,
+                member: member.clone(),
+                role: *role,
+                confirm_share_sensitive,
+                member_order: MemberOrder::RoleThenUsername,
+            };
+            circles::add_member(tx, &params).await?;
+        }
+        ShareWith::Circle(circle, access) => {
+            circles::link_circle(tx, document_id, circle, *access, confirm_share_sensitive).await?;
+        }
+    }
+    Ok(Done::Changed)
+}
+
+const ONLY_OWNERS_SHARE: &str = "Only an owner can share it.";
+const ONLY_OWNERS_STOP: &str = "Only an owner can stop sharing it.";
+const ARCHIVED: &str = "It is archived. Restore it first.";
+
+/// Take a record away from one person or circle. Nothing changes if they do not have it directly.
+async fn unshare(
+    tx: &mut UserTx,
+    id: RecordUuid,
+    with: &UnshareWith,
+) -> Result<Done, ServiceError> {
+    // Somebody who may not do it learns nothing about who has access, not even "not shared".
+    match with {
+        UnshareWith::Member(member) => {
+            circles::require_document_owner(tx, id, ONLY_OWNERS_STOP, None).await?;
+            if circles::shared_with_member(tx, id, member).await?.is_none() {
+                return Ok(Done::Same);
+            }
+            circles::remove_member(tx, id, member).await?;
+        }
+        UnshareWith::Circle(circle) => {
+            circles::require_owner_of_either(tx, id, circle).await?;
+            if circles::shared_with_circle(tx, id, circle).await?.is_none() {
+                return Ok(Done::Same);
+            }
+            circles::unlink_circle(tx, id, circle).await?;
+        }
+    }
+    Ok(Done::Changed)
 }
 
 /// Share a record that this transaction created. It cannot be sensitive, because nobody confirmed that.
@@ -286,55 +491,6 @@ pub async fn share_new(
         .map_err(from_sqlx)?;
     }
     Ok(())
-}
-
-/// Take records away from one person or circle. The answer is those that they do not have directly.
-pub async fn unshare_records(
-    Access { pools }: &Access,
-    caller: &Caller,
-    ids: Vec<RecordUuid>,
-    with: UnshareWith,
-) -> Result<Vec<RecordUuid>, ServiceError> {
-    pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move { unshare(tx, ids, &with).await })
-        })
-        .await
-}
-
-pub async fn unshare(
-    tx: &mut UserTx,
-    ids: Vec<RecordUuid>,
-    with: &UnshareWith,
-) -> Result<Vec<RecordUuid>, ServiceError> {
-    let mut skipped = Vec::new();
-    let ids = in_lock_order(ids);
-    let circle = match with {
-        UnshareWith::Member(_) => None,
-        UnshareWith::Circle(circle) => Some(circle),
-    };
-    lock_approvals(tx, &ids, circle).await?;
-    for id in ids {
-        // One that they cannot find is an error, not "not shared".
-        circles::fetch_document_access_meta(tx, id).await?;
-        match with {
-            UnshareWith::Member(member) => {
-                if circles::document_member_exists(tx, id, member).await? {
-                    circles::remove_member(tx, id, member).await?;
-                } else {
-                    skipped.push(id);
-                }
-            }
-            UnshareWith::Circle(circle) => {
-                if circles::document_circle_exists(tx, id, circle).await? {
-                    circles::unlink_circle(tx, id, circle).await?;
-                } else {
-                    skipped.push(id);
-                }
-            }
-        }
-    }
-    Ok(skipped)
 }
 
 /// People and circles that can see a document but not a file on it. Empty for a caller who may not share the file.

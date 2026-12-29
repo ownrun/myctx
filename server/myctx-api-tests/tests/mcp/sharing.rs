@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::saving::set_level;
 use crate::trash::{add, add_scan};
 
-fn path(id: RecordUuid) -> String {
+pub fn path(id: RecordUuid) -> String {
     format!("/api/content/records/{id}")
 }
 
@@ -23,15 +23,15 @@ fn owner_calls(env: &TestServer, id: RecordUuid) -> [(&'static str, Value); 4] {
     [
         (
             "manage_record_access",
-            json!({ "id": id, "action": "add_member", "member": env.kid_role, "role": "read", "reason": "test" }),
+            json!({ "ids": [id], "action": "share", "member": env.kid_role, "role": "read", "reason": "test" }),
         ),
         (
             "manage_record_access",
-            json!({ "id": id, "action": "link_circle", "circle": "family", "reason": "test" }),
+            json!({ "ids": [id], "action": "share", "circle": "family", "role": "write", "reason": "test" }),
         ),
         (
-            "manage_record",
-            json!({ "ids": [id], "action": "move_space", "target_space": "family", "reason": "test" }),
+            "manage_record_access",
+            json!({ "ids": [id], "action": "move", "space": "family", "reason": "test" }),
         ),
         (
             "manage_record",
@@ -88,7 +88,7 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
 
         for (tool, args) in owner_calls(env, id) {
             // The move adds the link to the circle by itself.
-            if args["action"] == "move_space" {
+            if args["action"] == "move" {
                 alice
                     .delete_json(
                         &format!("{}/circles/family", path(id)),
@@ -100,27 +100,25 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
             env.tool_ok(&alice_jwt, tool, args).await?;
         }
         // While it is archived, shares that are there can change. It does not move and gets no new ones.
-        for (action, who, level) in [
-            ("set_member_role", "member", "role"),
-            ("set_circle_access", "circle", "access"),
-        ] {
-            let mut args = json!({ "id": id, "action": action, "reason": "test" });
-            args[who] = json!(if who == "member" {
-                &*env.kid_role
-            } else {
-                "family"
-            });
+        for (who, name) in [("member", &*env.kid_role), ("circle", "family")] {
+            let mut args = json!({ "ids": [id], "action": "set_role", "reason": "test" });
+            args[who] = json!(name);
             for to in ["write", "read"] {
-                args[level] = json!(to);
+                args["role"] = json!(to);
                 env.tool_ok(&alice_jwt, "manage_record_access", args.clone())
                     .await?;
             }
         }
         let away = json!({
-            "ids": [id], "action": "move_space", "target_space": env.alice_space, "reason": "test"
+            "ids": [id], "action": "move", "space": env.alice_space, "reason": "test"
         });
-        env.tool_err(&alice_jwt, "manage_record", away, "DOCUMENT_ARCHIVED")
-            .await?;
+        env.tool_err(
+            &alice_jwt,
+            "manage_record_access",
+            away,
+            "DOCUMENT_ARCHIVED",
+        )
+        .await?;
         for sensitive in [true, false] {
             alice.set_sensitive(&id.to_string(), sensitive).await?;
         }
@@ -152,14 +150,14 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
 
         // Taking access away and letting somebody write who reads it already needs nobody.
         for change in [
-            json!({ "action": "remove_member", "member": env.kid_role }),
-            json!({ "action": "set_member_role", "member": env.bob_role, "role": "read" }),
-            json!({ "action": "set_member_role", "member": env.bob_role, "role": "write" }),
-            json!({ "action": "set_circle_access", "circle": "family", "access": "read" }),
-            json!({ "action": "set_circle_access", "circle": "family", "access": "write" }),
+            json!({ "action": "unshare", "member": env.kid_role }),
+            json!({ "action": "set_role", "member": env.bob_role, "role": "read" }),
+            json!({ "action": "set_role", "member": env.bob_role, "role": "write" }),
+            json!({ "action": "set_role", "circle": "family", "role": "read" }),
+            json!({ "action": "set_role", "circle": "family", "role": "write" }),
         ] {
             let mut args = change;
-            args["id"] = json!(id);
+            args["ids"] = json!([id]);
             args["reason"] = json!("test");
             env.tool_ok(&alice_jwt, "manage_record_access", args)
                 .await?;
@@ -173,7 +171,7 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
         alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
         let mut calls = owner_calls(env, id).to_vec();
         let archive = calls.pop();
-        calls[2].1["target_space"] = json!(env.alice_space);
+        calls[2].1["space"] = json!(env.alice_space);
         calls.remove(1);
         for (tool, args) in calls {
             let before = revision().await?;
@@ -255,7 +253,10 @@ fn only_result(tool: &str, refused: &Value) -> Value {
     let mut call = json!({ "reason": "test", "request_id": request_id(refused) });
     match tool {
         "manage_assistant" => {}
-        "manage_record_access" => call["action"] = json!("leave"),
+        "manage_record_access" => {
+            call["action"] = json!("leave");
+            call["ids"] = json!([]);
+        }
         _ => call["action"] = json!("archive"),
     }
     if tool == "manage_circle" {
@@ -273,7 +274,7 @@ pub async fn asking_for_a_change(env: &TestServer) -> Result<()> {
     );
     let id = add(env, RecordKind::Document, "Alarm").await?;
     alice.set_sensitive(&id.to_string(), true).await?;
-    let share = |member: &str, role: &str| json!({ "id": id, "action": "add_member", "member": member, "role": role, "reason": "Bob waters the plants" });
+    let share = |member: &str, role: &str| json!({ "ids": [id], "action": "share", "member": member, "role": role, "reason": "Bob waters the plants" });
     let access = "manage_record_access";
 
     // What cannot work is refused at once, so the person gets no question about it.
@@ -393,7 +394,7 @@ pub async fn asking_for_a_change(env: &TestServer) -> Result<()> {
         )
         .await?;
     alice.answer_change(&refused, false).await?;
-    let link = json!({ "id": id, "action": "link_circle", "circle": "family", "reason": "test" });
+    let link = json!({ "ids": [id], "action": "share", "circle": "family", "role": "write", "reason": "test" });
     let denied = env.tool_err(&jwt, access, link, "REQUEST_DENIED").await?;
     let details = &denied["error"]["details"];
     assert!(details["ends_at"].is_string(), "{denied}");
@@ -419,7 +420,7 @@ pub async fn asking_for_a_change(env: &TestServer) -> Result<()> {
             StatusCode::CREATED,
         )
         .await?;
-    let leave = json!({ "id": joint, "action": "leave", "reason": "test" });
+    let leave = json!({ "ids": [joint], "action": "leave", "reason": "test" });
     let refused = env
         .tool_err(&jwt, access, leave.clone(), "PERSON_REQUIRED")
         .await?;
@@ -822,15 +823,15 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     // An assistant that stops sharing the document learns which files stay visible. It can ask for the sensitive one too.
     let jwt = env.alice_jwt()?;
     let mut access = json!({
-        "id": document, "action": "remove_member", "member": env.bob_role, "reason": "test"
+        "ids": [document], "action": "unshare", "member": env.bob_role, "reason": "test"
     });
     let stopped = env
         .tool_ok(&jwt, "manage_record_access", access.clone())
         .await?;
-    assert_eq!(stopped["files_still_shared"]["count"], 3, "{stopped}");
-    let files = json_arr(&stopped["files_still_shared"], "files")?;
+    let files = json_arr(&stopped, "files_left_out")?;
+    assert_eq!(files.len(), 3, "{stopped}");
     assert!(
-        files.iter().all(|file| file["cannot_share"].is_null()),
+        files.iter().all(|file| file["cannot_change"].is_null()),
         "{stopped}"
     );
     assert!(
@@ -839,16 +840,10 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
             .any(|file| file["id"] == json!(codes) && file["sensitive"] == true),
         "{stopped}"
     );
-    assert!(
-        files
-            .iter()
-            .all(|file| (file["id"] == json!(policy)) == file["archived_at"].is_string()),
-        "{stopped}"
-    );
-    access["action"] = json!("add_member");
+    access["action"] = json!("share");
     access["role"] = json!("read");
     let shared = env.tool_ok(&jwt, "manage_record_access", access).await?;
-    assert!(shared.get("files_still_shared").is_none(), "{shared}");
+    assert!(shared.get("files_left_out").is_none(), "{shared}");
 
     // Bob is not in this circle, but sees that the document is.
     let club = json!({ "action": "create", "circle": "club", "reason": "test" });
@@ -1195,8 +1190,7 @@ pub async fn attaching(env: &TestServer) -> Result<()> {
     env.tool_ok(&alice_jwt, "manage_circle", invite).await?;
     let old = add_scan(env, "old.txt", None).await?;
     for id in [document, old] {
-        let share =
-            json!({ "id": id, "action": "link_circle", "circle": "club", "reason": "test" });
+        let share = json!({ "ids": [id], "action": "share", "circle": "club", "role": "write", "reason": "test" });
         env.tool_ok(&alice_jwt, "manage_record_access", share)
             .await?;
     }
@@ -1274,12 +1268,19 @@ pub async fn many_at_once(env: &TestServer) -> Result<()> {
     let call = |action: &str, ids: &[RecordUuid]| {
         let mut call = json!({ "ids": ids, "action": action, "reason": "test" });
         match action {
-            "add_member" => {
+            "share" => {
                 call["member"] = json!(env.bob_role);
                 call["role"] = json!("read");
             }
-            "remove_member" => call["member"] = json!(env.bob_role),
-            _ => call["circle"] = json!("family"),
+            _ => call["member"] = json!(env.bob_role),
+        }
+        call
+    };
+    let family = |action: &str, ids: &[RecordUuid]| {
+        let mut call =
+            json!({ "ids": ids, "action": action, "circle": "family", "reason": "test" });
+        if action == "share" {
+            call["role"] = json!("write");
         }
         call
     };
@@ -1295,7 +1296,7 @@ pub async fn many_at_once(env: &TestServer) -> Result<()> {
 
     // One that the assistant cannot share leaves all as they are.
     for refused in [codes, RecordUuid::now_v7()] {
-        let call = call("add_member", &[document, plan, refused]);
+        let call = call("share", &[document, plan, refused]);
         let (failed, answer, _) = env.call_tool(&jwt, "manage_record_access", call).await?;
         assert!(failed, "{answer}");
         bob.get_status(&path(document), StatusCode::NOT_FOUND)
@@ -1308,8 +1309,8 @@ pub async fn many_at_once(env: &TestServer) -> Result<()> {
             StatusCode::CREATED,
         )
         .await?;
-    let shared = share(call("add_member", &[document, plan])).await?;
-    assert_eq!(shared["already_shared_ids"], json!([plan]), "{shared}");
+    let shared = share(call("share", &[document, plan])).await?;
+    assert_eq!(shared["kept"], json!([plan]), "{shared}");
     assert_eq!(with(&jwt, &env.bob_role).await?.len(), 2);
     assert_eq!(with(&bob_jwt, &env.bob_role).await?.len(), 2);
     assert_eq!(with(&jwt, &env.alice_role).await?, [] as [Value; 0]);
@@ -1336,42 +1337,43 @@ pub async fn many_at_once(env: &TestServer) -> Result<()> {
     }
 
     // The circle shows the file to Bob too, so he keeps it when the assistant stops the direct share.
-    share(call("link_circle", &[plan])).await?;
-    let one = json!({ "id": document, "action": "remove_member", "member": env.bob_role, "reason": "test" });
+    share(family("share", &[plan])).await?;
+    let one =
+        json!({ "ids": [document], "action": "unshare", "member": env.bob_role, "reason": "test" });
     let stopped = share(one).await?;
-    let file = &stopped["files_still_shared"]["files"][0];
+    let file = &stopped["files_left_out"][0];
     assert_eq!(
-        (&file["id"], &file["cannot_stop"]),
+        (&file["id"], &file["cannot_change"]),
         (&json!(plan), &json!(true))
     );
-    let stopped = share(call("remove_member", &[document, plan])).await?;
-    assert_eq!(stopped["not_shared_ids"], json!([document]), "{stopped}");
+    let stopped = share(call("unshare", &[document, plan])).await?;
+    let changed: Vec<_> = json_arr(&stopped, "records")?
+        .iter()
+        .map(|record| (record["id"].clone(), record["changed"].clone()))
+        .collect();
+    let expected = [(json!(document), json!(false)), (json!(plan), json!(true))];
+    assert!(
+        expected.iter().all(|one| changed.contains(one)),
+        "{stopped}"
+    );
     record(&bob, plan).await?;
-    share(call("unlink_circle", &[plan])).await?;
+    share(family("unshare", &[plan])).await?;
     bob.get_status(&path(plan), StatusCode::NOT_FOUND).await?;
 
     let hidden = env
         .add_document(env.bob_id, &env.bob_role, "Hidden", false)
         .await?;
-    let call_hidden = call("remove_member", &[plan, hidden]);
+    let call_hidden = call("unshare", &[plan, hidden]);
     env.tool_err(&jwt, "manage_record_access", call_hidden, "NOT_FOUND")
         .await?;
     let too_many: Vec<_> = std::iter::repeat_with(RecordUuid::now_v7)
         .take(101)
         .collect();
-    let mut both = call("add_member", &[plan]);
-    both["id"] = json!(document);
-    let mut leave = call("remove_member", &[plan]);
+    let mut both = call("share", &[plan]);
+    both["circle"] = json!("family");
+    let mut leave = call("unshare", &[plan]);
     leave["action"] = json!("leave");
-    let neither =
-        json!({ "action": "add_member", "member": env.bob_role, "role": "read", "reason": "test" });
-    for wrong in [
-        call("add_member", &[]),
-        call("add_member", &too_many),
-        both,
-        leave,
-        neither,
-    ] {
+    for wrong in [call("share", &[]), call("share", &too_many), both, leave] {
         env.tool_err(&jwt, "manage_record_access", wrong, "INVALID_INPUT")
             .await?;
     }
@@ -1389,21 +1391,20 @@ pub async fn assistants_change_several(env: &TestServer) -> Result<()> {
     let get = async |id: RecordUuid| record(&alice, id).await;
     let call = |action: &str, ids: &[RecordUuid]| {
         let mut call = json!({ "ids": ids, "action": action, "reason": "test" });
-        if action == "move_space" {
-            call["target_space"] = json!("family");
+        if action == "move" {
+            call["space"] = json!("family");
         }
         call
     };
-    let refused = async |jwt: &str, call: Value, code: &str| {
-        env.tool_err(jwt, "manage_record", call, code).await
+    let tool = |call: &Value| match call["action"].as_str() {
+        Some("move") => "manage_record_access",
+        _ => "manage_record",
     };
+    let refused =
+        async |jwt: &str, call: Value, code: &str| env.tool_err(jwt, tool(&call), call, code).await;
     let apply = async |action: &str| {
-        env.tool_ok(
-            &jwt,
-            "manage_record",
-            call(action, &[engine, loose, document]),
-        )
-        .await
+        let call = call(action, &[engine, loose, document]);
+        env.tool_ok(&jwt, tool(&call), call).await
     };
     let changed = |done: &Value| -> Result<Vec<bool>> {
         json_arr(done, "records")?
@@ -1436,7 +1437,7 @@ pub async fn assistants_change_several(env: &TestServer) -> Result<()> {
         .take(101)
         .collect();
     let before = (get(document).await?, get(engine).await?);
-    for action in ["archive", "move_space", "mark_sensitive"] {
+    for action in ["archive", "move", "mark_sensitive"] {
         for (other, code) in [
             (of_bob, "OWNER_ACCESS_REQUIRED"),
             (hidden, "NOT_FOUND"),
@@ -1483,12 +1484,7 @@ pub async fn assistants_change_several(env: &TestServer) -> Result<()> {
     }
     // A retry finds everything done.
     assert_eq!(changed(&apply("archive").await?)?, [false; 3]);
-    refused(
-        &jwt,
-        call("move_space", &[sails, engine]),
-        "DOCUMENT_ARCHIVED",
-    )
-    .await?;
+    refused(&jwt, call("move", &[sails, engine]), "DOCUMENT_ARCHIVED").await?;
     assert_eq!(get(sails).await?["space"], env.alice_space);
     let restored = env
         .tool_ok(&jwt, "manage_record", call("restore", &[document, sails]))
@@ -1497,10 +1493,10 @@ pub async fn assistants_change_several(env: &TestServer) -> Result<()> {
     let restored = apply("restore").await?;
     assert!(restored.get("files_archived").is_none(), "{restored}");
 
-    let moved = apply("move_space").await?;
-    let hidden_there = &moved["files_not_shared"];
-    assert_eq!(hidden_there["count"], 1, "{moved}");
-    assert_eq!(hidden_there["files"][0]["id"], json!(sails), "{moved}");
+    let moved = apply("move").await?;
+    let left = json_arr(&moved, "files_left_out")?;
+    assert_eq!(left.len(), 1, "{moved}");
+    assert_eq!(left[0]["id"], json!(sails), "{moved}");
     assert_eq!(get(engine).await?["space"], "family");
     assert_eq!(get(sails).await?["space"], env.alice_space);
 
@@ -1522,11 +1518,11 @@ pub async fn assistants_change_several(env: &TestServer) -> Result<()> {
         (&files_only, engine, [document, ordinary_document]),
     ] {
         for other in others {
-            for action in ["mark_ordinary", "move_space"] {
+            for action in ["mark_ordinary", "move"] {
                 let mut call = call(action, &[sensitive, other]);
                 // Each of them would change.
-                if action == "move_space" {
-                    call["target_space"] = json!(env.alice_space);
+                if action == "move" {
+                    call["space"] = json!(env.alice_space);
                 }
                 refused(jwt, call, "INSUFFICIENT_SCOPE").await?;
             }
@@ -1580,7 +1576,7 @@ pub async fn assistants_change_several(env: &TestServer) -> Result<()> {
 }
 
 /// Wait until somebody waits for a lock of this transaction.
-async fn somebody_waits_for(env: &TestServer, holder: &mut sqlx::PgConnection) -> Result<()> {
+pub async fn somebody_waits_for(env: &TestServer, holder: &mut sqlx::PgConnection) -> Result<()> {
     waits_for(env, holder, 1).await
 }
 
@@ -1618,7 +1614,7 @@ pub async fn the_page_names_what_matters_first(env: &TestServer) -> Result<()> {
     rename("Shopping").await?;
     alice.set_sensitive(&codes.to_string(), true).await?;
     let share = json!({
-        "ids": [plain, codes], "action": "add_member", "member": env.bob_role, "role": "owner", "reason": "test"
+        "ids": [plain, codes], "action": "share", "member": env.bob_role, "role": "owner", "reason": "test"
     });
     let access = "manage_record_access";
     let refused = env.tool_err(&jwt, access, share, "PERSON_REQUIRED").await?;
@@ -1715,7 +1711,7 @@ pub async fn two_answers_at_once(env: &TestServer) -> Result<()> {
     let id = add(env, RecordKind::Document, "Alarm").await?;
     alice.set_sensitive(&id.to_string(), true).await?;
     let share = json!({
-        "action": "link_circle", "id": id, "circle": "family", "reason": "test"
+        "action": "share", "ids": [id], "circle": "family", "role": "write", "reason": "test"
     });
     let refused = env
         .tool_err(&jwt, "manage_record_access", share, "PERSON_REQUIRED")
@@ -1759,7 +1755,7 @@ pub async fn an_answer_during_new_limits(env: &TestServer) -> Result<()> {
     let id = add(env, RecordKind::Document, "Alarm").await?;
     alice.set_sensitive(&id.to_string(), true).await?;
     let share = json!({
-        "action": "link_circle", "id": id, "circle": "family", "reason": "test"
+        "action": "share", "ids": [id], "circle": "family", "role": "write", "reason": "test"
     });
     let refused = env
         .tool_err(&jwt, "manage_record_access", share, "PERSON_REQUIRED")
@@ -1803,7 +1799,7 @@ pub async fn asking_during_an_answer(env: &TestServer) -> Result<()> {
     let id = add(env, RecordKind::Document, "Alarm").await?;
     alice.set_sensitive(&id.to_string(), true).await?;
     let share = json!({
-        "action": "link_circle", "id": id, "circle": "family", "reason": "test"
+        "action": "share", "ids": [id], "circle": "family", "role": "write", "reason": "test"
     });
     let access = "manage_record_access";
     let refused = env
@@ -1892,7 +1888,7 @@ pub async fn the_earlier_title_is_the_one_of_the_person(env: &TestServer) -> Res
             }
         }
         alice.set_sensitive(&id.to_string(), true).await?;
-        let share = json!({ "action": "add_member", "id": id, "member": env.bob_role, "role": "read", "reason": "test" });
+        let share = json!({ "action": "share", "ids": [id], "member": env.bob_role, "role": "read", "reason": "test" });
         let refused = env
             .tool_err(&jwt, "manage_record_access", share, "PERSON_REQUIRED")
             .await?;
@@ -1912,7 +1908,7 @@ pub async fn who_gets_a_result(env: &TestServer) -> Result<()> {
     let share = async |title: &str| -> Result<(RecordUuid, Value)> {
         let id = add(env, RecordKind::Document, title).await?;
         alice.set_sensitive(&id.to_string(), true).await?;
-        let call = json!({ "action": "add_member", "id": id, "member": env.bob_role, "role": "read", "reason": "test" });
+        let call = json!({ "action": "share", "ids": [id], "member": env.bob_role, "role": "read", "reason": "test" });
         Ok((id, call))
     };
     let (document, call) = share("Passport").await?;
@@ -2086,7 +2082,7 @@ pub async fn nobody_is_renamed_during_an_answer(env: &TestServer) -> Result<()> 
     let id = add(env, RecordKind::Document, "Alarm").await?;
     alice.set_sensitive(&id.to_string(), true).await?;
     let share = json!({
-        "action": "add_member", "id": id, "member": env.bob_role, "role": "read", "reason": "test"
+        "action": "share", "ids": [id], "member": env.bob_role, "role": "read", "reason": "test"
     });
     let refused = env
         .tool_err(&jwt, "manage_record_access", share, "PERSON_REQUIRED")
@@ -2203,16 +2199,16 @@ pub async fn owners_and_what_is_not_yours(env: &TestServer) -> Result<()> {
         let other = add(env, kind, "Boiler").await?;
 
         // Nobody new owns what a circle only reads.
-        let link = |access: &str| json!({ "action": "link_circle", "id": id, "circle": "parents", "access": access });
+        let link = |access: &str| json!({ "action": "share", "ids": [id], "circle": "parents", "role": access });
         at_once(ACCESS, link("read")).await?;
         at_once(
             ACCESS,
-            json!({ "action": "unlink_circle", "id": id, "circle": "parents" }),
+            json!({ "action": "unshare", "ids": [id], "circle": "parents" }),
         )
         .await?;
         assert_eq!(owners(id).await?, own);
         // A writer cannot ask for more, and a no changes nothing.
-        let owner = |ids: &[RecordUuid]| json!({ "action": "add_member", "ids": ids, "member": env.bob_role, "role": "owner", "reason": "test" });
+        let owner = |ids: &[RecordUuid]| json!({ "action": "share", "ids": ids, "member": env.bob_role, "role": "owner", "reason": "test" });
         env.tool_err(&bob_jwt, ACCESS, owner(&[id]), "NOT_FOUND")
             .await?;
         let refused = env
@@ -2237,9 +2233,9 @@ pub async fn owners_and_what_is_not_yours(env: &TestServer) -> Result<()> {
             unknown
         );
 
-        // Bob can read one of them already, so only the other one changes.
+        // Bob can read one of them already, and becomes an owner of both.
         let read =
-            json!({ "action": "add_member", "id": id, "member": env.bob_role, "role": "read" });
+            json!({ "action": "share", "ids": [id], "member": env.bob_role, "role": "read" });
         at_once(ACCESS, read).await?;
         let two = env
             .tool_err(&jwt, ACCESS, owner(&[id, other]), "PERSON_REQUIRED")
@@ -2247,12 +2243,10 @@ pub async fn owners_and_what_is_not_yours(env: &TestServer) -> Result<()> {
         let shown = alice.get_json(&question(&two)?).await?["change"].clone();
         let title = json_str(&shown, "title")?;
         assert!(
-            title.starts_with("Make ") && title.ends_with(" an owner of \"Boiler\""),
+            title.starts_with("Make ") && title.ends_with(" an owner of 2 records"),
             "{title}"
         );
-        let same = json!("Nothing changes for \"Alarm\".");
-        assert!(json_arr(&shown, "effects")?.contains(&same), "{shown}");
-        let remove = json!({ "action": "remove_member", "id": id, "member": env.bob_role });
+        let remove = json!({ "action": "unshare", "ids": [id], "member": env.bob_role });
         at_once(ACCESS, remove).await?;
         sqlx::query("DELETE FROM context.action_requests")
             .execute(&env.ephemeral_admin_pool)
@@ -2265,7 +2259,8 @@ pub async fn owners_and_what_is_not_yours(env: &TestServer) -> Result<()> {
         assert_eq!(owners(id).await?, both);
         // One of them needs the click, so both wait. Bob owns the first one already.
         let third = add(env, kind, "Radio").await?;
-        let link = json!({ "action": "link_circle", "ids": [id, third], "circle": "garage", "access": "write" });
+        let link =
+            json!({ "action": "share", "ids": [id, third], "circle": "garage", "role": "write" });
         let before = in_circle("garage").await?;
         let refused = env
             .tool_err(&jwt, ACCESS, with_reason(link), "PERSON_REQUIRED")
@@ -2274,51 +2269,50 @@ pub async fn owners_and_what_is_not_yours(env: &TestServer) -> Result<()> {
         alice.answer_change(&refused, true).await?;
         assert_eq!(in_circle("garage").await?, before + 2);
         assert_eq!(owners(third).await?, both);
-        let into = json!({ "action": "move_space", "ids": [other], "target_space": "parents" });
-        let change = click("manage_record", into).await?;
+        let into = json!({ "action": "move", "ids": [other], "space": "parents" });
+        let change = click(ACCESS, into).await?;
         assert!(
             change["lasting"].to_string().contains(&env.bob_role),
             "{change}"
         );
         assert_eq!(owners(other).await?, both);
         // All owners of the circle own it now, so nobody new does.
-        let back =
-            json!({ "action": "move_space", "ids": [other], "target_space": env.alice_space });
-        at_once("manage_record", back.clone()).await?;
-        let into = json!({ "action": "move_space", "ids": [other], "target_space": "parents" });
-        at_once("manage_record", into).await?;
+        let back = json!({ "action": "move", "ids": [other], "space": env.alice_space });
+        at_once(ACCESS, back.clone()).await?;
+        let into = json!({ "action": "move", "ids": [other], "space": "parents" });
+        at_once(ACCESS, into).await?;
         // It stays there, so the page is about the other one.
         let fourth = add(env, kind, "Lamp").await?;
-        let into =
-            json!({ "action": "move_space", "ids": [other, fourth], "target_space": "parents" });
-        let change = click("manage_record", into).await?;
+        let into = json!({ "action": "move", "ids": [other, fourth], "space": "parents" });
+        let change = click(ACCESS, into).await?;
         assert_eq!(
             change["title"],
             format!("Move \"Lamp\" from {} to parents", env.alice_space)
         );
         let same = json!("Nothing changes for \"Boiler\".");
         assert!(json_arr(&change, "effects")?.contains(&same), "{change}");
-        at_once("manage_record", back).await?;
+        at_once(ACCESS, back).await?;
 
         // Somebody who reads it becomes an owner.
-        let kid = |action: &str, role: &str| json!({ "action": action, "id": id, "member": env.kid_role, "role": role });
-        at_once(ACCESS, kid("add_member", "read")).await?;
-        at_once(ACCESS, kid("set_member_role", "write")).await?;
-        let change = click(ACCESS, kid("set_member_role", "owner")).await?;
+        let kid = |action: &str, role: &str| json!({ "action": action, "ids": [id], "member": env.kid_role, "role": role });
+        at_once(ACCESS, kid("share", "read")).await?;
+        at_once(ACCESS, kid("set_role", "write")).await?;
+        let change = click(ACCESS, kid("set_role", "owner")).await?;
         assert_eq!(change["reason"], new_owner, "{change}");
 
         // Stepping down, and then leaving.
-        let step = json!({ "action": "set_member_role", "id": id, "member": env.alice_role, "role": "read" });
+        let step =
+            json!({ "action": "set_role", "ids": [id], "member": env.alice_role, "role": "read" });
         let change = click(ACCESS, step).await?;
         assert_eq!(
             change["title"],
-            "Step down as an owner of \"Alarm\", and only read it"
+            "Change your own role for \"Alarm\" from owner to read"
         );
         assert_eq!(
             change["lasting"],
             json!(["You cannot make yourself an owner of it again. Only an owner can."])
         );
-        let leave = json!({ "action": "leave", "id": id });
+        let leave = json!({ "action": "leave", "ids": [id] });
         click(ACCESS, leave).await?;
         assert!(!owners(id).await?.contains(&env.alice_role));
 
@@ -2340,7 +2334,8 @@ pub async fn owners_and_what_is_not_yours(env: &TestServer) -> Result<()> {
                 StatusCode::CREATED,
             )
             .await?;
-        let out = |ids: &[RecordUuid]| json!({ "action": "unlink_circle", "ids": ids, "circle": "family" });
+        let out =
+            |ids: &[RecordUuid]| json!({ "action": "unshare", "ids": ids, "circle": "family" });
         let there = in_circle("family").await?;
         let refused = env
             .tool_err(
@@ -2408,7 +2403,7 @@ pub async fn owners_and_what_is_not_yours(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
-async fn add_for_bob(env: &TestServer, kind: RecordKind) -> Result<RecordUuid> {
+pub async fn add_for_bob(env: &TestServer, kind: RecordKind) -> Result<RecordUuid> {
     if kind == RecordKind::Document {
         return env
             .add_document(env.bob_id, &env.bob_role, "Will", false)
@@ -2425,7 +2420,7 @@ async fn add_for_bob(env: &TestServer, kind: RecordKind) -> Result<RecordUuid> {
 }
 
 /// Two records of Bob in the order of their locks.
-async fn two_of_bob(env: &TestServer, space: &str) -> Result<[RecordUuid; 2]> {
+pub async fn two_of_bob(env: &TestServer, space: &str) -> Result<[RecordUuid; 2]> {
     let mut ids = [
         env.add_document(env.bob_id, space, "Rent", false).await?,
         env.add_document(env.bob_id, space, "Lease", false).await?,
@@ -2435,7 +2430,7 @@ async fn two_of_bob(env: &TestServer, space: &str) -> Result<[RecordUuid; 2]> {
 }
 
 /// Bob shares a record of his with Alice.
-async fn share_with_alice(env: &TestServer, id: RecordUuid, role: &str) -> Result<()> {
+pub async fn share_with_alice(env: &TestServer, id: RecordUuid, role: &str) -> Result<()> {
     let alice = json!({ "member": env.alice_role, "role": role });
     let members = format!("{}/members", path(id));
     env.bob_web()
@@ -2447,7 +2442,7 @@ async fn share_with_alice(env: &TestServer, id: RecordUuid, role: &str) -> Resul
 
 /// The first lock of an answer, a question and new limits.
 const LOCK_PERSON: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 507))";
-const LOCK_RECORD: &str = "SELECT FROM context.records WHERE id = $1 FOR UPDATE NOWAIT";
+pub const LOCK_RECORD: &str = "SELECT FROM context.records WHERE id = $1 FOR UPDATE NOWAIT";
 
 /// Bob can write to the circle, but does not own it. Archiving it locks the circle and then the approvals.
 pub async fn moving_locks_the_circle_first(env: &TestServer) -> Result<()> {
@@ -2529,21 +2524,58 @@ pub async fn the_owner_of_a_circle_locks_in_order(env: &TestServer) -> Result<()
     Ok(())
 }
 
-/// Taking away one access locks the record first, like the call for several records. Otherwise each could wait for the other.
+/// Changing or taking away one access locks the record first, like the call for several records. Otherwise each could wait for the other.
 pub async fn taking_one_access_away_locks_the_record_first(env: &TestServer) -> Result<()> {
     let [id, _] = two_of_bob(env, "family").await?;
     share_with_alice(env, id, "read").await?;
     let member = format!("{}/members/{}", path(id), env.alice_role);
+    let circle = format!("{}/circles/family", path(id));
+    let (members, circles) = (
+        format!("{}/members", path(id)),
+        format!("{}/circles", path(id)),
+    );
     // Bob owns the record, and Alice the circle.
-    for (person, url, access) in [
+    for (person, method, url, body, access) in [
         (
             env.bob_web().await?,
-            member,
+            Method::PUT,
+            &circle,
+            json!({ "access": "read" }),
+            "SELECT FROM context.record_circles WHERE record_id = $1 FOR UPDATE NOWAIT",
+        ),
+        (
+            env.bob_web().await?,
+            Method::POST,
+            &circles,
+            json!({ "circle": "family", "access": "write" }),
+            "SELECT FROM context.record_circles WHERE record_id = $1 FOR UPDATE NOWAIT",
+        ),
+        (
+            env.bob_web().await?,
+            Method::POST,
+            &members,
+            json!({ "member": env.alice_role, "role": "write" }),
+            "SELECT FROM context.record_members WHERE record_id = $1 AND role = 'read' FOR UPDATE NOWAIT",
+        ),
+        (
+            env.bob_web().await?,
+            Method::PUT,
+            &member,
+            json!({ "role": "read" }),
+            "SELECT FROM context.record_members WHERE record_id = $1 AND role = 'write' FOR UPDATE NOWAIT",
+        ),
+        (
+            env.bob_web().await?,
+            Method::DELETE,
+            &member,
+            json!({}),
             "SELECT FROM context.record_members WHERE record_id = $1 AND role = 'read' FOR UPDATE NOWAIT",
         ),
         (
             env.alice_web().await?,
-            format!("{}/circles/family", path(id)),
+            Method::DELETE,
+            &circle,
+            json!({}),
             "SELECT FROM context.record_circles WHERE record_id = $1 FOR UPDATE NOWAIT",
         ),
     ] {
@@ -2563,7 +2595,11 @@ pub async fn taking_one_access_away_locks_the_record_first(env: &TestServer) -> 
             changing.rollback().await?;
             anyhow::Ok(())
         };
-        let change = person.req_status(Method::DELETE, &url, Some(json!({})), StatusCode::OK);
+        let expected = match method {
+            Method::POST => StatusCode::CREATED,
+            _ => StatusCode::OK,
+        };
+        let change = person.req_status(method, url, Some(body), expected);
         tokio::time::timeout(Duration::from_secs(20), async {
             tokio::try_join!(other, change)
         })

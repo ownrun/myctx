@@ -2,14 +2,13 @@
 use jiff::Timestamp;
 use myctx_access::agents;
 use myctx_access::circles::{self, InviteCircleMemberParams, MoveRecordsParams};
-use myctx_access::rights::{ChangedRecords, RecordsToChange, lock_owned};
-use myctx_access::sharing::{files_left_out, share, unshare};
+use myctx_access::rights::{RecordsToChange, lock_owned};
+use myctx_access::sharing::{AccessChange, FileLeftOut, change_access_in_tx};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_records::trash::{attached_in_tx, delete_in_tx, delete_version_in_tx};
 use myctx_types::{AssistantAction, RecordUuid, ShareWith, ShortDescription, UnshareWith, UserId};
 
-use crate::change::State;
 use crate::limits::{assistant_now, merged};
 
 /// The person has seen who gets access, so nothing asks again.
@@ -20,39 +19,22 @@ const CONFIRMED: bool = true;
 pub(crate) struct Outcome {
     /// Records that were like this already.
     pub(crate) unchanged: Vec<RecordUuid>,
+    /// Those of them where somebody keeps a higher role.
+    pub(crate) kept: Vec<RecordUuid>,
     /// Attached files that the call did not name.
-    pub(crate) files_left_out: Vec<RecordUuid>,
+    pub(crate) files_left_out: Vec<FileLeftOut>,
     /// After a deletion: the last day in the trash.
     pub(crate) purge_at: Option<Timestamp>,
-}
-
-impl Outcome {
-    fn of<F>(changed: ChangedRecords<F>, id: impl Fn(&F) -> RecordUuid) -> Self {
-        Self {
-            unchanged: changed
-                .records
-                .iter()
-                .filter(|record| !record.changed)
-                .map(|record| record.id)
-                .collect(),
-            files_left_out: changed.files_left_out.iter().map(id).collect(),
-            purge_at: None,
-        }
-    }
 }
 
 pub(crate) async fn perform(
     tx: &mut UserTx,
     user: UserId,
     action: &AssistantAction,
-    before: &[State],
+    records: RecordsToChange,
     trash_days: u16,
 ) -> Result<Outcome, ServiceError> {
     let mut outcome = Outcome::default();
-    let records: RecordsToChange = before
-        .iter()
-        .map(|state| (state.record.id, Some(state.record.revision)))
-        .collect();
     match action.clone() {
         AssistantAction::Move { space, .. } => {
             let params = MoveRecordsParams {
@@ -62,7 +44,9 @@ pub(crate) async fn perform(
                 skip_confirm_space: None,
             };
             let moved = circles::move_records_in_tx(tx, &params).await?;
-            outcome = Outcome::of(moved, |found| found.file.id);
+            let unchanged = moved.records.iter().filter(|record| !record.changed);
+            outcome.unchanged = unchanged.map(|record| record.id).collect();
+            outcome.files_left_out = moved.files_left_out.into_iter().map(Into::into).collect();
         }
         AssistantAction::MarkOrdinary { .. } => {
             let owned = lock_owned(tx, &records).await?;
@@ -73,54 +57,44 @@ pub(crate) async fn perform(
                 .collect();
         }
         AssistantAction::Delete { ids, version: None } => {
-            outcome.files_left_out = attached_in_tx(tx, &ids).await?;
+            let files = attached_in_tx(tx, &ids).await?;
+            outcome.files_left_out = files.into_iter().map(Into::into).collect();
             outcome.purge_at = Some(delete_in_tx(tx, &records, trash_days).await?);
         }
         AssistantAction::Delete {
             version: Some(version),
             ..
         } => {
-            let record = &before.first().ok_or_else(no_record)?.record;
-            let (id, revision) = (record.id, record.revision);
+            let (&id, &revision) = records.first_key_value().ok_or_else(no_record)?;
+            let revision = revision.ok_or_else(no_record)?;
             outcome.purge_at =
                 Some(delete_version_in_tx(tx, id, revision, trash_days, version).await?);
         }
         AssistantAction::Share { ids, with } => {
-            outcome.unchanged = share(tx, ids.clone(), &with, CONFIRMED).await?;
-            if outcome.unchanged.len() == ids.len() {
-                return Err(ServiceError::tool(
-                    ErrorCode::ExternalKeyConflict,
-                    "They have it already. Change what they can do with `set_member_role` or `set_circle_access`.",
-                ));
-            }
-            let (member, circle) = match &with {
-                ShareWith::Member(member, _) => (Some(member), None),
-                ShareWith::Circle(circle, _) => (None, Some(circle)),
-            };
-            outcome.files_left_out = files_left_out(tx, &ids, member, circle, false).await?;
+            outcome = change_access(tx, user, ids, AccessChange::Share(with)).await?;
         }
         AssistantAction::Unshare { ids, circle } => {
-            outcome.unchanged =
-                unshare(tx, ids.clone(), &UnshareWith::Circle(circle.clone())).await?;
-            if outcome.unchanged.len() == ids.len() {
-                return Err(ServiceError::tool(
-                    ErrorCode::NotFound,
-                    "It is not shared with them directly.",
-                ));
-            }
-            outcome.files_left_out = files_left_out(tx, &ids, None, Some(&circle), true).await?;
+            let change = AccessChange::Unshare(UnshareWith::Circle(circle));
+            outcome = change_access(tx, user, ids, change).await?;
         }
-        AssistantAction::SetMemberRole {
-            ids: [id],
-            member,
-            role,
+        AssistantAction::UnshareMember { ids, member } => {
+            let change = AccessChange::Unshare(UnshareWith::Member(member));
+            outcome = change_access(tx, user, ids, change).await?;
+        }
+        AssistantAction::SetMemberRole { ids, member, role } => {
+            let change = AccessChange::SetRole(ShareWith::Member(member, role));
+            outcome = change_access(tx, user, ids, change).await?;
+        }
+        AssistantAction::SetCircleAccess {
+            ids,
+            circle,
+            access,
         } => {
-            if !circles::change_member_role(tx, user, id, &member, role).await? {
-                outcome.unchanged.push(id);
-            }
+            let change = AccessChange::SetRole(ShareWith::Circle(circle, access));
+            outcome = change_access(tx, user, ids, change).await?;
         }
-        AssistantAction::Leave { ids: [id] } => {
-            circles::leave(tx, id).await?;
+        AssistantAction::Leave { ids } => {
+            outcome = change_access(tx, user, ids, AccessChange::Leave).await?;
         }
         AssistantAction::AddCircleMember {
             circle,
@@ -173,6 +147,21 @@ pub(crate) async fn perform(
         }
     }
     Ok(outcome)
+}
+
+async fn change_access(
+    tx: &mut UserTx,
+    user: UserId,
+    ids: Vec<RecordUuid>,
+    change: AccessChange,
+) -> Result<Outcome, ServiceError> {
+    let changed = change_access_in_tx(tx, user, ids, &change, CONFIRMED).await?;
+    Ok(Outcome {
+        unchanged: changed.unchanged,
+        kept: changed.kept,
+        files_left_out: changed.files_left_out,
+        purge_at: None,
+    })
 }
 
 fn no_record() -> ServiceError {

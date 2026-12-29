@@ -9,7 +9,7 @@ mod perform;
 use jiff::Timestamp;
 use myctx_access::Access;
 use myctx_access::requests::{AskedAction, RequestedRecord, answer, ask, finish, result};
-use myctx_access::sharing::RecordName;
+use myctx_access::sharing::FileLeftOut;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
@@ -17,13 +17,13 @@ use myctx_db::{Keys, RowTimestamp, RowValidated, from_sqlx};
 use myctx_records::sensitive::set_sensitive_in_tx;
 use myctx_types::{
     AUDIT_ACTOR_UI, AgentId, AssistantAction, AuditReason, EffectiveScopes, QuestionUuid,
-    RequestStatus, Sha256Hex, StoredOidcIssuer, UserId,
+    RecordUuid, RequestStatus, Sha256Hex, StoredOidcIssuer, UserId,
 };
 use sqlx::Row;
 use sqlx::types::Json;
 
 use crate::change::run;
-pub use crate::change::{Change, ChangedRecord};
+pub use crate::change::{AccessChanged, Change, ChangedRecord};
 use crate::perform::Outcome;
 
 /// What the person allows with one click.
@@ -100,6 +100,26 @@ async fn call_ask(
         .await
 }
 
+/// Change who has access to records, or where they are, with the rights of the caller. It fails with `PERSON_REQUIRED` if
+/// only the person can allow it. [`ask_action`] asks them.
+pub async fn change_access(
+    Requests { pools, .. }: &Requests,
+    caller: &Caller,
+    action: &AssistantAction,
+) -> Result<AccessChanged, ServiceError> {
+    let (user, action) = (caller.user_id(), action.clone());
+    let moves = matches!(action, AssistantAction::Move { .. });
+    let changed = pools
+        .with_write_tx(caller, move |tx| {
+            Box::pin(async move { change::make(tx, user, &action).await })
+        })
+        .await?;
+    if moves {
+        pools.wake_file_indexing();
+    }
+    Ok(changed)
+}
+
 /// The rights with which the server does what the person allowed, or tries it out before it asks them.
 #[expect(
     clippy::disallowed_methods,
@@ -122,7 +142,8 @@ pub enum RequestAnswer {
     Denied(Timestamp),
     Done {
         records: Vec<RequestedRecord>,
-        files_left_out: Vec<RecordName>,
+        kept: Vec<RecordUuid>,
+        files_left_out: Vec<FileLeftOut>,
         /// After a deletion: the last day in the trash.
         purge_at: Option<Timestamp>,
     },
@@ -142,6 +163,7 @@ pub async fn request_answer(
         RequestStatus::Denied => RequestAnswer::Denied(found.ends_at),
         RequestStatus::Done => RequestAnswer::Done {
             records: found.records,
+            kept: found.kept,
             files_left_out: found.files_left_out,
             purge_at: found.purge_at,
         },
@@ -247,7 +269,13 @@ pub async fn answer_request(
                 if matches!(action, AssistantAction::MarkOrdinary { .. }) {
                     make_ordinary(tx, &change.records, &keys).await?;
                 }
-                finish(tx, id, &outcome.unchanged, &outcome.files_left_out, outcome.purge_at).await?;
+                let Outcome {
+                    unchanged,
+                    kept,
+                    files_left_out,
+                    purge_at,
+                } = &outcome;
+                finish(tx, id, unchanged, kept, files_left_out, *purge_at).await?;
                 Ok(true)
             })
         })

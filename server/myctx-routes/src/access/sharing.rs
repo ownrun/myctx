@@ -4,7 +4,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use myctx_access::sharing::{list_files_to_share, share_records, unshare_records};
+use myctx_access::sharing::{AccessChange, change_access, list_files_to_share};
 use myctx_console_api::access::{
     ShareRecordsRequest, UnshareRecordsRequest, UnsharedFileView, UnsharedFilesQuery,
     UnsharedFilesResponse,
@@ -79,11 +79,11 @@ async fn share(
         }
     };
     let reason = reason_or_default(req.reason.as_ref(), "Shared from web console");
-    share_records(
+    change_access(
         &state.access,
         &session.caller().with_reason(reason),
         req.ids,
-        with,
+        AccessChange::Share(with),
         req.confirm_share_sensitive.unwrap_or(false),
     )
     .await?;
@@ -103,11 +103,12 @@ async fn stop_sharing(
         _ => return Err(one_of_two()),
     };
     let reason = reason_or_default(req.reason.as_ref(), "Stopped sharing from web console");
-    unshare_records(
+    change_access(
         &state.access,
         &session.caller().with_reason(reason),
         req.ids,
-        with,
+        AccessChange::Unshare(with),
+        false,
     )
     .await?;
     Ok(no_cache_json(&OkResponse::OK))

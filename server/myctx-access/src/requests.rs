@@ -4,7 +4,9 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::tx::UserTx;
-use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
+use myctx_db::{
+    RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
+};
 use myctx_types::{
     AssistantAction, AuditReason, CircleName, QuestionUuid, RecordKind, RecordUuid, RequestStatus,
 };
@@ -13,7 +15,7 @@ use sqlx::Row;
 use sqlx::types::Json;
 
 use crate::Access;
-use crate::sharing::RecordName;
+use crate::sharing::FileLeftOut;
 
 /// What the assistant learns.
 #[derive(Debug, Clone)]
@@ -70,14 +72,20 @@ pub async fn finish(
     tx: &mut UserTx,
     id: QuestionUuid,
     unchanged: &[RecordUuid],
-    files_left_out: &[RecordUuid],
+    kept: &[RecordUuid],
+    files_left_out: &[FileLeftOut],
     purge_at: Option<Timestamp>,
 ) -> Result<(), ServiceError> {
-    sqlx::query("SELECT context.finish_request($1, $2, $3, $4)")
+    let files: Vec<_> = files_left_out.iter().map(|left| left.file.id).collect();
+    let stuck = files_left_out.iter().filter(|left| left.cannot_change);
+    let stuck: Vec<_> = stuck.map(|left| left.file.id).collect();
+    sqlx::query("SELECT context.finish_request($1, $2, $3, $4, $5, $6)")
         .bind(id.as_uuid())
         .bind(to_raw_uuids(unchanged))
-        .bind(to_raw_uuids(files_left_out))
+        .bind(to_raw_uuids(&files))
         .bind(purge_at.map(|at| at.to_sqlx()))
+        .bind(to_raw_uuids(kept))
+        .bind(to_raw_uuids(&stuck))
         .execute(&mut **tx)
         .await
         .map_err(from_sqlx)?;
@@ -92,8 +100,10 @@ pub struct RequestResult {
     /// The end of the request, of the denial or of this result.
     pub ends_at: Timestamp,
     pub records: Vec<RequestedRecord>,
+    /// Records where somebody keeps a higher role.
+    pub kept: Vec<RecordUuid>,
     /// Attached files that the call did not name.
-    pub files_left_out: Vec<RecordName>,
+    pub files_left_out: Vec<FileLeftOut>,
     /// After a deletion: the last day in the trash.
     pub purge_at: Option<Timestamp>,
 }
@@ -135,6 +145,7 @@ pub async fn result(
             status: row.validated("status")?,
             ends_at: row.timestamp("ends_at"),
             records,
+            kept: collect_entity_uuids(row.get("kept"))?,
             files_left_out,
             purge_at: row.opt_timestamp("purge_at"),
         })

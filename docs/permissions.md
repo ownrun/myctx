@@ -333,7 +333,7 @@ What happens automatically, by trigger:
 - **Creating** a record in a circle shares it with that circle. This does not need `sharing:write`.
 - **Joint ownership** makes the circle's current owners direct owners when a `write` link is added to a circle with `auto_co_own`.
 
-Nothing is shared together with something else. When you share, move or archive a document with files, the console offers to do the same with its files, one by one or all. Archiving several documents in the list does not. An assistant names each document and file that should change. `manage_record_access` returns the files that were not shared if it shares one document and nobody has to allow it.
+Nothing is shared together with something else. When you share, move or archive a document with files, the console offers to do the same with its files, one by one or all. Archiving several documents in the list does not. An assistant names each document and file that should change. `manage_record_access` returns the attached files that the call did not name: after `share` and `move` those that the others cannot see, and after `unshare` those that they still can. It lists the first 100 and says how many more there are. A file in the archive is only in the list after `unshare`.
 
 <a name="44-what-gives-more-people-access"></a>
 
@@ -643,14 +643,13 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `search_records` | `context:read` or `vault:read`. With only `vault:read` it finds only files, and `kind: document`, `document_id`, `attached` and `shared_with` are refused. With only `context:read` it finds files, but neither by their text nor by their type |
 | `create_approval_link` | `context:read` or `vault:read`, and for each record what reading or editing it needs. Otherwise it names the missing scopes and asks nothing |
 | `save_record` | `context:write`. For a file, `vault:write` is enough. Adding co-owners or other circles also needs `sharing:write` |
-| `manage_record`: everything but moving | `context:write` for documents, `vault:write` for files |
-| `manage_record`: move | The same, plus `sharing:write` |
+| `manage_record` | `context:write` for documents, `vault:write` for files |
 | `manage_record` with several records | The same for each of them. The person has to own all of them, and one refusal changes none |
 | `manage_record_links` | `context:write`. To attach or detach a file also `vault:write` |
 | `manage_circle`: create | `context:write` |
 | `manage_circle`: leave | `sharing:write` |
 | `manage_circle`: everything else | `sharing:write`, `context:write` and `vault:write` |
-| `manage_record_access` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file. With several records, for each one, and one refusal changes none |
+| `manage_record_access`, also `move` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file. With several records, for each one, and one refusal changes none |
 | `manage_assistant` | `context:read` or `vault:read`. It is only about the assistant itself, and the person allows the new limits. An app that cannot be identified gets a link to the page, but cannot get **Use plugins**. To ask for that, it needs `context:read` |
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
 | `search_plugin_items`, `get_plugin_item` | `context:read` and [**Use plugins**](#use-plugins) |

@@ -1,29 +1,25 @@
-use myctx_access::circles::{
-    AddDocumentMemberParams, CircleDetail, CircleDetailOptions, InviteCircleMemberParams,
-    LinkDocumentCircleParams,
-};
-use myctx_access::sharing::{share_records, unshare_records};
+use myctx_access::circles::{CircleDetail, CircleDetailOptions, InviteCircleMemberParams};
 use myctx_access::{MemberOrder, circles as circles_domain};
-use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
+use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_requests::change_access;
 use myctx_types::{
-    AssistantAction, AuditReason, AuthScope, CircleName, RecordUuid, ShareWith, ShortDescription,
-    UnshareWith,
+    AclRole, AssistantAction, AuditReason, AuthScope, CircleAccess, CircleName, ShareWith,
+    ShortDescription, SpaceName, Username,
 };
 use rmcp::model::CallToolResult;
 
 use crate::schema::access::sharing::{
-    AttachedFilesOutput, CircleLinkAccess, CircleMemberSummary, ManageCircleAction,
-    ManageCircleInput, ManageCircleOutput, ManageRecordAccessAction, ManageRecordAccessInput,
-    ManageRecordAccessOutput, ShareManyOutput,
+    ChangeOutput, CircleMemberSummary, ManageCircleAction, ManageCircleInput, ManageCircleOutput,
+    ManageRecordAccessAction, ManageRecordAccessInput,
 };
-use crate::schema::{normalize_member_role, parse_ids, parse_uuid};
+use crate::schema::{normalize_member_role, parse_ids};
 use crate::tools::{
     ToolDeps, invalid_input, json_success, or_ask, reject_if, request_result, require_field,
     require_scopes,
 };
 
 /// Assistants are not asked to confirm, because PostgreSQL leaves it to the person where that is needed.
-pub(crate) const SENSITIVE_IS_REFUSED: bool = true;
+const SENSITIVE_IS_REFUSED: bool = true;
 
 const MCP_CIRCLE_DETAIL: CircleDetailOptions =
     CircleDetailOptions::new(MemberOrder::UsernameAsc, false);
@@ -291,79 +287,85 @@ async fn change_circle(
     json_success(&output)
 }
 
-async fn share_many(
-    deps: &ToolDeps,
-    caller: &Caller,
-    action: &'static str,
-    ids: Vec<RecordUuid>,
-    with: ShareWith,
-) -> Result<ShareManyOutput, ServiceError> {
-    let already = share_records(
-        &deps.access,
-        caller,
-        ids.clone(),
-        with,
-        SENSITIVE_IS_REFUSED,
-    )
-    .await?;
-    Ok(ShareManyOutput {
-        action,
-        ids,
-        already_shared_ids: Some(already),
-        not_shared_ids: None,
-        note: "Those shared already keep their role or access.",
-    })
-}
-
-async fn unshare_many(
-    deps: &ToolDeps,
-    caller: &Caller,
-    action: &'static str,
-    ids: Vec<RecordUuid>,
-    with: UnshareWith,
-) -> Result<ShareManyOutput, ServiceError> {
-    let not_shared = unshare_records(&deps.access, caller, ids.clone(), with).await?;
-    Ok(ShareManyOutput {
-        action,
-        ids,
-        already_shared_ids: None,
-        not_shared_ids: Some(not_shared),
-        note: "They may still see them through another share or circle.",
-    })
-}
-
-/// What to ask the person for if PostgreSQL leaves it to them.
-fn access_to_ask(input: &ManageRecordAccessInput) -> Option<AssistantAction> {
-    let ids = match &input.ids {
-        Some(ids) => parse_ids(ids).ok()?,
-        None => vec![parse_uuid(input.id.as_deref()?, "id").ok()?],
-    };
-    let member = || normalize_member_role(input.member.as_deref()?, "member").ok();
-    let circle = || CircleName::try_new(input.circle.as_deref()?).ok();
-    let one = |ids: Vec<RecordUuid>| ids.try_into().ok();
-    Some(match input.action {
-        ManageRecordAccessAction::AddMember => AssistantAction::Share {
-            ids,
-            with: ShareWith::Member(member()?, input.role?),
-        },
-        ManageRecordAccessAction::LinkCircle => AssistantAction::Share {
-            ids,
-            with: ShareWith::Circle(circle()?, input.access.unwrap_or(CircleLinkAccess::Write)),
-        },
-        ManageRecordAccessAction::UnlinkCircle => AssistantAction::Unshare {
-            ids,
-            circle: circle()?,
-        },
-        ManageRecordAccessAction::SetMemberRole => AssistantAction::SetMemberRole {
-            ids: one(ids)?,
-            member: member()?,
-            role: input.role?,
-        },
-        ManageRecordAccessAction::Leave => AssistantAction::Leave { ids: one(ids)? },
-        ManageRecordAccessAction::RemoveMember | ManageRecordAccessAction::SetCircleAccess => {
-            return None;
+/// What the call asks for. The person allows the same if PostgreSQL leaves it to them.
+fn access_action(
+    me: &Username,
+    input: &ManageRecordAccessInput,
+) -> Result<AssistantAction, ServiceError> {
+    let ids = parse_ids(&input.ids)?;
+    let member = input
+        .member
+        .as_deref()
+        .map(|raw| normalize_member_role(raw, "member"))
+        .transpose()?;
+    let circle = input
+        .circle
+        .as_deref()
+        .map(CircleName::try_new)
+        .transpose()?;
+    let space = input.space.as_deref().map(SpaceName::try_new).transpose()?;
+    Ok(match (input.action, member, circle, input.role, space) {
+        (ManageRecordAccessAction::Share, Some(member), None, Some(role), None) => {
+            AssistantAction::Share {
+                ids,
+                with: ShareWith::Member(member, role),
+            }
+        }
+        (ManageRecordAccessAction::Share, None, Some(circle), Some(role), None) => {
+            AssistantAction::Share {
+                ids,
+                with: ShareWith::Circle(circle, circle_access(role)?),
+            }
+        }
+        (ManageRecordAccessAction::SetRole, Some(member), None, Some(role), None) => {
+            AssistantAction::SetMemberRole { ids, member, role }
+        }
+        (ManageRecordAccessAction::SetRole, None, Some(circle), Some(role), None) => {
+            AssistantAction::SetCircleAccess {
+                ids,
+                circle,
+                access: circle_access(role)?,
+            }
+        }
+        (ManageRecordAccessAction::Unshare, Some(member), None, None, None) => {
+            reject_if(
+                member == *me,
+                "Use `leave` to give up the person's own access.",
+            )?;
+            AssistantAction::UnshareMember { ids, member }
+        }
+        (ManageRecordAccessAction::Unshare, None, Some(circle), None, None) => {
+            AssistantAction::Unshare { ids, circle }
+        }
+        (ManageRecordAccessAction::Leave, None, None, None, None) => AssistantAction::Leave { ids },
+        (ManageRecordAccessAction::Move, None, None, None, Some(space)) => {
+            AssistantAction::Move { ids, space }
+        }
+        (action, ..) => {
+            return Err(invalid_input(match action {
+                ManageRecordAccessAction::Share | ManageRecordAccessAction::SetRole => {
+                    "`share` and `set_role` need `role` and either `member` or `circle`, and nothing else."
+                }
+                ManageRecordAccessAction::Unshare => {
+                    "`unshare` needs either `member` or `circle`, and nothing else."
+                }
+                ManageRecordAccessAction::Leave => {
+                    "`leave` takes no `member`, `circle`, `role` or `space`."
+                }
+                ManageRecordAccessAction::Move => "`move` needs `space`, and nothing else.",
+            }));
         }
     })
+}
+
+fn circle_access(role: AclRole) -> Result<CircleAccess, ServiceError> {
+    match role {
+        AclRole::Read => Ok(CircleAccess::Read),
+        AclRole::Write => Ok(CircleAccess::Write),
+        AclRole::Owner => Err(invalid_input(
+            "A circle cannot be an owner. Its `role` is `read` or `write`.",
+        )),
+    }
 }
 
 pub async fn manage_record_access(
@@ -374,223 +376,13 @@ pub async fn manage_record_access(
     if let Some(id) = &input.request_id {
         return request_result(deps, auth, id).await;
     }
-    let (action, reason) = (access_to_ask(&input), input.reason.clone());
-    let result = change_access(deps, auth, input).await;
-    or_ask(deps, auth, &reason, action, result).await
-}
-
-async fn change_access(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    input: ManageRecordAccessInput,
-) -> Result<CallToolResult, ServiceError> {
+    // PostgreSQL also asks for the right of the kind of each record.
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::SharingWrite])?;
     let reason = AuditReason::try_new(&input.reason)?.into_inner();
-    let action = input.action;
-    let act = action.as_str();
-    let caller_role = &auth.db_role;
-
-    let target_member = input
-        .member
-        .as_deref()
-        .map(|raw| normalize_member_role(raw, "member"))
-        .transpose()?;
-    let target_circle = input
-        .circle
-        .as_deref()
-        .map(CircleName::try_new)
-        .transpose()?;
-    let role = input.role;
-    let access = input.access;
+    let action = access_action(&auth.db_role, &input)?;
     let caller = auth.caller.with_reason(reason);
-
-    if let Some(ids) = input.ids {
-        reject_if(input.id.is_some(), "Pass `id` or `ids`, not both.")?;
-        let ids = parse_ids(&ids)?;
-        let output = match (action, target_member, role, target_circle, access) {
-            (ManageRecordAccessAction::AddMember, Some(member), Some(role), None, None) => {
-                share_many(deps, &caller, act, ids, ShareWith::Member(member, role)).await?
-            }
-            (ManageRecordAccessAction::LinkCircle, None, None, Some(circle), access) => {
-                let with = ShareWith::Circle(circle, access.unwrap_or(CircleLinkAccess::Write));
-                share_many(deps, &caller, act, ids, with).await?
-            }
-            (ManageRecordAccessAction::RemoveMember, Some(member), None, None, None)
-                if &member != caller_role =>
-            {
-                unshare_many(deps, &caller, act, ids, UnshareWith::Member(member)).await?
-            }
-            (ManageRecordAccessAction::UnlinkCircle, None, None, Some(circle), None) => {
-                unshare_many(deps, &caller, act, ids, UnshareWith::Circle(circle)).await?
-            }
-            _ => {
-                return Err(invalid_input(
-                    "With `ids`, use `add_member` (`member`, `role`), `remove_member` (`member` other than yourself), `link_circle` (`circle`, optional `access`) or `unlink_circle` (`circle`).",
-                ));
-            }
-        };
-        return json_success(&output);
-    }
-    let document_id = parse_uuid(
-        &require_field(input.id, "`id` or `ids` is required.")?,
-        "id",
-    )?;
-
-    let acl = match action {
-        ManageRecordAccessAction::AddMember => {
-            reject_if(
-                target_circle.is_some() || access.is_some(),
-                "`circle` and `access` are not valid for `action: \"add_member\"`.",
-            )?;
-            let (Some(member), Some(new_role)) = (target_member, role) else {
-                return Err(invalid_input(
-                    "`member` and `role` are required for `action: \"add_member\"`.",
-                ));
-            };
-            circles_domain::add_document_member(
-                &deps.access,
-                &caller,
-                AddDocumentMemberParams {
-                    document_id,
-                    member,
-                    role: new_role,
-                    confirm_share_sensitive: SENSITIVE_IS_REFUSED,
-                    member_order: MemberOrder::UsernameAsc,
-                },
-            )
-            .await?
-        }
-        ManageRecordAccessAction::SetMemberRole => {
-            reject_if(
-                target_circle.is_some() || access.is_some(),
-                "`circle` and `access` are not valid for `action: \"set_member_role\"`.",
-            )?;
-            let (Some(member), Some(new_role)) = (target_member, role) else {
-                return Err(invalid_input(
-                    "`member` and `role` are required for `action: \"set_member_role\"`.",
-                ));
-            };
-            circles_domain::set_document_member_role(
-                &deps.access,
-                &caller,
-                document_id,
-                member,
-                new_role,
-                MemberOrder::UsernameAsc,
-            )
-            .await?
-        }
-        ManageRecordAccessAction::RemoveMember => {
-            reject_if(
-                role.is_some() || target_circle.is_some() || access.is_some(),
-                "`role`, `circle`, and `access` are not valid for `action: \"remove_member\"`.",
-            )?;
-            let member = require_field(
-                target_member,
-                "`member` is required for `action: \"remove_member\"`.",
-            )?;
-            reject_if(
-                &member == caller_role,
-                "Use `action: \"leave\"` to leave a document yourself.",
-            )?;
-            circles_domain::remove_document_member(
-                &deps.access,
-                &caller,
-                document_id,
-                member,
-                MemberOrder::UsernameAsc,
-            )
-            .await?
-        }
-        ManageRecordAccessAction::Leave => {
-            reject_if(
-                target_member.is_some()
-                    || role.is_some()
-                    || target_circle.is_some()
-                    || access.is_some(),
-                "Omit `member`, `role`, `circle`, and `access` for `action: \"leave\"`.",
-            )?;
-            circles_domain::leave_document(
-                &deps.access,
-                &caller,
-                document_id,
-                MemberOrder::UsernameAsc,
-            )
-            .await?
-        }
-        ManageRecordAccessAction::LinkCircle => {
-            reject_if(
-                target_member.is_some() || role.is_some(),
-                "`member` and `role` are not valid for `action: \"link_circle\"`.",
-            )?;
-            let circle = require_field(
-                target_circle,
-                "`circle` is required for `action: \"link_circle\"`.",
-            )?;
-            let link_access = access.unwrap_or(CircleLinkAccess::Write);
-            circles_domain::link_document_circle(
-                &deps.access,
-                &caller,
-                LinkDocumentCircleParams {
-                    document_id,
-                    circle,
-                    access: link_access,
-                    confirm_share_sensitive: SENSITIVE_IS_REFUSED,
-                    archived_circle_code: ErrorCode::InvalidInput,
-                    member_order: MemberOrder::UsernameAsc,
-                },
-            )
-            .await?
-        }
-        ManageRecordAccessAction::SetCircleAccess => {
-            reject_if(
-                target_member.is_some() || role.is_some(),
-                "`member` and `role` are not valid for `action: \"set_circle_access\"`.",
-            )?;
-            let (Some(circle), Some(link_access)) = (target_circle, access) else {
-                return Err(invalid_input(
-                    "`circle` and `access` are required for `action: \"set_circle_access\"`.",
-                ));
-            };
-            circles_domain::set_document_circle_access(
-                &deps.access,
-                &caller,
-                document_id,
-                circle,
-                link_access,
-                MemberOrder::UsernameAsc,
-            )
-            .await?
-        }
-        ManageRecordAccessAction::UnlinkCircle => {
-            reject_if(
-                target_member.is_some() || role.is_some() || access.is_some(),
-                "`member`, `role`, and `access` are not valid for `action: \"unlink_circle\"`.",
-            )?;
-            let circle = require_field(
-                target_circle,
-                "`circle` is required for `action: \"unlink_circle\"`.",
-            )?;
-            circles_domain::unlink_document_circle(
-                &deps.access,
-                &caller,
-                document_id,
-                circle,
-                MemberOrder::UsernameAsc,
-            )
-            .await?
-        }
-    };
-
-    json_success(&ManageRecordAccessOutput {
-        id: acl.document_id,
-        action: act,
-        my_access: acl.my_access,
-        members: acl.members,
-        circles: acl.circles,
-        sensitive: acl.sensitive,
-        revision: acl.revision,
-        files_not_shared: AttachedFilesOutput::new(acl.files_not_shared),
-        files_still_shared: AttachedFilesOutput::new(acl.files_still_shared),
-    })
+    let result = change_access(&deps.requests, &caller, &action)
+        .await
+        .and_then(|done| json_success(&ChangeOutput::from(done)));
+    or_ask(deps, auth, &input.reason, Some(action), result).await
 }
