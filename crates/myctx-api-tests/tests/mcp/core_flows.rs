@@ -69,8 +69,8 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
     );
     let tools_json_bytes = serde_json::to_string(&list_rpc["result"]["tools"])?.len();
     assert!(
-        tools_json_bytes < 19_500,
-        "tools/list payload must stay < 19,500 bytes (actual: {tools_json_bytes})"
+        tools_json_bytes < 20_000,
+        "tools/list payload must stay < 20,000 bytes (actual: {tools_json_bytes})"
     );
     assert_eq!(missing_in_the_list(tools)?, Vec::<String>::new());
     let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();

@@ -1,3 +1,4 @@
+use myctx_database::records::documents::edits::TextReplacement;
 use myctx_database::records::documents::save::{
     DocumentFields, RecordPatch, SavedDocument, UpdateDocumentParams, UpsertDocumentParams,
     normalize_search_aliases, update_document, upsert_document,
@@ -9,7 +10,7 @@ use myctx_types::{
 };
 use rmcp::model::CallToolResult;
 
-use crate::schema::records::save::{ClearableField, SaveRecordInput, SaveRecordOutput};
+use crate::schema::records::save::{ClearableField, SaveRecordInput, SaveRecordOutput, TextEdit};
 use crate::schema::{parse_opt_timestamp, parse_opt_uuid};
 use crate::tools::{RELOAD, ToolDeps, console_url, json_success, require_scopes};
 
@@ -145,7 +146,20 @@ async fn update_existing_document(
         ));
     }
 
+    let edits = input.edits.unwrap_or_default();
+    if !edits.is_empty() && fields.body.is_some() {
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
+            "Send `edits` or `text`, not both.",
+        ));
+    }
+    let edits = edits
+        .into_iter()
+        .map(|TextEdit { old_text, new_text }| (old_text, new_text));
+    let replacements = TextReplacement::from_edits(edits.collect())?;
+
     let has_mutation = title.is_some()
+        || !replacements.is_empty()
         || fields.aliases.is_some()
         || fields.body.is_some()
         || fields.prefix.is_some()
@@ -176,6 +190,7 @@ async fn update_existing_document(
                 ends_on: clear_or_set(clear_ends_on, fields.ends_on),
                 search_aliases: fields.aliases,
             },
+            replacements,
             external_key: clear_or_set(clear_external_key, fields.external_key),
         },
     )
@@ -202,6 +217,12 @@ async fn create_or_upsert_document(
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "`expected_revision` is only valid when updating an existing `id`.",
+        ));
+    }
+    if input.edits.as_ref().is_some_and(|v| !v.is_empty()) {
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
+            "`edits` is only valid when updating an existing `id`.",
         ));
     }
     if input.clear_fields.as_ref().is_some_and(|v| !v.is_empty()) {

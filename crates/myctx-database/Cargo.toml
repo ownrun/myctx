@@ -26,6 +26,7 @@ subtle = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt"] }
 tracing = { workspace = true }
+unicode-normalization = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
 

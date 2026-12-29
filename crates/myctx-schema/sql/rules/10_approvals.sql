@@ -577,7 +577,7 @@ $$;
 -- is the version, because an old file and its first version can have the same ID. Nothing comes back without an
 -- approval in force, and each read is logged. A program loads one file in many requests, so the same version of a
 -- file is one entry in 10 minutes.
--- Call it after a save in the same transaction, not before, because it locks the approval.
+-- Call it after a save or lock_to_edit in the same transaction, not before, because it locks the approval.
 CREATE FUNCTION context.read_approved(
   p_id uuid, p_version integer DEFAULT null, p_is_version boolean DEFAULT false
 ) RETURNS TABLE (

@@ -9,6 +9,7 @@ use myctx_types::{
 };
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
+use sqlx::postgres::PgRow;
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::access::{DocumentCircleRow, DocumentMemberRow, MemberOrder, load_document_acl_rows};
@@ -207,7 +208,8 @@ impl SealedApprovedRecord {
 }
 
 /// Read a record with an approval that is in force, and log it. It needs a transaction that can write, and locks the
-/// approval, so call it after a save. With an approval, a version that is not there is `NOT_FOUND`.
+/// approval, so call it after a save or `context.lock_to_edit`. With an approval, a version that is not there is
+/// `NOT_FOUND`.
 pub(crate) async fn read_approved(
     tx: &mut UserTx,
     id: RecordUuid,
@@ -264,6 +266,19 @@ pub(crate) async fn read_approved(
         }
     }
     Ok(approved)
+}
+
+/// The current text of a record as a row with the columns `body` and `sealed`, if an approval is in force. It locks and
+/// logs like [`read_approved`], but does not load the contents of a file.
+pub(crate) async fn read_approved_text(
+    tx: &mut UserTx,
+    id: RecordUuid,
+) -> Result<Option<PgRow>, ServiceError> {
+    sqlx::query("SELECT body, sealed FROM context.read_approved($1)")
+        .bind(id.as_uuid())
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(from_sqlx)
 }
 
 /// Whether an approval to read a record is in force. This counts as a read and is logged, but loads no text or file.

@@ -15,6 +15,16 @@ pub enum ClearableField {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(inline)]
+pub struct TextEdit {
+    /// A piece of the current text, copied exactly. It must be there only once.
+    pub old_text: String,
+    /// Empty deletes the piece.
+    pub new_text: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SaveRecordInput {
     /// Document or file to update.
     pub id: Option<String>,
@@ -25,8 +35,10 @@ pub struct SaveRecordInput {
     pub prefix: Option<String>,
     /// Title or file name.
     pub title: Option<String>,
-    /// All of the Markdown, not only a part. For a file, its description or what it says.
+    /// All of the Markdown. To change parts, use `edits`. For a file, its description or what it says.
     pub text: Option<String>,
+    /// Update only, instead of `text`: changes parts of the document or of the file's description. All or none.
+    pub edits: Option<Vec<TextEdit>>,
     /// Lowercase.
     pub tags: Option<Vec<String>>,
     /// Synonyms, translations, name variants. No secrets. Replaces all. Without it, they stay.

@@ -21,6 +21,7 @@ use super::connected_accounts::{
 use super::records::links::{ManageRecordLinksAction, ManageRecordLinksInput};
 use super::records::manage::{ManageRecordAction, ManageRecordInput};
 use super::records::read::validate_text_offset;
+use super::records::save::SaveRecordInput;
 use super::search::{SearchInput, SearchPlace};
 use super::transfers::{UploadFileInput, decode_upload_content};
 use super::*;
@@ -158,6 +159,31 @@ fn registered_tool_inputs_are_flat_objects_that_reject_unknown_fields() {
             "{name} must reject unknown fields"
         );
     });
+}
+
+#[test]
+fn save_record_takes_a_whole_text_or_edits() -> anyhow::Result<()> {
+    let schema = serde_json::to_value(schema_for!(SaveRecordInput))?;
+    assert_eq!(schema["required"], serde_json::json!(["reason"]));
+    let edit = &schema["properties"]["edits"]["items"];
+    assert_eq!(
+        edit["required"],
+        serde_json::json!(["old_text", "new_text"])
+    );
+    let parse = |field: &str, value: serde_json::Value| {
+        serde_json::from_value::<SaveRecordInput>(
+            serde_json::json!({ field: value, "reason": "test" }),
+        )
+    };
+    assert!(parse("text", "All".into())?.edits.is_none());
+    let edits = serde_json::json!([{ "old_text": "a", "new_text": "" }]);
+    assert_eq!(
+        parse("edits", edits)?.edits.map(|edits| edits.len()),
+        Some(1)
+    );
+    // Without the new text, it is not clear if the piece should go away.
+    assert!(parse("edits", serde_json::json!([{ "old_text": "a" }])).is_err());
+    Ok(())
 }
 
 #[test]

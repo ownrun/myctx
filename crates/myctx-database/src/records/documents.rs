@@ -1,5 +1,6 @@
 //! Open a document, also an earlier version of it. What changes a record is in the modules below.
 pub mod archive;
+pub mod edits;
 pub mod history;
 pub mod links;
 pub mod save;

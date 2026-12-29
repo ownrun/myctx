@@ -189,6 +189,7 @@ A credit card has several secrets, and each needs this. If the password manager 
 | --- | --- | --- | --- |
 | `reason` | Yes | text | Why. |
 | `clear_fields` | - | list of `starts_on`, `ends_on`, `external_key`, `prefix` | Update only. |
+| `edits` | - | list of `old_text` and `new_text` | Update only, instead of `text`: changes parts of it, all or none. Each `old_text` must be in the current text exactly once. An empty `new_text` deletes it. |
 | `ends_on` | - | text | As `starts_on`, such as when a passport expires. |
 | `expected_revision` | - | number | Needed with `id`: the revision that was read. If somebody changed the record since, the call is refused. |
 | `external_key` | - | text | Your upsert slug, while it is in `space`. |
@@ -199,7 +200,7 @@ A credit card has several secrets, and each needs this. If the password manager 
 | `space` | - | text | Create only (default personal). |
 | `starts_on` | - | text | `YYYY-MM-DD` or RFC 3339. |
 | `tags` | - | list of texts | Lowercase. |
-| `text` | - | text | All of the Markdown, not only a part. For a file, its description or what it says. |
+| `text` | - | text | All of the Markdown. To change parts, use `edits`. For a file, its description or what it says. |
 | `title` | - | text | Title or file name. Needed without `id`. |
 
 **Rights:** `context:write`. For a file, `vault:write` is enough.
