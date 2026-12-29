@@ -76,8 +76,9 @@ pub struct AgentLimitsRequest {
     pub revision: i64,
     pub selected: bool,
     pub level: RecordLevel,
-    pub records: Vec<RecordUuid>,
-    pub circles: Vec<CircleName>,
+    /// The new selection. Without them it stays, also what joined it since the page was loaded.
+    pub records: Option<Vec<RecordUuid>>,
+    pub circles: Option<Vec<CircleName>>,
 }
 
 /// Whether agents that connect for the first time start without access to any record.

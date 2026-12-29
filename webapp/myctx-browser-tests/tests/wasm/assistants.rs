@@ -17,7 +17,7 @@ use myctx_console_api::access::{
 use myctx_types::{
     AclRole, ApprovalTime, QuestionUuid, RecordKind, RecordLevel, RecordUuid, Sha256Hex, Username,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
 type Answers = Arc<Mutex<Vec<AnswerQuestionRequest>>>;
 
@@ -425,6 +425,10 @@ async fn serve_agent(
                     let message = "Access changed. Refresh and review the selection.";
                     return RouteAction::json_status(409, api_error(message));
                 }
+                // A file that joined the selection since would be lost with it.
+                if limits.records.is_some() || limits.circles.is_some() {
+                    return RouteAction::json_status(400, api_error("Only the level changed."));
+                }
                 agent.level = limits.level;
                 agent.revision += 1;
                 return RouteAction::json(OkResponse::OK);
@@ -517,6 +521,57 @@ async fn the_level_of_an_assistant_is_saved_at_once_and_with_the_keyboard() -> R
         .filter_has_text("Find")
         .wait_for()
         .await?;
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_level_waits_for_a_new_name_and_stays_when_the_list_does_not_load() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let (agent, _) = serve_agent(&page, approvals_response(Vec::new())).await?;
+    let (save_name, held) = watch::channel(false);
+    page.route(format!("**/api/agents/{AGENT_1}/name"), move |_| {
+        let mut held = held.clone();
+        async move {
+            if held.wait_for(|saved| *saved).await.is_err() {
+                return RouteAction::Abort;
+            }
+            RouteAction::json(OkResponse::OK)
+        }
+    })
+    .await?;
+
+    page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
+        .await?;
+    let level = page.locator(".agent-levels fieldset");
+    level.get_by_label("Read").wait_for().await?;
+    page.get_by_role("button", Some(NameMatch::exact("Rename")))
+        .click()
+        .await?;
+    page.get_by_label("Assistant name").fill("Helper").await?;
+    page.get_by_role("button", Some(NameMatch::exact("Save name")))
+        .click()
+        .await?;
+    page.locator(".agent-levels fieldset:disabled")
+        .wait_for()
+        .await?;
+    save_name.send_replace(true);
+    page.get_by_text(NameMatch::contains("Renamed assistant"))
+        .wait_for()
+        .await?;
+    page.locator(".agent-levels fieldset:enabled")
+        .wait_for()
+        .await?;
+
+    page.unroute("**/api/agents").await?;
+    page.route("**/api/agents", |_| async {
+        RouteAction::json_status(503, api_error("Not now."))
+    })
+    .await?;
+    level.get_by_label("Read").click().await?;
+    page.get_by_text("Access updated.").wait_for().await?;
+    assert_eq!(agent.lock().await.level, RecordLevel::Read);
+    assert!(level.get_by_label("Read").is_checked().await?);
     page.close().await
 }
 

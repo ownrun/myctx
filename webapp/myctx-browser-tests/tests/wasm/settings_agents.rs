@@ -153,8 +153,8 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
             if let Some(limits) = payload {
                 current.selected = limits.selected;
                 current.level = limits.level;
-                current.records = limits.records;
-                current.circles = limits.circles;
+                current.records = limits.records.unwrap_or_default();
+                current.circles = limits.circles.unwrap_or_default();
             }
             RouteAction::json(OkResponse::OK)
         }
@@ -375,8 +375,8 @@ async fn settings_agents_tab_saves_optimistic_revision_and_discards_edit_page_on
             revision: 3,
             selected: true,
             level: RecordLevel::Edit,
-            records: vec![RecordUuid::parse(DOC_IN_CIRCLE)?],
-            circles: vec![routes.family_circle],
+            records: Some(vec![RecordUuid::parse(DOC_IN_CIRCLE)?]),
+            circles: Some(vec![routes.family_circle]),
         })
     );
 

@@ -454,16 +454,8 @@ pub fn AgentsSettingsView(
             revision,
             selected: limits.selected,
             level: agent.level,
-            records: if limits.selected {
-                limits.records
-            } else {
-                Vec::new()
-            },
-            circles: if limits.selected {
-                limits.circles
-            } else {
-                Vec::new()
-            },
+            records: limits.selected.then_some(limits.records),
+            circles: limits.selected.then_some(limits.circles),
         };
         set_saving.set(true);
         set_action_error.set(None);

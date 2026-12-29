@@ -100,8 +100,8 @@ async fn put_agent_access(
         revision: req.revision,
         selected: req.selected,
         level: req.level,
-        records: Some(req.records),
-        circles: Some(req.circles),
+        records: req.records,
+        circles: req.circles,
     };
     agents::save(&state.access, &caller, agent, limits).await?;
     Ok(no_cache_json(&OkResponse::OK))

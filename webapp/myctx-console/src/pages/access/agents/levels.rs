@@ -35,6 +35,8 @@ pub(super) fn AgentLevels(
     };
     let agent = Memo::new(move |_| agents.with(find));
     let wanted = RwSignal::new(RecordLevel::Find);
+    // `saving` is also on while the page saves something else, such as a name.
+    let saving_level = RwSignal::new(false);
     let show_saved = move || {
         if let Some(agent) = agents.with_untracked(find) {
             wanted.set(agent.level);
@@ -48,16 +50,21 @@ pub(super) fn AgentLevels(
     });
 
     let pick = move |level: RecordLevel| {
-        wanted.set(level);
         // With the arrow keys one choice follows another. The save that runs takes the last one too.
+        if saving_level.get_untracked() {
+            wanted.set(level);
+            return;
+        }
         if saving.get_untracked() {
             return;
         }
+        wanted.set(level);
         let (Some(alive), Some(client)) =
             (alive.token(), store.try_with_value(|(api, _)| api.clone()))
         else {
             return;
         };
+        saving_level.set(true);
         set_saving.set(true);
         spawn_local(async move {
             let result = loop {
@@ -72,15 +79,17 @@ pub(super) fn AgentLevels(
                     revision: now.revision,
                     selected: now.selected,
                     level,
-                    records: now.records,
-                    circles: now.circles,
+                    records: None,
+                    circles: None,
                 };
-                let saved = match client.update_agent_access(&now.id, &limits).await {
-                    Ok(_) => client.agents().await,
-                    Err(err) => Err(err),
-                };
-                let saved = saved.map(|list| {
-                    let _ = set_agents.try_set(list);
+                let saved = client.update_agent_access(&now.id, &limits).await.map(|_| {
+                    // Each save counts the revision up by one, so the page knows the result without loading it.
+                    let _ = set_agents.try_update(|list| {
+                        if let Some(agent) = list.iter_mut().find(|agent| agent.id == now.id) {
+                            agent.level = level;
+                            agent.revision = now.revision + 1;
+                        }
+                    });
                 });
                 if !alive.load(Ordering::Acquire) {
                     let _ = set_saving.try_set(false);
@@ -94,6 +103,7 @@ pub(super) fn AgentLevels(
                 }
             };
             set_saving.set(false);
+            saving_level.set(false);
             show_saved();
             let _ = match result {
                 Ok(()) => on_saved.try_run(()),
@@ -145,7 +155,9 @@ pub(super) fn AgentLevels(
                         name="level"
                         options
                         value=wanted
-                        disabled
+                        disabled=Signal::derive(move || {
+                            disabled.get() || saving.get() && !saving_level.get()
+                        })
                         on_pick=Callback::new(pick)
                     />
                     {move || limit(RecordKind::Document, "documents")}
