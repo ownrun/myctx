@@ -144,3 +144,63 @@ fn read_optional_identities_pair(
     }
     Ok(None)
 }
+
+#[cfg(test)]
+mod tests {
+    use myctx_config::Config;
+
+    use super::*;
+
+    #[test]
+    fn keys_inspect_snippet_includes_multigen_merge_note_and_parses_as_toml() -> Result<()> {
+        let id1 = age::pq::Identity::generate();
+        let rec = AgeRecipient::try_new_pq(id1.to_public().to_string())?;
+        let outcome = KeysInspectOutcome {
+            store_name: StoreName::parse_strict("local_enc")?,
+            store_id: StoreId::now_v7(),
+            gen_id: 2,
+            min_next_gen: 3,
+            commitment: GenerationCommitment::try_new("b".repeat(64))?,
+            envelope_location: "/srv/enc/keys/gen-2.age".to_string(),
+            marker_present: true,
+            marker_initial_store_name: Some(StoreName::parse_strict("local_enc")?),
+        };
+        let snippet = render_keys_inspect_snippet(&outcome, &[rec]);
+        assert!(
+            snippet.contains("# NOTE:") && snippet.contains("generations = [...]"),
+            "inspect snippet must include multi-gen merge warning: {snippet}"
+        );
+        let full_toml = format!(
+            "[files]\ndefault_store = \"local_enc\"\n\n[files.stores.local_enc]\ntype = \"local\"\nblob_dir = \"/tmp/lc-inspect-snippet-test\"\n\n{snippet}"
+        );
+        let files = Config::from_toml_files_only(&full_toml)?;
+        let enc_name = StoreName::parse_strict("local_enc")?;
+        let enc = files
+            .encrypted_store(&enc_name)
+            .context("expected local_enc in parsed snippet config")?;
+        assert_eq!(enc.active_gen, Some(2));
+        assert_eq!(enc.min_next_gen, Some(3));
+        Ok(())
+    }
+
+    #[test]
+    fn keys_update_hint_names_the_new_generation() -> Result<()> {
+        let out = KeysInitOutcome {
+            store_name: StoreName::parse_strict("myb2")?,
+            store_id: StoreId::now_v7(),
+            gen_id: 5,
+            min_next_gen: 6,
+            commitment: GenerationCommitment::try_new("c".repeat(64))?,
+            object_key: "prod/keys/gen-5.age".to_string(),
+            etag: "etag".to_string(),
+            envelope_bytes: 1,
+            recipient_count: 1,
+            roundtrip_verified: true,
+        };
+        let hint = render_keys_update_hint(&out);
+        assert!(hint.contains("active_gen = 5"));
+        assert!(hint.contains("min_next_gen = 6"));
+        assert!(hint.contains(out.commitment.as_str()));
+        Ok(())
+    }
+}

@@ -6,8 +6,9 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::{StatusCode, header};
-use myctx_admin::blobs::{VerifyBlobsOptions, run_verify_blobs_encrypted};
-use myctx_admin::blobs_cli::render_keys_init_snippet;
+use myctx_admin::blobs::{
+    VerifyBlobsOptions, render_keys_init_snippet, run_verify_blobs_encrypted,
+};
 use myctx_auth::OAuthState;
 use myctx_blobs::MockS3Server;
 use myctx_blobs::maintenance::{

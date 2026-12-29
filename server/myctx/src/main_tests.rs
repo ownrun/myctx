@@ -1,25 +1,6 @@
-use std::sync::Arc;
-
 use myctx_admin::users::{MergePersonalDocumentsPolicy, OwnershipCommand, UsersCommand};
-use tokio::sync::Notify;
 
 use super::*;
-
-/// A signal in the middle of a pass must not cut it off.
-#[tokio::test]
-async fn gc_finishes_its_pass_before_it_stops() -> anyhow::Result<()> {
-    let started = Arc::new(Notify::new());
-    let finished = std::sync::atomic::AtomicU8::new(0);
-    let pass = async || {
-        started.notify_one();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(())
-    };
-    repeat_daily(pass, started.clone().notified_owned()).await?;
-    assert_eq!(finished.into_inner(), 1);
-    Ok(())
-}
 
 #[test]
 fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Result<()> {
@@ -975,61 +956,6 @@ fn rfc0008_local_encrypted_cli_subcommands_parse_and_enforce_conflicts() -> anyh
             "expected CLI to reject invalid flags {bad:?}"
         );
     });
-    Ok(())
-}
-
-#[test]
-fn gc_blobs_report_has_failures_detects_tmp_orphan_failures() -> anyhow::Result<()> {
-    use myctx_admin::blobs::{GcStats, StoreGcReport};
-    use myctx_blobs::TmpSweepStats;
-
-    let clean = GcBlobsReport {
-        dry_run: false,
-        grace_period_secs: 86400,
-        stores: vec![StoreGcReport {
-            store: StoreName::parse_strict("local_enc")?,
-            store_type: myctx_types::StoreKind::LocalEncrypted,
-            dry_run: false,
-            scanned: 2,
-            referenced: 2,
-            skipped_grace: 0,
-            eligible: 0,
-            would_delete: 0,
-            would_free_bytes: 0,
-            deleted: 0,
-            freed_bytes: 0,
-            failed: 0,
-            tmp_orphans: Some(TmpSweepStats {
-                scanned: 1,
-                skipped_grace: 0,
-                eligible: 1,
-                would_delete: 0,
-                would_free_bytes: 0,
-                deleted: 1,
-                freed_bytes: 16,
-                failed: 0,
-            }),
-        }],
-        totals: GcStats::default(),
-    };
-    assert!(!gc_blobs_report_has_failures(&clean));
-
-    let mut tmp_failed_only = clean.clone();
-    tmp_failed_only.stores[0].tmp_orphans = Some(TmpSweepStats {
-        scanned: 1,
-        skipped_grace: 0,
-        eligible: 1,
-        would_delete: 0,
-        would_free_bytes: 0,
-        deleted: 0,
-        freed_bytes: 0,
-        failed: 1,
-    });
-    assert!(gc_blobs_report_has_failures(&tmp_failed_only));
-
-    let mut blob_failed = clean;
-    blob_failed.totals.failed = 1;
-    assert!(gc_blobs_report_has_failures(&blob_failed));
     Ok(())
 }
 

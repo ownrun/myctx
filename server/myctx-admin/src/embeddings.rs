@@ -2,10 +2,11 @@ use anyhow::Result;
 use clap::{Args, Subcommand};
 use myctx_config::EmbeddingBackend;
 use myctx_options::search::embedding_profiles;
+use myctx_schema::check_version;
 use myctx_search::embeddings::check_provider;
 use sqlx::PgPool;
 
-use super::database::DatabaseUrlArg;
+use super::database::{DatabaseUrlArg, with_owner_pool};
 use super::embedding_models::{self, ModelAction};
 use crate::owner::OwnerTx;
 use crate::owner::assert_owner;
@@ -13,7 +14,7 @@ use crate::owner::assert_owner;
 #[derive(Debug, Clone, Args)]
 pub struct EmbeddingsArgs {
     #[command(flatten)]
-    pub database: DatabaseUrlArg,
+    database: DatabaseUrlArg,
     #[command(subcommand)]
     action: Option<Action>,
 }
@@ -81,7 +82,15 @@ async fn check() -> Result<()> {
     Ok(())
 }
 
-pub async fn cmd_embeddings(pool: &PgPool, args: &EmbeddingsArgs) -> Result<()> {
+pub async fn run_embeddings_cmd(args: EmbeddingsArgs) -> Result<()> {
+    with_owner_pool(args.database.database_url.as_deref(), async |pool| {
+        check_version(pool).await?;
+        cmd_embeddings(pool, &args).await
+    })
+    .await
+}
+
+async fn cmd_embeddings(pool: &PgPool, args: &EmbeddingsArgs) -> Result<()> {
     assert_owner(pool).await?;
     let enrollment = match &args.action {
         Some(Action::Models(action)) => {

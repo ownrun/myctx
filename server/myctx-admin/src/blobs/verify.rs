@@ -1,12 +1,15 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Context, Result};
+use clap::Args;
 use myctx_blobs::EncryptedStore;
-use myctx_config::FilesConfig;
-use myctx_types::BlobRef;
+use myctx_config::{Config, FilesConfig};
+use myctx_options::stores;
+use myctx_types::{BlobRef, StoreName};
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
 
+use crate::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
 use crate::owner::assert_owner;
 
 /// Options for `myctx-mcp verify-blobs`.
@@ -212,4 +215,125 @@ pub async fn run_verify_blobs_encrypted(
         failed,
         failures,
     })
+}
+
+#[derive(Args)]
+pub struct VerifyBlobsArgs {
+    #[command(flatten)]
+    target: VerifyBlobsTarget,
+    /// Check N random stored contents in each store
+    #[arg(long, conflicts_with = "all")]
+    sample: Option<u64>,
+    /// Check all stored contents in each store (default)
+    #[arg(long, conflicts_with = "sample")]
+    all: bool,
+    /// Authenticate only the 160-byte EOF footer without streaming full encrypted payload
+    #[arg(long)]
+    headers_only: bool,
+    /// Fail if any verified blob still uses the specified generation ID
+    #[arg(long)]
+    forbid_gen: Option<u32>,
+    #[command(flatten)]
+    db: DatabaseUrlArg,
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct VerifyBlobsTarget {
+    /// Name of an encrypted store from `[files.stores.<name>]`
+    #[arg(long)]
+    store: Option<String>,
+    /// Check every encrypted store
+    #[arg(long)]
+    all_stores: bool,
+}
+
+pub async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
+    let opts = VerifyBlobsOptions {
+        sample: args.sample,
+        headers_only: args.headers_only,
+        forbid_gen: args.forbid_gen,
+    };
+    let db_url = resolve_owner_database_url(args.db.database_url.as_deref())?;
+
+    if let Some(ref raw_store) = args.target.store {
+        let store_name = StoreName::parse_strict(raw_store)
+            .map_err(|e| anyhow::anyhow!("invalid --store {raw_store:?}: {e}"))?;
+        let mut bundle = Config::load_encrypted_store_for_cli(&store_name, true)?;
+        let identities = bundle.identities.take().with_context(|| {
+            format!(
+                "missing age private identities for store {:?} (set MYCTX_STORE_{}_IDENTITIES_FILE or MYCTX_BLOBS_IDENTITIES_FILE)",
+                bundle.store_name,
+                bundle.store_name.env_suffix()
+            )
+        })?;
+        let store = stores::open_encrypted_store(&bundle, &identities).await?;
+        // Drop and zeroize raw age private identities immediately after opening store.
+        drop(identities);
+
+        let pool = connect_same_version(&db_url).await?;
+        let report = run_verify_blobs_encrypted(&store, &pool, opts).await;
+        pool.close().await;
+
+        let report = report?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        if report.failed > 0 {
+            anyhow::bail!(
+                "verify-blobs failed for {} of {} blob(s) in store {:?}",
+                report.failed,
+                report.checked,
+                report.store_name
+            );
+        }
+        return Ok(());
+    }
+
+    // `--all-stores`: verify every configured encrypted store (`LocalEncrypted` and `S3Encrypted`)
+    // in deterministic sorted order.
+    let mut config = Config::load_for_blobs_cli(&db_url, true, None)?;
+    let opened = stores::open_encrypted_stores(&config).await?;
+    config.secrets.drop_private_keys();
+
+    let pool = connect_same_version(&db_url).await?;
+    if let Err(err) = validate_all_referenced_encrypted_stores(&config.files, &pool).await {
+        pool.close().await;
+        return Err(err);
+    }
+    let mut reports = Vec::with_capacity(opened.len());
+    let mut total_checked = 0u64;
+    let mut total_verified = 0u64;
+    let mut total_failed = 0u64;
+    for (_name, store) in &opened {
+        match run_verify_blobs_encrypted(store, &pool, opts.clone()).await {
+            Ok(report) => {
+                total_checked = total_checked.saturating_add(report.checked);
+                total_verified = total_verified.saturating_add(report.verified);
+                total_failed = total_failed.saturating_add(report.failed);
+                reports.push(report);
+            }
+            Err(err) => {
+                pool.close().await;
+                return Err(err);
+            }
+        }
+    }
+    pool.close().await;
+
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "headers_only": opts.headers_only,
+            "stores": reports,
+            "total_checked": total_checked,
+            "total_verified": total_verified,
+            "total_failed": total_failed,
+        }))?
+    );
+    if total_failed > 0 {
+        anyhow::bail!(
+            "verify-blobs --all-stores failed for {total_failed} of {total_checked} blob(s) across {} store(s)",
+            reports.len()
+        );
+    }
+    Ok(())
 }

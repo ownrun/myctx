@@ -2,21 +2,22 @@
 //!
 //! Never knows: The running server, its routes and tools.
 //!
-//! Everything that works as the database owner `context`, so the access rules do not limit it: the
-//! commands for the database, people, circles, the trash and stored contents. Nothing that answers
-//! requests may use this crate. `myctx` reads the command line and calls it.
+//! Everything that works as the database owner `context`, so the access rules do not limit it: the commands for the
+//! database, people, circles, the trash and stored contents. Also the commands for the file stores that need no
+//! database, such as most of those for their keys. Nothing that answers requests may use this crate. `myctx` reads the
+//! command line and calls one function for each command. The rest is public only for tests.
 
 pub mod auth;
 pub mod blobs;
-pub mod blobs_cli;
 pub mod database;
-pub mod database_key;
+mod database_key;
 pub mod embedding_models;
 pub mod embeddings;
+pub mod gc;
 mod owner;
-pub mod provision;
+mod provision;
 mod secret_fields;
-pub mod trash;
+mod trash;
 pub mod users;
 
 #[cfg(test)]
