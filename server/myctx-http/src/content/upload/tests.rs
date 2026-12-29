@@ -550,27 +550,15 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     use std::collections::BTreeMap;
 
     use myctx_blobs::test_helpers::TestLocalEncFixture;
-    use myctx_blobs::{LocalEncryptedBlobStore, StoreRegistry};
-    use myctx_config::{Config, RecipientPolicy};
+    use myctx_blobs::{LocalEncryptedBlobStore, RecipientPolicy, StoreRegistry};
 
     let fix =
         TestLocalEncFixture::open_new("console-enc", "local_enc", RecipientPolicy::PqRequired)
             .await?;
-    let files_toml = format!(
-        "[files]\n\
-         default_store = \"local_enc\"\n\
-         max_blob_bytes = 1048576\n\
-         multipart_strict_mime_allowlist = true\n\n\
-         {}",
-        fix.toml_block()
-    );
-    let files_cfg = Config::from_toml_files_only(&files_toml)?;
-
     let store = Arc::new(
         LocalEncryptedBlobStore::open(
             fix.store_name.clone(),
-            fix.config.clone(),
-            &files_cfg,
+            fix.options.clone(),
             &fix.identities_raw,
         )
         .await?,

@@ -1,55 +1,17 @@
 use anyhow::{Context as _, Result};
-use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_config::{
-    DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-    DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode, FilesConfig,
-    GenerationConfig, RecipientPolicy, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
+use myctx_blobs::test_helpers::{
+    test_encryption_options, test_s3_connection, test_s3_store_options,
 };
-use myctx_keyfiles::AgeRecipient;
+use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_config::FilesConfig;
 use myctx_types::{
-    EffectiveScopes, RecordLevel, RecordUuid, S3Bucket, S3Prefix, S3Region, StoreId, UserId,
-    Username,
+    EffectiveScopes, GenerationCommitment, RecordLevel, RecordUuid, StoreId, UserId, Username,
 };
 use uuid::Uuid;
 
 use super::types::{compute_multipart_framing, is_definite_business_rejection};
 use super::*;
 use crate::error::{UploadError, UploadErrorCode};
-
-fn test_s3_config(
-    max_part: u64,
-    max_obj: u64,
-    chunks_override: Option<u32>,
-) -> Result<S3StoreConfig> {
-    let pq_id = age::pq::Identity::generate();
-    let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-    let store_id = StoreId::now_v7();
-    let (_, _, commitment) = myctx_blobs::crypto::GenKekEnvelope::generate(store_id, 1)?;
-    Ok(S3StoreConfig {
-        endpoint: "https://s3.example.test".parse()?,
-        region: S3Region::try_new("auto")?,
-        bucket: S3Bucket::try_new("test-bucket")?,
-        prefix: S3Prefix::try_new("prod")?,
-        path_style: true,
-        allow_insecure_http: false,
-        upload_cutoff_bytes: None,
-        chunks_per_part: chunks_override,
-        provider_max_part_bytes: max_part,
-        provider_max_object_bytes: max_obj,
-        sse: S3SseMode::None,
-        request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
-        connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
-        encryption: StoreEncryptionConfig {
-            mode: EncryptionMode::Encrypted,
-            store_id: Some(store_id),
-            recipient_policy: RecipientPolicy::PqRequired,
-            active_gen: Some(1),
-            min_next_gen: Some(2),
-            generations: vec![GenerationConfig { id: 1, commitment }],
-            recipients: vec![recipient],
-        },
-    })
-}
 
 #[test]
 fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
@@ -60,12 +22,14 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
         ..FilesConfig::try_default()?
     };
 
-    let s3_r2 = test_s3_config(
-        DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
-        DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-        None,
-    )?;
-    assert_eq!(s3_r2.provider_max_chunks_per_part(), 5114);
+    // Cloudflare R2, with the 16 chunks from above.
+    let commitment = GenerationCommitment::try_new("a".repeat(64))?;
+    let mut s3_r2 = test_s3_store_options(
+        test_s3_connection("https://s3.example.test", "test-bucket", "prod")?,
+        test_encryption_options(StoreId::now_v7(), &[&commitment], &[]),
+    );
+    s3_r2.chunks_per_part = files.multipart_chunks_per_part;
+    assert_eq!(s3_r2.provider_max_chunks_per_part, 5114);
 
     // 0-byte rejected with 400
     let err_empty = compute_multipart_framing(0, &files, &s3_r2)
@@ -128,7 +92,8 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
     assert!(matches!(err_max, ServiceError::PayloadTooLarge(_)));
 
     // Exceeding provider_max_object_bytes -> 413
-    let small_obj_s3 = test_s3_config(DEFAULT_S3_PROVIDER_MAX_PART_BYTES, 1024 * 1024, None)?;
+    let mut small_obj_s3 = s3_r2;
+    small_obj_s3.provider_max_object_bytes = 1024 * 1024;
     let err_obj = compute_multipart_framing(1024 * 1024, &files, &small_obj_s3)
         .err()
         .context("ciphertext exceeding provider_max_object_bytes must fail")?;

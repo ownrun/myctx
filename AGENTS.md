@@ -15,6 +15,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `server/myctx/tests/` - CLI, administrative operations and storage recovery tests.
 - `server/myctx-{files,sources,store}/tests/` - live file link, source draft and indexing tests.
 - `server/myctx-config/` - configuration parsing, validation and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
+- `server/myctx-options/` - turns the settings into the options that the server and the owner commands both need, today those of the blob stores (no requests or database).
 - `server/myctx-caller/` - who asks (`Caller`), and the error that services answer with (no database, HTTP or MCP).
 - `server/myctx-core/` - PostgreSQL pools, the transactions of a person (`UserTx`) and of the server (`SystemTx`), row decoding, and the errors of the database.
 - `server/myctx-keyfiles/` - reads and checks `age` key files and public keys (no settings, database or blob store).

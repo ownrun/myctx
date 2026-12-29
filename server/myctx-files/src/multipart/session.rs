@@ -294,7 +294,7 @@ impl FileTransfers {
         let framing = compute_multipart_framing(
             input.total_size_bytes,
             &self.config.files,
-            s3_store.store_config(),
+            s3_store.options(),
         )?;
 
         // Live preflight RLS, write permission, vault USAGE, and optional replace_file_id check.

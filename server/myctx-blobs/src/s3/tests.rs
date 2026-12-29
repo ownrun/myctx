@@ -4,14 +4,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use http::{HeaderMap, HeaderValue, StatusCode};
-use myctx_config::{
-    DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-    DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
-    RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
-};
-use myctx_keyfiles::AgeRecipient;
-use myctx_types::{S3Bucket, S3Prefix, S3Region, StoreId};
-use secrecy::SecretString;
+use myctx_types::{BlobId, S3Region};
 use tokio::io::AsyncReadExt as _;
 use tokio::net::TcpListener;
 
@@ -24,45 +17,22 @@ use super::xml::{
     parse_list_objects_v2_xml, try_parse_s3_xml_error,
 };
 use super::*;
+use crate::options::{S3Connection, S3Credentials};
+use crate::test_helpers::{test_s3_connection, test_s3_credentials};
 
 #[test]
 fn url_builder_handles_path_style_and_virtual_host_and_rfc3986_encoding() -> Result<()> {
-    let pq_id = age::pq::Identity::generate();
-    let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-    let base_cfg = S3StoreConfig {
-        endpoint: "https://s3.us-east-1.amazonaws.com".parse()?,
+    let base = S3Connection {
         region: S3Region::try_new("us-east-1")?,
-        bucket: S3Bucket::try_new("my-vault-bucket")?,
-        prefix: S3Prefix::try_new("prod")?,
-        path_style: true,
-        allow_insecure_http: false,
-        upload_cutoff_bytes: None,
-        chunks_per_part: None,
-        provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
-        provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-        sse: S3SseMode::None,
-        request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
-        connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
-        encryption: StoreEncryptionConfig {
-            mode: EncryptionMode::Encrypted,
-            store_id: Some(StoreId::now_v7()),
-            recipient_policy: RecipientPolicy::PqRequired,
-            active_gen: Some(1),
-            min_next_gen: Some(2),
-            generations: Vec::new(),
-            recipients: vec![recipient],
-        },
+        ..test_s3_connection(
+            "https://s3.us-east-1.amazonaws.com",
+            "my-vault-bucket",
+            "prod",
+        )?
     };
-    let creds = S3Credentials {
-        access_key_id: SecretString::from("AKIA".to_string()),
-        access_key_id_path: None,
-        secret_access_key: SecretString::from("SECRET".to_string()),
-        secret_access_key_path: None,
-        session_token: None,
-        session_token_path: None,
-    };
+    let creds = test_s3_credentials("AKIA", "SECRET");
 
-    let path_client = S3Client::new(&base_cfg, &creds)?;
+    let path_client = S3Client::new(&base, &creds)?;
     let (url, host) = build_request_url_and_host_for_test(
         &path_client,
         Some("prod/blobs/aa/bb/id"),
@@ -74,9 +44,11 @@ fn url_builder_handles_path_style_and_virtual_host_and_rfc3986_encoding() -> Res
         "https://s3.us-east-1.amazonaws.com/my-vault-bucket/prod/blobs/aa/bb/id?continuation-token=a%2Fb%2Bc%3Dd&list-type=2"
     );
 
-    let mut vhost_cfg = base_cfg;
-    vhost_cfg.path_style = false;
-    let vhost_client = S3Client::new(&vhost_cfg, &creds)?;
+    let vhost = S3Connection {
+        path_style: false,
+        ..base
+    };
+    let vhost_client = S3Client::new(&vhost, &creds)?;
     let (vurl, vhost) =
         build_request_url_and_host_for_test(&vhost_client, Some("prod/keys/gen-1.age"), &[])?;
     assert_eq!(vhost, "my-vault-bucket.s3.us-east-1.amazonaws.com");
@@ -171,41 +143,8 @@ fn xml_serde_handles_error_root_interleaved_delete_result_and_httpdate() -> Resu
 #[tokio::test]
 async fn conditional_put_object_does_not_retry_on_ambiguous_500() -> Result<()> {
     let mock = crate::mock_s3::MockS3Server::start("cond-no-retry").await?;
-    let pq_id = age::pq::Identity::generate();
-    let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-    let cfg = S3StoreConfig {
-        endpoint: mock.endpoint().parse()?,
-        region: S3Region::try_new("us-east-1")?,
-        bucket: S3Bucket::try_new(mock.bucket())?,
-        prefix: S3Prefix::try_new("prod")?,
-        path_style: true,
-        allow_insecure_http: true,
-        upload_cutoff_bytes: None,
-        chunks_per_part: None,
-        provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
-        provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-        sse: S3SseMode::None,
-        request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
-        connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
-        encryption: StoreEncryptionConfig {
-            mode: EncryptionMode::Encrypted,
-            store_id: Some(StoreId::now_v7()),
-            recipient_policy: RecipientPolicy::PqRequired,
-            active_gen: Some(1),
-            min_next_gen: Some(2),
-            generations: Vec::new(),
-            recipients: vec![recipient],
-        },
-    };
-    let creds = S3Credentials {
-        access_key_id: SecretString::from("AKIA".to_string()),
-        access_key_id_path: None,
-        secret_access_key: SecretString::from("SECRET".to_string()),
-        secret_access_key_path: None,
-        session_token: None,
-        session_token_path: None,
-    };
-    let client = S3Client::new(&cfg, &creds)?;
+    let (connection, creds) = test_s3_connection_and_creds(mock.endpoint(), mock.bucket(), 120)?;
+    let client = S3Client::new(&connection, &creds)?;
 
     mock.reset_request_count();
     mock.inject_next_error(
@@ -233,46 +172,29 @@ async fn conditional_put_object_does_not_retry_on_ambiguous_500() -> Result<()> 
     Ok(())
 }
 
-fn test_s3_config_and_creds(
+#[test]
+fn object_keys_start_with_the_prefix_and_spread_blobs_over_folders() -> Result<()> {
+    let connection = test_s3_connection("https://s3.example.com", "myctx-blobs", "prod")?;
+    assert_eq!(connection.gen_key_object_key(1), "prod/keys/gen-1.age");
+    let blob_id = BlobId::parse("01950a1b-0000-7000-8000-00000000abef")?;
+    assert_eq!(
+        connection.blob_object_key(blob_id),
+        "prod/blobs/ab/ef/01950a1b-0000-7000-8000-00000000abef"
+    );
+    Ok(())
+}
+
+fn test_s3_connection_and_creds(
     endpoint: String,
     bucket: &str,
     request_timeout_secs: u64,
-) -> Result<(S3StoreConfig, S3Credentials)> {
-    let pq_id = age::pq::Identity::generate();
-    let recipient = AgeRecipient::try_new(pq_id.to_public().to_string())?;
-    let cfg = S3StoreConfig {
-        endpoint: endpoint.parse()?,
+) -> Result<(S3Connection, S3Credentials)> {
+    let connection = S3Connection {
         region: S3Region::try_new("us-east-1")?,
-        bucket: S3Bucket::try_new(bucket)?,
-        prefix: S3Prefix::try_new("prod")?,
-        path_style: true,
-        allow_insecure_http: true,
-        upload_cutoff_bytes: None,
-        chunks_per_part: None,
-        provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
-        provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-        sse: S3SseMode::None,
         request_timeout: Duration::from_secs(request_timeout_secs),
-        connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
-        encryption: StoreEncryptionConfig {
-            mode: EncryptionMode::Encrypted,
-            store_id: Some(StoreId::now_v7()),
-            recipient_policy: RecipientPolicy::PqRequired,
-            active_gen: Some(1),
-            min_next_gen: Some(2),
-            generations: Vec::new(),
-            recipients: vec![recipient],
-        },
+        ..test_s3_connection(&endpoint, bucket, "prod")?
     };
-    let creds = S3Credentials {
-        access_key_id: SecretString::from("AKIA".to_string()),
-        access_key_id_path: None,
-        secret_access_key: SecretString::from("SECRET".to_string()),
-        secret_access_key_path: None,
-        session_token: None,
-        session_token_path: None,
-    };
-    Ok((cfg, creds))
+    Ok((connection, test_s3_credentials("AKIA", "SECRET")))
 }
 
 #[test]
@@ -306,7 +228,7 @@ async fn streaming_upload_part_times_out_on_stalled_body_write() -> Result<()> {
         }
     });
 
-    let (cfg, creds) = test_s3_config_and_creds(format!("http://{addr}"), "test-bucket", 10)?;
+    let (cfg, creds) = test_s3_connection_and_creds(format!("http://{addr}"), "test-bucket", 10)?;
     let client = S3Client::new(&cfg, &creds)?;
     assert_eq!(client.streaming_upload_timeout(), Duration::from_secs(360));
     let client = client.with_streaming_upload_timeout(Duration::from_millis(150));
@@ -389,7 +311,7 @@ async fn get_object_slow_drip_bounds_async_read_into_bytes_and_error_body() -> R
     let server_task = tokio::spawn(async move { axum::serve(listener, app).await });
 
     // 1s request_timeout > 30ms chunk interval, so reqwest per-chunk read_timeout never fires.
-    let (cfg, creds) = test_s3_config_and_creds(format!("http://{addr}"), "test-bucket", 1)?;
+    let (cfg, creds) = test_s3_connection_and_creds(format!("http://{addr}"), "test-bucket", 1)?;
     let client = S3Client::new(&cfg, &creds)?;
 
     // 1. Slow-drip streaming download terminates with TimedOut at the configured stream deadline.

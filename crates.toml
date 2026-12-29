@@ -34,7 +34,6 @@ layer = "engine"
 question = "How are bytes kept safely?"
 never_knows = "Whose bytes they are"
 uses = ["myctx-keyfiles", "myctx-types"]
-exceptions.myctx-config = "Reads the settings of the stores. It needs options of its own"
 
 [crates.myctx-keyfiles]
 layer = "engine"
@@ -191,6 +190,12 @@ question = "What is set, and is it valid?"
 never_knows = "What it is used for"
 uses = ["myctx-keyfiles", "myctx-types"]
 
+[crates.myctx-options]
+layer = "assembly"
+question = "What does each part get from the settings?"
+never_knows = "Requests, the database and the rights of its owner"
+uses = ["myctx-blobs", "myctx-config", "myctx-types"]
+
 [crates.myctx-admin]
 layer = "assembly"
 question = "What can the owner of the server do?"
@@ -203,6 +208,7 @@ uses = [
   "myctx-database",
   "myctx-keyfiles",
   "myctx-oauth",
+  "myctx-options",
   "myctx-sealing",
   "myctx-sources",
   "myctx-store",
@@ -226,6 +232,7 @@ uses = [
   "myctx-keyfiles",
   "myctx-mcp",
   "myctx-oauth",
+  "myctx-options",
   "myctx-sources",
   "myctx-store",
   "myctx-types",
