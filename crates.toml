@@ -173,7 +173,7 @@ owns = ["14_plugins"]
 
 [crates.myctx-routes]
 layer = "surface"
-question = "What does the server do for each web address, except `/mcp`?"
+question = "What does the server do for each web address?"
 never_knows = "SQL, keys and stored secrets"
 uses = [
   "myctx-access",

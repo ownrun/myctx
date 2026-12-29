@@ -8,7 +8,6 @@ description = "Puts the server and the worker of myctx together and runs them"
 [dependencies]
 anyhow = { workspace = true }
 axum = { workspace = true }
-http = { workspace = true }
 myctx-access = { workspace = true }
 myctx-auth = { workspace = true }
 myctx-blobs = { workspace = true }
@@ -33,10 +32,7 @@ secrecy = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true, features = ["net", "sync", "time"] }
-tower = { workspace = true }
-tower-http = { workspace = true }
 tracing = { workspace = true }
-uuid = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
@@ -45,6 +41,7 @@ jsonwebtoken = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-sealing = { workspace = true }
 rstest = { workspace = true }
+tower = { workspace = true }
 url = { workspace = true }
 
 [lints]

@@ -7,34 +7,27 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use axum::{Router, body, middleware};
+use axum::{Router, body};
 use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
-use myctx_access::Access;
 use myctx_auth::db::{NewWebSession, create_web_session};
 use myctx_auth::{OAuthState, generate_random_token};
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, encode_hex_lower};
 use myctx_caller::Caller;
-use myctx_config::options::search::search_options;
 use myctx_config::options::stores::open_registry;
 use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, S3Credentials, StoreSecrets};
 use myctx_db::Keys;
 use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_keyfiles::ParsedIdentities;
-use myctx_mcp::ToolDeps;
-use myctx_plugins::{Connections, PluginSyncEngine};
-use myctx_records::Records;
-use myctx_requests::Requests;
+use myctx_plugins::PluginSyncEngine;
 use myctx_schema_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_sealing::{SealedKey, new_identity};
-use myctx_search::Search;
-use myctx_server::options::{
-    file_options, http_options, mcp_options, oauth_options, pool_options, sync_options,
-};
-use myctx_transfers::{FileTransfers, FilesState};
+use myctx_server::options::{file_options, oauth_options, pool_options, sync_options};
+use myctx_server::{ServerComponents, build_app};
+use myctx_transfers::FilesState;
 use myctx_types::{
     BlobPutResult, EffectiveScopes, EmbeddingProfile, RecordUuid, SealedValue, StoreId, StoreName,
     TokenHash, UserId,
@@ -708,31 +701,17 @@ max_initial_messages = 25
 
     fn mcp_router_with(&self, config: Arc<Config>) -> Result<Router> {
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), self.pools.clone())?);
-        let mcp = myctx_mcp::streamable_http_service(ToolDeps {
-            options: Arc::new(mcp_options(&config)?),
-            access: Access::new(self.pools.clone()),
-            records: Records::new(self.pools.clone()),
-            requests: Requests::new(self.pools.clone(), config.server.trash_days),
-            search: Search::new(Arc::new(search_options(&config)), self.pools.clone()),
-            connections: Connections::new(self.pools.clone(), mock_plugins()),
-            transfers: Arc::new(FileTransfers::new(
+        build_app(ServerComponents {
+            files: Arc::new(FilesState::new(
                 Arc::new(file_options(&config)),
                 self.pools.clone(),
-                self.files.transfers.store().clone(),
+                self.blobs.clone(),
             )),
+            config,
+            pools: self.pools.clone(),
+            oauth,
             plugins: None,
-        })?;
-        let app =
-            Router::new()
-                .route_service("/mcp", mcp)
-                .route_layer(middleware::from_fn_with_state(
-                    myctx_routes::oauth::SignInState {
-                        options: Arc::new(http_options(&config)),
-                        oauth,
-                    },
-                    myctx_routes::oauth::bearer_auth_middleware,
-                ));
-        Ok(app)
+        })
     }
 
     pub async fn retry_on_replica(&self, jwt: &str, arguments: Value) -> Result<Value> {

@@ -70,6 +70,9 @@ pub fn test_options(oauth: &OAuthOptions) -> HttpOptions {
     HttpOptions {
         public_base_url: oauth.public_base_url.clone(),
         mcp_resource: oauth.mcp_resource.clone(),
+        mcp_allowed_origins: Vec::new(),
+        mcp_max_concurrent: 5,
+        mcp_request_timeout: Duration::from_secs(21),
         public_tool_list: false,
         providers: oauth
             .providers

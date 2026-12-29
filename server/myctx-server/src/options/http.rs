@@ -6,6 +6,9 @@ pub fn http_options(config: &Config) -> HttpOptions {
     HttpOptions {
         public_base_url: server.public_base_url_trimmed().to_owned(),
         mcp_resource: server.mcp_resource_uri(),
+        mcp_allowed_origins: server.canonical_allowed_origins().to_vec(),
+        mcp_max_concurrent: server.mcp_max_concurrent,
+        mcp_request_timeout: server.mcp_request_timeout,
         public_tool_list: server.public_tool_list,
         providers: auth
             .providers()
@@ -56,9 +59,14 @@ mod tests {
 public_base_url = "https://ctx.example.com/"
 public_tool_list = true
 mcp_max_request_body_bytes = 3000001
+mcp_max_concurrent = 45
 mcp_request_timeout = "41s"
 file_request_timeout = "42s"
 trash_days = 43
+
+[server.origins]
+base = "none"
+additional = ["https://chat.example.com"]
 
 [[auth.providers]]
 id = "first"
@@ -105,6 +113,9 @@ max_initial_messages = 44
         let HttpOptions {
             public_base_url,
             mcp_resource,
+            mcp_allowed_origins,
+            mcp_max_concurrent,
+            mcp_request_timeout,
             public_tool_list,
             providers,
             external_as:
@@ -127,6 +138,9 @@ max_initial_messages = 44
         } = http_options(&config()?);
         assert_eq!(public_base_url, "https://ctx.example.com");
         assert_eq!(mcp_resource, "https://ctx.example.com/mcp");
+        assert_eq!(mcp_allowed_origins, ["https://chat.example.com"]);
+        assert_eq!(mcp_max_concurrent, 45);
+        assert_eq!(mcp_request_timeout, Duration::from_secs(41));
         assert!(public_tool_list);
         let providers: Vec<_> = providers
             .iter()

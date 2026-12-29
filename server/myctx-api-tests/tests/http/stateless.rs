@@ -2,6 +2,7 @@ use std::ops::AsyncFnOnce;
 use std::sync::Arc;
 
 use anyhow::Context as _;
+use axum::Router;
 use axum::body::Body;
 use http::{Method, Request, StatusCode, header};
 use myctx_api_tests::with_server;
@@ -10,8 +11,8 @@ use myctx_caller::Caller;
 use myctx_config::DbRole;
 use myctx_db::db::DbPools;
 use myctx_records::files::place::UploadPlace;
-use myctx_routes::file_links::router;
 use myctx_server::options::pool_options;
+use myctx_server::{ServerComponents, build_app};
 use myctx_test_support::fixtures::{TestServer, with_fixture};
 use myctx_transfers::{FilesState, MintUploadRequest, UploadState};
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, TokenHash};
@@ -22,6 +23,20 @@ use uuid::Uuid;
 #[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
 fn alice_with(env: &TestServer, scopes: EffectiveScopes) -> Caller {
     Caller::new(env.alice_id, scopes, "claude-mcp")
+}
+
+fn replica_app(
+    env: &TestServer,
+    files: &Arc<FilesState>,
+    pools: &DbPools,
+) -> anyhow::Result<Router> {
+    build_app(ServerComponents {
+        config: env.config.clone(),
+        pools: pools.clone(),
+        oauth: env.oauth.clone(),
+        files: files.clone(),
+        plugins: None,
+    })
 }
 
 /// Another server for the same data, and its connections to the database.
@@ -67,7 +82,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     env: &TestServer,
     state: &Arc<FilesState>,
 ) -> anyhow::Result<()> {
-    let app = router(state.clone(), env.config.server.public_base_url_trimmed());
+    let app = replica_app(env, state, &env.pools)?;
     let caps = state.links();
 
     let request = MintUploadRequest {
@@ -219,7 +234,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
     env: &TestServer,
     state: &Arc<FilesState>,
 ) -> anyhow::Result<()> {
-    let app = router(state.clone(), env.config.server.public_base_url_trimmed());
+    let app = replica_app(env, state, &env.pools)?;
     let caps = state.links();
     let (tok, _) = caps
         .mint_upload(MintUploadRequest {
@@ -332,7 +347,6 @@ async fn shared_state(
     use myctx_test_support::fixtures::{json_str, json_uuid};
     use serde_json::json;
 
-    let base_url = env.config.server.public_base_url_trimmed();
     let owner = env.alice_id;
     let jwt = env.alice_jwt()?;
     let doc = env
@@ -407,7 +421,9 @@ async fn shared_state(
     )
     .execute(&env.ephemeral_admin_pool)
     .await?;
-    let interrupted = router(peer.clone(), base_url).oneshot(upload()?).await?;
+    let interrupted = replica_app(env, peer, peer_pools)?
+        .oneshot(upload()?)
+        .await?;
     sqlx::raw_sql(
         "DROP TRIGGER disconnect_test_claim ON mcp.file_links;
          DROP FUNCTION mcp.disconnect_test_claim()",
@@ -445,8 +461,8 @@ async fn shared_state(
             ),
         ))?;
     let (first, second) = tokio::try_join!(
-        router(peer.clone(), base_url).oneshot(form),
-        router(Arc::new(issuer.clone()), base_url).oneshot(upload()?)
+        replica_app(env, peer, peer_pools)?.oneshot(form),
+        replica_app(env, &Arc::new(issuer.clone()), &env.pools)?.oneshot(upload()?)
     )?;
     assert!(
         matches!(
@@ -459,7 +475,7 @@ async fn shared_state(
     );
     drop((first, second));
     assert_eq!(
-        router(peer.clone(), base_url)
+        replica_app(env, peer, peer_pools)?
             .oneshot(upload()?)
             .await?
             .status(),
@@ -548,7 +564,7 @@ async fn shared_state(
             .await;
         assert!(err.is_err());
     }
-    let exhausted = router(peer.clone(), base_url)
+    let exhausted = replica_app(env, peer, peer_pools)?
         .oneshot(Request::get(format!("/u/{retry_token}")).body(Body::empty())?)
         .await?;
     assert_eq!(exhausted.status(), StatusCode::GONE);
@@ -587,12 +603,12 @@ async fn shared_state(
             .header(header::AUTHORIZATION, format!("Bearer {download}"))
             .body(Body::empty())
     };
-    let app = router(Arc::new(issuer), base_url);
+    let app = replica_app(env, &Arc::new(issuer), &env.pools)?;
     let mut range = fetch()?;
     range
         .headers_mut()
         .insert(header::RANGE, "bytes=0-2".parse()?);
-    let response = router(peer.clone(), base_url).oneshot(range).await?;
+    let response = replica_app(env, peer, peer_pools)?.oneshot(range).await?;
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(
         &axum::body::to_bytes(response.into_body(), 3).await?[..],
@@ -604,7 +620,7 @@ async fn shared_state(
     );
     peer_pools.close().await;
     assert_eq!(
-        router(peer.clone(), base_url)
+        replica_app(env, peer, peer_pools)?
             .oneshot(upload()?)
             .await?
             .status(),

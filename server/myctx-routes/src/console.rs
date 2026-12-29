@@ -1,4 +1,5 @@
-mod assets;
+//! The console: its files and `/api/*`, for people who sign in.
+
 #[cfg(test)]
 mod tests;
 
@@ -10,7 +11,7 @@ use axum::extract::DefaultBodyLimit;
 
 use crate::http::limited;
 use crate::session::protected;
-use crate::{ConsoleState, access, auth, plugins, records, search, transfers};
+use crate::{ConsoleState, access, assets, auth, plugins, records, search, transfers};
 
 /// Compose the console with a separate concurrency budget for each class of work.
 pub fn router(state: Arc<ConsoleState>) -> Router {

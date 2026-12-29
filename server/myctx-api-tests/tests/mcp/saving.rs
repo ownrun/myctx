@@ -14,7 +14,6 @@ use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, assert_no_store_headers, json_arr, json_str,
     shown,
 };
-use myctx_test_support::mocks::mock_plugins;
 use myctx_types::{ApprovalTime, RecordUuid};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -1459,15 +1458,9 @@ async fn verify_successive_edits(
     path: &str,
     version: i64,
 ) -> Result<()> {
-    use myctx_access::Access;
-    use myctx_auth::SignIns;
     use myctx_db::db::DbPools;
-    use myctx_plugins::Connections;
-    use myctx_records::Records;
-    use myctx_requests::Requests;
-    use myctx_routes::ConsoleState;
-    use myctx_search::Search;
-    use myctx_transfers::FileTransfers;
+    use myctx_server::{ServerComponents, build_app};
+    use myctx_transfers::FilesState;
     use sqlx::postgres::PgPoolOptions;
     use tokio::sync::{Notify, Semaphore};
 
@@ -1496,22 +1489,17 @@ async fn verify_successive_edits(
         std::time::Duration::from_secs(5),
         std::time::Duration::from_secs(30),
     );
-    let app = myctx_routes::router(Arc::new(ConsoleState {
-        options: Arc::new(myctx_server::options::http_options(&env.config)),
-        access: Access::new(pools.clone()),
-        records: Records::new(pools.clone()),
-        requests: Requests::new(pools.clone(), 3),
-        search: Search::new(Arc::default(), pools.clone()),
-        sign_ins: SignIns::new(pools.clone()),
-        connections: Connections::new(pools.clone(), mock_plugins()),
+    let app = build_app(ServerComponents {
+        config: env.config.clone(),
+        pools: pools.clone(),
         oauth: env.oauth.clone(),
-        plugins: None,
-        transfers: Arc::new(FileTransfers::new(
+        files: Arc::new(FilesState::new(
             env.files.transfers.options().clone(),
             pools,
-            env.files.transfers.store().clone(),
+            env.blobs.clone(),
         )),
-    }));
+        plugins: None,
+    })?;
     let first = app.oneshot(
         http::Request::patch(path)
             .header(header::ORIGIN, &env.base_url)
