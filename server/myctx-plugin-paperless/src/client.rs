@@ -24,7 +24,7 @@ const PAPERLESS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PAPERLESS_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Hard cap on Paperless JSON API responses (`4 MiB`).
 pub const MAX_PAPERLESS_JSON_BYTES: usize = 4 * 1024 * 1024;
-/// Hard cap on downloaded Paperless PDF bytes (`25 MiB`, matching `context.record_versions` inline cap).
+/// Hard cap on downloaded Paperless PDF bytes (`25 MiB`).
 pub const MAX_PAPERLESS_PDF_BYTES: usize = 25 * 1024 * 1024;
 const MAX_PAPERLESS_URL_CHARS: usize = 512;
 const MAX_PAPERLESS_LIST_LIMIT: usize = 50;
@@ -79,7 +79,7 @@ pub struct PaperlessDownloadedPdf {
     pub bytes: Vec<u8>,
 }
 
-/// Prepared `context.records` + `context.record_versions` payload for importing a Paperless-ngx document.
+/// The document of ours that a Paperless-ngx document becomes.
 #[derive(Debug, Clone)]
 pub struct PreparedPaperlessDocument {
     pub ocr: String,
@@ -909,7 +909,7 @@ pub fn format_paperless_external_key(source_id: SourceUuid, doc_id: PaperlessDoc
     format!("paperless:{}:{doc_id}", source_id.as_uuid().simple())
 }
 
-/// Format the canonical Paperless `context.record_versions.external_uri`: `paperless:doc/<doc_id>`.
+/// The address that an imported document keeps of its original: `paperless:doc/<doc_id>`.
 pub fn format_paperless_external_uri(doc_id: PaperlessDocId) -> String {
     format!("paperless:doc/{doc_id}")
 }

@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::validate_and_normalize_base_url;
 
-/// Non-secret configuration persisted in `ingest.sources.config` for a Paperless-ngx source.
+/// The settings of one Paperless-ngx server, without its login. They are saved as JSON, so the names of the fields must
+/// stay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaperlessSourceConfig {
     pub base_url: String,

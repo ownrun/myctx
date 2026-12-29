@@ -43,7 +43,7 @@ mod serde_duration_secs {
     }
 }
 
-/// Non-secret configuration persisted in `ingest.sources.config` for an IMAP source.
+/// The settings of one mailbox, without its login. They are saved as JSON, so the names of the fields must stay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImapSourceConfig {
     pub host: String,
@@ -254,7 +254,7 @@ pub fn parse_sender_rules_lines(raw: &str) -> Vec<SenderRule> {
     rules
 }
 
-/// Incremental IMAP watermark row from `ingest.imap_cursors`.
+/// The last message of a folder that was imported. The caller keeps it between two syncs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImapCursor {
     pub source_id: SourceUuid,
