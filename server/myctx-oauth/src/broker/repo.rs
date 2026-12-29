@@ -33,6 +33,8 @@ pub struct InviteSummary {
 pub struct LogoutRequest<'a> {
     pub issuer: &'a str,
     pub jti: &'a str,
+    /// By the clock of the provider.
+    pub issued_at: Timestamp,
     pub expires_at: Timestamp,
     pub sid: Option<&'a str>,
     pub subject: Option<&'a str>,
@@ -288,9 +290,10 @@ impl AuthRepoBackend for PgAuthRepo {
         .rows_affected();
 
         let user_id = if let Some(subject) = request.subject {
-            sqlx::query("SELECT mcp.advance_identity_tokens_valid_after($1, $2)")
+            sqlx::query("SELECT mcp.advance_identity_tokens_valid_after($1, $2, $3)")
                 .bind(request.issuer)
                 .bind(subject)
+                .bind(request.issued_at.to_sqlx())
                 .execute(&mut *tx)
                 .await?;
             sqlx::query_scalar::<_, Uuid>(
@@ -1045,12 +1048,11 @@ impl AuthRepoBackend for InMemoryAuthRepo {
                 .iter_mut()
                 .find(|i| i.issuer.as_str() == request.issuer && i.subject.as_str() == subject)
         {
-            let cutoff = Timestamp::from_second(now.as_second() + 1).unwrap_or(now);
-            identity.tokens_valid_after = Some(
-                identity
-                    .tokens_valid_after
-                    .map_or(cutoff, |prev| prev.max(cutoff)),
-            );
+            let last = now
+                .max(request.issued_at)
+                .max(identity.tokens_valid_after.unwrap_or(now));
+            identity.tokens_valid_after =
+                Some(Timestamp::from_second(last.as_second() + 1).unwrap_or(last));
             user_id = identity.user.enabled.then_some(identity.user.user_id);
         }
         Ok(Some(LogoutResult {
