@@ -235,6 +235,7 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
         }),
     });
 
+    let home = session.target_space.clone();
     let mobile_bar_title = Signal::derive(move || match state.route.get() {
         ConsoleRoute::Documents {
             space: Some(sp), ..
@@ -259,8 +260,10 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
         ConsoleRoute::File { .. } => "File".to_string(),
         ConsoleRoute::Files { .. } => "Files".to_string(),
         ConsoleRoute::Trash => "Trash".to_string(),
-        ConsoleRoute::Shared { with: None } => "Shared with me".to_string(),
-        ConsoleRoute::Shared { with: Some(name) } => format!("What {name} can see"),
+        ConsoleRoute::Shared { with: Some(name) } if name != home => {
+            format!("What {name} can see")
+        }
+        ConsoleRoute::Shared { .. } => "Shared with me".to_string(),
         ConsoleRoute::Question { .. } => "Question".to_string(),
         ConsoleRoute::Feed { .. } => "Feed".to_string(),
         ConsoleRoute::Circles { .. } => "Circles".to_string(),

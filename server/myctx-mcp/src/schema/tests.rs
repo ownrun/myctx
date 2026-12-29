@@ -19,7 +19,7 @@ use super::plugins::{
 use super::records::links::{ManageRecordLinksAction, ManageRecordLinksInput};
 use super::records::manage::{ManageRecordAction, ManageRecordInput};
 use super::records::read::validate_body_offset;
-use super::search::SearchFilesInput;
+use super::search::SearchRecordsInput;
 use super::transfers::{UploadFileInput, decode_upload_content};
 use super::*;
 
@@ -159,11 +159,12 @@ fn registered_tool_inputs_are_flat_objects_that_reject_unknown_fields() {
 }
 
 #[test]
-fn search_files_rejects_misspelled_filters() -> anyhow::Result<()> {
-    let valid: SearchFilesInput = serde_json::from_value(serde_json::json!({"space": "family"}))?;
+fn search_records_rejects_misspelled_filters() -> anyhow::Result<()> {
+    let valid: SearchRecordsInput = serde_json::from_value(serde_json::json!({"space": "family"}))?;
     assert_eq!(valid.space.as_deref(), Some("family"));
     assert!(
-        serde_json::from_value::<SearchFilesInput>(serde_json::json!({"spcae": "family"})).is_err()
+        serde_json::from_value::<SearchRecordsInput>(serde_json::json!({"spcae": "family"}))
+            .is_err()
     );
     Ok(())
 }

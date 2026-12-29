@@ -32,7 +32,7 @@ pub use self::access::{
 };
 pub use self::plugins::{get_plugin_item, import_plugin_items, manage_plugin, search_plugin_items};
 pub use self::records::{get_file, get_record, manage_record, manage_record_links, save_record};
-pub use self::search::{orient, search_files, search_records};
+pub use self::search::{orient, search_records};
 pub use self::transfers::{create_upload_link, upload_file};
 use crate::options::McpOptions;
 use crate::schema::parse_uuid;

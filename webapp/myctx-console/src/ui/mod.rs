@@ -53,7 +53,7 @@ pub(crate) use quiet_controls::{
     FlushRadioRow, QuietCheckbox, RadioLine, SensitiveFileOption, ToggleSwitch,
 };
 pub(crate) use section::{
-    EmptyState, LoadingBox, NotEncryptedHint, SectionHead, SensitiveSearchNote,
+    EmptyState, LoadingBox, NARROW_SEARCH_HINT, NotEncryptedHint, SectionHead, SensitiveSearchNote,
 };
 pub(crate) use tick_list::{TickList, TickRow};
 

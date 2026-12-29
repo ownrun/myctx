@@ -128,21 +128,10 @@ endpoints! {
     pub const LIST_PREFIXES:
         Endpoint<(), PrefixesQuery, NoBody, PrefixesResponse> =
         Endpoint::get("/api/content/prefixes");
-    pub const LIST_DOCUMENTS:
-        Endpoint<(), DocumentsQuery, NoBody, ContentDocumentsResponse> =
-        Endpoint::get("/api/content/documents");
-    /// Documents and files by words and meaning. Needs `q`. `kind` leaves out the other kind.
-    pub const SEARCH_RECORDS:
-        Endpoint<(), DocumentsQuery, NoBody, ContentDocumentsResponse> =
-        Endpoint::get("/api/content/search");
-    /// With `with`, what that person or circle can see of the records that the caller can see. Without it,
-    /// what others share with the caller from spaces that are not the caller's.
-    pub const LIST_SHARED_RECORDS:
-        Endpoint<(), SharedRecordsQuery, NoBody, SharedRecordsResponse> =
+    /// Documents and files, those that changed last first. With `query`, the best matches by words and meaning first.
+    pub const LIST_RECORDS:
+        Endpoint<(), RecordsQuery, NoBody, RecordsResponse> =
         Endpoint::get("/api/content/records");
-    pub const LIST_FILES:
-        Endpoint<(), FilesQuery, NoBody, FilesResponse> =
-        Endpoint::get("/api/content/files");
 
     // One record, its history and links
 

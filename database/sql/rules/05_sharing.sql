@@ -18,8 +18,13 @@ USING (context.has_scope('context:read'));
 CREATE POLICY rls_record_members_scope_update ON context.record_members AS RESTRICTIVE FOR UPDATE
 USING (context.may_share(record_id))
 WITH CHECK (context.may_share(record_id));
+-- What one person can open can be thousands of rows, so it checks all records at once, like the policy on records.
 CREATE POLICY rls_record_members_select ON context.record_members FOR SELECT
-USING (context.my_record_access(record_id) >= 1);
+USING (CASE
+  WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on')
+    THEN record_id IN (SELECT m.record_id FROM context.my_records() m)
+  ELSE context.my_record_access(record_id) >= 1
+END);
 CREATE POLICY rls_record_members_update ON context.record_members FOR UPDATE
 USING (
   context.my_record_access(record_id) = 3 AND role <> 'owner'

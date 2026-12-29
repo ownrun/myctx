@@ -15,6 +15,7 @@ use myctx_search::documents::{
     query_search_documents,
 };
 use myctx_search::embeddings::model_identity;
+use myctx_search::lists::RecordFilter;
 use myctx_search::options::{EmbeddingBackend, EmbeddingMode, EncoderPlace, SearchOptions};
 use myctx_types::{
     AgentId, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber,
@@ -214,7 +215,11 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
         let files @ [report, scan, name] = seed_files(env, model).await?;
         let ctx = console_caller(env);
         let index = Search::new(Arc::new(options.clone()), env.pools.clone());
-        let search = |text: &str| query_search_documents(&index, &ctx, search_query(text, 9), 0..9);
+        let search = async |text: &str| {
+            query_search_documents(&index, &ctx, search_query(text, 9), 0..9)
+                .await
+                .map(|found| found.rows)
+        };
         let ids =
             |hits: &[DocumentListRow]| hits.iter().map(|hit| hit.id.as_uuid()).collect::<Vec<_>>();
         let page = |number| PageNumber::try_new(number).ok();
@@ -248,8 +253,9 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
         );
 
         let (_, reader) = assistant(env).await?;
-        let mut hits =
-            query_search_documents(&index, &reader, search_query("nebula", 9), 0..0).await?;
+        let mut hits = query_search_documents(&index, &reader, search_query("nebula", 9), 0..0)
+            .await?
+            .rows;
         assert_eq!(ids(&hits), [report, scan, name]);
 
         // The passage is read later than the vector. A change in between leaves it out.
@@ -330,15 +336,8 @@ async fn search_timing_and_fallback(#[case] text: &str, #[case] outcome: &str) -
 fn search_query(text: &str, limit: i32) -> SearchDocumentsQuery {
     SearchDocumentsQuery {
         query: Some(text.into()),
-        kind: None,
-        space: None,
-        prefix: None,
-        tags: None,
-        include_archived: false,
+        filter: RecordFilter::default(),
         sql_limit: limit,
-        expiring: None,
-        origin: None,
-        plugin_prefix: None,
         sort: DocumentSortOrder::Relevance,
     }
 }
@@ -355,7 +354,11 @@ async fn check_revocation(
 ) -> Result<()> {
     let (agent, ctx) = assistant(env).await?;
     let index = Search::new(Arc::new(options.clone()), env.pools.clone());
-    let search = |text: &str| query_search_documents(&index, &ctx, search_query(text, 2), 0..2);
+    let search = async |text: &str| {
+        query_search_documents(&index, &ctx, search_query(text, 2), 0..2)
+            .await
+            .map(|found| found.rows)
+    };
     let before = search("nebula").await?;
     assert_eq!(
         before.iter().map(|r| r.id.as_uuid()).collect::<Vec<_>>(),
@@ -414,7 +417,8 @@ async fn check_search_timing(
         0..1,
     )
     .with_subscriber(subscriber)
-    .await?;
+    .await?
+    .rows;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].id.as_uuid(), winner, "{outcome}");
     let log = std::fs::read_to_string(path.path())?;
@@ -450,7 +454,8 @@ async fn check_search_timing(
             search_query(text, 2),
             0..2,
         )
-        .await?;
+        .await?
+        .rows;
         assert_eq!(
             expected.len(),
             2,

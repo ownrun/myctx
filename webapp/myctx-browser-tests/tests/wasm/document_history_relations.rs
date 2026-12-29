@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error, document_detail, document_summary, empty_circles_response, empty_documents_response,
-    empty_overview, empty_relations_response, owner_member, signed_in_me,
+    api_error, document_detail, document_summary, empty_circles_response, empty_overview,
+    empty_records_response, empty_relations_response, owner_member, signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_console_api::records::{
@@ -178,8 +178,8 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
     candidate.snippet = "Paid receipt".to_string();
     candidate.tags = vec!["home".to_string()];
     candidate.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0);
-    let mut candidates_resp = empty_documents_response();
-    candidates_resp.documents = vec![candidate];
+    let mut candidates_resp = empty_records_response();
+    candidates_resp.records = vec![candidate];
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
@@ -190,7 +190,7 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
     let links_route = Arc::clone(&links);
     let created_links_route = Arc::clone(&created_links);
     let deleted_links_route = Arc::clone(&deleted_links);
-    page.route("**/api/content/{documents,search,records}*", move |req| {
+    page.route("**/api/content/records*", move |req| {
         let doc = doc.clone();
         let candidates_resp = candidates_resp.clone();
         let links_route = Arc::clone(&links_route);
@@ -201,7 +201,7 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
                 return RouteAction::Continue;
             };
             let path = parsed.path();
-            if path == "/api/content/documents" || path == "/api/content/search" {
+            if path == "/api/content/records" {
                 return RouteAction::json(candidates_resp);
             }
             if path == format!("/api/content/records/{doc_id}") {
@@ -425,7 +425,7 @@ async fn relations_document_picker_surfaces_errors_via_flash_banner() -> Result<
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route("**/api/content/{documents,search,records}*", move |req| {
+    page.route("**/api/content/records*", move |req| {
         let doc = doc.clone();
         async move {
             let Ok(parsed) = req.parsed_url() else {
@@ -438,7 +438,7 @@ async fn relations_document_picker_surfaces_errors_via_flash_banner() -> Result<
             if path == format!("/api/content/records/{doc_id}/relations") {
                 return RouteAction::json(empty_relations_response(doc_id));
             }
-            if path == "/api/content/documents" || path == "/api/content/search" {
+            if path == "/api/content/records" {
                 return RouteAction::json_status(500, api_error("Picker backend unavailable"));
             }
             RouteAction::Continue

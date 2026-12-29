@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, api_error_with_code, changed, empty_documents_response,
+    DEFAULT_TIMESTAMP, api_error, api_error_with_code, changed, empty_records_response,
     file_list_entry, signed_in_me_builder, uploaded_file, utc_ts,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, WasmTestEnv};
@@ -16,7 +16,7 @@ use myctx_console_api::records::{
     ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionDetailResponse,
     ContentVersionSummary, DeleteDocumentLinkResponse, DeleteRecordResponse,
 };
-use myctx_console_api::search::FilesResponse;
+use myctx_console_api::search::RecordsResponse;
 use myctx_types::{
     AclRole, CircleName, LinkRelation, RecordPrefix, RecordUuid, Username, VersionUuid,
 };
@@ -138,7 +138,7 @@ async fn deleting_a_document_names_what_else_would_be_lost() -> Result<()> {
     let page = env.new_page().await?;
     let doc = insurance()?;
     open_document(&env, &page, &doc, "reader").await?;
-    page.route_json("**/api/content/documents*", empty_documents_response())
+    page.route_json("**/api/content/records?*", empty_records_response())
         .await?;
     page.route_json(
         format!("**/api/content/records/{DOC}/attached"),
@@ -456,10 +456,10 @@ async fn an_existing_file_is_attached_offered_and_detached() -> Result<()> {
     entry.prefix = RecordPrefix::try_new("house")?;
     let on_document = file_list_entry(doc.files[0].clone(), "alice", Vec::new())?;
     page.route_json(
-        "**/api/content/files*",
-        FilesResponse {
-            files: vec![entry, on_document],
-            next_cursor: None,
+        "**/api/content/records?*kind=file*",
+        RecordsResponse {
+            records: vec![entry, on_document],
+            ..RecordsResponse::default()
         },
     )
     .await?;

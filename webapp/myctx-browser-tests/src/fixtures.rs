@@ -24,8 +24,7 @@ use myctx_console_api::records::{
 };
 use myctx_console_api::search::{
     CircleSummary, ContentDocumentRelationsResponse, ContentDocumentSummary,
-    ContentDocumentsResponse, ContentOverviewResponse, DocumentSortOrder, FileListEntry,
-    FilesResponse, ListingMode, SpaceSummary, TagSummary,
+    ContentOverviewResponse, RecordsResponse, SpaceSummary, TagSummary,
 };
 use myctx_console_api::transfers::{FileStorageKind, UploadedFileView};
 use myctx_console_api::{ApiErrorBody, ApiErrorEnvelope};
@@ -242,15 +241,8 @@ pub fn tag_summary(tag: impl Into<String>, document_count: i64) -> TagSummary {
     }
 }
 
-pub fn empty_documents_response() -> ContentDocumentsResponse {
-    ContentDocumentsResponse {
-        mode: ListingMode::Browse,
-        sort: DocumentSortOrder::Updated,
-        documents: Vec::new(),
-        related_tags: Vec::new(),
-        has_more: false,
-        next_offset: None,
-    }
+pub fn empty_records_response() -> RecordsResponse {
+    RecordsResponse::default()
 }
 
 pub fn document_summary(
@@ -281,6 +273,8 @@ pub fn document_summary(
         match_type: None,
         page: None,
         excerpt: None,
+        file: None,
+        attached_to: Vec::new(),
     })
 }
 
@@ -428,15 +422,13 @@ pub fn file_list_entry(
     file: ContentFileView,
     space: impl Into<String>,
     attached_to: Vec<AttachedToView>,
-) -> Result<FileListEntry> {
-    Ok(FileListEntry {
-        page: None,
-        excerpt: None,
-        file,
-        space: SpaceName::try_new(space.into()).context("build fixture SpaceName")?,
-        prefix: RecordPrefix::default(),
-        attached_to,
-    })
+) -> Result<ContentDocumentSummary> {
+    let mut entry = document_summary(file.id, space, file.filename.clone())?;
+    entry.kind = RecordKind::File;
+    entry.sensitive = file.sensitive;
+    entry.file = Some(file);
+    entry.attached_to = attached_to;
+    Ok(entry)
 }
 
 /// The answer to the upload of a new file.
@@ -466,13 +458,6 @@ pub fn uploaded_file(
         created_by: "alice".to_string(),
         created_at: DEFAULT_TIMESTAMP,
     })
-}
-
-pub fn empty_files_response() -> FilesResponse {
-    FilesResponse {
-        files: Vec::new(),
-        next_cursor: None,
-    }
 }
 
 pub fn empty_relations_response(record_id: RecordUuid) -> ContentDocumentRelationsResponse {
@@ -838,8 +823,7 @@ mod tests {
     use myctx_console_api::auth::{AuthInfoResponse, MeResponse};
     use myctx_console_api::records::ContentDocumentDetailResponse;
     use myctx_console_api::search::{
-        ContentDocumentRelationsResponse, ContentDocumentsResponse, ContentOverviewResponse,
-        FilesResponse,
+        ContentDocumentRelationsResponse, ContentOverviewResponse, RecordsResponse,
     };
     use uuid::Uuid;
 
@@ -879,16 +863,13 @@ mod tests {
         let ov: ContentOverviewResponse = serde_json::from_str(&ov_json)?;
         assert_eq!(ov.allowed_spaces.len(), 2);
 
-        let docs_json = serde_json::to_string(&empty_documents_response())?;
-        let _: ContentDocumentsResponse = serde_json::from_str(&docs_json)?;
+        let docs_json = serde_json::to_string(&empty_records_response())?;
+        let _: RecordsResponse = serde_json::from_str(&docs_json)?;
 
         let doc_id = RecordUuid::from_non_nil(Uuid::from_u128(2))?;
         let detail_json = serde_json::to_string(&document_detail(doc_id, "alice", "T", "Body")?)?;
         let detail: ContentDocumentDetailResponse = serde_json::from_str(&detail_json)?;
         assert_eq!(detail.body_total_chars, 4);
-
-        let files_json = serde_json::to_string(&empty_files_response())?;
-        let _: FilesResponse = serde_json::from_str(&files_json)?;
 
         let rel_json = serde_json::to_string(&empty_relations_response(doc_id))?;
         let _: ContentDocumentRelationsResponse = serde_json::from_str(&rel_json)?;

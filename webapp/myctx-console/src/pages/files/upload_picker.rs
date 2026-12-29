@@ -4,8 +4,8 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::search::{ContentDocumentSummary, DocumentsQuery};
-use myctx_types::{RecordUuid, SpaceName};
+use myctx_console_api::search::{ContentDocumentSummary, RecordsQuery};
+use myctx_types::{RecordKind, RecordUuid, SpaceName};
 use wasm_bindgen::JsCast;
 
 use super::model::{UploadTargetMode, validate_staged_file_size};
@@ -156,11 +156,15 @@ impl UploadPickerState {
             };
             spawn_local(async move {
                 let res = client
-                    .documents(&DocumentsQuery {
-                        q: (!trimmed.is_empty()).then_some(trimmed),
+                    .records(&RecordsQuery {
+                        // With words, the best matches come first.
+                        sort: trimmed
+                            .is_empty()
+                            .then_some(myctx_console_api::search::DocumentSortOrder::Updated),
+                        query: (!trimmed.is_empty()).then_some(trimmed),
+                        kind: Some(RecordKind::Document),
                         limit: Some(8),
-                        sort: Some(myctx_console_api::search::DocumentSortOrder::Updated),
-                        ..DocumentsQuery::default()
+                        ..RecordsQuery::default()
                     })
                     .await;
                 if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen
@@ -170,7 +174,7 @@ impl UploadPickerState {
                 let _ = self.set_attach_doc_loading.try_set(false);
                 match res {
                     Ok(resp) => {
-                        let _ = self.set_attach_doc_results.try_set(resp.documents);
+                        let _ = self.set_attach_doc_results.try_set(resp.records);
                     }
                     Err(err) => {
                         let _ = self.set_attach_doc_results.try_set(Vec::new());

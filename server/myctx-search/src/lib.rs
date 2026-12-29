@@ -4,10 +4,9 @@
 
 pub mod documents;
 pub mod embeddings;
-pub mod files;
+pub mod lists;
 pub mod options;
 pub mod orientation;
-pub mod shared;
 pub mod text;
 
 use std::sync::Arc;

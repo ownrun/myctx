@@ -286,7 +286,7 @@ pub(super) fn SignedInRouteView(
                     />
                 }.into_any(),
                 ActivePage::Shared => view! {
-                    <SharedView api with=shared_with on_navigate on_auth_err=app_on_auth_err />
+                    <SharedView api with=shared_with me=session.target_space.clone() on_navigate on_auth_err=app_on_auth_err />
                 }
                 .into_any(),
                 ActivePage::Question { id } => view! {

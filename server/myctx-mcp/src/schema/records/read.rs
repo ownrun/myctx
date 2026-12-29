@@ -130,7 +130,7 @@ pub struct GetRecordOutput {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub files: Vec<FileLinkInfo>,
-    /// Get all with `search_files` and `document_id`.
+    /// Get all with `search_records` and `document_id`.
     pub files_has_more: bool,
     /// Newest first. Missing if the assistant may not read the record without an approval.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]

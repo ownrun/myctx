@@ -11,11 +11,10 @@ use myctx_search::documents::{
     DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_file_counts,
     load_search_previews, query_lexical_in_tx, relations,
 };
-use myctx_search::files::{FileFilter, FileSearch, browse_files_in_tx};
-use myctx_search::shared::shared_with_in_tx;
+use myctx_search::lists::{ListQuery, RecordFilter, SharedWith, browse_in_tx};
 use myctx_types::{
-    CircleName, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber,
-    RecordUuid, SnippetSegment, SpaceName,
+    CircleName, EffectiveScopes, FILE_EXTRACTOR_VERSION, FileKind, IMPORTED_OCR_VERSION,
+    OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid, SnippetSegment, SpaceName,
 };
 use serde_json::Value;
 use sqlx::Executor as _;
@@ -67,9 +66,9 @@ pub async fn run(env: &StoreFixture) -> Result<()> {
     compilation(env).await?;
     keyword_search(env).await?;
     page_search(env).await?;
-    files_list(env).await?;
     one_document(env).await?;
     circle_lists(env).await?;
+    lists(env).await?;
     passage_search(env).await?;
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     searchable_records(env).await?;
@@ -89,15 +88,8 @@ pub async fn run(env: &StoreFixture) -> Result<()> {
 fn relevance(text: &str, limit: i32) -> SearchDocumentsQuery {
     SearchDocumentsQuery {
         query: Some(text.into()),
-        kind: None,
-        space: None,
-        prefix: None,
-        tags: None,
-        include_archived: false,
+        filter: RecordFilter::default(),
         sql_limit: limit,
-        expiring: None,
-        origin: None,
-        plugin_prefix: None,
         sort: DocumentSortOrder::Relevance,
     }
 }
@@ -377,6 +369,16 @@ async fn checks(conn: &mut sqlx::PgConnection) -> Result<(i64, i64)> {
     .await?)
 }
 
+async fn version_scans(conn: &mut sqlx::PgConnection) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT (pg_stat_get_xact_numscans(oid) + (SELECT sum(pg_stat_get_xact_numscans(indexrelid))
+                                                   FROM pg_index WHERE indrelid = c.oid))::bigint
+         FROM pg_class c WHERE oid = 'context.record_versions'::regclass",
+    )
+    .fetch_one(conn)
+    .await?)
+}
+
 // All titles match. One batch ranks every record. Point policies still check the winners on a generic plan.
 async fn keyword_search(env: &StoreFixture) -> Result<()> {
     let mut tx = env.begin_vault_tx().await?;
@@ -483,44 +485,133 @@ async fn page_search(env: &StoreFixture) -> Result<()> {
     Ok(())
 }
 
-// Files checks access in one batch, never for each file or page.
-async fn files_list(env: &StoreFixture) -> Result<()> {
+// A list checks access in batches, never for each record, whatever the filter.
+async fn lists(env: &StoreFixture) -> Result<()> {
     // The batch mode must end with the transaction, not stay on the pooled connection. Only a commit can leak it.
     let one = PgPoolOptions::new()
         .max_connections(1)
         .connect_with((*env.ephemeral_admin_pool.connect_options()).clone())
         .await?;
-    let mut tx = begin_as(&one, env.alice_id, EffectiveScopes::console_full()).await?;
-    tx.execute("RESET ROLE; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user")
+    one.execute("INSERT INTO context.users(username) VALUES ('bob')")
         .await?;
-    let before = checks(&mut tx).await?;
-    let search = |query: Option<&str>| {
-        FileSearch::new(query.map(Into::into), FileFilter::default(), None, 20)
-    };
-    assert_eq!(
-        browse_files_in_tx(&mut tx, search(None)?)
-            .await?
-            .files
-            .len(),
-        20
-    );
-    let found = browse_files_in_tx(&mut tx, search(Some("zircon"))?).await?;
-    assert_eq!(found.files.len(), 20);
-    assert!(
-        found
-            .files
-            .iter()
-            .all(|hit| hit.excerpt.as_deref() == Some("zircon page 1"))
-    );
+    let mut tx = begin_as(&one, env.alice_id, EffectiveScopes::console_full()).await?;
+    // The newest files are on a document, and Bob can open many documents.
+    tx.execute(
+        "INSERT INTO context.record_links(from_id,to_id,relation)
+         SELECT d.id,f.id,'attachment' FROM context.records d, context.records f
+         WHERE d.title='Review 3' AND f.title LIKE 'Scan 20%';
+         INSERT INTO context.record_members(record_id,user_id,role)
+         SELECT r.id,context.resolve_user_id('bob'),'read' FROM context.records r WHERE r.title LIKE 'Review 1%';
+         RESET ROLE; ANALYZE context.record_links; ANALYZE context.record_members;
+         SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user",
+    )
+    .await?;
+    let mut before = (checks(&mut tx).await?, version_scans(&mut tx).await?);
+    let any = RecordFilter::default;
+    let filters = [
+        (any(), 20),
+        // All records have a prefix, and an empty one is no filter.
+        (
+            RecordFilter {
+                prefix: Some(RecordPrefix::default()),
+                ..any()
+            },
+            20,
+        ),
+        (
+            RecordFilter {
+                file_type: Some(FileKind::Pdf),
+                ..any()
+            },
+            20,
+        ),
+        (
+            RecordFilter {
+                file_type: Some(FileKind::Image),
+                ..any()
+            },
+            0,
+        ),
+        (
+            RecordFilter {
+                attached: Some(false),
+                ..any()
+            },
+            20,
+        ),
+        (
+            RecordFilter {
+                attached: Some(true),
+                ..any()
+            },
+            20,
+        ),
+        (
+            RecordFilter {
+                origin: Some(OriginFilter::Note),
+                ..any()
+            },
+            20,
+        ),
+        (
+            RecordFilter {
+                shared_with: Some(SharedWith::Me),
+                ..any()
+            },
+            0,
+        ),
+        (
+            RecordFilter {
+                shared_with: Some(SharedWith::Name(SpaceName::try_new("bob")?)),
+                ..any()
+            },
+            20,
+        ),
+    ];
+    for (filter, rows) in filters {
+        let (attached, origin) = (filter.attached, filter.origin);
+        let what = format!("{filter:?}");
+        let page = browse_in_tx(
+            &mut tx,
+            ListQuery {
+                filter,
+                limit: 20,
+                ..ListQuery::default()
+            },
+        )
+        .await?;
+        assert_eq!(page.rows.len(), rows, "{what}");
+        // Files come from no mailbox, so nobody wrote them as a note either.
+        assert!(
+            origin.is_none() || page.rows.iter().all(|row| row.kind == RecordKind::Document),
+            "{what}"
+        );
+        assert!(
+            page.rows
+                .iter()
+                .all(|row| row.file.is_some() == (row.kind == RecordKind::File)),
+            "{what}"
+        );
+        assert!(
+            attached.is_none_or(|on| page
+                .rows
+                .iter()
+                .filter_map(|row| row.file.as_ref())
+                .all(|file| file.attached_to.is_empty() != on)),
+            "{what}"
+        );
+        let after = (checks(&mut tx).await?, version_scans(&mut tx).await?);
+        // Only the details of the files that are shown check a record on its own.
+        let single = after.0.0 - before.0.0;
+        let batches = after.0.1 - before.0.1;
+        // A type that no file has does not look up each file.
+        let scans = after.1 - before.1;
+        assert!(single <= 400, "{what}: {single} checks of single records");
+        assert!(batches <= 10, "{what}: {batches} batches");
+        assert!(scans <= 100, "{what}: {scans} scans of versions");
+        before = after;
+    }
     tx.execute("RESET ROLE").await?;
-    let after = checks(&mut tx).await?;
-    // Only the excerpts of the 20 files that are shown check a record on its own.
-    assert!(
-        after.0 - before.0 <= 120,
-        "{} checks of single records",
-        after.0 - before.0
-    );
-    assert!(after.1 - before.1 <= 8, "{} batches", after.1 - before.1);
     let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut *tx)
         .await?;
@@ -643,9 +734,15 @@ async fn circle_lists(env: &StoreFixture) -> Result<()> {
     load_circle_detail(&mut tx, &circle, env.alice_id, options).await?;
     let detail = checks(&mut tx).await?;
     tx.execute("SET LOCAL myctx.keyword_search='off'").await?;
-    let shared =
-        shared_with_in_tx(&mut tx, Some(&SpaceName::try_new("big_circle")?), 10, 0).await?;
-    assert_eq!(shared.len(), 10);
+    let shared = ListQuery {
+        filter: RecordFilter {
+            shared_with: Some(SharedWith::Name(SpaceName::try_new("big_circle")?)),
+            ..RecordFilter::default()
+        },
+        limit: 10,
+        ..ListQuery::default()
+    };
+    assert_eq!(browse_in_tx(&mut tx, shared).await?.rows.len(), 10);
     let page = checks(&mut tx).await?;
     [
         ("my circles", start, lists),

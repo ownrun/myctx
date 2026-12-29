@@ -4,7 +4,7 @@ use myctx_types::{
     RecordPrefix, RecordUuid, SpaceName,
 };
 pub use myctx_types::{
-    DocumentSortOrder, FileKind, ListingMode, OriginFilter, RelatedDocumentKind, SnippetSegment,
+    ArchivedFilter, DocumentSortOrder, FileKind, OriginFilter, RelatedDocumentKind, SnippetSegment,
 };
 use serde::{Deserialize, Serialize};
 
@@ -22,79 +22,58 @@ pub struct OverviewQuery {
     /// This prefix and what is below it, as in every other list.
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub prefix: Option<RecordPrefix>,
+    /// As in [`RecordsQuery`].
     #[serde(default)]
     pub tags: Option<String>,
 }
 
+/// Which documents and files a list holds. `file_type`, `document_id` and `attached` find only files.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DocumentsQuery {
+#[serde(deny_unknown_fields)]
+pub struct RecordsQuery {
     #[serde(default)]
-    pub q: Option<String>,
-    /// Only for `GET /api/content/search`, which finds both kinds without it.
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub query: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_trimmed_blank_as_none")]
     pub kind: Option<RecordKind>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub space: Option<SpaceName>,
+    /// This prefix and what is below it.
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub prefix: Option<RecordPrefix>,
-    #[serde(default)]
-    pub tag: Option<String>,
+    /// All of them, one on each line, because a tag can have a comma.
     #[serde(default)]
     pub tags: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_trimmed_blank_as_none")]
+    pub archived: Option<ArchivedFilter>,
+    /// Those that end within so many days or have ended, without trips that are over.
+    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
+    pub expiring_within_days: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_trimmed_blank_as_none")]
+    pub file_type: Option<FileKind>,
+    /// Files on this document.
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub document_id: Option<RecordUuid>,
+    /// Files on a document that the person can see, or the others.
+    #[serde(default, deserialize_with = "deserialize_opt_query_bool")]
+    pub attached: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_opt_query_bool")]
+    pub sensitive: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_trimmed_blank_as_none")]
     pub origin: Option<OriginFilter>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub plugin_prefix: Option<PluginPrefix>,
-    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
-    pub expiring_days: Option<i64>,
-    #[serde(default, deserialize_with = "deserialize_opt_query_bool")]
-    pub include_archived: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_trimmed_blank_as_none")]
     pub sort: Option<DocumentSortOrder>,
+    /// What this person or circle can open of the records that the caller can see. With their own name, what others
+    /// share with the caller. Goes only with `limit`, `cursor` and `archived`. A blank name is refused, because without
+    /// this filter the list has all records.
+    #[serde(default)]
+    pub shared_with: Option<SpaceName>,
     #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
     pub limit: Option<i64>,
-    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
-    pub offset: Option<i64>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FilesQuery {
-    #[serde(default)]
-    pub q: Option<String>,
+    /// `next_cursor` of the page before, with the same inputs.
     #[serde(default, deserialize_with = "deserialize_opt_trimmed_blank_as_none")]
-    pub kind: Option<FileKind>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub space: Option<SpaceName>,
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub prefix: Option<RecordPrefix>,
-    /// Only files that are attached to a document that the person can see, or only the others.
-    #[serde(default, deserialize_with = "deserialize_opt_query_bool")]
-    pub attached: Option<bool>,
-    /// Only files on this document.
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub document: Option<RecordUuid>,
-    #[serde(default, deserialize_with = "deserialize_opt_query_bool")]
-    pub sensitive: Option<bool>,
-    /// Only archived files. Without it, only the others.
-    #[serde(default, deserialize_with = "deserialize_opt_query_bool")]
-    pub archived: Option<bool>,
-    #[serde(default)]
-    pub before: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
-    pub limit: Option<i64>,
-}
-
-/// Everything that one person or circle can see, for `GET /api/content/records`. Without a name, what
-/// others share with the caller from spaces that are not theirs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SharedRecordsQuery {
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub with: Option<SpaceName>,
-    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
-    pub limit: Option<i64>,
-    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
-    pub offset: Option<i64>,
+    pub cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,20 +141,17 @@ pub struct TagSummary {
     pub document_count: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ContentDocumentsResponse {
-    pub mode: ListingMode,
-    pub sort: DocumentSortOrder,
-    pub documents: Vec<ContentDocumentSummary>,
-    pub related_tags: Vec<TagSummary>,
-    pub has_more: bool,
-    pub next_offset: Option<i64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SharedRecordsResponse {
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RecordsResponse {
     pub records: Vec<ContentDocumentSummary>,
-    pub next_offset: Option<i64>,
+    /// Tags that others of these records have.
+    pub related_tags: Vec<TagSummary>,
+    /// Missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    /// The search ended at its limit, so there may be more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub narrow_search: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -206,6 +182,12 @@ pub struct ContentDocumentSummary {
     pub page: Option<PageNumber>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub excerpt: Option<String>,
+    /// Only for a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<ContentFileView>,
+    /// The documents that a file is attached to and that the person can see.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached_to: Vec<AttachedToView>,
 }
 
 impl ContentDocumentSummary {
@@ -215,24 +197,6 @@ impl ContentDocumentSummary {
             .is_some_and(|k| k.starts_with("email:"))
             || self.tags.iter().any(|t| t.eq_ignore_ascii_case("email"))
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileListEntry {
-    pub page: Option<PageNumber>,
-    pub excerpt: Option<String>,
-    #[serde(flatten)]
-    pub file: ContentFileView,
-    pub space: SpaceName,
-    pub prefix: RecordPrefix,
-    /// The documents that it is attached to and that the person can see.
-    pub attached_to: Vec<AttachedToView>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FilesResponse {
-    pub files: Vec<FileListEntry>,
-    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

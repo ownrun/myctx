@@ -1,49 +1,48 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AclRole, CircleName, FileKind, ImapFolder, PageNumber, PluginKind, PluginUuid, RecordKind,
-    RecordLevel, RecordPrefix, RecordUuid, SyncMode, Username,
+    AclRole, ArchivedFilter, CircleName, FileKind, ImapFolder, PageNumber, PluginKind, PluginUuid,
+    RecordKind, RecordLevel, RecordPrefix, RecordUuid, SyncMode, Username,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::access::sharing::CircleSummary;
-use super::records::files::{AttachedDocument, FileDetails};
+use super::records::files::AttachedDocument;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OrientInput {
     pub space: Option<String>,
-    /// 0..=20 (default 10).
-    pub recent_limit: Option<u32>,
-    /// Tags and prefixes. 1..=200 (default 100).
-    pub tag_limit: Option<u32>,
-    /// 1..=365 (default 90).
-    pub expiring_days: Option<i32>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchRecordsInput {
-    /// Omit to browse.
+    /// Omit to browse, last changed first.
     pub query: Option<String>,
-    /// Default both, or only documents with no filter but `space`.
+    /// Default both.
     pub kind: Option<RecordKind>,
     pub space: Option<String>,
     /// This prefix and below.
     pub prefix: Option<String>,
     /// All of them.
     pub tags: Option<Vec<String>>,
-    /// 1..=3650.
+    /// Default exclude.
+    pub archived: Option<ArchivedFilter>,
+    /// 1..=3650. Also what has ended, except travel.
     pub expiring_within_days: Option<i32>,
-    /// Default true. A list leaves out past travel unless you set it.
-    pub include_overdue: Option<bool>,
-    pub include_archived: Option<bool>,
-    /// Username: what they see directly or through your circles. Your own: what others share with you. Only with `limit`, `offset`.
+    /// Leaves out files that need approval.
+    pub file_type: Option<FileKind>,
+    /// Files on this document.
+    pub document_id: Option<String>,
+    /// Files on any document (true) or on none that you can find.
+    pub attached: Option<bool>,
+    /// Person or circle: what they can open. Your own name: what others share with you. Only with `limit`, `cursor`, `archived`.
     pub shared_with: Option<String>,
     /// 1..=30 (default 10).
     pub limit: Option<u32>,
-    /// From `next_offset`. A `query` finds its best 100.
-    pub offset: Option<u32>,
+    /// `next_cursor`, with the same inputs.
+    pub cursor: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -63,8 +62,9 @@ pub struct PrefixEntry {
 }
 
 #[derive(Debug, Serialize)]
-pub struct RecentDocumentSummary {
+pub struct RecentRecordSummary {
     pub id: RecordUuid,
+    pub kind: RecordKind,
     pub space: String,
     pub title: String,
     pub tags: Vec<String>,
@@ -156,7 +156,8 @@ pub struct OrientOutput {
     pub prefixes_truncated: bool,
     pub tags: Vec<TagEntry>,
     pub tags_truncated: bool,
-    pub recent_documents: Vec<RecentDocumentSummary>,
+    /// Without files that are on a document.
+    pub recent_records: Vec<RecentRecordSummary>,
     pub expiring_soon: Vec<ExpiringDocumentSummary>,
     pub expiring_has_more: bool,
     /// Whether the person lets the assistant use mail and Paperless. Missing if the server has no plugins.
@@ -191,8 +192,9 @@ pub struct SearchHit {
     pub updated_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<Timestamp>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub updated_by: Option<String>,
+    pub updated_by: String,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileHit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
     /// The page of a file that matches.
@@ -200,54 +202,33 @@ pub struct SearchHit {
     pub page: Option<PageNumber>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub excerpt: Option<String>,
-    pub match_type: String,
+    /// Missing without words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub my_access: Option<AclRole>,
+}
+
+/// What a list says about a file. Type and size are missing until the person approves.
+#[derive(Debug, Serialize)]
+pub struct FileHit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    pub attached_to: Vec<AttachedDocument>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct SearchRecordsOutput {
     pub records: Vec<SearchHit>,
-    pub returned: usize,
-    pub has_more: bool,
-    /// Missing at the end, and where only a narrower search helps.
+    /// Missing at the end.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_offset: Option<u32>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SearchFilesInput {
-    pub query: Option<String>,
-    pub kind: Option<FileKind>,
-    pub space: Option<String>,
-    pub prefix: Option<String>,
-    /// Only files on this document.
-    pub document_id: Option<String>,
-    /// False: on no document that you can find.
-    pub attached: Option<bool>,
-    /// Only archived ones.
-    pub archived: Option<bool>,
-    pub cursor: Option<String>,
-    /// 1..=50 (default 10).
-    pub limit: Option<i64>,
-}
-
-/// A file in the results of `search_files`.
-#[derive(Debug, Serialize)]
-pub struct FileHit {
-    pub id: RecordUuid,
-    pub attached_to: Vec<AttachedDocument>,
-    #[serde(flatten)]
-    pub file: FileDetails,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub page: Option<PageNumber>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub excerpt: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SearchFilesOutput {
-    pub files: Vec<FileHit>,
     pub next_cursor: Option<String>,
+    /// The search ended at its limit, so there may be more. Only a narrower one finds them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub narrow_search: bool,
+    /// `file_type` left out files that need approval.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_approval_left_out: bool,
 }

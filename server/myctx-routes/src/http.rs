@@ -143,21 +143,6 @@ pub fn parse_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiE
     })
 }
 
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[error("Invalid boolean for `{0}`.")]
-pub struct InvalidBoolean(&'static str);
-
-pub fn parse_opt_bool(raw: Option<&str>, name: &'static str) -> Result<bool, InvalidBoolean> {
-    let value = raw.unwrap_or_default().trim();
-    match value {
-        "" | "0" => Ok(false),
-        "1" => Ok(true),
-        _ if value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes") => Ok(true),
-        _ if value.eq_ignore_ascii_case("false") || value.eq_ignore_ascii_case("no") => Ok(false),
-        _ => Err(InvalidBoolean(name)),
-    }
-}
-
 #[cfg(test)]
 pub fn validate_reason(raw: Option<&str>, default: &'static str) -> Result<String, ServiceError> {
     myctx_types::AuditReason::parse_or_default(raw, default)
@@ -396,21 +381,6 @@ mod tests {
             Some("/?err=sign_in_start_failed")
         );
         assert_no_store_headers(resp.headers());
-    }
-
-    #[test]
-    fn optional_boolean_flags_accept_existing_spellings_across_routes() {
-        ["1", "true", "TrUe", " yes "]
-            .into_iter()
-            .for_each(|value| {
-                assert_eq!(parse_opt_bool(Some(value), "flag"), Ok(true));
-            });
-        [None, Some(""), Some("0"), Some("FaLsE"), Some(" NO ")]
-            .into_iter()
-            .for_each(|value| {
-                assert_eq!(parse_opt_bool(value, "flag"), Ok(false));
-            });
-        assert!(parse_opt_bool(Some("maybe"), "flag").is_err());
     }
 
     #[tokio::test]

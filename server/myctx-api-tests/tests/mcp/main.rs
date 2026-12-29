@@ -17,8 +17,15 @@ mod trash;
 
 use anyhow::Result;
 use myctx_api_tests::with_server;
+use myctx_caller::Caller;
 use myctx_test_support::fixtures::{TestServer, json_str};
+use myctx_types::EffectiveScopes;
 use serde_json::json;
+
+#[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+fn alice_with(env: &TestServer, scopes: EffectiveScopes) -> Caller {
+    Caller::new(env.alice_id, scopes, "test")
+}
 
 async fn archived_document(env: &TestServer, token: &str) -> Result<String> {
     let doc = env

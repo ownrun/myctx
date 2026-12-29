@@ -5,7 +5,7 @@ use myctx_console_api::plugins::{
     ItemImportPayload, ItemPreviewPayload, ItemSearchPayload, ItemsPayload, PluginPayload,
 };
 use myctx_console_api::records::DocumentDetailQuery;
-use myctx_console_api::search::{DocumentsQuery, FilesQuery};
+use myctx_console_api::search::{ArchivedFilter, RecordsQuery};
 use myctx_types::{
     AgentId, AuditReason, CircleName, DocumentSortOrder, FileKind, OriginFilter, PluginItem,
     PluginName, PluginPrefix, PluginUuid, RecordKind, RecordPrefix, RecordUuid, SpaceName,
@@ -20,72 +20,50 @@ use crate::api::transfers::{build_file_download_url, upload_query};
 
 #[test]
 fn lists_and_documents_send_all_fields() -> anyhow::Result<()> {
-    let docs = DocumentsQuery {
-        q: Some("tax".to_string()),
+    let query = RecordsQuery {
+        query: Some("tax".to_string()),
         kind: Some(RecordKind::File),
-        prefix: Some(RecordPrefix::try_new("taxes/2026")?),
         space: Some(SpaceName::try_new("family")?),
-        tag: Some("2026".to_string()),
-        tags: Some("a,b".to_string()),
+        prefix: Some(RecordPrefix::try_new("taxes/2026")?),
+        tags: Some("a,b\nc".to_string()),
+        archived: Some(ArchivedFilter::Include),
+        expiring_within_days: Some(30),
+        file_type: Some(FileKind::Pdf),
+        document_id: Some(RecordUuid::parse("33333333-3333-4333-8333-333333333333")?),
+        attached: Some(false),
+        sensitive: Some(true),
         origin: Some(OriginFilter::Email),
         plugin_prefix: Some(PluginPrefix::try_new("deadbeef")?),
-        expiring_days: Some(30),
-        include_archived: Some(true),
         sort: Some(DocumentSortOrder::Updated),
+        shared_with: Some(SpaceName::try_new("bob")?),
         limit: Some(50),
-        offset: Some(100),
+        cursor: Some("cursor-1".to_string()),
     };
     let api = ConsoleApi::default();
-    let documents = api.documents(&docs);
-    let path = documents.request().path();
+    let records = api.records(&query);
+    let path = records.request().path();
     [
-        "q=tax",
+        "query=tax",
         "kind=file",
-        "prefix=taxes%2F2026",
         "space=family",
-        "tag=2026",
-        "tags=a%2Cb",
+        "prefix=taxes%2F2026",
+        "tags=a%2Cb%0Ac",
+        "archived=include",
+        "expiring_within_days=30",
+        "file_type=pdf",
+        "document_id=33333333-3333-4333-8333-333333333333",
+        "attached=0",
+        "sensitive=1",
         "origin=email",
         "plugin_prefix=deadbeef",
-        "expiring_days=30",
-        "include_archived=1",
         "sort=updated",
+        "shared_with=bob",
         "limit=50",
-        "offset=100",
+        "cursor=cursor-1",
     ]
     .into_iter()
     .for_each(|key| {
         assert!(path.contains(key), "missing {key} in {path}");
-    });
-
-    let files = FilesQuery {
-        q: Some("invoice".to_string()),
-        kind: Some(FileKind::Pdf),
-        space: Some(SpaceName::try_new("home")?),
-        prefix: Some(RecordPrefix::try_new("house")?),
-        attached: Some(false),
-        document: None,
-        before: Some("cursor-1".to_string()),
-        sensitive: Some(true),
-        archived: Some(true),
-        limit: Some(25),
-    };
-    let files = api.files(&files);
-    let files_path = files.request().path();
-    [
-        "q=invoice",
-        "kind=pdf",
-        "space=home",
-        "prefix=house",
-        "attached=0",
-        "sensitive=1",
-        "archived=1",
-        "before=cursor-1",
-        "limit=25",
-    ]
-    .into_iter()
-    .for_each(|key| {
-        assert!(files_path.contains(key), "missing {key} in {files_path}");
     });
 
     let doc_id = RecordUuid::now_v7();

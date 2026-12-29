@@ -81,7 +81,7 @@ BEGIN
   PERFORM pg_temp.save(file, 'Now', p_tags => '{now}', p_ends => '2028-01-01');
   PERFORM context.restore_version(file, r.revision, first) FROM context.records r WHERE r.id = file;
   ASSERT (SELECT (title, tags, starts_on = '2027-01-01', ends_on = '2028-01-01')::text FROM context.records WHERE id = file) = '(Trip,{now},t,t)', 'going back';
-  -- Another ending of the title does not remove the search aliases.
+  -- New contents and another title keep the search aliases.
   PERFORM pg_temp.save(file, p_aliases => '{journey}');
   PERFORM context.replace_file(file, r.revision, 'text/csv', pg_temp.blob('three'), p_title => 'Trip.csv') FROM context.records r WHERE r.id = file;
   ASSERT (SELECT search_aliases FROM context.record_texts WHERE record_id = file) = '{journey}', 'aliases';

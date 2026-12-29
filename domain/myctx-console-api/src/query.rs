@@ -2,7 +2,7 @@
 
 use crate::access::{AgentApprovalsQuery, AgentRecordsQuery, CirclesListQuery, UnsharedFilesQuery};
 use crate::records::{DocumentDetailQuery, VersionDetailQuery};
-use crate::search::{DocumentsQuery, FilesQuery, OverviewQuery, PrefixesQuery, SharedRecordsQuery};
+use crate::search::{OverviewQuery, PrefixesQuery, RecordsQuery};
 use crate::transfers::{FileDownloadQuery, UploadFileQuery};
 
 /// `None` stays out of the address.
@@ -45,37 +45,45 @@ impl QueryValues for OverviewQuery {
     }
 }
 
-impl QueryValues for DocumentsQuery {
+impl QueryValues for RecordsQuery {
     fn values(&self) -> Values {
         let Self {
-            q,
+            query,
             kind,
             space,
             prefix,
-            tag,
             tags,
+            archived,
+            expiring_within_days,
+            file_type,
+            document_id,
+            attached,
+            sensitive,
             origin,
             plugin_prefix,
-            expiring_days,
-            include_archived,
             sort,
+            shared_with,
             limit,
-            offset,
+            cursor,
         } = self;
         vec![
-            ("q", text(q.as_ref())),
+            ("query", text(query.as_ref())),
             ("kind", text(*kind)),
             ("space", text(space.as_ref())),
             ("prefix", text(prefix.as_ref())),
-            ("tag", text(tag.as_ref())),
             ("tags", text(tags.as_ref())),
+            ("archived", text(*archived)),
+            ("expiring_within_days", text(*expiring_within_days)),
+            ("file_type", text(*file_type)),
+            ("document_id", text(*document_id)),
+            ("attached", flag(*attached)),
+            ("sensitive", flag(*sensitive)),
             ("origin", text(*origin)),
             ("plugin_prefix", text(plugin_prefix.as_ref())),
             ("sort", text(*sort)),
-            ("expiring_days", text(*expiring_days)),
-            ("include_archived", flag(*include_archived)),
+            ("shared_with", text(shared_with.as_ref())),
             ("limit", text(*limit)),
-            ("offset", text(*offset)),
+            ("cursor", text(cursor.as_ref())),
         ]
     }
 }
@@ -108,35 +116,6 @@ impl QueryValues for VersionDetailQuery {
     }
 }
 
-impl QueryValues for FilesQuery {
-    fn values(&self) -> Values {
-        let Self {
-            q,
-            kind,
-            space,
-            prefix,
-            attached,
-            document,
-            sensitive,
-            archived,
-            before,
-            limit,
-        } = self;
-        vec![
-            ("q", text(q.as_ref())),
-            ("kind", text(*kind)),
-            ("space", text(space.as_ref())),
-            ("prefix", text(prefix.as_ref())),
-            ("before", text(before.as_ref())),
-            ("attached", flag(*attached)),
-            ("sensitive", flag(*sensitive)),
-            ("archived", flag(*archived)),
-            ("document", text(*document)),
-            ("limit", text(*limit)),
-        ]
-    }
-}
-
 impl QueryValues for FileDownloadQuery {
     fn values(&self) -> Values {
         let Self { version, inline } = self;
@@ -162,21 +141,6 @@ impl QueryValues for UploadFileQuery {
             ("sensitive", sensitive.then(|| "true".to_string())),
             ("replace_file_id", text(*replace_file_id)),
             ("expected_revision", text(*expected_revision)),
-        ]
-    }
-}
-
-impl QueryValues for SharedRecordsQuery {
-    fn values(&self) -> Values {
-        let Self {
-            with,
-            limit,
-            offset,
-        } = self;
-        vec![
-            ("with", text(with.as_ref())),
-            ("limit", text(*limit)),
-            ("offset", text(*offset)),
         ]
     }
 }

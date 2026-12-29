@@ -777,32 +777,35 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     }
 
     // What Bob has of Alice, page by page, and never what only one of them can see.
-    let list = format!("/api/content/records?with={}", env.bob_role);
+    let list = format!("/api/content/records?shared_with={}", env.bob_role);
     let all = alice.get_json(&list).await?;
     assert_eq!(json_arr(&all, "records")?.len(), 4);
     assert!(!all.to_string().contains(&private.to_string()));
     let page = alice.get_json(&format!("{list}&limit=3")).await?;
-    assert_eq!(page["next_offset"], 3);
-    let page = alice.get_json(&format!("{list}&limit=3&offset=3")).await?;
+    let cursor = json_str(&page, "next_cursor")?;
+    let page = alice
+        .get_json(&format!("{list}&limit=3&cursor={cursor}"))
+        .await?;
     assert_eq!(json_arr(&page, "records")?.len(), 1);
-    assert!(page["next_offset"].is_null());
-    let of_alice = format!("/api/content/records?with={}", env.alice_role);
+    assert!(page["next_cursor"].is_null());
+    let of_alice = format!("/api/content/records?shared_with={}", env.alice_role);
     let seen = bob.get_json(&of_alice).await?;
     assert_eq!(json_arr(&seen, "records")?.len(), 4);
     assert_eq!(kid.get_json(&of_alice).await?["records"], json!([]));
 
-    // Without a name it lists what others share with the person, never their own records.
+    // With their own name it lists what others share with the person, never their own records.
     let everything = [document, policy, codes, shown];
-    let shared_with = async |web: &WebClient| -> Result<usize> {
-        let list = web.get_json("/api/content/records").await?.to_string();
+    let shared_with = async |web: &WebClient, name: &str| -> Result<usize> {
+        let path = format!("/api/content/records?shared_with={name}");
+        let list = web.get_json(&path).await?.to_string();
         Ok(everything
             .iter()
             .filter(|id| list.contains(&id.to_string()))
             .count())
     };
-    assert_eq!(shared_with(&bob).await?, 4);
-    assert_eq!(shared_with(&alice).await?, 0);
-    assert_eq!(shared_with(&kid).await?, 0);
+    assert_eq!(shared_with(&bob, &env.bob_role).await?, 4);
+    assert_eq!(shared_with(&alice, &env.alice_role).await?, 0);
+    assert_eq!(shared_with(&kid, &env.kid_role).await?, 0);
     // An archived one leaves the everyday list, but not the answer to what somebody can open.
     let revision = record(&alice, policy).await?["revision"].clone();
     let archived =
@@ -810,7 +813,7 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     alice
         .post_status("/api/content/records/archive", archived, StatusCode::OK)
         .await?;
-    assert_eq!(shared_with(&bob).await?, 3);
+    assert_eq!(shared_with(&bob, &env.bob_role).await?, 3);
     for (web, with) in [(&alice, &list), (&bob, &of_alice)] {
         let seen = web.get_json(with).await?;
         let seen = json_arr(&seen, "records")?;
@@ -856,8 +859,14 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     alice
         .post_json(ACCESS, to_club.clone(), StatusCode::OK)
         .await?;
-    let of_club = bob.get_json("/api/content/records?with=club").await?;
+    let of_club = bob
+        .get_json("/api/content/records?shared_with=club")
+        .await?;
     assert_eq!(json_arr(&of_club, "records")?.len(), 1, "{of_club}");
+    let archived = bob
+        .get_json("/api/content/records?shared_with=club&archived=only")
+        .await?;
+    assert_eq!(archived["records"], json!([]));
     alice
         .delete_json(ACCESS, Some(to_club), StatusCode::OK)
         .await?;
@@ -888,7 +897,9 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
         )
         .await?;
     kid.get_status(&path(policy), StatusCode::OK).await?;
-    let of_family = alice.get_json("/api/content/records?with=family").await?;
+    let of_family = alice
+        .get_json("/api/content/records?shared_with=family")
+        .await?;
     assert_eq!(json_arr(&of_family, "records")?.len(), 2);
     alice
         .delete_json(
@@ -1277,9 +1288,8 @@ pub async fn many_at_once(env: &TestServer) -> Result<()> {
         call
     };
     let share = async |call: Value| env.tool_ok(&jwt, "manage_record_access", call).await;
-    let with = async |jwt: &str, name: &str, more: Value| -> Result<Vec<Value>> {
-        let mut args = more;
-        args["shared_with"] = json!(name);
+    let with = async |jwt: &str, name: &str| -> Result<Vec<Value>> {
+        let args = json!({ "shared_with": name });
         let found = env.tool_ok(jwt, "search_records", args).await?;
         Ok(json_arr(&found, "records")?
             .iter()
@@ -1304,20 +1314,23 @@ pub async fn many_at_once(env: &TestServer) -> Result<()> {
         .await?;
     let shared = share(call("add_member", &[document, plan])).await?;
     assert_eq!(shared["already_shared_ids"], json!([plan]), "{shared}");
-    assert_eq!(with(&jwt, &env.bob_role, json!({})).await?.len(), 2);
-    assert_eq!(with(&bob_jwt, &env.bob_role, json!({})).await?.len(), 2);
-    assert_eq!(
-        with(&jwt, &env.alice_role, json!({})).await?,
-        [] as [Value; 0]
-    );
-    let mut pages = with(&jwt, &env.bob_role, json!({ "limit": 1 })).await?;
-    pages.extend(with(&jwt, &env.bob_role, json!({ "limit": 1, "offset": 1 })).await?);
+    assert_eq!(with(&jwt, &env.bob_role).await?.len(), 2);
+    assert_eq!(with(&bob_jwt, &env.bob_role).await?.len(), 2);
+    assert_eq!(with(&jwt, &env.alice_role).await?, [] as [Value; 0]);
+    let mut one = json!({ "shared_with": env.bob_role, "limit": 1 });
+    let mut pages = Vec::new();
+    for _ in 0..2 {
+        let found = env.tool_ok(&jwt, "search_records", one.clone()).await?;
+        pages.push(found["records"][0]["id"].clone());
+        one["cursor"] = found["next_cursor"].clone();
+    }
     pages.sort_by_key(Value::to_string);
     let mut both = [json!(document), json!(plan)];
     both.sort_by_key(Value::to_string);
     assert_eq!(pages, both);
     for (args, code) in [
         (json!({ "shared_with": "nobody" }), "NOT_FOUND"),
+        (json!({ "shared_with": " " }), "INVALID_INPUT"),
         (
             json!({ "shared_with": env.bob_role, "query": "House" }),
             "INVALID_INPUT",

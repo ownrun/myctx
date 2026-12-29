@@ -14,7 +14,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::access::RecordRef;
 use myctx_console_api::auth::UploadCapabilitiesView;
-use myctx_console_api::search::{ContentOverviewResponse, FileListEntry};
+use myctx_console_api::search::{ContentDocumentSummary, ContentOverviewResponse};
 use myctx_types::{SpaceName, UserId};
 
 pub use self::model::FilesFilter;
@@ -25,6 +25,7 @@ use self::toolbar::{
 };
 use self::upload_picker::{AttachDocument, FilesUploadPicker, UploadPickerState};
 use super::access::sharing::{SharingOffer, SharingOfferDialog};
+use super::records::append_new;
 use super::transfers::engine::{UploadController, UploadInputs};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{KnownPrefixes, ResolvedShellTopbar};
@@ -70,11 +71,12 @@ pub fn FilesView(
     let (no_files, set_no_files) = signal(filter.with_untracked(FilesFilter::is_empty));
     let internal_commit = StoredValue::new(false);
 
-    let (items, set_items) = signal(Vec::<FileListEntry>::new());
+    let (items, set_items) = signal(Vec::<ContentDocumentSummary>::new());
     let (loading, set_loading) = signal(true);
     let (loading_more, set_loading_more) = signal(false);
     let (error, set_error) = signal(Option::<String>::None);
     let (next_cursor, set_next_cursor) = signal(Option::<String>::None);
+    let (narrow_search, set_narrow_search) = signal(false);
     let drop_tracker = FileDropTracker::new();
     let drag_over = drop_tracker.signal();
     let (preview_target, set_preview_target) = signal(Option::<PreviewTarget>::None);
@@ -135,6 +137,7 @@ pub fn FilesView(
             abort_append();
             set_items.set(Vec::new());
             set_next_cursor.set(None);
+            set_narrow_search.set(false);
             set_loading_more.set(false);
             set_error.set(None);
             set_loading.set(true);
@@ -147,7 +150,7 @@ pub fn FilesView(
             fetch_abort.set_value(controller);
         }
         spawn_local(async move {
-            let res = client.files(&req).signal_opt(signal.as_ref()).await;
+            let res = client.records(&req).signal_opt(signal.as_ref()).await;
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
@@ -156,13 +159,14 @@ pub fn FilesView(
                     last_failed.set_value(false);
                     let _ = set_error.try_set(None);
                     let _ = set_next_cursor.try_set(resp.next_cursor);
-                    if !append && (unfiltered || !resp.files.is_empty()) {
-                        let _ = set_no_files.try_set(resp.files.is_empty());
+                    let _ = set_narrow_search.try_set(resp.narrow_search);
+                    if !append && (unfiltered || !resp.records.is_empty()) {
+                        let _ = set_no_files.try_set(resp.records.is_empty());
                     }
                     if append {
-                        let _ = set_items.try_update(|all| all.extend(resp.files));
+                        let _ = set_items.try_update(|all| append_new(all, resp.records));
                     } else {
-                        let _ = set_items.try_set(resp.files);
+                        let _ = set_items.try_set(resp.records);
                     }
                 }
                 Err(err) => {
@@ -321,8 +325,8 @@ pub fn FilesView(
         items
             .get()
             .into_iter()
-            .filter(|e| e.file.preview_kind.is_some() && e.file.downloadable)
-            .map(|e| PreviewTarget::new(e.file).with_page(e.page))
+            .filter_map(|e| Some(PreviewTarget::new(e.file?).with_page(e.page)))
+            .filter(|target| target.file.preview_kind.is_some() && target.file.downloadable)
             .collect::<Vec<_>>()
     });
 
@@ -413,6 +417,7 @@ pub fn FilesView(
                     loading_more=loading_more
                     error=error
                     next_cursor=next_cursor
+                    narrow_search=narrow_search
                     has_any_filter=has_any_filter
                     on_clear_all=clear_all_filters
                     on_navigate=on_navigate

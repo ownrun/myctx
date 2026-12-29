@@ -11,7 +11,7 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::search::{
-    ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, TagSummary,
+    ArchivedFilter, ContentDocumentSummary, ContentOverviewResponse, RecordsQuery, TagSummary,
 };
 use myctx_types::{
     DocumentSortOrder, OriginFilter, PluginPrefix, RecordKind, RecordPrefix, RecordUuid, SpaceName,
@@ -20,8 +20,7 @@ use myctx_types::{
 
 use self::bulk::{BulkActionBar, BulkSelectState};
 use self::model::{
-    INLINE_DEBOUNCE, append_unique_documents, default_sort_for_view, resolve_effective_sort,
-    toggle_tag_list,
+    INLINE_DEBOUNCE, default_sort_for_view, resolve_effective_sort, toggle_tag_list,
 };
 use self::table::DocumentTable;
 use self::toolbar::{
@@ -31,11 +30,12 @@ use self::toolbar::{
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::AppOverlayState;
 use crate::components::ResolvedShellTopbar;
+use crate::pages::records::append_new;
 use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute};
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
 use crate::ui::{
-    AliveGuard, EmptyState, FlashError, GenCounter, LoadingBox, MascotScene, SensitiveSearchNote,
-    TimerSlot, has_blocking_dialog, is_typing_target,
+    AliveGuard, EmptyState, FlashError, GenCounter, LoadingBox, MascotScene, NARROW_SEARCH_HINT,
+    SensitiveSearchNote, TimerSlot, has_blocking_dialog, is_typing_target,
 };
 
 #[component]
@@ -86,7 +86,8 @@ pub fn DocumentsView(
     let (loading, set_loading) = signal(true);
     let (loading_more, set_loading_more) = signal(false);
     let (error, set_error) = signal(Option::<String>::None);
-    let (next_offset, set_next_offset) = signal(Option::<i64>::None);
+    let (next_cursor, set_next_cursor) = signal(Option::<String>::None);
+    let (narrow_search, set_narrow_search) = signal(false);
     let (expired_count, set_expired_count) = signal(0usize);
     let (expiring_soon_30_count, set_expiring_soon_30_count) = signal(0usize);
     let (filter_input, set_filter_input) = signal(query.get_untracked().unwrap_or_default());
@@ -171,7 +172,8 @@ pub fn DocumentsView(
     let clear_replacement_results = move || {
         set_items.set(Vec::new());
         set_related_tags.set(Vec::new());
-        set_next_offset.set(None);
+        set_next_cursor.set(None);
+        set_narrow_search.set(false);
         bulk.clear_for_replacement();
         set_loading_more.set(false);
     };
@@ -180,7 +182,7 @@ pub fn DocumentsView(
         abort_inflight();
     });
 
-    let fetch_page = move |offset: Option<i64>, append: bool| {
+    let fetch_page = move |cursor: Option<String>, append: bool| {
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -228,35 +230,25 @@ pub fn DocumentsView(
             inflight_abort.set_value(controller);
         }
 
-        let (single_tag, multi_tags) = match active_tags.len() {
-            0 => (None, None),
-            1 => (active_tags.into_iter().next(), None),
-            _ => (None, Some(active_tags.join(","))),
-        };
-
         let has_q = q.as_deref().is_some_and(|s| !s.trim().is_empty());
-        let req = DocumentsQuery {
-            q,
+        let req = RecordsQuery {
+            query: q,
+            // A search also finds files.
+            kind: (!has_q).then_some(RecordKind::Document),
             space: sp,
             prefix: prefix_val,
-            tag: single_tag,
-            tags: multi_tags,
+            tags: (!active_tags.is_empty()).then(|| active_tags.join("\n")),
             origin: origin_val,
             plugin_prefix: src_val,
-            expiring_days: (exp && !has_q).then_some(90),
-            include_archived: arch.then_some(true),
+            expiring_within_days: (exp && !has_q).then_some(90),
+            archived: arch.then_some(ArchivedFilter::Include),
             sort: Some(sort_val),
-            offset,
-            ..DocumentsQuery::default()
+            cursor,
+            ..RecordsQuery::default()
         };
 
         spawn_local(async move {
-            let call = if has_q {
-                client.search(&req)
-            } else {
-                client.documents(&req)
-            };
-            let res = call.signal_opt(signal.as_ref()).await;
+            let res = client.records(&req).signal_opt(signal.as_ref()).await;
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
@@ -264,19 +256,20 @@ pub fn DocumentsView(
                 Ok(page) => {
                     last_failed.set_value(false);
                     let _ = set_error.try_set(None);
-                    let _ = set_next_offset.try_set(page.next_offset);
+                    let _ = set_next_cursor.try_set(page.next_cursor);
+                    let _ = set_narrow_search.try_set(page.narrow_search);
                     let _ = set_related_tags.try_set(page.related_tags);
                     if is_unfiltered_browse {
-                        let recent = page.documents.iter().take(5).cloned().collect();
+                        let recent = page.records.iter().take(5).cloned().collect();
                         let _ = on_recent_loaded.try_run(recent);
                     }
                     if append {
                         let _ = set_items.try_update(|all| {
-                            append_unique_documents(all, page.documents);
+                            append_new(all, page.records);
                         });
                     } else {
                         let _ = set_result_gen.try_update(|n| *n = n.saturating_add(1));
-                        let _ = set_items.try_set(page.documents);
+                        let _ = set_items.try_set(page.records);
                     }
                 }
                 Err(err) => {
@@ -311,10 +304,11 @@ pub fn DocumentsView(
             PreviewFetchState::Ready(page) => {
                 last_failed.set_value(false);
                 set_error.set(None);
-                set_next_offset.set(page.next_offset);
+                set_next_cursor.set(page.next_cursor);
+                set_narrow_search.set(page.narrow_search);
                 set_related_tags.set(page.related_tags);
                 set_result_gen.update(|n| *n = n.saturating_add(1));
-                set_items.set(page.documents);
+                set_items.set(page.records);
                 set_loading.set(false);
                 active_handoff.set_value(None);
             }
@@ -512,15 +506,16 @@ pub fn DocumentsView(
         let Some((req_gen, gen_arc)) = expiry_gen.next_token() else {
             return;
         };
-        let req = DocumentsQuery {
+        let req = RecordsQuery {
+            kind: Some(RecordKind::Document),
             space: sp,
-            expiring_days: Some(30),
+            expiring_within_days: Some(30),
             sort: Some(DocumentSortOrder::Expiring),
             limit: Some(20),
-            ..DocumentsQuery::default()
+            ..RecordsQuery::default()
         };
         spawn_local(async move {
-            let res = client.documents(&req).await;
+            let res = client.records(&req).await;
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
@@ -528,7 +523,7 @@ pub fn DocumentsView(
                 Ok(page) => {
                     let mut exp_past = 0usize;
                     let mut exp_30 = 0usize;
-                    page.documents.iter().for_each(|d| {
+                    page.records.iter().for_each(|d| {
                         if d.archived_at.is_some() {
                             return;
                         }
@@ -808,8 +803,9 @@ pub fn DocumentsView(
 
                         {move || {
                             let shown = items.get().len();
-                            let has_next = next_offset.get().is_some();
-                            let has_more = has_next
+                            let narrow = narrow_search.get();
+                            let has_more = narrow
+                                || next_cursor.get().is_some()
                                 || total_expected.get().is_some_and(|total| total > shown as i64);
                             has_more.then(|| {
                                 let count_label = match total_expected.get() {
@@ -821,12 +817,13 @@ pub fn DocumentsView(
                                 view! {
                                     <div class="collection-footer">
                                         <span class="hint tabular">{count_label}</span>
-                                        {next_offset.get().map(|offset| view! {
+                                        {narrow.then(|| view! { <span class="hint">{NARROW_SEARCH_HINT}</span> })}
+                                        {next_cursor.get().map(|cursor| view! {
                                             <button
                                                 type="button"
                                                 class="btn"
                                                 disabled=move || loading_more.get()
-                                                on:click=move |_| fetch_page(Some(offset), true)
+                                                on:click=move |_| fetch_page(Some(cursor.clone()), true)
                                             >
                                                 {move || if loading_more.get() { "Loading..." } else { "Load more" }}
                                             </button>

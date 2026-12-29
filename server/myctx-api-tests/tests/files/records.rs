@@ -286,9 +286,13 @@ pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
         assert_eq!(shown["version"], 1, "{shown}");
     }
     let found = env
-        .tool_ok(&jwt, "search_files", json!({"query": "flat"}))
+        .tool_ok(&jwt, "search_records", json!({"query": "flat"}))
         .await?;
-    assert_eq!(found["files"].as_array().map(Vec::len), Some(3), "{found}");
+    assert_eq!(
+        found["records"].as_array().map(Vec::len),
+        Some(3),
+        "{found}"
+    );
 
     // Everybody who finds a sensitive record could read its aliases. And a new version has no details of its own.
     let id = json_str(&console, "file_id")?;
@@ -459,14 +463,14 @@ pub async fn versions_of_a_file(env: &TestServer) -> Result<()> {
     // Its owner finds it among the archived files, and nobody else learns of it.
     for (web, filter, listed) in [
         (&alice, "", false),
-        (&alice, "archived=1", true),
-        (&alice, "archived=1&q=lease", true),
-        (&alice, "archived=1&sensitive=1", false),
-        (&alice, "archived=1&sensitive=0", true),
-        (&kid, "archived=1", false),
+        (&alice, "archived=only", true),
+        (&alice, "archived=include&query=lease", true),
+        (&alice, "archived=only&sensitive=1", false),
+        (&alice, "archived=only&sensitive=0", true),
+        (&kid, "archived=only", false),
     ] {
         let files = web
-            .get_json(&format!("/api/content/files?{filter}"))
+            .get_json(&format!("/api/content/records?{filter}"))
             .await?;
         assert_eq!(files.to_string().contains(id), listed, "{filter}");
     }

@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::search::{DocumentsQuery, FilesQuery};
-use myctx_types::{DocumentSortOrder, RecordKind, RecordUuid};
+use myctx_console_api::search::RecordsQuery;
+use myctx_types::{RecordKind, RecordUuid};
 
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::ui::{
@@ -144,46 +144,15 @@ async fn candidates(
     kind: RecordKind,
     words: String,
 ) -> Result<Vec<PickedRecord>, ApiClientError> {
-    let query = DocumentsQuery {
+    let query = RecordsQuery {
+        query: (!words.is_empty()).then_some(words),
         kind: Some(kind),
         limit: Some(RESULTS),
-        ..DocumentsQuery::default()
+        ..RecordsQuery::default()
     };
-    let page = match (words.is_empty(), kind) {
-        (false, _) => {
-            api.search(&DocumentsQuery {
-                q: Some(words),
-                ..query
-            })
-            .await?
-        }
-        (true, RecordKind::Document) => {
-            let sort = Some(DocumentSortOrder::Updated);
-            api.documents(&DocumentsQuery {
-                kind: None,
-                sort,
-                ..query
-            })
-            .await?
-        }
-        (true, RecordKind::File) => {
-            let newest = FilesQuery {
-                limit: Some(RESULTS),
-                ..FilesQuery::default()
-            };
-            let files = api.files(&newest).await?.files.into_iter();
-            return Ok(files
-                .map(|entry| PickedRecord {
-                    id: entry.file.id,
-                    place: format_place(&entry.space, &entry.prefix),
-                    title: entry.file.filename,
-                    sensitive: entry.file.sensitive,
-                })
-                .collect());
-        }
-    };
+    let page = api.records(&query).await?;
     Ok(page
-        .documents
+        .records
         .into_iter()
         .map(|record| PickedRecord {
             id: record.id,

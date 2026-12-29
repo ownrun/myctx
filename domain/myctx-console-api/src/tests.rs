@@ -17,7 +17,7 @@ use crate::access::{
 use crate::auth::{ConsoleFlashError, LinkIdentityPayload, MeResponse, UploadCapabilitiesView};
 use crate::plugins::{EmailImportStatusWire, ImapTlsModeWire, PluginPayload, SyncModeWire};
 use crate::records::{CreateDocumentLinkRequest, UpdateContentDocumentRequest};
-use crate::search::DocumentsQuery;
+use crate::search::RecordsQuery;
 use crate::transfers::{FileStorageKind, MultipartInitRequest, UploadFileQuery, UploadedFileView};
 use crate::{ApiErrorBody, ApiErrorEnvelope, DeletedResponse, OkResponse, endpoints};
 
@@ -487,7 +487,6 @@ fn enum_string_and_serde_representations_stay_in_lockstep() -> Result<(), Box<dy
     use serde::de::DeserializeOwned;
 
     use crate::plugins::{ImportEmailStatusWire, PluginKindWire};
-    use crate::search::ListingMode;
 
     fn assert_lockstep_variants<T>(variants: &[T]) -> Result<(), Box<dyn std::error::Error>>
     where
@@ -539,9 +538,8 @@ fn enum_string_and_serde_representations_stay_in_lockstep() -> Result<(), Box<dy
     assert_lockstep_variants(ApprovalTime::VARIANTS)?;
     assert_lockstep_variants(RecordLevel::VARIANTS)?;
     assert_lockstep_variants(myctx_types::RecordKind::VARIANTS)?;
-    assert_lockstep_variants(ListingMode::VARIANTS)?;
+    assert_lockstep_variants(myctx_types::ArchivedFilter::VARIANTS)?;
     assert_eq!(ApprovalTime::TenMinutes.as_str(), "ten_minutes");
-    assert_eq!(ListingMode::Expiring.as_str(), "expiring");
     Ok(())
 }
 
@@ -1311,8 +1309,8 @@ fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
 #[test]
 fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     use myctx_types::{
-        AuditReason, AuthScope, DocumentSortOrder, FileKind, ImapFolder, OidcProviderId,
-        OriginFilter, PluginName, PluginPrefix, Tag,
+        ArchivedFilter, AuditReason, AuthScope, DocumentSortOrder, FileKind, ImapFolder,
+        OidcProviderId, OriginFilter, PluginName, PluginPrefix, Tag,
     };
 
     use crate::access::AgentTokenView;
@@ -1320,7 +1318,7 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     use crate::auth::{LoginQuery, WebSessionView};
     use crate::plugins::{EmailFeedPluginStatusView, ItemImportPayload, ItemSearchPayload};
     use crate::records::{DocumentDetailQuery, VersionDetailQuery};
-    use crate::search::{DocumentsQuery, FilesQuery, OverviewQuery};
+    use crate::search::{OverviewQuery, RecordsQuery};
     use crate::transfers::FileDownloadQuery;
 
     // Only a mailbox has a folder.
@@ -1487,15 +1485,17 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     );
 
     // Query structs roundtrip both typed JSON and stringified query values.
-    let docs_q: DocumentsQuery = serde_json::from_value(serde_json::json!({
+    let docs_q: RecordsQuery = serde_json::from_value(serde_json::json!({
         "space": " Family ",
         "origin": " EMAIL ",
         "plugin_prefix": "019A2B3C4D5E",
-        "expiring_days": "30",
-        "include_archived": "1",
+        "expiring_within_days": "30",
+        "archived": " Only ",
+        "file_type": " PDF ",
+        "attached": "0",
         "sort": " TITLE ",
-        "limit": 25,
-        "offset": "10"
+        "limit": "25",
+        "cursor": "abc,10"
     }))?;
     assert_eq!(docs_q.space, Some(SpaceName::try_new("family")?));
     assert_eq!(docs_q.origin, Some(OriginFilter::Email));
@@ -1503,34 +1503,31 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
         docs_q.plugin_prefix,
         Some(PluginPrefix::try_new("019a2b3c4d5e")?)
     );
-    assert_eq!(docs_q.expiring_days, Some(30));
-    assert_eq!(docs_q.include_archived, Some(true));
+    assert_eq!(docs_q.expiring_within_days, Some(30));
+    assert_eq!(docs_q.archived, Some(ArchivedFilter::Only));
+    assert_eq!(docs_q.file_type, Some(FileKind::Pdf));
+    assert_eq!(docs_q.attached, Some(false));
     assert_eq!(docs_q.sort, Some(DocumentSortOrder::Title));
     assert_eq!(docs_q.limit, Some(25));
-    assert_eq!(docs_q.offset, Some(10));
-    let docs_q_roundtrip: DocumentsQuery = serde_json::from_value(serde_json::to_value(&docs_q)?)?;
+    assert_eq!(docs_q.cursor.as_deref(), Some("abc,10"));
+    let docs_q_roundtrip: RecordsQuery = serde_json::from_value(serde_json::to_value(&docs_q)?)?;
     assert_eq!(docs_q_roundtrip, docs_q);
 
-    let docs_blank: DocumentsQuery = serde_json::from_value(serde_json::json!({
+    let docs_blank: RecordsQuery = serde_json::from_value(serde_json::json!({
         "space": "",
         "origin": " ",
         "plugin_prefix": "",
-        "expiring_days": "",
-        "include_archived": "",
+        "expiring_within_days": "",
+        "archived": "",
+        "file_type": "",
         "sort": "  ",
         "limit": "",
-        "offset": ""
+        "cursor": ""
     }))?;
-    assert_eq!(docs_blank, DocumentsQuery::default());
-
-    let files_q: FilesQuery = serde_json::from_value(serde_json::json!({
-        "kind": " PDF ",
-        "space": "home",
-        "limit": "15"
-    }))?;
-    assert_eq!(files_q.kind, Some(FileKind::Pdf));
-    assert_eq!(files_q.space, Some(SpaceName::try_new("home")?));
-    assert_eq!(files_q.limit, Some(15));
+    assert_eq!(docs_blank, RecordsQuery::default());
+    // A blank name would give all records.
+    let nobody = serde_json::json!({ "shared_with": "" });
+    assert!(serde_json::from_value::<RecordsQuery>(nobody).is_err());
 
     let overview_q: OverviewQuery = serde_json::from_value(serde_json::json!({
         "space": ""
@@ -1645,20 +1642,20 @@ fn addresses_encode_the_values_in_the_path_and_query() -> TestResult {
         "/api/auth/identities/a%2Fb%20c%3Fd%23e%252F%2B%7Bid%7D%C3%A9-._~"
     );
 
-    let query = DocumentsQuery {
-        q: Some("a&b=c d+é".to_string()),
+    let query = RecordsQuery {
+        query: Some("a&b=c d+é".to_string()),
         prefix: Some(RecordPrefix::try_new("house/boiler")?),
-        tag: Some(String::new()),
-        include_archived: Some(false),
-        ..DocumentsQuery::default()
+        tags: Some(String::new()),
+        attached: Some(false),
+        ..RecordsQuery::default()
     };
     assert_eq!(
-        endpoints::SEARCH_RECORDS.url(&(), &query),
-        "/api/content/search?q=a%26b%3Dc+d%2B%C3%A9&prefix=house%2Fboiler&include_archived=0"
+        endpoints::LIST_RECORDS.url(&(), &query),
+        "/api/content/records?query=a%26b%3Dc+d%2B%C3%A9&prefix=house%2Fboiler&attached=0"
     );
     assert_eq!(
-        endpoints::SEARCH_RECORDS.url(&(), &DocumentsQuery::default()),
-        "/api/content/search"
+        endpoints::LIST_RECORDS.url(&(), &RecordsQuery::default()),
+        "/api/content/records"
     );
     Ok(())
 }

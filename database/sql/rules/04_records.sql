@@ -648,12 +648,10 @@ BEGIN
     CASE WHEN r.ends_on IS DISTINCT FROM old.ends_on THEN 'ends_on' END, CASE WHEN r.prefix <> old.prefix THEN 'prefix' END
   ], NULL);
 
-  -- Aliases come from the title and text, so they go with them. Nobody can see that they changed.
-  UPDATE context.record_texts SET body = v.body, sealed = v.sealed, search_aliases = CASE
-    WHEN r.sensitive THEN '{}'
-    WHEN changed && '{title,body}' THEN coalesce(p_aliases, '{}')
-    ELSE coalesce(p_aliases, search_aliases) END
-  WHERE record_id = old.id AND (changed && '{title,body}' OR search_aliases IS DISTINCT FROM p_aliases AND p_aliases IS NOT NULL);
+  -- The aliases stay until somebody saves others. Nobody can see that they changed.
+  UPDATE context.record_texts SET body = v.body, sealed = v.sealed,
+    search_aliases = CASE WHEN r.sensitive THEN '{}' ELSE coalesce(p_aliases, search_aliases) END
+  WHERE record_id = old.id AND (new_text OR search_aliases <> p_aliases);
   IF cardinality(changed) = 0 THEN
     RETURN r.revision;
   ELSIF changed = '{prefix}' THEN

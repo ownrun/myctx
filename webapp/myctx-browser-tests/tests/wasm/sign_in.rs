@@ -5,8 +5,8 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use myctx_browser_tests::fixtures::{
-    api_error, auth_provider_view, auth_providers_response, empty_documents_response,
-    empty_overview, signed_in_me, signed_out_me,
+    api_error, auth_provider_view, auth_providers_response, empty_overview, empty_records_response,
+    signed_in_me, signed_out_me,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::auth::ConsoleFlashError;
@@ -124,11 +124,8 @@ async fn mount_signed_in_empty_console_apis(page: &Page) -> Result<()> {
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json(
-        "**/api/content/{documents,search}*",
-        empty_documents_response(),
-    )
-    .await?;
+    page.route_json("**/api/content/records?*", empty_records_response())
+        .await?;
     Ok(())
 }
 

@@ -45,14 +45,20 @@ const MODES: &[(&str, &[Case])] = &[
     (
         "off",
         &[
-            (Console, "documents?q=repo+review", 30, "fts"),
+            (
+                Console,
+                "records?kind=document&query=repo+review",
+                30,
+                "fts",
+            ),
             (Mcp, "repo review", 10, "fts"),
             (Selected, "repo review", 6, "fts"),
-            (Console, "files?q=log", 15, ""),
-            (Console, "files?q=safe", 30, ""),
-            (Console, "documents", 30, ""),
+            (Console, "records?kind=file&query=log", 15, "page"),
+            (Console, "records?kind=file&query=safe", 30, "title+fts"),
+            (Console, "records?kind=document", 30, ""),
+            (Console, "records", 30, ""),
             (Console, "records/FIRST/relations", 12, ""),
-            (Console, "files?q=moonquartz", 1, ""),
+            (Console, "records?kind=file&query=moonquartz", 1, "page"),
             (Console, "overview", 7, ""),
             (Shared, "moonquartz", 1, "page"),
             (Mcp, "xylophonicvoid", 0, ""),
@@ -69,7 +75,12 @@ const MODES: &[(&str, &[Case])] = &[
     (
         "hybrid",
         &[
-            (Console, "documents?q=repo+review", 30, "fts"),
+            (
+                Console,
+                "records?kind=document&query=repo+review",
+                30,
+                "fts",
+            ),
             (Mcp, "repo review", 10, "fts"),
         ],
     ),
@@ -257,7 +268,7 @@ async fn measure(env: &TestServer, mode: &str, case: &Case, samples: u32) -> Res
     };
     for _ in 0..3 {
         let page = request().await?;
-        let docs = ["records", "documents", "files", "related", "tags"]
+        let docs = ["records", "related", "tags"]
             .iter()
             .find_map(|list| page[list].as_array())
             .map_or(&[][..], Vec::as_slice);

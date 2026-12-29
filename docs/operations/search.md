@@ -24,7 +24,7 @@ If `SELECT context.search_norm('滤芯');` returns empty, the database locale (e
 Agents pass `search_aliases` to `save_record` ([workflow](../using.md#find-a-source), [research](../research/search-quality.md)). Aliases are unstemmed, so any language works.
 
 - Never include passwords or private chat context; every reader can search aliases. A [sensitive](../sharing.md#sensitive) document has none, and loses them when it is marked.
-- A list replaces aliases; `[]` clears. Omitting keeps them on metadata-only edits and drops them on title or body changes.
+- A list replaces aliases; `[]` clears. Omitting keeps them, also when the title or text changes, so an old word can still find the record.
 - Sending only ID, `expected_revision`, `reason`, and `search_aliases` leaves revision and timestamp unchanged.
 
 <a name="index-pdf-text-and-scans"></a>

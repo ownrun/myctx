@@ -44,7 +44,7 @@ ANALYZE queries;
 SET LOCAL ROLE myctx_user;
 SET LOCAL myctx.scopes='context:read';
 SET LOCAL myctx.keyword_search='on';
-SET LOCAL myctx.embedding_search='{"tags":[],"archived":false}';
+SET LOCAL myctx.embedding_search='{"tags":[],"archived":"exclude"}';
 SET LOCAL hnsw.ef_search=100;
 CREATE TEMP VIEW exhaustive AS
 SELECT q.q,r.* FROM queries q CROSS JOIN LATERAL (

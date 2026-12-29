@@ -3,6 +3,9 @@ use myctx_console_api::search::ContentOverviewResponse;
 
 use crate::ui::mascot::{FolderMascot, MascotScene};
 
+/// Under a search that ended at its limit.
+pub const NARROW_SEARCH_HINT: &str = "There may be more. Add a word or a filter to find them.";
+
 /// Under a search, so that nobody thinks a sensitive note is gone. Only for people who can find a sensitive record.
 #[component]
 pub fn SensitiveSearchNote(overview: Signal<Option<ContentOverviewResponse>>) -> impl IntoView {

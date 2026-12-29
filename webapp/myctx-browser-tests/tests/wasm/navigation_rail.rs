@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
     auth_info_response, auth_provider_view, auth_providers_response, circle_summary,
-    document_detail, empty_documents_response, empty_overview, empty_relations_response,
+    document_detail, empty_overview, empty_records_response, empty_relations_response,
     open_question, question_view, signed_in_me, space_summary, tag_summary, utc_ts,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
@@ -42,11 +42,8 @@ async fn shortcuts_modal_sidebar_collapse_document_reader_shortcuts_and_mobile_n
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json(
-        "**/api/content/{documents,search}*",
-        empty_documents_response(),
-    )
-    .await?;
+    page.route_json("**/api/content/records?*", empty_records_response())
+        .await?;
     page.route_json(
         format!("**/api/content/records/{doc_id}*"),
         document_detail(
@@ -178,11 +175,8 @@ async fn theme_preserves_myctx_console_theme_tracks_os_prefers_color_scheme_in_s
         .await?;
     page.route_json("**/api/auth/providers", demo_auth_providers()?)
         .await?;
-    page.route_json(
-        "**/api/content/{documents,search}*",
-        empty_documents_response(),
-    )
-    .await?;
+    page.route_json("**/api/content/records?*", empty_records_response())
+        .await?;
 
     // 1. Existing myctx_console_theme="dark" preference is respected and dark .btn-primary has high contrast.
     page.add_init_script(
@@ -305,11 +299,8 @@ async fn rail_expands_space_tags_switches_to_settings_rail_with_back_return_and_
         })())
     })
     .await?;
-    page.route_json(
-        "**/api/content/{documents,search}*",
-        empty_documents_response(),
-    )
-    .await?;
+    page.route_json("**/api/content/records?*", empty_records_response())
+        .await?;
 
     let records = [doc_id, RecordUuid::now_v7(), RecordUuid::now_v7()];
     let question = question_view(question_id, records)?;

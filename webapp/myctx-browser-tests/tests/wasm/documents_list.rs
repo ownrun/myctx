@@ -6,12 +6,11 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error, changed, document_summary, empty_documents_response, empty_files_response,
-    empty_overview, signed_in_me, signed_in_me_builder, tag_summary,
+    api_error, changed, document_summary, empty_overview, empty_records_response, signed_in_me,
+    signed_in_me_builder, tag_summary,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::records::ChangeRecordsRequest;
-use myctx_console_api::search::ListingMode;
 use myctx_types::RecordUuid;
 use serde_json::json;
 use tokio::sync::Mutex;
@@ -27,9 +26,7 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<()>>,
 {
-    let wait_resp = page.watch_response(|url, _| {
-        matches!(url.path(), "/api/content/documents" | "/api/content/search")
-    });
+    let wait_resp = page.watch_response(|url, _| url.path() == "/api/content/records");
     action().await?;
     drop(wait_resp.await?);
     let recorded = std::mem::take(&mut *requests.lock().await);
@@ -51,42 +48,31 @@ async fn setup_owned_and_readonly_documents(
     page.route_json("**/api/content/overview*", overview)
         .await?;
 
-    page.route(
-        "**/api/content/{documents,search}*",
-        move |req| async move {
-            let sort = req
-                .query_param("sort")
-                .as_deref()
-                .and_then(myctx_console_api::search::DocumentSortOrder::parse_case_insensitive)
-                .unwrap_or(myctx_console_api::search::DocumentSortOrder::Updated);
+    page.route("**/api/content/records?*", move |_| async move {
+        let Ok(mut owned) = document_summary(owned_id, "alice", "Owned Policy") else {
+            return RouteAction::Abort;
+        };
+        owned.snippet = "Coverage overview text".to_string();
+        owned.tags = vec!["home".to_string(), "insurance".to_string()];
+        owned.ends_on = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 31, 0, 0, 0));
+        owned.days_left = Some(11);
+        owned.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
+        owned.my_access = myctx_types::AclRole::Owner;
 
-            let Ok(mut owned) = document_summary(owned_id, "alice", "Owned Policy") else {
-                return RouteAction::Abort;
-            };
-            owned.snippet = "Coverage overview text".to_string();
-            owned.tags = vec!["home".to_string(), "insurance".to_string()];
-            owned.ends_on = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 31, 0, 0, 0));
-            owned.days_left = Some(11);
-            owned.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
-            owned.my_access = myctx_types::AclRole::Owner;
+        let Ok(mut read_only) = document_summary(read_only_id, "family", "Shared Read-Only Note")
+        else {
+            return RouteAction::Abort;
+        };
+        read_only.snippet = "Read only notes".to_string();
+        read_only.tags = vec!["home".to_string()];
+        read_only.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 19, 10, 0, 0);
+        read_only.my_access = myctx_types::AclRole::Read;
 
-            let Ok(mut read_only) =
-                document_summary(read_only_id, "family", "Shared Read-Only Note")
-            else {
-                return RouteAction::Abort;
-            };
-            read_only.snippet = "Read only notes".to_string();
-            read_only.tags = vec!["home".to_string()];
-            read_only.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 19, 10, 0, 0);
-            read_only.my_access = myctx_types::AclRole::Read;
-
-            let mut resp = empty_documents_response();
-            resp.sort = sort;
-            resp.documents = vec![owned, read_only];
-            resp.related_tags = vec![tag_summary("home", 2), tag_summary("insurance", 1)];
-            RouteAction::json(resp)
-        },
-    )
+        let mut resp = empty_records_response();
+        resp.records = vec![owned, read_only];
+        resp.related_tags = vec![tag_summary("home", 2), tag_summary("insurance", 1)];
+        RouteAction::json(resp)
+    })
     .await
 }
 
@@ -104,13 +90,13 @@ async fn text_searches_request_relevance_and_browsing_keeps_the_updated_sort() -
         .await?;
 
     let requests_route = Arc::clone(&requests);
-    page.route("**/api/content/{documents,search}*", move |req| {
+    page.route("**/api/content/records?*", move |req| {
         let requests_route = Arc::clone(&requests_route);
         async move {
-            let q = req.query_param("q");
+            let q = req.query_param("query");
             let sort = req.query_param("sort");
             let has_q = q.as_deref().is_some_and(|s| !s.is_empty());
-            requests_route.lock().await.push((q, sort.clone()));
+            requests_route.lock().await.push((q, sort));
 
             let Ok(mut doc) = document_summary(doc_id, "alice", "Repo Review Notes") else {
                 return RouteAction::Abort;
@@ -122,17 +108,9 @@ async fn text_searches_request_relevance_and_browsing_keeps_the_updated_sort() -
                 doc.match_type = Some("keyword".to_string());
             }
 
-            let mut resp = empty_documents_response();
-            resp.mode = if has_q {
-                ListingMode::Search
-            } else {
-                ListingMode::Browse
-            };
-            resp.sort = sort
-                .as_deref()
-                .and_then(myctx_console_api::search::DocumentSortOrder::parse_case_insensitive)
-                .unwrap_or(myctx_console_api::search::DocumentSortOrder::Updated);
-            resp.documents = vec![doc];
+            let mut resp = empty_records_response();
+            resp.records = vec![doc];
+            resp.narrow_search = has_q;
             RouteAction::json(resp)
         }
     })
@@ -155,6 +133,7 @@ async fn text_searches_request_relevance_and_browsing_keeps_the_updated_sort() -
         (Some("repo review"), Some("relevance")),
     )
     .await?;
+    page.get_by_text("There may be more.").wait_for().await?;
 
     check_documents_request(
         &page,
@@ -200,12 +179,12 @@ async fn inline_keyword_filter_responds_to_slash_shortcut_ignores_whitespace_and
     let fail_next = Arc::new(AtomicBool::new(true));
     let queries_route = Arc::clone(&queries);
 
-    page.route("**/api/content/{documents,search}*", move |req| {
+    page.route("**/api/content/records?*", move |req| {
         let queries_route = Arc::clone(&queries_route);
         let fail_next_route = Arc::clone(&fail_next);
         async move {
-            let Some(q) = req.query_param("q").filter(|s| !s.is_empty()) else {
-                return RouteAction::json(empty_documents_response());
+            let Some(q) = req.query_param("query").filter(|s| !s.is_empty()) else {
+                return RouteAction::json(empty_records_response());
             };
             queries_route.lock().await.push(q);
             if fail_next_route.swap(false, Ordering::AcqRel) {
@@ -220,10 +199,8 @@ async fn inline_keyword_filter_responds_to_slash_shortcut_ignores_whitespace_and
             doc.score = Some(1.0);
             doc.match_type = Some("keyword".to_string());
 
-            let mut resp = empty_documents_response();
-            resp.mode = ListingMode::Search;
-            resp.sort = myctx_console_api::search::DocumentSortOrder::Relevance;
-            resp.documents = vec![doc];
+            let mut resp = empty_records_response();
+            resp.records = vec![doc];
             RouteAction::json(resp)
         }
     })
@@ -301,10 +278,10 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
 
     let doc_queries: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
     let doc_queries_route = Arc::clone(&doc_queries);
-    page.route("**/api/content/{documents,search}*", move |req| {
+    page.route("**/api/content/records?*", move |req| {
         let doc_queries_route = Arc::clone(&doc_queries_route);
         async move {
-            let q = req.query_param("q");
+            let q = req.query_param("query");
             doc_queries_route.lock().await.push(q.clone());
             if q.as_deref() == Some("failme") {
                 return RouteAction::json_status(503, api_error("Search backend down"));
@@ -316,11 +293,10 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
             doc.snippet = "Row body".to_string();
             doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
-            let mut resp = empty_documents_response();
-            resp.documents = vec![doc];
+            let mut resp = empty_records_response();
+            resp.records = vec![doc];
             resp.related_tags = vec![tag_summary("oldtopic", 1)];
-            resp.has_more = true;
-            resp.next_offset = Some(20);
+            resp.next_cursor = Some("20".to_string());
             RouteAction::json(resp)
         }
     })
@@ -386,15 +362,15 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
 
     let doc_calls = Arc::new(Mutex::new(Vec::<(Option<String>, Option<String>)>::new()));
     let doc_calls_route = Arc::clone(&doc_calls);
-    page.route("**/api/content/{documents,search}*", move |req| {
+    page.route("**/api/content/records?*", move |req| {
         let doc_calls_route = Arc::clone(&doc_calls_route);
         async move {
-            let q = req.query_param("q");
+            let q = req.query_param("query");
             let origin = req.query_param("origin");
             let has_q = q.as_deref().is_some_and(|s| !s.is_empty());
             doc_calls_route.lock().await.push((q, origin));
 
-            let mut resp = empty_documents_response();
+            let mut resp = empty_records_response();
             if has_q {
                 let Ok(mut doc) = document_summary(doc_id, "alice", "Global Email Hit") else {
                     return RouteAction::Abort;
@@ -405,9 +381,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
                 doc.score = Some(0.95);
                 doc.match_type = Some("keyword".to_string());
 
-                resp.mode = ListingMode::Search;
-                resp.sort = myctx_console_api::search::DocumentSortOrder::Relevance;
-                resp.documents = vec![doc];
+                resp.records = vec![doc];
             }
             RouteAction::json(resp)
         }
@@ -427,7 +401,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
     .click()
     .await?;
     let origin_resp = page.watch_response(|url, _| {
-        url.path() == "/api/content/documents"
+        url.path() == "/api/content/records"
             && url.query_pairs().any(|(k, v)| k == "origin" && v == "note")
     });
     page.get_by_role("menuitem", Some(NameMatch::contains("Notes & docs")))
@@ -621,11 +595,8 @@ async fn documents_capability_empty_state_reflects_plugins_enabled() -> Result<(
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json(
-        "**/api/content/{documents,search}*",
-        empty_documents_response(),
-    )
-    .await?;
+    page.route_json("**/api/content/records?*", empty_records_response())
+        .await?;
 
     page.goto(&env.url("/")).await?;
     page.get_by_text(NameMatch::exact("Connect an MCP client."))
@@ -660,12 +631,7 @@ async fn a_search_says_that_it_leaves_out_sensitive_texts() -> Result<()> {
         overview.has_sensitive = has_sensitive;
         page.route_json("**/api/content/overview*", overview)
             .await?;
-        page.route_json(
-            "**/api/content/{documents,search}*",
-            empty_documents_response(),
-        )
-        .await?;
-        page.route_json("**/api/content/files*", empty_files_response())
+        page.route_json("**/api/content/records?*", empty_records_response())
             .await?;
         page.goto(&env.url(path)).await?;
         anyhow::Ok(page)

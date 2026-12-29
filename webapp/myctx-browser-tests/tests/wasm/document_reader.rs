@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     ALICE_USER_UUID, api_error, api_error_with_code, body_page, changed, content_file_view,
-    document_detail, empty_circles_response, empty_documents_response, empty_overview,
+    document_detail, empty_circles_response, empty_overview, empty_records_response,
     empty_relations_response, owner_member, signed_in_me, version_conflict,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
@@ -827,7 +827,7 @@ async fn reader_filters_by_the_plugin_of_a_synced_email() -> Result<()> {
     let doc = travel_dossier_doc(doc_id, file_id, members.clone())?;
     let doc_path = format!("/api/content/records/{doc_id}");
     let doc_list_requests_route = Arc::clone(&doc_list_requests);
-    page.route("**/api/content/{documents,records}*", move |req| {
+    page.route("**/api/content/records*", move |req| {
         let doc = doc.clone();
         let doc_path = doc_path.clone();
         let doc_list_requests_route = Arc::clone(&doc_list_requests_route);
@@ -838,12 +838,12 @@ async fn reader_filters_by_the_plugin_of_a_synced_email() -> Result<()> {
             if parsed.path() == doc_path {
                 return RouteAction::json(doc);
             }
-            if parsed.path() == "/api/content/documents" {
+            if parsed.path() == "/api/content/records" {
                 doc_list_requests_route
                     .lock()
                     .await
                     .push(req.query_param("plugin_prefix"));
-                return RouteAction::json(empty_documents_response());
+                return RouteAction::json(empty_records_response());
             }
             RouteAction::Continue
         }
@@ -861,7 +861,7 @@ async fn reader_filters_by_the_plugin_of_a_synced_email() -> Result<()> {
     page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
 
     // Clicking Synced email provenance navigates with normalized lowercase hex plugin_prefix.
-    let wait_filtered_docs = page.watch_response(|url, _| url.path() == "/api/content/documents");
+    let wait_filtered_docs = page.watch_response(|url, _| url.path() == "/api/content/records");
     page.get_by_role("button", Some(NameMatch::regex("Synced email")))
         .click()
         .await?;

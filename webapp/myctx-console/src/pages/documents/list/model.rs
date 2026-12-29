@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use myctx_console_api::Timestamp;
@@ -46,14 +46,6 @@ impl DocTableEntry {
             },
         }
     }
-}
-
-pub(super) fn append_unique_documents(
-    all: &mut Vec<ContentDocumentSummary>,
-    next: Vec<ContentDocumentSummary>,
-) {
-    let mut existing: HashSet<RecordUuid> = all.iter().map(|d| d.id).collect();
-    all.extend(next.into_iter().filter(|d| existing.insert(d.id)));
 }
 
 pub(super) fn build_doc_table_entries_with(

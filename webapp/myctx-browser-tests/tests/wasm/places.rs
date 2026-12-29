@@ -5,15 +5,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     DEFAULT_TIMESTAMP, api_error_with_code, circle_member_view, circle_summary, circle_view,
-    content_file_view, document_summary, empty_circles_response, empty_documents_response,
-    empty_files_response, empty_overview, file_list_entry, future_expiry, signed_in_me,
-    space_summary, trash_entry, trash_response,
+    content_file_view, document_summary, empty_circles_response, empty_overview,
+    empty_records_response, file_list_entry, future_expiry, signed_in_me, space_summary,
+    trash_entry, trash_response,
 };
 use myctx_browser_tests::{NameMatch, Page, PageGuard, RouteAction, WasmTestEnv};
 use myctx_console_api::OkResponse;
 use myctx_console_api::records::OverdueTrashView;
 use myctx_console_api::search::{
-    ContentDocumentSummary, PrefixSummary, PrefixesResponse, SharedRecordsResponse,
+    ContentDocumentSummary, PrefixSummary, PrefixesResponse, RecordsResponse,
 };
 use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
 use serde_json::json;
@@ -71,8 +71,8 @@ async fn sign_in(page: &Page) -> Result<()> {
         },
     )
     .await?;
-    let mut documents = empty_documents_response();
-    documents.documents = vec![
+    let mut documents = empty_records_response();
+    documents.records = vec![
         summary(
             "alice",
             "Travel/2026/Rome",
@@ -82,17 +82,18 @@ async fn sign_in(page: &Page) -> Result<()> {
         summary("alice", "Travel/2025", "Packing list", RecordKind::Document)?,
         summary("mom", "Recipes", "Soup", RecordKind::Document)?,
     ];
-    page.route_json("**/api/content/{documents,search}*", documents)
+    page.route_json("**/api/content/records?*", documents)
         .await?;
-    let mut files = empty_files_response();
+    let mut files = empty_records_response();
     let mut ticket = file_list_entry(
         content_file_view(RecordUuid::now_v7(), "ticket.pdf", "application/pdf"),
         "alice",
         Vec::new(),
     )?;
     ticket.prefix = RecordPrefix::try_new("Travel/2026/Rome")?;
-    files.files = vec![ticket];
-    page.route_json("**/api/content/files*", files).await
+    files.records = vec![ticket];
+    page.route_json("**/api/content/records?*kind=file*", files)
+        .await
 }
 
 async fn open(path: &str) -> Result<(Arc<WasmTestEnv>, PageGuard)> {
@@ -126,7 +127,7 @@ async fn the_tree_of_prefixes_leads_through_a_space() -> Result<()> {
 
     // The server gets the prefix, and what is below it opens.
     let request = page.watch_request(|url, _| {
-        url.path().ends_with("/api/content/documents")
+        url.path().ends_with("/api/content/records")
             && url.query().is_some_and(|q| q.contains("prefix=Travel"))
     });
     travel.click().await?;
@@ -494,16 +495,17 @@ async fn shared_with_me_loads_more_and_a_circle_leads_to_what_a_person_can_see()
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     sign_in(&page).await?;
-    let first = SharedRecordsResponse {
+    let first = RecordsResponse {
         records: vec![
             summary("mom", "Recipes", "Soup", RecordKind::Document)?,
             summary("mom", "", "recipe.pdf", RecordKind::File)?,
         ],
-        next_offset: Some(2),
+        next_cursor: Some("2".to_string()),
+        ..RecordsResponse::default()
     };
-    let second = SharedRecordsResponse {
+    let second = RecordsResponse {
         records: vec![summary("dad", "", "Garden plan", RecordKind::Document)?],
-        next_offset: None,
+        ..RecordsResponse::default()
     };
     let mut mine = summary(
         "alice",
@@ -512,17 +514,19 @@ async fn shared_with_me_loads_more_and_a_circle_leads_to_what_a_person_can_see()
         RecordKind::Document,
     )?;
     mine.sensitive = true;
-    let with_bob = SharedRecordsResponse {
+    let with_bob = RecordsResponse {
         records: vec![mine, summary("family", "", "Pets", RecordKind::Document)?],
-        next_offset: None,
+        ..RecordsResponse::default()
     };
-    page.route("**/api/content/records*", move |req| {
-        let answer = match (req.query_param("with"), req.query_param("offset")) {
-            (Some(_), _) => with_bob.clone(),
-            (None, Some(_)) => second.clone(),
-            (None, None) => first.clone(),
+    page.route("**/api/content/records?*shared_with=*", move |req| {
+        let cursor = req.query_param("cursor");
+        let answer = match (req.query_param("shared_with").as_deref(), cursor.as_deref()) {
+            (Some("alice"), None) => RouteAction::json(&first),
+            (Some("alice"), Some("2")) => RouteAction::json(&second),
+            (Some("bob"), None) => RouteAction::json(&with_bob),
+            _ => RouteAction::Abort,
         };
-        async move { RouteAction::json(answer) }
+        async move { answer }
     })
     .await?;
     let mut circles = empty_circles_response()?;
@@ -555,6 +559,12 @@ async fn shared_with_me_loads_more_and_a_circle_leads_to_what_a_person_can_see()
             .await?,
         0
     );
+
+    // The own name is no other person.
+    page.goto(&env.url("/?tab=shared&with=alice")).await?;
+    page.get_by_role("heading", Some(NameMatch::exact("Shared with me")))
+        .wait_for()
+        .await?;
 
     page.goto(&env.url("/?tab=circles&circle=family")).await?;
     let bob = page.get_by_role("link", Some(NameMatch::exact("What bob can see")));
