@@ -61,7 +61,8 @@ A transaction takes only the locks it needs, and skips the rest:
   one of them, deleting a document in the moment its upload link is used, removing one for good while the person allows a
   request about it, asking for a record while it is moved together with another one, going back to an earlier version
   of a file while somebody uploads the same contents to it, giving up access in the moment an owner takes it
-  away, and changing records of a circle when, while the change waits, somebody else puts one of them into the circle or
+  away, leaving a circle in the moment an owner removes the person, asking for a record while the person leaves its circle
+  and somebody else takes away their access to it, and changing records of a circle when, while the change waits, somebody else puts one of them into the circle or
   lets the person write to it.
 
 ### 2.2 Slow work
