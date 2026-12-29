@@ -1390,6 +1390,40 @@ async fn an_assistant_never_gets_more_with_one_level() -> Result<()> {
     .await
 }
 
+#[tokio::test]
+async fn the_older_server_gets_no_request_for_plugins() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect(&db.owner_url).await?;
+        sqlx::raw_sql(
+            "INSERT INTO context.users (username) VALUES ('alice');
+             INSERT INTO context.agents (user_id, agent_id, default_name)
+               SELECT id, repeat('a', 64), 'Laptop' FROM context.users;
+             INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records)
+               SELECT user_id, agent_id, 0, jsonb_build_object('do', 'set_assistant_access', 'assistant', agent_id, 'limits', l::jsonb), '{}'
+               FROM context.agents, (VALUES ('{\"level\":\"read\"}'), ('{\"level\":\"edit\",\"use_plugins\":true}'), ('{\"use_plugins\":false}')) v (l)",
+        )
+        .execute(&owner)
+        .await?;
+        let before = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20270109000001),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &before).await?;
+        let left: Vec<String> =
+            sqlx::query_scalar("SELECT action ->> 'limits' FROM context.action_requests")
+                .fetch_all(&owner)
+                .await?;
+        assert_eq!(left, [r#"{"level": "read"}"#]);
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
 // The new server cannot read these requests. What the person denied stays denied.
 #[tokio::test]
 async fn requests_of_the_old_rules_end() -> Result<()> {

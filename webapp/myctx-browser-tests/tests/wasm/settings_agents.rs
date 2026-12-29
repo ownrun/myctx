@@ -52,6 +52,7 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
         revision: 3,
         selected: false,
         level: RecordLevel::Edit,
+        use_plugins: false,
         records: Vec::new(),
         circles: Vec::new(),
         tokens: vec![AgentTokenView {
@@ -229,6 +230,7 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
                         revision: if count >= 2 { 2 } else { 1 },
                         selected: false,
                         level: RecordLevel::Edit,
+                        use_plugins: false,
                         records: Vec::new(),
                         circles: Vec::new(),
                         tokens: vec![AgentTokenView {
@@ -245,6 +247,7 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
                         revision: 1,
                         selected: false,
                         level: RecordLevel::Edit,
+                        use_plugins: false,
                         records: Vec::new(),
                         circles: Vec::new(),
                         tokens: Vec::new(),
@@ -427,6 +430,7 @@ async fn settings_agents_tab_saves_optimistic_revision_and_discards_edit_page_on
             level: RecordLevel::Edit,
             records: Some(vec![RecordUuid::parse(DOC_IN_CIRCLE)?]),
             circles: Some(vec![routes.family_circle]),
+            use_plugins: None,
         })
     );
 
@@ -507,14 +511,13 @@ async fn settings_agents_tab_clears_browse_loading_on_disconnected_switch_and_di
 }
 
 #[tokio::test]
-async fn settings_agents_tab_shows_what_the_sign_in_leaves_of_a_level_and_plugins() -> Result<()> {
+async fn settings_agents_tab_shows_what_the_sign_in_leaves_of_a_level() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let agent_1 = AgentId::try_new(AGENT_1)?;
     let expiry = future_expiry(3_600);
 
-    let me = signed_in_me_builder().with_plugins_enabled(true).build()?;
-    page.route_json("**/api/me", me).await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
@@ -529,6 +532,7 @@ async fn settings_agents_tab_shows_what_the_sign_in_leaves_of_a_level_and_plugin
             revision: 1,
             selected: false,
             level: RecordLevel::Edit,
+            use_plugins: false,
             records: Vec::new(),
             circles: Vec::new(),
             tokens: vec![AgentTokenView {
@@ -537,7 +541,6 @@ async fn settings_agents_tab_shows_what_the_sign_in_leaves_of_a_level_and_plugin
                     myctx_types::AuthScope::ContextRead,
                     myctx_types::AuthScope::ContextWrite,
                     myctx_types::AuthScope::VaultRead,
-                    myctx_types::AuthScope::SourcesRead,
                 ],
             }],
         }],
@@ -565,7 +568,7 @@ async fn settings_agents_tab_shows_what_the_sign_in_leaves_of_a_level_and_plugin
         .await?;
     let levels = page.locator(".agent-levels");
     levels
-        .get_by_text(NameMatch::contains("Plugins"))
+        .get_by_text(NameMatch::contains("Its sign-in"))
         .wait_for()
         .await?;
     let text = levels.inner_text().await?;

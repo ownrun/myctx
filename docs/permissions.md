@@ -575,11 +575,9 @@ An assistant acts for one person and never gets more than that person has. Three
 | `sharing:write` | Sharing, circle management, moving | Row rule |
 | `vault:read` | Finding and reading files | Row rule |
 | `vault:write` | Uploading, replacing, attaching and archiving files | Row rule and function |
-| `sources:read` | The person's own mail and Paperless plugins | Server and row rules |
-| `sources:write` | Importing from plugins and managing them | Server and row rules |
 | `console:full` | Everything the person can do | Row rule. Only the console and some [background work](#work-without-a-request) get it. An assistant never counts as the console, whatever its token says |
 
-A token with a write scope but not its read scope is refused. So is any token that carries `console:full`, by the server and again by a function. A token without any myctx scope gets the configured `default_scopes`, which are empty unless the operator sets them. `scopes_supported` only tells clients what to ask for: it does not limit what a token can carry.
+A token with a write scope but not its read scope is refused. So is any token that carries `console:full`, by the server and again by a function. A token without any myctx scope gets the configured `default_scopes`, which are empty unless the operator sets them. The old scopes `sources:read` and `sources:write` give no rights, because [**Use plugins**](#use-plugins) decides about mail and Paperless. A token with only these is refused and does not get `default_scopes`. `scopes_supported` only tells clients what to ask for: it does not limit what a token can carry.
 
 <a name="levels"></a>
 
@@ -609,16 +607,28 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | **Limit new assistants** on | An assistant that connects for the first time starts with an empty selection. Known assistants keep their limits | Function |
 | Level **Find** or **Read** | See [above](#levels). It asks before it reads or edits more. It cannot create, share, move, archive or mark records, or change circles | Row rule and function |
 | **Only selected documents, files and circles** | Finds only those. Loses `sharing:write` | Row rule and function |
-| | Loses `sources:read` and `sources:write` | Function works out the scopes. Row rules apply them |
+| | Cannot use plugins. A selection turns **Use plugins** off, and it stays off afterwards | Function and a check of the table |
 | | Cannot create documents or circles. It can add a file only to a document in its selection. The new file joins the selection | Row rule and function |
 | Changing the level, limits or the name | Only the person, in the console. An assistant can [ask for](#requests) a new level and limits of its own, not for a name | Grant, row rule and function |
 | Forgetting an assistant | Only the person, and only if it has no limits, open questions, denials, approvals or valid tokens left. An empty selection does not count while **Limit new assistants** is on | Function |
 
 - The files of a selected document are not selected with it. The console reminds you to select them too.
 - Within its selection, a limited assistant can still read, edit, link, archive, restore and make sensitive with the person's role. That is the person's strongest role, also when it comes from a circle that is not selected.
-- The level does not stop an assistant from reading mail and Paperless plugins. A selection does.
+- The level does not stop an assistant from reading mail and Paperless. That is only up to [**Use plugins**](#use-plugins).
 - The level and limits also apply to download tokens and upload links it has already created. They do not apply to a [link for a person](#file-links), which uses that person's own access.
 - Leaving a circle removes the circle from the selection for good. A selected record stays selected and becomes visible again if the person regains access.
+
+<a name="use-plugins"></a>
+
+**Use plugins** lets an assistant search and read everything in the person's mailboxes and Paperless servers, also in those that they connect later. It can import from them only as far as its level and sign-in allow.
+
+| Rule | Enforced by |
+| --- | --- |
+| It is off at first for each assistant. Only the person turns it on, in the console or with one click when the assistant asks. | Function |
+| It is always off with a selection and for an app that cannot be identified. | Function and a check of the table |
+| While it is off, the tools for plugins answer `PLUGINS_OFF`, or `WRITE_ACCESS_DENIED` where it is always off. Turning it off counts from the next call on. | Server and row rules |
+| It covers only mail and Paperless. Assistants cannot use another kind of plugin until it gets a permission of its own. | Row rule |
+| It does not change what the sync does for the person. Every assistant that can read documents can read what the sync saved. | - |
 
 <a name="63-what-each-tool-needs"></a>
 
@@ -628,7 +638,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 
 | Tool | Scopes |
 | --- | --- |
-| `orient` | `context:read` or `vault:read`. Without `context:read` it returns only the level of the assistant and the addresses of the pages, and does not say whether there is a selection. The plugin list needs `context:read` and `sources:read` |
+| `orient` | `context:read` or `vault:read`. Without `context:read` it returns only the level of the assistant and the addresses of the pages, and does not say whether there is a selection. The list of plugins also needs **Use plugins** |
 | `search_records`, `get_record` | `context:read` |
 | `search_files`, `get_file` | `vault:read`. With only `context:read` it finds files but does not open them. The filters by document need `context:read` |
 | `create_approval_link` | `context:read` or `vault:read`, and for each record what reading or editing it needs. Otherwise it names the missing scopes and asks nothing |
@@ -641,11 +651,11 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `manage_circle`: leave | `sharing:write` |
 | `manage_circle`: everything else | `sharing:write`, `context:write` and `vault:write` |
 | `manage_record_access` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file. With several records, for each one, and one refusal changes none |
-| `manage_assistant` | `context:read` or `vault:read`. It is only about the assistant itself, and the person allows the new limits. An app that cannot be identified gets a link to the page |
+| `manage_assistant` | `context:read` or `vault:read`. It is only about the assistant itself, and the person allows the new limits. An app that cannot be identified gets a link to the page, but cannot get **Use plugins**. To ask for that, it needs `context:read` |
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
-| `search_plugin_items`, `get_plugin_item` | `sources:read` |
-| `import_plugin_items` | `sources:write` + `context:write`. Attachments that it may not add are left out and named |
-| `manage_plugin` | `sources:write`. To sync or turn on automatic sync, also `context:write`, and `vault:write` if the plugin saves attachments, and the level Edit |
+| `search_plugin_items`, `get_plugin_item` | `context:read` and [**Use plugins**](#use-plugins) |
+| `import_plugin_items` | `context:write` and **Use plugins**. Attachments that it may not add are left out and named |
+| `manage_plugin` | `context:write` and **Use plugins**. To sync or turn on automatic sync, also the level Edit, and `vault:write` if the plugin saves attachments |
 
 Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the plugin tools are hidden only when the server has them turned off. An assistant that you limit to a selection of records and circles has no right to share or to use plugins, and is told so.
 
@@ -693,7 +703,7 @@ An upload in several parts belongs to one person. For each part, only the server
 
 ### 7.2 Mail and Paperless plugins
 
-A plugin belongs to one person and cannot be shared. Row rules let only that person find, change or delete it, and an assistant only with `sources:read` or `sources:write`. The same rules cover the position in each mailbox and the dismissed messages. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it.
+A plugin belongs to one person and cannot be shared. Row rules let only that person find, change or delete it, and an assistant only with [**Use plugins**](#use-plugins). The same rules cover the position in each mailbox and the dismissed messages. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it.
 
 An import that you or an assistant start uses the caller's own scopes, levels and limits, so the rules for records apply. It can save to any space where the person can write. New replies are added to a saved mail thread only if everyone who can read it can also read the chosen space. Only the server checks that.
 

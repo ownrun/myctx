@@ -343,7 +343,7 @@ CREATE FUNCTION context.remember_import(
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   -- An assistant may add more than it may edit later.
-  IF NOT context.has_scope('sources:write') OR NOT EXISTS (
+  IF NOT context.may_use_plugins() OR NOT EXISTS (
     SELECT FROM context.records r WHERE r.id = p_id AND r.kind = 'document'
       AND (context.may_edit(r.id) OR r.created_at = now() AND r.created_by = context.acting_person())
   ) OR EXISTS (

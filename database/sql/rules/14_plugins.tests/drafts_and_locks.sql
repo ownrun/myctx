@@ -24,12 +24,18 @@ BEGIN
 
     RESET ROLE;
     PERFORM set_config('myctx.user_id',a::text,true);
+    INSERT INTO context.agents (user_id,agent_id,default_name) VALUES (a,repeat('a',64),'Helper');
     INSERT INTO ingest.plugins(owner_user_id,name,kind,config,login)
         VALUES (a,'Mail','imap','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id,updated_at INTO src,revision;
     SET LOCAL myctx.actor='email-sync';
-    SET LOCAL myctx.scopes='sources:read,sources:write';
+    SET LOCAL myctx.scopes='context:read,context:write';
     SET LOCAL ROLE myctx_user;
     ASSERT context.lock_sync_plugin(src,revision,'INBOX',NULL);
+    -- The sync works for the person, also if an assistant started it.
+    PERFORM set_config('myctx.agent_id',repeat('a',64),true);
+    ASSERT context.has_scope('context:write'), 'the rights of the assistant';
+    ASSERT NOT context.lock_sync_plugin(src,revision,'INBOX',NULL), 'an assistant asks for the place of a sync';
+    SET LOCAL myctx.agent_id='';
     RESET ROLE;
     INSERT INTO ingest.sync_places(plugin_id,part,place) VALUES(src,'INBOX','{"last": 12}');
     ASSERT NOT context.lock_sync_plugin(src,revision,'INBOX',NULL);

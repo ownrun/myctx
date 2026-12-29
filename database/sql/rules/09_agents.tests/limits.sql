@@ -38,6 +38,8 @@ DECLARE
   aid text;
   question uuid;
   detail text;
+  item record;
+  revision bigint;
 BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.reason', 'exercise agent limits', true);
@@ -194,6 +196,40 @@ BEGIN
   PERFORM pg_temp.same('limit new ones', context.limit_new_agents(true)::text, 'true');
   PERFORM pg_temp.assistant(uid, 'newcomer');
   PERFORM pg_temp.same('a new assistant', pg_temp.sees(), NULL);
+
+  -- "Use plugins" starts off. It does not go with a selection, and only the person turns it on.
+  PERFORM pg_temp.console(uid);
+  PERFORM context.limit_new_agents(false);
+  PERFORM pg_temp.assistant(uid, 'reader');
+  aid := current_setting('myctx.agent_id');
+  FOR item IN SELECT * FROM (VALUES
+      ('at first', NULL::boolean, NULL::boolean, true, 'f'), ('with a selection', true, true, false, 'f'), ('on', false, true, true, 't'),
+      ('without a new value', false, NULL, true, 't'), ('off', false, false, true, 'f'), ('on again', false, true, true, 't'),
+      ('then a selection', true, NULL, true, 'f'), ('no selection any more', false, NULL, true, 'f')
+    ) x (what, limited, plugins, saved, now) LOOP
+    PERFORM pg_temp.console(uid);
+    IF item.limited IS NOT NULL THEN
+      SELECT access_revision INTO revision FROM context.agents WHERE agent_id = aid;
+      PERFORM pg_temp.same(item.what || ': saved',
+        context.set_agent_access(aid, revision, item.limited, 'read', NULL, NULL, item.plugins)::text, item.saved::text);
+    END IF;
+    PERFORM pg_temp.assistant(uid, 'reader');
+    PERFORM pg_temp.same(item.what, context.may_use_plugins()::text, CASE item.now WHEN 't' THEN 'true' ELSE 'false' END);
+  END LOOP;
+  PERFORM pg_temp.same('an assistant turns it on itself',
+    context.set_agent_access(aid, revision + 1, false, 'read', NULL, NULL, true)::text, 'false');
+  -- Apps that cannot be identified share one entry. Their other settings still work.
+  PERFORM pg_temp.assistant(uid, 'external-as');
+  aid := current_setting('myctx.agent_id');
+  PERFORM pg_temp.console(uid);
+  PERFORM pg_temp.same('on for unidentified apps', context.set_agent_access(aid, 0, false, 'read', NULL, NULL, true)::text, 'false');
+  PERFORM pg_temp.same('off for unidentified apps', context.set_agent_access(aid, 0, false, 'read', NULL, NULL, false)::text, 'true');
+  -- The person, the sync, and a caller without a scope for documents.
+  PERFORM pg_temp.same('the person', context.may_use_plugins()::text, 'true');
+  PERFORM set_config('myctx.scopes', 'context:read,context:write,vault:read,vault:write', true), set_config('myctx.caller', 'background', true);
+  PERFORM pg_temp.same('the sync', context.may_use_plugins()::text, 'true');
+  PERFORM set_config('myctx.scopes', 'vault:read', true);
+  PERFORM pg_temp.same('a scope for files', context.may_use_plugins()::text, 'false');
 END;
 $$;
 ROLLBACK;

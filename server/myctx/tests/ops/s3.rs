@@ -219,7 +219,7 @@ client_id = "myctx-console"
 
 [auth.external_as]
 provider = "rauthy"
-scopes_supported = ["context:read", "context:write", "sharing:write", "vault:read", "vault:write", "sources:read", "sources:write"]
+scopes_supported = ["context:read", "context:write", "sharing:write", "vault:read", "vault:write"]
 required_scopes = ["context:read"]
 
 [files]

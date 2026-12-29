@@ -46,6 +46,7 @@ pub fn agent_view(row: agents::AgentDirectoryEntry) -> AgentView {
         revision: row.revision,
         selected: row.selected,
         level: row.level,
+        use_plugins: row.use_plugins,
         records: row.records,
         circles: row.circles,
         tokens: row

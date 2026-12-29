@@ -38,12 +38,6 @@ pub enum AuthScope {
     #[serde(rename = "vault:write")]
     #[strum(serialize = "vault:write")]
     VaultWrite,
-    #[serde(rename = "sources:read")]
-    #[strum(serialize = "sources:read")]
-    SourcesRead,
-    #[serde(rename = "sources:write")]
-    #[strum(serialize = "sources:write")]
-    SourcesWrite,
     /// Internal-only scope minted exclusively for authenticated Web Console BFF sessions.
     /// NEVER accepted from external OAuth 2.1 JWTs or TOML `external_as` scope lists.
     #[serde(rename = "console:full")]
@@ -73,6 +67,12 @@ impl AuthScope {
             "openid" | "profile" | "email" | "groups" | "offline_access"
         )
     }
+
+    /// The names of scopes that once opened mail and Paperless. They give no rights, but a sign-in provider or an app can
+    /// still use them.
+    pub fn is_old_plugin_scope(raw: &str) -> bool {
+        matches!(raw.trim(), "sources:read" | "sources:write")
+    }
 }
 
 /// Validation failure when constructing an `EffectiveScopes` set.
@@ -89,8 +89,7 @@ pub enum InvalidScopeCombination {
 
 /// Validated, canonical set of active scopes enforcing the write-requires-read lattice
 /// (`context:write -> context:read`, `sharing:write -> context:read`,
-/// `vault:write -> vault:read`, `sources:write -> sources:read`, with `context:*` and
-/// `vault:*` remaining strictly independent).
+/// `vault:write -> vault:read`, with `context:*` and `vault:*` remaining strictly independent).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EffectiveScopes {
     grants: BTreeSet<AuthScope>,
@@ -154,8 +153,8 @@ impl EffectiveScopes {
 
     /// Parse a whitespace-delimited external OAuth 2.1 `scope` string.
     /// Rejects `"console:full"` and bare write-only scope combinations; ignores standard OIDC
-    /// protocol scopes (`openid`, `profile`, `email`, `groups`, `offline_access`) and unknown
-    /// non-internal vendor scopes.
+    /// protocol scopes (`openid`, `profile`, `email`, `groups`, `offline_access`), the old scopes for plugins and
+    /// unknown non-internal vendor scopes.
     pub fn from_external_scope_str(scope_str: &str) -> Result<Self, InvalidScopeCombination> {
         let set = scope_str
             .split_ascii_whitespace()
@@ -180,7 +179,6 @@ impl EffectiveScopes {
             (AuthScope::ContextWrite, AuthScope::ContextRead),
             (AuthScope::SharingWrite, AuthScope::ContextRead),
             (AuthScope::VaultWrite, AuthScope::VaultRead),
-            (AuthScope::SourcesWrite, AuthScope::SourcesRead),
         ]
         .into_iter()
         .find(|(write_scope, read_scope)| set.contains(write_scope) && !set.contains(read_scope));

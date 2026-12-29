@@ -1114,6 +1114,29 @@ async fn external_as_default_scopes_stock_idp_and_no_escalation() -> anyhow::Res
     let narrow_body = String::from_utf8(to_bytes(resp.into_body(), 1024).await?.to_vec())?;
     assert_eq!(narrow_body, "context:read");
 
+    // One that asked only for mail and Paperless, by the names of old scopes, is refused and gets no default_scopes.
+    let tok_old = sign_jwt(
+        Algorithm::EdDSA,
+        "rauthy-ed-def",
+        Some("at+jwt"),
+        &ed_enc,
+        &serde_json::json!({
+            "iss": public_issuer, "sub": "sub-alice", "aud": "http://localhost:8090/mcp",
+            "exp": now + 300, "iat": now, "scope": "openid email groups sources:read sources:write",
+            "groups": ["family"]
+        }),
+    )?;
+    let resp = protected
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mcp")
+                .header(header::AUTHORIZATION, format!("Bearer {tok_old}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
     // 3. Wrong group is still denied even when default_scopes is set.
     let tok_wrong_grp = sign_jwt(
         Algorithm::EdDSA,

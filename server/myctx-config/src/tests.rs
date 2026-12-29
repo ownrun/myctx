@@ -2275,8 +2275,8 @@ allowed_groups = ["family"]
 
 [auth.external_as]
 provider = "rauthy"
-scopes_supported = ["openid", "email", "groups"]
-required_scopes = ["openid", "email", "groups"]
+scopes_supported = ["openid", "email", "groups", "sources:read", "sources:write"]
+required_scopes = ["openid", "email", "groups", "sources:read"]
 default_scopes = [
   "context:read",
   "context:write",
@@ -2290,11 +2290,11 @@ default_scopes = [
     let cfg = Config::from_toml_and_secrets(valid_toml, minimal_secrets())?;
     assert_eq!(
         cfg.auth.external_as.scopes_supported,
-        vec!["openid", "email", "groups"]
+        vec!["openid", "email", "groups", "sources:read", "sources:write"]
     );
     assert_eq!(
         cfg.auth.external_as.required_scopes,
-        vec!["openid", "email", "groups"]
+        vec!["openid", "email", "groups", "sources:read"]
     );
     assert!(
         cfg.auth
@@ -2308,12 +2308,8 @@ default_scopes = [
             .default_scopes
             .has(AuthScope::VaultWrite)
     );
-    assert!(
-        cfg.auth
-            .external_as
-            .default_scopes
-            .has(AuthScope::SourcesWrite)
-    );
+    // The old scopes for plugins are only names.
+    assert_eq!(cfg.auth.external_as.default_scopes.to_strings().len(), 5);
     assert!(!cfg.auth.external_as.default_scopes.is_console_full());
 
     // Reject console:full, OIDC protocol scopes, unknown scopes, and write-without-read.
@@ -2324,7 +2320,6 @@ default_scopes = [
         r#"default_scopes = ["context:write"]"#,
         r#"default_scopes = ["vault:write"]"#,
         r#"default_scopes = ["sharing:write"]"#,
-        r#"default_scopes = ["sources:write"]"#,
     ]
     .into_iter()
     .for_each(|bad| {

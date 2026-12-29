@@ -206,11 +206,12 @@ pub async fn orient(
         recent_documents,
         expiring_soon,
         expiring_has_more: found.expiring_has_more,
+        use_plugins: deps.plugins.is_some().then_some(found.use_plugins),
         plugins: None,
         console_pages: console_pages(deps),
     };
 
-    if auth.caller.scopes().has(AuthScope::SourcesRead) && deps.plugins.is_some() {
+    if output.use_plugins == Some(true) {
         let records = list_user_plugins(&deps.connections, &auth.caller).await?;
         let plugin_ids: Vec<PluginUuid> = records.iter().map(|s| s.id).collect();
         let mut stats_by_plugin = if plugin_ids.is_empty() {

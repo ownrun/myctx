@@ -45,7 +45,7 @@ INSERT INTO open VALUES
   ('context.my_circle_access_any(text)'), ('context.my_circle_member_exists(text)'), ('context.my_circles()'),
   ('context.circle_has_sensitive(text)'), ('context.may_link(uuid,uuid,text)'), ('context.may_open_circles()'),
   ('context.files_to_share(uuid,uuid,text)'),
-  ('context.my_is_enabled()'),
+  ('context.my_is_enabled()'), ('context.may_use_plugins()'),
   ('context.agent_level()'),
   ('context.my_level(text)'),
   ('context.my_record_access(uuid)'),
@@ -190,7 +190,7 @@ BEGIN
     ('context.forget_agent(text)', 'SELECT context.forget_agent(repeat(''a'', 64))'),
     ('context.limit_new_agents(boolean)', 'SELECT context.limit_new_agents(true)'),
     ('context.new_agents_limited()', 'SELECT context.new_agents_limited()'),
-    ('context.set_agent_access(text,bigint,boolean,text,uuid[],text[])',
+    ('context.set_agent_access(text,bigint,boolean,text,uuid[],text[],boolean)',
       'SELECT context.set_agent_access(repeat(''a'', 64), 0, false, ''edit'', ''{}'', ''{}'')');
 
   WITH granted AS (
@@ -216,7 +216,7 @@ BEGIN
     PERFORM set_config('myctx.scopes', 'console:full', true);
     EXECUTE format('SELECT count(*) FROM %s WHERE %s', item.name, item.condition) INTO n USING ARRAY[file, secret];
     IF n = 0 THEN problems := problems || format(E'\n%s has no row to hide, add one', item.name); END IF;
-    PERFORM set_config('myctx.scopes', 'context:read,context:write,sharing:write,sources:read,sources:write', true);
+    PERFORM set_config('myctx.scopes', 'context:read,context:write,sharing:write', true);
     EXECUTE format('SELECT count(*) FROM %s WHERE %s', item.name, item.condition) INTO n USING ARRAY[file, secret];
     IF n > 0 THEN problems := problems || format(E'\na token for notes read %s', item.name); END IF;
   END LOOP;

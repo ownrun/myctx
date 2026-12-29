@@ -645,13 +645,12 @@ pub async fn plugins_ui_and_sync(
     assert_eq!(alice_sync_mcp["action"], "sync");
     assert_eq!(alice_sync_mcp["plugin_id"], plugin_id.to_string());
 
-    // Scoped MCP enforcement for sources:read / sources:write tools
+    // The sign-in still counts for an assistant with "Use plugins".
     let alice_ctx_only = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read")?;
     for (tool_name, args) in [
-        ("search_plugin_items", json!({ "query": "school" })),
         (
-            "get_plugin_item",
-            json!({ "item": mail(&plugin_id.to_string(), 1) }),
+            "import_plugin_items",
+            json!({ "items": [mail(&plugin_id.to_string(), 1)], "reason": "scope check" }),
         ),
         (
             "manage_plugin",
@@ -672,35 +671,16 @@ pub async fn plugins_ui_and_sync(
         .await?;
     assert_eq!(no_baseline_resp.status(), StatusCode::FORBIDDEN);
 
-    let alice_src_read =
-        env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read sources:read")?;
-    let src_read_search = env
+    let found = env
         .tool_ok(
-            &alice_src_read,
+            &alice_ctx_only,
             "search_plugin_items",
             json!({ "query": "school" }),
         )
         .await?;
-    assert!(src_read_search["items"].is_array());
-    env.tool_err(
-        &alice_src_read,
-        "manage_plugin",
-        json!({ "action": "sync", "plugin_id": plugin_id.to_string() }),
-        "INSUFFICIENT_SCOPE",
-    )
-    .await?;
-    env.tool_err(
-        &alice_src_read,
-        "import_plugin_items",
-        json!({ "items": [mail(&plugin_id.to_string(), 1)], "reason": "scope check" }),
-        "INSUFFICIENT_SCOPE",
-    )
-    .await?;
-    let alice_src_rw = env.mint_jwt_with_scopes(
-        "rauthy-sub-alice",
-        "context:read sources:read sources:write",
-    )?;
-    // A sync creates documents and saves attachments, so it needs those scopes too.
+    assert!(found["items"].is_array());
+    let no_files = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read context:write")?;
+    // A sync saves attachments, so it needs the scope for files too.
     let sync = json!({ "action": "sync", "plugin_id": plugin_id.to_string() });
     let update = |mut args: Value| {
         args["action"] = json!("update");
@@ -712,41 +692,23 @@ pub async fn plugins_ui_and_sync(
         update(json!({ "sync_mode": "auto" })),
         update(json!({ "enabled": true })),
     ] {
-        env.tool_err(&alice_src_rw, "manage_plugin", args, "INSUFFICIENT_SCOPE")
+        let missing = env
+            .tool_err(&no_files, "manage_plugin", args, "INSUFFICIENT_SCOPE")
             .await?;
+        assert!(missing.to_string().contains("vault:write"), "{missing}");
     }
     env.tool_ok(
-        &alice_src_rw,
+        &no_files,
         "manage_plugin",
         update(json!({ "name": "Alice Private Inbox Updated" })),
     )
     .await?;
-    let no_files = env.mint_jwt_with_scopes(
-        "rauthy-sub-alice",
-        "context:read context:write sources:read sources:write",
-    )?;
-    let missing = env
-        .tool_err(
-            &no_files,
-            "manage_plugin",
-            sync.clone(),
-            "INSUFFICIENT_SCOPE",
-        )
-        .await?;
-    assert!(missing.to_string().contains("vault:write"), "{missing}");
     let can_sync = env.mint_jwt_with_scopes(
         "rauthy-sub-alice",
-        "context:read context:write vault:read vault:write sources:read sources:write",
+        "context:read context:write vault:read vault:write",
     )?;
     let synced = env.tool_ok(&can_sync, "manage_plugin", sync).await?;
     assert_eq!(synced["action"], "sync");
-    env.tool_err(
-        &alice_src_rw,
-        "import_plugin_items",
-        json!({ "items": [mail(&plugin_id.to_string(), 1)], "reason": "scope check" }),
-        "INSUFFICIENT_SCOPE",
-    )
-    .await?;
 
     // Console Auth tab: GET /api/auth + per-session & logout-all revocation
     let extra_alice_cookie = env.web_cookie(env.alice_id, "rauthy-sub-alice").await?;

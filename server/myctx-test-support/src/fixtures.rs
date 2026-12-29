@@ -53,10 +53,8 @@ use uuid::Uuid;
 pub use crate::client::{WebClient, shown};
 use crate::mocks::{MockRauthy, mock_plugins};
 
-pub const FULL_MCP_SCOPES: &str =
-    "context:read context:write sharing:write vault:read vault:write sources:read sources:write";
-pub const NO_VAULT_MCP_SCOPES: &str =
-    "context:read context:write sharing:write sources:read sources:write";
+pub const FULL_MCP_SCOPES: &str = "context:read context:write sharing:write vault:read vault:write";
+pub const NO_VAULT_MCP_SCOPES: &str = "context:read context:write sharing:write";
 
 pub const TEST_OIDC_ISSUER: &str = "https://id.ts.example.com/auth/v1";
 
@@ -352,7 +350,7 @@ client_id = "myctx-console"
 
 [auth.external_as]
 provider = "rauthy"
-scopes_supported = ["context:read", "context:write", "sharing:write", "vault:read", "vault:write", "sources:read", "sources:write"]
+scopes_supported = ["context:read", "context:write", "sharing:write", "vault:read", "vault:write"]
 required_scopes = ["context:read"]
 
 [files]
@@ -438,6 +436,20 @@ max_initial_messages = 25
     pub fn mint_jwt_with_scopes(&self, sub: &str, scope: &str) -> Result<String> {
         let aud = format!("{}/mcp", self.base_url);
         self.rauthy.sign_access_token(&aud, sub, scope)
+    }
+
+    /// Turn on "Use plugins" for the assistants of these tokens.
+    pub async fn use_plugins(&self, tokens: &[&str]) -> Result<()> {
+        for jwt in tokens {
+            // The first call makes the assistant known.
+            self.tool_ok(jwt, "orient", json!({})).await?;
+        }
+        sqlx::query(
+            "UPDATE context.agents SET use_plugins = true WHERE client_id <> 'external-as'",
+        )
+        .execute(&self.ephemeral_admin_pool)
+        .await?;
+        Ok(())
     }
 
     // No workers running here. A committed burst leaves one pending wake-up

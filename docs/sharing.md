@@ -62,6 +62,8 @@ Open **Assistants** and choose an assistant. If it is missing, run `orient` in t
 
 A selection never gives the assistant more access than you have. If its level allows it, it can still edit, link, archive, restore and make sensitive what is selected, and add files to a selected document. Those files join the selection. Creating documents, moving, changing sharing or circles and using plugins are disabled while a selection is in effect. Copies and earlier answers stay with those who have them.
 
+**Use plugins** lets the assistant search and read everything in your mailboxes and Paperless servers, also in those that you connect later. It can import from them only as far as its level and sign-in allow. It is off until you turn it on, because mail can hold login codes and anybody can send you one. An assistant can ask you for it, and you allow it with a click. It stays off for an assistant with a selection and for unidentified apps.
+
 Turn on **Limit new assistants** to start every assistant that connects for the first time with an empty selection. It finds nothing until you select something for it. Assistants that already connected keep their access.
 
 Limits apply across devices using the same sign-in and client registration. Use **Rename** for a label you recognize. A new registration starts with its own sign-in permissions. **Unidentified apps** share one limit per sign-in, and an approval for them lasts 10 minutes at most. To make something ordinary or to change what they may do, they give you a link to the page where you do it yourself.

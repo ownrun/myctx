@@ -45,6 +45,7 @@ impl HttpError for ServiceError {
                 | ErrorCode::InsufficientScope
                 | ErrorCode::ApprovalRequired
                 | ErrorCode::PersonRequired
+                | ErrorCode::PluginsOff
                 | ErrorCode::RequestDenied
                 | ErrorCode::FreshAuthRequired
                 | ErrorCode::InviteIssuerMismatch

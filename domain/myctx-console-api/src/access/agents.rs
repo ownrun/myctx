@@ -25,6 +25,8 @@ pub struct AgentView {
     pub selected: bool,
     /// What it may do with ordinary documents and files without asking.
     pub level: RecordLevel,
+    /// Whether it can use the mailboxes and Paperless servers of the person.
+    pub use_plugins: bool,
     #[serde(default)]
     pub records: Vec<RecordUuid>,
     #[serde(default)]
@@ -79,6 +81,8 @@ pub struct AgentLimitsRequest {
     /// The new selection. Without them it stays, also what joined it since the page was loaded.
     pub records: Option<Vec<RecordUuid>>,
     pub circles: Option<Vec<CircleName>>,
+    /// Without it the switch stays. A selection turns it off.
+    pub use_plugins: Option<bool>,
 }
 
 /// Whether agents that connect for the first time start without access to any record.

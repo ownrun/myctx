@@ -22,6 +22,8 @@ pub struct AgentLimits {
     /// Missing if they stay as they are.
     pub records: Option<Vec<RecordUuid>>,
     pub circles: Option<Vec<CircleName>>,
+    /// Whether it can use the mailboxes and Paperless servers. Missing if that stays as it is.
+    pub use_plugins: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -50,6 +52,7 @@ pub struct AgentDirectoryEntry {
     pub level: RecordLevel,
     pub records: Vec<RecordUuid>,
     pub circles: Vec<CircleName>,
+    pub use_plugins: bool,
     pub tokens: Vec<AgentTokenEntry>,
 }
 
@@ -94,13 +97,14 @@ pub async fn set_access(
     let circles: Option<Vec<String>> = limits
         .circles
         .map(|circles| circles.into_iter().map(CircleName::into_inner).collect());
-    let saved: bool = sqlx::query_scalar("SELECT context.set_agent_access($1,$2,$3,$4,$5,$6)")
+    let saved: bool = sqlx::query_scalar("SELECT context.set_agent_access($1,$2,$3,$4,$5,$6,$7)")
         .bind(id.as_str())
         .bind(limits.revision)
         .bind(limits.selected)
         .bind(limits.level.as_str())
         .bind(limits.records.map(|records| to_raw_uuids(&records)))
         .bind(circles)
+        .bind(limits.use_plugins)
         .fetch_one(&mut **tx)
         .await
         .map_err(from_sqlx)?;
@@ -126,7 +130,7 @@ pub async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, ServiceErr
             "SELECT jsonb_build_object(
               'id',g.agent_id,'name',coalesce(g.custom_name,g.default_name,'Unidentified apps'),
               'client',g.client_id,'issuer',g.issuer,'seen',g.last_seen,
-              'revision',g.access_revision,'selected',g.selected_only,'level',g.level,
+              'revision',g.access_revision,'selected',g.selected_only,'level',g.level,'use_plugins',g.use_plugins,
               'tokens',ARRAY(
                 SELECT jsonb_build_object('until',s.expires_at,
                   'scopes',context.agent_scope_subset(s.scopes,g.selected_only))
@@ -246,6 +250,7 @@ mod tests {
             "revision": 3,
             "selected": true,
             "level": "find",
+            "use_plugins": false,
             "records": [doc_id],
             "circles": ["family"],
             "tokens": [{

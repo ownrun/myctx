@@ -5,6 +5,30 @@ BEGIN;
 \ir ../../helpers/blob.sql
 INSERT INTO context.users (username) VALUES ('src_owner'), ('src_other'), ('src_disabled');
 
+-- What the caller cannot do with the plugins of the owner. It changes nothing.
+CREATE FUNCTION pg_temp.refused(owner uuid, mail uuid, new_key text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE item record; n integer; missing text[] := '{}';
+BEGIN
+  FOR item IN SELECT * FROM (VALUES
+      ('added', 'INSERT INTO ingest.plugins(owner_user_id,name,kind,config,login) VALUES ($1,''More'',''imap'',''{}'',decode(''02'' || repeat(''00'', 48), ''hex''))'),
+      ('dismissed', 'INSERT INTO ingest.email_triage(owner_user_id,plugin_id,external_key) VALUES ($1,$2,$3)'),
+      ('logged', 'INSERT INTO ingest.audit_log(owner_user_id,owner_role,action,actor) VALUES ($1,''src_owner'',''plugin.created'',''test'')'),
+      ('changed', 'UPDATE ingest.plugins SET name = ''Again'''),
+      ('restored', 'DELETE FROM ingest.email_triage'),
+      ('deleted', 'DELETE FROM ingest.plugins')
+    ) x (what, call) LOOP
+    BEGIN
+      EXECUTE item.call USING owner, mail, new_key;
+      GET DIAGNOSTICS n = ROW_COUNT;
+      RAISE EXCEPTION 'undo' USING ERRCODE = 'P0003';
+    EXCEPTION
+      WHEN insufficient_privilege THEN missing := missing || item.what;
+      WHEN SQLSTATE 'P0003' THEN IF n = 0 THEN missing := missing || item.what; END IF;
+    END;
+  END LOOP;
+  RETURN nullif(array_to_string(missing, ','), '');
+END $$;
+
 DO $$
 DECLARE
   owner uuid := context.resolve_user_id('src_owner');
@@ -12,7 +36,7 @@ DECLARE
   disabled uuid := context.resolve_user_id('src_disabled');
   client jsonb := '{"client_id":"app","issuer":"https://example.test","subject":"user"}';
   mail uuid; foreign_mail uuid; hidden uuid; aid text; n bigint; tbl text; key text; other_key text; doc uuid;
-  saved text; kept uuid; scan uuid; talk text; gone uuid; menu uuid; paper text; gone_scan uuid; talk_doc uuid; mails text; imports text[]; trashed text[];
+  passwords uuid; allowed text; saved text; kept uuid; scan uuid; talk text; gone uuid; menu uuid; paper text; gone_scan uuid; talk_doc uuid; mails text; imports text[]; trashed text[];
 BEGIN
   INSERT INTO ingest.plugins(owner_user_id,name,kind,config,login)
     VALUES (disabled,'Mail','imap','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id INTO hidden;
@@ -163,58 +187,71 @@ BEGIN
   GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 2, 'an import keeps its key';
   PERFORM set_config('myctx.agent_id','',true);
 
-  -- An assistant needs the scope, and loses it when limited to selected documents.
-  PERFORM set_config('myctx.scopes','context:read',true);
-  SELECT id INTO aid FROM context.observe_agent(client,extract(epoch FROM now())::bigint+600);
+  -- An assistant needs the switch "Use plugins". Old scopes do not replace it.
   PERFORM set_config('myctx.agent_id',aid,true);
-  ASSERT NOT EXISTS (SELECT FROM ingest.plugins), 'read without sources:read';
-  ASSERT NOT EXISTS (SELECT FROM context.deleted_imports(imports)), 'told of the trash without sources:read';
-  ASSERT NOT EXISTS (SELECT FROM ingest.email_triage), 'read dismissed mail without sources:read';
-  PERFORM set_config('myctx.scopes','sources:read',true);
-  ASSERT (SELECT count(*) FROM ingest.plugins) = 1, 'sources:read';
+  FOREACH allowed IN ARRAY ARRAY['context:read,context:write,vault:read,vault:write,sharing:write','sources:read,sources:write'] LOOP
+    PERFORM set_config('myctx.scopes',allowed,true);
+    ASSERT NOT EXISTS (SELECT FROM ingest.plugins), 'read without the switch';
+    ASSERT NOT EXISTS (SELECT FROM ingest.sync_places), 'positions without the switch';
+    ASSERT NOT EXISTS (SELECT FROM ingest.email_triage), 'read dismissed mail without the switch';
+    ASSERT NOT EXISTS (SELECT FROM context.deleted_imports(imports)), 'told of the trash without the switch';
+    ASSERT NOT EXISTS (SELECT FROM context.sensitive_imports(ARRAY[saved], false)), 'told of sensitive imports without the switch';
+    ASSERT pg_temp.refused(owner,mail,left(key,-1) || '8') = 'added,dismissed,logged,changed,restored,deleted', 'changes without the switch';
+  END LOOP;
+  RESET ROLE;
+  UPDATE context.agents SET use_plugins = true WHERE agent_id = aid;
+  SET LOCAL ROLE myctx_user;
+  PERFORM set_config('myctx.scopes','vault:read,vault:write,sources:read,sources:write',true);
+  ASSERT NOT EXISTS (SELECT FROM ingest.plugins), 'read with a sign-in for files';
+  PERFORM set_config('myctx.scopes','context:read',true);
+  ASSERT (SELECT count(*) FROM ingest.plugins) = 1, 'the switch';
   -- The server hides from it what the person deleted.
   ASSERT (SELECT array_agg(k ORDER BY k) FROM context.deleted_imports(imports) k) = (SELECT array_agg(k ORDER BY k) FROM unnest(trashed) k), 'which imports are in the trash';
-  -- It reads the mailbox but finds no records, and still has to ask.
-  ASSERT NOT EXISTS (SELECT FROM context.records), 'found records without context:read';
+  -- It still has to ask before it reads a mail that is saved as a sensitive record.
   ASSERT (SELECT array_agg((record_id, deleted) ORDER BY record_id) FROM context.sensitive_imports(
       ARRAY[saved, key, left(key,-1) || 'a', left(key,-1) || 'b', left(key,-1) || 'd', talk], false))
     = ARRAY[(kept, false), (gone, true)], 'which imports are sensitive';
   ASSERT (SELECT array_agg(record_id) FROM context.sensitive_imports(ARRAY[talk], true)) = ARRAY[scan], 'which files are sensitive';
   ASSERT NOT EXISTS (SELECT FROM context.sensitive_imports(ARRAY[talk], true, talk_doc)), 'the files of the record that gets replies';
   ASSERT (SELECT array_agg(record_id) FROM context.sensitive_imports(ARRAY[saved, talk], true, talk_doc)) = ARRAY[kept], 'another record';
+  -- The assistant of somebody else, with the switch on.
   PERFORM set_config('myctx.user_id',other::text,true);
+  RESET ROLE;
+  INSERT INTO context.agents (user_id,agent_id,default_name,use_plugins) VALUES (other,repeat('b',64),'Other',true);
+  SET LOCAL ROLE myctx_user;
+  PERFORM set_config('myctx.agent_id',repeat('b',64),true);
+  ASSERT (SELECT array_agg(id) FROM ingest.plugins) = ARRAY[foreign_mail], 'the assistant of someone else';
   ASSERT NOT EXISTS (SELECT FROM context.sensitive_imports(ARRAY[saved], true)), 'told the assistant of someone else';
   ASSERT NOT EXISTS (SELECT FROM context.deleted_imports(imports)), 'told the assistant of someone else of the trash';
-  PERFORM set_config('myctx.user_id',owner::text,true);
-  UPDATE ingest.plugins SET name = 'Again';
-  GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 0, 'changed without sources:write';
-  DELETE FROM ingest.email_triage;
-  GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 0, 'restored without sources:write';
-  DELETE FROM ingest.plugins;
-  GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 0, 'deleted without sources:write';
-  ASSERT NOT EXISTS (SELECT FROM ingest.sync_places), 'positions without sources:write';
-  BEGIN
-    INSERT INTO ingest.plugins(owner_user_id,name,kind,config,login)
-      VALUES (owner,'More','imap','{}',decode('02' || repeat('00', 48), 'hex'));
-    RAISE EXCEPTION 'added a plugin without sources:write' USING ERRCODE = 'P0002';
-  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
-  BEGIN
-    INSERT INTO ingest.email_triage(owner_user_id,plugin_id,external_key) VALUES (owner,mail,left(key,-1) || '8');
-    RAISE EXCEPTION 'dismissed without sources:write' USING ERRCODE = 'P0002';
-  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
-  BEGIN
-    INSERT INTO ingest.audit_log(owner_user_id,owner_role,action,actor) VALUES (owner,'src_owner','plugin.created','test');
-    RAISE EXCEPTION 'logged without sources:write' USING ERRCODE = 'P0002';
-  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
-  PERFORM set_config('myctx.scopes','sources:read,sources:write',true);
-  UPDATE ingest.plugins SET name = 'Again';
-  GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 1, 'sources:write';
+  PERFORM set_config('myctx.user_id',owner::text,true), set_config('myctx.agent_id',aid,true);
+  ASSERT NOT EXISTS (SELECT FROM ingest.sync_places), 'positions with a sign-in for reading';
+  ASSERT pg_temp.refused(owner,mail,left(key,-1) || '8') = 'added,dismissed,logged,changed,restored,deleted', 'changes with a sign-in for reading';
+  PERFORM set_config('myctx.scopes','context:read,context:write',true);
+  ASSERT pg_temp.refused(owner,mail,left(key,-1) || '8') IS NULL, 'changes with the switch';
   ASSERT NOT context.mail_is_known(ARRAY[key]), 'an assistant asked about the trash';
 
+  -- The switch is only for mail and Paperless. A new kind stays closed to assistants, but not to the person.
   RESET ROLE;
-  UPDATE context.agents SET selected_only = true WHERE user_id = owner AND agent_id = aid;
+  ALTER DOMAIN context.plugin_kind DROP CONSTRAINT plugin_kind_check;
+  INSERT INTO ingest.plugins(owner_user_id,name,kind,config,login)
+    VALUES (owner,'Passwords','vault','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id INTO passwords;
+  INSERT INTO ingest.sync_places(plugin_id,part,place) VALUES (passwords,'all','{}');
   SET LOCAL ROLE myctx_user;
-  ASSERT NOT EXISTS (SELECT FROM ingest.plugins), 'read with a selection';
+  ASSERT NOT EXISTS (SELECT FROM ingest.plugins WHERE id = passwords), 'read a new kind';
+  ASSERT NOT EXISTS (SELECT FROM ingest.sync_places WHERE plugin_id = passwords), 'the position of a new kind';
+  UPDATE ingest.plugins SET name = 'Mine' WHERE id = passwords;
+  GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 0, 'changed a new kind';
+  DELETE FROM ingest.plugins WHERE id = passwords;
+  GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 0, 'deleted a new kind';
+  BEGIN
+    INSERT INTO ingest.plugins(owner_user_id,name,kind,config,login)
+      VALUES (owner,'More passwords','vault','{}',decode('02' || repeat('00', 48), 'hex'));
+    RAISE EXCEPTION 'added a new kind' USING ERRCODE = 'P0002';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  PERFORM set_config('myctx.agent_id','',true), set_config('myctx.scopes','console:full',true);
+  DELETE FROM ingest.plugins WHERE id = passwords;
+  GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 1, 'the person has no new kind';
+  PERFORM set_config('myctx.agent_id',aid,true), set_config('myctx.scopes','context:read,context:write',true);
 
   -- An assistant whose ID got lost is refused.
   PERFORM set_config('myctx.agent_id','',true);

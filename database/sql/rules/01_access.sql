@@ -146,7 +146,6 @@ BEGIN
      OR p_required NOT IN (
        'context:read', 'context:write', 'sharing:write',
        'vault:read', 'vault:write',
-       'sources:read', 'sources:write',
        'console:full'
      ) THEN
     RETURN FALSE;
@@ -168,14 +167,10 @@ BEGIN
       'sharing:write' = ANY(v_scopes) AND 'context:read' = ANY(v_scopes)
     WHEN 'vault:write' THEN
       'vault:write' = ANY(v_scopes) AND 'vault:read' = ANY(v_scopes)
-    WHEN 'sources:write' THEN
-      'sources:write' = ANY(v_scopes) AND 'sources:read' = ANY(v_scopes)
     WHEN 'context:read' THEN
       'context:read' = ANY(v_scopes)
     WHEN 'vault:read' THEN
       'vault:read' = ANY(v_scopes)
-    WHEN 'sources:read' THEN
-      'sources:read' = ANY(v_scopes)
     WHEN 'console:full' THEN
       FALSE
     ELSE FALSE
@@ -272,13 +267,12 @@ $$;
 GRANT EXECUTE ON FUNCTION context.whoami() TO myctx_user;
 
 -- What a limited assistant cannot do, whatever its sign-in allows. The levels are not here: an approval
--- to edit must still find the right to write.
+-- to edit must still find the right to write. The other three are old names that give nothing.
 CREATE FUNCTION context.agent_scope_subset(original text[], limited boolean) RETURNS text[]
 LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
   SELECT ARRAY(
     SELECT DISTINCT s FROM unnest(original) s
-    WHERE s <> 'secrets:read'
-      AND (NOT limited OR s NOT IN ('sharing:write','sources:read','sources:write'))
+    WHERE s NOT IN ('secrets:read','sources:read','sources:write') AND (NOT limited OR s <> 'sharing:write')
     ORDER BY 1
   )
 $$;
@@ -349,8 +343,18 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     context.agent_level()
   ) END::smallint
 $$;
+
+-- Whether the caller may use the mailboxes and Paperless servers of the person: the person and the sync of the server
+-- always, an assistant only if the person turned on "Use plugins" for it. The level does not matter.
+CREATE FUNCTION context.may_use_plugins() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT context.has_scope('context:read') AND (NOT context.is_assistant() OR EXISTS (
+    SELECT FROM context.agents g
+    WHERE g.user_id = context.acting_user_id() AND g.agent_id = current_setting('myctx.agent_id',true) AND g.use_plugins))
+$$;
 GRANT EXECUTE ON FUNCTION context.is_assistant(),
 context.is_console(),
+context.may_use_plugins(),
 context.agent_level(),
 context.my_level(text) TO myctx_user;
 

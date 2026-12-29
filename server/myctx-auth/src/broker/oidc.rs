@@ -379,6 +379,19 @@ pub async fn verify_access_token_detailed(
             });
         }
     };
+    // It asked for mail and Paperless only. `default_scopes` would give it more than that.
+    if token_effective_scopes.is_empty()
+        && token_scope
+            .split_ascii_whitespace()
+            .any(AuthScope::is_old_plugin_scope)
+    {
+        return Err(AccessTokenVerifyError::InsufficientScope {
+            required_scopes: ext.required_scopes.join(" "),
+            detail: anyhow::anyhow!(
+                "external AS access token has only the old scopes sources:read and sources:write"
+            ),
+        });
+    }
     // When configured for stock OIDC IdPs without custom MCP scopes, fall back to
     // `default_scopes` ONLY if the token carries no explicit canonical myctx scopes
     // (never escalate an explicitly restricted client token).

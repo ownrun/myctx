@@ -11,6 +11,8 @@ pub struct ManageAssistantInput {
     pub selected_only: Option<bool>,
     pub circles: Option<Vec<String>>,
     pub record_ids: Option<Vec<String>>,
+    /// Mail and Paperless. Not with a selection.
+    pub use_plugins: Option<bool>,
     /// Why, shown to the person.
     pub reason: String,
     /// Only get the result.
