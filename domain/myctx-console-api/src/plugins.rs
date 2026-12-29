@@ -7,7 +7,7 @@ use myctx_types::{
     AuditReason, BitwardenLogin, BitwardenSettings, DocumentTitle, ExternalKey, ImapFolder,
     LinkRelation, MailLogin, MailSettings, PaperlessLogin, PaperlessSettings, PluginItem,
     PluginName, PluginSettings, PluginUuid, RecordPrefix, RecordUuid, ShortDescription, SpaceName,
-    Username,
+    SyncPart, Username,
 };
 pub use myctx_types::{
     EmailImportStatus as EmailImportStatusWire, ImapTlsMode as ImapTlsModeWire,
@@ -106,7 +106,7 @@ pub struct ItemSearchPayload {
     #[serde(default)]
     pub kind: Option<PluginKindWire>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub folder: Option<ImapFolder>,
+    pub folder: Option<SyncPart>,
     #[serde(default)]
     pub query: Option<String>,
     #[serde(default)]
@@ -391,7 +391,7 @@ pub struct EmailFeedPluginStatusView {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_opt_blank_as_none"
     )]
-    pub folder: Option<ImapFolder>,
+    pub folder: Option<SyncPart>,
     pub ok: bool,
     #[serde(default)]
     pub error: Option<String>,
@@ -513,7 +513,7 @@ pub struct GetEmailOutcomeView {
     pub plugin_id: PluginUuid,
     pub plugin_name: String,
     #[serde(default)]
-    pub folder: Option<ImapFolder>,
+    pub folder: Option<SyncPart>,
     pub from: String,
     #[serde(default)]
     pub to: Option<String>,

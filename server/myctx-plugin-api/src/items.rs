@@ -1,7 +1,7 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_types::{ExternalKey, ImapFolder};
+use myctx_types::{ExternalKey, SyncPart};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,10 +27,10 @@ impl ItemRef {
     }
 }
 
-/// What to list. A plugin ignores a filter that its system does not have.
+/// What to list. The folder, the sender and the dates are only for a plugin with [`crate::Items::can_filter`].
 #[derive(Clone, Default)]
 pub struct Query {
-    pub folder: Option<ImapFolder>,
+    pub folder: Option<SyncPart>,
     pub text: Option<String>,
     pub from: Option<String>,
     pub since: Option<Date>,
@@ -46,7 +46,7 @@ pub struct Page {
     pub items: Vec<ListedItem>,
     /// Where the next page starts. `None` at the end.
     pub next: Option<Value>,
-    pub folder: Option<ImapFolder>,
+    pub folder: Option<SyncPart>,
 }
 
 /// One row of a list: a message, a conversation, or a scan. It has no text of the item.
@@ -115,7 +115,7 @@ pub struct Preview {
     pub reply_to: Option<String>,
     pub date: Option<Timestamp>,
     pub message_id: Option<String>,
-    pub folder: Option<ImapFolder>,
+    pub folder: Option<SyncPart>,
     pub text: String,
     /// Whether the text is what the file says. Then it needs the same rights as the file.
     pub text_of_file: bool,

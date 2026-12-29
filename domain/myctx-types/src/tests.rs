@@ -79,6 +79,7 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 #[case::audit_reason(ValidationError::from(AuditReasonError::Empty))]
 #[case::link_relation(ValidationError::from(LinkRelationError::Empty))]
 #[case::imap_folder(ValidationError::from(ImapFolderError::Empty))]
+#[case::sync_part(ValidationError::from(SyncPartError::Empty))]
 #[case::imap_uid(ValidationError::from(ImapUidError::Zero))]
 #[case::imap_uid_validity(ValidationError::from(ImapUidValidityError::Zero))]
 #[case::paperless_doc_id(ValidationError::from(PaperlessDocIdError::OutOfRange { min: 1, max: PaperlessDocId::MAX, actual: 0 }))]

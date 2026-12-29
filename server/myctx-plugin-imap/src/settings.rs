@@ -28,18 +28,17 @@ pub fn settings_of(mail: &MailSettings) -> Result<Settings, PluginError> {
         ),
         sync_mode: mail.sync_mode,
         sync_every: mail.poll_interval,
-        parts: mail
-            .folders
-            .iter()
-            .map(|folder| SyncPart::try_new(folder.as_str()))
-            .collect::<Result<_, _>>()
-            .context("a folder has no part")?,
+        parts: mail.folders.iter().map(part_of).collect::<Result<_, _>>()?,
         saves_files: mail.save_attachments,
         noted: noted
             .map(|(name, value)| (name.to_owned(), value))
             .into_iter()
             .collect(),
     })
+}
+
+pub fn part_of(folder: &ImapFolder) -> anyhow::Result<SyncPart> {
+    SyncPart::try_new(folder.as_str()).context("a folder is not a part of a plugin")
 }
 
 pub fn validate_and_normalize(mail: &mut MailSettings) -> Result<(), PluginError> {

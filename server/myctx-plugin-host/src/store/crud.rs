@@ -608,7 +608,7 @@ pub(super) fn require_current_plugin(current: bool) -> Result<(), ServiceError> 
         Ok(())
     } else {
         Err(ServiceError::Conflict(
-            "Mailbox changed during sync. Reload the plugin.".into(),
+            "The plugin changed during sync. Reload it.".into(),
         ))
     }
 }

@@ -525,7 +525,7 @@ impl PluginSyncEngine {
         if place.as_ref() != Some(&next) {
             save_place(&self.pools, caller, plugin, part, place.as_ref(), &next)
                 .await
-                .context("failed updating IMAP cursor")?;
+                .context("failed to save the place of a sync")?;
             *place = Some(next);
         }
         Ok(())
@@ -600,7 +600,7 @@ impl PluginSyncEngine {
                             .map_err(from_sqlx)?;
                     if !current {
                         return Err(ServiceError::Conflict(
-                            "Mailbox changed during sync.".into(),
+                            "The plugin changed during sync.".into(),
                         ));
                     }
                     // Ask again, because an import on demand may have been faster.

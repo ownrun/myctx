@@ -5,8 +5,8 @@ use jiff::civil::Date;
 use myctx_plugin_api::Preview;
 use myctx_records::imports::ImportLink;
 use myctx_types::{
-    AuditReason, DocumentTitle, ExternalKey, ImapFolder, PluginItem, PluginKind, PluginName,
-    PluginUuid, RecordPrefix, RecordUuid, SpaceName, UserId, Username,
+    AuditReason, DocumentTitle, ExternalKey, PluginItem, PluginKind, PluginName, PluginUuid,
+    RecordPrefix, RecordUuid, SpaceName, SyncPart, UserId, Username,
 };
 pub use myctx_types::{EmailImportStatus, ImportEmailStatus};
 use serde::Serialize;
@@ -62,7 +62,7 @@ pub struct EmailThreadMember {
 pub struct EmailFeedRequest {
     pub plugin_id: Option<PluginUuid>,
     pub kind: Option<PluginKind>,
-    pub folder: Option<ImapFolder>,
+    pub folder: Option<SyncPart>,
     pub query: Option<String>,
     pub from: Option<String>,
     pub since: Option<Date>,
@@ -98,7 +98,7 @@ pub struct EmailFeedPluginStatus {
     pub plugin_id: PluginUuid,
     pub plugin_name: PluginName,
     pub kind: PluginKind,
-    pub folder: Option<ImapFolder>,
+    pub folder: Option<SyncPart>,
     pub ok: bool,
     pub error: Option<String>,
     pub hit_count: usize,
@@ -110,7 +110,7 @@ impl EmailFeedPluginStatus {
         plugin_id: PluginUuid,
         plugin_name: PluginName,
         kind: PluginKind,
-        folder: Option<ImapFolder>,
+        folder: Option<SyncPart>,
         hit_count: usize,
     ) -> Self {
         Self {
@@ -129,7 +129,7 @@ impl EmailFeedPluginStatus {
         plugin_id: PluginUuid,
         plugin_name: PluginName,
         kind: PluginKind,
-        folder: Option<ImapFolder>,
+        folder: Option<SyncPart>,
         error: impl Into<String>,
     ) -> Self {
         Self {
@@ -155,7 +155,7 @@ pub struct EmailFeedCounts {
     pub total: usize,
 }
 
-/// One unified feed row across mailboxes and Paperless servers.
+/// One row of the feed, from any plugin.
 #[derive(Debug, Clone)]
 pub struct EmailFeedHit {
     pub plugin_id: PluginUuid,
@@ -177,7 +177,7 @@ pub struct EmailFeedHit {
     pub existing_space: Option<SpaceName>,
     pub correspondent: Option<String>,
     pub document_type: Option<String>,
-    pub paperless_tags: Option<Vec<String>>,
+    pub tags: Option<Vec<String>>,
     pub original_file_name: Option<String>,
     pub external_uri: Option<String>,
     pub archive_serial_number: Option<i64>,

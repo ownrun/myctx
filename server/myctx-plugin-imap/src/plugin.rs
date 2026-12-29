@@ -24,7 +24,7 @@ use crate::email::{
 };
 use crate::group::{Listed, MailItem, group_into_conversations};
 use crate::login::validate;
-use crate::settings::{ImapCursor, settings_of, validate_and_normalize};
+use crate::settings::{ImapCursor, part_of, settings_of, validate_and_normalize};
 
 const MAX_ATTACHMENT_INDICES: usize = 64;
 
@@ -152,6 +152,10 @@ impl Items for MailPlugin {
         "Email was concurrently imported in this space; retry to inspect the existing document."
     }
 
+    fn can_filter(&self) -> bool {
+        true
+    }
+
     fn list<'a>(
         &'a self,
         connection: &'a Connection<'a>,
@@ -167,8 +171,13 @@ impl Items for MailPlugin {
                 .map_err(|err| {
                     PluginError::Invalid(format!("This is no place in a mailbox: {err}."))
                 })?;
+            let asked = query.folder.as_ref();
+            let folder = asked
+                .map(|part| ImapFolder::try_new(part.as_str()))
+                .transpose()
+                .map_err(ValidationError::from)?;
             let request = ImapSearchRequest {
-                folder: query.folder.as_ref().or(settings.folders.first()).cloned(),
+                folder: folder.or_else(|| settings.folders.first().cloned()),
                 query: query.text.clone(),
                 from: query.from.clone(),
                 since: query.since,
@@ -218,7 +227,7 @@ impl Items for MailPlugin {
             Ok(Page {
                 items: group_into_conversations(connection.id, listed, searched),
                 next,
-                folder: Some(found.folder),
+                folder: Some(part_of(&found.folder)?),
             })
         })
     }
@@ -258,7 +267,7 @@ impl Items for MailPlugin {
                 reply_to: parsed.reply_to_display,
                 date: parsed.date,
                 message_id: parsed.message_id,
-                folder: Some(fetched.folder),
+                folder: Some(part_of(&fetched.folder)?),
                 text: parsed.body_text,
                 text_of_file: false,
                 files: files

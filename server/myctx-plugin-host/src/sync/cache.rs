@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_plugin_api::ListedItem;
-use myctx_types::{ImapFolder, PluginKind, PluginName, PluginUuid, RecordUuid, SpaceName, UserId};
+use myctx_types::{PluginKind, PluginName, PluginUuid, RecordUuid, SpaceName, SyncPart, UserId};
 use serde_json::Value;
 
 use super::types::EmailFeedPluginStatus;
@@ -19,7 +19,7 @@ pub struct FeedCacheKey {
     pub owner_user_id: UserId,
     pub plugin_id: Option<PluginUuid>,
     pub kind: Option<PluginKind>,
-    pub folder: Option<ImapFolder>,
+    pub folder: Option<SyncPart>,
     pub query: Option<String>,
     pub from: Option<String>,
     pub since: Option<Date>,

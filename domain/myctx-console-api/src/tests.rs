@@ -1289,7 +1289,7 @@ fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
 fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     use myctx_types::{
         ArchivedFilter, AuditReason, AuthScope, DocumentSortOrder, FileKind, ImapFolder,
-        OidcProviderId, OriginFilter, PluginName, PluginPrefix,
+        OidcProviderId, OriginFilter, PluginName, PluginPrefix, SyncPart,
     };
 
     use crate::access::AgentTokenView;
@@ -1309,7 +1309,7 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
         "folder": "INBOX",
         "ok": true
     }))?;
-    assert_eq!(imap_status.folder, Some(ImapFolder::try_new("INBOX")?));
+    assert_eq!(imap_status.folder, Some(SyncPart::try_new("INBOX")?));
     assert_eq!(serde_json::to_value(&imap_status)?["folder"], "INBOX");
 
     let zero_status: EmailFeedPluginStatusView = serde_json::from_value(serde_json::json!({
@@ -1371,7 +1371,7 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
             .map(|search| search.folder)
     };
     assert_eq!(folder("   ")?, None);
-    assert_eq!(folder("inbox")?, Some(ImapFolder::try_new("INBOX")?));
+    assert_eq!(folder(" Receipts ")?, Some(SyncPart::try_new("Receipts")?));
     let import = |note: &str, reason: &str| {
         serde_json::from_value::<ItemImportPayload>(serde_json::json!({
             "items": ["WyJhIl0"], "link_note": note, "reason": reason

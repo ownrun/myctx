@@ -2,8 +2,8 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{
-    EmailImportStatus, ExternalKey, ImapFolder, ImportEmailStatus, PluginItem, PluginKind,
-    PluginName, PluginStatusFilter, PluginUuid, RecordUuid, SyncMode,
+    EmailImportStatus, ExternalKey, ImportEmailStatus, PluginItem, PluginKind, PluginName,
+    PluginStatusFilter, PluginUuid, RecordUuid, SyncMode, SyncPart,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -103,7 +103,7 @@ pub struct SearchPluginStatus {
     pub plugin_name: PluginName,
     pub kind: PluginKind,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub folder: Option<ImapFolder>,
+    pub folder: Option<SyncPart>,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -154,7 +154,7 @@ pub struct GetPluginItemOutput {
     pub existing_space: Option<String>,
     // IMAP fields
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub folder: Option<ImapFolder>,
+    pub folder: Option<SyncPart>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
