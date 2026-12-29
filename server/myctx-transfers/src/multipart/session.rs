@@ -32,11 +32,6 @@ use crate::security::extract_and_validate_filename;
 use crate::upload::commit_multipart_upload;
 
 impl FileTransfers {
-    #[expect(clippy::disallowed_methods, reason = "upload sessions live in mcp.*")]
-    fn upload_sessions(&self) -> &sqlx::PgPool {
-        self.pools.main_pool()
-    }
-
     /// Authenticate a `/u/{tok}/multipart/{upload_id}/*` request after `init`:
     /// hashes `tok` with SHA-256, compares constant-time against `capability_token_hash`,
     /// enforces `expires_at > now()`, and verifies the user is still enabled in `mcp.users_ro`.
@@ -57,7 +52,7 @@ impl FileTransfers {
              WHERE id = $1",
         )
         .bind(upload_id.as_uuid())
-        .fetch_optional(self.upload_sessions())
+        .fetch_optional(self.pools.system())
         .await
         .map_err(from_sqlx)?;
 
@@ -148,7 +143,7 @@ impl FileTransfers {
              WHERE id = $1",
         )
         .bind(upload_id.as_uuid())
-        .fetch_optional(self.upload_sessions())
+        .fetch_optional(self.pools.system())
         .await
         .map_err(from_sqlx)?;
 
@@ -210,7 +205,7 @@ impl FileTransfers {
              ORDER BY created_at DESC LIMIT 1",
         )
         .bind(TokenHash::of(token).to_bytes())
-        .fetch_optional(self.upload_sessions())
+        .fetch_optional(self.pools.system())
         .await?;
         let row =
             row.ok_or_else(|| ServiceError::NotFound("Upload link is invalid or expired.".into()))?;
@@ -459,7 +454,7 @@ impl FileTransfers {
                      WHERE id = $1 AND status = 'initializing'",
                 )
                 .bind(upload_id.as_uuid())
-                .execute(self.upload_sessions())
+                .execute(self.pools.system())
                 .await
                 {
                     tracing::warn!(
@@ -573,7 +568,6 @@ impl FileTransfers {
         key: &str,
         s3_id: &str,
     ) -> Result<bool, ServiceError> {
-        let pool = self.upload_sessions();
         let pending = sqlx::query(
             "UPDATE mcp.blob_uploads
              SET status='abort_requested',s3_upload_id=$2,capability_token_hash=NULL,updated_at=now()
@@ -581,7 +575,7 @@ impl FileTransfers {
         )
         .bind(upload_id.as_uuid())
         .bind(s3_id)
-        .execute(pool)
+        .execute(self.pools.system())
         .await.map_err(from_sqlx)?
         .rows_affected()
             == 1;
@@ -589,7 +583,7 @@ impl FileTransfers {
             let observed =
                 sqlx::query("SELECT status, s3_upload_id FROM mcp.blob_uploads WHERE id = $1")
                     .bind(upload_id.as_uuid())
-                    .fetch_optional(pool)
+                    .fetch_optional(self.pools.system())
                     .await
                     .map_err(from_sqlx)?;
             if let Some(row) = observed {
@@ -611,7 +605,7 @@ impl FileTransfers {
                  WHERE id=$1 AND status='abort_requested'",
             )
             .bind(upload_id.as_uuid())
-            .execute(pool)
+            .execute(self.pools.system())
             .await
             .map_err(from_sqlx)?;
         }
@@ -632,7 +626,7 @@ impl FileTransfers {
 
         let row = sqlx::query(session_select_sql!("WHERE id = $1"))
             .bind(upload_id.as_uuid())
-            .fetch_optional(self.upload_sessions())
+            .fetch_optional(self.pools.system())
             .await
             .map_err(from_sqlx)?;
         let Some(row) = row else {
@@ -903,7 +897,7 @@ impl FileTransfers {
                 )
                 .bind(session.id.as_uuid())
                 .bind(etag.as_deref())
-                .execute(self.upload_sessions())
+                .execute(self.pools.system())
                 .await
                 .map_err(from_sqlx)?;
                 if res.rows_affected() == 0 {
@@ -919,7 +913,7 @@ impl FileTransfers {
                      WHERE id = $1 AND status = 'completing'",
                 )
                 .bind(session.id.as_uuid())
-                .execute(self.upload_sessions())
+                .execute(self.pools.system())
                 .await
                 .map_err(from_sqlx)?;
                 Err(UploadError::coded(
@@ -943,7 +937,7 @@ impl FileTransfers {
                      WHERE id = $1 AND status = 'completing'",
                 )
                 .bind(session.id.as_uuid())
-                .execute(self.upload_sessions())
+                .execute(self.pools.system())
                 .await
                 {
                     tracing::warn!(upload_id = %session.id, error = %err, "failed to record upload state; sweeper will reconcile");
@@ -980,7 +974,7 @@ impl FileTransfers {
                      WHERE id = $1 AND status = 'completing'",
                 )
                 .bind(session.id.as_uuid())
-                .execute(self.upload_sessions())
+                .execute(self.pools.system())
                 .await
                 {
                     tracing::warn!(upload_id = %session.id, error = %err, "failed to record upload state; sweeper will reconcile");
@@ -1012,7 +1006,7 @@ impl FileTransfers {
     ) -> Result<(), UploadError> {
         let cur = sqlx::query("SELECT status FROM mcp.blob_uploads WHERE id = $1")
             .bind(upload_id.as_uuid())
-            .fetch_optional(self.upload_sessions())
+            .fetch_optional(self.pools.system())
             .await
             .map_err(from_sqlx)?
             .map(|row| row.validated::<MultipartUploadStatus>("status"))
@@ -1160,7 +1154,7 @@ impl FileTransfers {
                      WHERE id = $1 AND status = 'object_committed'",
                 )
                 .bind(session.id.as_uuid())
-                .execute(self.upload_sessions())
+                .execute(self.pools.system())
                 .await
                 {
                     // `context.record_versions` is already committed; sweeper / next retry will reconcile via
@@ -1249,7 +1243,7 @@ impl FileTransfers {
             "SELECT coalesce(published_version_id, file_id) AS version_id FROM mcp.blob_uploads WHERE id = $1",
         )
         .bind(session.id.as_uuid())
-        .fetch_one(self.upload_sessions())
+        .fetch_one(self.pools.system())
         .await
         .map_err(from_sqlx)?
         .entity_uuid("version_id")?;
@@ -1402,7 +1396,7 @@ impl FileTransfers {
                      WHERE id = $1 AND status = 'abort_requested'",
                 )
                 .bind(upload_id.as_uuid())
-                .execute(self.upload_sessions())
+                .execute(self.pools.system())
                 .await
             {
                 tracing::warn!(upload_id = %upload_id, error = %err, "failed to record upload state; sweeper will reconcile");

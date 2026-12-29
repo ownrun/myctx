@@ -1,5 +1,3 @@
-#![expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
-
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{ErrorCode, ServiceError};
@@ -196,7 +194,7 @@ pub(crate) async fn lookup_identity_status(
     )
     .bind(issuer)
     .bind(subject)
-    .fetch_optional(pools.main_pool())
+    .fetch_optional(pools.system())
     .await
     .map_err(from_sqlx)?;
 
@@ -242,7 +240,7 @@ pub(crate) async fn lookup_user_identity(
     .bind(user_id.as_uuid())
     .bind(issuer)
     .bind(subject)
-    .fetch_optional(pools.main_pool())
+    .fetch_optional(pools.system())
     .await
     .map_err(from_sqlx)?;
 
@@ -261,7 +259,7 @@ pub async fn list_user_identities(
          ORDER BY created_at ASC, issuer ASC, subject ASC",
     )
     .bind(user_id.as_uuid())
-    .fetch_all(pools.main_pool())
+    .fetch_all(pools.system())
     .await
     .map_err(from_sqlx)?;
 
@@ -314,7 +312,7 @@ pub(crate) async fn provision_oidc_user(
     .bind(params.email)
     .bind(params.email_verified)
     .bind(&starter_circles)
-    .fetch_one(pools.main_pool())
+    .fetch_one(pools.system())
     .await
     .map_err(from_sqlx)?;
 
@@ -416,7 +414,7 @@ pub(crate) async fn redeem_invite(
     .bind(subject)
     .bind(email)
     .bind(email_verified)
-    .fetch_one(pools.main_pool())
+    .fetch_one(pools.system())
     .await
     .map_err(from_sqlx)?;
 
@@ -454,7 +452,7 @@ pub(crate) async fn link_oidc_identity(
         .bind(subject)
         .bind(email)
         .bind(email_verified)
-        .execute(pools.main_pool())
+        .execute(pools.system())
         .await
         .map_err(from_sqlx)?;
     Ok(())
@@ -472,7 +470,7 @@ pub(crate) async fn unlink_oidc_identity(
         .bind(user_id.as_uuid())
         .bind(issuer)
         .bind(subject)
-        .execute(pools.main_pool())
+        .execute(pools.system())
         .await
         .map_err(from_sqlx)?;
     Ok(())
@@ -487,7 +485,7 @@ pub(crate) async fn touch_identity_login(
     sqlx::query("SELECT mcp.touch_identity_login($1, $2)")
         .bind(issuer)
         .bind(subject)
-        .execute(pools.main_pool())
+        .execute(pools.system())
         .await
         .map_err(from_sqlx)?;
     Ok(())
@@ -526,7 +524,7 @@ pub async fn create_web_session(
     .bind(session.idle_expires_at.to_sqlx())
     .bind(session.absolute_expires_at.to_sqlx())
     .bind(&session.user_agent)
-    .fetch_one(pools.main_pool())
+    .fetch_one(pools.system())
     .await
     .map_err(from_sqlx)?;
 
@@ -546,7 +544,7 @@ pub(crate) async fn lookup_web_session_by_hash(
          WHERE token_hash = $1",
     )
     .bind(token_hash.to_bytes())
-    .fetch_optional(pools.main_pool())
+    .fetch_optional(pools.system())
     .await
     .map_err(from_sqlx)?;
 
@@ -569,7 +567,7 @@ pub(crate) async fn touch_web_session(
     .bind(session_id.as_uuid())
     .bind(last_seen_at.to_sqlx())
     .bind(idle_expires_at.to_sqlx())
-    .execute(pools.main_pool())
+    .execute(pools.system())
     .await
     .map_err(from_sqlx)?;
     Ok(())
@@ -591,7 +589,7 @@ pub async fn list_user_web_sessions(
          ORDER BY last_seen_at DESC, created_at DESC",
     )
     .bind(user_id.as_uuid())
-    .fetch_all(pools.main_pool())
+    .fetch_all(pools.system())
     .await
     .map_err(from_sqlx)?;
 
@@ -624,7 +622,7 @@ pub(crate) async fn revoke_web_session(
     )
     .bind(session_id.as_uuid())
     .bind(user_id.as_uuid())
-    .execute(pools.main_pool())
+    .execute(pools.system())
     .await
     .map_err(from_sqlx)?;
     Ok(res.rows_affected() > 0)
@@ -641,7 +639,7 @@ pub(crate) async fn revoke_web_session_by_id(
            AND revoked_at IS NULL",
     )
     .bind(session_id.as_uuid())
-    .execute(pools.main_pool())
+    .execute(pools.system())
     .await
     .map_err(from_sqlx)?;
     Ok(res.rows_affected() > 0)
@@ -653,7 +651,7 @@ pub(crate) async fn prune_expired_web_sessions(pools: &DbPools) -> Result<u64, S
          WHERE absolute_expires_at <= now()
             OR (revoked_at IS NOT NULL AND revoked_at <= now() - interval '7 days')",
     )
-    .execute(pools.main_pool())
+    .execute(pools.system())
     .await
     .map_err(from_sqlx)?;
     Ok(res.rows_affected())
@@ -690,7 +688,7 @@ pub(crate) async fn create_auth_transaction(
     .bind(tx.link_user_id.map(UserId::into_uuid))
     .bind(tx.require_fresh_auth)
     .bind(tx.expires_at.to_sqlx())
-    .fetch_one(pools.main_pool())
+    .fetch_one(pools.system())
     .await
     .map_err(from_sqlx)?;
 
@@ -718,7 +716,7 @@ pub(crate) async fn consume_auth_transaction(
     )
     .bind(tx_hash.to_bytes())
     .bind(state_hash.to_bytes())
-    .fetch_optional(pools.main_pool())
+    .fetch_optional(pools.system())
     .await
     .map_err(from_sqlx)?;
 
@@ -731,7 +729,7 @@ pub(crate) async fn prune_expired_auth_transactions(pools: &DbPools) -> Result<u
          WHERE expires_at <= now()
             OR (consumed_at IS NOT NULL AND consumed_at <= now() - interval '1 hour')",
     )
-    .execute(pools.main_pool())
+    .execute(pools.system())
     .await
     .map_err(from_sqlx)?;
     Ok(res.rows_affected())
@@ -743,7 +741,7 @@ pub(crate) async fn prune_expired_auth_transactions(pools: &DbPools) -> Result<u
 
 pub(crate) async fn prune_expired_logout_token_jtis(pools: &DbPools) -> Result<u64, ServiceError> {
     let res = sqlx::query("DELETE FROM mcp.logout_token_jtis WHERE expires_at <= now()")
-        .execute(pools.main_pool())
+        .execute(pools.system())
         .await
         .map_err(from_sqlx)?;
     Ok(res.rows_affected())

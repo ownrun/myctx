@@ -1,8 +1,4 @@
 //! Fail-closed startup checks of the database security boundary.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "the checks belong to no person and test what the server login itself can reach"
-)]
 
 use anyhow::{Context, Result};
 use myctx_db::db::{DbPools, DbUser};
@@ -12,14 +8,14 @@ use sqlx::Connection as _;
 /// enabled users.
 pub async fn boot_self_check(pools: &DbPools) -> Result<Vec<DbUser>> {
     let login: String = sqlx::query_scalar("SELECT current_user::text")
-        .fetch_one(pools.main_pool())
+        .fetch_one(pools.system())
         .await
         .context("failed to read the database login of the server")?;
     anyhow::ensure!(
         login == "myctx_mcp",
         "the server must log in to the database as myctx_mcp, not {login}"
     );
-    myctx_schema::check_access(pools.main_pool()).await?;
+    myctx_schema::check_access(pools.system()).await?;
     refuse_unknown_caller(pools).await?;
     pools
         .list_enabled_users()

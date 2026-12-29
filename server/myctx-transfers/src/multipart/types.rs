@@ -4,6 +4,7 @@ use jiff::Timestamp;
 use myctx_blobs::uploads::{MultipartFraming, PartUpload, SavedUpload};
 use myctx_blobs::{CompletedPart, S3StoreOptions};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_db::db::DbPools;
 use myctx_db::keys::sealed;
 use myctx_db::tx::{SystemTx, UserTx};
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
@@ -29,7 +30,7 @@ pub const LEASE_HEARTBEAT_INTERVAL_BYTES: u64 = 4 * 1024 * 1024;
 /// RAII guard ensuring an active fenced part lease is released even if the HTTP handler future
 /// is cancelled or dropped mid-stream (e.g. client disconnect or timeout).
 pub struct LeaseGuard {
-    pool: sqlx::PgPool,
+    pools: DbPools,
     upload_id: UploadUuid,
     attempt_id: Uuid,
     lease_epoch: i64,
@@ -37,14 +38,9 @@ pub struct LeaseGuard {
 }
 
 impl LeaseGuard {
-    pub fn new(
-        pool: sqlx::PgPool,
-        upload_id: UploadUuid,
-        attempt_id: Uuid,
-        lease_epoch: i64,
-    ) -> Self {
+    pub fn new(pools: DbPools, upload_id: UploadUuid, attempt_id: Uuid, lease_epoch: i64) -> Self {
         Self {
-            pool,
+            pools,
             upload_id,
             attempt_id,
             lease_epoch,
@@ -62,20 +58,20 @@ impl Drop for LeaseGuard {
         if !self.active {
             return;
         }
-        let pool = self.pool.clone();
+        let pools = self.pools.clone();
         let upload_id = self.upload_id;
         let attempt_id = self.attempt_id;
         let lease_epoch = self.lease_epoch;
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
-                release_fenced_lease_on_pool(&pool, upload_id, attempt_id, lease_epoch).await;
+                release_fenced_lease(&pools, upload_id, attempt_id, lease_epoch).await;
             });
         }
     }
 }
 
-pub async fn release_fenced_lease_on_pool(
-    pool: &sqlx::PgPool,
+pub async fn release_fenced_lease(
+    pools: &DbPools,
     upload_id: UploadUuid,
     attempt_id: Uuid,
     lease_epoch: i64,
@@ -94,7 +90,7 @@ pub async fn release_fenced_lease_on_pool(
     .bind(upload_id.as_uuid())
     .bind(attempt_id)
     .bind(lease_epoch)
-    .execute(pool)
+    .execute(pools.system())
     .await
     {
         tracing::warn!(
@@ -105,8 +101,8 @@ pub async fn release_fenced_lease_on_pool(
     }
 }
 
-pub async fn extend_fenced_lease_on_pool(
-    pool: &sqlx::PgPool,
+pub async fn extend_fenced_lease(
+    pools: &DbPools,
     upload_id: UploadUuid,
     attempt_id: Uuid,
     lease_epoch: i64,
@@ -124,7 +120,7 @@ pub async fn extend_fenced_lease_on_pool(
     .bind(upload_id.as_uuid())
     .bind(attempt_id)
     .bind(lease_epoch)
-    .execute(pool)
+    .execute(pools.system())
     .await?;
     Ok(res.rows_affected() > 0)
 }

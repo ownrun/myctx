@@ -16,7 +16,7 @@ use myctx_types::{
 use rand::Rng;
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row, postgres::PgRow, types::Json};
+use sqlx::{Row, postgres::PgRow, types::Json};
 use uuid::Uuid;
 
 use crate::options::FileOptions;
@@ -159,28 +159,19 @@ struct Upload {
 
 /// A borrowed gateway to the shared database. No link state lives in the process.
 pub struct FileLinks<'a> {
-    pool: &'a PgPool,
+    pools: &'a DbPools,
     options: &'a FileOptions,
-    keys: &'a Keys,
 }
 
 impl<'a> FileLinks<'a> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "upload and download links live in mcp.*"
-    )]
     pub fn new(pools: &'a DbPools, options: &'a FileOptions) -> Self {
-        Self {
-            pool: pools.main_pool(),
-            options,
-            keys: pools.keys(),
-        }
+        Self { pools, options }
     }
 
     /// Remove old links, and old drafts of connected services.
     pub async fn prune(&self) -> sqlx::Result<()> {
         sqlx::query("SELECT mcp.prune_links()")
-            .execute(self.pool)
+            .execute(self.pools.system())
             .await?;
         Ok(())
     }
@@ -204,7 +195,7 @@ impl<'a> FileLinks<'a> {
                 .bind(Json(payload))
                 .bind(lifetime_secs)
                 .bind(self.options.max_capabilities as i64)
-                .fetch_one(self.pool)
+                .fetch_one(self.pools.system())
                 .await
                 .map_err(from_sqlx)?;
         Ok((
@@ -257,9 +248,9 @@ impl<'a> FileLinks<'a> {
         };
         let target = link_target(&req.place);
         let id = VersionUuid::now_v7();
-        let (description, sealed) = req
-            .place
-            .store_description(req.description, id, self.keys)?;
+        let (description, sealed) =
+            req.place
+                .store_description(req.description, id, self.pools.keys())?;
         let payload = Upload {
             identity: Identity::new(req.db_role, &req.caller, allowed),
             place: req.place,
@@ -291,7 +282,7 @@ impl<'a> FileLinks<'a> {
         sqlx::query("SELECT * FROM mcp.file_link($1,$2)")
             .bind(TokenHash::of(token).to_bytes())
             .bind(<&str>::from(kind))
-            .fetch_optional(self.pool)
+            .fetch_optional(self.pools.system())
             .await
             .map_err(from_sqlx)
     }
@@ -322,7 +313,7 @@ impl<'a> FileLinks<'a> {
         };
         let Json(payload): Json<Upload> = row.try_get("payload").map_err(from_sqlx)?;
         let description = match payload.sealed {
-            Some(sealed) => sealed.open(self.keys)?,
+            Some(sealed) => sealed.open(self.pools.keys())?,
             None => payload.description,
         };
         let failed_attempts = row.try_get::<i16, _>("failures").map_err(from_sqlx)? as u8;

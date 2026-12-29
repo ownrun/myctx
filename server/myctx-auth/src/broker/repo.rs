@@ -387,7 +387,6 @@ impl AuthRepoBackend for PgAuthRepo {
         Ok((active_before, cutoff))
     }
 
-    #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
     async fn lookup_pending_invite_summary(
         &self,
         token_hash: &TokenHash,
@@ -403,7 +402,7 @@ impl AuthRepoBackend for PgAuthRepo {
                AND u.enabled = TRUE",
         )
         .bind(token_hash.to_bytes())
-        .fetch_optional(self.pools.main_pool())
+        .fetch_optional(self.pools.system())
         .await
         .context("failed querying mcp.user_invites")?;
 
@@ -505,14 +504,13 @@ impl AuthRepo {
         )
     }
 
-    #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
     pub async fn approval_binding_key(&self) -> Result<zeroize::Zeroizing<Vec<u8>>> {
         let bytes = match self {
             Self::Pg(pg) => {
                 sqlx::query_scalar::<_, Vec<u8>>(
                     "SELECT key_bytes FROM mcp.approval_binding_key WHERE singleton",
                 )
-                .fetch_one(pg.pools.main_pool())
+                .fetch_one(pg.pools.system())
                 .await?
             }
             #[cfg(any(test, feature = "test-util"))]

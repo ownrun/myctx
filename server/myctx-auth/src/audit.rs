@@ -66,7 +66,6 @@ pub struct NewAuthAuditEvent<'a> {
 
 /// Emit structured tracing and append a row to always-on `mcp.auth_audit_log`.
 /// Never fails an auth flow on DB write error (logs a warning instead).
-#[expect(clippy::disallowed_methods, reason = "the sign-in log lives in mcp.*")]
 pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<'_>) {
     // The table only takes a JSON object.
     let details = if event.details.is_object() {
@@ -95,7 +94,7 @@ pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<
     .bind(event.provider_id)
     .bind(event.session_id.map(SessionUuid::into_uuid))
     .bind(details)
-    .execute(pools.main_pool())
+    .execute(pools.system())
     .await
     {
         tracing::warn!(
@@ -125,7 +124,6 @@ pub async fn list_user_sign_ins(
     list(pools, user_id, limit, "^(session|identity|invite|user)[.]").await
 }
 
-#[expect(clippy::disallowed_methods, reason = "the sign-in log lives in mcp.*")]
 async fn list(
     pools: &DbPools,
     user_id: UserId,
@@ -146,7 +144,7 @@ async fn list(
     .bind(user_id.as_uuid())
     .bind(clamped)
     .bind(actions)
-    .fetch_all(pools.main_pool())
+    .fetch_all(pools.system())
     .await
     .map_err(from_sqlx)?;
 

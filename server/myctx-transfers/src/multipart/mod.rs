@@ -1,5 +1,3 @@
-#![expect(clippy::disallowed_methods, reason = "upload sessions live in mcp.*")]
-
 macro_rules! session_select_sql {
     ($suffix:literal) => {
         concat!(
@@ -67,12 +65,12 @@ use myctx_blobs::uploads::{PartUpload, ResumeUploadError};
 use myctx_types::UploadUuid;
 use tokio::sync::OwnedMutexGuard;
 
+use self::types::UploadSessionRow;
 pub(crate) use self::types::acquire_upload_advisory_lock;
 pub use self::types::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,
     MultipartStatusResponse, MultipartSweepStats,
 };
-use self::types::{UploadSessionRow, release_fenced_lease_on_pool};
 use crate::FileTransfers;
 use crate::error::{UploadError, UploadErrorCode};
 
@@ -160,8 +158,7 @@ impl FileTransfers {
         attempt_id: uuid::Uuid,
         lease_epoch: i64,
     ) {
-        release_fenced_lease_on_pool(self.pools.main_pool(), upload_id, attempt_id, lease_epoch)
-            .await;
+        types::release_fenced_lease(&self.pools, upload_id, attempt_id, lease_epoch).await;
     }
 }
 

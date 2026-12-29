@@ -13,7 +13,7 @@ use myctx_types::{EncryptedValue, RecordUuid, SealedValue, VersionUuid};
 use sha2::{Digest as _, Sha256};
 use sqlx::migrate::{Migration, Migrator};
 use sqlx::types::Uuid;
-use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection, PgExecutor, PgPool};
+use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection, PgExecutor};
 use zeroize::Zeroizing;
 
 mod imports;
@@ -119,14 +119,16 @@ pub struct AppliedMigration {
 }
 
 /// From the oldest to the newest. Empty before the first [`migrate`].
-pub async fn applied_migrations(pool: &PgPool) -> sqlx::Result<Vec<AppliedMigration>> {
-    if !records_migrations(pool).await? {
+pub async fn applied_migrations(
+    db: impl PgExecutor<'_> + Copy,
+) -> sqlx::Result<Vec<AppliedMigration>> {
+    if !records_migrations(db).await? {
         return Ok(Vec::new());
     }
     sqlx::query_as(
         "SELECT version, checksum, success FROM public._sqlx_migrations ORDER BY version",
     )
-    .fetch_all(pool)
+    .fetch_all(db)
     .await
 }
 
@@ -137,8 +139,8 @@ async fn records_migrations(db: impl PgExecutor<'_>) -> sqlx::Result<bool> {
 }
 
 /// Refuse a database whose migrations or access rules are not exactly the ones of this binary.
-pub async fn check_version(pool: &PgPool) -> Result<()> {
-    let applied = applied_migrations(pool)
+pub async fn check_version(db: impl PgExecutor<'_> + Copy) -> Result<()> {
+    let applied = applied_migrations(db)
         .await
         .context("cannot read the schema version. Run `myctx db migrate` as the database owner")?;
     if let Some(missing) = up_migrations().find(|m| {
@@ -161,7 +163,7 @@ pub async fn check_version(pool: &PgPool) -> Result<()> {
         );
     }
     anyhow::ensure!(
-        loaded_rules_version(pool).await? == Some(rules_version()),
+        loaded_rules_version(db).await? == Some(rules_version()),
         "the access rules in the database are not the ones of this myctx version. Run `myctx db migrate` as the database owner"
     );
     Ok(())

@@ -106,13 +106,9 @@ pub struct KnownUser {
 }
 
 /// Enabled accounts by username.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "usernames come from mcp.users_ro"
-)]
 pub async fn list_known_users(Access { pools }: &Access) -> Result<Vec<KnownUser>, ServiceError> {
     let mut users = sqlx::query("SELECT username, display_name FROM mcp.users_ro WHERE enabled")
-        .fetch_all(pools.main_pool())
+        .fetch_all(pools.system())
         .await
         .map_err(from_sqlx)?
         .into_iter()

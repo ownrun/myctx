@@ -1,5 +1,3 @@
-#![expect(clippy::disallowed_methods, reason = "setup drafts live in mcp.*")]
-
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -102,7 +100,7 @@ impl PluginDraft {
         .bind(hash_draft_token(&token).to_bytes())
         .bind(owner.as_uuid())
         .bind(Json(self))
-        .fetch_one(pools.main_pool())
+        .fetch_one(pools.system())
         .await
         .map_err(from_sqlx)?
         .ok_or_else(|| {
@@ -123,7 +121,7 @@ impl PluginDraft {
         let draft: Option<Json<Self>> = sqlx::query_scalar("SELECT mcp.take_setup_draft($1,$2)")
             .bind(hash_draft_token(token).to_bytes())
             .bind(owner.as_uuid())
-            .fetch_one(pools.main_pool())
+            .fetch_one(pools.system())
             .await
             .map_err(from_sqlx)?;
         Ok(draft.map(|v| v.0))
