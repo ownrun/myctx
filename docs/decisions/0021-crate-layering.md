@@ -117,7 +117,7 @@ Some pairs are easy to confuse:
 | `myctx-web-server` and `myctx-mcp` | Every web address with its limits. For `/mcp` it also checks the token and which websites may call it | What assistants can do there: the tools and their instructions |
 | `myctx-web-server` and `myctx-server` | What the server answers | Reads the settings, creates the services and starts everything. It adds no address and no limit |
 | `myctx-plugin-imap` and `myctx-plugin-host` | Everything special to IMAP. It gets one login, talks to the mailbox and returns messages | The same for every system: keeps the logins, runs the sync, creates the records |
-| `myctx-plugin-api` and `myctx-plugin-host` | What a plugin must be able to do, as a trait. Each plugin uses it | Calls the plugins, knows only that trait and has the connections |
+| `myctx-plugin-api` and `myctx-plugin-host` | What a plugin must be able to do, as a trait. Each plugin uses it | Has the connections and calls the plugins through that trait. It does not use the crates of the plugins |
 | `myctx-plugin-host` and `myctx-transfers` | Data between myctx and another system | Files between myctx and a person or an assistant. A plugin also saves its files with it |
 | `myctx-plugin-imap` and `myctx-email` | Gets the bytes of a message | Reads these bytes |
 | `myctx-transfers` and `myctx-records` | An upload while it runs: its parts, its link, who has it open | The file once it exists: name, space, versions |
