@@ -63,10 +63,13 @@ async fn setup_sign_out_routes(page: &Page) -> Result<()> {
 
 async fn verify_sign_out_clears_local_state(page: &Page, selector: &str) -> Result<()> {
     let uploads = "myctx.multipart.uploads.v2";
-    let draft_key = format!("lc_doc_draft:{ALICE_USER_UUID}:11111111-1111-4111-8111-111111111111");
     let _ = page
         .eval_json(&format!(
-            "sessionStorage.setItem({uploads:?}, '[]'); sessionStorage.setItem({draft_key:?}, '{{}}')"
+            r#"sessionStorage.setItem({uploads:?}, '[]');
+            for (const n of [1, 2, 3, 4, 5]) {{
+                sessionStorage.setItem(`lc_doc_draft:{ALICE_USER_UUID}:${{n}}1111111-1111-4111-8111-111111111111`, '{{}}');
+                sessionStorage.setItem(`other:${{n}}`, 'stays');
+            }}"#
         ))
         .await?;
     page.locator(selector)
@@ -84,10 +87,16 @@ async fn verify_sign_out_clears_local_state(page: &Page, selector: &str) -> Resu
         .eval_json(&format!("sessionStorage.getItem({uploads:?})"))
         .await?;
     assert_eq!(stored, Value::Null);
-    let stored_draft = page
-        .eval_json(&format!("sessionStorage.getItem({draft_key:?})"))
+    // All drafts are gone, and nothing next to them.
+    let left = page
+        .eval_json(
+            "Object.keys(sessionStorage).filter(key => /^(lc_doc_draft|other):/.test(key)).sort()",
+        )
         .await?;
-    assert_eq!(stored_draft, Value::Null);
+    assert_eq!(
+        left,
+        json!(["other:1", "other:2", "other:3", "other:4", "other:5"])
+    );
     Ok(())
 }
 

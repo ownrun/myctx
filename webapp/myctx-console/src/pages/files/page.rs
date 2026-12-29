@@ -22,7 +22,7 @@ use crate::components::{Loaded, PageFrame, RouteLink};
 use crate::pages::access::sharing::AccessPanel;
 use crate::pages::records::delete::{DeleteRecordDialog, RecordToDelete};
 use crate::pages::transfers::ReplaceTarget;
-use crate::pages::transfers::engine::UploadController;
+use crate::pages::transfers::engine::{UploadController, UploadInputs};
 use crate::pages::transfers::upload_ui::UploadStagingAndProgress;
 use crate::routes::{ConsoleRoute, DocPanel, FlashMessage};
 use crate::ui::{
@@ -228,22 +228,22 @@ fn FileDetails(
         reason: None,
     };
 
-    let upload = UploadController::new(
-        file.api,
-        file.alive,
-        Some(id),
-        Signal::stored(None),
+    let upload = UploadController::new(UploadInputs {
+        api_store: file.api,
+        alive: file.alive,
+        page: Some(id),
+        document: Signal::stored(None),
         home,
         user_id,
-        can_change.into(),
+        can_write: can_change.into(),
         uploads,
-        Callback::new(move |busy| {
+        on_upload_busy: Callback::new(move |busy| {
             let _ = uploading.try_set(busy);
         }),
-        file.reload,
-        file.on_flash,
-        file.on_auth_err,
-    );
+        on_reload_doc: file.reload,
+        on_flash: file.on_flash,
+        on_auth_err: file.on_auth_err,
+    });
     // The next try needs the revision that somebody else made.
     let failed = Memo::new(move |_| {
         upload

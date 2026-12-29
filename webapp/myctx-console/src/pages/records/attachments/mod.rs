@@ -20,7 +20,7 @@ use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::Place;
 use crate::pages::access::sharing::{SharingOffer, SharingOfferDialog};
 use crate::pages::records::sensitive::SensitiveDialog;
-use crate::pages::transfers::engine::UploadController;
+use crate::pages::transfers::engine::{UploadController, UploadInputs};
 use crate::pages::transfers::upload_ui::{UploadHeaderSection, UploadStagingAndProgress};
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, FileDropTracker, PreviewTarget, format_bytes};
@@ -54,11 +54,11 @@ pub fn AttachmentsPanel(
     let max_upload_label =
         (uploads.max_blob_bytes > 0).then(|| format_bytes(uploads.max_blob_bytes));
 
-    let upload = UploadController::new(
+    let upload = UploadController::new(UploadInputs {
         api_store,
         alive,
-        Some(document_id),
-        Signal::derive(move || place.get().map(|place| (document_id, place))),
+        page: Some(document_id),
+        document: Signal::derive(move || place.get().map(|place| (document_id, place))),
         home,
         user_id,
         can_write,
@@ -67,7 +67,7 @@ pub fn AttachmentsPanel(
         on_reload_doc,
         on_flash,
         on_auth_err,
-    );
+    });
 
     let change = RwSignal::new(None);
     let detach = RwSignal::new(Option::<RecordRef>::None);

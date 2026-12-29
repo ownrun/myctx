@@ -60,27 +60,41 @@ pub(super) struct EditorController {
     pub on_auth_err: Callback<ApiClientError>,
 }
 
+pub(super) struct EditorInputs {
+    pub id: RecordUuid,
+    pub user_id: UserId,
+    pub api_store: StoredValue<ConsoleApi>,
+    pub alive: AliveGuard,
+    pub load_gen: GenCounter,
+    pub doc_state: ReadSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
+    pub set_doc_state: WriteSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
+    pub active_panel: ReadSignal<DocPanel>,
+    pub set_active_panel: WriteSignal<DocPanel>,
+    pub lifecycle_busy: ReadSignal<bool>,
+    pub upload_busy: ReadSignal<bool>,
+    pub on_sync_url: Callback<(DocPanel, HistoryMode, Option<i32>, Option<i32>)>,
+    pub on_flash: Callback<FlashMessage>,
+    pub on_auth_err: Callback<ApiClientError>,
+}
+
 impl EditorController {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "coordinates document edit state with reader panel lifecycle and URL sync"
-    )]
-    pub(super) fn new(
-        id: RecordUuid,
-        user_id: UserId,
-        api_store: StoredValue<ConsoleApi>,
-        alive: AliveGuard,
-        load_gen: GenCounter,
-        doc_state: ReadSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
-        set_doc_state: WriteSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
-        active_panel: ReadSignal<DocPanel>,
-        set_active_panel: WriteSignal<DocPanel>,
-        lifecycle_busy: ReadSignal<bool>,
-        upload_busy: ReadSignal<bool>,
-        on_sync_url: Callback<(DocPanel, HistoryMode, Option<i32>, Option<i32>)>,
-        on_flash: Callback<FlashMessage>,
-        on_auth_err: Callback<ApiClientError>,
-    ) -> Self {
+    pub(super) fn new(inputs: EditorInputs) -> Self {
+        let EditorInputs {
+            id,
+            user_id,
+            api_store,
+            alive,
+            load_gen,
+            doc_state,
+            set_doc_state,
+            active_panel,
+            set_active_panel,
+            lifecycle_busy,
+            upload_busy,
+            on_sync_url,
+            on_flash,
+            on_auth_err,
+        } = inputs;
         let edit_load_gen = GenCounter::new();
         let (editor, set_editor) = signal(Option::<EditorState>::None);
         let initial_draft = load_local_draft(user_id, id);

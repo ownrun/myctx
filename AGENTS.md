@@ -48,7 +48,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 
 ## Hard Rules
 
-- **Rust lints:** `unsafe_code = "forbid"`, `unwrap_used = "deny"`, `expect_used = "deny"` in non-test code.
+- **Rust lints:** `unsafe_code = "forbid"`, `unwrap_used = "deny"`, `expect_used = "deny"` in non-test code. `allow_attributes = "deny"`: fix the cause instead of adding `#[allow(...)]`.
 - **Rust iteration:** Prefer iterator or stream combinators. [Dylint](https://github.com/ownrun/rust-lints) rejects `for`, `while` and `while let` loops unless they `.await` on each iteration.
 - **Rust errors:** Never use `String` or `&str` as the error type in new APIs. Return a typed error that implements `std::error::Error` or use `anyhow::Result` for application-level context. Preserve underlying errors and match variants instead of parsing messages. [Dylint](https://github.com/ownrun/rust-lints) rejects functions that return `String`, `&str` or `()` errors, and code outside tests that matches on the text of an error.
 - **Domain type boundaries:** Strongly type entity and connector IDs, physical units (such as `Duration` and `Timestamp`), closed enums, routing and security handles (`SpaceName`, `CircleName`, `Username`, `StoredOidcIssuer`, `LinkRelation`, `ExternalKey`, `Sha256Hex`), and write-boundary inputs across `myctx-types`, `myctx-console-api`, and SQL decoding (`RowValidated`). Keep read-only display prose (`title`, `filename`, `tags`, `description`, `snippet`, `source_name`, `last_error`) as plain `String` on view DTOs.

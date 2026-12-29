@@ -17,7 +17,7 @@ use self::list::FeedListPane;
 pub use self::model::*;
 use self::reader::{FeedReaderPane, FeedToastBanner};
 use self::shortcuts::install_feed_listeners;
-use self::state::FeedState;
+use self::state::{FeedInputs, FeedState};
 use self::toolbar::{FeedTopbar, build_feed_toolbar_menus};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
@@ -41,7 +41,7 @@ pub fn FeedView(
     on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
-    let state = FeedState::new(
+    let state = FeedState::new(FeedInputs {
         api,
         sources,
         selected_source_id,
@@ -55,8 +55,8 @@ pub fn FeedView(
         on_open_sources_settings,
         on_imported_doc,
         on_flash,
-        Callback::new(on_auth_err),
-    );
+        on_auth_err: Callback::new(on_auth_err),
+    });
 
     install_feed_listeners(state);
     let shell = ResolvedShellTopbar::from_context();
