@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     AGENT_1, DEFAULT_TIMESTAMP, api_error_with_code, changed, circle_member_view, circle_view,
@@ -13,6 +15,7 @@ use myctx_wire::content::{
 };
 use myctx_wire::{DocumentMemberView, OkResponse};
 use serde_json::{Value, json};
+use tokio::sync::{Mutex, Notify};
 
 #[tokio::test]
 async fn access_panel_merges_circle_inherited_people_and_confirms_circle_unlink() -> Result<()> {
@@ -118,6 +121,20 @@ pub fn files() -> Result<[RecordRef; 2]> {
 /// The document and one of its files with the revisions that the page shows, as a request names them.
 pub fn shown_with(doc: &ContentDocumentDetailResponse, file: &str) -> Value {
     json!({ DOC: doc.revision, file: if file == CODES { 2 } else { 5 } })
+}
+
+/// Every record is named once, together with the revision that the page showed.
+fn names_what_was_shown(sent: &Value) -> Result<bool> {
+    let mut ids: Vec<String> = serde_json::from_value(sent["ids"].clone())?;
+    let mut shown: Vec<_> = sent["expected_revisions"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(id, _)| id.clone())
+        .collect();
+    ids.sort_unstable();
+    shown.sort_unstable();
+    Ok(ids == shown)
 }
 
 /// Both files are owned by the person. The policy is on another document and shared with Dad.
@@ -341,6 +358,7 @@ async fn ending_the_sharing_of_a_document_asks_about_its_files() -> Result<()> {
     )
     .await?;
     let [policy, codes] = files()?;
+    let scan = record_ref(RecordUuid::now_v7(), "scan.pdf");
     let still = |file, can_stop| UnsharedFileView {
         file,
         shared: true,
@@ -349,17 +367,21 @@ async fn ending_the_sharing_of_a_document_asks_about_its_files() -> Result<()> {
     page.route_json(
         format!("**/api/content/records/{DOC}/unshared-files*"),
         UnsharedFilesResponse {
-            files: vec![still(codes, false), still(policy, true)],
+            files: vec![still(scan, false), still(codes, true), still(policy, true)],
         },
     )
     .await?;
-    let stopped = page
-        .record_json(
-            "**/api/content/records/access",
-            "DELETE",
-            OkResponse { ok: true },
-        )
-        .await?;
+    let (release, stopped) = (Arc::new(Notify::new()), Arc::new(Mutex::new(Vec::new())));
+    let (gate, sent) = (Arc::clone(&release), Arc::clone(&stopped));
+    page.route("**/api/content/records/access", move |req| {
+        let (gate, sent) = (Arc::clone(&gate), Arc::clone(&sent));
+        async move {
+            sent.lock().await.push(req.post_data_json().ok());
+            gate.notified().await;
+            RouteAction::json(OkResponse { ok: true })
+        }
+    })
+    .await?;
 
     page.get_by_role("button", Some(NameMatch::exact("Remove")))
         .click()
@@ -373,20 +395,30 @@ async fn ending_the_sharing_of_a_document_asks_about_its_files() -> Result<()> {
         Some(NameMatch::exact("Stop sharing its files with bob too?")),
     );
     offer.wait_for().await?;
-    // A circle shows the codes too, so taking them away from Bob alone would do nothing.
-    let codes = offer.locator("input").first();
-    assert!(codes.is_disabled().await?);
+    // A circle shows the scan too, so taking it away from Bob alone would do nothing.
+    let scan = offer.locator("input").first();
+    assert!(scan.is_disabled().await?);
     offer
         .get_by_text("bob is an owner, or sees it through a circle.")
         .wait_for()
         .await?;
     offer.get_by_label("policy.pdf").check().await?;
+    offer.get_by_label("codes.pdf").check().await?;
     offer
         .get_by_role("button", Some(NameMatch::exact("Stop sharing")))
         .click()
         .await?;
+    // Nobody can change the choice while it runs.
+    offer.locator("fieldset:disabled").wait_for().await?;
+    release.notify_one();
     offer.wait_for_detached().await?;
-    assert_eq!(stopped.lock().await[0]["ids"], json!([POLICY]));
+    // Taking away needs no confirmation, so a sensitive file is in the same request.
+    let sent = stopped.lock().await.clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].as_ref().map(|body| &body["ids"]),
+        Some(&json!([CODES, POLICY]))
+    );
     page.close().await
 }
 
@@ -550,7 +582,7 @@ async fn moving_a_document_takes_only_the_ticked_files() -> Result<()> {
         .await?;
     let sent = moved.lock().await.clone();
     assert_eq!(sent[0]["expected_revisions"], shown_with(&doc, CODES));
-    assert_eq!(sent[0]["ids"].as_array().map(Vec::len), Some(2));
+    assert!(names_what_was_shown(&sent[0])?);
     // The codes are sensitive, and the dialog said so.
     assert_eq!(sent[0]["confirm_share_sensitive"], true);
     page.close().await
@@ -593,9 +625,15 @@ async fn nobody_can_tick_more_files_than_one_request_takes() -> Result<()> {
         .get_by_role("button", Some(NameMatch::exact("The first 100 or none")))
         .click()
         .await?;
+    let full = offer.get_by_role("status", None);
+    assert_eq!(
+        full.text_content().await?.trim(),
+        "100 ticked. Untick one to pick another."
+    );
     let last = offer.get_by_label("scan-100.pdf");
     assert!(last.is_disabled().await?);
     offer.get_by_label("scan-7.pdf").click().await?;
+    assert_eq!(full.text_content().await?.trim(), "");
     last.check().await?;
     offer
         .get_by_role("button", Some(NameMatch::exact("Share")))
@@ -666,7 +704,7 @@ async fn nobody_can_tick_more_files_than_one_request_takes() -> Result<()> {
         .map(|file| (file.id.to_string(), json!(3)))
         .chain([(doc.id.to_string(), json!(doc.revision))])
         .collect();
-    assert_eq!(sent[0]["ids"].as_array().map(Vec::len), Some(100));
+    assert!(names_what_was_shown(&sent[0])?);
     assert_eq!(sent[0]["expected_revisions"], json!(expected));
     page.close().await
 }

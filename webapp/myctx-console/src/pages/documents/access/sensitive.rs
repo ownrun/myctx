@@ -129,6 +129,7 @@ pub(crate) fn SensitiveDialog(
                                 |found| !found.archived && !found.record.sensitive
                             }
                             also=also
+                            busy=busy
                             on_auth_err=on_auth_err
                         />
                         <Show when=move || !was_sensitive && !also.with(Vec::is_empty)>

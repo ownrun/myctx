@@ -364,12 +364,15 @@ BEGIN
 END;
 $$;
 
--- Lock the records of an owner that one transaction changes, and then all their approvals. The triggers below end the
--- approvals record by record, but everybody else locks them by ID. Without this, each could wait for the other.
-CREATE FUNCTION context.lock_approvals(p_records uuid[]) RETURNS void
+-- Lock the records of an owner that one transaction changes, and then all their approvals. The owner of p_circle can take
+-- any record out of it, so those count too. The triggers below end the approvals record by record, but everybody else
+-- locks them by ID. Without this, each could wait for the other.
+CREATE FUNCTION context.lock_approvals(p_records uuid[], p_circle text DEFAULT null) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-  own uuid[] := ARRAY(SELECT x.id FROM unnest(p_records) x (id) WHERE context.my_record_access(x.id) = 3);
+  own uuid[] := ARRAY(SELECT x.id FROM unnest(p_records) x (id) WHERE context.my_record_access(x.id) = 3
+    OR context.my_circle_access(p_circle) = 3
+      AND EXISTS (SELECT FROM context.record_circles l WHERE l.record_id = x.id AND l.circle = p_circle));
 BEGIN
   PERFORM FROM context.records WHERE id = ANY(own) ORDER BY id FOR UPDATE;
   PERFORM FROM context.record_grants WHERE record_id = ANY(own) ORDER BY id FOR UPDATE;
@@ -516,7 +519,7 @@ context.ask_action(jsonb, uuid[], text, text, boolean),
 context.request_open(context.action_requests),
 context.answer_request(uuid, boolean),
 context.take_request(jsonb),
-context.end_approvals(uuid[]), context.lock_approvals(uuid[]),
+context.end_approvals(uuid[]), context.lock_approvals(uuid[], text),
 context.read_approved(uuid, integer), context.read_approved_pages(uuid),
 context.log_opened(uuid), context.record_reads(uuid) TO myctx_user;
 

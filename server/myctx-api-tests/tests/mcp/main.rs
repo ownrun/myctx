@@ -438,6 +438,21 @@ async fn approvals_are_locked_in_one_order() -> Result<()> {
 }
 
 #[tokio::test]
+async fn moving_locks_the_circle_first() -> Result<()> {
+    with_server(async |env| sharing::moving_locks_the_circle_first(env).await).await
+}
+
+#[tokio::test]
+async fn the_owner_of_a_circle_locks_in_order() -> Result<()> {
+    with_server(async |env| sharing::the_owner_of_a_circle_locks_in_order(env).await).await
+}
+
+#[tokio::test]
+async fn a_new_owner_tries_again() -> Result<()> {
+    with_server(async |env| sharing::a_new_owner_tries_again(env).await).await
+}
+
+#[tokio::test]
 async fn assistants_change_several_records() -> Result<()> {
     with_server(async |env| sharing::assistants_change_several(env).await).await
 }

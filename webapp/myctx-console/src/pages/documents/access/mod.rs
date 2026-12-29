@@ -1327,6 +1327,7 @@ pub fn AccessPanel(
                                 legend="Move its files too"
                                 keep=|found| !found.archived
                                 also=also
+                                busy=Signal::derive(move || busy.get() || busy_row.get().is_some())
                                 on_auth_err=on_auth_err
                             />
                         })}

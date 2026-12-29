@@ -582,6 +582,7 @@ pub(super) fn ReaderTopbarAndConfirm(
                                         legend=if archived { "Restore its files too" } else { "Archive its files too" }
                                         keep=if archived { |found| found.archived } else { |found| !found.archived }
                                         also=also
+                                        busy=lifecycle_busy
                                         on_auth_err=on_auth_err
                                     />
                                 </div>

@@ -12,6 +12,7 @@ DECLARE
   file uuid;
   twin uuid;
   import_key text;
+  item record;
 BEGIN
   INSERT INTO ingest.sources (owner_user_id, name, kind, config, login)
   VALUES (mom, 'Mailbox', 'imap', '{"host":"imap.example.com","port":993,"folders":["INBOX"]}',
@@ -21,6 +22,24 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   INSERT INTO context.circles (name) VALUES ('mv_home');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('mv_home', dad, 'write');
+
+  -- Whoever can move a record into a circle can lock it, others cannot. Without triggers, nothing else locks a new circle.
+  RESET ROLE;
+  SET LOCAL session_replication_role = replica;
+  FOR item IN SELECT * FROM (VALUES ('mv_read', 'read', false), ('mv_write', 'write', true)) c (circle, role, locks) LOOP
+    INSERT INTO context.circles (name, created_by, acl_ready) VALUES (item.circle, mom, true);
+    INSERT INTO context.circle_members (circle, user_id, role) VALUES (item.circle, dad, item.role);
+    PERFORM set_config('myctx.user_id', dad::text, true);
+    SET LOCAL ROLE myctx_user;
+    PERFORM context.lock_circle(item.circle);
+    RESET ROLE;
+    IF (SELECT xmax <> 0 FROM context.circles WHERE name = item.circle) <> item.locks THEN
+      RAISE EXCEPTION 'FAIL: the lock with the role %', item.role;
+    END IF;
+  END LOOP;
+  SET LOCAL session_replication_role = origin;
+  SET LOCAL ROLE myctx_user;
+  PERFORM set_config('myctx.user_id', mom::text, true);
 
   -- She takes the password out and moves the document in the same transaction. The file does not follow.
   doc := context.add_record('document', 'mv_mom', 'Wi-Fi', 'The password is 1234.', p_key => import_key);

@@ -62,9 +62,11 @@ async fn change_record(
 ) -> Result<CallToolResult, ServiceError> {
     let moving = input.action == ManageRecordAction::MoveSpace;
     // The change itself asks for the right of the kind. Without the one for documents, only files are left.
-    let [read, write] = if auth.caller.scopes().has(AuthScope::VaultWrite)
-        && !auth.caller.scopes().has(AuthScope::ContextWrite)
-    {
+    let has = |scope| auth.caller.scopes().has(scope);
+    let only_files = !has(AuthScope::ContextWrite)
+        && (has(AuthScope::VaultWrite)
+            || has(AuthScope::VaultRead) && !has(AuthScope::ContextRead));
+    let [read, write] = if only_files {
         [AuthScope::VaultRead, AuthScope::VaultWrite]
     } else {
         [AuthScope::ContextRead, AuthScope::ContextWrite]

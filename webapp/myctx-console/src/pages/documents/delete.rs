@@ -112,6 +112,7 @@ pub(crate) fn DeleteRecordDialog(
                             legend="Also delete its files. Otherwise they stay."
                             keep=|_| true
                             also=also
+                            busy=busy
                             on_auth_err=on_auth_err
                         />
                     })}

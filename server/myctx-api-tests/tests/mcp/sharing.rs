@@ -1490,7 +1490,7 @@ pub async fn assistants_change_several(env: &TestServer) -> Result<()> {
     .bind(unsorted.map(RecordUuid::into_uuid))
     .execute(&env.ephemeral_admin_pool)
     .await?;
-    let again = refused(&jwt, ordinary, "PERSON_REQUIRED").await?;
+    let again = refused(&jwt, ordinary.clone(), "PERSON_REQUIRED").await?;
     assert_eq!(link(&again), link(&asked));
     assert_eq!(questions().await?.as_array().map(Vec::len), Some(1));
     let change = alice.answer_change(&asked, true).await?;
@@ -1498,6 +1498,171 @@ pub async fn assistants_change_several(env: &TestServer) -> Result<()> {
     for (id, sensitive) in [(document, true), (engine, false), (loose, false)] {
         assert_eq!(get(id).await?["sensitive"], sensitive);
     }
+    // The repeated call uses up the answer, also in another order than the stored one.
+    let answers = async || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM context.action_requests")
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await
+    };
+    assert_eq!(answers().await?, 1);
+    env.tool_ok(&jwt, "manage_record", ordinary).await?;
+    assert_eq!(answers().await?, 0);
+    Ok(())
+}
+
+/// Wait until somebody waits for a lock of this transaction.
+async fn somebody_waits_for(env: &TestServer, holder: &mut sqlx::PgConnection) -> Result<()> {
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(holder)
+        .await?;
+    while !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid)))",
+    )
+    .bind(holder)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
+/// Two records of Bob in the order of their locks.
+async fn two_of_bob(env: &TestServer, space: &str) -> Result<[RecordUuid; 2]> {
+    let mut ids = [
+        env.add_document(env.bob_id, space, "Rent", false).await?,
+        env.add_document(env.bob_id, space, "Lease", false).await?,
+    ];
+    ids.sort_unstable();
+    Ok(ids)
+}
+
+/// Bob shares a record of his with Alice.
+async fn share_with_alice(env: &TestServer, id: RecordUuid, role: &str) -> Result<()> {
+    let alice = json!({ "member": env.alice_role, "role": role });
+    let members = format!("{}/members", path(id));
+    env.bob_web()
+        .await?
+        .post_status(&members, alice, StatusCode::CREATED)
+        .await?;
+    Ok(())
+}
+
+const LOCK_RECORD: &str = "SELECT FROM context.records WHERE id = $1 FOR UPDATE NOWAIT";
+
+/// Bob can write to the circle, but does not own it. Archiving it locks the circle and then the approvals.
+pub async fn moving_locks_the_circle_first(env: &TestServer) -> Result<()> {
+    let [id, _] = two_of_bob(env, "family").await?;
+    let bob = env.bob_web().await?;
+    let member = format!("/api/circles/family/members/{}", env.bob_role);
+    let write = Some(json!({ "role": "write" }));
+    bob.req_status(Method::PUT, &member, write, StatusCode::OK)
+        .await?;
+    let body = shown([(id, 1)], json!({ "space": env.bob_role }));
+    bob.req_status(
+        Method::PUT,
+        "/api/content/records/space",
+        Some(body),
+        StatusCode::OK,
+    )
+    .await?;
+    let revision = record(&bob, id).await?["revision"]
+        .as_i64()
+        .context("revision")?;
+    let mut archiving = env.ephemeral_admin_pool.begin().await?;
+    sqlx::query("SELECT FROM context.circles WHERE name = 'family' FOR UPDATE")
+        .execute(&mut *archiving)
+        .await?;
+    let archive = async {
+        somebody_waits_for(env, &mut archiving).await?;
+        sqlx::query(LOCK_RECORD)
+            .bind(id.as_uuid())
+            .execute(&mut *archiving)
+            .await
+            .context("the move holds the record")?;
+        archiving.rollback().await?;
+        anyhow::Ok(())
+    };
+    let body = json!({ "ids": [id], "expected_revisions": { id.to_string(): revision }, "space": "family" });
+    let change = bob.req_status(
+        Method::PUT,
+        "/api/content/records/space",
+        Some(body),
+        StatusCode::OK,
+    );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(archive, change)
+    })
+    .await??;
+    Ok(())
+}
+
+/// Alice owns the circle and Bob both records, she only the second one. Taking them out locks both by ID.
+pub async fn the_owner_of_a_circle_locks_in_order(env: &TestServer) -> Result<()> {
+    let ids = two_of_bob(env, "family").await?;
+    share_with_alice(env, ids[1], "owner").await?;
+    let alice = env.alice_web().await?;
+    let mut changing = env.ephemeral_admin_pool.begin().await?;
+    sqlx::query(LOCK_RECORD)
+        .bind(ids[0].as_uuid())
+        .execute(&mut *changing)
+        .await?;
+    let other = async {
+        somebody_waits_for(env, &mut changing).await?;
+        sqlx::query(LOCK_RECORD)
+            .bind(ids[1].as_uuid())
+            .execute(&mut *changing)
+            .await
+            .context("Alice holds the second record")?;
+        changing.rollback().await?;
+        anyhow::Ok(())
+    };
+    let change = alice.req_status(
+        Method::DELETE,
+        "/api/content/records/access",
+        Some(json!({ "ids": ids, "circle": "family" })),
+        StatusCode::OK,
+    );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(other, change)
+    })
+    .await??;
+    Ok(())
+}
+
+/// Alice waits for the lock of the first record, and becomes an owner of the second one meanwhile. She has no lock for that.
+pub async fn a_new_owner_tries_again(env: &TestServer) -> Result<()> {
+    let ids = two_of_bob(env, &env.bob_role).await?;
+    share_with_alice(env, ids[0], "owner").await?;
+    share_with_alice(env, ids[1], "read").await?;
+    let (alice, bob) = (env.alice_web().await?, env.bob_web().await?);
+    let mut changing = env.ephemeral_admin_pool.begin().await?;
+    sqlx::query(LOCK_RECORD)
+        .bind(ids[0].as_uuid())
+        .execute(&mut *changing)
+        .await?;
+    let member = format!("{}/members/{}", path(ids[1]), env.alice_role);
+    let promote = async {
+        somebody_waits_for(env, &mut changing).await?;
+        let owner = Some(json!({ "role": "owner" }));
+        bob.req_status(Method::PUT, &member, owner, StatusCode::OK)
+            .await?;
+        changing.rollback().await?;
+        anyhow::Ok(())
+    };
+    let archive = |expected| {
+        let body = shown(ids.map(|id| (id, 1)), json!({}));
+        let url = "/api/content/records/archive";
+        alice.req_status(Method::POST, url, Some(body), expected)
+    };
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(promote, archive(StatusCode::CONFLICT))
+    })
+    .await??;
+    for id in ids {
+        assert!(record(&alice, id).await?["archived_at"].is_null());
+    }
+    archive(StatusCode::OK).await?;
     Ok(())
 }
 
@@ -1544,19 +1709,8 @@ pub async fn approvals_are_locked_in_one_order(env: &TestServer) -> Result<()> {
         let mut ending = env.ephemeral_admin_pool.begin().await?;
         let locked = sqlx::query(lock).bind(first).execute(&mut *ending).await?;
         assert_eq!(locked.rows_affected(), 1);
-        let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(&mut *ending)
-            .await?;
         let end = async {
-            while !sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid)))",
-            )
-            .bind(blocker)
-            .fetch_one(&env.ephemeral_admin_pool)
-            .await?
-            {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            somebody_waits_for(env, &mut ending).await?;
             // The change waits, and does not hold this one meanwhile.
             sqlx::query(lock)
                 .bind(second)

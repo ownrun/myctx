@@ -1630,7 +1630,7 @@ pub(crate) async fn move_records_in_tx(
 ) -> Result<ChangedRecords<FileToShare>, ServiceError> {
     let target = &params.target_space;
     // The circle comes before the records in the order of the locks.
-    sqlx::query("SELECT FROM context.circles WHERE name = $1 FOR SHARE")
+    sqlx::query("SELECT context.lock_circle($1)")
         .bind(target.as_str())
         .execute(&mut **tx)
         .await
@@ -1652,7 +1652,7 @@ pub(crate) async fn move_records_in_tx(
     }
     check_assistant_all(tx, &owned, true, |record| record.space != *target).await?;
     // Moving ends the approvals of those who lose a record.
-    lock_approvals(tx, &moving).await?;
+    lock_approvals(tx, &moving, None).await?;
     let confirmed =
         params.confirm_share_sensitive || params.skip_confirm_space.as_ref() == Some(target);
     let mut records = Vec::with_capacity(owned.len());

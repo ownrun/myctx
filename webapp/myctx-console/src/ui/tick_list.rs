@@ -13,13 +13,15 @@ pub struct TickRow {
     pub disabled: bool,
 }
 
-/// Rows with a box to tick, `limit` of them at once. `ticked` holds the numbers of the ticked ones.
+/// Rows with a box to tick, `limit` of them at once. `ticked` holds the numbers of the ticked ones. Nothing can be ticked
+/// while a request is `busy`.
 #[component]
 pub fn TickList(
     #[prop(into)] legend: String,
     rows: Vec<TickRow>,
     ticked: RwSignal<BTreeSet<usize>>,
     limit: usize,
+    #[prop(into)] busy: Signal<bool>,
 ) -> impl IntoView {
     let enabled: BTreeSet<usize> = rows
         .iter()
@@ -30,9 +32,19 @@ pub fn TickList(
     // The first ones, if not all can be ticked.
     let offered: BTreeSet<usize> = enabled.iter().copied().take(limit).collect();
     view! {
-        <fieldset class="tick-list">
+        <fieldset
+            class="tick-list"
+            disabled=move || busy.get()
+            aria-describedby=too_many.then_some("tick-list-limit")
+        >
             <legend>{legend}</legend>
-            {too_many.then(|| view! { <small>{format!("You can tick up to {limit} at once.")}</small> })}
+            {too_many.then(|| view! {
+                <small id="tick-list-limit">{format!("You can tick up to {limit} at once. ")}</small>
+                <small role="status">
+                    {move || ticked.with(|set| set.len() >= limit)
+                        .then(|| format!("{limit} ticked. Untick one to pick another. "))}
+                </small>
+            })}
             {(enabled.len() > 1).then(|| view! {
                 <button
                     type="button"

@@ -185,6 +185,7 @@ pub(crate) fn SharingOfferDialog(
             return;
         };
         let chosen = ticked.get_untracked();
+        let stop = asked.stop;
         let mut requests: Vec<(ShareTarget, bool, Vec<RecordUuid>)> = Vec::new();
         asked
             .rows
@@ -192,20 +193,22 @@ pub(crate) fn SharingOfferDialog(
             .enumerate()
             .filter(|(number, _)| chosen.contains(number))
             .for_each(|(_, asked)| {
-                // One request is for one person or circle. Those that the question did not call sensitive go on
-                // their own, so that the server refuses them if they are sensitive now.
-                match requests.iter_mut().find(|(known, sensitive, _)| {
-                    *known == asked.with && *sensitive == asked.sensitive
-                }) {
+                // One request is for one person or circle. When sharing, those that the question did not call
+                // sensitive go on their own, so that the server refuses them if they are sensitive now.
+                let confirmed = asked.sensitive && !stop;
+                match requests
+                    .iter_mut()
+                    .find(|(known, sensitive, _)| *known == asked.with && *sensitive == confirmed)
+                {
                     Some((_, _, ids)) => ids.push(asked.file),
-                    None => requests.push((asked.with, asked.sensitive, vec![asked.file])),
+                    None => requests.push((asked.with, confirmed, vec![asked.file])),
                 }
             });
         busy.set(true);
         spawn_local(async move {
             let mut failed = None;
             for (with, sensitive, ids) in requests {
-                let res = change_sharing(&client, asked.stop, with, sensitive, ids).await;
+                let res = change_sharing(&client, stop, with, sensitive, ids).await;
                 if let Err(err) = res {
                     failed = Some(err);
                     break;
@@ -234,7 +237,7 @@ pub(crate) fn SharingOfferDialog(
                 }
                 None => {
                     offer.set(None);
-                    let _ = on_flash.try_run(FlashMessage::ok(if asked.stop {
+                    let _ = on_flash.try_run(FlashMessage::ok(if stop {
                         "Stopped sharing the files."
                     } else {
                         "Shared."
@@ -272,6 +275,7 @@ pub(crate) fn SharingOfferDialog(
                         rows=rows
                         ticked=ticked
                         limit=MAX_BULK_ARCHIVE_IDS
+                        busy=busy
                     />
                 </ConfirmModal>
             }
@@ -333,6 +337,7 @@ pub(crate) fn AlsoFiles(
     #[prop(into)] legend: String,
     keep: fn(&AttachedRecordView) -> bool,
     also: RwSignal<Vec<AttachedRecordView>>,
+    #[prop(into)] busy: Signal<bool>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     also.set(Vec::new());
@@ -360,7 +365,7 @@ pub(crate) fn AlsoFiles(
                 });
                 // The record itself is in the same request.
                 let limit = MAX_BULK_ARCHIVE_IDS - 1;
-                view! { <TickList legend=legend.clone() rows=rows ticked=ticked limit=limit /> }.into_any()
+                view! { <TickList legend=legend.clone() rows=rows ticked=ticked limit=limit busy=busy /> }.into_any()
             }
         />
     }

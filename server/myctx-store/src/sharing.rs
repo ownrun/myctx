@@ -81,13 +81,15 @@ pub(crate) async fn check_assistant_all(
     to_ask.map_or(Ok(()), Err)
 }
 
-/// Lock the approvals of the records that this transaction takes away from somebody.
+/// Lock the approvals of the records that this transaction takes away from somebody, or from this circle.
 pub(crate) async fn lock_approvals(
     tx: &mut UserTx,
     ids: &[RecordUuid],
+    circle: Option<&CircleName>,
 ) -> Result<(), ServiceError> {
-    sqlx::query("SELECT context.lock_approvals($1)")
+    sqlx::query("SELECT context.lock_approvals($1, $2)")
         .bind(to_raw_uuids(ids))
+        .bind(circle.map(CircleName::as_str))
         .execute(&mut **tx)
         .await
         .map_err(from_sqlx)?;
@@ -141,12 +143,32 @@ pub(crate) async fn lock_owned(
     records: &RecordsToChange,
 ) -> Result<Vec<OwnedRecord>, ServiceError> {
     let ids: Vec<_> = records.keys().copied().collect();
-    sqlx::query("SELECT FROM context.records WHERE id = ANY($1) ORDER BY id FOR UPDATE")
+    let locked: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT id FROM context.records WHERE id = ANY($1) ORDER BY id FOR UPDATE",
+    )
+    .bind(to_raw_uuids(&ids))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(from_sqlx)?;
+    let owned = read_owned(tx, records).await?;
+    // Somebody who became an owner after the lock would change a record without one.
+    let too_late: bool = locked.len() < ids.len()
+        && sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM unnest($1::uuid[]) x (id)
+             WHERE id <> ALL($2) AND (context.may_change(id) OR context.may_archive(id)))",
+        )
         .bind(to_raw_uuids(&ids))
-        .execute(&mut **tx)
+        .bind(&locked)
+        .fetch_one(&mut **tx)
         .await
         .map_err(from_sqlx)?;
-    read_owned(tx, records).await
+    if too_late {
+        return Err(ServiceError::tool(
+            ErrorCode::VersionConflict,
+            "Somebody just changed who owns this. Try again.",
+        ));
+    }
+    Ok(owned)
 }
 
 /// [`lock_owned`] without the locks.
@@ -539,7 +561,11 @@ pub(crate) async fn unshare(
 ) -> Result<Vec<RecordUuid>, ServiceError> {
     let mut skipped = Vec::new();
     let ids = in_lock_order(ids);
-    lock_approvals(tx, &ids).await?;
+    let circle = match with {
+        UnshareWith::Member(_) => None,
+        UnshareWith::Circle(circle) => Some(circle),
+    };
+    lock_approvals(tx, &ids, circle).await?;
     for id in ids {
         // One that they cannot find is an error, not "not shared".
         circles::fetch_document_access_meta(tx, id).await?;

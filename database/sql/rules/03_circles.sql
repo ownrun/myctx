@@ -110,6 +110,14 @@ WITH CHECK (role IN ('owner', 'write', 'read'));
 CREATE POLICY agent_members ON context.circle_members AS RESTRICTIVE
 USING (context.agent_allows_circle(circle));
 
+-- Lock a circle that the caller can write to, before the records that move into it. A plain FOR SHARE would only find
+-- it for its owners.
+CREATE FUNCTION context.lock_circle(p_name text) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT FROM context.circles WHERE name = p_name AND context.my_circle_access_any(p_name) >= 2 FOR SHARE
+$$;
+GRANT EXECUTE ON FUNCTION context.lock_circle(text) TO myctx_user;
+
 -- Take the records out of the circle that no owner is left for. They go home with the person who left.
 CREATE FUNCTION context.trg_circle_members_after_delete_detach() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
