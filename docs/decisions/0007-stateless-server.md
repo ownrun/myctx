@@ -174,7 +174,7 @@ sequenceDiagram
     C->>DB: Finish with current claim
 ```
 
-The [indexer](../../server/myctx-store/src/embeddings/index.rs) holds no
+The [indexer](../../server/myctx-search/src/embeddings/index.rs) holds no
 database locks while the encoder runs. It encodes a long text in
 [steps that end well within a lease](0006-search-execution.md#25-when-changes-become-searchable)
 and saves each one, so the next claim goes on from there. Before saving

@@ -5,9 +5,8 @@ use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
-use myctx_store::sharing::{
-    list_files_to_share, own_attached, share_records, shared_with, unshare_records,
-};
+use myctx_search::shared::shared_with;
+use myctx_store::sharing::{list_files_to_share, own_attached, share_records, unshare_records};
 use myctx_types::{CircleAccess, MAX_BULK_ARCHIVE_IDS, RecordUuid, ShareWith, UnshareWith};
 use myctx_wire::OkResponse;
 

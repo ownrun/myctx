@@ -4,13 +4,14 @@ use myctx_caller::Caller;
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, from_sqlx};
 use myctx_database_tests::{enroll_embeddings, store_blob};
-use myctx_store::circles::{CircleDetailOptions, load_circle_detail};
-use myctx_store::documents::{
+use myctx_search::documents::{
     DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_file_counts,
-    load_search_previews, query_lexical_in_tx, relations,
+    load_search_previews, query_lexical_in_tx,
 };
-use myctx_store::files::{FileFilter, FileSearch, browse_files_in_tx};
-use myctx_store::sharing::shared_with_in_tx;
+use myctx_search::files::{FileFilter, FileSearch, browse_files_in_tx};
+use myctx_search::shared::shared_with_in_tx;
+use myctx_store::circles::{CircleDetailOptions, load_circle_detail};
+use myctx_store::documents::relations;
 use myctx_store::{MemberOrder, load_my_circles, set_sensitive_in_tx};
 use myctx_types::{
     CircleName, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber,
@@ -300,15 +301,13 @@ async fn check_target_lookup(tx: &mut UserTx, ticket: Uuid) -> Result<()> {
     let reads = "SELECT pg_stat_get_xact_tuples_returned('context.record_chunks'::regclass)
         + pg_stat_get_xact_tuples_fetched('context.record_chunks'::regclass)";
     let before: i64 = sqlx::query_scalar(reads).fetch_one(&mut **tx).await?;
-    let next = sqlx::query(include_str!(
-        "../../../myctx-store/src/embeddings/next_target.sql"
-    ))
-    .bind(ticket)
-    .bind(MODEL)
-    .bind(FILE_EXTRACTOR_VERSION)
-    .bind(IMPORTED_OCR_VERSION)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let next = sqlx::query(include_str!("../../src/embeddings/next_target.sql"))
+        .bind(ticket)
+        .bind(MODEL)
+        .bind(FILE_EXTRACTOR_VERSION)
+        .bind(IMPORTED_OCR_VERSION)
+        .fetch_optional(&mut **tx)
+        .await?;
     assert!(next.is_none(), "the leased file is already indexed");
     let after: i64 = sqlx::query_scalar(reads).fetch_one(&mut **tx).await?;
     assert!(
@@ -741,27 +740,23 @@ async fn rank(
     let initial: i64 = sqlx::query_scalar(distances).fetch_one(&mut *tx).await?;
     tx.execute("SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='context:read,vault:read'")
         .await?;
-    sqlx::query(include_str!(
-        "../../../myctx-store/src/embeddings/scope.sql"
-    ))
-    .bind(MODEL)
-    .bind(false)
-    .bind(true) // resolve the model during readiness
-    .bind(space)
-    .bind(None::<&str>)
-    .bind(None::<&str>)
-    .bind(tag.map(|tag| vec![tag]))
-    .bind(false)
-    .execute(&mut *tx)
-    .await?;
-    let ready: bool = sqlx::query_scalar(include_str!(
-        "../../../myctx-store/src/embeddings/ready.sql"
-    ))
-    .bind(MODEL)
-    .bind(FILE_EXTRACTOR_VERSION)
-    .bind(IMPORTED_OCR_VERSION)
-    .fetch_one(&mut *tx)
-    .await?;
+    sqlx::query(include_str!("../../src/embeddings/scope.sql"))
+        .bind(MODEL)
+        .bind(false)
+        .bind(true) // resolve the model during readiness
+        .bind(space)
+        .bind(None::<&str>)
+        .bind(None::<&str>)
+        .bind(tag.map(|tag| vec![tag]))
+        .bind(false)
+        .execute(&mut *tx)
+        .await?;
+    let ready: bool = sqlx::query_scalar(include_str!("../../src/embeddings/ready.sql"))
+        .bind(MODEL)
+        .bind(FILE_EXTRACTOR_VERSION)
+        .bind(IMPORTED_OCR_VERSION)
+        .fetch_one(&mut *tx)
+        .await?;
     assert!(ready);
 
     let started = std::time::Instant::now();
@@ -848,7 +843,7 @@ async fn rank(
 async fn ranked(conn: &mut sqlx::PgConnection, vector: &[f32], limit: i32) -> Result<Value> {
     Ok(sqlx::query_scalar(concat!(
         "SELECT jsonb_agg(r - 'start_char' - 'end_char' ORDER BY (r->>'score')::float8 DESC) FROM (SELECT to_jsonb(x) r FROM (",
-        include_str!("../../../myctx-store/src/embeddings/rank.sql"),
+        include_str!("../../src/embeddings/rank.sql"),
         ") x) y"
     ))
     .bind(vector)

@@ -170,7 +170,7 @@ flowchart LR
 
 ### 5.2 Search by words
 
-The [keyword query](../server/myctx-store/src/search_documents.sql) returns
+The [keyword query](../server/myctx-search/src/search_documents.sql) returns
 documents and files as results of their own. An assistant finds each record by title,
 prefix and tags, and by its text only if it may read it. [Decision 0006](decisions/0006-search-execution.md)
 explains [what can match](decisions/0006-search-execution.md#21-what-can-match)
@@ -182,7 +182,7 @@ The [MCP handler](../server/myctx-mcp/src/tools/records.rs) applies
 
 ### 5.3 Semantic search
 
-The [coordinator](../server/myctx-store/src/documents.rs) uses keyword search
+The [coordinator](../server/myctx-search/src/documents.rs) uses keyword search
 alone when semantic search is off or the [query and filters](decisions/0006-search-execution.md#211-query-syntax-and-filters)
 are ineligible. Both semantic modes require a plain query sorted by relevance.
 
@@ -207,9 +207,9 @@ explains what the encoder receives and how PostgreSQL checks access again
 before scoring. The [indexing lifecycle](decisions/0006-search-execution.md#25-when-changes-become-searchable)
 explains why a title can match before its vectors are ready.
 
-In hybrid mode both clients use the same [candidate limit](../server/myctx-store/src/documents.rs).
+In hybrid mode both clients use the same [candidate limit](../server/myctx-search/src/documents.rs).
 The application combines the two rankings by
-[reciprocal rank fusion](../server/myctx-store/src/embeddings/mod.rs).
+[reciprocal rank fusion](../server/myctx-search/src/embeddings/mod.rs).
 An exact normalized title gets an extra first-place contribution so it
 can lead even while indexing is pending. For the same file, a numbered
 keyword page takes precedence. A semantic hit can supply a missing page.

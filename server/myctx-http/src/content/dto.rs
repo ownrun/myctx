@@ -1,5 +1,6 @@
 use myctx_caller::ServiceError;
-use myctx_store::documents::{catalog, history, relations};
+use myctx_search::documents::catalog;
+use myctx_store::documents::{history, relations};
 use myctx_store::{
     DocumentCircleRow, DocumentMemberRow, MyCircleRow, agents, approvals, requests, trash,
 };

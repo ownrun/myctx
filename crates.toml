@@ -82,9 +82,15 @@ exceptions.myctx-config = "Reads the settings of sign-in. It needs options of it
 
 [crates.myctx-store]
 layer = "service"
-question = "Which records are there, who may open them, and how are they found?"
-never_knows = "Stored bytes and other systems"
+question = "Which records are there, and who may open them?"
+never_knows = "Stored bytes, other systems, or how records are found"
 uses = ["myctx-caller", "myctx-core", "myctx-types"]
+
+[crates.myctx-search]
+layer = "service"
+question = "How do I find it? This includes the lists of documents and files."
+never_knows = "How it is changed"
+uses = ["myctx-caller", "myctx-core", "myctx-store", "myctx-types"]
 exceptions.myctx-config = "Reads the settings of embeddings. It needs options of its own"
 
 [crates.myctx-files]
@@ -118,6 +124,7 @@ uses = [
   "myctx-caller",
   "myctx-files",
   "myctx-oauth",
+  "myctx-search",
   "myctx-sources",
   "myctx-store",
   "myctx-types",
@@ -135,6 +142,7 @@ uses = [
   "myctx-caller",
   "myctx-files",
   "myctx-oauth",
+  "myctx-search",
   "myctx-sources",
   "myctx-store",
   "myctx-types",
@@ -161,8 +169,8 @@ uses = [
   "myctx-keyfiles",
   "myctx-oauth",
   "myctx-sealing",
+  "myctx-search",
   "myctx-sources",
-  "myctx-store",
   "myctx-types",
 ]
 
@@ -182,8 +190,8 @@ uses = [
   "myctx-keyfiles",
   "myctx-mcp",
   "myctx-oauth",
+  "myctx-search",
   "myctx-sources",
-  "myctx-store",
   "myctx-types",
 ]
 

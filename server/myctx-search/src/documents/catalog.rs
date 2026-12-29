@@ -7,6 +7,7 @@ use myctx_config::Config;
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_store::{MyCircleRow, check_access_once, load_my_circles, load_whoami};
 pub use myctx_types::{ListingMode, OriginFilter};
 use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SourcePrefix, SpaceName};
 use sqlx::Row;
@@ -15,7 +16,6 @@ use super::{
     BrowseDocumentsQuery, DocumentListRow, DocumentSortOrder as SortOrder, ExpiringDocumentsQuery,
     ExpiringSearchFilter, SearchDocumentsQuery, load_file_counts,
 };
-use crate::{MyCircleRow, check_access_once, load_my_circles, load_whoami};
 
 const RELATED_TAGS_SLICE_LIMIT: i64 = 500;
 const RELATED_TAGS_LIMIT: i64 = 20;

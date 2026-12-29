@@ -21,8 +21,8 @@ myctx-http = { workspace = true }
 myctx-keyfiles = { workspace = true }
 myctx-mcp = { workspace = true }
 myctx-oauth = { workspace = true }
+myctx-search = { workspace = true }
 myctx-sources = { workspace = true }
-myctx-store = { workspace = true }
 myctx-types = { workspace = true }
 reqwest = { workspace = true }
 secrecy = { workspace = true }

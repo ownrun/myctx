@@ -3,35 +3,25 @@ name = "myctx-store"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "PostgreSQL RLS storage and search for myctx with optional hosted article embeddings"
+description = "Records of myctx and who may open them, with row-level security in PostgreSQL"
 
 [dependencies]
-anyhow = { workspace = true }
 hex = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
 myctx-caller = { workspace = true }
-myctx-config = { workspace = true }
 myctx-core = { workspace = true }
 myctx-types = { workspace = true }
-reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 sqlx = { workspace = true, features = ["uuid", "json"] }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["time", "sync"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-myctx-sealing = { workspace = true }
-axum = { workspace = true }
-myctx-database-tests = { workspace = true }
-rstest = { workspace = true }
-tempfile = { workspace = true }
-tokio = { workspace = true, features = ["test-util"] }
-tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
 
 [lints]
 workspace = true

@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
 use myctx_config::EmbeddingBackend;
 use myctx_database_tests::enroll_embeddings;
-use myctx_store::embeddings::{model_identity, run_indexer};
+use myctx_search::embeddings::{model_identity, run_indexer};
 use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, UserId};
 use serde_json::{Value, json};
 use sqlx::{Executor as _, PgPool};

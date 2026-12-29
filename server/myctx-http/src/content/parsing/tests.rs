@@ -1,5 +1,5 @@
+use myctx_search::documents::DocumentSortOrder as SortOrder;
 use myctx_store::compute_body_pagination;
-use myctx_store::documents::DocumentSortOrder as SortOrder;
 use myctx_types::MAX_QUERY_CHARS;
 use rstest::rstest;
 

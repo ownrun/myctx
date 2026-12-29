@@ -6,9 +6,10 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use myctx_caller::ServiceError;
 use myctx_oauth::WebSessionUser;
-use myctx_store::documents::catalog::ListingParams;
-use myctx_store::documents::{DocumentListRow, catalog, history, open_document_version, relations};
-use myctx_store::files::{FileFilter, FileSearch, browse_files};
+use myctx_search::documents::catalog::ListingParams;
+use myctx_search::documents::{DocumentListRow, catalog};
+use myctx_search::files::{FileFilter, FileSearch, browse_files};
+use myctx_store::documents::{history, open_document_version, relations};
 use myctx_store::{approvals, compute_body_pagination};
 use myctx_types::{AclRole, SpaceName};
 
