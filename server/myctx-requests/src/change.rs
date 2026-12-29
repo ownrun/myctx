@@ -74,6 +74,8 @@ pub(crate) struct State {
     people: BTreeMap<String, i16>,
     /// Since when they have access. They can open what was current then, and what came after it.
     since: BTreeMap<String, Timestamp>,
+    /// How many versions the person can open.
+    versions: i64,
 }
 
 impl State {
@@ -106,7 +108,8 @@ async fn states(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<Vec<State>, Servi
                FROM context.record_circles l WHERE l.record_id = r.id AND context.circle_opens_record(l.circle, r.id) AND NOT EXISTS (
                  SELECT FROM context.circle_members m WHERE m.circle = l.circle AND m.user_id = context.acting_user_id())
              ) x GROUP BY x.name
-           ) p) AS people
+           ) p) AS people,
+           (SELECT count(*) FROM context.record_versions v WHERE v.record_id = r.id) AS versions
          FROM unnest($1::uuid[]) WITH ORDINALITY x (id, position) JOIN context.records r ON r.id = x.id
          LEFT JOIN LATERAL (
            SELECT max(v.created_at) AS at, max(v.version) FILTER (WHERE v.created_at > now() - interval '7 days') AS latest
@@ -142,6 +145,7 @@ async fn states(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<Vec<State>, Servi
                 version: None,
             },
             space: row.validated("space")?,
+            versions: row.get("versions"),
             since: people
                 .iter()
                 .map(|(name, (_, since))| (name.clone(), *since))
@@ -1012,7 +1016,7 @@ fn differences(before: &[State], after: &[State]) -> Vec<String> {
                 });
             changed.chain(lost).collect::<Vec<_>>()
         });
-    about(before, changes, |(name, role, more), it| {
+    let mut lines = about(before, changes, |(name, role, more), it| {
         let circle = name.starts_with(MEMBERS_OF);
         let name = sentence_start(name);
         match role {
@@ -1040,7 +1044,24 @@ fn differences(before: &[State], after: &[State]) -> Vec<String> {
             }
             Some(AclRole::Read) => format!("{name} can only read {it}."),
         }
-    })
+    });
+    // What is left can be newer than what is gone, such as a circle that got the record later.
+    let fewer = before
+        .iter()
+        .zip(after)
+        .enumerate()
+        .filter(|(_, (was, now))| {
+            now.people.contains_key(YOU)
+                && now.since.get(YOU) > was.since.get(YOU)
+                && now.versions < was.versions
+        })
+        .map(|(index, _)| ((), index));
+    lines.extend(about(before, fewer, |(), it| {
+        format!(
+            "You can still open {it}, but no longer the versions from before your other access."
+        )
+    }));
+    lines
 }
 
 /// The same for the page, which also says that there is nothing.
@@ -1163,6 +1184,7 @@ mod tests {
                 .map(|(name, level)| ((*name).to_string(), *level))
                 .collect(),
             since: BTreeMap::new(),
+            versions: 0,
         })
     }
 

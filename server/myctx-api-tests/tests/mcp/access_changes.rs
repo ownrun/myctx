@@ -216,6 +216,50 @@ pub async fn the_console_asks_like_an_assistant(env: &TestServer) -> Result<()> 
     Ok(())
 }
 
+/// Alice keeps access through her circle, but it can have the record since the second version only.
+pub async fn who_leaves_can_lose_earlier_versions(env: &TestServer) -> Result<()> {
+    let (alice, bob) = (env.alice_web().await?, env.bob_web().await?);
+    let early = "You can still open it, but no longer the versions from before your other access.";
+    let nothing = "Nobody gets or loses access now.";
+    for (circle_first, said, left) in [(false, early, 1), (true, nothing, 2)] {
+        let id = add_for_bob(env, RecordKind::Document).await?;
+        share_with_alice(env, id, "read").await?;
+        let family = json!({ "circle": "family", "role": "read" });
+        if circle_first {
+            bob.share([id], family.clone()).await?;
+        }
+        let revision = bob.get_json(&path(id)).await?["revision"].clone();
+        let save =
+            json!({ "id": id, "expected_revision": revision, "body": "Second", "reason": "test" });
+        env.tool_ok(&env.bob_jwt()?, "save_record", save).await?;
+        if !circle_first {
+            bob.share([id], family).await?;
+        }
+        let versions = async || {
+            let history = alice.get_json(&format!("{}/versions", path(id))).await?;
+            anyhow::Ok(json_arr(&history, "versions")?.len())
+        };
+        assert_eq!(versions().await?, 2);
+        let leave = "/api/content/records/leave";
+        let mut body = named([id], json!({}))?;
+        let asked = alice
+            .expect_err(
+                Method::POST,
+                leave,
+                Some(body.clone()),
+                StatusCode::CONFLICT,
+                "person_required",
+            )
+            .await?;
+        let look = &asked["error"]["details"];
+        assert_eq!(look["effects"], json!([said]), "{look}");
+        body["seen"] = look["seen"].clone();
+        alice.post_json(leave, body, StatusCode::OK).await?;
+        assert_eq!(versions().await?, left);
+    }
+    Ok(())
+}
+
 /// A confirmation counts only for what the page showed, and a change only for the revisions that it showed.
 pub async fn the_console_does_what_the_person_saw(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;

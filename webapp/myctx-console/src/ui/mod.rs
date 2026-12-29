@@ -41,10 +41,10 @@ pub(crate) use format::{
     format_short_date_ts, format_ts_iso, middle_truncate_filename, record_level_label,
 };
 pub(crate) use hooks::{
-    AliveGuard, FileDropTracker, GenCounter, TimerSlot, capture_active_element, consume_spa_click,
-    focus_inline_filter_input, has_blocking_dialog, is_typing_target, remember_focus,
-    restore_focus_deferred, restore_focus_or_fallback_deferred, scroll_into_view_deferred,
-    trap_dialog_tab, try_focus,
+    AliveGuard, FileDropTracker, GenCounter, TimerSlot, active_element, capture_active_element,
+    consume_spa_click, focus_inline_filter_input, has_blocking_dialog, is_typing_target,
+    remember_focus, restore_focus_deferred, restore_focus_or_fallback_deferred,
+    scroll_into_view_deferred, trap_dialog_tab, try_focus,
 };
 pub(crate) use icon::{Icon, IconName, IconSize};
 pub(crate) use markdown_view::MarkdownBodyView;

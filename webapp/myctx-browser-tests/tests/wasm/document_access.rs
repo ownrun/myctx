@@ -9,11 +9,13 @@ use myctx_browser_tests::fixtures::{
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::access::{
     AccessChangedResponse, AccessRecordView, ChangedRecordView, CirclesListResponse,
-    DocumentMemberView, FileLeftOutView, RecordAgentView, RecordReadView, RecordReader, RecordRef,
+    DocumentCircleView, DocumentMemberView, FileLeftOutView, RecordAgentView, RecordReadView,
+    RecordReader, RecordRef,
 };
 use myctx_console_api::records::{AttachedRecordView, ContentDocumentDetailResponse};
 use myctx_types::{
-    AclRole, AgentId, AgentName, RecordKind, RecordLevel, RecordPrefix, RecordUuid, Username,
+    AclRole, AgentId, AgentName, CircleAccess, CircleName, RecordKind, RecordLevel, RecordPrefix,
+    RecordUuid, Username,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
@@ -508,24 +510,9 @@ async fn a_file_that_became_sensitive_meanwhile_is_not_shared_unseen() -> Result
     page.close().await
 }
 
-/// The server says that the person lost it. The page does not wait for the next load, which fails here.
-#[tokio::test]
-async fn a_document_that_the_person_left_is_forgotten_at_once() -> Result<()> {
-    let env = WasmTestEnv::shared().await?;
-    let page = env.new_page().await?;
-    let mut doc = insurance()?;
-    doc.members = ["alice", "dad"]
-        .into_iter()
-        .map(|name| {
-            Ok(DocumentMemberView {
-                member: Username::try_new(name)?,
-                role: AclRole::Owner,
-                added_at: DEFAULT_TIMESTAMP,
-            })
-        })
-        .collect::<Result<_>>()?;
-    open_access(&env, &page, &doc).await?;
-    let left = AccessChangedResponse {
+/// The answer after a change that took the record from the person.
+fn lost(doc: &ContentDocumentDetailResponse) -> AccessChangedResponse {
+    AccessChangedResponse {
         records: vec![AccessRecordView {
             id: doc.id,
             kind: doc.kind,
@@ -534,8 +521,21 @@ async fn a_document_that_the_person_left_is_forgotten_at_once() -> Result<()> {
             changed: true,
         }],
         ..AccessChangedResponse::default()
-    };
-    page.route_json("**/api/content/records/leave", left)
+    }
+}
+
+/// The server says that the person lost it. The page does not wait for the next load, which fails here.
+#[tokio::test]
+async fn a_document_that_the_person_left_is_forgotten_at_once() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.members = vec![
+        member("alice", AclRole::Owner)?,
+        member("dad", AclRole::Owner)?,
+    ];
+    open_access(&env, &page, &doc).await?;
+    page.route_json("**/api/content/records/leave", lost(&doc))
         .await?;
     page.route(format!("**/api/content/records/{DOC}*"), |_| async {
         RouteAction::json_status(503, api_error("Try again later."))
@@ -810,6 +810,244 @@ async fn a_person_who_is_not_an_owner_learns_nothing_more() -> Result<()> {
     ]
     .into_iter()
     .for_each(|hidden| assert!(!panel.contains(hidden), "{hidden} in {panel}"));
+    page.close().await
+}
+
+fn member(name: &str, role: AclRole) -> Result<DocumentMemberView> {
+    Ok(DocumentMemberView {
+        member: Username::try_new(name)?,
+        role,
+        added_at: DEFAULT_TIMESTAMP,
+    })
+}
+
+/// Asks with this title first, and gives the other answer when the person confirmed it. Another method fails.
+async fn asks_once(
+    page: &Page,
+    (method, path): (&'static str, &str),
+    title: &'static str,
+    done: AccessChangedResponse,
+) -> Result<Arc<Mutex<Vec<Value>>>> {
+    let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let keep = Arc::clone(&sent);
+    page.route(path, move |req| {
+        let (keep, done) = (Arc::clone(&keep), done.clone());
+        async move {
+            let Some(body) = req.post_data_json().ok().filter(|_| req.method == method) else {
+                return RouteAction::Abort;
+            };
+            let first = body["seen"].is_null();
+            keep.lock().await.push(body);
+            if first {
+                asks_first(&"a".repeat(64), title, "You can no longer change it.", &[])
+            } else {
+                RouteAction::json(done)
+            }
+        }
+    })
+    .await?;
+    Ok(sent)
+}
+
+/// The page gets the document only after the test says so.
+async fn serve_slowly(page: &Page, doc: &ContentDocumentDetailResponse) -> Result<Arc<Notify>> {
+    let release = Arc::new(Notify::new());
+    let (gate, answer) = (Arc::clone(&release), RouteAction::json(doc));
+    page.route(format!("**/api/content/records/{}?*", doc.id), move |_| {
+        let (gate, answer) = (Arc::clone(&gate), answer.clone());
+        async move {
+            gate.notified().await;
+            answer
+        }
+    })
+    .await?;
+    Ok(release)
+}
+
+async fn has_focus(page: &Page, label: &str) -> Result<()> {
+    page.wait_for_function(
+        &format!(
+            "() => [document.activeElement].some((el) =>
+                (el.getAttribute('aria-label') ?? el.textContent).trim() === '{label}')"
+        ),
+        std::time::Duration::from_millis(20),
+        None,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Alice owns the circle, but not what Bob put in. She also has it directly, and keeps it through the circle.
+#[tokio::test]
+async fn an_owner_of_a_circle_leaves_a_record_and_takes_it_out() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.files.clear();
+    doc.my_access = AclRole::Read;
+    doc.members = vec![
+        member("bob", AclRole::Owner)?,
+        member("alice", AclRole::Read)?,
+    ];
+    let link = |circle: &str| {
+        anyhow::Ok(DocumentCircleView {
+            circle: CircleName::try_new(circle)?,
+            access: CircleAccess::Read,
+            added_at: DEFAULT_TIMESTAMP,
+        })
+    };
+    // Alice is not in the other one.
+    doc.circles = vec![link("family")?, link("office")?];
+    open_access(&env, &page, &doc).await?;
+    let button = |name: &str| page.get_by_role("button", Some(NameMatch::exact(name)));
+    let unlink = button("Unlink");
+    unlink.wait_for().await?;
+    assert_eq!(unlink.count().await?, 1);
+    assert_eq!(button("Access cap for circle family").count().await?, 0);
+
+    let title = "Give up your own access to \"Home insurance\"";
+    let leave = ("POST", "**/api/content/records/leave");
+    asks_once(&page, leave, title, access_changed(Vec::new())).await?;
+    doc.members.truncate(1);
+    let release = serve_slowly(&page, &doc).await?;
+    button("Leave").click().await?;
+    let dialog = page.get_by_role("dialog", None);
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("Leave")))
+        .click()
+        .await?;
+    page.get_by_text("You left.").wait_for().await?;
+    dialog.wait_for_detached().await?;
+    // The focus is back on the button, which goes when the page knows that she left.
+    has_focus(&page, "Leave").await?;
+    release.notify_one();
+    button("Leave").wait_for_detached().await?;
+    has_focus(&page, "People with access").await?;
+
+    // The server asks, so there is only one dialog.
+    let title = "Take \"Home insurance\" out of the circle family";
+    let sent = asks_once(&page, ("DELETE", ACCESS), title, lost(&doc)).await?;
+    unlink.click().await?;
+    let dialog = page.get_by_role(
+        "dialog",
+        Some(NameMatch::contains("out of the circle family")),
+    );
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("Stop sharing")))
+        .click()
+        .await?;
+    page.get_by_text("You have no access to this document any more.")
+        .wait_for()
+        .await?;
+    let sent = sent.lock().await;
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[1]["circle"], json!("family"));
+    page.close().await
+}
+
+/// Bob shared it with Alice, who does not need it.
+#[tokio::test]
+async fn a_reader_leaves_after_the_dialog() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.files.clear();
+    doc.my_access = AclRole::Read;
+    doc.members = vec![
+        member("bob", AclRole::Owner)?,
+        member("alice", AclRole::Read)?,
+    ];
+    open_access(&env, &page, &doc).await?;
+    let title = "Give up your own access to \"Home insurance\"";
+    let sent = asks_once(
+        &page,
+        ("POST", "**/api/content/records/leave"),
+        title,
+        lost(&doc),
+    )
+    .await?;
+    let button = |name: &str| page.get_by_role("button", Some(NameMatch::exact(name)));
+    assert_eq!(button("Remove").count().await?, 0);
+    assert_eq!(button("Access role for alice").count().await?, 0);
+    button("Leave").click().await?;
+    let dialog = page.get_by_role(
+        "dialog",
+        Some(NameMatch::contains("Give up your own access")),
+    );
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("Leave")))
+        .click()
+        .await?;
+    page.get_by_text("You left.").wait_for().await?;
+    page.get_by_text("You have no access to this document any more.")
+        .wait_for()
+        .await?;
+    let sent = sent.lock().await;
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[1]["ids"], json!([DOC]));
+    assert_eq!(sent[1]["seen"], json!("a".repeat(64)));
+    page.close().await
+}
+
+#[tokio::test]
+async fn an_owner_steps_down_only_beside_another_owner() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.files.clear();
+    doc.members = vec![
+        member("alice", AclRole::Owner)?,
+        member("bob", AclRole::Write)?,
+    ];
+    open_access(&env, &page, &doc).await?;
+    let button = |name: &str| page.get_by_role("button", Some(NameMatch::exact(name)));
+    let alone = page.get_by_text("make somebody else an owner first");
+    alone.wait_for().await?;
+    button("Access role for bob").wait_for().await?;
+    assert_eq!(button("Leave").count().await?, 0);
+    assert_eq!(button("Access role for alice").count().await?, 0);
+
+    doc.members = vec![
+        member("alice", AclRole::Owner)?,
+        member("bob", AclRole::Owner)?,
+    ];
+    serve_document(&page, &doc).await?;
+    let title = "Change your own role for \"Home insurance\" from owner to write";
+    let sent = asks_once(&page, ("PUT", ACCESS), title, access_changed(Vec::new())).await?;
+    page.reload().await?;
+    button("Access role for alice").click().await?;
+    assert_eq!(alone.count().await?, 0);
+    assert_eq!(button("Access role for bob").count().await?, 0);
+    button("Leave").wait_for().await?;
+    page.get_by_role("option", Some(NameMatch::contains("write")))
+        .click()
+        .await?;
+    let dialog = page.get_by_role("dialog", Some(NameMatch::contains("Change your own role")));
+    dialog.wait_for().await?;
+    // The page then shows what Alice still can do.
+    doc.my_access = AclRole::Write;
+    doc.members[0].role = AclRole::Write;
+    let release = serve_slowly(&page, &doc).await?;
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("Change role")))
+        .click()
+        .await?;
+    page.get_by_text("Updated member role.").wait_for().await?;
+    // The focus is back on the menu, which goes when the page knows the new role.
+    has_focus(&page, "Access role for alice").await?;
+    release.notify_one();
+    button("Access role for alice").wait_for_detached().await?;
+    has_focus(&page, "People with access").await?;
+    button("Leave").wait_for().await?;
+    let sent = sent.lock().await;
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(
+        (&sent[1]["member"], &sent[1]["role"]),
+        (&json!("alice"), &json!("write"))
+    );
+    assert_eq!(sent[1]["seen"], json!("a".repeat(64)));
+    drop(sent);
+    page.screenshots("access-joint-owner").await?;
     page.close().await
 }
 

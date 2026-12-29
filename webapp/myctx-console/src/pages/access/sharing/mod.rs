@@ -25,6 +25,7 @@ use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, DropdownAlign, DropdownMenu, DropdownOption,
     DropdownSize, DropdownVariant, FlashError, Icon, IconName, IconSize, SectionHead,
+    active_element, try_focus,
 };
 
 const fn role_of(access: CircleAccess) -> AclRole {
@@ -71,6 +72,23 @@ pub fn AccessPanel(
     // The files that move with the document.
     let also = RwSignal::new(Vec::<AttachedRecordView>::new());
     let noun = move || doc.with(|d| d.kind.as_str());
+    // A change can take away the control that has the focus, but only when the page shows its result.
+    let people_section = NodeRef::<leptos::html::Section>::new();
+    let changed = StoredValue::new(false);
+    Effect::new(move || {
+        doc.track();
+        if !changed.get_value() {
+            return;
+        }
+        changed.set_value(false);
+        request_animation_frame(move || {
+            if active_element().is_none()
+                && let Some(section) = people_section.try_get_untracked().flatten()
+            {
+                try_focus(&section);
+            }
+        });
+    });
 
     // Load known_users and active circles (with member lists for circle-inherited people view).
     Effect::new(move || {
@@ -183,6 +201,7 @@ pub fn AccessPanel(
             let _ = on_lost.try_run(());
             return;
         }
+        let _ = changed.try_set_value(true);
         let _ = on_reload_doc.try_run(());
         if !here {
             return;
@@ -571,7 +590,7 @@ pub fn AccessPanel(
                 </div>
             </section>
 
-            <section class="section-block" aria-label="People with access">
+            <section class="section-block" aria-label="People with access" tabindex="-1" node_ref=people_section>
                 <SectionHead title="People with access">
                     <span class="section-head-state">
                         {move || {
@@ -598,8 +617,11 @@ pub fn AccessPanel(
                             let is_self = uname == cur_user;
                             let is_direct_owner = p.direct_role == Some(AclRole::Owner);
                             let is_sole_owner = is_self && is_direct_owner && owners <= 1;
-                            let can_change_role = p.direct_role.is_some() && manage && !is_direct_owner;
-                            let can_remove = p.direct_role.is_some() && manage && (!is_direct_owner || (is_self && owners > 1));
+                            let can_leave = is_self && p.direct_role.is_some() && !is_sole_owner;
+                            // Nobody changes or removes another owner.
+                            let can_manage = p.direct_role.is_some() && manage && !is_direct_owner;
+                            let can_change_role = can_manage || (can_leave && is_direct_owner);
+                            let can_remove = can_manage || can_leave;
                             let name_role = uname.clone();
                             let name_rm = uname.clone();
                             let direct_role = p.direct_role;
@@ -678,6 +700,20 @@ pub fn AccessPanel(
                         }).collect_view().into_any()
                     }}
                 </div>
+
+                <Show when=move || {
+                    is_owner.get()
+                        && owner_count.get() == 1
+                        && (merged_people.with(|people| people.len() > 1)
+                            || doc.with(|d| !d.circles.is_empty()))
+                }>
+                    <div class="flush-inline-note">
+                        {move || format!(
+                            "You are the only owner. To leave or take a lower role, make somebody else an owner first. If nobody needs this {} any more, delete it.",
+                            noun()
+                        )}
+                    </div>
+                </Show>
 
                 <Show when=move || can_share.get() && doc.with(|d| !d.prefix.as_str().is_empty())>
                     <div class="flush-inline-note">
@@ -770,6 +806,10 @@ pub fn AccessPanel(
                     view! {
                         <div class="flush-list">
                             {d.circles.into_iter().map(|c| {
+                                // An owner of a circle in use can take out what others put in.
+                                let owns_circle = all_circles.with(|all| all.iter().any(|circle| {
+                                    circle.name == c.circle && circle.my_role.is_owner() && circle.archived_at.is_none()
+                                }));
                                 let cname_acc = c.circle.clone();
                                 let cname_rm = c.circle.clone();
                                 let cur_acc = c.access;
@@ -798,39 +838,44 @@ pub fn AccessPanel(
                                         <div class="member-row-controls">
                                             {if manage {
                                                 view! {
-                                                    <>
-                                                        <DropdownMenu
-                                                            label=cur_acc.as_str()
-                                                            aria_label=aria_circle
-                                                            variant=DropdownVariant::Select
-                                                            size=DropdownSize::Sm
-                                                            align=DropdownAlign::Right
-                                                            options=acc_opts
-                                                            disabled=busy
-                                                            on_select=Callback::new(move |val: String| {
-                                                                let Some(access) = CircleAccess::parse_case_insensitive(&val) else {
-                                                                    return;
-                                                                };
-                                                                let circle = ShareTarget::Circle(cname_acc.clone());
-                                                                change_one(AccessChange::SetRole(circle, role_of(access)));
-                                                            })
-                                                        />
-                                                        <button
-                                                            type="button"
-                                                            class="btn btn-sm btn-danger"
-                                                            disabled=busy
-                                                            on:click=move |_| {
-                                                                let circle = ShareTarget::Circle(cname_rm.clone());
-                                                                pending.set(Some(Pending::Stop(circle)));
-                                                            }
-                                                        >
-                                                            "Unlink"
-                                                        </button>
-                                                    </>
+                                                    <DropdownMenu
+                                                        label=cur_acc.as_str()
+                                                        aria_label=aria_circle
+                                                        variant=DropdownVariant::Select
+                                                        size=DropdownSize::Sm
+                                                        align=DropdownAlign::Right
+                                                        options=acc_opts
+                                                        disabled=busy
+                                                        on_select=Callback::new(move |val: String| {
+                                                            let Some(access) = CircleAccess::parse_case_insensitive(&val) else {
+                                                                return;
+                                                            };
+                                                            let circle = ShareTarget::Circle(cname_acc.clone());
+                                                            change_one(AccessChange::SetRole(circle, role_of(access)));
+                                                        })
+                                                    />
                                                 }.into_any()
                                             } else {
                                                 view! { <span class="role-static">{cur_acc.as_str()}</span> }.into_any()
                                             }}
+                                            {(manage || owns_circle).then(|| view! {
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm btn-danger"
+                                                    disabled=busy
+                                                    on:click=move |_| {
+                                                        let circle = ShareTarget::Circle(cname_rm.clone());
+                                                        if manage {
+                                                            pending.set(Some(Pending::Stop(circle)));
+                                                        } else {
+                                                            // The server always asks who does not own the record.
+                                                            change_one(AccessChange::Stop(circle));
+                                                        }
+                                                    }
+                                                >
+                                                    "Unlink"
+                                                </button>
+                                            })}
                                         </div>
                                     </div>
                                 }

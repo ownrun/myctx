@@ -129,15 +129,19 @@ pub(crate) fn remember_focus() {
     on_cleanup(move || listener.remove());
 }
 
-/// Capture the focused `HtmlElement` (for restoring focus when a modal closes). A button that is disabled while the
-/// server answers loses the focus, so then it is the last one that had it.
-pub fn capture_active_element() -> Option<web_sys::HtmlElement> {
+/// The element that has the focus. Nothing if it was removed or nobody chose one.
+pub(crate) fn active_element() -> Option<web_sys::HtmlElement> {
     web_sys::window()
         .and_then(|w| w.document())
         .and_then(|d| d.active_element())
         .filter(|el| el.tag_name() != "BODY")
         .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
-        .or_else(|| LAST_FOCUSED.with_borrow(Clone::clone))
+}
+
+/// Capture the focused `HtmlElement` (for restoring focus when a modal closes). A button that is disabled while the
+/// server answers loses the focus, so then it is the last one that had it.
+pub fn capture_active_element() -> Option<web_sys::HtmlElement> {
+    active_element().or_else(|| LAST_FOCUSED.with_borrow(Clone::clone))
 }
 
 /// Returns `true` for an unmodified primary mouse click (left button, no Cmd/Ctrl/Shift/Alt).
