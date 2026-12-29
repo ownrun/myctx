@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use myctx_auth::WebSessionUser;
 use myctx_caller::ServiceError;
 use myctx_console_api::endpoints;
 use myctx_console_api::search::{
@@ -13,7 +14,6 @@ use myctx_console_api::search::{
     OverviewQuery, PrefixesQuery, PrefixesResponse, SharedRecordsQuery, SharedRecordsResponse,
     SnippetSegment,
 };
-use myctx_oauth::WebSessionUser;
 use myctx_search::documents::catalog::ListingParams;
 use myctx_search::documents::{DocumentListRow, catalog, relations};
 use myctx_search::files::{FileFilter, FileSearch, browse_files};

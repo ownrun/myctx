@@ -1,4 +1,4 @@
-use myctx_core::Keys;
+use myctx_db::Keys;
 use myctx_sealing::DatabaseKey;
 use myctx_types::{ImapFolder, SourceUuid, UserId};
 use uuid::Uuid;

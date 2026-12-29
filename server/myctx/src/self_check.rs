@@ -5,7 +5,7 @@
 )]
 
 use anyhow::{Context, Result};
-use myctx_core::db::{DbPools, DbUser};
+use myctx_db::db::{DbPools, DbUser};
 use sqlx::Connection as _;
 
 /// Check the login, its rights and that a request without a person gets nothing. Then return the
@@ -19,7 +19,7 @@ pub async fn boot_self_check(pools: &DbPools) -> Result<Vec<DbUser>> {
         login == "myctx_mcp",
         "the server must log in to the database as myctx_mcp, not {login}"
     );
-    myctx_database::check_access(pools.main_pool()).await?;
+    myctx_schema::check_access(pools.main_pool()).await?;
     refuse_unknown_caller(pools).await?;
     pools
         .list_enabled_users()

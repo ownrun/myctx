@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::time::Duration as StdDuration;
 
 use anyhow::{Context, Result};
-use myctx_core::db::DbPools;
+use myctx_db::db::DbPools;
 use tokio::sync::{Mutex, RwLock};
 
 pub use self::callback::{

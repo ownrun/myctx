@@ -1203,8 +1203,8 @@ async fn verify_successive_edits(
     version: i64,
 ) -> Result<()> {
     use myctx_access::Access;
-    use myctx_core::db::DbPools;
-    use myctx_oauth::SignIns;
+    use myctx_auth::SignIns;
+    use myctx_db::db::DbPools;
     use myctx_records::Records;
     use myctx_requests::Requests;
     use myctx_routes::ConsoleState;

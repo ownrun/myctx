@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::ServiceError;
 use myctx_config::load_server_key;
-use myctx_core::{Keys, RowTimestamp, RowValidated, format_ts};
+use myctx_db::{Keys, RowTimestamp, RowValidated, format_ts};
 use myctx_sources::LoginBinding;
 use myctx_sources::store::{SourceRecord, parse_source_row};
 use myctx_types::{CircleName, DisplayName, OidcIssuer, OidcSubject, RecordKind, UserId, Username};

@@ -6,9 +6,9 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::{Json, Router, http::StatusCode, routing::post};
 use myctx_caller::Caller;
-use myctx_core::db::DbPools;
-use myctx_core::options::{PoolOptions, QuotaOptions};
-use myctx_database_tests::enroll_embeddings;
+use myctx_db::db::DbPools;
+use myctx_db::options::{PoolOptions, QuotaOptions};
+use myctx_schema_tests::enroll_embeddings;
 use myctx_search::Search;
 use myctx_search::documents::{
     DocumentListRow, DocumentSortOrder, SearchDocumentsQuery, load_search_previews,

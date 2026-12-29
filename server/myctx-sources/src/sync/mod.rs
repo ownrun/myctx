@@ -19,7 +19,7 @@ pub use management::ConnectionTest;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_config::Config;
-use myctx_core::db::DbPools;
+use myctx_db::db::DbPools;
 use myctx_records::Records;
 use myctx_types::{RecordUuid, SourceUuid, UserId};
 use tokio::sync::Notify;

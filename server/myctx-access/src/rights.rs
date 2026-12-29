@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use myctx_caller::{ErrorCode, ServiceError, VersionConflictDetails};
-use myctx_core::tx::UserTx;
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
+use myctx_db::tx::UserTx;
+use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{AuthScope, RecordKind, RecordUuid, SpaceName};
 use sqlx::Row;
 

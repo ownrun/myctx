@@ -1,8 +1,8 @@
 //! The text of files, which is kept for search.
 use myctx_access::approved_files::read_approved_pages;
 use myctx_caller::ServiceError;
-use myctx_core::from_sqlx;
-use myctx_core::tx::UserTx;
+use myctx_db::from_sqlx;
+use myctx_db::tx::UserTx;
 use myctx_types::{FILE_EXTRACTOR_VERSION, RecordUuid, VersionUuid};
 
 /// Whether a job may read the version `f` of the file `r`, and save its text. The text is saved unencrypted, so the

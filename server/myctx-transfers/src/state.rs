@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_caller::ServiceError;
-use myctx_core::db::DbPools;
-use myctx_core::from_sqlx;
+use myctx_db::db::DbPools;
+use myctx_db::from_sqlx;
 use myctx_records::files::contents::{NewContents, UploadedFileResult};
 use myctx_types::{BlobPutResult, TokenHash};
 use serde::{Deserialize, Serialize};

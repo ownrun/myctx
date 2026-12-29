@@ -6,7 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
-use myctx_core::from_sqlx;
+use myctx_db::from_sqlx;
 use myctx_types::{SourceUuid, TokenHash, UserId};
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};

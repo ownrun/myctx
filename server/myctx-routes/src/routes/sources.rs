@@ -11,6 +11,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::post;
+use myctx_auth::WebSessionUser;
 use myctx_caller::AuthUser;
 use myctx_console_api::DeletedResponse;
 use myctx_console_api::endpoints;
@@ -20,7 +21,6 @@ use myctx_console_api::sources::{
     SourcesListEnvelope, SyncOutcomeView, SyncResponse,
 };
 pub use myctx_console_api::sources::{SourceDefaultsView, SourceView};
-use myctx_oauth::WebSessionUser;
 use myctx_sources::draft::SourceDraft;
 use myctx_sources::store::{
     ImapTlsMode, SourceAuditActor, SourceAuditMeta, SourceConfig, SourceKind, SourceOwner,

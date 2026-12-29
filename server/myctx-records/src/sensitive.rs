@@ -4,8 +4,8 @@ use myctx_access::rights::{
     lock_owned,
 };
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::tx::UserTx;
-use myctx_core::{Keys, RowEntityUuid, from_sqlx, keys, to_raw_uuids};
+use myctx_db::tx::UserTx;
+use myctx_db::{Keys, RowEntityUuid, from_sqlx, keys, to_raw_uuids};
 use myctx_types::RecordUuid;
 use sqlx::Row;
 

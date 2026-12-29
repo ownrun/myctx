@@ -18,7 +18,7 @@ log = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
-myctx-core = { workspace = true }
+myctx-db = { workspace = true }
 myctx-email = { workspace = true }
 myctx-outbound = { workspace = true }
 myctx-records = { workspace = true }
@@ -39,7 +39,7 @@ webpki-roots = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-myctx-database-tests = { workspace = true }
+myctx-schema-tests = { workspace = true }
 rstest = { workspace = true }
 uuid = { workspace = true }
 

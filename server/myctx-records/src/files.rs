@@ -10,9 +10,9 @@ use myctx_access::rights::check_assistant;
 use myctx_access::sharing::RecordName;
 use myctx_access::{access_role, is_sensitive};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_core::keys::sealed;
-use myctx_core::tx::UserTx;
-use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
+use myctx_db::keys::sealed;
+use myctx_db::tx::UserTx;
+use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     AclRole, FileStorageKind, RecordOrVersionUuid, RecordPrefix, RecordUuid, Sha256Hex, SpaceName,
     UploadFilename, VersionUuid,

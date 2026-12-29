@@ -3,10 +3,10 @@ use anyhow::Result;
 use myctx_access::circles::{CircleDetailOptions, load_circle_detail};
 use myctx_access::{MemberOrder, load_my_circles};
 use myctx_caller::Caller;
-use myctx_core::tx::UserTx;
-use myctx_core::{Keys, from_sqlx};
-use myctx_database_tests::{enroll_embeddings, store_blob};
+use myctx_db::tx::UserTx;
+use myctx_db::{Keys, from_sqlx};
 use myctx_records::sensitive::set_sensitive_in_tx;
+use myctx_schema_tests::{enroll_embeddings, store_blob};
 use myctx_search::documents::{
     DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_file_counts,
     load_search_previews, query_lexical_in_tx, relations,

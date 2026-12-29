@@ -2,8 +2,8 @@
 //! their click. Another assistant is named only by its ID, so nobody can guess which ones there are.
 use myctx_access::agents::{AgentDirectoryEntry, calling_assistant};
 use myctx_access::approvals::{Approval, Approvals, RecordRead};
+use myctx_auth::audit::list_user_sign_ins;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_oauth::audit::list_user_sign_ins;
 use myctx_requests::{take_assistants, take_reads};
 use myctx_types::{AUDIT_ACTOR_UI, AgentId, AssistantAction, AuthScope, CircleName, NewLimits};
 use rmcp::model::CallToolResult;

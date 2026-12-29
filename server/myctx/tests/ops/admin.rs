@@ -11,7 +11,7 @@ use myctx_admin::users::{
     ownership_transfer_circle, ownership_transfer_document, update_user,
 };
 use myctx_caller::Caller;
-use myctx_database_tests::begin_role_tx;
+use myctx_schema_tests::begin_role_tx;
 use myctx_sources::store::{
     SourceChange, SourceOwner, create_source_with_limit, list_user_sources,
 };

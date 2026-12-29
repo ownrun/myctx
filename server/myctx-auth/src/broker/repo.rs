@@ -4,8 +4,8 @@ use jiff_sqlx::ToSqlx;
 #[cfg(any(test, feature = "test-util"))]
 use myctx_caller::ErrorCode;
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::db::DbPools;
-use myctx_core::{RowTimestamp, from_sqlx};
+use myctx_db::db::DbPools;
+use myctx_db::{RowTimestamp, from_sqlx};
 #[cfg(any(test, feature = "test-util"))]
 use myctx_types::{DbRole, DisplayName, OidcSubject, StoredOidcIssuer};
 use myctx_types::{EffectiveScopes, SessionUuid, TokenHash, UserId};
@@ -870,7 +870,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             email: stored_email.clone(),
             email_verified: params.email_verified && !stored_email.is_empty(),
             tokens_valid_after: None,
-            user: myctx_core::db::DbUser {
+            user: myctx_db::db::DbUser {
                 user_id,
                 username,
                 display_name: DisplayName::try_new(params.display_name)
@@ -1134,7 +1134,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             email: stored_email.clone(),
             email_verified: email_verified && !stored_email.is_empty(),
             tokens_valid_after: None,
-            user: myctx_core::db::DbUser {
+            user: myctx_db::db::DbUser {
                 user_id: out.user_id,
                 username: out.username.clone(),
                 display_name: out.display_name.clone(),

@@ -1,5 +1,5 @@
 use myctx_caller::ServiceError;
-use myctx_core::from_sqlx;
+use myctx_db::from_sqlx;
 use myctx_types::blob::BlobError;
 use myctx_types::{
     AuditReasonError, MimeTypeError, Sha256HexError, ShortDescriptionError, UploadFilenameError,

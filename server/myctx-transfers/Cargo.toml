@@ -18,7 +18,7 @@ jiff-sqlx = { workspace = true }
 myctx-access = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
-myctx-core = { workspace = true }
+myctx-db = { workspace = true }
 myctx-records = { workspace = true }
 myctx-types = { workspace = true }
 rand = { workspace = true }
@@ -35,7 +35,7 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 myctx-blobs = { workspace = true, features = ["test-util"] }
-myctx-database-tests = { workspace = true }
+myctx-schema-tests = { workspace = true }
 rstest = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 

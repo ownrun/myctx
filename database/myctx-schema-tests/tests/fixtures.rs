@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_database_tests::{exclusive, isolated};
+use myctx_schema_tests::{exclusive, isolated};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 
 #[tokio::test]
@@ -12,7 +12,7 @@ async fn prepared_database_tracks_migrations_and_releases_roles() -> Result<()> 
             sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE success")
                 .fetch_one(&db.admin)
                 .await?;
-        assert_eq!(applied as usize, myctx_database::up_migrations().count());
+        assert_eq!(applied as usize, myctx_schema::up_migrations().count());
         // A second fixture must be able to finish while the first is still live.
         let nested = isolated(async |other| {
             assert_ne!(db.name, other.name);
@@ -35,7 +35,7 @@ async fn prepared_database_tracks_migrations_and_releases_roles() -> Result<()> 
 async fn server_requires_its_exact_schema() -> Result<()> {
     isolated(async |db| {
         let proxy = PgPool::connect(&db.prepare().await?).await?;
-        myctx_database::check_version(&proxy).await?;
+        myctx_schema::check_version(&proxy).await?;
         let newest = "(SELECT max(version) FROM public._sqlx_migrations)";
         for change in [
             "UPDATE public._sqlx_migrations SET success = false WHERE version =",
@@ -45,7 +45,7 @@ async fn server_requires_its_exact_schema() -> Result<()> {
             db.admin
                 .execute(sqlx::AssertSqlSafe(format!("{change} {newest}")))
                 .await?;
-            let error = myctx_database::check_version(&proxy)
+            let error = myctx_schema::check_version(&proxy)
                 .await
                 .err()
                 .context("accepted another schema")?;
@@ -62,7 +62,7 @@ async fn server_requires_its_exact_schema() -> Result<()> {
         db.admin
             .execute("COMMENT ON SCHEMA context IS 'access rules of another version'")
             .await?;
-        let error = myctx_database::check_version(&proxy)
+        let error = myctx_schema::check_version(&proxy)
             .await
             .err()
             .context("accepted other rules")?;
@@ -79,7 +79,7 @@ async fn server_requires_its_exact_schema() -> Result<()> {
                  FROM public._sqlx_migrations ORDER BY version DESC LIMIT 1",
             )
             .await?;
-        let error = myctx_database::check_version(&proxy)
+        let error = myctx_schema::check_version(&proxy)
             .await
             .err()
             .context("accepted another schema")?;

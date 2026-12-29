@@ -9,7 +9,7 @@ description = "Turns the settings of myctx into the options that the server and 
 anyhow = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-config = { workspace = true }
-myctx-core = { workspace = true }
+myctx-db = { workspace = true }
 myctx-search = { workspace = true }
 myctx-types = { workspace = true }
 secrecy = { workspace = true }

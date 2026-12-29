@@ -2,8 +2,8 @@
 //! `myctx-requests` shows what would change and makes the change.
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::tx::UserTx;
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
+use myctx_db::tx::UserTx;
+use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{AssistantAction, AuditReason, CircleName, QuestionUuid, RequestStatus};
 use sqlx::types::Json;
 

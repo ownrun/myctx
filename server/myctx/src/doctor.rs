@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use myctx_auth::probe_oidc_provider_discovery_and_jwks;
 use myctx_blobs::{
     KeyEnvelopeBackend, LocalEncryptedDirs, LocalKeyEnvelopeBackend, LocalPlaintextBlobStore,
     S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope, validate_local_store_dirfd_overlaps,
@@ -12,9 +13,8 @@ use myctx_config::{
     RecipientPolicy, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
     verify_s3_credentials_file_modes,
 };
-use myctx_core::db::DbPools;
+use myctx_db::db::DbPools;
 use myctx_keyfiles::ParsedIdentities;
-use myctx_oauth::probe_oidc_provider_discovery_and_jwks;
 use myctx_options::pools::pool_options;
 use myctx_options::stores;
 use myctx_types::StoreName;
@@ -238,7 +238,7 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     let result = async {
         let pools = DbPools::connect(&pool_options(config)?).await?;
         let check_res = async {
-            myctx_database::check_version(pools.main_pool()).await?;
+            myctx_schema::check_version(pools.main_pool()).await?;
             boot_self_check(&pools).await
         }
         .await;

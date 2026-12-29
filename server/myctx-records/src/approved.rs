@@ -1,8 +1,8 @@
 //! Open what an assistant may read only because the person approved it.
 use myctx_access::approvals::{ApprovedRecord, read_approved};
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::tx::UserTx;
-use myctx_core::{Keys, from_sqlx};
+use myctx_db::tx::UserTx;
+use myctx_db::{Keys, from_sqlx};
 use myctx_types::RecordOrVersionUuid;
 
 use crate::Records;

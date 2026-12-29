@@ -9,8 +9,8 @@ use std::time::Instant;
 use jiff::Timestamp;
 use myctx_access::check_access_once;
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::tx::UserTx;
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
+use myctx_db::tx::UserTx;
+use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 pub use myctx_types::DocumentSortOrder;
 use myctx_types::{
     AclRole, OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid, SnippetSegment,

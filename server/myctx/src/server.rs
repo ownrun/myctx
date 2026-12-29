@@ -15,11 +15,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use myctx_access::Access;
+use myctx_auth::{OAuthState, SignIns};
 use myctx_blobs::BlobStore;
 use myctx_config::Config;
-use myctx_core::db::DbPools;
+use myctx_db::db::DbPools;
 use myctx_mcp::ToolDeps;
-use myctx_oauth::{OAuthState, SignIns};
 use myctx_options::search::search_options;
 use myctx_records::Records;
 use myctx_requests::Requests;
@@ -462,10 +462,10 @@ mod tests {
 
     use axum::body::{Body, to_bytes};
     use axum::http::{Method, Request, StatusCode, header};
+    use myctx_auth::OAuthState;
     use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_config::{Config, RuntimeSecrets};
-    use myctx_core::db::DbPools;
-    use myctx_oauth::OAuthState;
+    use myctx_db::db::DbPools;
     use myctx_routes::oauth::www_authenticate_header;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt as _;

@@ -6,6 +6,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use myctx_access::rights::{ChangedRecords, RecordsToChange};
+use myctx_auth::WebSessionUser;
 use myctx_console_api::endpoints;
 use myctx_console_api::records::{
     ChangeRecordsRequest, ChangedRecordsResponse, ContentDocumentLinkMutationResponse,
@@ -13,7 +14,6 @@ use myctx_console_api::records::{
     DeleteDocumentLinkResponse, DocumentLinkDirection, RecordChangeView, SetSensitiveRequest,
     VersionMutationRequest,
 };
-use myctx_oauth::WebSessionUser;
 use myctx_records::documents::archive::archive_records;
 use myctx_records::documents::links::{delete_document_link, upsert_document_link};
 use myctx_records::files::restore_version;

@@ -13,6 +13,7 @@ use myctx_access::circles::{
     LinkDocumentCircleParams, MoveRecordsParams,
 };
 use myctx_access::sharing::FileToShare;
+use myctx_auth::WebSessionUser;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_console_api::access::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleEnvelope, CircleMemberView, CircleView,
@@ -22,7 +23,6 @@ use myctx_console_api::access::{
     SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
 };
 use myctx_console_api::endpoints;
-use myctx_oauth::WebSessionUser;
 use myctx_types::{AuditReason, CircleName, RecordUuid, ShortDescription, SpaceName, Username};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;

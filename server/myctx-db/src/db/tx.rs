@@ -14,7 +14,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 /// The types do not mix:
 ///
 /// ```compile_fail,E0308
-/// use myctx_core::tx::{SystemTx, UserTx};
+/// use myctx_db::tx::{SystemTx, UserTx};
 ///
 /// async fn save(_tx: &mut UserTx) {}
 ///

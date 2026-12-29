@@ -25,7 +25,7 @@ pub use multipart::{
 };
 use myctx_blobs::{BlobError, BlobStore, StoreRegistry};
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::db::DbPools;
+use myctx_db::db::DbPools;
 use myctx_records::Records;
 use myctx_types::{UploadUuid, VersionUuid};
 use options::FileOptions;

@@ -11,6 +11,7 @@ use myctx::doctor::check_blob_stores;
 use myctx::options::{file_options, oauth_options};
 use myctx::server::{ServerComponents, build_app};
 use myctx_admin::blobs::{VerifyBlobsOptions, run_verify_blobs_encrypted};
+use myctx_auth::OAuthState;
 use myctx_blobs::MockS3Server;
 use myctx_blobs::maintenance::{
     RecoverBlobOfflineOptions, run_keys_init_encrypted, run_keys_rewrap_encrypted,
@@ -20,7 +21,6 @@ use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, EncryptedStore, S3EncryptedBlobStore};
 use myctx_config::{Config, S3Credentials, StoreSecrets};
 use myctx_keyfiles::ParsedIdentities;
-use myctx_oauth::OAuthState;
 use myctx_options::stores;
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, build_multipart_body,

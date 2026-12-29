@@ -3,7 +3,7 @@ use std::time::Duration;
 use axum::http::HeaderMap;
 use cookie::time::Duration as CookieDuration;
 use cookie::{Cookie, SameSite};
-use myctx_oauth::AUTH_TX_TTL;
+use myctx_auth::AUTH_TX_TTL;
 
 use crate::http_util::extract_cookie;
 use crate::options::HttpOptions;

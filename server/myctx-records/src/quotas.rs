@@ -1,6 +1,6 @@
 //! What a person may still add, to refuse an upload before its bytes arrive.
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::from_sqlx;
+use myctx_db::from_sqlx;
 use myctx_types::{QuotaResource, RecordUuid};
 
 use crate::Records;

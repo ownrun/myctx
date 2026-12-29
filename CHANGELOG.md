@@ -35,7 +35,7 @@
 - `myctx users revoke-sessions` and `myctx users disable` now refuse an account that was merged into another one. Before, they reported success and ended nothing. An invite made while the account is being disabled no longer survives.
 - **Delete now** in the trash is only for what no other owner can restore. The rest stays until its days are over.
 - **New replies to an imported email thread no longer get lost.** If someone removed the `Message-Keys` line from the text of the document, the feed showed new replies as imported, and an import did nothing without saying so. Now the feed shows them as new, and the import explains what to do.
-- **Log filters:** no message has a target in `myctx_store`, `myctx_files` or `myctx_http` any more. Search, the embeddings worker and the worker that reads the text of files now log as `myctx_search`, for example `myctx_search::embeddings`, uploads, downloads and file links as `myctx_transfers`, changes that an assistant asks you for as `myctx_requests`, and the web addresses of the server as `myctx_routes`. Change it if you filter by an old name, for example in `RUST_LOG`.
+- **Log filters:** no message has a target in `myctx_store`, `myctx_files`, `myctx_http`, `myctx_oauth` or `myctx_core` any more. Search, the embeddings worker and the worker that reads the text of files now log as `myctx_search`, for example `myctx_search::embeddings`, uploads, downloads and file links as `myctx_transfers`, changes that an assistant asks you for as `myctx_requests`, the web addresses of the server as `myctx_routes`, sign-ins as `myctx_auth`, and the database as `myctx_db`. Change it if you filter by an old name, for example in `RUST_LOG`.
 
 ## v0.2.0
 

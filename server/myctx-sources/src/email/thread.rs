@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 
-use myctx_core::format_ts;
+use myctx_db::format_ts;
 use myctx_email::{
     EmailAttachment, ParsedEmail, clean_single_line, normalize_message_id_token,
     normalize_thread_subject, short_sender_name, strip_subject_prefixes_preserve_case,

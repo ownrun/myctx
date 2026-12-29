@@ -8,11 +8,11 @@ use std::ops::AsyncFnOnce;
 
 use anyhow::Result;
 use myctx_caller::Caller;
-use myctx_core::Keys;
-use myctx_core::db::DbPools;
-use myctx_core::tx::UserTx;
-use myctx_database_tests::{isolated, store_blob};
+use myctx_db::Keys;
+use myctx_db::db::DbPools;
+use myctx_db::tx::UserTx;
 use myctx_records::sensitive::set_sensitive_in_tx;
+use myctx_schema_tests::{isolated, store_blob};
 use myctx_sealing::DatabaseKey;
 use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, UserId};
 use rstest::rstest;

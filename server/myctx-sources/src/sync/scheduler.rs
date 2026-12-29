@@ -4,8 +4,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::tx::UserTx;
-use myctx_core::{Keys, from_sqlx};
+use myctx_db::tx::UserTx;
+use myctx_db::{Keys, from_sqlx};
 use myctx_email::parse_rfc5322;
 use myctx_types::{
     AuthScope, EffectiveScopes, ExternalKey, ImapFolder, RecordUuid, SourceUuid, SpaceName, UserId,

@@ -1,5 +1,5 @@
 [package]
-name = "myctx-oauth"
+name = "myctx-auth"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
@@ -17,7 +17,7 @@ jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-caller = { workspace = true }
-myctx-core = { workspace = true }
+myctx-db = { workspace = true }
 myctx-outbound = { workspace = true }
 myctx-types = { workspace = true }
 rand = { workspace = true }

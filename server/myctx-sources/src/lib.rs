@@ -25,7 +25,7 @@ pub use imap::{
     ImapSearchRequest, ImapSearchResult, ImapTransport, LiveImapTransport, build_imap_search_query,
     format_imap_date, normalize_imap_folder,
 };
-use myctx_core::db::DbPools;
+use myctx_db::db::DbPools;
 pub use old_login::OldLogin;
 pub use paperless::{
     LivePaperlessTransport, MAX_PAPERLESS_JSON_BYTES, MAX_PAPERLESS_PDF_BYTES,

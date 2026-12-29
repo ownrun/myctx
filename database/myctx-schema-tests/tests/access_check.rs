@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
-use myctx_database::check_access;
-use myctx_database_tests::isolated;
+use myctx_schema::check_access;
+use myctx_schema_tests::isolated;
 use sqlx::{AssertSqlSafe, Executor, PgPool};
 
 #[tokio::test]

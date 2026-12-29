@@ -12,9 +12,9 @@
 //! open-source crate):
 //! - Zero `unsafe` code.
 //! - Zero `axum`/`sqlx`/database coupling and no HTTP server framework in normal builds. `deny.toml`
-//!   rejects `sqlx` and `myctx-core`. It cannot check that `axum` stays behind the `test-util`
+//!   rejects `sqlx` and `myctx-db`. It cannot check that `axum` stays behind the `test-util`
 //!   feature, which the mock S3 server needs.
-//! - Depends only on the leaf `myctx-types` and `myctx-keyfiles` crates; never on `myctx-core`,
+//! - Depends only on the leaf `myctx-types` and `myctx-keyfiles` crates; never on `myctx-db`,
 //!   `myctx-config` or any app/HTTP crate. The caller turns its settings into the types of [`options`].
 //! - Public types and errors stay app-agnostic: no RLS, user, session, or MCP concepts, and no
 //!   app-specific error mapping (callers map errors at their own boundary).

@@ -5,7 +5,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use myctx_oauth::{ConsoleSessionError, WebSessionUser};
+use myctx_auth::{ConsoleSessionError, WebSessionUser};
 
 use crate::ConsoleState;
 use crate::cookies::AuthCookie;

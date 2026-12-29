@@ -1,7 +1,7 @@
 //! Version list metadata. Historical bodies are read separately.
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{RecordKind, RecordUuid, Sha256Hex, VersionUuid};
 use sqlx::Row;
 use sqlx::postgres::PgRow;

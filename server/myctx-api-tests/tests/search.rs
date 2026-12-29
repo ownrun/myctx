@@ -10,10 +10,10 @@ use myctx_admin::database::connect;
 use myctx_admin::embedding_models::{ModelAction, run_models};
 use myctx_api_tests::{with_configured_server, with_server};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
-use myctx_core::db::DbPools;
-use myctx_database_tests::enroll_embeddings;
+use myctx_db::db::DbPools;
 use myctx_options::pools::pool_options;
 use myctx_options::search::search_options;
+use myctx_schema_tests::enroll_embeddings;
 use myctx_search::embeddings::{model_identity, run_indexer};
 use myctx_search::options::{EmbeddingBackend, EncoderPlace};
 use myctx_search::text::{Extractor, UnreadableFiles, next_candidate};
@@ -951,8 +951,8 @@ async fn indexing_wakeups() -> Result<()> {
 async fn unreadable_files(env: &TestServer) -> Result<()> {
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     let mut tx = env.begin_user_tx(env.alice_id).await?;
-    let utf16 = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, b"a\0b").await?;
-    let latin1 = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, b"caf\xe9").await?;
+    let utf16 = myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, b"a\0b").await?;
+    let latin1 = myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, b"caf\xe9").await?;
     sqlx::query(
         "SELECT context.add_record('file',context.acting_user(),name,p_mime=>'text/plain',p_checksum=>sha256)
          FROM (VALUES ('utf16.txt',$1), ('latin1.txt',$2)) f(name,sha256)",
@@ -1001,7 +1001,7 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
 
 /// The worker looks for new files all the time. It checks the access to all of them once.
 async fn text_worker_checks_once(env: &TestServer) -> Result<()> {
-    let contents = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "words").await?;
+    let contents = myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, "words").await?;
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     sqlx::query(
         "SELECT context.add_record('file',context.acting_user(),'Note '||n,p_mime=>'text/plain',p_checksum=>$1)
@@ -1033,7 +1033,7 @@ async fn text_worker_checks_once(env: &TestServer) -> Result<()> {
 async fn readable_text_files(env: &TestServer) -> Result<()> {
     let admin = &env.ephemeral_admin_pool;
     let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
-    let database = myctx_database_tests::store_blob(admin, "in the database").await?;
+    let database = myctx_schema_tests::store_blob(admin, "in the database").await?;
     let folder = blobs
         .put(Box::pin("in the folder".as_bytes()), 1024)
         .await?;

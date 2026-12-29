@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::db::DbPools;
-use myctx_core::from_sqlx;
-use myctx_core::tx::UserTx;
+use myctx_db::db::DbPools;
+use myctx_db::from_sqlx;
+use myctx_db::tx::UserTx;
 use myctx_types::{EmbeddingModelKey, RecordKind, RecordPrefix};
 use sqlx::Row;
 use tokio::sync::Semaphore;

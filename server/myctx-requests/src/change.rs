@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use myctx_access::approvals::approvals_in_tx;
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_core::tx::UserTx;
-use myctx_core::{RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
+use myctx_db::tx::UserTx;
+use myctx_db::{RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     AclRole, AssistantAction, CircleAccess, RecordKind, RecordUuid, Sha256Hex, ShareWith,
     SpaceName, UnshareWith, UserId, Username,

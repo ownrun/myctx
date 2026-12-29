@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, test_helpers::TestTempDir};
-use myctx_core::db::DbPools;
+use myctx_db::db::DbPools;
 use sqlx::postgres::PgPoolOptions;
 
 use crate::FilesState;

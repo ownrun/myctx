@@ -127,7 +127,7 @@ async fn set_up(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result<
         empty,
         "refusing to set up a database that is not empty, or a server that already has myctx roles. If myctx is installed here, check CONTEXT_OWNER_PASSWORD"
     );
-    sqlx::raw_sql(myctx_database::SETUP_SQL)
+    sqlx::raw_sql(myctx_schema::SETUP_SQL)
         .execute(&mut *tx)
         .await?;
     // Utility statements take no bind parameters. A verifier has no character that needs escaping.

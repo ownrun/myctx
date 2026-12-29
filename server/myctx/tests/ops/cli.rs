@@ -2,7 +2,7 @@ use std::env;
 use std::process::Command;
 
 use anyhow::{Context, Result};
-use myctx_database_tests::{TestDatabase, exclusive, irreversible};
+use myctx_schema_tests::{TestDatabase, exclusive, irreversible};
 use sqlx::Executor;
 
 fn cli(db: &TestDatabase, args: &[&str], error: Option<&str>) -> Result<String> {
@@ -66,7 +66,7 @@ async fn cli_lifecycle() -> Result<()> {
         assert_eq!(status, run(&["status"])?);
         assert_eq!(
             status.lines().filter(|l| l.starts_with("applied ")).count(),
-            myctx_database::up_migrations().count()
+            myctx_schema::up_migrations().count()
         );
         run(&["db", "check"])?;
         db.admin
@@ -112,13 +112,13 @@ async fn cli_lifecycle() -> Result<()> {
             Some("Refusing to revert without --yes"),
         )?;
         assert_eq!(run(&["db", "status"])?, status);
-        let barrier = myctx_database::MIGRATOR
+        let barrier = myctx_schema::MIGRATOR
             .iter()
             .filter(|m| irreversible(m))
             .map(|m| m.version)
             .max()
             .unwrap_or(0);
-        if myctx_database::up_migrations().any(|m| m.version > barrier) {
+        if myctx_schema::up_migrations().any(|m| m.version > barrier) {
             run(&["db", "revert", "--to", &barrier.to_string(), "--yes"])?;
             assert_ne!(run(&["db", "status"])?, status);
             run(&["db", "migrate"])?;

@@ -3,8 +3,8 @@ use std::collections::HashMap;
 
 use myctx_access::check_access_once;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_core::from_sqlx;
-use myctx_core::tx::UserTx;
+use myctx_db::from_sqlx;
+use myctx_db::tx::UserTx;
 use myctx_types::{RecordUuid, SpaceName, Username};
 
 use crate::Search;
