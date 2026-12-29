@@ -126,7 +126,7 @@ DECLARE
   v_record_ids UUID[];
 BEGIN
   -- trg_circle_members_before_write already locked the circle. Lock only the records that go home, by ID.
-  -- Everybody can go on working with the others. An approval waits for the circle, so it needs no lock here.
+  -- Everybody can go on working with the others. A new approval waits for the circle, so it needs no lock here.
   SELECT COALESCE(ARRAY_AGG(locked.id ORDER BY locked.id), '{}'::UUID[])
   INTO v_record_ids
   FROM (
@@ -144,6 +144,12 @@ BEGIN
   ) locked;
 
   IF cardinality(v_record_ids) > 0 THEN
+    -- The triggers of 10_approvals lock the approvals record by record, but everybody else locks them by ID.
+    -- Without this, each could wait for the other.
+    PERFORM FROM context.record_grants g
+    WHERE g.record_id = ANY(v_record_ids) OR g.user_id = OLD.user_id AND EXISTS (
+        SELECT FROM context.record_circles l WHERE l.record_id = g.record_id AND l.circle = OLD.circle)
+    ORDER BY g.id FOR UPDATE;
     DELETE FROM context.record_circles
     WHERE circle = OLD.circle AND record_id = ANY(v_record_ids);
   END IF;

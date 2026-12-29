@@ -438,6 +438,11 @@ async fn approvals_are_locked_in_one_order() -> Result<()> {
 }
 
 #[tokio::test]
+async fn leaving_a_circle_locks_approvals_in_order() -> Result<()> {
+    with_server(async |env| sharing::leaving_a_circle_locks_approvals_in_order(env).await).await
+}
+
+#[tokio::test]
 async fn moving_locks_the_circle_first() -> Result<()> {
     with_server(async |env| sharing::moving_locks_the_circle_first(env).await).await
 }
