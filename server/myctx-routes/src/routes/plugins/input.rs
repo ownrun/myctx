@@ -8,7 +8,8 @@ use myctx_records::imports::ImportLink;
 use myctx_types::{AuditReason, PluginKind, SyncMode, Tag};
 
 use super::settings::{
-    MailLogin, MailSettings, PaperlessLogin, PaperlessSettings, parse_sender_rules,
+    BitwardenLogin, BitwardenSettings, MailLogin, MailSettings, PaperlessLogin, PaperlessSettings,
+    parse_sender_rules,
 };
 use crate::options::PluginDefaults;
 
@@ -155,6 +156,22 @@ pub fn parse_plugin_payload(
                 })
             }),
             None,
+        ),
+        PluginKind::Bitwarden => (
+            serde_json::to_value(BitwardenSettings {
+                base_url: payload.base_url.clone(),
+            }),
+            (require_secret
+                || !payload.client_id.trim().is_empty()
+                || !payload.client_secret.trim().is_empty())
+            .then(|| {
+                Login::of(&BitwardenLogin {
+                    email: &payload.username,
+                    client_id: &payload.client_id,
+                    client_secret: &payload.client_secret,
+                })
+            }),
+            Some(payload.username.clone()),
         ),
     };
     let settings = settings.map_err(|err| ServiceError::Internal(err.into()))?;

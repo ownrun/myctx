@@ -23,12 +23,12 @@ use myctx_types::{
 };
 use sqlx::Row;
 
-use super::PluginSyncEngine;
 use super::item::open_item;
 use super::types::{
     ImportEmailStatus, ImportOptions, ImportOutcome, ImportRequest, Original, PluginImportStats,
     PluginImportedEmailSummary, SyncAuditContext,
 };
+use super::{PluginSyncEngine, items_of};
 use crate::Connections;
 use crate::error::service_error;
 use crate::store::{PluginAuditAction, refuse_deleted_in_tx};
@@ -66,6 +66,7 @@ impl PluginSyncEngine {
             ));
         }
         let (plugin, system, login) = self.open_plugin(auth, plugin_id).await?;
+        let items = items_of(system)?;
         let kind = plugin.kind;
         let connection = self.connection(&plugin, &login);
         let wish = Wish {
@@ -74,7 +75,7 @@ impl PluginSyncEngine {
             files: request.files,
             only_files: request.only_files,
         };
-        let draft = match system.fetch(&connection, &asked, &wish).await {
+        let draft = match items.fetch(&connection, &asked, &wish).await {
             Ok(draft) => draft,
             Err(err) => {
                 // The reason can describe a mail, such as how many attachments it has. An assistant hears it only if
@@ -158,7 +159,7 @@ impl PluginSyncEngine {
                     prefix,
                     staged,
                     link,
-                    imported_twice: system.wording().imported_twice,
+                    imported_twice: items.imported_twice(),
                 };
                 let keys = self.pools.keys().clone();
                 self.pools

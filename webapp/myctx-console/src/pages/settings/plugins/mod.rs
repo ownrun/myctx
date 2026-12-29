@@ -759,6 +759,8 @@ pub fn PluginsSettingsView(
                                 on_unsaved=on_unsaved
                             />
                         }.into_any(),
+                        // Its page is not built yet.
+                        PluginKindWire::Bitwarden => ().into_any(),
                         PluginKindWire::Imap => view! {
                             <ImapPluginEditor
                                 initial_plugin=None
@@ -831,6 +833,8 @@ pub fn PluginsSettingsView(
                                 />
                             }.into_any()
                         }
+                        // Its page is not built yet.
+                        PluginKindWire::Bitwarden => ().into_any(),
                         PluginKindWire::Imap => {
                             let folders_sig = Signal::derive(move || {
                                 discovered_folders.get().get(&edit_id).cloned()

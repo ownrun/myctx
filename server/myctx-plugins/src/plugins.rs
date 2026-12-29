@@ -32,10 +32,11 @@ impl Plugins {
             .map_err(ServiceError::Internal)
     }
 
-    /// See [`Plugin::key_prefixes`].
+    /// See [`Items::key_prefixes`](myctx_plugin_api::Items::key_prefixes).
     pub(crate) fn key_prefixes(&self) -> impl Iterator<Item = &'static str> {
         self.0
             .iter()
-            .flat_map(|system| system.key_prefixes().iter().copied())
+            .filter_map(|system| system.items())
+            .flat_map(|items| items.key_prefixes().iter().copied())
     }
 }

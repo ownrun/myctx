@@ -69,7 +69,7 @@ uses = ["myctx-types"]
 layer = "engine"
 question = "How does this one system work?"
 never_knows = "Our database, records, settings, other plugins"
-uses = ["myctx-outbound"]
+uses = ["myctx-outbound", "myctx-plugin-api", "myctx-types"]
 
 [crates.myctx-plugin-imap]
 layer = "engine"
@@ -255,6 +255,7 @@ uses = [
   "myctx-keyfiles",
   "myctx-mcp",
   "myctx-options",
+  "myctx-plugin-bitwarden",
   "myctx-plugin-imap",
   "myctx-plugin-paperless",
   "myctx-plugins",

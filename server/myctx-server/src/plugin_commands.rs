@@ -43,7 +43,7 @@ pub async fn sync_plugin(plugin_id: PluginUuid) -> Result<SyncOutcome> {
     Ok(outcome)
 }
 
-/// Sync all enabled plugins, or those of one person by ID or name. The number counts the ones that could not be loaded.
+/// Sync all enabled plugins that find new items, or those of one person by ID or name. The number counts the ones that could not be loaded.
 pub async fn sync_plugins(
     user: Option<&str>,
 ) -> Result<(Vec<(PluginRecord, Result<SyncOutcome>)>, usize)> {

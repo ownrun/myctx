@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use myctx_plugin_api::{
-    Asked, Connection, Content, DocumentDetails, Draft, ItemRef, ListedItem, Login, Page, Plugin,
-    PluginError, Preview, Query, Reason, Settings, Tested, Wish, Wording,
+    Asked, Connection, Content, DocumentDetails, Draft, ItemRef, Items, ListedItem, Login, Page,
+    Plugin, PluginError, Preview, Query, Reason, Settings, Tested, Wish, Wording,
 };
 use myctx_types::{
     BoxFuture, ExternalKey, PaperlessDocId, PaperlessDocumentRef, PluginKind, PluginUuid,
@@ -25,7 +25,6 @@ static WORDING: Wording = Wording {
     login_locked: "Unable to unlock saved Paperless credentials.",
     login_lost: "Unable to decrypt existing Paperless credentials; please enter a new API token.",
     login_for_other_server: "API token must be re-entered when changing Paperless server URL.",
-    imported_twice: "Paperless document was concurrently imported in this space; retry to inspect the existing document.",
     login_changed_field: "token_rotated",
 };
 
@@ -58,10 +57,6 @@ impl Plugin for PaperlessPlugin {
 
     fn wording(&self) -> &'static Wording {
         &WORDING
-    }
-
-    fn key_prefixes(&self) -> &'static [&'static str] {
-        &["paperless"]
     }
 
     fn check_settings(&self, entered: Value) -> Result<Settings, PluginError> {
@@ -105,6 +100,24 @@ impl Plugin for PaperlessPlugin {
                 folders: None,
             })
         })
+    }
+
+    fn explain(&self, err: &PluginError) -> &'static str {
+        crate::explain::explain(err)
+    }
+
+    fn items(&self) -> Option<&dyn Items> {
+        Some(self)
+    }
+}
+
+impl Items for PaperlessPlugin {
+    fn key_prefixes(&self) -> &'static [&'static str] {
+        &["paperless"]
+    }
+
+    fn imported_twice(&self) -> &'static str {
+        "Paperless document was concurrently imported in this space; retry to inspect the existing document."
     }
 
     fn list<'a>(
@@ -242,10 +255,6 @@ impl Plugin for PaperlessPlugin {
     fn key(&self, plugin: PluginUuid, item: &ItemRef) -> Result<Option<ExternalKey>, PluginError> {
         let PaperlessDocumentRef { doc_id } = item.read()?;
         key(plugin, doc_id).map(Some)
-    }
-
-    fn explain(&self, err: &PluginError) -> &'static str {
-        crate::explain::explain(err)
     }
 }
 

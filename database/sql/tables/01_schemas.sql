@@ -79,7 +79,7 @@ CREATE DOMAIN context.call_action AS text CHECK (
     'remove_member', 'mark_sensitive', 'mark_ordinary', 'archive', 'restore', 'delete', 'link', 'unlink'
   )
 );
-CREATE DOMAIN context.plugin_kind AS text CHECK (value IN ('imap', 'paperless'));
+CREATE DOMAIN context.plugin_kind AS text CHECK (value IN ('imap', 'paperless', 'bitwarden'));
 CREATE DOMAIN context.multipart_upload_status AS text CHECK (
   value IN ('initializing', 'open', 'completing', 'object_committed', 'published', 'abort_requested', 'aborted')
 );

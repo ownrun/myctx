@@ -4,6 +4,7 @@ mod import;
 mod item;
 mod locks;
 mod management;
+mod passwords;
 mod scheduler;
 #[cfg(test)]
 mod tests;
@@ -18,10 +19,11 @@ pub use management::TestFailure;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
-use myctx_plugin_api::{Connection, ItemRef, Limits, Login, Plugin, PluginError};
+use myctx_plugin_api::{Connection, ItemRef, Items, Limits, Login, Plugin, PluginError};
 use myctx_records::Records;
 use myctx_records::imports::ImportLink;
 use myctx_types::{ExternalKey, PluginKind, PluginUuid, RecordUuid, UserId};
+pub use passwords::{PasswordAnswer, PasswordRequest, SavedPasswordList};
 use tokio::sync::Notify;
 pub use types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedPluginStatus, EmailFeedRequest,
@@ -42,6 +44,16 @@ use crate::{Connections, Plugins, service_error};
 
 /// The app that the history shows for a sync.
 const SYNC_ACTOR: &str = "email-sync";
+
+/// Only some systems have mails or documents.
+fn items_of(system: &dyn Plugin) -> Result<&dyn Items, ServiceError> {
+    system.items().ok_or_else(|| {
+        ServiceError::tool(
+            ErrorCode::InvalidInput,
+            "This plugin has no mails or documents.",
+        )
+    })
+}
 
 /// Syncs the plugins of people, and lists, previews and imports what is in them.
 pub struct PluginSyncEngine {

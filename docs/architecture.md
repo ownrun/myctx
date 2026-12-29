@@ -32,7 +32,7 @@ Background work runs in [its own process](operations.md#background-jobs), the wo
 PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the server:
 
 - **Identity provider** (required): OIDC login and MCP OAuth 2.1 tokens ([Decision 0002](decisions/0002-external-authorization.md)).
-- **Plugins** (optional): IMAP and Paperless-ngx.
+- **Plugins** (optional): IMAP, Paperless-ngx and Bitwarden.
 - **Embedding encoder** (optional): model for [semantic search](operations/search.md#optional-semantic-search).
 
 Any replica can handle the next request. File links, multipart uploads

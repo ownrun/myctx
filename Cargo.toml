@@ -100,6 +100,7 @@ myctx-mcp = { path = "server/myctx-mcp" }
 myctx-options = { path = "server/myctx-options" }
 myctx-outbound = { path = "server/myctx-outbound" }
 myctx-plugin-api = { path = "server/myctx-plugin-api" }
+myctx-plugin-bitwarden = { path = "server/myctx-plugin-bitwarden" }
 myctx-plugin-imap = { path = "server/myctx-plugin-imap" }
 myctx-plugin-paperless = { path = "server/myctx-plugin-paperless" }
 myctx-plugins = { path = "server/myctx-plugins" }

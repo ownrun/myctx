@@ -10,6 +10,8 @@
 //! 3. [`list_items`] reads what the items are called, or [`reveal`] reads one secret. Both use up the approval, and
 //!    the key of the vault is gone when they return. Delete the saved [`SignIn`] before, so nobody uses it twice.
 //!
+//! [`BitwardenPlugin`] offers this to the server.
+//!
 //! What this cannot prevent: the servers do not bind an encrypted value to its item and field. So a server that was
 //! taken over can put one encrypted value in the place of another, and a password into the name of an item.
 //!
@@ -22,6 +24,7 @@ mod crypto;
 mod error;
 mod items;
 mod phrase;
+mod plugin;
 mod reveal;
 mod sign_in;
 #[cfg(test)]
@@ -29,10 +32,11 @@ mod tests;
 mod totp;
 mod website;
 
-pub use client::Login;
+pub use client::{ApiKey, Login};
 pub use crypto::CryptoError;
 pub use error::Error;
-pub use items::{Item, ItemKind, ItemList, SecretInfo, list_items};
+pub use items::list_items;
+pub use plugin::BitwardenPlugin;
 pub use reveal::{Secret, Target, reveal};
 pub use sign_in::{Answer, ApprovedKey, SignIn, Started, check_login, start};
 pub use totp::{OneTimeCode, TotpError};

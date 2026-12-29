@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use myctx_plugin_api::{PasswordItem, PasswordItemKind, PasswordList};
 use rsa::PublicKey;
 use rsa::pkcs8::DecodePublicKey as _;
 use rstest::rstest;
@@ -16,12 +17,11 @@ use sha1::Sha1;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
-use zeroize::Zeroizing;
 
 use crate::phrase::fingerprint;
 use crate::{
-    Answer, ApprovedKey, CryptoError, Error, Item, ItemKind, Login, Secret, SignIn, Target,
-    check_login, list_items, reveal, start,
+    Answer, ApiKey, ApprovedKey, CryptoError, Error, Login, Secret, SignIn, Target, check_login,
+    list_items, reveal, start,
 };
 
 const REVISION: &str = "2026-12-20T10:00:00.1234567Z";
@@ -129,9 +129,13 @@ impl Fake {
 }
 
 fn login(server: &str, email: &str) -> Result<Login, Error> {
-    let client_id = format!("user.{}", id(1));
-    let secret = Zeroizing::new("API+KEY&".to_owned());
-    Login::new(server, email, &client_id, secret, DEVICE)
+    let key = ApiKey {
+        email: email.to_owned(),
+        client_id: format!("user.{}", id(1)),
+        client_secret: "API+KEY&".to_owned(),
+        device: DEVICE,
+    };
+    Login::new(server, key)
 }
 
 async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) -> anyhow::Result<()> {
@@ -312,7 +316,7 @@ async fn lists_items_without_secrets_after_the_person_approved() -> anyhow::Resu
         .into_iter()
         .for_each(|secret| assert!(!saved.contains(secret), "{secret} in {saved}"));
 
-    let list = crate::ItemList::from_bytes(&bytes)?;
+    let list = PasswordList::from_bytes(&bytes)?;
     // The new format, an organization without a usable key, another key and an SSH key. Not the deleted one.
     assert_eq!(list.unreadable, 4);
     let names: Vec<_> = list
@@ -323,15 +327,15 @@ async fn lists_items_without_secrets_after_the_person_approved() -> anyhow::Resu
     assert_eq!(
         names,
         [
-            (ItemKind::Login, "Example shop"),
-            (ItemKind::Login, "Team database"),
-            (ItemKind::Login, "Hidden login"),
-            (ItemKind::Card, "Card"),
-            (ItemKind::Identity, "Passport"),
-            (ItemKind::Note, "Alarm"),
+            (PasswordItemKind::Login, "Example shop"),
+            (PasswordItemKind::Login, "Team database"),
+            (PasswordItemKind::Login, "Hidden login"),
+            (PasswordItemKind::Card, "Card"),
+            (PasswordItemKind::Identity, "Passport"),
+            (PasswordItemKind::Note, "Alarm"),
         ]
     );
-    let secrets = |item: &Item| -> Vec<_> {
+    let secrets = |item: &PasswordItem| -> Vec<_> {
         let keys = item.secrets.iter().map(|secret| secret.key.clone());
         keys.collect()
     };

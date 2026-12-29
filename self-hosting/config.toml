@@ -110,7 +110,7 @@ fresh_auth_ttl = "10m"               # fresh-auth window for sensitive Account a
 # #   { id = 1, commitment = "<64-hex>" },
 # # ]
 
-# Plugins are mailboxes and Paperless-ngx servers that people connect. They are on as soon as the database has a key.
+# Plugins are mailboxes, Paperless-ngx servers and password managers that people connect. They are on as soon as the database has a key.
 # [plugins]
 # enabled = false                    # turn them off
 # default_poll_interval = "5m"

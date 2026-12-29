@@ -128,6 +128,11 @@ pub struct PluginPayload {
     pub include_tags: Vec<Tag>,
     #[serde(default)]
     pub save_pdf: bool,
+    /// The personal API key of Bitwarden. Its email address is the `username`.
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: String,
 }
 
 impl PluginPayload {
@@ -153,6 +158,8 @@ impl PluginPayload {
             api_token: String::new(),
             include_tags: Vec::new(),
             save_pdf: false,
+            client_id: String::new(),
+            client_secret: String::new(),
         }
     }
 }
@@ -169,6 +176,8 @@ impl fmt::Debug for PluginPayload {
             .field("password", &"[REDACTED]")
             .field("base_url", &self.base_url)
             .field("api_token", &"[REDACTED]")
+            .field("client_id", &"[REDACTED]")
+            .field("client_secret", &"[REDACTED]")
             .field("include_tags", &self.include_tags)
             .field("save_pdf", &self.save_pdf)
             .field("folders", &self.folders)
@@ -407,6 +416,41 @@ pub struct PaperlessTestResponse {
     pub ok: bool,
     pub document_count: u64,
     pub tags: Vec<String>,
+}
+
+/// The phone shows the same words. Only the person may see them, so there is no `Debug`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasswordRequestView {
+    pub words: String,
+    pub ends_at: Timestamp,
+}
+
+/// What the server knows of a password manager.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasswordListView {
+    pub items: usize,
+    /// Items of a kind that the server cannot read.
+    pub unreadable: usize,
+    pub read_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasswordListResponse {
+    /// `None` before the person approved it for the first time.
+    pub list: Option<PasswordListView>,
+}
+
+/// What the person answered on their phone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "answer", rename_all = "snake_case")]
+pub enum PasswordAnswerView {
+    Waiting,
+    Updated {
+        list: PasswordListView,
+    },
+    Denied,
+    /// Nobody can answer any more. The person has to be asked again.
+    Gone,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

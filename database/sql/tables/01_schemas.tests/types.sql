@@ -80,7 +80,7 @@ BEGIN
   ),
   ('acl_role', ARRAY['read', 'write', 'owner'], ARRAY['', 'Read', 'admin']),
   ('circle_access', ARRAY['read', 'write'], ARRAY['', 'Read', 'owner']),
-  ('plugin_kind', ARRAY['imap', 'paperless'], ARRAY['', 'IMAP', 'webdav']),
+  ('plugin_kind', ARRAY['imap', 'paperless', 'bitwarden'], ARRAY['', 'IMAP', 'webdav']),
   (
     'multipart_upload_status',
     ARRAY['initializing', 'open', 'completing', 'object_committed', 'published', 'abort_requested', 'aborted'],

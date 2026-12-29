@@ -16,6 +16,7 @@ The text of a [sensitive](../sharing.md#sensitive) record and the logins of conn
 | Texts of sensitive notes and descriptions of sensitive files, all versions | Encrypted |
 | Text inside sensitive files | Not saved in the database |
 | Passwords and tokens of [connected plugins](../operations.md#enable-imap-or-paperless-ngx) | Encrypted |
+| The list of a password manager, and a request that waits for the phone | Encrypted. The number of items is readable in the log of the plugins |
 | Titles, tags, prefixes, dates, reasons for changes and notes on links, also of sensitive records | **Readable** in the database and its backups |
 | Texts of ordinary notes and files | **Readable** in the database and its backups |
 | Uploaded files, also sensitive ones | Readable in the default local store. Encrypted only in an [encrypted store](storage.md) |

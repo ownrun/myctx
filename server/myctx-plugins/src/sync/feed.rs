@@ -15,7 +15,6 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use sqlx::Row;
 
-use super::PluginSyncEngine;
 use super::cache::{CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, FeedItem, Place};
 use super::import::require_original_in_tx;
 use super::item::{from_text, name_item, open_item, to_text};
@@ -23,6 +22,7 @@ use super::types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedPluginStatus, EmailFeedRequest,
     EmailImportStatus, EmailThreadMember, PreviewOutcome,
 };
+use super::{PluginSyncEngine, items_of};
 use crate::error::service_error;
 use crate::store::{
     KnownKeys, PluginRecord, get_user_plugin, list_known_keys, list_user_plugins,
@@ -370,6 +370,11 @@ impl PluginSyncEngine {
                 .into_iter()
                 .filter(|s| s.enabled && req.kind.is_none_or(|k| s.kind == k))
                 .filter(|s| !mail_only || s.kind == PluginKind::Imap)
+                .filter(|s| {
+                    !self
+                        .system(s.kind)
+                        .is_ok_and(|system| system.items().is_none())
+                })
                 .collect()
         };
 
@@ -504,7 +509,11 @@ impl PluginSyncEngine {
                 error,
                 short: system.wording().login_locked,
             })?;
-        system
+        items_of(system)
+            .map_err(|error| ListFailure {
+                error,
+                short: "This plugin has no mails or documents.",
+            })?
             .list(&self.connection(src, &login), query)
             .await
             .map_err(|err| ListFailure {
@@ -542,7 +551,7 @@ impl PluginSyncEngine {
     ) -> Result<PreviewOutcome, ServiceError> {
         let (plugin_id, item) = open_item(item)?;
         let (plugin, system, login) = self.open_plugin(auth, plugin_id).await?;
-        let mut preview = system
+        let mut preview = items_of(system)?
             .preview(&self.connection(&plugin, &login), &item)
             .await
             .map_err(service_error)?;

@@ -17,7 +17,8 @@ use myctx_console_api::DeletedResponse;
 use myctx_console_api::endpoints;
 use myctx_console_api::plugins::{
     DraftEnvelope, ImapTestResponse, ItemImportPayload, ItemPreviewPayload, ItemSearchPayload,
-    ItemsPayload, ItemsStatusResponse, PaperlessTestResponse, PluginDraftView, PluginEnvelope,
+    ItemsPayload, ItemsStatusResponse, PaperlessTestResponse, PasswordAnswerView,
+    PasswordListResponse, PasswordListView, PasswordRequestView, PluginDraftView, PluginEnvelope,
     PluginToggleResponse, PluginsListEnvelope, SyncOutcomeView, SyncResponse,
 };
 pub use myctx_console_api::plugins::{PluginDefaultsView, PluginView};
@@ -27,14 +28,16 @@ use myctx_plugins::store::{
     PluginAuditActor, PluginAuditMeta, PluginOwner, PluginRecord, delete_plugin_with_audit,
     get_user_plugin, list_user_plugins, toggle_plugin_enabled_with_audit,
 };
-use myctx_plugins::sync::{PluginSyncEngine, SyncAuditContext, SyncOutcome};
+use myctx_plugins::sync::{
+    PasswordAnswer, PluginSyncEngine, SavedPasswordList, SyncAuditContext, SyncOutcome,
+};
 use myctx_types::{ImapTlsMode, PluginKind, SyncMode, UserId};
 use serde::de::DeserializeOwned;
 
 use self::input::{
     PluginPayload, parse_item_import, parse_item_search, parse_plugin_payload, preview_limit,
 };
-use self::settings::{MailSettings, PaperlessSettings, format_sender_rules};
+use self::settings::{BitwardenSettings, MailSettings, PaperlessSettings, format_sender_rules};
 use self::views::{feed_view, imported_view, preview_view};
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
@@ -56,6 +59,8 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
         .on(endpoints::SYNC_PLUGIN, post_api_sync_plugin)
         .on(endpoints::PREVIEW_PLUGIN_ITEM, post_api_preview_item)
         .on(endpoints::IMPORT_PLUGIN_ITEMS, post_api_import_items)
+        .on(endpoints::REQUEST_PASSWORD_LIST, post_api_request_passwords)
+        .on(endpoints::CHECK_PASSWORD_REQUEST, post_api_check_passwords)
         // An item whose list did not know its import key is fetched.
         .on(endpoints::DISMISS_PLUGIN_ITEMS, post_api_dismiss_items)
         .on(endpoints::UNDISMISS_PLUGIN_ITEMS, post_api_undismiss_items);
@@ -65,7 +70,8 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
         .on(endpoints::CREATE_PLUGIN, post_api_create_plugin)
         .on(endpoints::UPDATE_PLUGIN, put_api_update_plugin)
         .on(endpoints::DELETE_PLUGIN, delete_api_plugin)
-        .on(endpoints::TOGGLE_PLUGIN, post_api_toggle_plugin);
+        .on(endpoints::TOGGLE_PLUGIN, post_api_toggle_plugin)
+        .on(endpoints::GET_PASSWORD_LIST, get_api_passwords);
     let guard = |routes: ConsoleRouter| {
         if state.plugins.is_some() {
             protected(routes, state).layer(DefaultBodyLimit::max(64 * 1024))
@@ -140,6 +146,13 @@ fn plugin_view(src: &PluginRecord, username: Option<String>) -> Result<PluginVie
                 base_url: Some(paperless.base_url),
                 include_tags: Some(paperless.include_tags),
                 save_pdf: Some(paperless.save_pdf),
+                ..shared
+            }
+        }
+        PluginKind::Bitwarden => {
+            let bitwarden: BitwardenSettings = read_settings(&src.settings)?;
+            PluginView {
+                base_url: Some(bitwarden.base_url),
                 ..shared
             }
         }
@@ -443,6 +456,74 @@ async fn post_api_sync_plugin(
         &SyncResponse {
             outcome: sync_outcome_view(&outcome),
             plugin: view,
+        },
+    ))
+}
+
+fn password_list_view(saved: &SavedPasswordList) -> PasswordListView {
+    PasswordListView {
+        items: saved.list.items.len(),
+        unreadable: saved.list.unreadable,
+        read_at: saved.read_at,
+    }
+}
+
+async fn get_api_passwords(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let auth = web_session_auth_user(&session);
+    let saved = sync
+        .password_list(&auth, parse_uuid(&raw_id, "plugin")?)
+        .await?;
+    Ok(api_json(
+        StatusCode::OK,
+        &PasswordListResponse {
+            list: saved.as_ref().map(password_list_view),
+        },
+    ))
+}
+
+async fn post_api_request_passwords(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let auth = web_session_auth_user(&session);
+    let request = sync
+        .request_password_list(&auth, parse_uuid(&raw_id, "plugin")?)
+        .await?;
+    Ok(api_json(
+        StatusCode::OK,
+        &PasswordRequestView {
+            words: request.words,
+            ends_at: request.ends_at,
+        },
+    ))
+}
+
+async fn post_api_check_passwords(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let auth = web_session_auth_user(&session);
+    let answer = sync
+        .check_password_request(&auth, parse_uuid(&raw_id, "plugin")?, ui_audit(&auth))
+        .await?;
+    Ok(api_json(
+        StatusCode::OK,
+        &match answer {
+            PasswordAnswer::Waiting => PasswordAnswerView::Waiting,
+            PasswordAnswer::Updated(saved) => PasswordAnswerView::Updated {
+                list: password_list_view(&saved),
+            },
+            PasswordAnswer::Denied => PasswordAnswerView::Denied,
+            PasswordAnswer::Gone => PasswordAnswerView::Gone,
         },
     ))
 }
