@@ -23,6 +23,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `server/myctx-sealing/` - encrypts sensitive texts and logins with the key of the database, and seals that key for the server key and the recovery key (no database or HTTP).
 - `server/myctx-email/` - reads a raw email: headers, text, attachments, message IDs and subjects (no network or database).
 - `server/myctx-outbound/` - decides if it is safe to connect to an address: the list of non-public IP ranges, and the lookup of a host that a person entered.
+- `server/myctx-plugin-bitwarden/` - the protocol of Bitwarden and Vaultwarden: sign in with an API key, ask the phone of the person for approval, list the items without secrets, and read one secret (no database or settings). The server does not use it yet.
 - `server/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
 - `server/myctx-access/` - which people and assistants get access, and who decided it: circles, sharing, moving to another space, assistants with their limits, questions and approvals (no texts of records).
 - `server/myctx-records/` - documents and files: open, save, link, archive, delete, their versions, and making them sensitive. It uses `myctx-access`, never the other way.

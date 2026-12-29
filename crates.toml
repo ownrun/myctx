@@ -59,6 +59,12 @@ question = "Is it safe to call this address?"
 never_knows = "Who asks, or why"
 uses = []
 
+[crates.myctx-plugin-bitwarden]
+layer = "engine"
+question = "How does this one system work?"
+never_knows = "Our database, records, settings or other plugins"
+uses = ["myctx-outbound"]
+
 [crates.myctx-caller]
 layer = "engine"
 question = "Who asks, and why was it refused?"

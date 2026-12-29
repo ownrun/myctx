@@ -1,0 +1,34 @@
+//! How does this one system work?
+//!
+//! Never knows: Our database, records, settings or other plugins.
+//!
+//! Reads a vault of Bitwarden or Vaultwarden. Whoever uses this crate saves nothing that opens the vault:
+//!
+//! 1. [`start`] signs in with the personal API key, which opens no item, and asks the phone of the person for
+//!    approval. The person compares five words.
+//! 2. [`SignIn::poll`] asks if the person answered. The [`SignIn`] waits as bytes in between. Save them encrypted.
+//! 3. [`list_items`] reads what the items are called, or [`reveal`] reads one secret. Both use up the approval, and
+//!    the key of the vault is gone when they return. Delete the saved [`SignIn`] before, so nobody uses it twice.
+//!
+//! What this cannot prevent: the servers do not bind an encrypted value to its item and field. So a server that was
+//! taken over can put one encrypted value in the place of another, and a password into the name of an item.
+
+mod client;
+mod crypto;
+mod error;
+mod items;
+mod phrase;
+mod reveal;
+mod sign_in;
+#[cfg(test)]
+mod tests;
+mod totp;
+mod website;
+
+pub use client::Login;
+pub use crypto::CryptoError;
+pub use error::Error;
+pub use items::{Item, ItemKind, ItemList, SecretInfo, list_items};
+pub use reveal::{Secret, Target, reveal};
+pub use sign_in::{Answer, ApprovedKey, SignIn, Started, check_login, start};
+pub use totp::{OneTimeCode, TotpError};
