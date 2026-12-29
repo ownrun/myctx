@@ -245,7 +245,7 @@ async fn open(page: &Page, file: ContentDocumentDetailResponse) -> Result<Shared
     page.route_json("**/api/circles*", empty_circles_response()?)
         .await?;
     page.route_json(
-        "**/api/content/{files*,records?*kind=file*}",
+        "**/api/content/{files*,records?*}",
         empty_records_response(),
     )
     .await?;
@@ -710,8 +710,7 @@ async fn an_owner_archives_restores_and_deletes() -> Result<()> {
         .get_by_role("button", button("Delete"))
         .click()
         .await?;
-    page.wait_for_url(|url| url.query() == Some("tab=files"))
-        .await?;
+    page.wait_for_url(|url| url.query().is_none()).await?;
     let server = server.lock().await;
     let id = server.file.id;
     let sent: Vec<_> = server
@@ -792,7 +791,7 @@ async fn leaving_the_page_does_not_stop_a_running_replacement() -> Result<()> {
     let id = server.lock().await.file.id;
     let release = Arc::new(Notify::new());
     let gate = Arc::clone(&release);
-    page.route("**/api/content/{files*,records?*kind=file*}", move |req| {
+    page.route("**/api/content/{files*,records?*}", move |req| {
         let gate = Arc::clone(&gate);
         async move {
             if req.method == "GET" {

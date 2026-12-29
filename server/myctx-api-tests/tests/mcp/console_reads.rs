@@ -971,7 +971,7 @@ async fn verify_preview_facets_versions_and_relations(
     assert!(
         related_tags
             .iter()
-            .any(|t| t["tag"] == "passport-renewal" && t["document_count"] == 1),
+            .any(|t| t["tag"] == "passport-renewal" && t["record_count"] == 1),
         "expected co-occurring passport-renewal tag in related_tags: {related_tags:?}"
     );
     assert!(

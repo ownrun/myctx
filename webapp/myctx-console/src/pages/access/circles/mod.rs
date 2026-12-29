@@ -1129,12 +1129,12 @@ pub fn CirclesView(
                                                 <span>"What it can see"</span>
                                             </RouteLink>
                                             <RouteLink
-                                                route=ConsoleRoute::documents_in(Some(sp), None)
+                                                route=ConsoleRoute::records_in(Some(sp), None)
                                                 on_navigate
                                                 class="btn btn-sm"
                                             >
                                                 <Icon name=IconName::FileText size=IconSize::Sm />
-                                                <span>"View documents"</span>
+                                                <span>"View records"</span>
                                             </RouteLink>
                                         </div>
                                     })

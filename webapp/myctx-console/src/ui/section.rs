@@ -23,7 +23,7 @@ pub fn SensitiveSearchNote(overview: Signal<Option<ContentOverviewResponse>>) ->
 pub fn NotEncryptedHint(id: &'static str) -> impl IntoView {
     view! {
         <span id=id class="hint hint-row">
-            "This is not encrypted, also for sensitive documents. Write nothing secret here."
+            "This is not encrypted, also for sensitive records. Write nothing secret here."
         </span>
     }
 }

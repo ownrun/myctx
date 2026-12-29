@@ -28,7 +28,7 @@ fn resolve_markdown_link(
     href: &str,
     internal: bool,
     current_origin: Option<&str>,
-    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    canonicalize_internal: InternalLinkCanonicalizer,
 ) -> ResolvedLink {
     if internal {
         return ResolvedLink::Internal(href.to_string());
@@ -57,13 +57,7 @@ fn resolve_markdown_link(
         return ResolvedLink::Blocked;
     }
     if path.is_empty() || path == "/" {
-        if let Some(canon_fn) = canonicalize_internal {
-            return match canon_fn(query) {
-                Some(canon) => ResolvedLink::Internal(canon),
-                None => ResolvedLink::Blocked,
-            };
-        }
-        return ResolvedLink::Blocked;
+        return canonicalize_internal(query).map_or(ResolvedLink::Blocked, ResolvedLink::Internal);
     }
     // Non-root same-origin path: block if query mentions `draft` (raw or percent-encoded).
     let query_lower = query.to_ascii_lowercase();
@@ -79,7 +73,7 @@ fn resolve_markdown_link(
 pub fn MarkdownBodyView(
     source: Signal<String>,
     on_navigate_href: Callback<String>,
-    #[prop(optional)] canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    canonicalize_internal: InternalLinkCanonicalizer,
     #[prop(optional)] collapsible: bool,
     #[prop(optional)] collapsed_sections: Option<Signal<BTreeSet<String>>>,
     #[prop(optional)] on_toggle_section: Option<Callback<String>>,
@@ -210,7 +204,7 @@ fn render_collapsible_sections(
     sections: Vec<MarkdownSection>,
     on_navigate_href: Callback<String>,
     origin: Option<&str>,
-    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    canonicalize_internal: InternalLinkCanonicalizer,
     collapsed_sections: Signal<BTreeSet<String>>,
     on_toggle_section: Callback<String>,
 ) -> AnyView {
@@ -301,7 +295,7 @@ fn render_collapsible_blocks(
     blocks: Vec<BlockNode>,
     on_navigate_href: Callback<String>,
     origin: Option<&str>,
-    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    canonicalize_internal: InternalLinkCanonicalizer,
     collapsed_sections: Signal<BTreeSet<String>>,
     on_toggle_section: Callback<String>,
 ) -> AnyView {
@@ -320,7 +314,7 @@ fn render_blocks(
     blocks: Vec<BlockNode>,
     on_navigate_href: Callback<String>,
     origin: Option<&str>,
-    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    canonicalize_internal: InternalLinkCanonicalizer,
 ) -> AnyView {
     render_blocks_nested(
         blocks,
@@ -335,7 +329,7 @@ fn render_blocks_nested(
     blocks: Vec<BlockNode>,
     on_navigate_href: Callback<String>,
     origin: Option<&str>,
-    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    canonicalize_internal: InternalLinkCanonicalizer,
     nested: bool,
 ) -> AnyView {
     blocks
@@ -357,7 +351,7 @@ fn render_block(
     block: BlockNode,
     on_navigate_href: Callback<String>,
     origin: Option<&str>,
-    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    canonicalize_internal: InternalLinkCanonicalizer,
     nested: bool,
 ) -> AnyView {
     match block {
@@ -473,7 +467,7 @@ fn render_inlines(
     inlines: Vec<InlineNode>,
     on_navigate_href: Callback<String>,
     origin: Option<&str>,
-    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    canonicalize_internal: InternalLinkCanonicalizer,
 ) -> AnyView {
     inlines
         .into_iter()
@@ -539,6 +533,7 @@ fn render_inlines(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::routes::ConsoleRoute;
 
     fn mock_canonicalizer(query: &str) -> Option<String> {
         let mut kept = Vec::new();
@@ -560,7 +555,7 @@ mod tests {
     #[test]
     fn same_origin_absolute_links_strip_draft_tokens_and_keep_external_links() {
         let origin = Some("https://console.example.com");
-        let canon = Some(mock_canonicalizer as InternalLinkCanonicalizer);
+        let canon = mock_canonicalizer;
 
         // Pure draft link on same origin is blocked.
         assert_eq!(
@@ -627,18 +622,40 @@ mod tests {
             ),
             ResolvedLink::External("https://console.example.com/download/file.pdf".to_string())
         );
-        // Root same-origin link without canonicalizer fails closed.
-        assert_eq!(
-            resolve_markdown_link("https://console.example.com/?tab=feed", false, origin, None),
-            ResolvedLink::Blocked
+    }
+
+    #[test]
+    fn a_link_in_a_text_keeps_the_filters_of_the_list() -> anyhow::Result<()> {
+        let list = "/?kind=file&attached=0&sensitive=1&space=family&prefix=House&archived=only";
+        let parsed = parse_markdown_with(
+            &format!("[Old files]({list}&draft=secret)"),
+            ConsoleRoute::canonicalize_search,
         );
+        let Some(BlockNode::Paragraph(inlines)) = parsed.blocks.first() else {
+            anyhow::bail!("no paragraph in {parsed:?}");
+        };
+        let link = |part: &InlineNode| match part {
+            InlineNode::Link { href, .. } => Some(href.clone()),
+            _ => None,
+        };
+        assert_eq!(inlines.iter().find_map(link).as_deref(), Some(list));
+        assert_eq!(
+            resolve_markdown_link(
+                &format!("https://console.example.com{list}"),
+                false,
+                Some("https://console.example.com"),
+                ConsoleRoute::canonicalize_search,
+            ),
+            ResolvedLink::Internal(list.to_string())
+        );
+        Ok(())
     }
 
     #[test]
     fn groups_h2_and_nested_h3_blocks_into_collapsible_sections() {
         let parsed = parse_markdown_with(
             "Intro paragraph\n\n## Section A\n\nBody A\n\n### Sub A1\n\nBody A1\n\n## Section B\n\nBody B\n",
-            None,
+            mock_canonicalizer,
         );
         let sections = group_collapsible_sections(parsed.blocks);
         assert_eq!(sections.len(), 3);

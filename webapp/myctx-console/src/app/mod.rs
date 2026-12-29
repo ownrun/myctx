@@ -8,7 +8,7 @@ mod state;
 use leptos::prelude::*;
 use myctx_console_api::auth::MeResponse;
 use myctx_console_api::plugins::{PluginDefaultsView, PluginKindWire};
-use myctx_types::SpaceName;
+use myctx_types::{ArchivedFilter, RecordKind, SpaceName};
 
 use self::auth_views::{AuthErrorShell, AuthLoadingShell, FlashBanner, SignedOutShell};
 pub use self::browser::apply_saved_theme_sync;
@@ -20,7 +20,7 @@ use self::state::{ActivePage, AppState, SignedInSession};
 pub use self::state::{AppOverlayState, ShellContext};
 use crate::api::ConsoleApi;
 use crate::components::KnownPrefixes;
-use crate::routes::{ConsoleRoute, SettingsRoute, SettingsTab};
+use crate::routes::{ConsoleRoute, ListFilter, SettingsRoute, SettingsTab};
 use crate::ui::{capture_active_element, has_blocking_dialog, restore_focus_deferred};
 
 #[component]
@@ -220,8 +220,12 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
         Signal::derive(move || !state.is_mobile.get() && state.sidebar_collapsed.get());
     let prefix_token = session.csrf_token.clone();
     provide_context(KnownPrefixes {
-        list: state.prefixes.into(),
-        reload: Callback::new(move |()| state.load_prefixes(prefix_token.clone())),
+        list: Memo::new(move |_| match state.overview.get() {
+            Some(Ok(overview)) => overview.prefixes,
+            _ => Vec::new(),
+        })
+        .into(),
+        reload: Callback::new(move |()| state.load_overview(prefix_token.clone())),
     });
     provide_context(ShellContext {
         is_desktop_rail,
@@ -237,28 +241,36 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
 
     let home = session.target_space.clone();
     let mobile_bar_title = Signal::derive(move || match state.route.get() {
-        ConsoleRoute::Documents {
-            space: Some(sp), ..
-        } => sp.into_inner(),
-        ConsoleRoute::Documents { expiring: true, .. } => "Expiring soon".to_string(),
-        ConsoleRoute::Documents { archived: true, .. } => "Archived".to_string(),
-        ConsoleRoute::Documents {
-            plugin_prefix: Some(pref),
-            ..
-        } => state
-            .plugins
-            .get()
-            .into_iter()
-            .find(|s| {
-                s.id.as_uuid()
-                    .simple()
-                    .to_string()
-                    .starts_with(pref.as_str())
-            })
-            .map_or_else(|| "Email plugin".to_string(), |s| s.name),
-        ConsoleRoute::Documents { .. } => "All spaces".to_string(),
+        ConsoleRoute::Records(now) => match now {
+            ListFilter {
+                space: Some(space), ..
+            } => space.into_inner(),
+            ListFilter { expiring: true, .. } => "Expiring soon".to_string(),
+            ListFilter {
+                archived: ArchivedFilter::Only,
+                ..
+            } => "Archived".to_string(),
+            ListFilter {
+                plugin_prefix: Some(pref),
+                ..
+            } => state
+                .plugins
+                .get()
+                .into_iter()
+                .find(|s| {
+                    s.id.as_uuid()
+                        .simple()
+                        .to_string()
+                        .starts_with(pref.as_str())
+                })
+                .map_or_else(|| "Email plugin".to_string(), |s| s.name),
+            ListFilter { kind, .. } => match kind {
+                None => "All spaces".to_string(),
+                Some(RecordKind::Document) => "Documents".to_string(),
+                Some(RecordKind::File) => "Files".to_string(),
+            },
+        },
         ConsoleRoute::File { .. } => "File".to_string(),
-        ConsoleRoute::Files { .. } => "Files".to_string(),
         ConsoleRoute::Trash => "Trash".to_string(),
         ConsoleRoute::Shared { with: Some(name) } if name != home => {
             format!("What {name} can see")

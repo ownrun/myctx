@@ -3,7 +3,7 @@ use myctx_console_api::records::{ContentDocumentDetailResponse, UpdateContentDoc
 use myctx_types::{DocumentBody, RecordPrefix, RecordTitle, Tag, UploadFilename, ValidationError};
 
 use super::FilePage;
-use crate::components::{KnownPrefixes, PrefixField};
+use crate::components::PrefixField;
 use crate::editor::{EditorInputError, date_change};
 use crate::ui::{DateField, FlashError, date_text, try_focus};
 
@@ -84,7 +84,6 @@ pub(super) fn DetailsForm(
         RwSignal::new(now.ends_on),
     );
     let problem = RwSignal::new(Option::<String>::None);
-    let known_prefixes = use_context::<KnownPrefixes>();
     let typed = Memo::new(move |_| Details {
         name: name.get(),
         description: description.get(),
@@ -141,12 +140,7 @@ pub(super) fn DetailsForm(
                     move |api| api.patch_document(id, &req),
                     "Saved.",
                     move |updated| {
-                        let moved =
-                            updated.prefix != file.record.with_untracked(|r| r.prefix.clone());
                         file.record.set(updated);
-                        if let Some(known) = known_prefixes.filter(|_| moved) {
-                            known.reload.run(());
-                        }
                         let _ = on_close.try_run(());
                     },
                 );

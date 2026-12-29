@@ -235,10 +235,10 @@ pub fn space_summary(space: impl Into<String>, document_count: i64) -> Result<Sp
     })
 }
 
-pub fn tag_summary(tag: impl Into<String>, document_count: i64) -> TagSummary {
+pub fn tag_summary(tag: impl Into<String>, record_count: i64) -> TagSummary {
     TagSummary {
         tag: tag.into(),
-        document_count,
+        record_count,
     }
 }
 

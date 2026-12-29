@@ -538,10 +538,10 @@ async fn load_related_tags(
             fits!(),
             "  ORDER BY i.updated_at DESC, i.id DESC LIMIT $14
              )
-             SELECT t.tag, count(*) AS document_count
+             SELECT t.tag, count(*) AS record_count
              FROM matched m CROSS JOIN LATERAL unnest(m.tags) t (tag)
              WHERE t.tag <> '(untagged)' AND ($4::text[] IS NULL OR t.tag <> ALL ($4))
-             GROUP BY t.tag ORDER BY document_count DESC, t.tag LIMIT $15"
+             GROUP BY t.tag ORDER BY record_count DESC, t.tag LIMIT $15"
         ),
         filter,
     )
@@ -554,7 +554,7 @@ async fn load_related_tags(
         .into_iter()
         .map(|row| TagSummary {
             tag: row.get("tag"),
-            document_count: row.get("document_count"),
+            record_count: row.get("record_count"),
         })
         .collect())
 }
@@ -570,14 +570,14 @@ fn count_tags(rows: &[DocumentListRow], selected: &[String]) -> Vec<TagSummary> 
         .for_each(|tag| *counts.entry(tag).or_default() += 1);
     let mut tags: Vec<_> = counts
         .into_iter()
-        .map(|(tag, document_count)| TagSummary {
+        .map(|(tag, record_count)| TagSummary {
             tag: tag.to_owned(),
-            document_count,
+            record_count,
         })
         .collect();
     tags.sort_by(|a, b| {
-        b.document_count
-            .cmp(&a.document_count)
+        b.record_count
+            .cmp(&a.record_count)
             .then_with(|| a.tag.cmp(&b.tag))
     });
     tags.truncate(RELATED_TAGS_LIMIT);

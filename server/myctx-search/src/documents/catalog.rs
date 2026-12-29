@@ -26,7 +26,6 @@ pub struct DocumentOverview {
     pub circles: Vec<MyCircleRow>,
     pub spaces: Vec<SpaceSummary>,
     pub tags: Vec<TagSummary>,
-    /// Only if a space was asked for.
     pub prefixes: Vec<PrefixSummary>,
 }
 
@@ -50,7 +49,7 @@ pub struct SpaceSummary {
 #[derive(Debug)]
 pub struct TagSummary {
     pub tag: String,
-    pub document_count: i64,
+    pub record_count: i64,
 }
 
 pub async fn overview(
@@ -169,10 +168,11 @@ pub async fn overview(
     let tags_arr: Option<Vec<String>> = (!tags_filter.is_empty()).then_some(tags_filter);
 
     let tag_rows = sqlx::query(
-        "SELECT t.tag, COUNT(*)::bigint AS document_count
-         FROM context.active_documents i
+        "SELECT t.tag, COUNT(*)::bigint AS record_count
+         FROM context.records i
          CROSS JOIN LATERAL unnest(i.tags) AS t(tag)
-         WHERE ($1::text IS NULL OR i.space = $1 OR EXISTS (
+         WHERE i.archived_at IS NULL
+           AND ($1::text IS NULL OR i.space = $1 OR EXISTS (
                  SELECT 1 FROM context.record_circles ic
                  WHERE ic.record_id = i.id AND ic.circle = $1
                ))
@@ -180,7 +180,7 @@ pub async fn overview(
            AND ($4::text IS NULL OR lower(i.prefix) = lower($4) OR starts_with(lower(i.prefix), lower($4) || '/'))
            AND t.tag <> '(untagged)'
          GROUP BY t.tag
-         ORDER BY document_count DESC, t.tag ASC
+         ORDER BY record_count DESC, t.tag ASC
          LIMIT $3",
     )
     .bind(space_filter.as_deref())
@@ -195,14 +195,14 @@ pub async fn overview(
         .into_iter()
         .map(|r| TagSummary {
             tag: r.get("tag"),
-            document_count: r.get("document_count"),
+            record_count: r.get("record_count"),
         })
         .collect();
 
     let expiring_soon_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::bigint
          FROM context.expiring_soon e JOIN context.records i ON i.id = e.id
-         WHERE i.kind = 'document' AND e.days_left <= $1
+         WHERE e.days_left <= $1
            AND ($2::text IS NULL OR e.space = $2 OR EXISTS (
                  SELECT 1 FROM context.record_circles ic
                  WHERE ic.record_id = e.id AND ic.circle = $2
@@ -218,10 +218,7 @@ pub async fn overview(
     .await
     .map_err(from_sqlx)?;
 
-    let prefixes = match space_filter.as_deref() {
-        Some(space) => load_prefixes_in_tx(tx, Some(space)).await?,
-        None => Vec::new(),
-    };
+    let prefixes = load_prefixes(tx, space_filter.as_deref()).await?;
 
     Ok(DocumentOverview {
         allowed_spaces,
@@ -240,15 +237,7 @@ pub async fn overview(
 }
 
 /// The prefixes in use, of one space or of all.
-pub async fn load_prefixes(
-    Search { pools, .. }: &Search,
-    caller: &Caller,
-    space: Option<&str>,
-) -> Result<Vec<PrefixSummary>, ServiceError> {
-    load_prefixes_in_tx(&mut pools.begin_read_tx(caller).await?, space).await
-}
-
-pub(crate) async fn load_prefixes_in_tx(
+pub(crate) async fn load_prefixes(
     tx: &mut UserTx,
     space: Option<&str>,
 ) -> Result<Vec<PrefixSummary>, ServiceError> {

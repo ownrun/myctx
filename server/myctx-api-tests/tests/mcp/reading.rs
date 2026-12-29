@@ -241,11 +241,7 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
         let overview = alice
             .get_json(&format!("/api/content/overview?space={space}&prefix=house"))
             .await?;
-        let mut seen = vec![
-            overview["total_documents"].clone(),
-            overview["expiring_soon_count"].clone(),
-            overview["tags"].clone(),
-        ];
+        let mut seen = vec![overview["total_documents"].clone()];
         ["spaces", "prefixes", "circles"]
             .into_iter()
             .try_for_each(|key| -> Result<()> {
@@ -288,7 +284,6 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
     };
     let before = lists().await?;
     assert_eq!(before[0], 1);
-    assert_eq!(before[1], 1);
     for title in ["Car policy.pdf", "Car invoice.pdf", "Car photo.pdf"] {
         let file = Seed {
             kind: RecordKind::File,
@@ -333,6 +328,12 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
         .get_json(&format!("/api/content/overview?space={}", env.alice_space))
         .await?;
     assert_eq!(overview["total_files"], 3);
+    // Tags and what ends soon are counted for both kinds.
+    assert_eq!(overview["expiring_soon_count"], 4);
+    assert_eq!(
+        overview["tags"],
+        json!([{ "tag": "car", "record_count": 4 }, { "tag": "insurance", "record_count": 4 }])
+    );
     assert_eq!(overview["prefixes"][0]["file_count"], 3);
     let files = alice
         .get_json("/api/content/records?kind=file&prefix=house")
@@ -374,15 +375,16 @@ pub async fn prefixes_filter_lists(env: &TestServer) -> Result<()> {
         .await?;
     assert_eq!(json_arr(&files, "records")?.len(), 2);
     let overview = alice.get_json("/api/content/overview?prefix=house").await?;
-    assert_eq!(overview["expiring_soon_count"], 2);
+    assert_eq!(overview["expiring_soon_count"], 4);
     let tags: Vec<_> = json_arr(&overview, "tags")?
         .iter()
         .map(|row| &row["tag"])
         .collect();
     assert_eq!(tags, ["contract", "manual"]);
 
-    let prefixes = format!("/api/content/prefixes?space={}", env.alice_space);
-    let listed = alice.get_json(&prefixes).await?;
+    // Without a space, those of all.
+    let prefixes = "/api/content/overview";
+    let listed = alice.get_json(prefixes).await?;
     let listed: Vec<_> = json_arr(&listed, "prefixes")?
         .iter()
         .map(|row| (&row["prefix"], &row["document_count"], &row["file_count"]))
@@ -397,7 +399,7 @@ pub async fn prefixes_filter_lists(env: &TestServer) -> Result<()> {
         ]
     );
     // Somebody else does not learn the names of prefixes.
-    assert_eq!(bob.get_json(&prefixes).await?["prefixes"], json!([]));
+    assert_eq!(bob.get_json(prefixes).await?["prefixes"], json!([]));
     Ok(())
 }
 

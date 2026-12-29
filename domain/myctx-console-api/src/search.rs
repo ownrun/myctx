@@ -76,13 +76,6 @@ pub struct RecordsQuery {
     pub cursor: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PrefixesQuery {
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub space: Option<SpaceName>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentOverviewResponse {
     pub allowed_spaces: Vec<SpaceName>,
@@ -92,13 +85,15 @@ pub struct ContentOverviewResponse {
     /// Archived documents.
     pub archived_count: i64,
     pub archived_file_count: i64,
-    /// Documents that end soon.
+    /// Documents and files that end soon.
     pub expiring_soon_count: i64,
     /// The person can find a sensitive record. A search does not look into its text.
     pub has_sensitive: bool,
     pub circles: Vec<CircleSummary>,
     pub spaces: Vec<SpaceSummary>,
+    /// Of `space`, or of all.
     pub prefixes: Vec<PrefixSummary>,
+    /// Of documents and files.
     pub tags: Vec<TagSummary>,
 }
 
@@ -131,14 +126,9 @@ pub struct PrefixSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrefixesResponse {
-    pub prefixes: Vec<PrefixSummary>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TagSummary {
     pub tag: String,
-    pub document_count: i64,
+    pub record_count: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

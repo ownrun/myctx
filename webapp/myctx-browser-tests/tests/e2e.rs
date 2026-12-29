@@ -353,7 +353,7 @@ async fn file_on_its_own(env: &TestServer) -> Result<()> {
             text.as_bytes().to_vec(),
         )]
     };
-    page.goto(&format!("{}/?tab=files", env.base_url)).await?;
+    page.goto(&format!("{}/?kind=file", env.base_url)).await?;
     exact_button(&page, "Upload").click().await?;
     page.get_by_label("Choose a file to upload")
         .set_input_files(&text("lease.txt", "unsigned"))
@@ -466,10 +466,10 @@ async fn places_and_trash(env: &TestServer) -> Result<()> {
         .wait_for()
         .await?;
     // The space of Alice is not a place of his, and the filter knows only the prefix of the one document.
-    exact_button(&bob, "All documents").click().await?;
+    exact_button(&bob, "All records").click().await?;
     bob.get_by_role(
         "button",
-        Some(NameMatch::contains("Filter documents by keyword")),
+        Some(NameMatch::contains("Filter documents and files")),
     )
     .click()
     .await?;

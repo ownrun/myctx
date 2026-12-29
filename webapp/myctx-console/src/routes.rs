@@ -1,8 +1,8 @@
 use myctx_console_api::auth::ConsoleFlashError;
 use myctx_types::{
-    AgentId, CircleName, DocumentSortOrder, FileKind, LinkRelation, LinkRelationError,
-    OidcProviderId, OriginFilter, PluginPrefix, PluginUuid, QuestionUuid, RecordKind, RecordPrefix,
-    RecordUuid, SpaceName, Tag,
+    AgentId, ArchivedFilter, CircleName, DocumentSortOrder, FileKind, LinkRelation,
+    LinkRelationError, OidcProviderId, OriginFilter, PluginPrefix, PluginUuid, QuestionUuid,
+    RecordKind, RecordPrefix, RecordUuid, SpaceName, Tag,
 };
 use strum::{AsRefStr, EnumString, IntoStaticStr, VariantArray};
 use url::{Url, form_urlencoded};
@@ -239,81 +239,47 @@ impl ThemeMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct FileKindFilter(pub Option<FileKind>);
-
-impl FileKindFilter {
-    pub const ALL: Self = Self(None);
-
-    pub const fn of(kind: FileKind) -> Self {
-        Self(Some(kind))
-    }
-
-    pub const fn is_all(self) -> bool {
-        self.0.is_none()
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self.0 {
-            None => "All",
-            Some(FileKind::Pdf) => "PDFs",
-            Some(FileKind::Image) => "Images",
-            Some(FileKind::Text) => "Text",
-            Some(FileKind::Other) => "Other",
-        }
-    }
-
-    pub fn query_value(self) -> Option<&'static str> {
-        self.0.map(FileKind::as_str)
-    }
-
-    pub fn from_query(raw: Option<&str>) -> Self {
-        Self(raw.and_then(FileKind::parse_case_insensitive))
-    }
-
-    pub fn all_options() -> impl Iterator<Item = Self> {
-        std::iter::once(Self::ALL).chain(FileKind::VARIANTS.iter().copied().map(Self::of))
-    }
+/// What the list of documents and files shows, as in the address.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListFilter {
+    pub kind: Option<RecordKind>,
+    /// Only with `RecordKind::File`.
+    pub file_type: Option<FileKind>,
+    /// Files on no document that the person can see. Only with `RecordKind::File`.
+    pub unattached: bool,
+    pub sensitive: bool,
+    pub space: Option<SpaceName>,
+    pub prefix: Option<RecordPrefix>,
+    pub query: Option<String>,
+    pub tags: Vec<String>,
+    /// Finds only documents, so not with `RecordKind::File`.
+    pub origin: Option<OriginFilter>,
+    pub plugin_prefix: Option<PluginPrefix>,
+    pub sort: Option<DocumentSortOrder>,
+    pub expiring: bool,
+    pub archived: ArchivedFilter,
 }
 
-/// Which files the list shows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum FileShow {
-    #[default]
-    All,
-    /// On no document that the person can see.
-    Unattached,
-    Sensitive,
-    /// Every other choice leaves archived files out.
-    Archived,
-}
-
-impl FileShow {
-    pub const VARIANTS: [Self; 4] = [Self::All, Self::Unattached, Self::Sensitive, Self::Archived];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::All => "All files",
-            Self::Unattached => "On no document",
-            Self::Sensitive => "Sensitive",
-            Self::Archived => "Archived",
+impl ListFilter {
+    /// The same list of another kind, without the filters that find nothing there.
+    pub fn with_kind(self, kind: Option<RecordKind>) -> Self {
+        let files = kind == Some(RecordKind::File);
+        Self {
+            kind,
+            file_type: self.file_type.filter(|_| files),
+            unattached: self.unattached && files,
+            origin: self.origin.filter(|_| !files),
+            ..self
         }
     }
 
-    pub const fn query_value(self) -> Option<&'static str> {
-        match self {
-            Self::All => None,
-            Self::Unattached => Some("unattached"),
-            Self::Sensitive => Some("sensitive"),
-            Self::Archived => Some("archived"),
+    /// The same list in another space, which has other prefixes.
+    pub fn with_space(self, space: Option<SpaceName>) -> Self {
+        Self {
+            space,
+            prefix: None,
+            ..self
         }
-    }
-
-    pub fn from_query(raw: Option<&str>) -> Self {
-        Self::VARIANTS
-            .into_iter()
-            .find(|show| show.query_value() == raw)
-            .unwrap_or_default()
     }
 }
 
@@ -376,17 +342,7 @@ impl HistoryMode {
 /// Strongly typed SPA route synchronized with `window.location.search`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsoleRoute {
-    Documents {
-        space: Option<SpaceName>,
-        prefix: Option<RecordPrefix>,
-        query: Option<String>,
-        tags: Vec<String>,
-        origin: Option<OriginFilter>,
-        plugin_prefix: Option<PluginPrefix>,
-        sort: Option<DocumentSortOrder>,
-        expiring: bool,
-        archived: bool,
-    },
+    Records(ListFilter),
     Document {
         id: RecordUuid,
         view: DocPanel,
@@ -398,13 +354,6 @@ pub enum ConsoleRoute {
     File {
         id: RecordUuid,
         view: DocPanel,
-    },
-    Files {
-        kind: FileKindFilter,
-        space: Option<SpaceName>,
-        prefix: Option<RecordPrefix>,
-        show: FileShow,
-        query: Option<String>,
     },
     Trash,
     /// What others share with me, or what one person or circle can see.
@@ -433,44 +382,30 @@ pub enum ConsoleRoute {
 }
 
 const MAX_HISTORY_VERSION: i32 = 100_000;
-const MAX_QUERY_LEN: usize = 200;
+/// The address holds no more words, so nobody can type more.
+pub const MAX_QUERY_LEN: usize = 200;
 const MAX_RETURN_TO_LEN: usize = 1024;
+
+fn is_on(raw: &str) -> bool {
+    let raw = raw.trim();
+    raw == "1" || raw.eq_ignore_ascii_case("true")
+}
 
 fn normalize_plugin_prefix(raw: Option<&str>) -> Option<PluginPrefix> {
     PluginPrefix::try_new(raw?).ok()
 }
 
 impl ConsoleRoute {
-    pub const fn documents_all() -> Self {
-        Self::documents_in(None, None)
+    pub fn all_records() -> Self {
+        Self::Records(ListFilter::default())
     }
 
-    pub const fn documents_in(space: Option<SpaceName>, prefix: Option<RecordPrefix>) -> Self {
-        Self::Documents {
+    pub fn records_in(space: Option<SpaceName>, prefix: Option<RecordPrefix>) -> Self {
+        Self::Records(ListFilter {
             space,
             prefix,
-            query: None,
-            tags: Vec::new(),
-            origin: None,
-            plugin_prefix: None,
-            sort: None,
-            expiring: false,
-            archived: false,
-        }
-    }
-
-    pub const fn files_in(space: Option<SpaceName>, prefix: Option<RecordPrefix>) -> Self {
-        Self::Files {
-            kind: FileKindFilter::ALL,
-            space,
-            prefix,
-            show: FileShow::All,
-            query: None,
-        }
-    }
-
-    pub const fn files_all() -> Self {
-        Self::files_in(None, None)
+            ..ListFilter::default()
+        })
     }
 
     pub const fn document(id: RecordUuid) -> Self {
@@ -500,7 +435,11 @@ impl ConsoleRoute {
     pub fn to_href(&self) -> String {
         let mut ser = form_urlencoded::Serializer::new(String::new());
         match self {
-            Self::Documents {
+            Self::Records(ListFilter {
+                kind,
+                file_type,
+                unattached,
+                sensitive,
                 space,
                 prefix,
                 query,
@@ -510,7 +449,19 @@ impl ConsoleRoute {
                 sort,
                 expiring,
                 archived,
-            } => {
+            }) => {
+                if let Some(kind) = kind {
+                    ser.append_pair("kind", kind.as_str());
+                }
+                if let Some(file_type) = file_type {
+                    ser.append_pair("type", file_type.as_str());
+                }
+                if *unattached {
+                    ser.append_pair("attached", "0");
+                }
+                if *sensitive {
+                    ser.append_pair("sensitive", "1");
+                }
                 if let Some(sp) = space {
                     ser.append_pair("space", sp.as_str());
                 }
@@ -531,7 +482,8 @@ impl ConsoleRoute {
                 if clean_tags.len() == 1 {
                     ser.append_pair("tag", clean_tags[0]);
                 } else if clean_tags.len() > 1 {
-                    ser.append_pair("tags", &clean_tags.join(","));
+                    // A tag can have a comma.
+                    ser.append_pair("tags", &clean_tags.join("\n"));
                 }
                 if let Some(orig) = origin {
                     ser.append_pair("origin", orig.as_str());
@@ -544,8 +496,8 @@ impl ConsoleRoute {
                 }
                 if *expiring && trimmed_q.is_none() {
                     ser.append_pair("expiring", "1");
-                } else if *archived {
-                    ser.append_pair("archived", "1");
+                } else if *archived != ArchivedFilter::Exclude {
+                    ser.append_pair("archived", archived.as_str());
                 }
             }
             Self::Document {
@@ -604,30 +556,6 @@ impl ConsoleRoute {
             }
             Self::Question { id } => {
                 ser.append_pair("question", &id.to_string());
-            }
-            Self::Files {
-                kind,
-                space,
-                prefix,
-                show,
-                query,
-            } => {
-                ser.append_pair("tab", "files");
-                if let Some(k) = kind.query_value() {
-                    ser.append_pair("kind", k);
-                }
-                if let Some(show) = show.query_value() {
-                    ser.append_pair("show", show);
-                }
-                if let Some(sp) = space {
-                    ser.append_pair("space", sp.as_str());
-                }
-                if let Some(prefix) = prefix {
-                    ser.append_pair("prefix", prefix.as_str());
-                }
-                if let Some(q) = query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
-                    ser.append_pair("q", q);
-                }
             }
             Self::Feed {
                 plugin,
@@ -715,6 +643,9 @@ impl ConsoleRoute {
         let mut space: Option<String> = None;
         let mut query: Option<String> = None;
         let mut kind: Option<String> = None;
+        let mut file_type: Option<String> = None;
+        let mut unattached = false;
+        let mut sensitive = false;
         let mut show: Option<String> = None;
         let mut circle: Option<String> = None;
         let mut action: Option<String> = None;
@@ -727,7 +658,7 @@ impl ConsoleRoute {
         let mut status: Option<String> = None;
         let mut link: Option<String> = None;
         let mut tag: Option<String> = None;
-        let mut tags_csv: Option<String> = None;
+        let mut tag_list: Option<String> = None;
         let mut origin: Option<String> = None;
         let mut src_prefix: Option<String> = None;
         let mut sort: Option<String> = None;
@@ -735,7 +666,7 @@ impl ConsoleRoute {
         let mut ver_param: Option<String> = None;
         let mut cmp_param: Option<String> = None;
         let mut expiring = false;
-        let mut archived = false;
+        let mut archived = ArchivedFilter::Exclude;
 
         form_urlencoded::parse(raw.as_bytes()).for_each(|(k, v)| match k.as_ref() {
             "tab" => tab = Some(v.into_owned()),
@@ -748,21 +679,20 @@ impl ConsoleRoute {
             "space" => space = Some(v.into_owned()),
             "q" => query = Some(v.into_owned()),
             "tag" => tag = Some(v.into_owned()),
-            "tags" => tags_csv = Some(v.into_owned()),
+            "tags" => tag_list = Some(v.into_owned()),
             "origin" => origin = Some(v.into_owned()),
             "src" => src_prefix = Some(v.into_owned()),
             "sort" => sort = Some(v.into_owned()),
             "hmode" => hmode = Some(v.into_owned()),
             "v" => ver_param = Some(v.into_owned()),
             "cmp" => cmp_param = Some(v.into_owned()),
-            "expiring" => {
-                let norm = v.trim();
-                expiring = norm == "1" || norm.eq_ignore_ascii_case("true");
-            }
-            "archived" => {
-                let norm = v.trim();
-                archived = norm == "1" || norm.eq_ignore_ascii_case("true");
-            }
+            "expiring" => expiring = is_on(&v),
+            "sensitive" => sensitive = is_on(&v),
+            "attached" => unattached = v.trim() == "0",
+            // Older links had `1`.
+            "archived" if is_on(&v) => archived = ArchivedFilter::Include,
+            "archived" => archived = v.trim().parse().unwrap_or_default(),
+            "type" => file_type = Some(v.into_owned()),
             "kind" => kind = Some(v.into_owned()),
             "show" => show = Some(v.into_owned()),
             "circle" => circle = Some(v.into_owned()),
@@ -844,13 +774,6 @@ impl ConsoleRoute {
 
         let norm_tab = tab.as_deref().map(|t| t.trim().to_ascii_lowercase());
         match norm_tab.as_deref() {
-            Some("files") => Self::Files {
-                kind: FileKindFilter::from_query(kind.as_deref()),
-                space: validated_space,
-                prefix: validated_prefix,
-                show: FileShow::from_query(show.as_deref()),
-                query: cleaned_query,
-            },
             Some("trash") => Self::Trash,
             Some("shared") => Self::Shared {
                 with: with.and_then(|s| SpaceName::try_new(s.trim()).ok()),
@@ -913,8 +836,10 @@ impl ConsoleRoute {
             }
             _ => {
                 let mut parsed_tags: Vec<String> = Vec::new();
-                if let Some(csv) = tags_csv {
-                    csv.split(',').for_each(|part| {
+                if let Some(list) = tag_list {
+                    // Older links had commas.
+                    let end = if list.contains('\n') { '\n' } else { ',' };
+                    list.split(end).for_each(|part| {
                         if parsed_tags.len() < Tag::MAX_PER_DOCUMENT
                             && let Ok(valid) = Tag::try_new(part)
                         {
@@ -935,8 +860,31 @@ impl ConsoleRoute {
                     }
                 }
                 let has_query = cleaned_query.is_some();
-                let eff_expiring = expiring && !has_query;
-                Self::Documents {
+                // Older links to the list of files.
+                let old_files = norm_tab.as_deref() == Some("files");
+                if old_files {
+                    file_type = kind.take();
+                    match show.as_deref() {
+                        Some("unattached") => unattached = true,
+                        Some("sensitive") => sensitive = true,
+                        Some("archived") => archived = ArchivedFilter::Only,
+                        _ => {}
+                    }
+                }
+                let file_type = file_type
+                    .as_deref()
+                    .and_then(FileKind::parse_case_insensitive);
+                let expiring = expiring && !has_query;
+                let kind = if old_files || file_type.is_some() || unattached {
+                    Some(RecordKind::File)
+                } else {
+                    kind.and_then(|kind| kind.trim().parse().ok())
+                };
+                let filter = ListFilter {
+                    kind,
+                    file_type,
+                    unattached,
+                    sensitive,
                     space: validated_space,
                     prefix: validated_prefix,
                     query: cleaned_query,
@@ -948,9 +896,14 @@ impl ConsoleRoute {
                     sort: sort
                         .as_deref()
                         .and_then(DocumentSortOrder::parse_case_insensitive),
-                    expiring: eff_expiring,
-                    archived: archived && !eff_expiring,
-                }
+                    expiring,
+                    archived: if expiring {
+                        ArchivedFilter::Exclude
+                    } else {
+                        archived
+                    },
+                };
+                Self::Records(filter.with_kind(kind))
             }
         }
     }
@@ -973,65 +926,6 @@ impl ConsoleRoute {
                     ..
                 })
         )
-    }
-
-    /// Human-readable title displayed in the contextual topbar.
-    #[cfg(test)]
-    pub fn topbar_title(&self) -> String {
-        match self {
-            Self::Documents {
-                space: Some(sp),
-                tags,
-                ..
-            } if !tags.is_empty() => format!(
-                "{sp} / {}",
-                tags.iter()
-                    .map(|t| format!("#{t}"))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            ),
-            Self::Documents {
-                space: Some(sp), ..
-            } => sp.to_string(),
-            Self::Documents { tags, .. } if !tags.is_empty() => format!(
-                "All spaces / {}",
-                tags.iter()
-                    .map(|t| format!("#{t}"))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            ),
-            Self::Documents { expiring: true, .. } => "Expiring soon".to_string(),
-            Self::Documents { archived: true, .. } => "Archived documents".to_string(),
-            Self::Documents { .. } => "All documents".to_string(),
-            Self::Document { .. } => "Document".to_string(),
-            Self::Files {
-                space: Some(sp), ..
-            } => format!("Files / {sp}"),
-            Self::Files { .. } => "Files".to_string(),
-            Self::File { .. } => "File".to_string(),
-            Self::Trash => "Trash".to_string(),
-            Self::Shared { with: None } => "Shared with me".to_string(),
-            Self::Shared { with: Some(name) } => format!("What {name} can see"),
-            Self::Actions { .. } => "What assistants did".to_string(),
-            Self::Question { .. } => "Question".to_string(),
-            Self::Feed { .. } => "Feed".to_string(),
-            Self::Circles {
-                circle: Some(CircleRouteTarget::Detail(name)),
-            } => format!("Circles / {name}"),
-            Self::Circles { .. } => "Circles".to_string(),
-            Self::Settings(SettingsRoute {
-                tab: SettingsTab::Account,
-                ..
-            }) => "Account".to_string(),
-            Self::Settings(SettingsRoute {
-                tab: SettingsTab::Plugins,
-                ..
-            }) => "Plugins".to_string(),
-            Self::Settings(SettingsRoute {
-                tab: SettingsTab::Agents,
-                ..
-            }) => "Assistants".to_string(),
-        }
     }
 }
 
@@ -1250,57 +1144,45 @@ mod tests {
     const AGENT_DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     #[test]
-    fn route_roundtrips_documents_files_circles_and_settings() -> anyhow::Result<()> {
+    fn route_roundtrips_lists_circles_and_settings() -> anyhow::Result<()> {
         let family = SpaceName::try_new("family")?;
         let doc_id = RecordUuid::now_v7();
         let plugin_id = PluginUuid::now_v7();
         let cases = [
-            ConsoleRoute::documents_all(),
-            ConsoleRoute::Documents {
+            ConsoleRoute::all_records(),
+            ConsoleRoute::Records(ListFilter {
                 space: Some(family.clone()),
-                prefix: None,
                 query: Some("boiler".to_string()),
-                tags: vec!["home".to_string(), "heating".to_string()],
+                tags: vec!["home".to_string(), "heating, water".to_string()],
                 origin: Some(OriginFilter::Note),
                 plugin_prefix: Some(PluginPrefix::try_new("0194f0a01111")?),
                 sort: Some(DocumentSortOrder::Version),
-                expiring: false,
-                archived: false,
-            },
-            ConsoleRoute::Documents {
-                space: None,
-                prefix: None,
-                query: None,
-                tags: Vec::new(),
-                origin: None,
-                plugin_prefix: None,
-                sort: None,
+                ..ListFilter::default()
+            }),
+            ConsoleRoute::Records(ListFilter {
                 expiring: true,
-                archived: false,
-            },
-            ConsoleRoute::Documents {
-                space: None,
-                prefix: None,
-                query: None,
-                tags: Vec::new(),
-                origin: None,
-                plugin_prefix: None,
-                sort: None,
-                expiring: false,
-                archived: true,
-            },
+                ..ListFilter::default()
+            }),
+            ConsoleRoute::Records(ListFilter {
+                kind: Some(RecordKind::Document),
+                archived: ArchivedFilter::Include,
+                ..ListFilter::default()
+            }),
+            ConsoleRoute::Records(ListFilter {
+                kind: Some(RecordKind::File),
+                file_type: Some(FileKind::Pdf),
+                unattached: true,
+                sensitive: true,
+                space: Some(family),
+                query: Some("vaccine".to_string()),
+                archived: ArchivedFilter::Only,
+                ..ListFilter::default()
+            }),
             // Valid 40-char multibyte Unicode tag (> 64 UTF-8 bytes) round-trips cleanly.
-            ConsoleRoute::Documents {
-                space: None,
-                prefix: None,
-                query: None,
+            ConsoleRoute::Records(ListFilter {
                 tags: vec!["\u{00e9}".repeat(40)],
-                origin: None,
-                plugin_prefix: None,
-                sort: None,
-                expiring: false,
-                archived: false,
-            },
+                ..ListFilter::default()
+            }),
             ConsoleRoute::document(doc_id),
             ConsoleRoute::Document {
                 id: doc_id,
@@ -1315,13 +1197,6 @@ mod tests {
                 hmode: HistoryMode::Diff,
                 version: Some(3),
                 compare_from: Some(1),
-            },
-            ConsoleRoute::Files {
-                kind: FileKindFilter::of(FileKind::Pdf),
-                space: Some(family),
-                prefix: None,
-                show: FileShow::Archived,
-                query: Some("vaccine".to_string()),
             },
             ConsoleRoute::Feed {
                 plugin: None,
@@ -1421,11 +1296,11 @@ mod tests {
         );
         assert_eq!(ConsoleRoute::canonicalize_search("?draft=abc123_tok"), None);
         assert_eq!(
-            build_login_href_with_draft(&ConsoleRoute::documents_all(), Some("tok123")),
+            build_login_href_with_draft(&ConsoleRoute::all_records(), Some("tok123")),
             "/login?return_to=%2F%3Fdraft%3Dtok123"
         );
         // Reauthentication preserves the pending draft token in `return_to`.
-        let draft_return_to = build_return_to(&ConsoleRoute::documents_all(), Some("tok123"));
+        let draft_return_to = build_return_to(&ConsoleRoute::all_records(), Some("tok123"));
         assert_eq!(
             build_safe_reauth_href(Some("/login?provider=dex&fresh=1"), &draft_return_to),
             Some("/login?provider=dex&fresh=1&return_to=%2F%3Fdraft%3Dtok123".to_string())
@@ -1545,33 +1420,63 @@ mod tests {
     fn route_ignores_invalid_space_and_unknown_filters() {
         assert_eq!(
             ConsoleRoute::from_search("?space=INVALID SPACE!&tab=files&kind=exe"),
-            ConsoleRoute::Files {
-                kind: FileKindFilter::ALL,
-                space: None,
-                prefix: None,
-                show: FileShow::All,
-                query: None,
-            }
+            ConsoleRoute::Records(ListFilter {
+                kind: Some(RecordKind::File),
+                ..ListFilter::default()
+            })
         );
         assert_eq!(
             ConsoleRoute::from_search("?tab=circles&circle=BAD!"),
             ConsoleRoute::Circles { circle: None }
         );
-        // Conflicting `expiring=1&archived=1` deep links normalize to `expiring: true, archived: false`.
+        // Conflicting `expiring=1&archived=1` deep links normalize to only `expiring`.
         assert_eq!(
-            ConsoleRoute::from_search("?expiring=1&archived=1"),
-            ConsoleRoute::Documents {
-                space: None,
-                prefix: None,
-                query: None,
-                tags: Vec::new(),
-                origin: None,
-                plugin_prefix: None,
-                sort: None,
-                expiring: true,
-                archived: false,
-            }
+            ConsoleRoute::from_search("?expiring=1&archived=1").to_href(),
+            "/?expiring=1"
         );
+        // A filter that finds only files does not go with documents, and the other way around.
+        [
+            ("?kind=document&type=pdf", "/?kind=file&type=pdf"),
+            ("?attached=0", "/?kind=file&attached=0"),
+            ("?kind=file&origin=email", "/?kind=file"),
+            ("?kind=other", "/"),
+        ]
+        .into_iter()
+        .for_each(|(search, href)| {
+            assert_eq!(ConsoleRoute::from_search(search).to_href(), href);
+        });
+    }
+
+    #[test]
+    fn older_links_to_lists_still_open_them() {
+        [
+            ("?tab=files", "/?kind=file"),
+            (
+                "?tab=files&kind=pdf&show=unattached&space=family&q=tax",
+                "/?kind=file&type=pdf&attached=0&space=family&q=tax",
+            ),
+            ("?tab=files&show=sensitive", "/?kind=file&sensitive=1"),
+            (
+                "?tab=files&show=archived&prefix=House",
+                "/?kind=file&prefix=House&archived=only",
+            ),
+            (
+                "?tab=files&kind=image&space=family&prefix=House&show=archived&q=tax",
+                "/?kind=file&type=image&space=family&prefix=House&q=tax&archived=only",
+            ),
+            ("?tab=files&kind=text", "/?kind=file&type=text"),
+            ("?tab=files&kind=other", "/?kind=file&type=other"),
+            ("?archived=1", "/?archived=include"),
+            (
+                "?space=family&tags=home,tax&archived=1&sort=title",
+                "/?space=family&tags=home%0Atax&sort=title&archived=include",
+            ),
+            ("?tags=home,tax", "/?tags=home%0Atax"),
+        ]
+        .into_iter()
+        .for_each(|(old, href)| {
+            assert_eq!(ConsoleRoute::from_search(old).to_href(), href);
+        });
     }
 
     #[test]
@@ -1580,7 +1485,7 @@ mod tests {
         let href = build_login_href(&ConsoleRoute::document(doc_id));
         assert!(href.starts_with("/login?return_to="));
         assert!(href.contains(&doc_id.to_string()));
-        assert_eq!(build_login_href(&ConsoleRoute::documents_all()), "/login");
+        assert_eq!(build_login_href(&ConsoleRoute::all_records()), "/login");
 
         // Internal reauth preserves provider/fresh and appends canonical return_to.
         assert_eq!(
@@ -1629,7 +1534,7 @@ mod tests {
     }
 
     #[test]
-    fn url_flash_topbar_title_settings_rail_and_provider_login_work() -> anyhow::Result<()> {
+    fn url_flash_settings_rail_and_provider_login_work() -> anyhow::Result<()> {
         ConsoleFlashError::VARIANTS
             .iter()
             .copied()
@@ -1686,48 +1591,12 @@ mod tests {
         assert!(ConsoleRoute::Settings(SettingsRoute::plugins(None)).is_settings_rail_route());
         assert!(ConsoleRoute::Circles { circle: None }.is_settings_rail_route());
         assert!(!ConsoleRoute::Settings(SettingsRoute::agents(None)).is_settings_rail_route());
-        assert!(!ConsoleRoute::documents_all().is_settings_rail_route());
-
-        let family = SpaceName::try_new("family")?;
-        assert_eq!(
-            ConsoleRoute::documents_all().topbar_title(),
-            "All documents"
-        );
-        assert_eq!(
-            ConsoleRoute::Documents {
-                space: Some(family.clone()),
-                prefix: None,
-                query: None,
-                tags: vec!["home".to_string()],
-                origin: None,
-                plugin_prefix: None,
-                sort: None,
-                expiring: false,
-                archived: false,
-            }
-            .topbar_title(),
-            "family / #home"
-        );
-        assert_eq!(
-            ConsoleRoute::Files {
-                kind: FileKindFilter::ALL,
-                space: Some(family),
-                prefix: None,
-                show: FileShow::All,
-                query: None,
-            }
-            .topbar_title(),
-            "Files / family"
-        );
-        assert_eq!(
-            ConsoleRoute::Settings(SettingsRoute::plugins(None)).topbar_title(),
-            "Plugins"
-        );
+        assert!(!ConsoleRoute::all_records().is_settings_rail_route());
 
         let dex = OidcProviderId::try_new("dex")?;
         let github = OidcProviderId::try_new("github")?;
         assert_eq!(
-            build_login_href_for_provider(&dex, &ConsoleRoute::documents_all(), None),
+            build_login_href_for_provider(&dex, &ConsoleRoute::all_records(), None),
             "/login?provider=dex"
         );
         assert_eq!(
@@ -1739,7 +1608,7 @@ mod tests {
             "/login?provider=github&return_to=%2F%3Ftab%3Dauth"
         );
         assert_eq!(
-            build_login_href_for_provider(&dex, &ConsoleRoute::documents_all(), Some("tok123")),
+            build_login_href_for_provider(&dex, &ConsoleRoute::all_records(), Some("tok123")),
             "/login?provider=dex&return_to=%2F%3Fdraft%3Dtok123"
         );
         Ok(())
@@ -1773,13 +1642,13 @@ mod tests {
         let parsed = ConsoleRoute::from_search(&huge_q);
         assert!(parsed.to_href().len() <= MAX_RETURN_TO_LEN);
         assert_eq!(
-            build_return_to(&ConsoleRoute::documents_all(), Some(&"z".repeat(1200))),
+            build_return_to(&ConsoleRoute::all_records(), Some(&"z".repeat(1200))),
             "/"
         );
     }
 
     #[test]
-    fn link_relation_presets_and_file_kind_filters_roundtrip() -> anyhow::Result<()> {
+    fn link_relation_presets_roundtrip() -> anyhow::Result<()> {
         LinkRelationPreset::VARIANTS.iter().copied().try_for_each(
             |preset| -> anyhow::Result<()> {
                 let rel = preset.to_link_relation()?;
@@ -1792,12 +1661,6 @@ mod tests {
             LinkRelationPreset::FEED_ORDER.len(),
             LinkRelationPreset::VARIANTS.len()
         );
-        let filters: Vec<FileKindFilter> = FileKindFilter::all_options().collect();
-        assert_eq!(filters.len(), FileKind::VARIANTS.len() + 1);
-        assert_eq!(filters[0], FileKindFilter::ALL);
-        filters.into_iter().for_each(|f| {
-            assert_eq!(FileKindFilter::from_query(f.query_value()), f);
-        });
         Ok(())
     }
 }

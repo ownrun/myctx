@@ -8,7 +8,7 @@ use myctx_console_api::records::ChangeRecordsRequest;
 use myctx_console_api::search::ContentDocumentSummary;
 use myctx_types::{MAX_BULK_ARCHIVE_IDS, RecordUuid};
 
-use super::model::is_archivable_row;
+use super::model::{count_label, is_archivable_row};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, FlashError, Icon, IconName, IconSize, NotEncryptedHint};
@@ -97,23 +97,20 @@ impl BulkSelectState {
     pub(super) fn clear_for_replacement(&self) {
         self.set_selected.set(BTreeSet::new());
         self.set_confirming_bulk.set(false);
-    }
-
-    pub(super) fn exit_select_mode(&self) {
-        self.set_select_mode.set(false);
-        self.set_selected.set(BTreeSet::new());
-        self.set_confirming_bulk.set(false);
         self.set_bulk_reason.set(String::new());
         self.set_bulk_error.set(None);
     }
 
+    pub(super) fn exit_select_mode(&self) {
+        self.set_select_mode.set(false);
+        self.clear_for_replacement();
+    }
+
     pub(super) fn toggle_select_mode(&self) {
-        let next = !self.select_mode.get_untracked();
-        self.set_select_mode.set(next);
-        if !next {
-            self.set_selected.set(BTreeSet::new());
-            self.set_confirming_bulk.set(false);
-            self.set_bulk_reason.set(String::new());
+        if self.select_mode.get_untracked() {
+            self.exit_select_mode();
+        } else {
+            self.set_select_mode.set(true);
         }
     }
 
@@ -137,7 +134,7 @@ pub(super) fn BulkActionBar(
     bulk: BulkSelectState,
     api_store: StoredValue<ConsoleApi>,
     alive: AliveGuard,
-    on_reload: Callback<()>,
+    on_changed: Callback<()>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
@@ -170,13 +167,21 @@ pub(super) fn BulkActionBar(
                 reason,
             };
             let res = client.archive_records(&req).await;
+            // If it is out of date, nothing was archived. The new list no longer has what is gone.
+            if res
+                .as_ref()
+                .err()
+                .is_none_or(ApiClientError::is_out_of_date)
+            {
+                let _ = on_changed.try_run(());
+            }
             if !alive_tok.load(Ordering::Acquire) {
                 if let Err(err) = res {
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
                         let _ = on_flash.try_run(FlashMessage::err(format!(
-                            "Could not archive documents: {}",
+                            "Could not archive: {}",
                             err.message
                         )));
                     }
@@ -187,34 +192,23 @@ pub(super) fn BulkActionBar(
                 Ok(resp) => {
                     let archived_n = resp.records.iter().filter(|done| done.changed).count();
                     let already_n = resp.records.len() - archived_n;
-                    let noun = if archived_n == 1 {
-                        "document"
-                    } else {
-                        "documents"
-                    };
                     let already = if already_n > 0 {
                         format!(" ({already_n} already archived)")
                     } else {
                         String::new()
                     };
-                    let msg = format!("Archived {archived_n} {noun}{already}.");
+                    let msg = format!("Archived {}{already}.", count_label(None, archived_n));
                     let _ = on_flash.try_run(FlashMessage::ok(msg));
                     let _ = bulk.set_select_mode.try_set(false);
-                    let _ = bulk.set_confirming_bulk.try_set(false);
-                    let _ = bulk.set_bulk_reason.try_set(String::new());
-                    let _ = bulk.set_bulk_error.try_set(None);
-                    let _ = on_reload.try_run(());
                 }
                 Err(err) => {
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
+                    } else if err.is_out_of_date() {
+                        // The new list also clears the error of the selection.
+                        let _ = on_flash.try_run(FlashMessage::err(err.message));
                     } else {
-                        // Nothing was archived. The new list no longer has what is gone.
-                        let out_of_date = err.is_out_of_date();
                         let _ = bulk.set_bulk_error.try_set(Some(err.message));
-                        if out_of_date {
-                            let _ = on_reload.try_run(());
-                        }
                     }
                 }
             }
@@ -230,16 +224,9 @@ pub(super) fn BulkActionBar(
                     fallback=move || view! {
                         <form on:submit=confirm_bulk_archive class="bulk-confirm-form">
                             <span class="bulk-count-label tabular">
-                                {move || {
-                                    let n = bulk.selected.get().len();
-                                    if n == 1 {
-                                        "Archive 1 document?".to_string()
-                                    } else {
-                                        format!("Archive {n} documents?")
-                                    }
-                                }}
+                                {move || format!("Archive {}?", count_label(None, bulk.selected.get().len()))}
                             </span>
-                            <span class="hint">"Attached files stay active."</span>
+                            <span class="hint">"Attached files stay active unless selected."</span>
                             <input
                                 type="text"
                                 class="bulk-reason-input"

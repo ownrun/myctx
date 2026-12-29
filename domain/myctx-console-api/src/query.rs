@@ -4,7 +4,7 @@ use crate::access::{
     ActionsQuery, AgentApprovalsQuery, AgentRecordsQuery, CirclesListQuery, UnsharedFilesQuery,
 };
 use crate::records::DocumentDetailQuery;
-use crate::search::{OverviewQuery, PrefixesQuery, RecordsQuery};
+use crate::search::{OverviewQuery, RecordsQuery};
 use crate::transfers::{FileDownloadQuery, UploadFileQuery};
 
 /// `None` stays out of the address.
@@ -133,13 +133,6 @@ impl QueryValues for UploadFileQuery {
             ("replace_file_id", text(*replace_file_id)),
             ("expected_revision", text(*expected_revision)),
         ]
-    }
-}
-
-impl QueryValues for PrefixesQuery {
-    fn values(&self) -> Values {
-        let Self { space } = self;
-        vec![("space", text(space.as_ref()))]
     }
 }
 

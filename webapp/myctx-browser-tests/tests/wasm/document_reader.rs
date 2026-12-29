@@ -287,7 +287,7 @@ async fn document_reader_owner_only_archive_confirms_with_reason() -> Result<()>
         .await?;
     let payloads_before = archive_payloads.lock().await.len();
     assert_eq!(payloads_before, 0);
-    page.get_by_text("This is not encrypted, also for sensitive documents.")
+    page.get_by_text("This is not encrypted, also for sensitive records.")
         .wait_for()
         .await?;
     page.screenshots("reader-archive").await?;

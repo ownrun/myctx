@@ -27,6 +27,8 @@ pub(crate) fn DeleteRecordDialog(
     deleting: RwSignal<Option<RecordToDelete>>,
     /// The record is gone, so leave its page.
     on_deleted: Callback<()>,
+    /// Also if the person left the page before.
+    on_changed: Callback<()>,
     /// The record changed meanwhile, so load it again.
     on_reload: Callback<()>,
     on_flash: Callback<FlashMessage>,
@@ -64,6 +66,7 @@ pub(crate) fn DeleteRecordDialog(
                         "Moved to the trash. You can restore it until {}.",
                         format_short_date_ts(deleted.purge_at, None)
                     )));
+                    let _ = on_changed.try_run(());
                     if on_page {
                         let _ = on_deleted.try_run(());
                     }

@@ -14,7 +14,7 @@ use super::model::{
     plugin_prefix_from_external_key, save_inspector_open_pref,
 };
 use crate::api::{ApiClientError, ConsoleApi};
-use crate::routes::ConsoleRoute;
+use crate::routes::{ConsoleRoute, ListFilter};
 use crate::ui::{
     AliveGuard, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell, PreviewTarget,
     format_bytes, format_relative_past_ts, format_short_date_ts, format_ts_iso,
@@ -147,7 +147,7 @@ pub(super) fn ReaderInspector(
 ) -> impl IntoView {
     let toc_headings = Memo::new(move |_| -> Vec<HeadingEntry> {
         let body = display_body.get();
-        parse_markdown_with(&body, Some(ConsoleRoute::canonicalize_search))
+        parse_markdown_with(&body, ConsoleRoute::canonicalize_search)
             .headings
             .into_iter()
             .filter(|h| h.level <= 3)
@@ -468,17 +468,10 @@ pub(super) fn ReaderInspector(
                                                                         type="button"
                                                                         class="provenance-link"
                                                                         on:click=move |_| {
-                                                                            let _ = on_navigate.try_run(ConsoleRoute::Documents {
-                                                                                space: None,
-                                                                                prefix: None,
-                                                                                query: None,
-                                                                                tags: Vec::new(),
-                                                                                origin: None,
+                                                                            let _ = on_navigate.try_run(ConsoleRoute::Records(ListFilter {
                                                                                 plugin_prefix: Some(pfx.clone()),
-                                                                                sort: None,
-                                                                                expiring: false,
-                                                                                archived: false,
-                                                                            });
+                                                                                ..ListFilter::default()
+                                                                            }));
                                                                         }
                                                                     >
                                                                         <Icon name=IconName::Mail size=IconSize::Sm />
@@ -504,17 +497,10 @@ pub(super) fn ReaderInspector(
                                                                 type="button"
                                                                 class="reader-tag-token"
                                                                 on:click=move |_| {
-                                                                    let _ = on_navigate.try_run(ConsoleRoute::Documents {
-                                                                        space: None,
-                                                                        prefix: None,
-                                                                        query: None,
+                                                                    let _ = on_navigate.try_run(ConsoleRoute::Records(ListFilter {
                                                                         tags: vec![t_click.clone()],
-                                                                        origin: None,
-                                                                        plugin_prefix: None,
-                                                                        sort: None,
-                                                                        expiring: false,
-                                                                        archived: false,
-                                                                    });
+                                                                        ..ListFilter::default()
+                                                                    }));
                                                                 }
                                                             >
                                                                 {format!("#{tag}")}

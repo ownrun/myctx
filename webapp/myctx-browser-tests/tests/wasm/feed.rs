@@ -14,7 +14,7 @@ use myctx_console_api::plugins::{
     ItemSearchPayload, ItemsPayload, ItemsStatusResponse, PaperlessPreviewOutcomeView,
     PluginDefaultsView, PluginKindWire,
 };
-use myctx_console_api::search::{PrefixSummary, PrefixesResponse};
+use myctx_console_api::search::PrefixSummary;
 use myctx_types::{
     ExternalKey, ImapFolder, PluginItem, PluginUuid, RecordPrefix, RecordUuid, SpaceName,
 };
@@ -364,6 +364,12 @@ async fn setup_imap_and_paperless_feed_routes(
     let mut overview = empty_overview()?;
     overview.total_documents = 1;
     overview.spaces = vec![space_summary("alice", 1)?];
+    overview.prefixes = vec![PrefixSummary {
+        space: SpaceName::try_new("alice")?,
+        prefix: RecordPrefix::try_new("Health/Dentist")?,
+        document_count: 1,
+        file_count: 0,
+    }];
     page.route_json("**/api/content/overview*", overview)
         .await?;
 
@@ -545,18 +551,6 @@ async fn an_import_goes_to_the_chosen_prefix_and_names_the_attachments_left_out(
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let _ = setup_imap_and_paperless_feed_routes(&page).await?;
-    page.route_json(
-        "**/api/content/prefixes*",
-        PrefixesResponse {
-            prefixes: vec![PrefixSummary {
-                space: SpaceName::try_new("alice")?,
-                prefix: RecordPrefix::try_new("Health/Dentist")?,
-                document_count: 1,
-                file_count: 0,
-            }],
-        },
-    )
-    .await?;
     let sent = page
         .record_json(
             "**/api/plugins/items/import",

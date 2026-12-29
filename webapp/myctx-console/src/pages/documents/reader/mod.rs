@@ -59,6 +59,8 @@ pub fn DocumentReaderView(
     on_navigate: Callback<ConsoleRoute>,
     on_replace_route: Callback<ConsoleRoute>,
     on_back: impl Fn(Option<SpaceName>) + Copy + Send + Sync + 'static,
+    /// Lists show something else now.
+    on_changed: Callback<()>,
     on_flash: Callback<FlashMessage>,
     on_unsaved: impl Fn(bool) + Copy + Send + Sync + 'static,
     on_auth_err: Callback<ApiClientError>,
@@ -518,6 +520,7 @@ pub fn DocumentReaderView(
                 on_toggle_inspector=Callback::new(move |()| inspector.toggle())
                 on_back=on_back_cb
                 on_reload_doc=on_reload_doc
+                on_changed=on_changed
                 on_flash=on_flash_cb
                 on_auth_err=on_auth_err_cb
             />
@@ -881,6 +884,7 @@ pub fn DocumentReaderView(
                     edit.clear_draft();
                     let _ = on_back_cb.try_run(space);
                 })
+                on_changed=on_changed
                 on_reload=on_reload_doc
                 on_flash=on_flash_cb
                 on_auth_err=on_auth_err_cb

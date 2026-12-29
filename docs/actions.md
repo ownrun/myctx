@@ -42,7 +42,7 @@ What confirms an action depends on what can go wrong:
 
 | Action | Console | Assistant: ordinary | Assistant: sensitive | Server | MCP |
 | --- | --- | --- | --- | --- | --- |
-| Overview, tags and prefixes | No | No | No | `GET /api/content/overview`, `GET /api/content/prefixes` | `orient` |
+| Overview, tags and prefixes | No | No | No | `GET /api/content/overview` | `orient` |
 | Search and browse, also what somebody shares | No | No | No, by title, tags and prefix only | `GET /api/content/records` | `search_records` |
 | Open a document or the text of a file | No | No | Approval | `GET /api/content/records/{id}` | `get_record` |
 | Open a file | No | No | Approval | `GET /api/content/files/{id}` | `get_record`, for links with `file_as: download` |
@@ -96,8 +96,7 @@ hides it from everybody. Only its owners still see it, in the trash.
 
 | Where in the console | Archived record | Deleted record |
 | --- | --- | --- |
-| Lists of documents, and their search | Hidden. The filter **Archived** adds it to the others | Hidden |
-| List of files | Hidden. The filter **Archived** shows only archived files | Hidden |
+| The list, and its search | Hidden. The filter **Archived** shows nothing else, **With archived** adds it to the others | Hidden |
 | **Shared with me** | Hidden | Hidden |
 | What is shared with a person or circle | Shown | Hidden |
 | Linked records | Shown | Hidden |
