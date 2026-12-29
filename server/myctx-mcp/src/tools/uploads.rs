@@ -98,7 +98,7 @@ pub async fn create_upload_link(
         UploadPlace::Replace { .. } => (None, None),
     };
 
-    let (token, expires_at) = myctx_files::FileLinks::new(&deps.pools, &deps.config.files)
+    let (token, expires_at) = myctx_files::FileLinks::new(&deps.pools, &deps.files)
         .mint_upload(MintUploadRequest {
             place,
             caller: auth.caller.clone(),
@@ -108,18 +108,18 @@ pub async fn create_upload_link(
         })
         .await?;
 
-    let base = deps.config.server.public_base_url_trimmed();
+    let base = &deps.options.public_base_url;
     json_success(&CreateUploadLinkOutput {
         upload_url: format!("{base}/u/{token}"),
         raw_upload_url: format!("{base}/u/{token}/raw"),
         expires_at,
-        ttl_secs: deps.config.files.upload_ttl.as_secs(),
+        ttl_secs: deps.files.upload_ttl.as_secs(),
         document_id,
         replace_file_id,
         space,
         prefix,
         cannot_see: CannotSeeOutput::new(cannot_see),
-        max_bytes: deps.config.files.max_blob_bytes,
+        max_bytes: deps.files.max_blob_bytes,
     })
 }
 
@@ -150,12 +150,8 @@ pub async fn upload_file(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let max_blob_usize = usize::try_from(deps.config.files.max_blob_bytes).unwrap_or(usize::MAX);
-    let max_direct_bytes = deps
-        .config
-        .files
-        .max_direct_upload_bytes
-        .min(max_blob_usize);
+    let max_blob_usize = usize::try_from(deps.files.max_blob_bytes).unwrap_or(usize::MAX);
+    let max_direct_bytes = deps.files.max_direct_upload_bytes.min(max_blob_usize);
 
     let (bytes, is_text) = decode_upload_content(
         input.content_text.as_deref(),
@@ -166,7 +162,7 @@ pub async fn upload_file(
     let uploaded = store_direct_upload(
         &deps.pools,
         &deps.blobs,
-        &deps.config.files,
+        &deps.files,
         auth,
         DirectUploadRequest {
             place,

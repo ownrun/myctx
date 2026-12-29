@@ -49,7 +49,7 @@ async fn get_api_auth_sessions(
         })?;
     let sessions = raw_sessions
         .into_iter()
-        .map(|rec| web_session_view(rec, session.session_id, &state.config))
+        .map(|rec| web_session_view(rec, session.session_id, &state.options))
         .collect();
     Ok(api_json(
         StatusCode::OK,
@@ -121,7 +121,7 @@ async fn get_api_auth_identities(
         })?;
     let identities = raw_identities
         .into_iter()
-        .map(|rec| user_identity_view(rec, &state.config))
+        .map(|rec| user_identity_view(rec, &state.options))
         .collect();
     Ok(api_json(
         StatusCode::OK,
@@ -159,7 +159,7 @@ async fn post_api_auth_link_identity(
             authorize_url: start.authorize_url,
         },
     );
-    let set_tx_cookie = AuthCookie::AuthTx.set(&state.config, &start.tx_token);
+    let set_tx_cookie = AuthCookie::AuthTx.set(&state.options, &start.tx_token);
     if let Ok(val) = HeaderValue::from_str(&set_tx_cookie) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }

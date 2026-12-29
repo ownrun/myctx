@@ -904,7 +904,7 @@ async fn manage_source_setup_link(
     )
     .await;
 
-    let base = deps.config.server.public_base_url_trimmed();
+    let base = &deps.options.public_base_url;
     let secret_label = if is_paperless {
         "API token"
     } else {

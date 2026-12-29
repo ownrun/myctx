@@ -4,7 +4,6 @@ use jiff::Timestamp;
 use myctx_blobs::uploads::{MultipartFraming, PartUpload, SavedUpload};
 use myctx_blobs::{CompletedPart, S3StoreOptions};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_config::FilesConfig;
 use myctx_core::keys::sealed;
 use myctx_core::tx::{SystemTx, UserTx};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
@@ -16,6 +15,7 @@ use sqlx::{PgConnection, Row as _};
 use uuid::Uuid;
 
 use crate::error::{UploadError, UploadErrorCode};
+use crate::options::FileOptions;
 use crate::security::format_bytes;
 use crate::upload::UploadPlace;
 
@@ -232,18 +232,18 @@ pub struct MultipartSweepStats {
 /// How to split a file of this size into parts, within the limit for one file.
 pub fn compute_multipart_framing(
     total_size_bytes: u64,
-    files_config: &FilesConfig,
+    options: &FileOptions,
     store: &S3StoreOptions,
 ) -> Result<MultipartFraming, ServiceError> {
-    if total_size_bytes > files_config.max_blob_bytes {
+    if total_size_bytes > options.max_blob_bytes {
         return Err(ServiceError::PayloadTooLarge(format!(
             "File exceeds maximum allowed size of {}.",
-            format_bytes(files_config.max_blob_bytes)
+            format_bytes(options.max_blob_bytes)
         )));
     }
     Ok(MultipartFraming::compute(
         total_size_bytes,
-        files_config.max_proxied_chunks_per_part,
+        options.max_proxied_chunks_per_part,
         store,
     )?)
 }

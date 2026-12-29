@@ -124,7 +124,6 @@ layer = "service"
 question = "How do the bytes of a file get in and out?"
 never_knows = "The web addresses and tools of the server"
 uses = ["myctx-access", "myctx-blobs", "myctx-caller", "myctx-core", "myctx-records", "myctx-types"]
-exceptions.myctx-config = "Reads the settings of files and stores. It needs options of its own"
 owns = ["15_transfers"]
 sql_exceptions."context.add_record" = "Adds an uploaded file. It should ask the crate of the records"
 sql_exceptions."context.read_approved" = "Opens a sensitive file and notes it. It should ask the crate of the approvals"
@@ -172,7 +171,6 @@ uses = [
   "myctx-types",
   "myctx-wire",
 ]
-exceptions.myctx-config = "Gets all settings with their secrets. It needs options of its own"
 exceptions.myctx-core = "Hands the pools and upload budgets to the services, until issue 400 changes that, and formats times"
 
 [crates.myctx-mcp]
@@ -191,7 +189,6 @@ uses = [
   "myctx-sources",
   "myctx-types",
 ]
-exceptions.myctx-config = "Gets all settings with their secrets. It needs options of its own"
 exceptions.myctx-core = "Hands the pools to the services, until issue 400 changes that"
 
 [crates.myctx-config]

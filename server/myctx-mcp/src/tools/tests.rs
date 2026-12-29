@@ -3,13 +3,13 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
-use myctx_config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::DbPools;
-use myctx_types::{AuthScope, EffectiveScopes, UserId};
+use myctx_types::{AuthScope, DbRole, EffectiveScopes, UserId};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
 use super::*;
+use crate::options::test_options;
 use crate::schema::approvals::CreateApprovalLinkInput;
 use crate::schema::files::{GetFileInput, SearchFilesInput};
 use crate::schema::manage::{ManageRecordAction, ManageRecordInput};
@@ -25,30 +25,6 @@ fn test_deps() -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {
     let blob_dir = tempfile::Builder::new()
         .prefix("lc-mcp-tools-test-")
         .tempdir()?;
-    let toml = format!(
-        r#"
-[server]
-public_base_url = "https://ctx.example.com"
-
-[auth.provider]
-id = "rauthy"
-display_name = "Rauthy"
-issuer = "https://id.ts.example.com/auth/v1"
-client_id = "myctx-console"
-
-[auth.external_as]
-provider = "rauthy"
-scopes_supported = ["context:read", "context:write", "sharing:write", "vault:read", "vault:write", "sources:read", "sources:write"]
-required_scopes = ["context:read"]
-
-[files]
-blob_dir = "{}"
-"#,
-        blob_dir.path().display()
-    );
-    let secrets =
-        RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
-    let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
     let main_pool =
         PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
     let file_pool =
@@ -64,8 +40,9 @@ blob_dir = "{}"
     )?);
     Ok((
         ToolDeps {
+            files: Arc::new(myctx_files::test_support::test_options()),
             search: Arc::default(),
-            config,
+            options: Arc::new(test_options()),
             pools,
             blobs,
             sources: None,

@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use axum::http::{StatusCode, header};
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_config::Config;
+use myctx_oauth::options::ProviderOptions;
 use myctx_sources::sync::SourceSyncEngine;
+use myctx_types::ProviderRegistrationMode;
 use uuid::Uuid;
 
 use super::*;
@@ -16,7 +17,7 @@ async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
     use axum::body::Body;
     use tower::ServiceExt as _;
 
-    let mut state = test_state(test_config()?)?;
+    let mut state = test_state()?;
 
     let source_id = Uuid::now_v7();
     let paths = [
@@ -54,7 +55,7 @@ async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
     }
 
     // 2. Enabled sources, unauthenticated -> fail-fast 401 before body parsing
-    state.sources = Some(sources_handle(&state));
+    state.sources = Some(sources_handle(&state)?);
     let enabled_app = router(Arc::new(state));
     for path in &paths {
         let resp = enabled_app
@@ -76,14 +77,14 @@ async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
     Ok(())
 }
 
-fn sources_handle(state: &ConsoleState) -> myctx_sources::SourcesHandle {
-    myctx_sources::SourcesHandle {
+fn sources_handle(state: &ConsoleState) -> anyhow::Result<myctx_sources::SourcesHandle> {
+    Ok(myctx_sources::SourcesHandle {
         sync: Arc::new(SourceSyncEngine::new(
-            state.config.clone(),
+            Arc::new(test_config()?),
             state.pools.clone(),
             state.blobs.clone(),
         )),
-    }
+    })
 }
 
 /// `401` shows that the endpoint needs a session. The matched path shows that it is not another one with a value in
@@ -97,8 +98,8 @@ async fn serves_every_endpoint_of_the_console_only_with_a_session() -> anyhow::R
     use myctx_wire::{endpoint, endpoints};
     use tower::ServiceExt as _;
 
-    let mut state = test_state(test_config()?)?;
-    state.sources = Some(sources_handle(&state));
+    let mut state = test_state()?;
+    state.sources = Some(sources_handle(&state)?);
     let app = router(Arc::new(state))
         .method_not_allowed_fallback(|| async { StatusCode::METHOD_NOT_ALLOWED })
         .layer(from_fn(|request: Request<Body>, next: Next| async move {
@@ -147,7 +148,7 @@ async fn write_routes_require_auth_and_error_details_serialize() -> anyhow::Resu
     use axum::body::{Body, to_bytes};
     use tower::ServiceExt as _;
 
-    let app = router(Arc::new(test_state(test_config()?)?));
+    let app = router(Arc::new(test_state()?));
     let document_id = Uuid::now_v7();
     let upload_id = Uuid::now_v7();
 
@@ -257,9 +258,9 @@ async fn removed_admin_and_broker_routes_return_404_and_auth_routes_require_sess
     use axum::body::{Body, to_bytes};
     use tower::ServiceExt as _;
 
-    let mut cfg = test_config()?;
-    cfg.auth.providers[0].display_name = "Pocket ID".to_string();
-    let app = router(Arc::new(test_state(cfg)?));
+    let mut state = test_state()?;
+    Arc::make_mut(&mut state.options).providers[0].display_name = "Pocket ID".to_string();
+    let app = router(Arc::new(state));
 
     let sample_id = Uuid::now_v7();
     let removed_endpoints = [
@@ -397,37 +398,21 @@ async fn api_auth_providers_and_login_multi_provider_chooser_and_validation() ->
     use axum::body::{Body, to_bytes};
     use tower::ServiceExt as _;
 
-    let toml = r#"
-[server]
-bind_addr = "127.0.0.1:8090"
-public_base_url = "https://ctx.example.com"
-
-[[auth.providers]]
-id = "rauthy"
-display_name = "Rauthy"
-issuer = "https://auth.example.com/auth/v1"
-client_id = "rauthy-client"
-registration = "group"
-allowed_groups = ["myctx"]
-
-[[auth.providers]]
-id = "pocketid"
-display_name = "Pocket ID"
-issuer = "https://id.example.com"
-client_id = "pocket-client"
-registration = "invite_only"
-
-[auth.external_as]
-provider = "rauthy"
-
-[files]
-blob_dir = "/tmp/myctx-console-multi-test"
-"#;
-    let secrets =
-        myctx_config::RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1/context");
-    let app = router(Arc::new(test_state(Config::from_toml_and_secrets(
-        toml, secrets,
-    )?)?));
+    let providers = vec![
+        ProviderOptions {
+            registration: ProviderRegistrationMode::Group,
+            allowed_groups: vec!["myctx".to_owned()],
+            ..test_provider("rauthy", "https://auth.example.com/auth/v1")?
+        },
+        ProviderOptions {
+            display_name: "Pocket ID".to_owned(),
+            ..test_provider("pocketid", "https://id.example.com")?
+        },
+    ];
+    let app = router(Arc::new(test_state_with(
+        test_oauth_options("https://ctx.example.com", providers),
+        "postgres://myctx_mcp:pw@127.0.0.1/context",
+    )?));
 
     // 1. Unauthenticated GET /api/auth/providers returns ordered providers without leaking issuer/client_id/allowlists.
     let prov_resp = app
@@ -515,7 +500,7 @@ async fn patch_document_requires_session_before_reading_body() -> anyhow::Result
     use axum::body::{Body, to_bytes};
     use tower::ServiceExt as _;
 
-    let state = Arc::new(test_state(test_config()?)?);
+    let state = Arc::new(test_state()?);
 
     // 1. Unauthenticated PATCH /api/content/records/{id} fails fast with 401 + no-store + JSON envelope
     //    even with a >64 KiB body (pre-body session middleware).
@@ -549,11 +534,10 @@ async fn text_previews_use_the_transfer_router() -> anyhow::Result<()> {
     use axum::http::Request;
     use tower::ServiceExt as _;
 
-    let state = Arc::new(test_state(test_config()?)?);
+    let state = Arc::new(test_state()?);
     let uri = format!("/api/content/files/{}/text", Uuid::now_v7());
     let transfers = content::transfers(&state).with_state(state.clone());
-    let metadata =
-        content::router(state.config.server.mcp_max_request_body_bytes).with_state(state);
+    let metadata = content::router(state.options.max_save_request_bytes).with_state(state);
     for (app, status) in [
         (transfers, StatusCode::UNAUTHORIZED),
         (metadata, StatusCode::NOT_FOUND),
@@ -561,5 +545,50 @@ async fn text_previews_use_the_transfer_router() -> anyhow::Result<()> {
         let resp = app.oneshot(Request::get(&uri).body(Body::empty())?).await?;
         assert_eq!(resp.status(), status);
     }
+    Ok(())
+}
+
+/// The database never answers, so only the limit for requests can end the check of the session.
+#[tokio::test]
+async fn requests_for_files_end_after_their_own_time() -> anyhow::Result<()> {
+    use std::time::Duration;
+
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt as _;
+
+    let database = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let oauth = test_oauth_options(
+        "https://ctx.example.com",
+        vec![test_provider("rauthy", "https://id.example.com")?],
+    );
+    let url = format!("postgres://myctx_mcp:pw@{}/context", database.local_addr()?);
+    let mut state = test_state_with(oauth, &url)?;
+    Arc::make_mut(&mut state.options).file_request_timeout = Duration::from_millis(100);
+    let app = router(Arc::new(state));
+
+    let request = |method: &str, uri: String| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::COOKIE, "__Host-lc_session=lc_ws_test")
+            .body(Body::empty())
+    };
+    let id = Uuid::now_v7();
+    for (method, uri) in [
+        ("GET", format!("/api/content/files/{id}/text")),
+        ("POST", "/api/content/files/multipart/init".to_owned()),
+    ] {
+        let response = app.clone().oneshot(request(method, uri)?);
+        let response = tokio::time::timeout(Duration::from_secs(5), response).await??;
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    }
+    // Other requests have a time of their own.
+    let other = app.oneshot(request("GET", format!("/api/content/records/{id}"))?);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), other)
+            .await
+            .is_err()
+    );
     Ok(())
 }

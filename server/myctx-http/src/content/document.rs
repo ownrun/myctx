@@ -278,7 +278,7 @@ async fn patch_api_content_document(
     payload: Result<Json<RawUpdateContentDocumentInput>, JsonRejection>,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
-    let raw = parse_patch_json(payload, state.config.server.mcp_max_request_body_bytes)?;
+    let raw = parse_patch_json(payload, state.options.max_save_request_bytes)?;
     let req = UpdateContentDocumentRequest::try_from(raw).map_err(unprocessable_entity)?;
     let validated = validate_update_document_request(req).map_err(unprocessable_entity)?;
     let caller = session.caller().with_reason(validated.reason);

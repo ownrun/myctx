@@ -14,6 +14,7 @@ futures-util = { workspace = true }
 http = { workspace = true }
 jiff = { workspace = true }
 jsonwebtoken = { workspace = true }
+myctx = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-caller = { workspace = true }
 myctx-config = { workspace = true }

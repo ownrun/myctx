@@ -42,7 +42,7 @@ pub fn public_routes() -> ConsoleRouter {
 }
 
 pub fn transfers(state: &Arc<ConsoleState>) -> ConsoleRouter {
-    let timeout = state.config.server.file_request_timeout;
+    let timeout = state.options.file_request_timeout;
     limited(protected(files::router(), state), 16, timeout).merge(upload::router(state, timeout))
 }
 

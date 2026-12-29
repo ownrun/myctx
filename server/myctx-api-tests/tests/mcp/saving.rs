@@ -1234,12 +1234,16 @@ async fn verify_successive_edits(
         std::time::Duration::from_secs(30),
     );
     let app = myctx_http::router(Arc::new(ConsoleState {
-        config: env.config.clone(),
+        options: Arc::new(myctx::options::http_options(&env.config)),
         search: Arc::default(),
         oauth: env.oauth.clone(),
         sources: None,
         blobs: Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?),
-        transfers: Arc::new(FileTransfers::new(env.config.clone(), pools.clone(), None)),
+        transfers: Arc::new(FileTransfers::new(
+            env.files.transfers.options().clone(),
+            pools.clone(),
+            None,
+        )),
         pools,
     }));
     let first = app.oneshot(

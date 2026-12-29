@@ -3,10 +3,9 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use axum::http::header;
 use jiff::Timestamp;
-use myctx_config::DbRole;
 use myctx_oauth::WebSessionUser;
 use myctx_oauth::audit::AuthAuditRow;
-use myctx_types::{AuditAction, UserId};
+use myctx_types::{AuditAction, DbRole, UserId};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -86,7 +85,7 @@ fn verify_csrf_cases(#[case] candidate: &str, #[case] expected: bool) -> anyhow:
 async fn require_fresh_auth_returns_403_reauth_json_when_stale() -> anyhow::Result<()> {
     use axum::body::to_bytes;
 
-    let state = test_state(test_config()?)?;
+    let state = test_state()?;
     let now = Timestamp::now();
     let fresh_session = WebSessionUser {
         session_id: myctx_types::SessionUuid::now_v7(),
@@ -105,8 +104,11 @@ async fn require_fresh_auth_returns_403_reauth_json_when_stale() -> anyhow::Resu
     };
     assert!(require_fresh_auth(&state, &fresh_session).is_ok());
 
+    // Seven minutes are allowed.
     let mut stale_session = fresh_session;
-    stale_session.authenticated_at = now - jiff::SignedDuration::from_hours(2);
+    stale_session.authenticated_at = now - jiff::SignedDuration::from_mins(6);
+    assert!(require_fresh_auth(&state, &stale_session).is_ok());
+    stale_session.authenticated_at = now - jiff::SignedDuration::from_mins(8);
     let Err(resp) = require_fresh_auth(&state, &stale_session) else {
         anyhow::bail!("expected 403 fresh_auth_required");
     };
@@ -128,14 +130,9 @@ async fn require_fresh_auth_returns_403_reauth_json_when_stale() -> anyhow::Resu
 #[tokio::test]
 async fn single_shot_upload_route_auth_and_capabilities() -> anyhow::Result<()> {
     use axum::body::{Body, to_bytes};
-    use myctx_config::{
-        EncryptionMode, LocalEncryptedConfig, RecipientPolicy, StoreConfig, StoreEncryptionConfig,
-    };
-    use myctx_types::{StoreId, StoreName};
     use tower::ServiceExt as _;
 
-    let state = Arc::new(test_state(test_config()?)?);
-    let cfg = state.config.clone();
+    let state = Arc::new(test_state()?);
     // 1. UploadCapabilitiesView reports single_shot_enabled = true on writable local store.
     let caps = build_upload_capabilities(&state);
     assert!(!caps.multipart_enabled);
@@ -143,28 +140,14 @@ async fn single_shot_upload_route_auth_and_capabilities() -> anyhow::Result<()> 
     let caps_json = serde_json::to_value(&caps)?;
     assert_eq!(caps_json["multipart_enabled"], false);
     assert_eq!(caps_json["single_shot_enabled"], true);
-    assert_eq!(caps_json["max_blob_bytes"], cfg.files.max_blob_bytes);
+    assert_eq!(
+        caps_json["max_blob_bytes"],
+        state.transfers.options().max_blob_bytes
+    );
 
     // Read-only default store disables single_shot_enabled.
-    let mut ro_cfg = (*cfg).clone();
-    let ro_name = StoreName::try_new("local_ro")?;
-    ro_cfg.files.default_store = ro_name.clone();
-    ro_cfg.files.stores.insert(
-        ro_name,
-        StoreConfig::LocalEncrypted(Box::new(LocalEncryptedConfig {
-            blob_dir: std::path::PathBuf::from("/tmp/lc-ro-store"),
-            encryption: StoreEncryptionConfig {
-                mode: EncryptionMode::Encrypted,
-                recipient_policy: RecipientPolicy::LegacyReadOnly,
-                recipients: vec![],
-                store_id: Some(StoreId::now_v7()),
-                active_gen: Some(1),
-                min_next_gen: Some(2),
-                generations: vec![],
-            },
-        })),
-    );
-    let ro_state = test_state(ro_cfg)?;
+    let mut ro_state = test_state()?;
+    Arc::make_mut(&mut ro_state.options).accepts_files = false;
     let ro_caps = build_upload_capabilities(&ro_state);
     assert!(!ro_caps.multipart_enabled);
     assert!(!ro_caps.single_shot_enabled);
