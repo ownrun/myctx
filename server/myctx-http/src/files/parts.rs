@@ -2,7 +2,7 @@ use axum::body::{Body, HttpBody as _};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use futures_util::StreamExt as _;
-use myctx_core::error::AppError;
+use myctx_caller::AppError;
 use myctx_files::{
     FileTransfers, MultipartCaller, MultipartPartResponse, UploadCompletion, UploadError,
     format_bytes,

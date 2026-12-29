@@ -1,5 +1,5 @@
-use myctx_core::error::AppError;
-use myctx_core::types::AuthUser;
+use myctx_caller::{AppError, AuthUser};
+use myctx_core::from_sqlx;
 use myctx_types::{ExternalKey, SourceUuid};
 
 use super::{EmailImportStatus, SourceSyncEngine};
@@ -31,7 +31,7 @@ impl SourceSyncEngine {
     ) -> Result<(SourceRecord, String), AppError> {
         let created = store::create_source_with_limit(
             &self.pools,
-            &self.write_ctx(auth),
+            &auth.caller,
             SourceOwner::from(auth),
             self.config.sources.max_sources_per_user,
             change,
@@ -54,7 +54,7 @@ impl SourceSyncEngine {
         audit: SourceAuditMeta<'_>,
     ) -> Result<(SourceRecord, String), AppError> {
         let updated = store::update_source_tx(
-            self.pools.begin_user_tx(&self.write_ctx(auth)).await?,
+            self.pools.begin_write_tx(&auth.caller).await?,
             self.pools.keys(),
             SourceOwner::from(auth),
             source_id,
@@ -79,7 +79,7 @@ impl SourceSyncEngine {
     ) -> Result<(), AppError> {
         let files = matches!(config, SourceConfig::Imap(imap) if imap.save_attachments);
         self.pools
-            .with_user_tx(&self.read_ctx(auth), move |tx| {
+            .with_read_tx(&auth.caller, move |tx| {
                 Box::pin(async move {
                     sqlx::query(
                         "SELECT context.check_may_add(kind, context.acting_user(), kind = 'file')
@@ -88,7 +88,7 @@ impl SourceSyncEngine {
                     .bind(files)
                     .execute(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(from_sqlx)?;
                     Ok(())
                 })
             })
@@ -110,7 +110,7 @@ impl SourceSyncEngine {
         source_id: SourceUuid,
         audit: SourceAuditMeta<'_>,
     ) -> Result<ConnectionTest, AppError> {
-        let source = store::get_user_source(&self.pools, &self.read_ctx(auth), source_id)
+        let source = store::get_user_source(&self.pools, &auth.caller, source_id)
             .await?
             .ok_or_else(|| AppError::NotFound("Source not found.".into()))?;
         let result = match &source.config {
@@ -146,9 +146,9 @@ impl SourceSyncEngine {
         };
         store::insert_audit_event(
             &self.pools,
-            &self.write_ctx(auth),
+            &auth.caller,
             &AuditEvent {
-                owner_user_id: Some(auth.user_id),
+                owner_user_id: Some(auth.caller.user_id()),
                 owner_role: auth.db_role.as_str(),
                 source_id: Some(source.id),
                 action: SourceAuditAction::SourceTested,
@@ -173,7 +173,7 @@ impl SourceSyncEngine {
     ) -> Result<(ExternalKey, EmailImportStatus), AppError> {
         let external_key = store::set_triage_with_audit(
             &self.pools,
-            &self.write_ctx(auth),
+            &auth.caller,
             SourceOwner::from(auth),
             source_id,
             target,

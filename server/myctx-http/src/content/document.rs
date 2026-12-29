@@ -7,7 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use jiff::Timestamp;
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{AppError, ErrorCode};
 use myctx_store::documents::save::RecordPatch;
 use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams, RecordText,
@@ -110,14 +110,14 @@ async fn get_api_content_document(
     let document_id = parse_document_id(&raw_id)?;
     let query = parse_query(query)?;
     let params = parse_detail_params(&query);
-    let tx_ctx = state.write_tx(session.user_id, "Opened in web console".to_string());
+    let caller = session.caller().with_reason("Opened in web console");
     let detail = detail_params(
         document_id,
         params.body_offset,
         params.max_body_chars,
         params.include_archived,
     );
-    let opened = documents_domain::open_document(&state.pools, &tx_ctx, detail).await;
+    let opened = documents_domain::open_document(&state.pools, &caller, detail).await;
     let raw = match opened {
         Ok(document) => document,
         // Uniform 404 across nonexistent IDs, archived rows, and other users' private spaces.
@@ -276,11 +276,11 @@ async fn patch_api_content_document(
     let raw = parse_patch_json(payload, state.config.server.mcp_max_request_body_bytes)?;
     let req = UpdateContentDocumentRequest::try_from(raw).map_err(unprocessable_entity)?;
     let validated = validate_update_document_request(req).map_err(unprocessable_entity)?;
-    let tx_ctx = state.write_tx(session.user_id, validated.reason);
+    let caller = session.caller().with_reason(validated.reason);
     let params = detail_params(document_id, 0, i32::MAX, true);
     let raw = documents_domain::patch_document(
         &state.pools,
-        &tx_ctx,
+        &caller,
         document_id,
         validated.expected_revision,
         validated.patch,

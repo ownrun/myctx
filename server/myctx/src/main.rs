@@ -39,8 +39,9 @@ use myctx_blobs::{
     BlobStore, S3Client, StoreRegistry, run_local_filesystem_qualification,
     run_s3_provider_qualification,
 };
+use myctx_caller::Caller;
 use myctx_config::{Config, DbRole, resolve_config_path};
-use myctx_core::db::{DbPools, TxContext};
+use myctx_core::db::DbPools;
 use myctx_files::FilesState;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
@@ -1832,14 +1833,13 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         enc_key_id: key_id.as_deref(),
     };
 
-    let ctx = TxContext::read_write(
-        owner_user_id,
-        EffectiveScopes::console_full(),
-        "sync-cli".into(),
-        Some("myctx upsert-source".into()),
-        pools.default_statement_timeout(),
-    );
-    let existing = list_user_sources(&pools, &ctx)
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the administrator acts for the owner"
+    )]
+    let caller = Caller::new(owner_user_id, EffectiveScopes::console_full(), "sync-cli")
+        .with_reason("myctx upsert-source");
+    let existing = list_user_sources(&pools, &caller)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .into_iter()
@@ -1865,7 +1865,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         let cfg_enum = SourceConfig::Imap(imap_cfg);
         let updated = update_source_tx(
             pools
-                .begin_user_tx(&ctx)
+                .begin_write_tx(&caller)
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))?,
             pools.keys(),
@@ -1888,7 +1888,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
     } else {
         let inserted = create_source_with_limit(
             &pools,
-            &ctx,
+            &caller,
             owner,
             config.sources.max_sources_per_user,
             SourceChange {

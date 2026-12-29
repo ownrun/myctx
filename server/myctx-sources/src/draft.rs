@@ -5,8 +5,9 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
+use myctx_caller::AppError;
 use myctx_core::db::DbPools;
-use myctx_core::error::AppError;
+use myctx_core::from_sqlx;
 use myctx_types::{SourceUuid, TokenHash, UserId};
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
@@ -83,7 +84,8 @@ impl SourceDraft {
         .bind(owner.as_uuid())
         .bind(Json(self))
         .fetch_one(pools.main_pool())
-        .await?
+        .await
+        .map_err(from_sqlx)?
         .ok_or_else(|| {
             AppError::TooManyRequests("Too many setup links. Try again later.".into())
         })?;
@@ -103,7 +105,8 @@ impl SourceDraft {
             .bind(hash_draft_token(token).to_bytes())
             .bind(owner.as_uuid())
             .fetch_one(pools.main_pool())
-            .await?;
+            .await
+            .map_err(from_sqlx)?;
         Ok(draft.map(|v| v.0))
     }
 }

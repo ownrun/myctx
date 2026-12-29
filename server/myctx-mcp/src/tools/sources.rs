@@ -1,5 +1,4 @@
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AuthUser;
+use myctx_caller::{AppError, AuthUser, ErrorCode};
 use myctx_sources::store::{
     AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
     SourceChange, SourceConfig, SourceKind, SyncMode, TriageTarget, get_user_source,
@@ -21,7 +20,7 @@ use myctx_types::{
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
-use super::{ToolDeps, json_success, reject_if, require_field, require_scopes, ro_ctx, rw_ctx};
+use super::{ToolDeps, json_success, reject_if, require_field, require_scopes};
 use crate::schema::records::MAX_GET_BODY_CHARS;
 use crate::schema::sources::{
     EmailAttachmentSummary, EmailSearchThreadMember, GetSourceDocumentInput,
@@ -174,7 +173,7 @@ pub async fn search_sources(
     }
 
     if let Some(sid) = source_id {
-        let src = get_user_source(&deps.pools, &ro_ctx(deps, auth), sid)
+        let src = get_user_source(&deps.pools, &auth.caller, sid)
             .await?
             .ok_or_else(|| {
                 AppError::tool(ErrorCode::NotFound, "Source not found in your account.")
@@ -367,7 +366,7 @@ pub async fn get_source_document(
         ));
     }
 
-    let src = get_user_source(&deps.pools, &ro_ctx(deps, auth), source_id)
+    let src = get_user_source(&deps.pools, &auth.caller, source_id)
         .await?
         .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Source not found in your account."))?;
 
@@ -546,13 +545,13 @@ pub async fn import_source_document(
         reason,
     };
 
-    let src = get_user_source(&deps.pools, &ro_ctx(deps, auth), source_id)
+    let src = get_user_source(&deps.pools, &auth.caller, source_id)
         .await?
         .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Source not found in your account."))?;
 
     let audit_ctx = SyncAuditContext {
-        actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-        auth_key_id: auth.credential_id.as_deref(),
+        actor: SourceAuditActor::McpClient(auth.caller.actor()),
+        auth_key_id: auth.caller.credential_id(),
         session_jti: None,
     };
 
@@ -753,7 +752,7 @@ async fn manage_source_setup_link(
     }
     let source_id = parse_opt_uuid(input.source_id.as_deref(), "source_id")?;
     let existing = if let Some(id) = source_id {
-        let owned = get_user_source(&deps.pools, &ro_ctx(deps, auth), id).await?;
+        let owned = get_user_source(&deps.pools, &auth.caller, id).await?;
         match owned {
             Some(src) => Some(src),
             None => {
@@ -878,17 +877,17 @@ async fn manage_source_setup_link(
         ..Default::default()
     };
 
-    let (token, expires_at) = draft.mint(&deps.pools, auth.user_id).await?;
+    let (token, expires_at) = draft.mint(&deps.pools, auth.caller.user_id()).await?;
     insert_audit_event(
         &deps.pools,
-        &rw_ctx(deps, auth, "Create source setup link".into()),
+        &auth.caller.with_reason("Create source setup link"),
         &AuditEvent {
-            owner_user_id: Some(auth.user_id),
+            owner_user_id: Some(auth.caller.user_id()),
             owner_role: auth.db_role.as_str(),
             source_id,
             action: SourceAuditAction::SourceDraftCreated,
-            actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-            auth_key_id: auth.credential_id.as_deref(),
+            actor: SourceAuditActor::McpClient(auth.caller.actor()),
+            auth_key_id: auth.caller.credential_id(),
             session_jti: None,
             enc_key_id: None,
             details: json!({
@@ -959,7 +958,7 @@ async fn manage_source_sync(
     })?;
     let source_id = parse_uuid(raw_id, "source_id")?;
 
-    let src = get_user_source(&deps.pools, &ro_ctx(deps, auth), source_id)
+    let src = get_user_source(&deps.pools, &auth.caller, source_id)
         .await?
         .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Source not found in your account."))?;
 
@@ -990,8 +989,8 @@ async fn manage_source_sync(
         .sync_source_record_with_audit(
             &src,
             SyncAuditContext {
-                actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-                auth_key_id: auth.credential_id.as_deref(),
+                actor: SourceAuditActor::McpClient(auth.caller.actor()),
+                auth_key_id: auth.caller.credential_id(),
                 session_jti: None,
             },
         )
@@ -1046,12 +1045,12 @@ async fn manage_source_test(
         "`source_id` is required for `action: \"test\"`.",
     )?;
     let source_id = parse_uuid(&raw_id, "source_id")?;
-    let source = get_user_source(&deps.pools, &ro_ctx(deps, auth), source_id)
+    let source = get_user_source(&deps.pools, &auth.caller, source_id)
         .await?
         .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Source not found in your account."))?;
     let audit = SourceAuditMeta {
-        actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-        auth_key_id: auth.credential_id.as_deref(),
+        actor: SourceAuditActor::McpClient(auth.caller.actor()),
+        auth_key_id: auth.caller.credential_id(),
         session_jti: None,
         enc_key_id: None,
     };
@@ -1112,7 +1111,7 @@ async fn manage_source_update(
         ));
     }
 
-    let src = get_user_source(&deps.pools, &ro_ctx(deps, auth), source_id)
+    let src = get_user_source(&deps.pools, &auth.caller, source_id)
         .await?
         .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Source not found in your account."))?;
 
@@ -1150,8 +1149,8 @@ async fn manage_source_update(
 
     let key_id = enabled.sync.key_id();
     let audit_meta = SourceAuditMeta {
-        actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-        auth_key_id: auth.credential_id.as_deref(),
+        actor: SourceAuditActor::McpClient(auth.caller.actor()),
+        auth_key_id: auth.caller.credential_id(),
         session_jti: None,
         enc_key_id: key_id.as_deref(),
     };
@@ -1235,8 +1234,8 @@ async fn manage_source_triage(
         })?;
 
     let audit_meta = SourceAuditMeta {
-        actor: SourceAuditActor::McpClient(auth.actor.as_str()),
-        auth_key_id: auth.credential_id.as_deref(),
+        actor: SourceAuditActor::McpClient(auth.caller.actor()),
+        auth_key_id: auth.caller.credential_id(),
         session_jti: None,
         enc_key_id: None,
     };

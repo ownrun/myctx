@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{AppError, ErrorCode};
 use myctx_files::{UploadError, UploadErrorKind};
 use serde::Serialize;
 use serde_json::Value;

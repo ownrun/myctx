@@ -54,11 +54,17 @@ question = "Is it safe to call this address?"
 never_knows = "Who asks, or why"
 uses = []
 
+[crates.myctx-caller]
+layer = "engine"
+question = "Who asks, and why was it refused?"
+never_knows = "The database, HTTP or MCP"
+uses = ["myctx-types"]
+
 [crates.myctx-core]
 layer = "database"
-question = "With whose rights does this run, and why was it refused?"
+question = "With whose rights does this run?"
 never_knows = "The web addresses and tools of the server"
-uses = ["myctx-keyfiles", "myctx-sealing", "myctx-types"]
+uses = ["myctx-caller", "myctx-keyfiles", "myctx-sealing", "myctx-types"]
 exceptions.myctx-config = "Reads the settings of the connections. It needs options of its own"
 
 [crates.myctx-database]
@@ -71,21 +77,21 @@ uses = ["myctx-sealing", "myctx-types"]
 layer = "service"
 question = "Who is calling?"
 never_knows = "Records"
-uses = ["myctx-core", "myctx-outbound", "myctx-types"]
+uses = ["myctx-caller", "myctx-core", "myctx-outbound", "myctx-types"]
 exceptions.myctx-config = "Reads the settings of sign-in. It needs options of its own"
 
 [crates.myctx-store]
 layer = "service"
 question = "Which records are there, who may open them, and how are they found?"
 never_knows = "Stored bytes and other systems"
-uses = ["myctx-core", "myctx-types"]
+uses = ["myctx-caller", "myctx-core", "myctx-types"]
 exceptions.myctx-config = "Reads the settings of embeddings. It needs options of its own"
 
 [crates.myctx-files]
 layer = "service"
 question = "How do the bytes of a file get in and out?"
 never_knows = "The web addresses and tools of the server"
-uses = ["myctx-blobs", "myctx-core", "myctx-store", "myctx-types"]
+uses = ["myctx-blobs", "myctx-caller", "myctx-core", "myctx-store", "myctx-types"]
 exceptions.myctx-config = "Reads the settings of files and stores. It needs options of its own"
 
 [crates.myctx-sources]
@@ -94,6 +100,7 @@ question = "Which systems is a person connected to, and what comes in?"
 never_knows = "The web addresses and tools of the server"
 uses = [
   "myctx-blobs",
+  "myctx-caller",
   "myctx-core",
   "myctx-email",
   "myctx-outbound",
@@ -108,6 +115,7 @@ question = "What does the server do for each web address, except `/mcp`?"
 never_knows = "SQL, keys and stored secrets"
 uses = [
   "myctx-blobs",
+  "myctx-caller",
   "myctx-files",
   "myctx-oauth",
   "myctx-sources",
@@ -116,7 +124,7 @@ uses = [
   "myctx-wire",
 ]
 exceptions.myctx-config = "Gets all settings with their secrets. It needs options of its own"
-exceptions.myctx-core = "Uses the caller and the errors, which need a crate of their own, and hands the pools to the services"
+exceptions.myctx-core = "Hands the pools and upload budgets to the services, until issue 396 gives these types of their own, and formats times"
 
 [crates.myctx-mcp]
 layer = "surface"
@@ -124,6 +132,7 @@ question = "What can an assistant do?"
 never_knows = "SQL, keys and stored secrets"
 uses = [
   "myctx-blobs",
+  "myctx-caller",
   "myctx-files",
   "myctx-oauth",
   "myctx-sources",
@@ -131,7 +140,7 @@ uses = [
   "myctx-types",
 ]
 exceptions.myctx-config = "Gets all settings with their secrets. It needs options of its own"
-exceptions.myctx-core = "Uses the caller and the errors, which need a crate of their own, and hands the pools to the services"
+exceptions.myctx-core = "Hands the pools to the services, until issue 396 gives these types of their own"
 
 [crates.myctx-config]
 layer = "assembly"
@@ -145,6 +154,7 @@ question = "What can the owner of the server do?"
 never_knows = "The running server, its routes and tools"
 uses = [
   "myctx-blobs",
+  "myctx-caller",
   "myctx-config",
   "myctx-core",
   "myctx-database",
@@ -163,6 +173,7 @@ never_knows = "Which records a person may see"
 uses = [
   "myctx-admin",
   "myctx-blobs",
+  "myctx-caller",
   "myctx-config",
   "myctx-core",
   "myctx-database",

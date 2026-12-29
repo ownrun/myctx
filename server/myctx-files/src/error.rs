@@ -1,4 +1,5 @@
-use myctx_core::error::AppError;
+use myctx_caller::AppError;
+use myctx_core::from_sqlx;
 use myctx_types::blob::BlobError;
 use myctx_types::{
     AuditReasonError, MimeTypeError, Sha256HexError, ShortDescriptionError, UploadFilenameError,
@@ -98,7 +99,7 @@ impl UploadError {
 
 impl From<sqlx::Error> for UploadError {
     fn from(err: sqlx::Error) -> Self {
-        Self::App(AppError::from_sqlx(err))
+        Self::App(from_sqlx(err))
     }
 }
 
@@ -148,7 +149,7 @@ impl_from_validation_error!(
 
 #[cfg(test)]
 mod tests {
-    use myctx_core::error::AppError;
+    use myctx_caller::AppError;
 
     use super::{UploadError, UploadErrorCode, UploadErrorKind};
 

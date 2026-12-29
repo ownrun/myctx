@@ -1,9 +1,8 @@
 //! Measure work in the caller's transaction. Wall time is diagnostic only.
 use anyhow::Result;
-use myctx_core::Keys;
-use myctx_core::db::TxContext;
-use myctx_core::error::AppError;
+use myctx_caller::Caller;
 use myctx_core::tx::UserTx;
+use myctx_core::{Keys, from_sqlx};
 use myctx_database_tests::{enroll_embeddings, store_blob};
 use myctx_store::circles::{CircleDetailOptions, load_circle_detail};
 use myctx_store::documents::{
@@ -105,25 +104,21 @@ fn relevance(text: &str, limit: i32) -> SearchDocumentsQuery {
 // Permission checks push cost estimates past the server's JIT threshold.
 // Compiling took most of a search, so user transactions must not do it.
 async fn compilation(env: &StoreFixture) -> Result<()> {
-    let ctx = TxContext::read_only(
-        env.alice_id,
-        EffectiveScopes::console_full(),
-        "jit-test".into(),
-        std::time::Duration::from_secs(30),
-    );
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+    let caller = Caller::new(env.alice_id, EffectiveScopes::console_full(), "jit-test");
     let plan: Value = env
         .pools
-        .with_user_tx(&ctx, |tx| {
+        .with_read_tx(&caller, |tx| {
             Box::pin(async move {
                 tx.execute("SET LOCAL jit_above_cost=0")
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(from_sqlx)?;
                 sqlx::query_scalar(
                     "EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM context.records",
                 )
                 .fetch_one(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)
+                .map_err(from_sqlx)
             })
         })
         .await?;

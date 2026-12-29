@@ -1,4 +1,4 @@
-use myctx_core::error::AppError;
+use myctx_caller::AppError;
 use myctx_store::documents::{catalog, history, relations};
 use myctx_store::{
     DocumentCircleRow, DocumentMemberRow, MyCircleRow, agents, approvals, requests, trash,

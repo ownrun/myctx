@@ -53,7 +53,7 @@ async fn get_shared_records(
     let offset = query.offset.unwrap_or(0).clamp(0, MAX_DOCUMENTS_OFFSET);
     let (mut rows, files) = shared_with(
         &state.pools,
-        &state.read_tx(session.user_id),
+        &session.caller(),
         query.with.as_ref(),
         limit + 1,
         offset,
@@ -88,7 +88,7 @@ async fn get_unshared_files(
     }
     let files = list_files_to_share(
         &state.pools,
-        &state.read_tx(session.user_id),
+        &session.caller(),
         id,
         query.member.as_ref(),
         query.circle.as_ref(),
@@ -112,7 +112,7 @@ async fn get_attached(
     Session(session): Session,
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
-    let found = own_attached(&state.pools, &state.read_tx(session.user_id), id).await?;
+    let found = own_attached(&state.pools, &session.caller(), id).await?;
     Ok(no_cache_json(
         &found
             .into_iter()
@@ -148,7 +148,7 @@ async fn share(
     let reason = reason_or_default(req.reason.as_ref(), "Shared from web console");
     share_records(
         &state.pools,
-        &state.write_tx(session.user_id, reason),
+        &session.caller().with_reason(reason),
         req.ids,
         with,
         req.confirm_share_sensitive.unwrap_or(false),
@@ -172,7 +172,7 @@ async fn stop_sharing(
     let reason = reason_or_default(req.reason.as_ref(), "Stopped sharing from web console");
     unshare_records(
         &state.pools,
-        &state.write_tx(session.user_id, reason),
+        &session.caller().with_reason(reason),
         req.ids,
         with,
     )

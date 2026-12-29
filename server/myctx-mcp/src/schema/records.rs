@@ -1,5 +1,5 @@
 use jiff::Timestamp;
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{AppError, ErrorCode};
 use myctx_store::documents::RecordChange;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use myctx_types::{

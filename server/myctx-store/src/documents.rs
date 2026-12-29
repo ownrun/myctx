@@ -10,11 +10,11 @@ use std::ops::Range;
 use std::time::Instant;
 
 use jiff::Timestamp;
+use myctx_caller::{AppError, Caller, ErrorCode};
 use myctx_config::{Config, EmbeddingMode};
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
-use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 pub use myctx_types::DocumentSortOrder;
 use myctx_types::{
     AclRole, OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid, SnippetSegment,
@@ -354,7 +354,7 @@ pub(crate) fn map_document_list_row(
 /// waiting for the encoder, even when the pool has only one connection.
 pub async fn query_search_documents(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     cfg: &Config,
     mut q: SearchDocumentsQuery,
     preview_range: Range<usize>,
@@ -386,7 +386,7 @@ pub async fn query_search_documents(
     let lexical = async {
         let started = Instant::now();
         let result = pools
-            .with_user_tx(ctx, move |tx| {
+            .with_read_tx(caller, move |tx| {
                 Box::pin(async move { lexical_with_timing(tx, &keywords).await })
             })
             .await;
@@ -395,7 +395,7 @@ pub async fn query_search_documents(
         access_us = access;
         Ok::<_, AppError>(rows)
     };
-    let semantic = crate::embeddings::search(cfg, pools, ctx, q, &mut semantic_times);
+    let semantic = crate::embeddings::search(cfg, pools, caller, q, &mut semantic_times);
     let mut preview_us = None;
     let result = async {
         let mut rows = match mode {
@@ -423,7 +423,7 @@ pub async fn query_search_documents(
         if page.iter().any(|row| row.preview.is_some()) {
             let started = Instant::now();
             let page = pools
-                .with_user_tx(ctx, move |tx| {
+                .with_read_tx(caller, move |tx| {
                     Box::pin(async move {
                         load_search_previews(
                             tx,
@@ -512,7 +512,7 @@ pub async fn load_search_previews(
         .bind(query)
         .fetch_all(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?
+        .map_err(from_sqlx)?
         .into_iter()
         .map(|r| Ok((r.entity_uuid("id")?, r)))
         .collect::<Result<HashMap<_, _>, AppError>>()?;
@@ -579,7 +579,7 @@ async fn lexical_with_timing(
         .bind(myctx_types::FILE_EXTRACTOR_VERSION)
         .fetch_all(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
     let access_us = rows.first().map(|r| r.get("access_us"));
     let hits = rows
@@ -608,10 +608,10 @@ async fn lexical_with_timing(
 /// Records that expire soon, from `context.expiring_soon`.
 pub async fn query_expiring_documents(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     q: &ExpiringDocumentsQuery<'_>,
 ) -> Result<Vec<DocumentListRow>, AppError> {
-    query_expiring_documents_in_tx(&mut pools.begin_user_tx(ctx).await?, q).await
+    query_expiring_documents_in_tx(&mut pools.begin_read_tx(caller).await?, q).await
 }
 
 pub(crate) async fn query_expiring_documents_in_tx(
@@ -698,7 +698,7 @@ pub(crate) async fn query_expiring_documents_in_tx(
         .bind(q.kind.map(RecordKind::as_str))
         .fetch_all(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
     rows.into_iter()
         .map(|r| map_document_list_row(r, false))
@@ -772,7 +772,7 @@ pub async fn query_browse_documents(
         .bind(q.prefix.map(RecordPrefix::as_str))
         .fetch_all(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
     rows.into_iter()
         .map(|r| map_document_list_row(r, false))
@@ -786,13 +786,13 @@ pub async fn query_browse_documents(
 /// Load one version of a document or file for a person in the console. If it is sensitive, write down who opened it.
 pub async fn open_document_version(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     document_id: RecordUuid,
     version: i32,
     body_offset: i32,
     max_body_chars: i32,
 ) -> Result<Option<DocumentVersionDetailRow>, AppError> {
-    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut tx = pools.begin_write_tx(caller).await?;
     let found = load_document_version_detail(
         &mut tx,
         document_id,
@@ -805,7 +805,7 @@ pub async fn open_document_version(
     if let Some(found) = &found {
         log_opened(&mut tx, found.version_id).await?;
     }
-    tx.commit().await?;
+    tx.commit().await.map_err(from_sqlx)?;
     Ok(found)
 }
 
@@ -840,7 +840,7 @@ async fn load_document_version_detail(
     .bind(max_body_chars)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     row.map(|r| {
         let (body, body_total_chars) =
@@ -884,7 +884,7 @@ pub async fn load_file_counts(
     .bind(to_raw_uuids(ids))
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|r| Ok((r.entity_uuid("from_id")?, r.get("files"))))
     .collect()
@@ -893,12 +893,12 @@ pub async fn load_file_counts(
 /// Load a full document record (current or historical version) with ACLs, optional links and attached files.
 pub async fn get_document_detail(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     params: GetDocumentParams,
 ) -> Result<DocumentDetailRecord, AppError> {
     let keys = pools.keys().clone();
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_read_tx(caller, move |tx| {
             Box::pin(async move { get_document_detail_in_tx(tx, params, &keys).await })
         })
         .await
@@ -955,7 +955,7 @@ pub async fn get_document_detail_in_tx(
         .bind(include_archived)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?,
+        .map_err(from_sqlx)?,
         DocumentLookup::ByExternalKey {
             space,
             external_key,
@@ -970,7 +970,7 @@ pub async fn get_document_detail_in_tx(
         .bind(params.max_body_chars)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?,
+        .map_err(from_sqlx)?,
     }
     .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
 
@@ -1084,29 +1084,29 @@ pub async fn get_document_detail_in_tx(
 /// Load a record with its text for a person in the console. If it is sensitive, write down who opened it.
 pub async fn open_document(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     params: GetDocumentParams,
 ) -> Result<(DocumentDetailRecord, RecordText), AppError> {
-    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut tx = pools.begin_write_tx(caller).await?;
     let opened = open_document_in_tx(&mut tx, params, pools.keys()).await?;
-    tx.commit().await?;
+    tx.commit().await.map_err(from_sqlx)?;
     Ok(opened)
 }
 
 /// Change a document or file at the revision that the person has seen, and open it.
 pub async fn patch_document(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     id: RecordUuid,
     expected_revision: i32,
     patch: RecordPatch,
     params: GetDocumentParams,
 ) -> Result<(DocumentDetailRecord, RecordText), AppError> {
-    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut tx = pools.begin_write_tx(caller).await?;
     patch_record_in_tx(&mut tx, id, expected_revision, patch, pools.keys()).await?;
     // Return the exact version saved. A later writer may commit as soon as we release the row.
     let opened = open_document_in_tx(&mut tx, params, pools.keys()).await?;
-    tx.commit().await?;
+    tx.commit().await.map_err(from_sqlx)?;
     Ok(opened)
 }
 

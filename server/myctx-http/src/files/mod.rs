@@ -5,8 +5,8 @@ pub mod links;
 pub mod parts;
 pub mod views;
 
+use myctx_caller::AppError;
 use myctx_core::db::UploadBudget;
-use myctx_core::error::AppError;
 use myctx_types::QuotaResource;
 
 fn is_body_limit(err: &(dyn std::error::Error + 'static)) -> bool {
@@ -23,8 +23,8 @@ pub(crate) fn upload_stream_error(budget: UploadBudget, maximum: u64, err: AppEr
 
 #[cfg(test)]
 mod tests {
+    use myctx_caller::{AppError, ErrorCode};
     use myctx_core::db::UploadBudget;
-    use myctx_core::error::{AppError, ErrorCode};
 
     use super::upload_stream_error;
 

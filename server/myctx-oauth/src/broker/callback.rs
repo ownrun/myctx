@@ -1,7 +1,7 @@
 use jiff::SignedDuration;
 use jiff::Timestamp;
+use myctx_caller::AppError;
 use myctx_config::ProviderRegistrationMode;
-use myctx_core::error::AppError;
 use myctx_types::{AuthTransactionPurpose, OidcEmail, SessionUuid, TokenHash, UserId};
 use reqwest::header;
 use serde::Deserialize;

@@ -5,7 +5,8 @@ use futures_util::{Stream, StreamExt as _};
 use myctx_blobs::uploads::{
     PartHash, PartSizes, PartUpload, StorePartError, StoredPart, UploadPart,
 };
-use myctx_core::error::AppError;
+use myctx_caller::AppError;
+use myctx_core::from_sqlx;
 use myctx_types::{MultipartUploadStatus, UploadFilename, UploadUuid};
 use sqlx::Row as _;
 use uuid::Uuid;
@@ -117,21 +118,17 @@ impl FileTransfers {
         upload_id: UploadUuid,
         part_number: u32,
     ) -> Result<(ClaimedPartUpload, LeaseGuard), UploadError> {
-        let mut tx = self
-            .pools
-            .begin_system_tx()
-            .await
-            .map_err(AppError::from_sqlx)?;
+        let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
         let row = sqlx::query(session_select_sql!("WHERE id = $1 FOR UPDATE"))
             .bind(upload_id.as_uuid())
             .fetch_optional(&mut *tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
         let Some(row) = row else {
             return Err(AppError::NotFound("Upload session not found.".to_string()).into());
         };
         let session = parse_session_row(&row)?;
-        if session.user_id != caller.user_id {
+        if session.user_id != caller.caller.user_id() {
             return Err(AppError::NotFound("Upload session not found.".to_string()).into());
         }
         if let Some(caller_hash) = caller.capability_token_hash
@@ -219,13 +216,13 @@ impl FileTransfers {
         .bind(attempt_id)
         .fetch_one(&mut *tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
         // Dropping this handler must not separate the commit from its guard, or nobody would
         // release the lease. A task runs to its end and then drops the guard itself.
         let pool = self.pools.main_pool().clone();
         let lease_guard = tokio::spawn(async move {
-            tx.commit().await.map_err(AppError::from_sqlx)?;
+            tx.commit().await.map_err(from_sqlx)?;
             Ok::<_, AppError>(LeaseGuard::new(pool, upload_id, attempt_id, lease_epoch))
         })
         .await
@@ -480,11 +477,7 @@ impl FileTransfers {
         };
 
         let next_part_after = part_number + 1;
-        let mut commit_tx = self
-            .pools
-            .begin_system_tx()
-            .await
-            .map_err(AppError::from_sqlx)?;
+        let mut commit_tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
 
         let committed_row = sqlx::query(
             "UPDATE mcp.blob_uploads
@@ -517,7 +510,7 @@ impl FileTransfers {
         .bind(claimed.lease_epoch)
         .fetch_optional(&mut *commit_tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
         let Some(committed_row) = committed_row else {
             lease_guard.disarm();
@@ -551,9 +544,9 @@ impl FileTransfers {
         .bind(expected_ct_i64)
         .execute(&mut *commit_tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
-        commit_tx.commit().await.map_err(AppError::from_sqlx)?;
+        commit_tx.commit().await.map_err(from_sqlx)?;
         lease_guard.disarm();
 
         let uploaded_bytes = if spec.is_final_part {

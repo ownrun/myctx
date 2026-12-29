@@ -1,9 +1,8 @@
 //! Entity UUID decoding and binding helpers for PostgreSQL rows and queries.
+use myctx_caller::AppError;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
-
-use crate::error::AppError;
 
 /// Read `uuid` columns from PostgreSQL rows into validated non-nil entity UUID newtypes.
 pub trait RowEntityUuid {

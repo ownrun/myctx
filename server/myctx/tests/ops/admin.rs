@@ -10,7 +10,7 @@ use myctx_admin::users::{
     disable_user, enable_user, list_users, merge_users, ownership_inspect, ownership_orphans,
     ownership_transfer_circle, ownership_transfer_document, update_user,
 };
-use myctx_core::db::TxContext;
+use myctx_caller::Caller;
 use myctx_database_tests::begin_role_tx;
 use myctx_sources::store::{
     SourceChange, SourceOwner, create_source_with_limit, list_user_sources,
@@ -24,14 +24,9 @@ use myctx_types::{EffectiveScopes, RecordKind, TokenHash, UserId};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-fn console_ctx(env: &TestServer, user: UserId) -> TxContext {
-    TxContext::read_write(
-        user,
-        EffectiveScopes::console_full(),
-        "test".into(),
-        None,
-        env.pools.default_statement_timeout(),
-    )
+#[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+fn console_caller(user: UserId) -> Caller {
+    Caller::new(user, EffectiveScopes::console_full(), "test")
 }
 
 const ARCHIVE: &str = "UPDATE context.records SET archived_at = now() WHERE id = $1";
@@ -318,7 +313,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     let dave_old = myctx_types::Username::try_new("dave_old")?;
     create_source_with_limit(
         &env.pools,
-        &console_ctx(env, src_uid),
+        &console_caller(src_uid),
         SourceOwner {
             id: src_uid,
             username: &dave_old,
@@ -667,7 +662,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .await?;
     assert!(!merged.dry_run);
     assert_eq!(merged.sources_reassigned, 1);
-    let moved = list_user_sources(&env.pools, &console_ctx(env, dst_uid))
+    let moved = list_user_sources(&env.pools, &console_caller(dst_uid))
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let login: ImapCredentials = moved[0]

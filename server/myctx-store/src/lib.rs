@@ -14,10 +14,10 @@ pub mod sharing;
 pub mod trash;
 
 use jiff::Timestamp;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{AppError, Caller, ErrorCode};
+use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
-use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, keys, to_raw_uuids};
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, keys, to_raw_uuids};
 use myctx_types::{
     AclRole, AuthScope, CircleAccess, CircleName, RecordLevel, RecordUuid, SpaceName, UserId,
     Username,
@@ -170,7 +170,7 @@ pub async fn has_scope(tx: &mut UserTx, scope: AuthScope) -> Result<bool, AppErr
         .bind(scope.as_str())
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)
+        .map_err(from_sqlx)
 }
 
 /// Check the access to all records once for the rest of the transaction, instead of for each row. The answers are
@@ -179,7 +179,7 @@ pub async fn check_access_once(tx: &mut UserTx) -> Result<(), AppError> {
     sqlx::query("SELECT set_config('myctx.keyword_search','on',true)")
         .execute(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     Ok(())
 }
 
@@ -188,7 +188,7 @@ pub(crate) async fn check_access_each(tx: &mut UserTx) -> Result<(), AppError> {
     sqlx::query("SELECT set_config('myctx.keyword_search','off',true)")
         .execute(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     Ok(())
 }
 
@@ -200,24 +200,24 @@ pub async fn is_sensitive(tx: &mut UserTx, record_id: RecordUuid) -> Result<bool
     .bind(record_id.as_uuid())
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)
+    .map_err(from_sqlx)
 }
 
 /// Make a document or file sensitive or ordinary, as one of its owners, and attached files with it. An assistant can
 /// only make it sensitive. Returns the new revision.
 pub async fn set_sensitive(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     record_id: RecordUuid,
     expected_revision: i32,
     sensitive: bool,
     also: &[(RecordUuid, i32)],
 ) -> Result<i32, AppError> {
-    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut tx = pools.begin_write_tx(caller).await?;
     let keys = pools.keys();
     let revision =
         set_sensitive_in_tx(&mut tx, record_id, expected_revision, sensitive, also, keys).await?;
-    tx.commit().await?;
+    tx.commit().await.map_err(from_sqlx)?;
     if !sensitive {
         pools.wake_file_indexing();
     }
@@ -227,18 +227,18 @@ pub async fn set_sensitive(
 /// [`set_sensitive`] that also returns the attached files that the caller owns.
 pub async fn set_sensitive_and_list_files(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     record_id: RecordUuid,
     expected_revision: i32,
     sensitive: bool,
     also: &[(RecordUuid, i32)],
 ) -> Result<(i32, Vec<AttachedRecord>), AppError> {
-    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut tx = pools.begin_write_tx(caller).await?;
     let keys = pools.keys();
     let revision =
         set_sensitive_in_tx(&mut tx, record_id, expected_revision, sensitive, also, keys).await?;
     let attached = own_attached_in_tx(&mut tx, record_id).await?;
-    tx.commit().await?;
+    tx.commit().await.map_err(from_sqlx)?;
     if !sensitive {
         pools.wake_file_indexing();
     }
@@ -261,7 +261,7 @@ pub async fn set_sensitive_in_tx(
         .bind(record_id.as_uuid())
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)
+        .map_err(from_sqlx)
 }
 
 /// The record and its attached files, if the caller may mark them.
@@ -280,10 +280,10 @@ pub(crate) async fn records_to_mark(
 /// sensitive already.
 pub async fn mark_many_sensitive(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     ids: Vec<RecordUuid>,
 ) -> Result<(Vec<RecordUuid>, Vec<RecordUuid>), AppError> {
-    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut tx = pools.begin_write_tx(caller).await?;
     for id in &ids {
         circles::require_owner(&mut tx, *id, "Only an owner can do this.", None).await?;
     }
@@ -291,12 +291,12 @@ pub async fn mark_many_sensitive(
         .bind(to_raw_uuids(&ids))
         .fetch_all(&mut *tx)
         .await
-        .map_err(AppError::from_sqlx)?
+        .map_err(from_sqlx)?
         .iter()
         .map(|row| Ok((row.entity_uuid("id")?, row.get("revision"))))
         .collect::<Result<Vec<_>, AppError>>()?;
     let changed = change_sensitive(&mut tx, None, records, true, pools.keys()).await?;
-    tx.commit().await?;
+    tx.commit().await.map_err(from_sqlx)?;
     Ok(ids.into_iter().partition(|id| changed.contains(id)))
 }
 
@@ -316,7 +316,7 @@ async fn change_sensitive(
             .bind(sensitive)
             .fetch_all(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?
+            .map_err(from_sqlx)?
             .iter()
             .map(|row| row.entity_uuid("id"))
             .collect::<Result<Vec<RecordUuid>, _>>()?;
@@ -353,7 +353,7 @@ pub(crate) async fn check_revision(
     .bind(record_id.as_uuid())
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let current_revision = row.get("revision");
     if current_revision == expected_revision {
         return Ok(());
@@ -386,7 +386,7 @@ async fn convert_texts(
             .bind(sensitive)
             .fetch_all(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?
+            .map_err(from_sqlx)?
             .iter()
             .map(|row| {
                 let id: RecordUuid = row.entity_uuid("record_id")?;
@@ -412,7 +412,7 @@ async fn convert_texts(
         .bind(sealed)
         .execute(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     Ok(())
 }
 
@@ -429,7 +429,7 @@ pub async fn lock_active_document_for_share(
     .bind(document_id.as_uuid())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     match locked_active {
         Some(true) => Ok(()),
         Some(false) => Err(AppError::tool(ErrorCode::DocumentArchived, archived_msg)),
@@ -450,7 +450,7 @@ pub async fn resolve_enabled_user_id(
         .bind(member.as_str())
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     row.opt_entity_uuid("user_id")?
         .ok_or_else(|| AppError::tool(ErrorCode::InvalidInput, not_found_msg))
 }
@@ -461,7 +461,7 @@ pub async fn load_whoami(tx: &mut UserTx) -> Result<WhoamiRow, AppError> {
     let row = sqlx::query("SELECT user_id, username, allowed_spaces FROM context.whoami()")
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     let Some(username) = row.opt_validated::<Username>("username")? else {
         return Err(AppError::tool(
             ErrorCode::UserDisabled,
@@ -483,7 +483,7 @@ pub async fn load_my_levels(
         sqlx::query_as("SELECT context.my_level('document'), context.my_level('file')")
             .fetch_one(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
     let level = |rank: i16| {
         usize::try_from(rank - 1)
             .ok()
@@ -493,15 +493,15 @@ pub async fn load_my_levels(
 }
 
 /// Whether the person lets this assistant use only a selection of records and circles.
-pub async fn only_selected(pools: &DbPools, ctx: &TxContext) -> Result<bool, AppError> {
-    only_selected_in_tx(&mut pools.begin_user_tx(ctx).await?).await
+pub async fn only_selected(pools: &DbPools, caller: &Caller) -> Result<bool, AppError> {
+    only_selected_in_tx(&mut pools.begin_read_tx(caller).await?).await
 }
 
 pub(crate) async fn only_selected_in_tx(tx: &mut UserTx) -> Result<bool, AppError> {
     sqlx::query_scalar("SELECT NOT context.agent_allows_circle(NULL::text)")
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)
+        .map_err(from_sqlx)
 }
 
 /// Load active circle memberships from `context.my_circles()`.
@@ -513,7 +513,7 @@ pub async fn load_my_circles(tx: &mut UserTx) -> Result<Vec<MyCircleRow>, AppErr
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     rows.into_iter()
         .map(|r| {
             Ok(MyCircleRow {
@@ -545,7 +545,7 @@ pub async fn load_document_acl_rows(
     .bind(document_id.as_uuid())
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|r| {
         Ok(DocumentMemberRow {
@@ -581,7 +581,7 @@ pub async fn load_document_acl_rows(
     .bind(document_id.as_uuid())
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|r| {
         Ok(DocumentCircleRow {

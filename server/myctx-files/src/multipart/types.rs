@@ -3,14 +3,14 @@ use std::ops::DerefMut;
 use jiff::Timestamp;
 use myctx_blobs::CompletedPart;
 use myctx_blobs::uploads::{MultipartFraming, PartUpload, SavedUpload};
+use myctx_caller::{AppError, Caller, ErrorCode};
 use myctx_config::{FilesConfig, S3StoreConfig};
-use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::keys::sealed;
 use myctx_core::tx::{SystemTx, UserTx};
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
-    EffectiveScopes, MultipartUploadStatus, RecordUuid, SealedValue, Sha256Hex, StoreName,
-    TokenHash, UploadUuid, UserId, Username, VersionUuid,
+    MultipartUploadStatus, RecordUuid, SealedValue, Sha256Hex, StoreName, TokenHash, UploadUuid,
+    UserId, Username, VersionUuid,
 };
 use sqlx::{PgConnection, Row as _};
 use uuid::Uuid;
@@ -134,12 +134,8 @@ pub async fn extend_fenced_lease_on_pool(
 /// `/api/content/files/multipart/*` (`myctx-http`).
 #[derive(Debug, Clone)]
 pub struct MultipartCaller {
-    pub user_id: UserId,
+    pub caller: Caller,
     pub username: Username,
-    pub actor: String,
-    pub scopes: EffectiveScopes,
-    /// The app that asked. An approval can hold for this sign-in only.
-    pub client: Option<secrecy::SecretString>,
     pub capability_token_hash: Option<TokenHash>,
 }
 
@@ -333,7 +329,8 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
         actor: row.get("actor"),
         place: parse_place(row)?,
         capability_token_hash: row
-            .try_get::<Option<[u8; 32]>, _>("capability_token_hash")?
+            .try_get::<Option<[u8; 32]>, _>("capability_token_hash")
+            .map_err(from_sqlx)?
             .map(TokenHash::from),
         store_name: row.validated("store_name")?,
         upload: SavedUpload {
@@ -403,7 +400,7 @@ pub async fn acquire_upload_advisory_lock(
     .bind(file_id.to_string())
     .execute(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(())
 }
 
@@ -420,7 +417,7 @@ pub async fn load_completed_parts<'e>(
     .bind(upload_id.as_uuid())
     .fetch_all(executor)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     parse_completed_parts(&rows)
 }
 

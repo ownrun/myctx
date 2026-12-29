@@ -9,6 +9,7 @@ members = [
   "server/myctx-admin",
   "server/myctx-api-tests",
   "server/myctx-blobs",
+  "server/myctx-caller",
   "server/myctx-config",
   "server/myctx-core",
   "server/myctx-email",
@@ -75,6 +76,7 @@ myctx = { path = "server/myctx" }
 myctx-admin = { path = "server/myctx-admin" }
 myctx-api-tests = { path = "server/myctx-api-tests" }
 myctx-blobs = { path = "server/myctx-blobs" }
+myctx-caller = { path = "server/myctx-caller" }
 myctx-config = { path = "server/myctx-config" }
 myctx-core = { path = "server/myctx-core" }
 myctx-email = { path = "server/myctx-email" }

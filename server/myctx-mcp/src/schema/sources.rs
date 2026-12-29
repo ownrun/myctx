@@ -1,6 +1,6 @@
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{AppError, ErrorCode};
 use myctx_types::{
     EmailImportStatus, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, ImportEmailStatus,
     RecordUuid, SourceKind, SourceName, SourceStatusFilter, SourceUuid, SyncMode,

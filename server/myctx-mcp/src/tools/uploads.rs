@@ -1,5 +1,4 @@
-use myctx_core::error::AppError;
-use myctx_core::types::AuthUser;
+use myctx_caller::{AppError, AuthUser};
 use myctx_files::{
     DirectUploadRequest, MintUploadRequest, PlaceRequest, UploadPlace, store_direct_upload,
 };
@@ -9,7 +8,7 @@ use myctx_types::{
 };
 use rmcp::model::CallToolResult;
 
-use super::{ToolDeps, json_success, reject_if, require_scopes, ro_ctx};
+use super::{ToolDeps, json_success, reject_if, require_scopes};
 use crate::schema::parse_opt_uuid;
 use crate::schema::uploads::{
     CannotSeeOutput, CreateUploadLinkInput, CreateUploadLinkOutput, UploadFileInput,
@@ -83,7 +82,7 @@ pub async fn create_upload_link(
     let replace_file_id = request.replace_file_id;
 
     let (place, cannot_see) = request
-        .resolve_for_link(&deps.pools, &ro_ctx(deps, auth), auth.db_role.as_str())
+        .resolve_for_link(&deps.pools, &auth.caller, auth.db_role.as_str())
         .await?;
     let document_id = place.attach_to();
     let (space, prefix) = match &place {
@@ -102,11 +101,8 @@ pub async fn create_upload_link(
     let (token, expires_at) = myctx_files::FileLinks::new(&deps.pools, &deps.config.files)
         .mint_upload(MintUploadRequest {
             place,
-            user_id: auth.user_id,
+            caller: auth.caller.clone(),
             db_role: auth.db_role.clone(),
-            actor: auth.actor.clone(),
-            scopes: auth.scopes.clone(),
-            client: auth.secret_client.clone(),
             description,
             reason: Some(reason),
         })

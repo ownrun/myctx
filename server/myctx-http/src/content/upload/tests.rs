@@ -8,8 +8,8 @@ use axum::extract::{Multipart, State};
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
+use myctx_caller::{AppError, Caller};
+use myctx_core::db::DbPools;
 use myctx_files::security::resolve_and_enforce_upload_policy;
 use myctx_types::{AUDIT_ACTOR_UI, BlobRef, EffectiveScopes};
 use tokio::io::AsyncReadExt as _;
@@ -734,17 +734,16 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         Duration::from_secs(5),
         Duration::from_secs(30),
     );
-    let write_ctx = TxContext::read_write(
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+    let caller = Caller::new(
         myctx_types::UserId::from_non_nil(Uuid::now_v7())?,
         EffectiveScopes::console_full(),
-        AUDIT_ACTOR_UI.to_string(),
-        Some(parsed_for_commit_err.reason.clone()),
-        Duration::from_secs(30),
+        AUDIT_ACTOR_UI,
     );
 
     let commit_err = commit_single_shot_upload(
         failing_pools,
-        write_ctx,
+        &caller,
         UploadPlace::New {
             space: None,
             prefix: RecordPrefix::default(),

@@ -3,11 +3,11 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{AppError, Caller, ErrorCode};
+use myctx_core::db::DbPools;
 use myctx_core::keys::sealed;
 use myctx_core::tx::UserTx;
-use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     AclRole, FILE_EXTRACTOR_VERSION, FileKind, FileStorageKind, PageNumber, RecordOrVersionUuid,
     RecordPrefix, RecordUuid, Sha256Hex, SpaceName, UploadFilename, VersionUuid,
@@ -161,12 +161,12 @@ fn map_file(row: &PgRow) -> Result<FileRow, AppError> {
 /// is `None`, like a file.
 pub async fn load_file(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     id: RecordOrVersionUuid,
     version: Option<i32>,
 ) -> Result<Option<FileRow>, AppError> {
     load_file_in_tx(
-        &mut pools.begin_user_tx(ctx).await?,
+        &mut pools.begin_read_tx(caller).await?,
         id,
         version,
         pools.keys(),
@@ -178,12 +178,12 @@ pub async fn load_file(
 /// down who opened it.
 pub async fn open_file_contents(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     id: RecordOrVersionUuid,
     version: Option<i32>,
     shown: impl FnOnce(&FileContents) -> bool,
 ) -> Result<Option<(FileRow, FileContents)>, AppError> {
-    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut tx = pools.begin_write_tx(caller).await?;
     let Some(mut file) = load_file_in_tx(&mut tx, id, version, pools.keys()).await? else {
         return Ok(None);
     };
@@ -193,18 +193,18 @@ pub async fn open_file_contents(
     if file.sensitive && shown(&contents) {
         log_opened(&mut tx, contents.version_id).await?;
     }
-    tx.commit().await?;
+    tx.commit().await.map_err(from_sqlx)?;
     Ok(Some((file, contents)))
 }
 
 /// Read a file with an approval that is in force, and log it. `None` without one.
 pub async fn open_approved_file(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     id: RecordOrVersionUuid,
     version: Option<i32>,
 ) -> Result<Option<FileRow>, AppError> {
-    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut tx = pools.begin_write_tx(caller).await?;
     // An assistant that can only find a file does not see which file an earlier version is of.
     let Some(approved) = open_approved_in_tx(&mut tx, id, version, pools.keys()).await? else {
         return Ok(None);
@@ -213,7 +213,7 @@ pub async fn open_approved_file(
     let file = load_file_in_tx(&mut tx, approved.record_id.into(), None, pools.keys())
         .await?
         .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "File or version not found."))?;
-    tx.commit().await?;
+    tx.commit().await.map_err(from_sqlx)?;
     Ok(Some(FileRow {
         filename: approved.title.clone(),
         contents: Some(approved.into()),
@@ -243,7 +243,7 @@ pub async fn load_file_in_tx(
     .bind(version)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let Some(row) = row else {
         return Ok(None);
     };
@@ -262,7 +262,7 @@ async fn may_read(tx: &mut UserTx, id: RecordUuid) -> Result<bool, AppError> {
         .bind(id.as_uuid())
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)
+        .map_err(from_sqlx)
 }
 
 /// Load the files attached to a document, those attached last first, and whether there are more. Archived ones only if
@@ -285,7 +285,7 @@ pub async fn load_document_files(
     .bind(MAX_DETAIL_FILES as i64 + 1)
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .iter()
     .map(map_file)
     .collect::<Result<Vec<_>, _>>()?;
@@ -386,10 +386,10 @@ impl FileSearch {
 /// List files, those changed last first, or those that match a search.
 pub async fn browse_files(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     search: FileSearch,
 ) -> Result<FilePage, AppError> {
-    browse_files_in_tx(&mut pools.begin_user_tx(ctx).await?, search).await
+    browse_files_in_tx(&mut pools.begin_read_tx(caller).await?, search).await
 }
 
 pub async fn browse_files_in_tx(tx: &mut UserTx, search: FileSearch) -> Result<FilePage, AppError> {
@@ -444,7 +444,7 @@ pub async fn browse_files_in_tx(tx: &mut UserTx, search: FileSearch) -> Result<F
     .bind(search.filter.sensitive)
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let more = rows.len() > search.limit as usize;
     rows.truncate(search.limit as usize);
     // Each excerpt reads one record, so checking the access to all of them would only cost time.
@@ -472,7 +472,7 @@ pub async fn browse_files_in_tx(tx: &mut UserTx, search: FileSearch) -> Result<F
         .bind(query)
         .fetch_all(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?
+        .map_err(from_sqlx)?
         .into_iter()
         .collect()
     };
@@ -552,7 +552,7 @@ async fn load_cannot_see(
     .bind(space)
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(CannotSee {
         members: row.validated_vec("members")?,
         circles: row.validated_vec("circles")?,
@@ -563,16 +563,14 @@ async fn load_cannot_see(
 /// of the name follows the contents. Returns the new revision, or the same one if nothing changed.
 pub async fn restore_version(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     id: RecordUuid,
     expected_revision: i32,
     version: i32,
 ) -> Result<i32, AppError> {
-    let revision = pools
-        .with_file_user_tx(ctx, move |tx| {
-            Box::pin(restore_version_in_tx(tx, id, expected_revision, version))
-        })
-        .await?;
+    let mut tx = pools.begin_file_write_tx(caller).await?;
+    let revision = restore_version_in_tx(&mut tx, id, expected_revision, version).await?;
+    tx.commit().await.map_err(from_sqlx)?;
     if revision != expected_revision {
         pools.wake_file_indexing();
     }
@@ -598,7 +596,7 @@ pub(crate) async fn restore_version_in_tx(
     .bind(version)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "There is no such earlier version."))?;
     let version_id: VersionUuid = earlier.entity_uuid("version_id")?;
     let name = earlier
@@ -612,5 +610,5 @@ pub(crate) async fn restore_version_in_tx(
         .bind(name.as_ref().map(UploadFilename::as_str))
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)
+        .map_err(from_sqlx)
 }

@@ -2,10 +2,10 @@
 //! search aliases and first ACLs.
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{AppError, Caller, ErrorCode};
+use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
-use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     CircleAccess, CircleName, DocumentBody, DocumentTitle, ExternalKey, RecordKind, RecordLevel,
     RecordPrefix, RecordTitle, RecordUuid, SealedValue, SpaceName, UserId, Username,
@@ -115,7 +115,7 @@ async fn load_saved(
     .bind(id.as_uuid())
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(SavedDocument {
         id,
         kind: row.validated("kind")?,
@@ -173,7 +173,7 @@ async fn save_fields(
         .bind(aliases)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?
+        .map_err(from_sqlx)?
         .unwrap_or(false),
     };
     let date = |new: Option<Option<Timestamp>>, column: &str| {
@@ -201,7 +201,7 @@ async fn save_fields(
             .bind(sealed.as_ref().map(SealedValue::as_bytes))
             .fetch_one(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
     if saved == revision {
         return Ok(Changes {
             any: new_aliases,
@@ -217,7 +217,7 @@ async fn save_fields(
     .bind(saved)
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(Changes {
         any: true,
         text: text.unwrap_or(true),
@@ -234,18 +234,18 @@ async fn set_document_key(
         .bind(key)
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)
+        .map_err(from_sqlx)
 }
 
 /// Update an active document or file at the revision that the caller has seen.
 pub async fn update_document(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     params: UpdateDocumentParams,
 ) -> Result<SavedDocument, VersionedMutationError> {
     let keys = pools.keys().clone();
     let out = pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let UpdateDocumentParams {
                     document_id: id,
@@ -275,7 +275,7 @@ pub async fn update_document(
                         .bind(import_key)
                         .fetch_one(&mut **tx)
                         .await
-                        .map_err(AppError::from_sqlx)?;
+                        .map_err(from_sqlx)?;
                         if other {
                             // An approval does not cover this key. PostgreSQL would only skip the row.
                             check_assistant(tx, id, false).await?;
@@ -286,7 +286,7 @@ pub async fn update_document(
                             .bind(import_key)
                             .execute(&mut **tx)
                             .await
-                            .map_err(AppError::from_sqlx)?;
+                            .map_err(from_sqlx)?;
                             changes.any = true;
                         }
                     }
@@ -327,7 +327,7 @@ async fn apply_create_only_acls(
                 .bind(co_owner.as_str())
                 .fetch_one(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)?
+                .map_err(from_sqlx)?
                 .opt_entity_uuid("user_id")?;
         let Some(co_owner_id) = co_owner_id else {
             return Err(AppError::tool(
@@ -344,7 +344,7 @@ async fn apply_create_only_acls(
         .bind(co_owner_id.as_uuid())
         .execute(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     }
 
     for (circle_name, access) in create_circles {
@@ -360,7 +360,7 @@ async fn apply_create_only_acls(
         .bind(access.as_str())
         .execute(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     }
     Ok(())
 }
@@ -380,7 +380,7 @@ async fn document_to_update(
     .bind(key.as_str())
     .execute(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let found = sqlx::query(
         "SELECT f.record_id, f.usable, d.title, d.revision,
                 context.my_record_access(d.id) >= 2 AS can_write,
@@ -393,7 +393,7 @@ async fn document_to_update(
     .bind(key.as_str())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let Some(found) = found else {
         return Ok(None);
     };
@@ -431,12 +431,12 @@ async fn document_to_update(
 /// Create a document, or update the active one that `external_key` already names in the space.
 pub async fn upsert_document(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     params: UpsertDocumentParams,
 ) -> Result<SavedDocument, AppError> {
     let keys = pools.keys().clone();
     let out = pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let UpsertDocumentParams {
                     space,
@@ -505,7 +505,7 @@ pub async fn upsert_document(
                 .bind(id.as_uuid())
                 .fetch_one(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)?;
+                .map_err(from_sqlx)?;
                 let id = RecordUuid::from_non_nil(id.ok_or_else(key_moved)?)?;
                 if let Some(key) = own_key {
                     set_document_key(tx, id, Some(key)).await?;

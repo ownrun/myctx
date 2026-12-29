@@ -1,8 +1,8 @@
 //! What an assistant needs to know first: who the person is, and what there is.
 use std::collections::HashMap;
 
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
+use myctx_caller::{AppError, Caller};
+use myctx_core::db::DbPools;
 use myctx_types::{CircleName, RecordLevel};
 
 use crate::circles::{CircleMemberRow, load_members_by_circle};
@@ -35,13 +35,13 @@ pub struct Orientation {
 /// `space` narrows the tags, prefixes and records. With a `recent_limit` of zero there are no recent documents.
 pub async fn orientation(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     space: Option<&str>,
     tag_limit: u32,
     recent_limit: u32,
     expiring_days: i32,
 ) -> Result<Orientation, AppError> {
-    let tx = &mut pools.begin_user_tx(ctx).await?;
+    let tx = &mut pools.begin_read_tx(caller).await?;
     let who = load_whoami(tx).await?;
     let (document_level, file_level) = load_my_levels(tx).await?;
     let selected_only = only_selected_in_tx(tx).await?;

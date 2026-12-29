@@ -2,10 +2,10 @@
 use std::collections::HashSet;
 
 use jiff::Timestamp;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{AppError, Caller, ErrorCode};
+use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{AuthScope, RecordKind, RecordLevel, RecordUuid, SpaceName};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -81,7 +81,7 @@ pub(super) async fn lock_record(tx: &mut UserTx, id: RecordUuid) -> Result<PgRow
         .bind(id.as_uuid())
         .execute(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     fetch_document_diag(tx, id).await
 }
 
@@ -97,7 +97,7 @@ async fn fetch_document_diag(tx: &mut UserTx, document_id: RecordUuid) -> Result
     .bind(document_id.as_uuid())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Not found."))
 }
 
@@ -147,14 +147,14 @@ fn check_archive_diag(
 /// idempotency, and optimistic version lock. Attached files can change with their document.
 pub async fn set_document_archived(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     document_id: RecordUuid,
     expected_revision: i32,
     archive: bool,
     also: Vec<(RecordUuid, i32)>,
 ) -> Result<DocumentArchiveStateResult, VersionedMutationError> {
     let out = pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 archive_records(tx, document_id, expected_revision, archive, &also).await
             })
@@ -240,7 +240,7 @@ async fn archive_record(
         .bind(expected_revision)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
     if let Some(row) = updated {
         return map_archive_row(&row, true);
@@ -258,12 +258,12 @@ async fn archive_record(
 /// non-owned or hidden document existence, and without locking already-archived rows.
 pub async fn bulk_archive_documents(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     dedup_ids: Vec<RecordUuid>,
     sort_output: bool,
 ) -> Result<BulkArchiveResult, AppError> {
     let out = pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 // Plain SELECT first so already-archived rows are classified without acquiring
                 // row locks and non-owned/invisible rows remain indistinguishable.
@@ -276,7 +276,7 @@ pub async fn bulk_archive_documents(
                 .bind(to_raw_uuids(&dedup_ids))
                 .fetch_all(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)?;
+                .map_err(from_sqlx)?;
 
                 let (archived_rows, active_rows): (Vec<_>, Vec<_>) = owned_rows
                     .iter()
@@ -311,7 +311,7 @@ pub async fn bulk_archive_documents(
                     .bind(to_raw_uuids(&to_archive))
                     .fetch_all(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?
+                    .map_err(from_sqlx)?
                     .into_iter()
                     .map(|r| r.entity_uuid("id"))
                     .collect::<Result<HashSet<_>, AppError>>()?;
@@ -332,7 +332,7 @@ pub async fn bulk_archive_documents(
                         .bind(to_raw_uuids(&missed))
                         .fetch_all(&mut **tx)
                         .await
-                        .map_err(AppError::from_sqlx)?
+                        .map_err(from_sqlx)?
                         .into_iter()
                         .map(|r| r.entity_uuid::<RecordUuid>("id"))
                         .collect::<Result<Vec<_>, AppError>>()?;

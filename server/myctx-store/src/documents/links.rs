@@ -1,9 +1,9 @@
 //! Links between documents.
 use jiff::Timestamp;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{AppError, Caller, ErrorCode};
+use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{AuthScope, LinkRelation, RecordKind, RecordLevel, RecordUuid, SpaceName};
 use sqlx::Row;
 
@@ -114,7 +114,7 @@ pub async fn load_document_links_by_dir(
         .bind(MAX_LINKS_PER_DIRECTION)
         .fetch_all(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?
+        .map_err(from_sqlx)?
         .into_iter()
         .map(map_row)
         .collect::<Result<Vec<_>, AppError>>()?;
@@ -124,7 +124,7 @@ pub async fn load_document_links_by_dir(
         .bind(MAX_LINKS_PER_DIRECTION)
         .fetch_all(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?
+        .map_err(from_sqlx)?
         .into_iter()
         .map(map_row)
         .collect::<Result<Vec<_>, AppError>>()?;
@@ -142,7 +142,7 @@ async fn require_document_visible(
             .bind(id.as_uuid())
             .fetch_optional(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
     if exists.is_none() {
         return Err(AppError::tool(ErrorCode::NotFound, err_msg));
     }
@@ -163,7 +163,7 @@ async fn check_link_rights(
     .bind(from_id.as_uuid())
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let files =
         relation == "attachment" || row.validated::<RecordKind>("kind")? == RecordKind::File;
     if files && !row.get::<bool, _>("may_write_files") {
@@ -185,7 +185,7 @@ async fn check_link_rights(
 /// Create or update an explicit typed directional link in `context.record_links`.
 pub async fn upsert_document_link(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     from_id: RecordUuid,
     to_id: RecordUuid,
     relation: String,
@@ -193,7 +193,7 @@ pub async fn upsert_document_link(
     reject_archived_source: bool,
 ) -> Result<DocumentLinkMutationResult, AppError> {
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let from_row = sqlx::query(
                     "SELECT archived_at IS NOT NULL AS is_archived,
@@ -203,7 +203,7 @@ pub async fn upsert_document_link(
                 .bind(from_id.as_uuid())
                 .fetch_optional(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)?
+                .map_err(from_sqlx)?
                 .ok_or_else(|| {
                     AppError::tool(ErrorCode::NotFound, "Source document `from_id` not found.")
                 })?;
@@ -249,7 +249,7 @@ pub async fn upsert_document_link(
                 .bind(&note)
                 .fetch_one(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)?;
+                .map_err(from_sqlx)?;
                 let cannot_see = if relation == "attachment" {
                     cannot_see(tx, from_id, to_id).await?
                 } else {
@@ -274,7 +274,7 @@ pub async fn upsert_document_link(
 /// Remove an explicit typed directional link from `context.record_links`.
 pub async fn delete_document_link(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     from_id: RecordUuid,
     to_id: RecordUuid,
     relation: String,
@@ -282,7 +282,7 @@ pub async fn delete_document_link(
     check_to_id_after: bool,
 ) -> Result<(), AppError> {
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 if check_to_id_first {
                     require_document_visible(tx, to_id, "Document not found.").await?;
@@ -294,7 +294,7 @@ pub async fn delete_document_link(
                 .bind(from_id.as_uuid())
                 .fetch_optional(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)?;
+                .map_err(from_sqlx)?;
 
                 match from_access {
                     None => {
@@ -325,7 +325,7 @@ pub async fn delete_document_link(
                 .bind(&relation)
                 .execute(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)?;
+                .map_err(from_sqlx)?;
 
                 if res.rows_affected() == 0 {
                     return Err(AppError::tool(ErrorCode::NotFound, "Link not found."));

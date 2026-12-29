@@ -3,8 +3,8 @@ use axum::extract::multipart::{Field, MultipartError, MultipartRejection};
 use axum::http::StatusCode;
 use bytes::Bytes;
 use myctx_blobs::BlobStore;
+use myctx_caller::AppError;
 use myctx_core::db::UploadBudget;
-use myctx_core::error::AppError;
 use myctx_files::security::{
     extract_and_validate_filename, format_bytes, resolve_and_enforce_upload_policy, sniff_mime,
 };

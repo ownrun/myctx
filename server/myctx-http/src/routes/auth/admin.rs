@@ -5,7 +5,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::routing::{delete, get, post};
-use myctx_core::error::AppError;
+use myctx_caller::AppError;
 use myctx_oauth::db::{list_user_identities, list_user_web_sessions};
 use myctx_wire::OkResponse;
 use myctx_wire::auth::{LinkIdentityResponse, LogoutAllResponse};

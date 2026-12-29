@@ -1,0 +1,155 @@
+#![expect(clippy::disallowed_methods, reason = "callers of the tests")]
+
+use std::time::Duration;
+
+use anyhow::{Context as _, Result};
+use myctx_caller::{AppError, Caller};
+use myctx_core::db::DbPools;
+use myctx_core::tx::UserTx;
+use myctx_database_tests::isolated;
+use myctx_types::{AgentId, AuthScope, EffectiveScopes, UserId};
+use sqlx::postgres::PgPoolOptions;
+
+/// Who asks, as the access rules and the history see it.
+async fn seen(tx: &mut UserTx) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT ARRAY[current_user::text, current_setting('myctx.user_id'), current_setting('myctx.scopes'),
+                      current_setting('myctx.agent_id'), current_setting('myctx.credential_id'),
+                      current_setting('myctx.secret_client'), current_setting('myctx.actor'),
+                      current_setting('myctx.reason'), current_setting('myctx.caller'),
+                      current_setting('transaction_read_only'), current_setting('statement_timeout')]",
+    )
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn a_transaction_knows_who_asks_and_a_read_changes_nothing() -> Result<()> {
+    isolated(async |db| {
+        // One connection, so that the next caller gets the one that the assistant used.
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&db.prepare().await?)
+            .await?;
+        let pools = DbPools::from_pools(
+            pool.clone(),
+            pool,
+            Duration::from_secs(10),
+            Duration::from_secs(30),
+        );
+        let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
+        let agent = "a".repeat(64);
+        let scopes = EffectiveScopes::from_scopes([AuthScope::ContextRead])?;
+        let assistant = Caller::new(
+            alice,
+            scopes.with_agent(Some(AgentId::try_new(&agent)?)),
+            "claude-mcp",
+        )
+        .with_credential_id(Some("token-1".into()))
+        .with_secret_client(Some("{\"binding\":\"b\"}".to_owned().into()))
+        .with_reason("Tidy up");
+        let id = alice.to_string();
+        let expected = |read_only, timeout| {
+            [
+                "myctx_user",
+                &id,
+                "context:read",
+                &agent,
+                "token-1",
+                "{\"binding\":\"b\"}",
+                "claude-mcp",
+                "Tidy up",
+                "",
+                read_only,
+                timeout,
+            ]
+            .map(str::to_owned)
+        };
+        assert_eq!(
+            seen(&mut pools.begin_read_tx(&assistant).await?).await?,
+            expected("on", "10s")
+        );
+        assert_eq!(
+            seen(&mut pools.begin_write_tx(&assistant).await?).await?,
+            expected("off", "10s")
+        );
+        assert_eq!(
+            seen(&mut pools.with_file_timeout().begin_write_tx(&assistant).await?).await?,
+            expected("off", "30s")
+        );
+
+        // Nothing of the assistant is left on the connection, also after a commit.
+        pools.begin_write_tx(&assistant).await?.commit().await?;
+        let mut system = pools.begin_system_tx().await?;
+        let left: Vec<String> = sqlx::query_scalar(
+            "SELECT current_setting(name, true) FROM unnest(ARRAY['myctx.user_id', 'myctx.scopes', 'myctx.agent_id',
+               'myctx.credential_id', 'myctx.secret_client', 'myctx.actor', 'myctx.reason']) name
+             WHERE current_setting(name, true) <> ''",
+        )
+        .fetch_all(&mut *system)
+        .await?;
+        assert_eq!(left, Vec::<String>::new());
+        drop(system);
+        let worker = Caller::new(
+            alice,
+            EffectiveScopes::console_full().for_background(),
+            "file-worker",
+        );
+        assert_eq!(
+            seen(&mut pools.begin_read_tx(&worker).await?).await?[3..9],
+            ["", "", "", "file-worker", "", "background"]
+        );
+
+        let person = Caller::new(alice, EffectiveScopes::console_full(), "console-ui");
+        let add = "SELECT context.add_record('document', context.acting_user(), 'Plan')";
+        let mut tx = pools.begin_read_tx(&person).await?;
+        let refused = sqlx::query(add)
+            .execute(&mut *tx)
+            .await
+            .err()
+            .context("a read changed something")?;
+        // read_only_sql_transaction
+        assert_eq!(
+            refused
+                .as_database_error()
+                .and_then(|err| err.code())
+                .as_deref(),
+            Some("25006")
+        );
+        drop(tx);
+        let count = async || -> Result<i64> {
+            let mut tx = pools.begin_read_tx(&person).await?;
+            Ok(sqlx::query_scalar("SELECT count(*) FROM context.records")
+                .fetch_one(&mut *tx)
+                .await?)
+        };
+        let failed: Result<(), AppError> = pools
+            .with_write_tx(&person, move |tx| {
+                Box::pin(async move {
+                    sqlx::query(add)
+                        .execute(&mut **tx)
+                        .await
+                        .map_err(myctx_core::from_sqlx)?;
+                    Err(AppError::BadRequest("no".into()))
+                })
+            })
+            .await;
+        assert!(failed.is_err());
+        assert_eq!(count().await?, 0);
+        pools
+            .with_write_tx(&person, move |tx| {
+                Box::pin(async move {
+                    sqlx::query(add)
+                        .execute(&mut **tx)
+                        .await
+                        .map_err(myctx_core::from_sqlx)
+                })
+            })
+            .await?;
+        assert_eq!(count().await?, 1);
+        pools.close().await;
+        Ok(())
+    })
+    .await
+}

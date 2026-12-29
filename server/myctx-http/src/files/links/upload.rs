@@ -9,8 +9,8 @@ use axum::response::{Html, IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use myctx_blobs::BlobStore;
+use myctx_caller::AppError;
 use myctx_core::db::{UploadBudget, UploadTarget};
-use myctx_core::error::AppError;
 use myctx_files::ReservedUpload;
 use myctx_files::upload::UploadedFileResult;
 use myctx_files::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
@@ -292,8 +292,12 @@ async fn upload_from_link(
     reservation: &ReservedUpload<'_>,
     input: LinkBody,
 ) -> Result<UploadedFileResult, AppError> {
-    let ctx = state.preflight_upload_link(reservation.cap()).await?;
-    let budget = state.pools.upload_budget(&ctx, UploadTarget::File).await?;
+    let cap = reservation.cap();
+    cap.place.preflight(&state.pools, &cap.caller).await?;
+    let budget = state
+        .pools
+        .upload_budget(&cap.caller, UploadTarget::File)
+        .await?;
     let maximum = state.config.files.max_blob_bytes;
     let limit = budget.file_limit(maximum);
     let (file, default_reason) = match input {

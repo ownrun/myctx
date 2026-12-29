@@ -11,12 +11,11 @@ use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
 };
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
+use myctx_caller::{AppError, AuthUser, Caller, ErrorCode};
 use myctx_config::{
     ClientAuthMethod, Config, ExternalAsConfig, OidcProviderConfig, ProviderRegistrationMode,
     sanitize_actor,
 };
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AuthUser;
 use myctx_outbound::is_non_public_ip;
 use myctx_types::{
     AllowedEmailError, AuthScope, DisplayName, DisplayNameError, EffectiveScopes,
@@ -604,16 +603,13 @@ pub async fn verify_access_token_detailed(
         })
         .map(SecretString::from);
 
+    #[expect(clippy::disallowed_methods, reason = "a signed-in assistant")]
+    let caller = Caller::new(identity.user.user_id, effective_scopes, actor)
+        .with_credential_id(claims.jti.filter(|s| !s.trim().is_empty()))
+        .with_secret_client(secret_client);
     Ok(AuthUser {
-        user_id: identity.user.user_id,
-        subject: identity.subject,
-        issuer: identity.issuer,
+        caller,
         db_role: identity.user.username,
-        client_id,
-        secret_client,
-        actor,
-        scopes: effective_scopes,
-        credential_id: claims.jti.filter(|s| !s.trim().is_empty()),
     })
 }
 

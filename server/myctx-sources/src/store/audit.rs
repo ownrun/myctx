@@ -1,5 +1,6 @@
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
+use myctx_caller::{AppError, Caller};
+use myctx_core::db::DbPools;
+use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
 use myctx_types::{AUDIT_ACTOR_UI, SourceUuid, UserId};
 
@@ -139,7 +140,7 @@ async fn insert_audit_row(
     .bind(details)
     .execute(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(())
 }
 
@@ -156,14 +157,14 @@ pub async fn insert_audit_event_in_tx(
 
 /// Emit a structured `tracing::info!(audit = true, ...)` log and append a row to `ingest.audit_log`.
 /// Never breaks auth or sync on DB write failures (logs a warning instead).
-pub async fn insert_audit_event(pools: &DbPools, ctx: &TxContext, event: &AuditEvent<'_>) {
+pub async fn insert_audit_event(pools: &DbPools, caller: &Caller, event: &AuditEvent<'_>) {
     let details = normalized_audit_details(&event.details);
     log_audit_event(event, &details);
 
     let written = async {
-        let mut tx = pools.begin_user_tx(ctx).await?;
+        let mut tx = pools.begin_write_tx(caller).await?;
         insert_audit_row(&mut tx, event, details).await?;
-        tx.commit().await.map_err(AppError::from_sqlx)
+        tx.commit().await.map_err(from_sqlx)
     }
     .await;
     if let Err(err) = written {

@@ -1,7 +1,5 @@
 //! `manage_record`: archive, restore, move and mark documents and files as sensitive, and bring back earlier versions.
-use myctx_core::db::TxContext;
-use myctx_core::error::AppError;
-use myctx_core::types::AuthUser;
+use myctx_caller::{AppError, AuthUser, Caller};
 use myctx_store::MemberOrder;
 use myctx_store::circles::{self as circles_domain, MoveDocumentSpaceParams};
 use myctx_store::documents::archive::{bulk_archive_documents, set_document_archived};
@@ -13,8 +11,7 @@ use rmcp::model::CallToolResult;
 
 use super::sharing::SENSITIVE_IS_REFUSED;
 use super::{
-    RELOAD, ToolDeps, invalid_input, json_success, or_ask, reject_if, require_field,
-    require_scopes, rw_ctx,
+    RELOAD, ToolDeps, invalid_input, json_success, or_ask, reject_if, require_field, require_scopes,
 };
 use crate::schema::manage::{
     ArchiveRecordOutput, BulkArchiveOutput, ManageRecordAction, ManageRecordInput,
@@ -27,14 +24,14 @@ use crate::schema::{parse_ids, parse_uuid};
 /// that somebody changes in between gets lost.
 async fn attached_revisions(
     deps: &ToolDeps,
-    ctx: &TxContext,
+    caller: &Caller,
     document: RecordUuid,
     ids: Vec<RecordUuid>,
 ) -> Result<Vec<(RecordUuid, i32)>, AppError> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let attached = own_attached(&deps.pools, ctx, document).await?;
+    let attached = own_attached(&deps.pools, caller, document).await?;
     ids.into_iter()
         .map(|id| {
             attached
@@ -94,12 +91,13 @@ async fn change_record(
 ) -> Result<CallToolResult, AppError> {
     let moving = input.action == ManageRecordAction::MoveSpace;
     // The change itself asks for the right of the kind. Without the one for documents, only files are left.
-    let [read, write] =
-        if auth.scopes.has(AuthScope::VaultWrite) && !auth.scopes.has(AuthScope::ContextWrite) {
-            [AuthScope::VaultRead, AuthScope::VaultWrite]
-        } else {
-            [AuthScope::ContextRead, AuthScope::ContextWrite]
-        };
+    let [read, write] = if auth.caller.scopes().has(AuthScope::VaultWrite)
+        && !auth.caller.scopes().has(AuthScope::ContextWrite)
+    {
+        [AuthScope::VaultRead, AuthScope::VaultWrite]
+    } else {
+        [AuthScope::ContextRead, AuthScope::ContextWrite]
+    };
     let scopes = [read, write, AuthScope::SharingWrite];
     require_scopes(auth, if moving { &scopes } else { &scopes[..2] })?;
     reject_if(
@@ -111,11 +109,9 @@ async fn change_record(
         restoring_version != input.version.is_some(),
         "`version` belongs to `action: \"restore_version\"`. `get_record` with `include_versions` lists them.",
     )?;
-    let ctx = rw_ctx(
-        deps,
-        auth,
-        AuditReason::try_new(&input.reason)?.into_inner(),
-    );
+    let caller = auth
+        .caller
+        .with_reason(AuditReason::try_new(&input.reason)?.into_inner());
 
     if let Some(ids) = input.ids {
         let marking = input.action == ManageRecordAction::MarkSensitive;
@@ -129,14 +125,14 @@ async fn change_record(
         let requested_ids = parse_ids(&ids)?;
         if marking {
             let (marked_ids, already_sensitive_ids) =
-                mark_many_sensitive(&deps.pools, &ctx, requested_ids).await?;
+                mark_many_sensitive(&deps.pools, &caller, requested_ids).await?;
             return json_success(&MarkManySensitiveOutput {
                 sensitive: true,
                 marked_ids,
                 already_sensitive_ids,
             });
         }
-        let res = bulk_archive_documents(&deps.pools, &ctx, requested_ids, true).await?;
+        let res = bulk_archive_documents(&deps.pools, &caller, requested_ids, true).await?;
         return json_success(&BulkArchiveOutput {
             outcome: "bulk_archived",
             archived_ids: res.archived_ids,
@@ -165,7 +161,8 @@ async fn change_record(
             input.file_ids.is_some(),
             "`file_ids` is not valid for `action: \"restore_version\"`.",
         )?;
-        let revision = restore_version(&deps.pools, &ctx, id, expected_revision, version).await?;
+        let revision =
+            restore_version(&deps.pools, &caller, id, expected_revision, version).await?;
         return json_success(&RestoreVersionOutput {
             id,
             revision,
@@ -177,7 +174,7 @@ async fn change_record(
         .map(|ids| parse_ids(&ids))
         .transpose()?
         .unwrap_or_default();
-    let also = attached_revisions(deps, &ctx, id, files).await?;
+    let also = attached_revisions(deps, &caller, id, files).await?;
 
     if moving {
         let target_space = require_field(
@@ -186,7 +183,7 @@ async fn change_record(
         )?;
         let moved = circles_domain::move_document_space(
             &deps.pools,
-            &ctx,
+            &caller,
             MoveDocumentSpaceParams {
                 document_id: id,
                 also,
@@ -217,7 +214,7 @@ async fn change_record(
     if sensitive || input.action == ManageRecordAction::MarkOrdinary {
         let (revision, attached) = set_sensitive_and_list_files(
             &deps.pools,
-            &ctx,
+            &caller,
             id,
             expected_revision,
             sensitive,
@@ -238,7 +235,7 @@ async fn change_record(
     }
 
     let archive = input.action == ManageRecordAction::Archive;
-    let res = set_document_archived(&deps.pools, &ctx, id, expected_revision, archive, also)
+    let res = set_document_archived(&deps.pools, &caller, id, expected_revision, archive, also)
         .await
         .map_err(|e| e.into_app_error(RELOAD))?;
     json_success(&ArchiveRecordOutput {

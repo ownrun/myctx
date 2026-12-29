@@ -1,0 +1,613 @@
+use std::borrow::Cow;
+
+use myctx_types::blob::BlobError;
+use myctx_types::{
+    AgentNameError, AllowedEmailError, AuditReasonError, AuthScope, AuthTxUuidError, BlobIdError,
+    CircleNameError, DisplayNameError, DocumentBodyError, DocumentTitleError, EmailDomainError,
+    EmbeddingProfileError, ExternalKeyError, GenerationCommitmentError, ImapFolderError,
+    ImapUidError, ImapUidValidityError, InvalidScopeCombination, InviteTtlHoursError,
+    LinkRelationError, MimeTypeError, OidcIssuerError, OidcProviderIdError, OidcSubjectError,
+    PaperlessDocIdError, QuestionUuidError, QuotaResource, RecordLevel, RecordOrVersionUuidError,
+    RecordPrefixError, RecordTitleError, RecordUuid, RecordUuidError, S3BucketError, S3PrefixError,
+    S3RegionError, SessionUuidError, Sha256HexError, ShortDescriptionError, SourceNameError,
+    SourcePrefixError, SourceUuidError, SpaceNameError, StoreBlobUriError, StoreIdError,
+    StoreNameError, StoredOidcIssuerError, TagError, UploadFilenameError, UploadUuidError,
+    UserIdError, UsernameError, ValidationError, VersionUuidError,
+};
+use serde::Serialize;
+use serde_json::Value;
+use strum::{IntoStaticStr, VariantArray};
+
+/// Machine-readable error codes returned in server error JSON payloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, IntoStaticStr, VariantArray)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[strum(serialize_all = "snake_case")]
+pub enum ErrorCode {
+    NotFound,
+    SpaceAccessDenied,
+    VaultAccessDenied,
+    WriteAccessDenied,
+    OwnerAccessRequired,
+    CannotModifyCoOwner,
+    LastOwnerProtected,
+    UserDisabled,
+    InsufficientScope,
+    FreshAuthRequired,
+    EligibilityRecheckRequired,
+    InviteInvalidOrExpired,
+    InviteIssuerMismatch,
+    InviteEmailMismatch,
+    InviteLimitExceeded,
+    QuotaExceeded,
+    IdentityAlreadyLinked,
+    VerifiedEmailExists,
+    LastIdentityProtected,
+    VersionConflict,
+    DocumentArchived,
+    ExternalKeyConflict,
+    SensitiveShareConfirmationRequired,
+    /// The person must allow it first. An assistant asks with `create_approval_link`.
+    ApprovalRequired,
+    /// The person must allow it, and then the server does it. An assistant gets the link with this error.
+    PersonRequired,
+    InvalidInput,
+    QueryTimeout,
+    LockTimeout,
+    InternalError,
+}
+
+impl ErrorCode {
+    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
+
+    /// Lowercase `snake_case` wire slug emitted in Console HTTP error envelopes.
+    pub fn slug(self) -> &'static str {
+        self.into()
+    }
+}
+
+/// Unified application error shared across `db`, `oauth`, `mcp`, `sources`, `store`, and `files`.
+#[derive(Debug, thiserror::Error)]
+pub enum AppError {
+    #[error("{message}")]
+    Tool {
+        code: ErrorCode,
+        message: String,
+        details: Option<Value>,
+    },
+
+    #[error(transparent)]
+    Validation(#[from] ValidationError),
+
+    #[error("{0}")]
+    BadRequest(String),
+
+    #[error("{0}")]
+    Unauthorized(String),
+
+    #[error("{0}")]
+    Forbidden(String),
+
+    #[error("{0}")]
+    NotFound(String),
+
+    #[error("{0}")]
+    Gone(String),
+
+    #[error("{0}")]
+    Conflict(String),
+
+    #[error("{0}")]
+    PayloadTooLarge(String),
+
+    #[error("{0}")]
+    UnsupportedMediaType(String),
+
+    #[error("{0}")]
+    UnprocessableEntity(String),
+
+    #[error("{0}")]
+    TooManyRequests(String),
+
+    #[error("{0}")]
+    ServiceUnavailable(String),
+
+    #[error("{0}")]
+    BadGateway(String),
+
+    #[error("database error")]
+    Database(#[source] Box<dyn std::error::Error + Send + Sync>),
+
+    #[error("i/o error")]
+    Io(#[from] std::io::Error),
+
+    #[error("internal error")]
+    Internal(#[from] anyhow::Error),
+}
+
+impl AppError {
+    pub fn tool(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self::Tool {
+            code,
+            message: message.into(),
+            details: None,
+        }
+    }
+
+    pub fn tool_with_details(code: ErrorCode, message: impl Into<String>, details: Value) -> Self {
+        Self::Tool {
+            code,
+            message: message.into(),
+            details: Some(details),
+        }
+    }
+
+    /// Build an insufficient-scope error with the missing scopes.
+    pub fn insufficient_scope(required_scopes: &[AuthScope]) -> Self {
+        let names: Vec<&str> = required_scopes.iter().map(|s| s.as_str()).collect();
+        let joined = names.join(" ");
+        Self::tool_with_details(
+            ErrorCode::InsufficientScope,
+            format!("Token lacks required scope(s): {joined}."),
+            serde_json::json!({ "required_scopes": names }),
+        )
+    }
+
+    /// A write to records that the person has not approved for this assistant. A read answers `needs_approval`
+    /// instead.
+    pub fn approval_required(ids: &[RecordUuid], level: RecordLevel) -> Self {
+        Self::tool_with_details(
+            ErrorCode::ApprovalRequired,
+            "The person must allow this first. Ask with `create_approval_link`.",
+            serde_json::json!({ "ids": ids, "level": level }),
+        )
+    }
+
+    /// Assistants never open sensitive records to more people themselves. An approval does not change that.
+    pub fn person_required() -> Self {
+        Self::tool(
+            ErrorCode::PersonRequired,
+            "This would open or change something sensitive, so only the person can do it, in the console.",
+        )
+    }
+
+    pub fn quota_exceeded(resource: QuotaResource) -> Self {
+        let message = match resource {
+            QuotaResource::Documents => "Document count quota exceeded.",
+            QuotaResource::ContentBytes => "Document text quota exceeded.",
+            QuotaResource::FileBytes => "File storage quota exceeded.",
+            QuotaResource::EmbeddingBytes => "Usage quota exceeded.",
+        };
+        Self::tool(ErrorCode::QuotaExceeded, message)
+    }
+
+    /// Log the cause that the generic client message hides. The database layer logs its errors itself.
+    pub fn log_hidden_cause(&self) {
+        match self {
+            Self::Io(err) => tracing::error!(error = %err, "request failed on file I/O"),
+            Self::Internal(err) => {
+                tracing::error!(error = %format!("{err:#}"), "request failed internally");
+            }
+            _ => {}
+        }
+    }
+
+    /// Machine-readable error code for protocol responses.
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            Self::Tool { code, .. } => *code,
+            Self::Validation(_)
+            | Self::BadRequest(_)
+            | Self::UnprocessableEntity(_)
+            | Self::PayloadTooLarge(_)
+            | Self::UnsupportedMediaType(_) => ErrorCode::InvalidInput,
+            Self::Unauthorized(_) | Self::Forbidden(_) => ErrorCode::SpaceAccessDenied,
+            Self::NotFound(_) | Self::Gone(_) => ErrorCode::NotFound,
+            Self::Conflict(_) => ErrorCode::ExternalKeyConflict,
+            Self::TooManyRequests(_) => ErrorCode::LockTimeout,
+            Self::BadGateway(_) | Self::ServiceUnavailable(_) => ErrorCode::QueryTimeout,
+            Self::Database(_) | Self::Io(_) | Self::Internal(_) => ErrorCode::InternalError,
+        }
+    }
+
+    /// Safe client-facing message that never exposes internal database, I/O, or anyhow causes.
+    pub fn public_message(&self) -> Cow<'_, str> {
+        match self {
+            Self::Tool { message, .. }
+            | Self::BadRequest(message)
+            | Self::Unauthorized(message)
+            | Self::Forbidden(message)
+            | Self::NotFound(message)
+            | Self::Gone(message)
+            | Self::Conflict(message)
+            | Self::PayloadTooLarge(message)
+            | Self::UnsupportedMediaType(message)
+            | Self::UnprocessableEntity(message)
+            | Self::TooManyRequests(message)
+            | Self::ServiceUnavailable(message)
+            | Self::BadGateway(message) => Cow::Borrowed(message),
+            Self::Validation(err) => Cow::Owned(err.to_string()),
+            Self::Database(_) | Self::Io(_) | Self::Internal(_) => {
+                Cow::Borrowed("An internal server error occurred.")
+            }
+        }
+    }
+
+    /// Optional structured error details attached to typed tool errors.
+    pub fn details(&self) -> Option<&Value> {
+        match self {
+            Self::Tool { details, .. } => details.as_ref(),
+            _ => None,
+        }
+    }
+}
+
+impl From<BlobError> for AppError {
+    fn from(err: BlobError) -> Self {
+        match err {
+            BlobError::BadRequest(msg) => Self::BadRequest(msg),
+            BlobError::Forbidden(msg) => Self::Forbidden(msg),
+            BlobError::NotFound(msg) => Self::NotFound(msg),
+            BlobError::PayloadTooLarge(msg) => Self::PayloadTooLarge(msg),
+            BlobError::Io(io_err) => Self::Io(io_err),
+            BlobError::Internal(inner) => Self::Internal(inner),
+        }
+    }
+}
+
+macro_rules! impl_from_validation_error {
+    ($($err:ty),* $(,)?) => {
+        $(
+            impl From<$err> for AppError {
+                fn from(err: $err) -> Self {
+                    Self::Validation(ValidationError::from(err))
+                }
+            }
+        )*
+    };
+}
+
+impl_from_validation_error!(
+    UserIdError,
+    RecordUuidError,
+    VersionUuidError,
+    UploadUuidError,
+    SourceUuidError,
+    SessionUuidError,
+    RecordOrVersionUuidError,
+    QuestionUuidError,
+    AuthTxUuidError,
+    UsernameError,
+    DisplayNameError,
+    OidcIssuerError,
+    StoredOidcIssuerError,
+    OidcSubjectError,
+    InviteTtlHoursError,
+    CircleNameError,
+    SpaceNameError,
+    TagError,
+    DocumentTitleError,
+    DocumentBodyError,
+    AgentNameError,
+    RecordPrefixError,
+    RecordTitleError,
+    ExternalKeyError,
+    AuditReasonError,
+    LinkRelationError,
+    ImapFolderError,
+    ImapUidError,
+    ImapUidValidityError,
+    PaperlessDocIdError,
+    SourceNameError,
+    SourcePrefixError,
+    UploadFilenameError,
+    EmbeddingProfileError,
+    MimeTypeError,
+    ShortDescriptionError,
+    Sha256HexError,
+    OidcProviderIdError,
+    EmailDomainError,
+    AllowedEmailError,
+    StoreNameError,
+    BlobIdError,
+    StoreIdError,
+    StoreBlobUriError,
+    S3BucketError,
+    S3PrefixError,
+    S3RegionError,
+    GenerationCommitmentError,
+    InvalidScopeCombination,
+);
+
+#[cfg(test)]
+mod tests {
+    use myctx_types::UsernameError;
+
+    use super::{AppError, ErrorCode};
+
+    #[test]
+    fn app_error_neutral_accessors_cover_all_variants_and_hide_internal_causes() {
+        let details = serde_json::json!({ "field": "title" });
+        let cases: Vec<(AppError, ErrorCode, &str, Option<serde_json::Value>)> = vec![
+            (
+                AppError::tool_with_details(
+                    ErrorCode::VersionConflict,
+                    "stale revision",
+                    details.clone(),
+                ),
+                ErrorCode::VersionConflict,
+                "stale revision",
+                Some(details),
+            ),
+            (
+                AppError::from(UsernameError::InvalidCharacters),
+                ErrorCode::InvalidInput,
+                "username",
+                None,
+            ),
+            (
+                AppError::BadRequest("bad input".into()),
+                ErrorCode::InvalidInput,
+                "bad input",
+                None,
+            ),
+            (
+                AppError::Unauthorized("missing token".into()),
+                ErrorCode::SpaceAccessDenied,
+                "missing token",
+                None,
+            ),
+            (
+                AppError::Forbidden("denied".into()),
+                ErrorCode::SpaceAccessDenied,
+                "denied",
+                None,
+            ),
+            (
+                AppError::NotFound("gone record".into()),
+                ErrorCode::NotFound,
+                "gone record",
+                None,
+            ),
+            (
+                AppError::Gone("expired".into()),
+                ErrorCode::NotFound,
+                "expired",
+                None,
+            ),
+            (
+                AppError::Conflict("duplicate".into()),
+                ErrorCode::ExternalKeyConflict,
+                "duplicate",
+                None,
+            ),
+            (
+                AppError::PayloadTooLarge("too big".into()),
+                ErrorCode::InvalidInput,
+                "too big",
+                None,
+            ),
+            (
+                AppError::UnsupportedMediaType("wrong mime".into()),
+                ErrorCode::InvalidInput,
+                "wrong mime",
+                None,
+            ),
+            (
+                AppError::UnprocessableEntity("checksum mismatch".into()),
+                ErrorCode::InvalidInput,
+                "checksum mismatch",
+                None,
+            ),
+            (
+                AppError::TooManyRequests("slow down".into()),
+                ErrorCode::LockTimeout,
+                "slow down",
+                None,
+            ),
+            (
+                AppError::ServiceUnavailable("busy".into()),
+                ErrorCode::QueryTimeout,
+                "busy",
+                None,
+            ),
+            (
+                AppError::BadGateway("upstream timeout".into()),
+                ErrorCode::QueryTimeout,
+                "upstream timeout",
+                None,
+            ),
+            (
+                AppError::Database("secret pg detail".into()),
+                ErrorCode::InternalError,
+                "An internal server error occurred.",
+                None,
+            ),
+            (
+                AppError::Io(std::io::Error::other("secret disk path")),
+                ErrorCode::InternalError,
+                "An internal server error occurred.",
+                None,
+            ),
+            (
+                AppError::Internal(anyhow::anyhow!("secret internal trace")),
+                ErrorCode::InternalError,
+                "An internal server error occurred.",
+                None,
+            ),
+        ];
+
+        // Exhaustiveness guard: adding a new `AppError` variant fails compilation here.
+        let verify_variant = |err: &AppError| match err {
+            AppError::Tool { .. }
+            | AppError::Validation(_)
+            | AppError::BadRequest(_)
+            | AppError::Unauthorized(_)
+            | AppError::Forbidden(_)
+            | AppError::NotFound(_)
+            | AppError::Gone(_)
+            | AppError::Conflict(_)
+            | AppError::PayloadTooLarge(_)
+            | AppError::UnsupportedMediaType(_)
+            | AppError::UnprocessableEntity(_)
+            | AppError::TooManyRequests(_)
+            | AppError::ServiceUnavailable(_)
+            | AppError::BadGateway(_)
+            | AppError::Database(_)
+            | AppError::Io(_)
+            | AppError::Internal(_) => {}
+        };
+
+        assert_eq!(cases.len(), 17);
+        cases
+            .into_iter()
+            .for_each(|(err, expected_code, expected_msg, expected_details)| {
+                verify_variant(&err);
+                assert_eq!(err.code(), expected_code);
+                let msg = err.public_message();
+                if matches!(err, AppError::Validation(_)) {
+                    assert!(msg.contains(expected_msg), "got {msg:?}");
+                } else {
+                    assert_eq!(msg.as_ref(), expected_msg);
+                }
+                assert!(
+                    !msg.contains("secret"),
+                    "hidden internal cause leaked: {msg:?}"
+                );
+                assert_eq!(err.details(), expected_details.as_ref());
+            });
+    }
+
+    #[test]
+    fn error_code_slugs_and_mcp_json_match_expected_wire_values() -> anyhow::Result<()> {
+        let expected = [
+            (ErrorCode::NotFound, "not_found", "NOT_FOUND"),
+            (
+                ErrorCode::SpaceAccessDenied,
+                "space_access_denied",
+                "SPACE_ACCESS_DENIED",
+            ),
+            (
+                ErrorCode::VaultAccessDenied,
+                "vault_access_denied",
+                "VAULT_ACCESS_DENIED",
+            ),
+            (
+                ErrorCode::WriteAccessDenied,
+                "write_access_denied",
+                "WRITE_ACCESS_DENIED",
+            ),
+            (
+                ErrorCode::OwnerAccessRequired,
+                "owner_access_required",
+                "OWNER_ACCESS_REQUIRED",
+            ),
+            (
+                ErrorCode::CannotModifyCoOwner,
+                "cannot_modify_co_owner",
+                "CANNOT_MODIFY_CO_OWNER",
+            ),
+            (
+                ErrorCode::LastOwnerProtected,
+                "last_owner_protected",
+                "LAST_OWNER_PROTECTED",
+            ),
+            (ErrorCode::UserDisabled, "user_disabled", "USER_DISABLED"),
+            (
+                ErrorCode::InsufficientScope,
+                "insufficient_scope",
+                "INSUFFICIENT_SCOPE",
+            ),
+            (
+                ErrorCode::FreshAuthRequired,
+                "fresh_auth_required",
+                "FRESH_AUTH_REQUIRED",
+            ),
+            (
+                ErrorCode::EligibilityRecheckRequired,
+                "eligibility_recheck_required",
+                "ELIGIBILITY_RECHECK_REQUIRED",
+            ),
+            (
+                ErrorCode::InviteInvalidOrExpired,
+                "invite_invalid_or_expired",
+                "INVITE_INVALID_OR_EXPIRED",
+            ),
+            (
+                ErrorCode::InviteIssuerMismatch,
+                "invite_issuer_mismatch",
+                "INVITE_ISSUER_MISMATCH",
+            ),
+            (
+                ErrorCode::InviteEmailMismatch,
+                "invite_email_mismatch",
+                "INVITE_EMAIL_MISMATCH",
+            ),
+            (
+                ErrorCode::InviteLimitExceeded,
+                "invite_limit_exceeded",
+                "INVITE_LIMIT_EXCEEDED",
+            ),
+            (ErrorCode::QuotaExceeded, "quota_exceeded", "QUOTA_EXCEEDED"),
+            (
+                ErrorCode::IdentityAlreadyLinked,
+                "identity_already_linked",
+                "IDENTITY_ALREADY_LINKED",
+            ),
+            (
+                ErrorCode::VerifiedEmailExists,
+                "verified_email_exists",
+                "VERIFIED_EMAIL_EXISTS",
+            ),
+            (
+                ErrorCode::LastIdentityProtected,
+                "last_identity_protected",
+                "LAST_IDENTITY_PROTECTED",
+            ),
+            (
+                ErrorCode::VersionConflict,
+                "version_conflict",
+                "VERSION_CONFLICT",
+            ),
+            (
+                ErrorCode::DocumentArchived,
+                "document_archived",
+                "DOCUMENT_ARCHIVED",
+            ),
+            (
+                ErrorCode::ExternalKeyConflict,
+                "external_key_conflict",
+                "EXTERNAL_KEY_CONFLICT",
+            ),
+            (
+                ErrorCode::SensitiveShareConfirmationRequired,
+                "sensitive_share_confirmation_required",
+                "SENSITIVE_SHARE_CONFIRMATION_REQUIRED",
+            ),
+            (
+                ErrorCode::ApprovalRequired,
+                "approval_required",
+                "APPROVAL_REQUIRED",
+            ),
+            (
+                ErrorCode::PersonRequired,
+                "person_required",
+                "PERSON_REQUIRED",
+            ),
+            (ErrorCode::InvalidInput, "invalid_input", "INVALID_INPUT"),
+            (ErrorCode::QueryTimeout, "query_timeout", "QUERY_TIMEOUT"),
+            (ErrorCode::LockTimeout, "lock_timeout", "LOCK_TIMEOUT"),
+            (ErrorCode::InternalError, "internal_error", "INTERNAL_ERROR"),
+        ];
+
+        assert_eq!(ErrorCode::VARIANTS.len(), expected.len());
+        expected
+            .into_iter()
+            .zip(ErrorCode::VARIANTS.iter().copied())
+            .try_for_each(|((code, slug, upper), variant)| {
+                assert_eq!(code, variant);
+                assert_eq!(code.slug(), slug);
+                assert_eq!(serde_json::to_string(&code)?, format!("\"{upper}\""));
+                anyhow::Ok(())
+            })
+    }
+}

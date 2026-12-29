@@ -2,9 +2,8 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use jiff::Timestamp;
+use myctx_caller::{AppError, AuthUser};
 use myctx_core::Keys;
-use myctx_core::error::AppError;
-use myctx_core::types::AuthUser;
 use myctx_types::{
     ImapFolder, ImapUid, ImapUidValidity, SealedValue, SourceName, SourceUuid, Tag, UserId,
     Username,
@@ -31,7 +30,7 @@ pub struct SourceOwner<'a> {
 impl<'a> From<&'a AuthUser> for SourceOwner<'a> {
     fn from(auth: &'a AuthUser) -> Self {
         Self {
-            id: auth.user_id,
+            id: auth.caller.user_id(),
             username: &auth.db_role,
         }
     }

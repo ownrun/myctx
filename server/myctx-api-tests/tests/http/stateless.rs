@@ -6,6 +6,7 @@ use axum::body::Body;
 use http::{Method, Request, StatusCode, header};
 use myctx_api_tests::with_server;
 use myctx_blobs::LocalPlaintextBlobStore;
+use myctx_caller::Caller;
 use myctx_config::DbRole;
 use myctx_core::db::DbPools;
 use myctx_files::{FilesState, MintUploadRequest, UploadPlace, UploadState};
@@ -15,6 +16,11 @@ use myctx_types::{AgentId, AuthScope, EffectiveScopes, TokenHash};
 use rstest::rstest;
 use tower::ServiceExt as _;
 use uuid::Uuid;
+
+#[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
+fn alice_with(env: &TestServer, scopes: EffectiveScopes) -> Caller {
+    Caller::new(env.alice_id, scopes, "claude-mcp")
+}
 
 async fn replica(env: &TestServer) -> anyhow::Result<Arc<FilesState>> {
     let mut cfg = (*env.config).clone();
@@ -66,15 +72,15 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
             sensitive: false,
             attach_to: Some(myctx_types::RecordUuid::now_v7()),
         },
-        user_id: env.alice_id,
+        caller: alice_with(
+            env,
+            myctx_types::EffectiveScopes::from_scopes([
+                myctx_types::AuthScope::VaultRead,
+                myctx_types::AuthScope::VaultWrite,
+            ])?,
+        ),
         db_role: DbRole::parse("alice")?,
-        actor: "claude-mcp".to_string(),
-        scopes: myctx_types::EffectiveScopes::from_scopes([
-            myctx_types::AuthScope::VaultRead,
-            myctx_types::AuthScope::VaultWrite,
-        ])?,
         description: myctx_types::ShortDescription::try_new("Scan")?,
-        client: None,
         reason: Some(myctx_types::AuditReason::try_new("Upload")?),
     };
     let (tok, _) = caps.mint_upload(request).await?;
@@ -238,15 +244,15 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
                 sensitive: false,
                 attach_to: Some(myctx_types::RecordUuid::now_v7()),
             },
-            user_id: env.alice_id,
+            caller: alice_with(
+                env,
+                myctx_types::EffectiveScopes::from_scopes([
+                    myctx_types::AuthScope::VaultRead,
+                    myctx_types::AuthScope::VaultWrite,
+                ])?,
+            ),
             db_role: DbRole::parse("alice")?,
-            actor: "claude-mcp".to_string(),
-            scopes: myctx_types::EffectiveScopes::from_scopes([
-                myctx_types::AuthScope::VaultRead,
-                myctx_types::AuthScope::VaultWrite,
-            ])?,
             description: myctx_types::ShortDescription::try_new("Clip")?,
-            client: None,
             reason: Some(myctx_types::AuditReason::try_new("Upload")?),
         })
         .await?;
@@ -370,12 +376,12 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
         .await?;
     let successor = peer.reserve_upload(token).await?;
     let stale: Result<(), _> = abandoned
-        .run(async { Err(myctx_core::error::AppError::BadRequest("late error".into())) })
+        .run(async { Err(myctx_caller::AppError::BadRequest("late error".into())) })
         .await;
     assert!(stale.is_err());
     assert!(issuer.reserve_upload(token).await.is_err());
     let failed: Result<(), _> = successor
-        .run(async { Err(myctx_core::error::AppError::BadRequest("retry".into())) })
+        .run(async { Err(myctx_caller::AppError::BadRequest("retry".into())) })
         .await;
     assert!(failed.is_err());
     assert_eq!(
@@ -532,11 +538,7 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
     for _ in 0..5 {
         let reservation = issuer.reserve_upload(retry_token).await?;
         let err: Result<(), _> = reservation
-            .run(async {
-                Err(myctx_core::error::AppError::BadRequest(
-                    "invalid upload".into(),
-                ))
-            })
+            .run(async { Err(myctx_caller::AppError::BadRequest("invalid upload".into())) })
             .await;
         assert!(err.is_err());
     }
@@ -556,16 +558,16 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
         .links()
         .mint_download(
             myctx_types::VersionUuid::from_non_nil(id)?,
-            owner,
             DbRole::parse(&env.alice_space)?,
-            "e2e".into(),
-            EffectiveScopes::from_scopes([
-                AuthScope::ContextRead,
-                AuthScope::VaultRead,
-                AuthScope::VaultWrite,
-            ])?
-            .with_agent(Some(AgentId::try_new(agent)?)),
-            None,
+            &alice_with(
+                env,
+                EffectiveScopes::from_scopes([
+                    AuthScope::ContextRead,
+                    AuthScope::VaultRead,
+                    AuthScope::VaultWrite,
+                ])?
+                .with_agent(Some(AgentId::try_new(agent)?)),
+            ),
         )
         .await?;
     let stored = peer
@@ -573,7 +575,7 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
         .get_download(&download)
         .await?
         .context("download permission")?;
-    assert_eq!(stored.scopes.to_strings(), ["vault:read"]);
+    assert_eq!(stored.caller.scopes().to_strings(), ["vault:read"]);
     let fetch = || {
         Request::get("/f/raw")
             .header(header::AUTHORIZATION, format!("Bearer {download}"))

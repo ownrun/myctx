@@ -14,10 +14,9 @@ mod uploads;
 use std::sync::Arc;
 
 use myctx_blobs::BlobStore;
+use myctx_caller::{AppError, AuthUser, ErrorCode};
 use myctx_config::Config;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AuthUser;
+use myctx_core::db::DbPools;
 use myctx_sources::SourcesHandle;
 use myctx_store::only_selected;
 use myctx_store::requests::{ask_action, take_request};
@@ -59,7 +58,10 @@ fn console_url(deps: &ToolDeps, kind: RecordKind, id: RecordUuid) -> String {
 }
 
 fn require_scopes(auth: &AuthUser, required: &[AuthScope]) -> Result<(), AppError> {
-    if required.iter().all(|&scope| auth.scopes.has(scope)) {
+    if required
+        .iter()
+        .all(|&scope| auth.caller.scopes().has(scope))
+    {
         Ok(())
     } else {
         Err(AppError::insufficient_scope(required))
@@ -94,7 +96,7 @@ pub(crate) async fn explain_scope_error(
     }) {
         return err;
     }
-    match only_selected(&deps.pools, &ro_ctx(deps, auth)).await {
+    match only_selected(&deps.pools, &auth.caller).await {
         Ok(false) => err,
         Ok(true) => AppError::tool(
             ErrorCode::WriteAccessDenied,
@@ -105,40 +107,6 @@ pub(crate) async fn explain_scope_error(
             err
         }
     }
-}
-
-fn ro_ctx(deps: &ToolDeps, auth: &AuthUser) -> TxContext {
-    as_caller(
-        TxContext::read_only(
-            auth.user_id,
-            auth.scopes.clone(),
-            auth.actor.clone(),
-            deps.pools.default_statement_timeout(),
-        ),
-        auth,
-    )
-}
-
-pub fn rw_ctx(deps: &ToolDeps, auth: &AuthUser, reason: String) -> TxContext {
-    as_caller(
-        TxContext::read_write(
-            auth.user_id,
-            auth.scopes.clone(),
-            auth.actor.clone(),
-            Some(reason),
-            deps.pools.default_statement_timeout(),
-        ),
-        auth,
-    )
-}
-
-/// An approval for an app that cannot be identified holds only for its sign-in.
-fn as_caller(ctx: TxContext, auth: &AuthUser) -> TxContext {
-    TxContext {
-        secret_client: auth.secret_client.clone(),
-        ..ctx
-    }
-    .with_credential_id(auth.credential_id.clone())
 }
 
 #[derive(serde::Serialize)]
@@ -200,7 +168,12 @@ async fn taken(
     reason: &str,
     action: &AssistantAction,
 ) -> Result<bool, AppError> {
-    take_request(&deps.pools, &rw_ctx(deps, auth, reason.to_string()), action).await
+    take_request(
+        &deps.pools,
+        &auth.caller.with_reason(reason.to_string()),
+        action,
+    )
+    .await
 }
 
 /// Returns only if the person allowed this a moment ago. Otherwise the answer is an error, so that nobody takes the
@@ -213,8 +186,8 @@ async fn ask_person(
     action: &AssistantAction,
 ) -> Result<(), AppError> {
     let why = AuditReason::try_new(reason)?;
-    let ctx = rw_ctx(deps, auth, why.as_str().to_string());
-    let asked = ask_action(&deps.pools, &ctx, action, expected_revision, &why).await?;
+    let caller = auth.caller.with_reason(why.as_str().to_string());
+    let asked = ask_action(&deps.pools, &caller, action, expected_revision, &why).await?;
     let message = match asked.status {
         RequestStatus::Done => return Ok(()),
         RequestStatus::Denied => {

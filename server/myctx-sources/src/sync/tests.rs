@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff::civil::date;
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{AppError, ErrorCode};
 use myctx_types::{
     ExternalKey, ImapFolder, ImapUid, ImapUidValidity, MAX_THREAD_IMPORT_MESSAGES, PaperlessDocId,
     RecordUuid, SourceName, SourceUuid, SpaceName, UserId,

@@ -1,10 +1,10 @@
 //! Deleted records and versions, which only their owners reach in the console.
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{AppError, Caller, ErrorCode};
+use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
 use sqlx::Row;
 use uuid::Uuid;
@@ -39,13 +39,13 @@ pub struct OverdueTrash {
 
 pub async fn list(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
 ) -> Result<(Vec<TrashEntry>, OverdueTrash), AppError> {
-    let tx = &mut pools.begin_user_tx(ctx).await?;
+    let tx = &mut pools.begin_read_tx(caller).await?;
     let entries = sqlx::query("SELECT * FROM context.my_trash()")
         .fetch_all(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?
+        .map_err(from_sqlx)?
         .into_iter()
         .map(|row| {
             Ok(TrashEntry {
@@ -66,7 +66,7 @@ pub async fn list(
     let overdue = sqlx::query("SELECT * FROM context.my_overdue_trash()")
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     let overdue = OverdueTrash {
         records: overdue.get("records"),
         versions: overdue.get("versions"),
@@ -78,33 +78,33 @@ pub async fn list(
 /// Delete a record and the attached files that the caller names. Returns when they will be gone for good.
 pub async fn delete(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     id: RecordUuid,
     expected_revision: i32,
     days: u16,
     also: &[(RecordUuid, i32)],
 ) -> Result<Timestamp, AppError> {
-    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut tx = pools.begin_write_tx(caller).await?;
     require_document_owner(&mut tx, id, "Only an owner can delete it.", None).await?;
     let records = with_attached(&mut tx, id, expected_revision, also).await?;
     let mut purge_at = Timestamp::now();
     for (id, revision) in records {
         purge_at = move_to_trash(&mut tx, id, revision, days, None).await?;
     }
-    tx.commit().await?;
+    tx.commit().await.map_err(from_sqlx)?;
     Ok(purge_at)
 }
 
 /// Delete one earlier version of a record. Returns when it will be gone for good.
 pub async fn delete_version(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     id: RecordUuid,
     expected_revision: i32,
     days: u16,
     version: i32,
 ) -> Result<Timestamp, AppError> {
-    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut tx = pools.begin_write_tx(caller).await?;
     require_document_owner(&mut tx, id, "Only an owner can delete it.", None).await?;
     let version: Uuid = sqlx::query_scalar(
         "SELECT version_id FROM context.record_history WHERE record_id = $1 AND version = $2",
@@ -113,10 +113,10 @@ pub async fn delete_version(
     .bind(version)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Version not found."))?;
     let purge_at = move_to_trash(&mut tx, id, expected_revision, days, Some(version)).await?;
-    tx.commit().await?;
+    tx.commit().await.map_err(from_sqlx)?;
     Ok(purge_at)
 }
 
@@ -140,7 +140,7 @@ async fn move_to_trash(
 
 /// PostgreSQL refuses in the same way what is not there and what belongs to someone else.
 fn not_there(err: sqlx::Error, message: &'static str) -> AppError {
-    match AppError::from_sqlx(err) {
+    match from_sqlx(err) {
         AppError::Tool {
             code: ErrorCode::SpaceAccessDenied,
             ..
@@ -152,12 +152,12 @@ fn not_there(err: sqlx::Error, message: &'static str) -> AppError {
 /// Restore a record, or one version, from the trash. Returns the revision of the record.
 pub async fn restore(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     id: RecordUuid,
     version: Option<VersionUuid>,
 ) -> Result<i32, AppError> {
     let revision = pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 sqlx::query_scalar("SELECT context.restore_from_trash($1, $2)")
                     .bind(id.as_uuid())
@@ -176,13 +176,13 @@ pub async fn restore(
 /// `purge_at`. The contents go with the next `myctx gc`.
 pub async fn delete_now(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     id: RecordUuid,
     version: Option<VersionUuid>,
     purge_at: Timestamp,
 ) -> Result<(), AppError> {
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 sqlx::query("SELECT context.delete_now($1, $2, $3)")
                     .bind(id.as_uuid())

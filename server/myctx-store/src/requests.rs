@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{AppError, Caller, ErrorCode};
+use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
-use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     AUDIT_ACTOR_UI, AclRole, AgentId, AssistantAction, AuditReason, CircleAccess, CircleName,
     EffectiveScopes, NewLimits, QuestionUuid, RecordKind, RecordLevel, RecordUuid, RequestStatus,
@@ -41,19 +41,20 @@ pub struct AskedAction {
 /// question about something that cannot work.
 pub async fn ask_action(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     action: &AssistantAction,
     expected_revision: Option<i32>,
     why: &AuditReason,
 ) -> Result<AskedAction, AppError> {
-    let seen = call_ask(pools, ctx, action, why, false).await?;
+    let seen = call_ask(pools, caller, action, why, false).await?;
     if seen.status != RequestStatus::New {
         return Ok(seen);
     }
-    let person = as_person(pools, ctx);
+    #[expect(clippy::disallowed_methods, reason = "tries it out and undoes it")]
+    let person = as_person(caller);
     // Nothing commits this transaction, so it is undone.
-    let mut tx = pools.begin_user_tx(&person).await?;
-    let change = run(&mut tx, ctx.user_id, action).await?;
+    let mut tx = pools.begin_write_tx(&person).await?;
+    let change = run(&mut tx, caller.user_id(), action).await?;
     if let (Some(expected), Some(record)) = (expected_revision, change.records.first())
         && expected != record.revision
     {
@@ -62,18 +63,20 @@ pub async fn ask_action(
             "The record changed. Load it again before you ask the person.",
         ));
     }
-    tx.rollback().await.map_err(AppError::from_sqlx)?;
-    call_ask(pools, ctx, action, why, true).await
+    tx.rollback().await.map_err(from_sqlx)?;
+    call_ask(pools, caller, action, why, true).await
 }
 
-/// The rights with which the server does what the person allowed.
-pub fn as_person(pools: &DbPools, ctx: &TxContext) -> TxContext {
-    TxContext::read_write(
-        ctx.user_id,
+/// The rights with which the server does what the person allowed, or tries it out before it asks them.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the person allowed it, or it is undone"
+)]
+pub fn as_person(caller: &Caller) -> Caller {
+    Caller::new(
+        caller.user_id(),
         EffectiveScopes::console_full(),
-        AUDIT_ACTOR_UI.to_string(),
-        None,
-        pools.default_statement_timeout(),
+        AUDIT_ACTOR_UI,
     )
 }
 
@@ -81,18 +84,18 @@ pub fn as_person(pools: &DbPools, ctx: &TxContext) -> TxContext {
 /// record any more.
 pub async fn take_request(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     action: &AssistantAction,
 ) -> Result<bool, AppError> {
     let action = action.clone();
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 sqlx::query_scalar("SELECT context.take_request($1)")
                     .bind(Json(&action))
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)
+                    .map_err(from_sqlx)
             })
         })
         .await
@@ -101,15 +104,15 @@ pub async fn take_request(
 /// The ID of the assistant that calls, and whether the person limited it to a selection.
 pub async fn calling_assistant(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
 ) -> Result<(AgentId, bool), AppError> {
     pools
-        .with_user_tx(ctx, |tx| {
+        .with_read_tx(caller, |tx| {
             Box::pin(async move {
                 let row = sqlx::query("SELECT current_setting('myctx.agent_id') AS id")
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(from_sqlx)?;
                 Ok((row.validated("id")?, crate::only_selected_in_tx(tx).await?))
             })
         })
@@ -118,14 +121,14 @@ pub async fn calling_assistant(
 
 async fn call_ask(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     action: &AssistantAction,
     why: &AuditReason,
     create: bool,
 ) -> Result<AskedAction, AppError> {
     let (action, why) = (action.clone(), why.clone());
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let row = sqlx::query("SELECT * FROM context.ask_action($1, $2, $3, $4, $5)")
                     .bind(Json(&action))
@@ -135,7 +138,7 @@ async fn call_ask(
                     .bind(create)
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(from_sqlx)?;
                 Ok(AskedAction {
                     status: row.validated("status")?,
                     ends_at: row.opt_timestamp("ends_at"),
@@ -191,13 +194,13 @@ impl Change {
 }
 
 /// A request with what it would change now. `None` once it is answered, its time is over, or it belongs to somebody
-/// else. This makes the change and undoes it, so `ctx` must be able to write.
+/// else. This makes the change and undoes it.
 pub async fn open_request(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     id: QuestionUuid,
 ) -> Result<Option<Request>, AppError> {
-    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut tx = pools.begin_write_tx(caller).await?;
     let Some(row) = sqlx::query(
         "SELECT q.action, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
                 q.reported_name, g.client_id, g.issuer, g.client_id = 'external-as' AS unidentified, q.why, q.asked_at, q.answer_until
@@ -206,13 +209,13 @@ pub async fn open_request(
     .bind(id.as_uuid())
     .fetch_optional(&mut *tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     else {
         return Ok(None);
     };
     let Json(action): Json<AssistantAction> = row.get("action");
-    let change = run_if_possible(&mut tx, ctx.user_id, id, &action).await?;
-    tx.rollback().await.map_err(AppError::from_sqlx)?;
+    let change = run_if_possible(&mut tx, caller.user_id(), id, &action).await?;
+    tx.rollback().await.map_err(from_sqlx)?;
     Ok(Some(Request {
         id,
         agent_id: row.validated("agent_id")?,
@@ -232,13 +235,13 @@ pub async fn open_request(
 /// is no such open request.
 pub async fn answer_request(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     id: QuestionUuid,
     seen: Option<Sha256Hex>,
 ) -> Result<bool, AppError> {
-    let (user, keys, allow) = (ctx.user_id, pools.keys().clone(), seen.is_some());
+    let (user, keys, allow) = (caller.user_id(), pools.keys().clone(), seen.is_some());
     let answered = pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let action: Option<Json<AssistantAction>> =
                     sqlx::query_scalar("SELECT context.answer_request($1, $2)")
@@ -246,7 +249,7 @@ pub async fn answer_request(
                         .bind(allow)
                         .fetch_one(&mut **tx)
                         .await
-                        .map_err(AppError::from_sqlx)?;
+                        .map_err(from_sqlx)?;
                 let Some(Json(action)) = action else {
                     return Ok(false);
                 };
@@ -260,7 +263,7 @@ pub async fn answer_request(
                         .bind(to_raw_uuids(action.records()))
                         .execute(&mut **tx)
                         .await
-                        .map_err(AppError::from_sqlx)?;
+                        .map_err(from_sqlx)?;
                 }
                 let now = run_if_possible(tx, user, id, &action).await?;
                 let digest = now.as_ref().map(Change::digest).transpose()?;
@@ -365,7 +368,7 @@ async fn states(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<Vec<State>, AppEr
     .bind(YOU)
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|row| {
         let Json(people) = row.get("people");
@@ -391,7 +394,7 @@ async fn person(tx: &mut UserTx, member: &Username) -> Result<String, AppError> 
     .bind(member.as_str())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Member does not exist."))
 }
 
@@ -421,7 +424,7 @@ async fn is_due(tx: &mut UserTx, action: &AssistantAction) -> Result<bool, AppEr
         .bind(name)
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)
+        .map_err(from_sqlx)
 }
 
 /// Make the change and say what is different afterwards. The caller commits or undoes it. Making a record ordinary is
@@ -458,7 +461,7 @@ async fn run(tx: &mut UserTx, user: UserId, action: &AssistantAction) -> Result<
                     .bind(space.as_str())
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(from_sqlx)?;
             let from: BTreeSet<_> = before.iter().map(|state| state.space.to_string()).collect();
             let from: Vec<_> = from.into_iter().collect();
             format!("Move {what} from {} to {space}", all(&from))
@@ -475,7 +478,7 @@ async fn run(tx: &mut UserTx, user: UserId, action: &AssistantAction) -> Result<
             .bind(to_raw_uuids(ids))
             .fetch_one(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
             if approved {
                 effects.push("What you allowed an assistant for it counts again.".into());
             }
@@ -490,7 +493,7 @@ async fn run(tx: &mut UserTx, user: UserId, action: &AssistantAction) -> Result<
             .bind(version)
             .fetch_optional(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?
+            .map_err(from_sqlx)?
             .flatten();
             effects.extend(from.map(|from| format!("That version is from {from}.")));
             effects.push("The version of today stays in the history.".into());
@@ -559,7 +562,7 @@ async fn run(tx: &mut UserTx, user: UserId, action: &AssistantAction) -> Result<
                         .bind(circle.as_str())
                         .fetch_optional(&mut **tx)
                         .await
-                        .map_err(AppError::from_sqlx)?
+                        .map_err(from_sqlx)?
                         .unwrap_or_default();
                 if co_own {
                     effects.push(format!(
@@ -589,7 +592,7 @@ async fn run(tx: &mut UserTx, user: UserId, action: &AssistantAction) -> Result<
             .bind(circle.as_str())
             .fetch_all(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
             effects
                 .extend((!members.is_empty()).then(|| format!("They are you, {}.", all(&members))));
             format!("Restore the circle {circle}")
@@ -915,7 +918,7 @@ async fn selection(
     .bind(to_raw_uuids(records))
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let found: BTreeMap<_, _> = found.into_iter().collect();
     let asked: BTreeSet<String> = circles
         .iter()
@@ -1033,7 +1036,7 @@ async fn perform(
             .bind(id.as_uuid())
             .fetch_one(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
             if !logged {
                 return Err(AppError::tool(
                     ErrorCode::InvalidInput,

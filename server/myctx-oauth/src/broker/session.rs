@@ -5,11 +5,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::SignedDuration;
 use jiff::Timestamp;
+use myctx_caller::{AppError, Caller};
 use myctx_config::{DbRole, OidcProviderConfig, ProviderRegistrationMode};
-use myctx_core::error::AppError;
 use myctx_types::{
-    AuthTransactionPurpose, AuthTxUuid, OidcProviderId, OidcSubject, SessionUuid, StoredOidcIssuer,
-    TokenHash, UserId, Username,
+    AUDIT_ACTOR_UI, AuthTransactionPurpose, AuthTxUuid, EffectiveScopes, OidcProviderId,
+    OidcSubject, SessionUuid, StoredOidcIssuer, TokenHash, UserId, Username,
 };
 use rand::Rng as _;
 use sha2::{Digest as _, Sha256};
@@ -118,6 +118,16 @@ pub struct WebSessionUser {
 impl WebSessionUser {
     pub fn username(&self) -> &Username {
         &self.db_role
+    }
+
+    /// The person in the console, with all rights.
+    #[expect(clippy::disallowed_methods, reason = "a signed-in person")]
+    pub fn caller(&self) -> Caller {
+        Caller::new(
+            self.user_id,
+            EffectiveScopes::console_full(),
+            AUDIT_ACTOR_UI,
+        )
     }
 
     /// Returns `true` when the session's `authenticated_at` is within `fresh_auth_ttl`.

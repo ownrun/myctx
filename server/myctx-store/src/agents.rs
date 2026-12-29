@@ -1,10 +1,10 @@
 //! Console access inventory. Read records under the person's own RLS and
 //! evaluate the same eligibility predicate used for the agent's requests.
 use jiff::Timestamp;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
-use myctx_core::to_raw_uuids;
+use myctx_caller::{AppError, Caller};
+use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
+use myctx_core::{from_sqlx, to_raw_uuids};
 use myctx_types::{
     AclRole, AgentId, AuthScope, CircleName, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
     SpaceName, StoredOidcIssuer,
@@ -76,12 +76,12 @@ pub struct AgentRecordsPage {
 
 pub async fn save(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     id: AgentId,
     limits: AgentLimits,
 ) -> Result<(), AppError> {
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move { set_access(tx, &id, limits).await })
         })
         .await
@@ -105,7 +105,7 @@ pub(crate) async fn set_access(
         .bind(circles)
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     if !saved {
         return Err(AppError::Conflict(
             "Access changed. Refresh and review the selection.".into(),
@@ -116,9 +116,9 @@ pub(crate) async fn set_access(
 
 pub async fn directory(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
 ) -> Result<Vec<AgentDirectoryEntry>, AppError> {
-    pools.with_user_tx(ctx, |tx| Box::pin(all(tx))).await
+    pools.with_read_tx(caller, |tx| Box::pin(all(tx))).await
 }
 
 /// The assistants of the person that connected at least once, the last seen first.
@@ -141,18 +141,18 @@ pub(crate) async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, App
                 JOIN context.circles c ON c.name=a.circle AND c.archived_at IS NULL
                 WHERE a.user_id=g.user_id AND a.agent_id=g.agent_id))
              FROM context.agents g WHERE g.last_seen IS NOT NULL ORDER BY g.last_seen DESC,g.agent_id"
-        ).fetch_all(&mut **tx).await.map_err(AppError::from_sqlx)?;
+        ).fetch_all(&mut **tx).await.map_err(from_sqlx)?;
     Ok(rows.into_iter().map(|row| row.0).collect())
 }
 
-pub async fn new_agents_limited(pools: &DbPools, ctx: &TxContext) -> Result<bool, AppError> {
+pub async fn new_agents_limited(pools: &DbPools, caller: &Caller) -> Result<bool, AppError> {
     pools
-        .with_user_tx(ctx, |tx| {
+        .with_read_tx(caller, |tx| {
             Box::pin(async move {
                 sqlx::query_scalar("SELECT coalesce(context.new_agents_limited(),false)")
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)
+                    .map_err(from_sqlx)
             })
         })
         .await
@@ -160,17 +160,17 @@ pub async fn new_agents_limited(pools: &DbPools, ctx: &TxContext) -> Result<bool
 
 pub async fn limit_new_agents(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     limited: bool,
 ) -> Result<(), AppError> {
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let saved: bool = sqlx::query_scalar("SELECT context.limit_new_agents($1)")
                     .bind(limited)
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(from_sqlx)?;
                 if !saved {
                     return Err(AppError::Conflict("The setting was not saved.".into()));
                 }
@@ -182,14 +182,14 @@ pub async fn limit_new_agents(
 
 pub async fn records(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     id: AgentId,
     page: AgentRecordsFilter,
 ) -> Result<AgentRecordsPage, AppError> {
-    pools.with_user_tx(ctx, move |tx| Box::pin(async move {
+    pools.with_read_tx(caller, move |tx| Box::pin(async move {
         // Check all records at once.
         sqlx::query("SELECT set_config('myctx.keyword_search','on',true)")
-            .execute(&mut **tx).await.map_err(AppError::from_sqlx)?;
+            .execute(&mut **tx).await.map_err(from_sqlx)?;
         let row: Option<Json<AgentRecordsPage>> = sqlx::query_scalar(
             "SELECT jsonb_build_object(
               'revision',g.access_revision,
@@ -204,7 +204,7 @@ pub async fn records(
                 ORDER BY i.title,i.id OFFSET $4 LIMIT 51))
              FROM context.agents g WHERE g.agent_id=$1 AND g.last_seen IS NOT NULL"
         ).bind(id.as_str()).bind(page.edit).bind(page.q.trim()).bind(i64::from(page.offset))
-        .fetch_optional(&mut **tx).await.map_err(AppError::from_sqlx)?;
+        .fetch_optional(&mut **tx).await.map_err(from_sqlx)?;
         row.map(|r| r.0)
             .ok_or_else(|| AppError::BadRequest("Unknown agent.".into()))
     })).await

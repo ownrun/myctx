@@ -1,7 +1,7 @@
 use jiff::Timestamp;
+use myctx_caller::AppError;
 use myctx_core::db::DbPools;
-use myctx_core::error::AppError;
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{AuditAction, SessionUuid, UserId};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
@@ -146,7 +146,7 @@ async fn list(
     .bind(actions)
     .fetch_all(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     rows.into_iter()
         .map(|row| {

@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 
-use myctx_core::db::TxContext;
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AuthUser;
+use myctx_caller::{AppError, AuthUser, Caller, ErrorCode};
 use myctx_store::documents::save::{
     DocumentFields, RecordPatch, SavedDocument, UpdateDocumentParams, UpsertDocumentParams,
     update_document, upsert_document,
@@ -13,7 +11,7 @@ use myctx_types::{
 };
 use rmcp::model::CallToolResult;
 
-use super::{RELOAD, ToolDeps, console_url, json_success, require_scopes, rw_ctx};
+use super::{RELOAD, ToolDeps, console_url, json_success, require_scopes};
 use crate::schema::save::{
     ClearableField, MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS, SaveRecordCircleLink,
     SaveRecordInput, SaveRecordOutput, normalize_search_aliases,
@@ -27,7 +25,7 @@ pub async fn save_record(
     mut input: SaveRecordInput,
 ) -> Result<CallToolResult, AppError> {
     // A file needs the right to write files. Only the database knows what the ID is.
-    if input.id.is_none() || !auth.scopes.has(AuthScope::VaultWrite) {
+    if input.id.is_none() || !auth.caller.scopes().has(AuthScope::VaultWrite) {
         require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     }
     let reason = AuditReason::try_new(&input.reason)?.into_inner();
@@ -54,13 +52,13 @@ pub async fn save_record(
             .transpose()?,
     };
 
-    let ctx = rw_ctx(deps, auth, reason);
+    let caller = auth.caller.with_reason(reason);
 
     if let Some(id) = parse_opt_uuid(input.id.as_deref(), "id")? {
-        return update_existing_document(deps, &ctx, id, input, title, fields).await;
+        return update_existing_document(deps, &caller, id, input, title, fields).await;
     }
 
-    create_or_upsert_document(deps, auth, &ctx, input, title, fields).await
+    create_or_upsert_document(deps, auth, &caller, input, title, fields).await
 }
 
 fn saved_document(deps: &ToolDeps, saved: SavedDocument) -> Result<CallToolResult, AppError> {
@@ -99,7 +97,7 @@ fn saved_document(deps: &ToolDeps, saved: SavedDocument) -> Result<CallToolResul
 
 async fn update_existing_document(
     deps: &ToolDeps,
-    ctx: &TxContext,
+    caller: &Caller,
     id: RecordUuid,
     input: SaveRecordInput,
     title: Option<String>,
@@ -171,7 +169,7 @@ async fn update_existing_document(
 
     let saved = update_document(
         &deps.pools,
-        ctx,
+        caller,
         UpdateDocumentParams {
             document_id: id,
             expected_revision,
@@ -253,7 +251,7 @@ fn parse_create_co_owners(
 async fn create_or_upsert_document(
     deps: &ToolDeps,
     auth: &AuthUser,
-    ctx: &TxContext,
+    caller: &Caller,
     input: SaveRecordInput,
     title: Option<String>,
     fields: DocumentFields,
@@ -319,7 +317,7 @@ async fn create_or_upsert_document(
 
     let saved = upsert_document(
         &deps.pools,
-        ctx,
+        caller,
         UpsertDocumentParams {
             space,
             title,

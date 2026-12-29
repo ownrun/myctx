@@ -6,7 +6,7 @@ use axum::extract::{DefaultBodyLimit, Query};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{AppError, ErrorCode};
 use myctx_types::{BlobError, RecordUuid};
 use myctx_wire::auth::ConsoleFlashError;
 use myctx_wire::{ApiErrorBody, ApiErrorEnvelope};

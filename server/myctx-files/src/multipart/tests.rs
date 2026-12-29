@@ -1,10 +1,10 @@
 use anyhow::{Context as _, Result};
+use myctx_caller::{AppError, Caller, ErrorCode};
 use myctx_config::{
     DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode, FilesConfig,
     GenerationConfig, RecipientPolicy, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
 };
-use myctx_core::error::{AppError, ErrorCode};
 use myctx_keyfiles::AgeRecipient;
 use myctx_types::{
     EffectiveScopes, RecordLevel, RecordUuid, S3Bucket, S3Prefix, S3Region, StoreId, UserId,
@@ -163,17 +163,19 @@ async fn in_process_lock_prevents_concurrent_same_upload_and_releases_cleanly() 
 }
 
 #[tokio::test]
+#[expect(clippy::disallowed_methods, reason = "a caller of the test")]
 async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Result<()> {
     let fixture = crate::test_support::local_files()?;
     let svc = &fixture.state.transfers;
     assert!(!svc.is_s3_default_store());
 
     let caller = MultipartCaller {
-        user_id: UserId::from_non_nil(Uuid::now_v7())?,
+        caller: Caller::new(
+            UserId::from_non_nil(Uuid::now_v7())?,
+            EffectiveScopes::console_full(),
+            "console-ui",
+        ),
         username: Username::parse("alice")?,
-        actor: "console-ui".to_string(),
-        scopes: EffectiveScopes::console_full(),
-        client: None,
         capability_token_hash: None,
     };
     let err = svc

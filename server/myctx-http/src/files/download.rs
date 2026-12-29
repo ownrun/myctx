@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use myctx_blobs::BlobStore;
-use myctx_core::error::AppError;
+use myctx_caller::AppError;
 use myctx_files::download::StoredFile;
 use myctx_files::{FileTransfers, TransferSlot};
 use myctx_types::BlobRef;

@@ -1,4 +1,4 @@
-use myctx_core::error::AppError;
+use myctx_caller::AppError;
 pub use myctx_types::mime::{
     INLINE_PREVIEW_MIMES, SniffedMime, default_extension_for_mime, is_inline_preview_allowed,
     sniff_mime,

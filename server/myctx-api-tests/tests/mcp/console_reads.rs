@@ -1560,8 +1560,8 @@ async fn verify_preview_disabled_sources_and_triage_check(
         pools: myctx_core::db::DbPools::from_pools(
             console_pool.clone(),
             console_pool.clone(),
-            env.pools.default_statement_timeout(),
-            env.pools.file_statement_timeout(),
+            env.config.server.db_statement_timeout,
+            env.config.server.db_file_statement_timeout,
         ),
         oauth: env.oauth.clone(),
         files,

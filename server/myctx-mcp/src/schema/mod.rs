@@ -13,7 +13,7 @@ pub mod uploads;
 use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{AppError, ErrorCode};
 use myctx_types::{MAX_BULK_ARCHIVE_IDS, RecordUuid, Username};
 
 // ============================================================================

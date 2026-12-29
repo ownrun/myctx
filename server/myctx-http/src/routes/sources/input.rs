@@ -1,5 +1,5 @@
+use myctx_caller::AppError;
 use myctx_config::Config;
-use myctx_core::error::AppError;
 use myctx_sources::ImapMessageFetchRef;
 use myctx_sources::crypto::{ImapCredentials, PaperlessCredentials};
 use myctx_sources::imap::ImapSearchRequest;

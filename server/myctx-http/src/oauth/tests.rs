@@ -12,10 +12,9 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use jsonwebtoken::jwk::{Jwk, JwkSet, KeyOperations, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use myctx_caller::{AppError, AuthUser, ErrorCode};
 use myctx_config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::{DbPools, DbUser};
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AuthUser;
 use myctx_oauth::ConsoleSessionError;
 use myctx_oauth::audit::AuthAuditAction;
 use myctx_oauth::broker::{self, TestInvite};
@@ -414,12 +413,11 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
             "/mcp",
             get(|Extension(u): Extension<AuthUser>| async move {
                 format!(
-                    "{}|{}|{}|{}|{}",
+                    "{}|{}|{}|{}",
                     u.db_role,
-                    u.client_id,
-                    u.actor,
-                    u.scopes.to_guc_value(),
-                    u.credential_id.as_deref().unwrap_or("-")
+                    u.caller.actor(),
+                    u.caller.scopes().to_guc_value(),
+                    u.caller.credential_id().unwrap_or("-")
                 )
             }),
         )
@@ -459,7 +457,7 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
     let body_ed = String::from_utf8(to_bytes(resp_ed.into_body(), 1024).await?.to_vec())?;
     assert_eq!(
         body_ed,
-        "alice|https://pi.dev/oauth/client.json|cimd-pi.dev|context:read,context:write|jwt-1"
+        "alice|cimd-pi.dev|context:read,context:write|jwt-1"
     );
 
     // 1b. Leading or trailing whitespace in sub is rejected (never trimmed onto an existing user).
@@ -876,7 +874,7 @@ required_scopes = ["context:read"]
         .route(
             "/mcp",
             get(|Extension(u): Extension<AuthUser>| async move {
-                format!("{}:{}", u.user_id, u.db_role)
+                format!("{}:{}", u.caller.user_id(), u.db_role)
             }),
         )
         .layer(middleware::from_fn_with_state(
@@ -1089,7 +1087,9 @@ default_scopes = ["context:read", "context:write", "vault:read", "vault:write", 
     let protected = Router::new()
         .route(
             "/mcp",
-            get(|Extension(u): Extension<AuthUser>| async move { u.scopes.to_guc_value() }),
+            get(
+                |Extension(u): Extension<AuthUser>| async move { u.caller.scopes().to_guc_value() },
+            ),
         )
         .layer(middleware::from_fn_with_state(
             state.clone(),

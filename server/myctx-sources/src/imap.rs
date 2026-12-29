@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use futures_util::TryStreamExt;
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_core::error::AppError;
+use myctx_caller::AppError;
 use myctx_email::parse_rfc5322_header_preview;
 use myctx_outbound::resolve_public_host;
 use myctx_types::{BoxFuture, ImapFolder, ImapUid, ImapUidValidity};

@@ -1,10 +1,10 @@
 //! Share or change several records at once, all or none.
 use std::collections::HashMap;
 
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{AppError, Caller, ErrorCode};
+use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
-use myctx_core::{RowEntityUuid, RowValidated, to_raw_uuids};
+use myctx_core::{RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     AuthScope, CircleName, RecordKind, RecordUuid, ShareWith, SpaceName, UnshareWith, Username,
 };
@@ -34,7 +34,7 @@ pub(crate) async fn check_assistant(
     .bind(sharing)
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     if row.get("allowed") {
         return Ok(());
     }
@@ -81,7 +81,7 @@ pub(crate) async fn with_attached<R: From<i32>>(
     .bind(to_raw_uuids(&ids))
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .iter()
     .map(|row| row.entity_uuid("id"))
     .collect::<Result<Vec<RecordUuid>, _>>()?;
@@ -134,7 +134,7 @@ pub(crate) async fn files_to_share(
     .bind(circle.map(CircleName::as_str))
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|row| {
         Ok(FileToShare {
@@ -168,10 +168,10 @@ pub struct AttachedRecord {
 /// The files on a document that the caller owns, as [`with_attached`] accepts them.
 pub async fn own_attached(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     document: RecordUuid,
 ) -> Result<Vec<AttachedRecord>, AppError> {
-    own_attached_in_tx(&mut pools.begin_user_tx(ctx).await?, document).await
+    own_attached_in_tx(&mut pools.begin_read_tx(caller).await?, document).await
 }
 
 pub(crate) async fn own_attached_in_tx(
@@ -197,7 +197,7 @@ pub(crate) async fn own_attached_in_tx(
     .bind(document.as_uuid())
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|row| {
         Ok(AttachedRecord {
@@ -219,12 +219,12 @@ pub(crate) async fn own_attached_in_tx(
 /// files.
 pub async fn list_files_to_share(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     document: RecordUuid,
     member: Option<&Username>,
     circle: Option<&CircleName>,
 ) -> Result<Vec<FileToShare>, AppError> {
-    let tx = &mut pools.begin_user_tx(ctx).await?;
+    let tx = &mut pools.begin_read_tx(caller).await?;
     check_access_once(tx).await?;
     let mut files = files_to_share(tx, document, member, circle).await?;
     files.retain(|found| found.can_share);
@@ -247,12 +247,12 @@ pub(crate) async fn files_by_share(
 /// The records of [`shared_with`] for one person, or `None` for the caller.
 pub async fn shared_with_person(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     person: Option<&Username>,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<DocumentListRow>, AppError> {
-    let tx = &mut pools.begin_user_tx(ctx).await?;
+    let tx = &mut pools.begin_read_tx(caller).await?;
     let Some(person) = person else {
         return shared_with_in_tx(tx, None, limit, offset).await;
     };
@@ -263,7 +263,7 @@ pub async fn shared_with_person(
     .bind(person.as_str())
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     if !exists {
         return Err(AppError::tool(
             ErrorCode::NotFound,
@@ -278,12 +278,12 @@ pub async fn shared_with_person(
 /// files are on each. Without a name, the records that others share with the caller from spaces that are not theirs.
 pub async fn shared_with(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     with: Option<&SpaceName>,
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<DocumentListRow>, HashMap<RecordUuid, i64>), AppError> {
-    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut tx = pools.begin_read_tx(caller).await?;
     let rows = shared_with_in_tx(&mut tx, with, limit, offset).await?;
     let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
     let files = load_file_counts(&mut tx, &ids).await?;
@@ -324,7 +324,7 @@ pub async fn shared_with_in_tx(
     .bind(offset)
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|row| map_document_list_row(row, false))
     .collect()
@@ -339,13 +339,13 @@ fn in_lock_order(mut ids: Vec<RecordUuid>) -> Vec<RecordUuid> {
 /// Share records with one person or circle. What they have already keeps its role, and is the answer.
 pub async fn share_records(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     ids: Vec<RecordUuid>,
     with: ShareWith,
     confirm_share_sensitive: bool,
 ) -> Result<Vec<RecordUuid>, AppError> {
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move { share(tx, ids, &with, confirm_share_sensitive).await })
         })
         .await
@@ -397,12 +397,12 @@ pub(crate) async fn share(
 /// Take records away from one person or circle. The answer is those that they do not have directly.
 pub async fn unshare_records(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     ids: Vec<RecordUuid>,
     with: UnshareWith,
 ) -> Result<Vec<RecordUuid>, AppError> {
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move { unshare(tx, ids, &with).await })
         })
         .await

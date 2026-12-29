@@ -6,8 +6,8 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{any, get, post};
+use myctx_caller::AppError;
 use myctx_config::Config;
-use myctx_core::error::AppError;
 use myctx_oauth::audit::{AuthAuditRow, list_user_auth_audit_log};
 use myctx_oauth::db::{
     OidcIdentityRecord, WebSessionRecord, list_user_identities, list_user_web_sessions,
@@ -141,13 +141,7 @@ async fn load_activity(
         .into_iter()
         .filter_map(|id| AgentId::try_new(id).ok())
         .collect();
-    let names = activity_names(
-        &state.pools,
-        &state.read_tx(session.user_id),
-        &records,
-        &agents,
-    )
-    .await?;
+    let names = activity_names(&state.pools, &session.caller(), &records, &agents).await?;
     entries
         .iter_mut()
         .filter_map(|entry| entry.details.as_object_mut())

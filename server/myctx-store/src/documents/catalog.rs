@@ -2,11 +2,11 @@
 use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
+use myctx_caller::{AppError, Caller};
 use myctx_config::Config;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
+use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 pub use myctx_types::{ListingMode, OriginFilter};
 use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SourcePrefix, SpaceName};
 use sqlx::Row;
@@ -80,12 +80,12 @@ pub struct ListingParams {
 
 pub async fn overview(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     space_filter: Option<String>,
     prefix_filter: Option<RecordPrefix>,
     tags_filter: Vec<String>,
 ) -> Result<DocumentOverview, AppError> {
-    let tx = &mut pools.begin_user_tx(ctx).await?;
+    let tx = &mut pools.begin_read_tx(caller).await?;
     check_access_once(tx).await?;
     let who = load_whoami(tx).await?;
     let allowed_spaces = who.allowed_spaces;
@@ -109,7 +109,7 @@ pub async fn overview(
     )
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let total_documents: i64 = counts_row.get("total_documents");
     let email_count: i64 = counts_row.get("email_count");
@@ -143,7 +143,7 @@ pub async fn overview(
     )
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let mut space_stats: HashMap<SpaceName, (i64, i64, Option<Timestamp>)> =
         HashMap::with_capacity(space_rows.len());
@@ -214,7 +214,7 @@ pub async fn overview(
     .bind(prefix_filter.as_ref().map(RecordPrefix::as_str))
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let tags: Vec<TagSummary> = tag_rows
         .into_iter()
@@ -241,7 +241,7 @@ pub async fn overview(
     .bind(prefix_filter.as_ref().map(RecordPrefix::as_str))
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let prefixes = match space_filter.as_deref() {
         Some(space) => load_prefixes_in_tx(tx, Some(space)).await?,
@@ -267,10 +267,10 @@ pub async fn overview(
 /// The prefixes in use, of one space or of all.
 pub async fn load_prefixes(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     space: Option<&str>,
 ) -> Result<Vec<PrefixSummary>, AppError> {
-    load_prefixes_in_tx(&mut pools.begin_user_tx(ctx).await?, space).await
+    load_prefixes_in_tx(&mut pools.begin_read_tx(caller).await?, space).await
 }
 
 pub(crate) async fn load_prefixes_in_tx(
@@ -290,7 +290,7 @@ pub(crate) async fn load_prefixes_in_tx(
     .bind(space)
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|r| {
         Ok(PrefixSummary {
@@ -394,7 +394,7 @@ async fn load_related_tags(
         .bind(params.prefix.as_ref().map(RecordPrefix::as_str))
         .fetch_all(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
     Ok(rows
         .into_iter()
@@ -462,7 +462,7 @@ async fn page(
 
 pub async fn list(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     config: &Config,
     params: ListingParams,
 ) -> Result<DocumentPage, AppError> {
@@ -480,7 +480,7 @@ pub async fn list(
         let sort = params.sort.unwrap_or(SortOrder::Relevance);
         let rows = super::query_search_documents(
             pools,
-            ctx,
+            caller,
             config,
             SearchDocumentsQuery {
                 query: Some(query),
@@ -518,13 +518,13 @@ pub async fn list(
             });
         }
         return pools
-            .with_user_tx(ctx, move |tx| {
+            .with_read_tx(caller, move |tx| {
                 Box::pin(page(tx, ListingMode::Search, sort, rows, limit, related))
             })
             .await;
     }
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_read_tx(caller, move |tx| {
             Box::pin(async move {
                 let space = params.space.as_deref();
                 let tags = tags.as_deref();
@@ -641,7 +641,7 @@ pub async fn load_catalog(
     .bind(i64::from(limit) + 1)
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let has_more = rows.len() > limit as usize;
     let catalog = rows
         .into_iter()
@@ -686,7 +686,7 @@ pub async fn load_recent_documents(
     .bind(i64::from(limit))
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|r| {
         Ok(RecentDocumentRow {
@@ -728,7 +728,7 @@ pub async fn load_expiring_soon(
     .bind(space)
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let has_more = rows.len() > 10;
     let expiring = rows
         .into_iter()

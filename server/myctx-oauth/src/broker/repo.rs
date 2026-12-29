@@ -2,12 +2,12 @@ use anyhow::{Context, Result};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 #[cfg(any(test, feature = "test-util"))]
-use myctx_config::DbRole;
-use myctx_core::RowTimestamp;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
+use myctx_caller::ErrorCode;
+use myctx_caller::{AppError, Caller};
 #[cfg(any(test, feature = "test-util"))]
-use myctx_core::error::ErrorCode;
+use myctx_config::DbRole;
+use myctx_core::db::DbPools;
+use myctx_core::{RowTimestamp, from_sqlx};
 #[cfg(any(test, feature = "test-util"))]
 use myctx_types::{DisplayName, OidcSubject, StoredOidcIssuer};
 use myctx_types::{EffectiveScopes, SessionUuid, TokenHash, UserId};
@@ -354,14 +354,12 @@ impl AuthRepoBackend for PgAuthRepo {
     }
 
     async fn revoke_all_user_sessions(&self, session: &WebSessionUser) -> Result<(u64, Timestamp)> {
-        let ctx = TxContext::read_write(
-            session.user_id,
-            EffectiveScopes::console_full(),
-            "console-ui".to_string(),
-            Some("user requested logout-all".to_string()),
-            self.pools.default_statement_timeout(),
-        )
-        .with_credential_id(Some(session.session_id.to_string()));
+        #[expect(clippy::disallowed_methods, reason = "a fixed name")]
+        let caller = session
+            .caller()
+            .with_actor("console-ui")
+            .with_credential_id(Some(session.session_id.to_string()))
+            .with_reason("user requested logout-all");
 
         let active_before = db::list_user_web_sessions(&self.pools, session.user_id)
             .await
@@ -370,13 +368,13 @@ impl AuthRepoBackend for PgAuthRepo {
 
         let cutoff: Timestamp = self
             .pools
-            .with_user_tx(&ctx, |tx| {
+            .with_write_tx(&caller, |tx| {
                 Box::pin(async move {
                     let ts: jiff_sqlx::Timestamp =
                         sqlx::query_scalar("SELECT context.revoke_my_sessions()")
                             .fetch_one(&mut **tx)
                             .await
-                            .map_err(AppError::from_sqlx)?;
+                            .map_err(from_sqlx)?;
                     Ok(ts.to_jiff())
                 })
             })
@@ -481,23 +479,18 @@ impl AuthRepo {
             #[cfg(any(test, feature = "test-util"))]
             Self::Memory(_) => return Ok(scopes),
         };
-        let tx = TxContext::read_write(
-            uid,
-            scopes,
-            "mcp".into(),
-            None,
-            pg.pools.default_statement_timeout(),
-        );
+        #[expect(clippy::disallowed_methods, reason = "sign-in of an assistant")]
+        let caller = Caller::new(uid, scopes, "mcp");
         let (id, effective): (String, Vec<String>) = pg
             .pools
-            .with_user_tx(&tx, move |tx| {
+            .with_write_tx(&caller, move |tx| {
                 Box::pin(async move {
                     sqlx::query_as("SELECT id,effective FROM context.observe_agent($1,$2)")
                         .bind(sqlx::types::Json(client))
                         .bind(expiry.as_second())
                         .fetch_one(&mut **tx)
                         .await
-                        .map_err(AppError::from_sqlx)
+                        .map_err(from_sqlx)
                 })
             })
             .await?;

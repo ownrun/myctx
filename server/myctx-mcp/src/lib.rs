@@ -10,10 +10,9 @@ use std::sync::Arc;
 use anyhow::Result;
 use http::request::Parts;
 use myctx_blobs::BlobStore;
+use myctx_caller::{AppError, AuthUser, ErrorCode};
 use myctx_config::Config;
 use myctx_core::db::DbPools;
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AuthUser;
 use myctx_sources::SourcesHandle;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::Extension;
@@ -66,11 +65,11 @@ pub(crate) fn mcp_error_payload(err: &AppError) -> McpErrorEnvelope {
     }
 }
 
-trait AppErrorMcpExt {
+trait ServiceErrorMcpExt {
     fn to_mcp_call_result(&self) -> CallToolResult;
 }
 
-impl AppErrorMcpExt for AppError {
+impl ServiceErrorMcpExt for AppError {
     fn to_mcp_call_result(&self) -> CallToolResult {
         self.log_hidden_cause();
         let mut envelope = mcp_error_payload(self);
@@ -628,12 +627,12 @@ impl ServerHandler for MyctxMcpServer {
         let response = self.negotiate_initialize(&request)?;
         if let Some(parts) = context.extensions.get::<Parts>()
             && let Ok(auth) = Self::extract_auth(parts)
-            && (auth.secret_client.is_some() || auth.scopes.agent_id().is_some())
+            && (auth.caller.secret_client().is_some() || auth.caller.scopes().agent_id().is_some())
         {
-            let tx = tools::rw_ctx(&self.deps, auth, "MCP client display name".into());
+            let caller = auth.caller.with_reason("MCP client display name");
             if myctx_store::approvals::remember_client_name(
                 &self.deps.pools,
-                &tx,
+                &caller,
                 &request.client_info.name,
             )
             .await

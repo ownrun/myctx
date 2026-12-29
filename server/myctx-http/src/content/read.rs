@@ -4,7 +4,7 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
-use myctx_core::error::AppError;
+use myctx_caller::AppError;
 use myctx_oauth::WebSessionUser;
 use myctx_store::documents::catalog::ListingParams;
 use myctx_store::documents::{DocumentListRow, catalog, history, open_document_version, relations};
@@ -64,11 +64,11 @@ async fn get_api_content_overview(
     let prefix_filter = query.prefix;
     let tags_filter = parse_tags_filter(query.tags.as_deref(), None).map_err(bad_request)?;
 
-    let tx_ctx = state.read_tx(session.user_id);
+    let caller = session.caller();
 
     let overview = catalog::overview(
         &state.pools,
-        &tx_ctx,
+        &caller,
         space_filter,
         prefix_filter,
         tags_filter,
@@ -85,7 +85,7 @@ async fn get_prefixes(
     let space = parse_query(query)?.space;
     let prefixes = catalog::load_prefixes(
         &state.pools,
-        &state.read_tx(session.user_id),
+        &session.caller(),
         space.as_ref().map(SpaceName::as_str),
     )
     .await?;
@@ -166,10 +166,10 @@ async fn list_records(
     session: &WebSessionUser,
     params: ListingParams,
 ) -> ApiResult {
-    let tx_ctx = state.read_tx(session.user_id);
+    let caller = session.caller();
 
     let next_offset = params.offset.saturating_add(params.limit);
-    let page = catalog::list(&state.pools, &tx_ctx, &state.config, params).await?;
+    let page = catalog::list(&state.pools, &caller, &state.config, params).await?;
     let documents = page
         .rows
         .into_iter()
@@ -215,8 +215,8 @@ async fn get_api_content_files(
         limit,
     )
     .map_err(bad_request)?;
-    let tx_ctx = state.read_tx(session.user_id);
-    let page = browse_files(&state.pools, &tx_ctx, search).await?;
+    let caller = session.caller();
+    let page = browse_files(&state.pools, &caller, search).await?;
     let next_cursor = page.next_cursor;
     let files = page
         .files
@@ -250,9 +250,9 @@ async fn get_api_content_document_versions(
     Session(session): Session,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
-    let tx_ctx = state.read_tx(session.user_id);
+    let caller = session.caller();
 
-    let res = history::list(&state.pools, &tx_ctx, document_id).await;
+    let res = history::list(&state.pools, &caller, document_id).await;
     match res {
         Ok(Some(history)) => Ok(api_json(StatusCode::OK, &history_view(history))),
         Ok(None) | Err(AppError::Tool { .. }) => Err(ApiErr::from(api_error(
@@ -273,10 +273,12 @@ async fn get_api_content_document_version(
     let version = parse_version(&raw_version)?;
     let query = parse_query(query)?;
     let params = parse_version_detail_params(&query);
-    let tx_ctx = state.write_tx(session.user_id, "Opened version in web console".to_string());
+    let caller = session
+        .caller()
+        .with_reason("Opened version in web console");
     let res = open_document_version(
         &state.pools,
-        &tx_ctx,
+        &caller,
         document_id,
         version,
         params.body_offset,
@@ -328,8 +330,8 @@ async fn get_api_content_document_relations(
     Session(session): Session,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
-    let tx_ctx = state.read_tx(session.user_id);
-    let res = relations::load(&state.pools, &tx_ctx, document_id).await;
+    let caller = session.caller();
+    let res = relations::load(&state.pools, &caller, document_id).await;
     match res {
         Ok(Some(relations)) => Ok(api_json(StatusCode::OK, &relations_view(relations))),
         Ok(None) | Err(AppError::Tool { .. }) => Err(ApiErr::from(api_error(
@@ -347,11 +349,10 @@ async fn get_record_reads(
     Session(session): Session,
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
-    let reads: Vec<RecordReadView> =
-        approvals::record_reads(&state.pools, &state.read_tx(session.user_id), id)
-            .await?
-            .into_iter()
-            .map(read_view)
-            .collect();
+    let reads: Vec<RecordReadView> = approvals::record_reads(&state.pools, &session.caller(), id)
+        .await?
+        .into_iter()
+        .map(read_view)
+        .collect();
     Ok(no_cache_json(&reads))
 }

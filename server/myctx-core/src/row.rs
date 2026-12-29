@@ -1,10 +1,11 @@
 //! Validated text and enum decoding helpers for PostgreSQL rows and queries.
 use std::str::FromStr;
 
+use myctx_caller::AppError;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
-use crate::error::AppError;
+use crate::error::from_sqlx;
 
 /// Read `text` and `text[]` columns from PostgreSQL rows into validated domain newtypes or enums.
 pub trait RowValidated {
@@ -30,7 +31,7 @@ impl RowValidated for PgRow {
         T: FromStr,
         T::Err: std::error::Error + Send + Sync + 'static,
     {
-        let raw: &str = self.try_get(column)?;
+        let raw: &str = self.try_get(column).map_err(from_sqlx)?;
         raw.parse::<T>()
             .map_err(|err| AppError::Internal(err.into()))
     }
@@ -40,7 +41,7 @@ impl RowValidated for PgRow {
         T: FromStr,
         T::Err: std::error::Error + Send + Sync + 'static,
     {
-        let raw: Option<&str> = self.try_get(column)?;
+        let raw: Option<&str> = self.try_get(column).map_err(from_sqlx)?;
         raw.map(|value| {
             value
                 .parse::<T>()
@@ -54,7 +55,7 @@ impl RowValidated for PgRow {
         T: FromStr,
         T::Err: std::error::Error + Send + Sync + 'static,
     {
-        let raw: Vec<String> = self.try_get(column)?;
+        let raw: Vec<String> = self.try_get(column).map_err(from_sqlx)?;
         collect_validated(raw)
     }
 }

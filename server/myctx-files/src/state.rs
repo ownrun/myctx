@@ -2,9 +2,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_blobs::{BlobStore, StoreRegistry};
+use myctx_caller::AppError;
 use myctx_config::Config;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
+use myctx_core::db::DbPools;
+use myctx_core::from_sqlx;
 use myctx_types::{BlobPutResult, TokenHash};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -28,18 +29,6 @@ pub struct FilesState {
 impl FilesState {
     pub fn links(&self) -> FileLinks<'_> {
         FileLinks::new(&self.pools, &self.config.files)
-    }
-
-    pub async fn preflight_upload_link(&self, cap: &UploadCap) -> Result<TxContext, AppError> {
-        let mut ctx = TxContext::read_only(
-            cap.user_id,
-            cap.scopes.clone(),
-            cap.actor.clone(),
-            self.pools.default_statement_timeout(),
-        );
-        ctx.secret_client.clone_from(&cap.client);
-        cap.place.preflight(&self.pools, &ctx).await?;
-        Ok(ctx)
     }
 
     pub fn new(config: Arc<Config>, pools: DbPools, blobs: Arc<dyn BlobStore>) -> Self {
@@ -131,7 +120,8 @@ impl FilesState {
         let attempt: Option<Uuid> = sqlx::query_scalar("SELECT mcp.claim_upload($1)")
             .bind(TokenHash::of(token).to_bytes())
             .fetch_one(self.pools.main_pool())
-            .await?;
+            .await
+            .map_err(from_sqlx)?;
         Ok(ReservedUpload {
             state: self,
             attempt: attempt.ok_or_else(|| {
@@ -164,11 +154,8 @@ impl FilesState {
         };
         let cap = reservation.cap();
         let caller = MultipartCaller {
-            user_id: cap.user_id,
+            caller: cap.caller.clone(),
             username: cap.db_role.clone(),
-            actor: cap.actor.clone(),
-            scopes: cap.scopes.clone(),
-            client: cap.client.clone(),
             capability_token_hash: Some(TokenHash::of(token)),
         };
         let reason = cap.reason_or("Multipart capability upload");
@@ -264,7 +251,7 @@ impl ReservedUpload<'_> {
         is_chargeable: impl FnOnce(&E) -> bool,
     ) -> Result<T, E>
     where
-        E: From<sqlx::Error>,
+        E: From<AppError>,
     {
         tokio::pin!(action);
         let pool = self.state.pools.main_pool();
@@ -279,7 +266,8 @@ impl ReservedUpload<'_> {
                 let renewed: Option<bool> = sqlx::query_scalar("SELECT mcp.renew_upload($1)")
                     .bind(self.attempt)
                     .fetch_one(pool)
-                    .await?;
+                    .await
+                    .map_err(from_sqlx)?;
                 if renewed != Some(true) {
                     return Ok::<(), E>(());
                 }
@@ -327,17 +315,9 @@ impl ReservedUpload<'_> {
     ) -> Result<UploadedFileResult, AppError> {
         let state = self.state;
         let cap = &self.cap;
-        let mut write_ctx = TxContext::read_write(
-            cap.user_id,
-            cap.scopes.clone(),
-            cap.actor.clone(),
-            Some(cap.reason_or(default_reason)),
-            state.pools.file_statement_timeout(),
-        );
-        write_ctx.secret_client.clone_from(&cap.client);
         let result = crate::upload::commit_upload(
             &state.pools,
-            &write_ctx,
+            &cap.caller.with_reason(cap.reason_or(default_reason)),
             CommitUploadParams {
                 place: cap.place.clone(),
                 filename,
@@ -365,7 +345,7 @@ impl ReservedUpload<'_> {
 
 #[cfg(test)]
 mod tests {
-    use myctx_core::error::{AppError, ErrorCode};
+    use myctx_caller::{AppError, ErrorCode};
     use myctx_types::UsernameError;
 
     use super::is_chargeable_upload_error;

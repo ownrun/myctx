@@ -1,16 +1,17 @@
 use std::io::Cursor;
 
 use jiff::Timestamp;
+use myctx_caller::{AppError, AuthUser, ErrorCode};
 use myctx_core::db::add_blob;
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
-use myctx_core::types::AuthUser;
 use myctx_types::{
     BlobPutResult, ExternalKey, IMPORTED_OCR_VERSION, PaperlessDocId, RecordPrefix, RecordUuid,
     SourceUuid, SpaceName, VersionUuid,
 };
 use sqlx::types::Uuid;
 
+use super::SourceSyncEngine;
 use super::feed::{classify_email_status, resolve_email_statuses, truncate_preview_body};
 use super::import::{
     CommonImportParams, ImportPreflight, OnDemandDocumentMeta, OnDemandDocumentUpsert,
@@ -20,7 +21,6 @@ use super::types::{
     ImportEmailStatus, ImportLink, ImportOptions, ImportPaperlessOutcome, ImportPaperlessRequest,
     PaperlessPreviewOutcome, SyncAuditContext,
 };
-use super::{SourceSyncEngine, SyncActor};
 use crate::crypto::PaperlessCredentials;
 use crate::paperless::prepare_paperless_document_for_import;
 use crate::store::{
@@ -190,7 +190,7 @@ impl SourceSyncEngine {
                     )
                     .await?;
                 self.clear_dismissed_triage_keys(
-                    &self.write_ctx(auth),
+                    &auth.caller,
                     source.id,
                     std::slice::from_ref(&prepared.external_key),
                     "failed auto-clearing dismissed triage row on existing Paperless import",
@@ -250,9 +250,9 @@ impl SourceSyncEngine {
                 };
 
                 let outcome = self
-                    .run_write_tx(
-                        SyncActor::User(auth),
-                        common.reason.into_inner(),
+                    .pools
+                    .with_write_tx(
+                        &auth.caller.with_reason(common.reason.into_inner()),
                         move |tx| Box::pin(insert_on_demand_paperless_in_tx(tx, payload)),
                     )
                     .await?;
@@ -262,7 +262,7 @@ impl SourceSyncEngine {
                     ImportEmailStatus::Created | ImportEmailStatus::Existing
                 ) {
                     self.clear_dismissed_triage_keys(
-                        &self.write_ctx(auth),
+                        &auth.caller,
                         source.id,
                         std::slice::from_ref(&outcome.external_key),
                         "failed auto-clearing dismissed triage row after Paperless import",
@@ -273,7 +273,7 @@ impl SourceSyncEngine {
                 if outcome.outcome == ImportEmailStatus::Created {
                     self.wake_after_import(!outcome.file_ids.is_empty());
                     self.record_audit(
-                        &self.write_ctx(auth),
+                        &auth.caller,
                         auth.db_role.as_str(),
                         source.id,
                         SourceAuditAction::EmailImported,
@@ -393,7 +393,7 @@ async fn insert_on_demand_paperless_in_tx(
         .bind(version.as_uuid())
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
         // Page text belongs to stored contents, and a reference has none.
         if checksum.is_some() && !payload.ocr.is_empty() {
             sqlx::query(
@@ -406,7 +406,7 @@ async fn insert_on_demand_paperless_in_tx(
             .bind(payload.ocr)
             .execute(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
         }
         file_ids.push(RecordUuid::try_from(file).map_err(|err| AppError::Internal(err.into()))?);
         pdf_saved = payload.pdf.is_some();

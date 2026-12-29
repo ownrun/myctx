@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AuthUser;
+use myctx_caller::{AppError, AuthUser, ErrorCode};
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
 use myctx_store::MemberOrder;
@@ -21,7 +20,7 @@ use myctx_types::{
 };
 use rmcp::model::CallToolResult;
 
-use super::{ToolDeps, console_url, json_success, reject_if, require_scopes, ro_ctx, rw_ctx};
+use super::{ToolDeps, console_url, json_success, reject_if, require_scopes};
 use crate::schema::files::{FileContentsInfo, FileDetails, FileLinkInfo};
 use crate::schema::records::{
     DEFAULT_GET_BODY_CHARS, DocumentText, ExpiringDocumentSummary, GetRecordInput, GetRecordOutput,
@@ -62,8 +61,8 @@ pub async fn orient(
         "`expiring_days` must be between 1 and 365.",
     )?;
 
-    let effective_scopes = auth.scopes.to_strings();
-    let ctx = ro_ctx(deps, auth);
+    let effective_scopes = auth.caller.scopes().to_strings();
+    let caller = &auth.caller;
 
     let known_users = list_known_users(&deps.pools)
         .await?
@@ -73,7 +72,7 @@ pub async fn orient(
             name: user.display_name,
         })
         .collect();
-    let archived_circles = list_circles(&deps.pools, &ctx, true, false, MemberOrder::UsernameAsc)
+    let archived_circles = list_circles(&deps.pools, caller, true, false, MemberOrder::UsernameAsc)
         .await?
         .into_iter()
         .filter(|circle| circle.archived_at.is_some())
@@ -81,7 +80,7 @@ pub async fn orient(
         .collect();
     let found = orientation(
         &deps.pools,
-        &ctx,
+        caller,
         space.as_deref(),
         tag_limit,
         recent_limit,
@@ -199,8 +198,8 @@ pub async fn orient(
         sources_console_url: None,
     };
 
-    if auth.scopes.has(AuthScope::SourcesRead) && deps.sources.is_some() {
-        let records = list_user_sources(&deps.pools, &ro_ctx(deps, auth)).await?;
+    if auth.caller.scopes().has(AuthScope::SourcesRead) && deps.sources.is_some() {
+        let records = list_user_sources(&deps.pools, &auth.caller).await?;
         let source_ids: Vec<SourceUuid> = records.iter().map(|s| s.id).collect();
         let mut stats_by_source = if source_ids.is_empty() {
             HashMap::new()
@@ -322,7 +321,7 @@ pub async fn search_records(
     let include_overdue = input.include_overdue.unwrap_or(true);
     let include_archived = input.include_archived.unwrap_or(false);
     let expiring_within_days = input.expiring_within_days;
-    let ctx = ro_ctx(deps, auth);
+    let caller = &auth.caller;
     let expiring_only = query.is_none() && expiring_within_days.is_some();
     let shared_with = input
         .shared_with
@@ -347,7 +346,7 @@ pub async fn search_records(
         let person = (person != auth.db_role).then_some(person);
         shared_with_person(
             &deps.pools,
-            &ctx,
+            caller,
             person.as_ref(),
             i64::from(end - offset) + 1,
             i64::from(offset),
@@ -360,7 +359,7 @@ pub async fn search_records(
     {
         documents_domain::query_expiring_documents(
             &deps.pools,
-            &ctx,
+            caller,
             &ExpiringDocumentsQuery {
                 kind: input.kind,
                 days,
@@ -380,7 +379,7 @@ pub async fn search_records(
     } else {
         Box::pin(documents_domain::query_search_documents(
             &deps.pools,
-            &ctx,
+            caller,
             &deps.config,
             SearchDocumentsQuery {
                 // Files would fill a list of a whole space.
@@ -522,11 +521,11 @@ pub async fn get_record(
         ));
     }
 
-    let ctx = ro_ctx(deps, auth);
+    let caller = &auth.caller;
 
     let mut rec = documents_domain::get_document_detail(
         &deps.pools,
-        &ctx,
+        caller,
         GetDocumentParams {
             lookup,
             body_offset: body_offset_i32,
@@ -539,8 +538,8 @@ pub async fn get_record(
     .await?;
     if rec.text.is_none() {
         let id = RecordOrVersionUuid::from(rec.id);
-        let ctx = rw_ctx(deps, auth, "Read an approved record".to_string());
-        let approved = open_approved(&deps.pools, &ctx, id, requested_version).await?;
+        let caller = auth.caller.with_reason("Read an approved record");
+        let approved = open_approved(&deps.pools, &caller, id, requested_version).await?;
         if let Some(approved) = approved {
             let start = body_offset as usize;
             let page = start..start + max_body_chars as usize;
@@ -549,7 +548,7 @@ pub async fn get_record(
     }
 
     let versions = if input.include_versions.unwrap_or(false) {
-        history::list(&deps.pools, &ctx, rec.id)
+        history::list(&deps.pools, caller, rec.id)
             .await?
             .map(|history| Versions {
                 versions_has_more: history.has_more,

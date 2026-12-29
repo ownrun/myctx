@@ -1,5 +1,4 @@
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AuthUser;
+use myctx_caller::{AppError, AuthUser, ErrorCode};
 use myctx_store::files::{
     FileFilter, FileRow, FileSearch, RecordName, browse_files, load_file, open_approved_file,
 };
@@ -7,7 +6,7 @@ use myctx_types::{AuthScope, RecordKind, RecordOrVersionUuid, RecordPrefix, Spac
 use rmcp::model::{CallToolResult, ContentBlock};
 
 use super::downloads::{download, text_page};
-use super::{ToolDeps, console_url, json_success, reject_if, require_scopes, ro_ctx, rw_ctx};
+use super::{ToolDeps, console_url, json_success, reject_if, require_scopes};
 use crate::schema::files::{
     AttachedDocument, FileDetails, FileHit, GetFileInput, GetFileOutput, SearchFilesInput,
     SearchFilesOutput,
@@ -16,7 +15,7 @@ use crate::schema::{parse_opt_uuid, parse_uuid};
 
 /// A file can be found with either scope. PostgreSQL decides what the assistant sees of it.
 fn require_find_files(auth: &AuthUser) -> Result<(), AppError> {
-    if auth.scopes.has(AuthScope::VaultRead) {
+    if auth.caller.scopes().has(AuthScope::VaultRead) {
         return Ok(());
     }
     require_scopes(auth, &[AuthScope::ContextRead])
@@ -62,7 +61,7 @@ pub async fn search_files(
         input.limit.unwrap_or(10),
     )
     .map_err(|msg| AppError::tool(ErrorCode::InvalidInput, msg.to_string()))?;
-    let page = browse_files(&deps.pools, &ro_ctx(deps, auth), search).await?;
+    let page = browse_files(&deps.pools, &auth.caller, search).await?;
     json_success(&SearchFilesOutput {
         files: page
             .files
@@ -87,13 +86,13 @@ pub async fn get_file(
     require_find_files(auth)?;
     let id: RecordOrVersionUuid = parse_uuid(&input.id, "id")?;
     let version = input.version;
-    let ctx = ro_ctx(deps, auth);
-    let found = load_file(&deps.pools, &ctx, id, version).await?;
+    let caller = &auth.caller;
+    let found = load_file(&deps.pools, caller, id, version).await?;
     let found = if found.as_ref().is_some_and(|file| file.contents.is_some()) {
         found
     } else {
-        let ctx = rw_ctx(deps, auth, "Read an approved file".to_string());
-        open_approved_file(&deps.pools, &ctx, id, version)
+        let caller = auth.caller.with_reason("Read an approved file");
+        open_approved_file(&deps.pools, &caller, id, version)
             .await?
             .or(found)
     };
@@ -102,12 +101,11 @@ pub async fn get_file(
     let (download, image, text) = match &file.contents {
         Some(contents) => {
             let text = match input.text_offset {
-                Some(offset) => Some(text_page(deps, &ctx, contents, offset).await?),
+                Some(offset) => Some(text_page(deps, caller, contents, offset).await?),
                 None => None,
             };
             let inline_image = input.inline_image.unwrap_or(false);
-            let (download, image) =
-                download(deps, auth, &ctx, file.id, contents, inline_image).await?;
+            let (download, image) = download(deps, auth, file.id, contents, inline_image).await?;
             (Some(download), image, text)
         }
         None => (None, None, None),

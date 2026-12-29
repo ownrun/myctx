@@ -2,7 +2,7 @@ use std::fmt;
 
 use base64::Engine as _;
 use jiff::Timestamp;
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{AppError, ErrorCode};
 use myctx_store::files::CannotSee;
 use myctx_types::{
     CircleName, FileStorageKind, RecordPrefix, RecordUuid, Sha256Hex, Username, VersionUuid,

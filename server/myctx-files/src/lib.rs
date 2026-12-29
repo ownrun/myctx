@@ -24,9 +24,9 @@ pub use multipart::{
     MultipartStatusResponse, MultipartSweepStats, UploadCompletion,
 };
 use myctx_blobs::StoreRegistry;
+use myctx_caller::AppError;
 use myctx_config::Config;
 use myctx_core::db::DbPools;
-use myctx_core::error::AppError;
 use myctx_types::UploadUuid;
 pub use security::{
     INLINE_PREVIEW_MIMES, SniffedMime, enforce_upload_mime_policy, extract_and_validate_filename,

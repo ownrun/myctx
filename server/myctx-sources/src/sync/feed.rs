@@ -4,9 +4,8 @@ use std::time::Instant;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AuthUser;
-use myctx_core::{RowEntityUuid as _, RowValidated as _};
+use myctx_caller::{AppError, AuthUser, ErrorCode};
+use myctx_core::{RowEntityUuid as _, RowValidated as _, from_sqlx};
 use myctx_email::{
     normalize_message_id_token, normalize_thread_subject, parse_rfc5322_with_summary,
     short_sender_name, subject_has_reply_or_forward_prefix,
@@ -117,7 +116,7 @@ enum FeedSourceSelection {
     Sources(Vec<SourceRecord>),
 }
 
-/// Batch-lookup caller-visible `context.records` (1 `with_user_tx`) and per-user
+/// Batch-lookup caller-visible `context.records` (1 transaction) and per-user
 /// `ingest.email_triage` (1 indexed query) for status annotation.
 pub async fn resolve_email_statuses(
     engine: &SourceSyncEngine,
@@ -128,12 +127,11 @@ pub async fn resolve_email_statuses(
         return Ok((HashMap::new(), HashSet::new()));
     }
 
-    let tx_ctx = engine.read_ctx(auth);
-    let existing_map = if auth.scopes.has(AuthScope::ContextRead) {
+    let existing_map = if auth.caller.scopes().has(AuthScope::ContextRead) {
         let keys_for_tx = unique_keys.to_vec();
         let keys = engine.pools.keys().clone();
         engine.pools
-            .with_user_tx(&tx_ctx, move |tx| {
+            .with_read_tx(&auth.caller, move |tx| {
                 Box::pin(async move {
                     // Not scoped by space on purpose: only the source owner can set these keys
                     // (context.trg_records_source_key_guard).
@@ -152,7 +150,7 @@ pub async fn resolve_email_statuses(
                     .bind(&keys_for_tx)
                     .fetch_all(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(from_sqlx)?;
 
                     let mut map: HashMap<String, ExistingDocumentInfo> = HashMap::new();
                     rows.into_iter().try_for_each(|row| -> Result<(), AppError> {
@@ -179,7 +177,7 @@ pub async fn resolve_email_statuses(
         HashMap::new()
     };
 
-    let dismissed_set = list_dismissed_keys(&engine.pools, &tx_ctx, unique_keys).await?;
+    let dismissed_set = list_dismissed_keys(&engine.pools, &auth.caller, unique_keys).await?;
 
     Ok((existing_map, dismissed_set))
 }
@@ -263,7 +261,12 @@ impl SourceSyncEngine {
             FeedSourceSelection::Sources(sources) => sources,
         };
 
-        let cache_key = filters.cache_key(auth.user_id, req.source_id, req.kind, &selected_sources);
+        let cache_key = filters.cache_key(
+            auth.caller.user_id(),
+            req.source_id,
+            req.kind,
+            &selected_sources,
+        );
         let cached_payload = if !filters.refresh {
             let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
             cache.get(&cache_key, Instant::now())
@@ -286,7 +289,7 @@ impl SourceSyncEngine {
             (fresh_payload, false)
         };
 
-        // ALWAYS annotate fresh status from Postgres (1 `with_user_tx` + 1 `ingest.email_triage`)
+        // ALWAYS annotate fresh status from Postgres (1 transaction + 1 `ingest.email_triage`)
         let unique_keys = collect_unique_lookup_keys(&payload.hits);
         let (existing_map, dismissed_set) =
             resolve_email_statuses(self, auth, &unique_keys).await?;
@@ -317,8 +320,7 @@ impl SourceSyncEngine {
     ) -> Result<FeedSourceSelection, AppError> {
         // Verify ownership BEFORE checking cache when `source_id` is provided (uniform 404).
         let selected_sources: Vec<SourceRecord> = if let Some(source_id) = req.source_id {
-            let Some(src) = get_user_source(&self.pools, &self.read_ctx(auth), source_id).await?
-            else {
+            let Some(src) = get_user_source(&self.pools, &auth.caller, source_id).await? else {
                 return Err(AppError::tool(ErrorCode::NotFound, "Source not found."));
             };
             if req.kind.is_some_and(|k| k != src.kind) {
@@ -343,7 +345,7 @@ impl SourceSyncEngine {
                 vec![src]
             }
         } else {
-            list_user_sources(&self.pools, &self.read_ctx(auth))
+            list_user_sources(&self.pools, &auth.caller)
                 .await?
                 .into_iter()
                 .filter(|s| s.enabled && req.kind.is_none_or(|k| s.kind == k))
@@ -728,7 +730,7 @@ impl SourceSyncEngine {
     ) -> Result<(), AppError> {
         let saved_keys = self.keys_to_ask_for(auth, saved_keys).await?;
         self.pools
-            .with_user_tx(&self.write_ctx(auth), move |tx| {
+            .with_write_tx(&auth.caller, move |tx| {
                 Box::pin(async move { require_original_in_tx(tx, &saved_keys, files, None).await })
             })
             .await

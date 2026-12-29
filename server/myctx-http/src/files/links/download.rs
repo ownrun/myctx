@@ -3,8 +3,7 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::response::Response;
-use myctx_core::db::TxContext;
-use myctx_core::error::AppError;
+use myctx_caller::AppError;
 use myctx_files::DownloadCap;
 use myctx_files::download::find_contents;
 use myctx_types::VersionUuid;
@@ -55,15 +54,8 @@ async fn serve_link(
     is_head: bool,
 ) -> Response {
     // The link gives no right of its own. PostgreSQL decides again, also whether an approval is still in force.
-    let mut tx_ctx = TxContext::read_only(
-        cap.user_id,
-        cap.scopes.clone(),
-        cap.actor.clone(),
-        state.pools.default_statement_timeout(),
-    );
-    tx_ctx.secret_client.clone_from(&cap.client);
     let file_id = cap.file_id;
-    let contents = match find_contents(&state.pools, &state.blobs, &tx_ctx, file_id).await {
+    let contents = match find_contents(&state.pools, &state.blobs, &cap.caller, file_id).await {
         Ok(Some(contents)) if !contents.archived => contents,
         // Never leak cross-space existence or privilege details on download
         Ok(_) | Err(AppError::Tool { .. }) => {

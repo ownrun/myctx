@@ -185,8 +185,8 @@ signature with whose rights it runs:
 | `OwnerTx` | The owner. The access rules do not apply | Only `myctx-admin` |
 
 - **Few places create a `Caller`:** `myctx-auth` after a sign-in, `myctx-transfers` for a file link,
-  and the jobs of the server, marked as background work. Clippy refuses it anywhere else. Today it
-  happens in more than 15 files.
+  the service that carries out what a person allowed, and the jobs of the server, marked as background
+  work. Clippy refuses it anywhere else.
 - **A surface opens no transaction.** What must happen together is one function of one
   service. A request may call several services one after the other.
 - **Another service takes part with a borrowed `UserTx`.** For example, `myctx-transfers`
@@ -233,7 +233,7 @@ topics. A test compares it with `cargo metadata` and with the SQL in the code.
 - **Only `myctx-server` and `myctx-admin` read the settings.** They give each crate a small
   options type of its own. A service never sees the secrets of another one.
 - **Engines have their own errors. Services share one type** in `myctx-caller` that says
-  what happened, with a code. Today it is in the crate of the database and has names from HTTP.
+  what happened, with a code. Some of its names still come from HTTP.
   Only `myctx-routes` and `myctx-mcp` decide how to answer.
 - **Each layer has its own tests**, which do not build the layers above. The database tests
   need only `myctx-schema`. The tests of the console with a fake server become
@@ -319,7 +319,7 @@ A small public API shows that a border is right. Everything else is private.
 | `myctx-transfers` | Start, continue and finish an upload, open a file, create a file link |
 | `myctx-search` | Find, list, and the job that keeps the index |
 | `myctx-plugins` | Connect, browse, import, and the job that syncs |
-| `myctx-caller` | Two types: `Caller` and `ServiceError` |
+| `myctx-caller` | Two types: `Caller` and `AppError` |
 | `myctx-db` | The connection, `UserTx`, `SystemTx`, and reading typed rows |
 | `myctx-schema` | Check, migrate, revert |
 | `myctx-blobs` | Write, read and delete, an upload in parts, the store keys, and check, re-encrypt or clean a whole store |

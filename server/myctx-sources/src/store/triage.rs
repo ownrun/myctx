@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 
+use myctx_caller::{AppError, Caller, ErrorCode};
 use myctx_core::RowValidated as _;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::db::DbPools;
+use myctx_core::from_sqlx;
 use myctx_types::{ExternalKey, PaperlessDocId, SourceUuid};
 use sqlx::Row;
 
@@ -147,19 +148,19 @@ impl TriageTarget {
 /// Resolve ownership before checking the key and commit the change with its audit event.
 pub async fn set_triage_with_audit(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     owner: SourceOwner<'_>,
     source_id: SourceUuid,
     target: TriageTarget,
     dismiss: bool,
     audit_meta: SourceAuditMeta<'_>,
 ) -> Result<ExternalKey, AppError> {
-    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut tx = pools.begin_write_tx(caller).await?;
     let row = sqlx::query("SELECT kind FROM ingest.sources WHERE id = $1")
         .bind(source_id.as_uuid())
         .fetch_optional(&mut *tx)
         .await
-        .map_err(AppError::from_sqlx)?
+        .map_err(from_sqlx)?
         .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Source not found in your account."))?;
     let kind: SourceKind = row.validated("kind")?;
     let external_key = target.into_key(source_id, kind)?;
@@ -173,7 +174,7 @@ pub async fn set_triage_with_audit(
         .bind(external_key.as_str())
         .execute(&mut *tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
     insert_source_audit_in_tx(
         &mut tx,
@@ -184,39 +185,39 @@ pub async fn set_triage_with_audit(
         serde_json::json!({ "external_key": external_key }),
     )
     .await?;
-    tx.commit().await.map_err(AppError::from_sqlx)?;
+    tx.commit().await.map_err(from_sqlx)?;
     Ok(external_key)
 }
 
 /// Remove any supported dismissed triage entry (`email:` or `paperless:`) from `ingest.email_triage`.
 pub async fn undismiss_triage_key(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     source_id: SourceUuid,
     external_key: &str,
 ) -> Result<bool, AppError> {
     validate_triage_external_key(source_id, external_key)?;
-    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut tx = pools.begin_write_tx(caller).await?;
     let res = sqlx::query(UNDISMISS_TRIAGE_SQL)
         .bind(source_id.as_uuid())
         .bind(external_key)
         .execute(&mut *tx)
         .await
-        .map_err(AppError::from_sqlx)?;
-    tx.commit().await.map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
+    tx.commit().await.map_err(from_sqlx)?;
     Ok(res.rows_affected() > 0)
 }
 
 /// Batch-lookup the caller's dismissed `external_key` values in a single query.
 pub async fn list_dismissed_keys(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     keys: &[String],
 ) -> Result<HashSet<String>, AppError> {
     if keys.is_empty() {
         return Ok(HashSet::new());
     }
-    let mut tx = pools.begin_user_tx(ctx).await?;
+    let mut tx = pools.begin_read_tx(caller).await?;
     let rows = sqlx::query(
         "SELECT external_key
          FROM ingest.email_triage
@@ -225,8 +226,8 @@ pub async fn list_dismissed_keys(
     .bind(keys)
     .fetch_all(&mut *tx)
     .await
-    .map_err(AppError::from_sqlx)?;
-    tx.commit().await.map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
+    tx.commit().await.map_err(from_sqlx)?;
 
     let mut dismissed = HashSet::with_capacity(rows.len());
     rows.into_iter().for_each(|row| {

@@ -2,10 +2,10 @@
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
+use myctx_caller::{AppError, ErrorCode};
 use myctx_config::DbRole;
 use myctx_core::db::{DbPools, DbUser, parse_db_user_row};
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::{RowEntityUuid, RowTimestamp};
+use myctx_core::{RowEntityUuid, RowTimestamp, from_sqlx};
 use myctx_types::{
     AuthTransactionPurpose, AuthTxUuid, CircleName, DisplayName, OidcProviderId, OidcSubject,
     SessionUuid, StoredOidcIssuer, TokenHash, UserId,
@@ -185,7 +185,7 @@ pub(crate) async fn lookup_identity_status(
     .bind(subject)
     .fetch_optional(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let Some(row) = row else {
         return Ok(IdentityLookupStatus::NotFound);
@@ -231,7 +231,7 @@ pub(crate) async fn lookup_user_identity(
     .bind(subject)
     .fetch_optional(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     row.map(parse_user_identity_row).transpose()
 }
@@ -250,7 +250,7 @@ pub async fn list_user_identities(
     .bind(user_id.as_uuid())
     .fetch_all(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     rows.into_iter()
         .map(|row| {
@@ -301,7 +301,7 @@ pub(crate) async fn provision_oidc_user(
     .bind(&starter_circles)
     .fetch_one(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let created: bool = row.get("created");
     let raw_user_id: Uuid = row.get("user_id");
@@ -403,7 +403,7 @@ pub(crate) async fn redeem_invite(
     .bind(email_verified)
     .fetch_one(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let raw_user_id: Uuid = row.get("user_id");
     let user_id =
@@ -440,7 +440,7 @@ pub(crate) async fn link_oidc_identity(
         .bind(email_verified)
         .execute(pools.main_pool())
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     Ok(())
 }
 
@@ -458,7 +458,7 @@ pub(crate) async fn unlink_oidc_identity(
         .bind(subject)
         .execute(pools.main_pool())
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     Ok(())
 }
 
@@ -473,7 +473,7 @@ pub(crate) async fn touch_identity_login(
         .bind(subject)
         .execute(pools.main_pool())
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     Ok(())
 }
 
@@ -512,7 +512,7 @@ pub async fn create_web_session(
     .bind(&session.user_agent)
     .fetch_one(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     parse_web_session_row(row)
 }
@@ -532,7 +532,7 @@ pub(crate) async fn lookup_web_session_by_hash(
     .bind(token_hash.to_bytes())
     .fetch_optional(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     row.map(parse_web_session_row).transpose()
 }
@@ -555,7 +555,7 @@ pub(crate) async fn touch_web_session(
     .bind(idle_expires_at.to_sqlx())
     .execute(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(())
 }
 
@@ -578,7 +578,7 @@ pub async fn list_user_web_sessions(
     .bind(user_id.as_uuid())
     .fetch_all(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     rows.into_iter().map(parse_web_session_row).collect()
 }
@@ -599,7 +599,7 @@ pub(crate) async fn revoke_web_session(
     .bind(user_id.as_uuid())
     .execute(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(res.rows_affected() > 0)
 }
 
@@ -616,7 +616,7 @@ pub(crate) async fn revoke_web_session_by_id(
     .bind(session_id.as_uuid())
     .execute(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(res.rows_affected() > 0)
 }
 
@@ -628,7 +628,7 @@ pub(crate) async fn prune_expired_web_sessions(pools: &DbPools) -> Result<u64, A
     )
     .execute(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(res.rows_affected())
 }
 
@@ -665,7 +665,7 @@ pub(crate) async fn create_auth_transaction(
     .bind(tx.expires_at.to_sqlx())
     .fetch_one(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     parse_auth_transaction_row(row)
 }
@@ -693,7 +693,7 @@ pub(crate) async fn consume_auth_transaction(
     .bind(state_hash.to_bytes())
     .fetch_optional(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     row.map(parse_auth_transaction_row).transpose()
 }
@@ -706,7 +706,7 @@ pub(crate) async fn prune_expired_auth_transactions(pools: &DbPools) -> Result<u
     )
     .execute(pools.main_pool())
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(res.rows_affected())
 }
 
@@ -718,7 +718,7 @@ pub(crate) async fn prune_expired_logout_token_jtis(pools: &DbPools) -> Result<u
     let res = sqlx::query("DELETE FROM mcp.logout_token_jtis WHERE expires_at <= now()")
         .execute(pools.main_pool())
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     Ok(res.rows_affected())
 }
 
@@ -765,7 +765,7 @@ fn parse_web_session_row(row: PgRow) -> Result<WebSessionRecord, AppError> {
             },
         )?,
         upstream_sid: row.get("upstream_sid"),
-        csrf_secret: row.try_get("csrf_secret")?,
+        csrf_secret: row.try_get("csrf_secret").map_err(from_sqlx)?,
         authenticated_at: row.timestamp("authenticated_at"),
         eligibility_checked_at: row.timestamp("eligibility_checked_at"),
         last_seen_at: row.timestamp("last_seen_at"),
@@ -802,7 +802,8 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, AppEr
         pkce_verifier: row.get("pkce_verifier"),
         return_to: row.get("return_to"),
         invite_token_hash: row
-            .try_get::<Option<[u8; 32]>, _>("invite_token_hash")?
+            .try_get::<Option<[u8; 32]>, _>("invite_token_hash")
+            .map_err(from_sqlx)?
             .map(TokenHash::from),
         link_user_id,
         require_fresh_auth: row.get("require_fresh_auth"),

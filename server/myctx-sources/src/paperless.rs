@@ -5,7 +5,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use myctx_core::error::AppError;
+use myctx_caller::AppError;
 use myctx_outbound::resolve_public_host;
 use myctx_types::mime::enforce_mime_extension;
 use myctx_types::{

@@ -6,9 +6,10 @@ mod vector;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use myctx_caller::{AppError, Caller};
 use myctx_config::Config;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
+use myctx_core::db::DbPools;
+use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
 use myctx_types::{EmbeddingModelKey, RecordKind, RecordPrefix};
 use sqlx::Row;
@@ -59,11 +60,11 @@ fn unavailable(stage: &'static str, profile: Option<&str>, error: &dyn std::fmt:
 pub(crate) async fn search(
     cfg: &Config,
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     q: SearchDocumentsQuery,
     times: &mut QueryTimes,
 ) -> Vec<DocumentListRow> {
-    let result = try_search(cfg, pools, ctx, q, times).await;
+    let result = try_search(cfg, pools, caller, q, times).await;
     if result.is_some() {
         times.outcome = Some("ranked");
     }
@@ -101,7 +102,7 @@ async fn set_search_scope(
         .bind(q.include_archived)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     scope
         .map(|(name, key, trusted)| Ok((name, EmbeddingModelKey::try_new(key)?, trusted)))
         .transpose()
@@ -111,7 +112,7 @@ async fn set_search_scope(
 async fn try_search(
     cfg: &Config,
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     q: SearchDocumentsQuery,
     times: &mut QueryTimes,
 ) -> Option<Vec<DocumentListRow>> {
@@ -128,7 +129,7 @@ async fn try_search(
     times.outcome = Some("readiness_error");
     let started = Instant::now();
     let ready = pools
-        .with_user_tx(ctx, move |tx| {
+        .with_read_tx(caller, move |tx| {
             Box::pin(async move {
                 let selection = Selection::Active {
                     default: default_key.as_ref(),
@@ -143,7 +144,7 @@ async fn try_search(
                     .bind(myctx_types::IMPORTED_OCR_VERSION)
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(from_sqlx)?;
                 Ok(ready.then_some(profile))
             })
         })
@@ -169,7 +170,9 @@ async fn try_search(
     let permit = QUERY_SLOTS.try_acquire().ok()?;
     times.outcome = Some("budget_error");
     let started = Instant::now();
-    let reservation = pools.reserve_embedding_bytes(ctx, None, query.len()).await;
+    let reservation = pools
+        .reserve_embedding_bytes(caller, None, query.len())
+        .await;
     times.budget = Some(started.elapsed());
     let reserved = reservation
         .map_err(|e| unavailable("budget", Some(&name), &e))
@@ -204,7 +207,7 @@ async fn try_search(
     times.outcome = Some("scoring_error");
     let started = Instant::now();
     let rows = pools
-        .with_user_tx(ctx, move |tx| {
+        .with_read_tx(caller, move |tx| {
             Box::pin(async move {
                 let selection = Selection::Pinned {
                     key: &model_key,
@@ -219,7 +222,7 @@ async fn try_search(
                     .bind(myctx_types::IMPORTED_OCR_VERSION)
                     .fetch_all(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)
+                    .map_err(from_sqlx)
             })
         })
         .await;

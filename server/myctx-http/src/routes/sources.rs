@@ -11,7 +11,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{get, post, put};
-use myctx_core::types::AuthUser;
+use myctx_caller::AuthUser;
 use myctx_oauth::WebSessionUser;
 use myctx_sources::draft::SourceDraft;
 use myctx_sources::store::{
@@ -20,7 +20,7 @@ use myctx_sources::store::{
     list_user_sources, toggle_source_enabled_with_audit,
 };
 use myctx_sources::sync::{ConnectionTest, SourceSyncEngine, SyncAuditContext, SyncOutcome};
-use myctx_types::{AUDIT_ACTOR_UI, EffectiveScopes, UserId};
+use myctx_types::UserId;
 use myctx_wire::DeletedResponse;
 use myctx_wire::sources::{
     DraftEnvelope, EmailTriageResponse, ImapTestResponse, PaperlessTestResponse,
@@ -235,7 +235,7 @@ fn ui_sync_audit(auth: &AuthUser) -> SyncAuditContext<'_> {
     SyncAuditContext {
         actor: SourceAuditActor::Ui,
         auth_key_id: None,
-        session_jti: auth.credential_id.as_deref(),
+        session_jti: auth.caller.credential_id(),
     }
 }
 
@@ -243,7 +243,7 @@ fn ui_audit(auth: &AuthUser) -> SourceAuditMeta<'_> {
     SourceAuditMeta {
         actor: SourceAuditActor::Ui,
         auth_key_id: None,
-        session_jti: auth.credential_id.as_deref(),
+        session_jti: auth.caller.credential_id(),
         enc_key_id: None,
     }
 }
@@ -302,7 +302,7 @@ pub async fn load_source_views(
     sync: &SourceSyncEngine,
     session: &WebSessionUser,
 ) -> Result<Vec<SourceView>, Response> {
-    let records = list_user_sources(&state.pools, &state.read_tx(session.user_id))
+    let records = list_user_sources(&state.pools, &session.caller())
         .await
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user sources");
@@ -390,7 +390,7 @@ async fn post_api_toggle_source(
 
     let Some(enabled) = toggle_source_enabled_with_audit(
         &state.pools,
-        &state.write_tx(session.user_id, "Toggle source".into()),
+        &session.caller().with_reason("Toggle source"),
         SourceOwner::from(&auth),
         source_id,
         audit_meta,
@@ -437,7 +437,7 @@ async fn post_api_sync_source(
     let sync = require_sync(&state)?;
     let source_id = parse_uuid(&raw_id, "source")?;
 
-    let src = get_user_source(&state.pools, &state.read_tx(session.user_id), source_id)
+    let src = get_user_source(&state.pools, &session.caller(), source_id)
         .await?
         .ok_or_else(source_not_found)?;
 
@@ -452,7 +452,7 @@ async fn post_api_sync_source(
             )
         })?;
     sync.invalidate_feed_cache(session.user_id);
-    let refreshed = get_user_source(&state.pools, &state.read_tx(session.user_id), source_id)
+    let refreshed = get_user_source(&state.pools, &session.caller(), source_id)
         .await
         .ok()
         .flatten()
@@ -714,7 +714,7 @@ async fn delete_api_source(
 
     let deleted = delete_source_with_audit(
         &state.pools,
-        &state.write_tx(session.user_id, "Delete source".into()),
+        &session.caller().with_reason("Delete source"),
         SourceOwner::from(&auth),
         source_id,
         audit_meta,
@@ -729,15 +729,10 @@ async fn delete_api_source(
 
 fn web_session_auth_user(session: &WebSessionUser) -> AuthUser {
     AuthUser {
-        user_id: session.user_id,
-        subject: session.subject.clone(),
-        issuer: session.oidc_issuer.clone(),
+        caller: session
+            .caller()
+            .with_credential_id(Some(session.session_id.to_string())),
         db_role: session.db_role.clone(),
-        client_id: AUDIT_ACTOR_UI.to_string(),
-        secret_client: None,
-        actor: AUDIT_ACTOR_UI.to_string(),
-        scopes: EffectiveScopes::console_full(),
-        credential_id: Some(session.session_id.to_string()),
     }
 }
 

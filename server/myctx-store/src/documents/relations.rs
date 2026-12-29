@@ -2,10 +2,10 @@
 use std::collections::HashSet;
 
 use jiff::Timestamp;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
+use myctx_caller::{AppError, Caller};
+use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
-use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     DocumentLinkDirection, LinkRelation, RecordKind, RecordUuid, RelatedDocumentKind, SpaceName,
 };
@@ -75,11 +75,11 @@ const MAX_SHARED_TAGS_CANDIDATES: i64 = 24;
 
 pub async fn load(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     document_id: RecordUuid,
 ) -> Result<Option<DocumentRelations>, AppError> {
     load_in_tx(
-        &mut pools.begin_user_tx(ctx).await?,
+        &mut pools.begin_read_tx(caller).await?,
         document_id,
         pools.keys(),
     )
@@ -102,7 +102,7 @@ pub async fn load_in_tx(
     .bind(document_id.as_uuid())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let Some(target) = target else {
         return Ok(None);
@@ -209,7 +209,7 @@ pub async fn load_in_tx(
         .bind(MAX_PREDECESSOR_LIMIT)
         .fetch_all(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
         push_related(
             pred_rows,
             &mut related,
@@ -242,7 +242,7 @@ pub async fn load_in_tx(
             .bind(MAX_REFERENCE_LIMIT)
             .fetch_all(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
             push_related(
                 out_rows,
                 &mut related,
@@ -275,7 +275,7 @@ pub async fn load_in_tx(
         .bind(MAX_REFERENCE_LIMIT)
         .fetch_all(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
         push_related(
             in_rows,
             &mut related,
@@ -320,7 +320,7 @@ pub async fn load_in_tx(
             .bind(MAX_SHARED_TAGS_CANDIDATES)
             .fetch_all(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
             push_related(
                 tag_rows,
                 &mut related,
