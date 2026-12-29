@@ -1,0 +1,100 @@
+use myctx_console_api::content::{
+    ContentDocumentVersionsResponse, ContentFileView, ContentVersionSummary, OverdueTrashView,
+    TrashEntryView, TrashResponse, VersionContentsView,
+};
+use myctx_records::documents::history;
+use myctx_records::files::FileRow;
+use myctx_records::trash;
+use myctx_types::FileStorageKind;
+
+use crate::transfers::preview::classify_preview_kind;
+
+pub fn history_view(row: history::DocumentHistory) -> ContentDocumentVersionsResponse {
+    ContentDocumentVersionsResponse {
+        record_id: row.document_id,
+        current_version: row.current_version,
+        revision: row.revision,
+        hidden_earlier_versions: row.hidden_earlier_versions,
+        versions: row.versions.into_iter().map(version_summary).collect(),
+    }
+}
+
+pub fn version_contents(row: history::VersionContents) -> VersionContentsView {
+    let mime_type = row.mime_type.unwrap_or_default();
+    let downloadable = row.checksum.is_some();
+    VersionContentsView {
+        size_bytes: row.size_bytes.and_then(|size| u64::try_from(size).ok()),
+        external_uri: row.external_uri,
+        downloadable,
+        preview_kind: classify_preview_kind(downloadable, &mime_type),
+        mime_type,
+    }
+}
+
+fn version_summary(row: history::VersionSummary) -> ContentVersionSummary {
+    ContentVersionSummary {
+        version_id: row.version_id,
+        version: row.version,
+        changed_at: row.changed_at,
+        changed_by: row.changed_by,
+        actor_app: row.actor_app,
+        change_reason: row.change_reason,
+        changed_fields: row.changed_fields,
+        title: row.title,
+        tags: row.tags,
+        starts_on: row.starts_on,
+        ends_on: row.ends_on,
+        body_chars: row.body_chars,
+        contents: row.contents.map(version_contents),
+    }
+}
+
+pub fn trash_view(
+    (entries, overdue): (Vec<trash::TrashEntry>, trash::OverdueTrash),
+) -> TrashResponse {
+    TrashResponse {
+        entries: entries
+            .into_iter()
+            .map(|entry| TrashEntryView {
+                id: entry.record_id,
+                version_id: entry.version_id,
+                version: entry.version,
+                kind: entry.kind,
+                title: entry.title,
+                space: entry.space,
+                prefix: entry.prefix,
+                deleted_at: entry.deleted_at,
+                deleted_by: entry.deleted_by,
+                purge_at: entry.purge_at,
+                other_owners: entry.other_owners,
+            })
+            .collect(),
+        overdue: OverdueTrashView {
+            records: overdue.records,
+            versions: overdue.versions,
+            since: overdue.since,
+        },
+    }
+}
+
+/// `None` for a file that the reader can only find.
+pub(crate) fn file_view(f: FileRow) -> Option<ContentFileView> {
+    let contents = f.contents?;
+    let downloadable = contents.storage() == FileStorageKind::Blob;
+    Some(ContentFileView {
+        id: f.id,
+        version_id: contents.version_id,
+        version: contents.version,
+        revision: f.revision,
+        sensitive: f.sensitive,
+        my_access: f.my_access,
+        filename: f.filename,
+        size_bytes: contents.size_bytes(),
+        downloadable,
+        preview_kind: classify_preview_kind(downloadable, &contents.mime_type),
+        description: contents.description,
+        mime_type: contents.mime_type,
+        external_uri: contents.external_uri,
+        created_at: contents.created_at,
+    })
+}

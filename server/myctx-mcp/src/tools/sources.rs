@@ -21,7 +21,7 @@ use rmcp::model::CallToolResult;
 use serde_json::json;
 
 use super::{ToolDeps, json_success, reject_if, require_field, require_scopes};
-use crate::schema::records::MAX_GET_BODY_CHARS;
+use crate::schema::records::read::MAX_GET_BODY_CHARS;
 use crate::schema::sources::{
     EmailAttachmentSummary, EmailSearchThreadMember, GetSourceDocumentInput,
     GetSourceDocumentOutput, ImportSourceDocumentInput, ImportSourceDocumentOutput,

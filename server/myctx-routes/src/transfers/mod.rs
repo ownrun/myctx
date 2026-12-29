@@ -1,0 +1,94 @@
+pub mod download;
+mod files;
+pub mod form;
+pub mod links;
+pub mod parts;
+pub mod preview;
+mod upload;
+pub mod views;
+
+use std::sync::Arc;
+
+use axum::routing::get;
+use myctx_caller::ServiceError;
+use myctx_records::quotas::UploadBudget;
+use myctx_types::QuotaResource;
+
+use crate::ConsoleState;
+use crate::http::{ConsoleRouter, limited};
+use crate::session::protected;
+
+/// Pages that handle a missing sign-in themselves instead of answering `401`.
+pub fn public_routes() -> ConsoleRouter {
+    ConsoleRouter::new().route("/f/{id}", get(files::open_file))
+}
+
+pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
+    let timeout = state.options.file_request_timeout;
+    limited(protected(files::router(), state), 16, timeout).merge(upload::router(state, timeout))
+}
+
+fn is_body_limit(err: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(err), |cause| cause.source())
+        .any(|cause| cause.is::<http_body_util::LengthLimitError>())
+}
+
+pub(crate) fn upload_stream_error(
+    budget: UploadBudget,
+    maximum: u64,
+    err: ServiceError,
+) -> ServiceError {
+    if matches!(err, ServiceError::PayloadTooLarge(_)) && budget.file_limit(maximum) < maximum {
+        return ServiceError::quota_exceeded(QuotaResource::FileBytes);
+    }
+    err
+}
+
+#[cfg(test)]
+mod tests {
+    use myctx_caller::{ErrorCode, ServiceError};
+    use myctx_records::quotas::UploadBudget;
+
+    use super::upload_stream_error;
+
+    #[test]
+    fn upload_stream_error_maps_only_quota_clamped_payload_too_large() {
+        let tighter = UploadBudget::with_limits(Some(512), None);
+        let mapped = upload_stream_error(
+            tighter,
+            1024,
+            ServiceError::PayloadTooLarge("too big".to_string()),
+        );
+        assert_eq!(mapped.code(), ErrorCode::QuotaExceeded);
+        assert_eq!(mapped.public_message(), "File storage quota exceeded.");
+
+        let looser = UploadBudget::with_limits(Some(2048), None);
+        let kept_limit = upload_stream_error(
+            looser,
+            1024,
+            ServiceError::PayloadTooLarge("exceeds server limit".to_string()),
+        );
+        assert!(matches!(
+            kept_limit,
+            ServiceError::PayloadTooLarge(ref msg) if msg == "exceeds server limit"
+        ));
+
+        let unlimited = UploadBudget::default();
+        let kept_unlimited = upload_stream_error(
+            unlimited,
+            1024,
+            ServiceError::PayloadTooLarge("exceeds server limit".to_string()),
+        );
+        assert!(matches!(kept_unlimited, ServiceError::PayloadTooLarge(_)));
+
+        let other = upload_stream_error(
+            tighter,
+            1024,
+            ServiceError::BadRequest("bad framing".to_string()),
+        );
+        assert!(matches!(
+            other,
+            ServiceError::BadRequest(ref msg) if msg == "bad framing"
+        ));
+    }
+}

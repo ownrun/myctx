@@ -536,8 +536,11 @@ async fn text_previews_use_the_transfer_router() -> anyhow::Result<()> {
 
     let state = Arc::new(test_state()?);
     let uri = format!("/api/content/files/{}/text", Uuid::now_v7());
-    let transfers = content::transfers(&state).with_state(state.clone());
-    let metadata = content::router(state.options.max_save_request_bytes).with_state(state);
+    let transfers = transfers::router(&state).with_state(state.clone());
+    let metadata = access::router()
+        .merge(search::router())
+        .merge(records::router(state.options.max_save_request_bytes))
+        .with_state(state);
     for (app, status) in [
         (transfers, StatusCode::UNAUTHORIZED),
         (metadata, StatusCode::NOT_FOUND),
