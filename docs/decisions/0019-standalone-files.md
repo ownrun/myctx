@@ -6,6 +6,10 @@
 version before it. For the rules as they are now, see [permissions](../permissions.md). For the upgrade,
 see the [changelog](../../CHANGELOG.md#upgrade-from-v0110).
 
+**[Decision 0020](0020-console-and-assistant-actions.md#replaced) replaced some of its rules:** on versions of files,
+archived files, quotas, approvals, levels, and what an assistant may do. That page lists the old rules. The text here has
+the new ones.
+
 If an earlier section and [what the prototype settled](#6-what-the-prototype-settled) or
 [what the build settled](#7-what-the-build-settled) differ, the later one is right.
 
@@ -118,7 +122,7 @@ A version never changes. A new one is added, and the one before it stays in the 
 | | Makes a new version | Makes none |
 | --- | --- | --- |
 | **Document** | Saving another title, text, tag or date | Sharing, attaching, archiving, moving, another prefix, or making it sensitive |
-| **File** | An explicit Replace, or restoring an earlier version | The same, and also a new name, description, tag or date |
+| **File** | The same, and an explicit Replace | The same |
 
 For example, Mom replaces a lease with the signed one, and later goes back to the first:
 
@@ -126,7 +130,7 @@ For example, Mom replaces a lease with the signed one, and later goes back to th
 flowchart LR
     accTitle: Versions of one file
     accDescr: The file lease.pdf has three versions. Version 2 replaced version 1. Restoring version 1 added version 3, which is current. Versions 1 and 3 use the same stored contents, version 2 uses other contents.
-    subgraph L["File: lease.pdf (one name and one list of people for all versions)"]
+    subgraph L["File: lease.pdf (one list of people for all versions)"]
         V1["Version 1<br>contents A"] -->|Replace| V2["Version 2<br>contents B"]
         V2 -->|"Restore version 1"| V3["Version 3, current<br>contents A"]
     end
@@ -140,7 +144,7 @@ flowchart LR
     linkStyle default stroke:#15803d
 ```
 
-- **Only an explicit Replace makes a new version of a file.** Every other upload is a new file, also
+- **Only an explicit Replace gives a file new contents.** Every other upload is a new file, also
   when the name or the contents are the same.
 - Replace keeps the name and the description. If the type changes, the ending follows.
 - Equal contents are stored once, as in [decision 0015](0015-shared-contents.md). Here versions 1 and 3
@@ -229,8 +233,9 @@ stateDiagram-v2
 ```
 
 - A record or one of its earlier versions can be deleted.
-- Only owners delete and restore, and only in the console. Assistants do not see the trash, also not
-  those of the owner.
+- Only owners delete and restore. An assistant can [ask the owner to delete](../actions.md#one-click), but it
+  does not see the trash, also not that of its owner.
+- What was archived is archived again after a restore.
 - Approvals and open questions end at once, and a restore does not bring them back.
 - Deleting a document offers to delete its files. They are not preselected.
 - **Delete now** skips the days. From then on nobody can open or restore the record. It names the day that
@@ -416,7 +421,7 @@ erDiagram
         text title "as it was then"
         text body "as it was then"
         text change_reason "also who and with which app"
-        text tags "document only, also dates"
+        text tags "also dates"
         text checksum FK "file only"
         text external_uri "file only, link instead of contents"
         text mime_type "file only"
@@ -516,12 +521,13 @@ may be found and what may be read cannot be in one row.
 | Action | Person | An assistant also needs |
 | --- | --- | --- |
 | Create, change, Replace, attach | Write | The level [Edit](#29-what-an-assistant-may-do), and `context:write` for documents, `vault:write` for files, both to attach |
-| Archive and restore | Owner | The level Edit and the same rights. Restoring a sensitive record: [the person allows it once](../actions.md#one-click) |
+| Archive and restore | Owner | The level Edit and the same rights |
 | Share, move to another space | Owner, as today | The level Edit, `sharing:write` and the right for the kind. An approval does not count here. For a sensitive record: [the person allows it once](../actions.md#one-click) |
 | Change a sensitive record | Write | An approval to edit |
 | Make sensitive | Owner | The level Edit and the same rights |
 | Make ordinary | Owner | [The person allows it once](../actions.md#one-click) |
-| Delete, restore from the trash | Owner | Not possible, only in the console |
+| Delete | Owner | [The person allows it once](../actions.md#one-click) |
+| Restore from the trash | Owner | Not possible, only in the console |
 
 Sharing or moving a sensitive record asks for confirmation, as today.
 
@@ -534,7 +540,7 @@ What changes for reading and deleting:
 | A sensitive document | Does not exist | An assistant reads it only with an approval |
 | A sensitive file | The console, or an approval | The same |
 | In the trash | Does not exist | Only owners in the console, and nobody after the last day |
-| A file archived before someone got access | Hidden from them | The same. For documents this rule does not exist, as today |
+| A file archived before someone got access | Hidden from them | Opens for them, as a document does today |
 | Archiving a file | Everybody who can write in its document | Only its owners, as for documents |
 | Earlier versions of a document | Rules of the change log | The same rule as for files |
 | Deleting rows for good | Nobody | Only the database owner, with `myctx gc` |
@@ -556,8 +562,7 @@ There are three levels, and each includes the one before it:
 
 | | Without asking | More than that |
 | --- | --- | --- |
-| Ordinary documents | Find, read or edit | Asks |
-| Ordinary files | Find, read or edit | Asks |
+| Ordinary documents and files | Find, read or edit | Asks |
 | Sensitive records | Always only find | Asks |
 
 At first this is what the sign-in allows. The setting replaces **Allow ordinary files**. So a
@@ -583,9 +588,8 @@ The assistant asks for the level it needs. The person decides.
   read it there. Who does not want that deletes the earlier version.
 - Sharing, moving and deleting are not part of **Edit**, and neither is making a record ordinary.
   [The list of actions](../actions.md) says what an assistant can ask for instead.
-- The person can go back after an edit that [makes a version](#what-makes-a-version). Of a file, a version
-  keeps the name and description that it had then, but not its tags and dates, and changes between two uploads are
-  not kept. The old prefix of a record is not kept either.
+- The person can go back after an edit that [makes a version](#what-makes-a-version). The old prefix of a
+  record is not kept.
 - An app that cannot be identified gets only 10 minutes, as it gets only single reads today.
 
 The question in the console says who asks, and why in the words of the assistant. It lists each record
@@ -645,11 +649,12 @@ keep the files of a document that is no longer shared with him, and nobody would
   assistants.
 - The protection. A secret file becomes a sensitive one.
 - The tag `no-embed`.
-- The archive. A file that was archived before someone got access stays hidden from them. A file of an
-  archived document is archived too, on the day of the upgrade, so the same people can still open it.
+- The archive. A file of an archived document is archived too, on the day of the upgrade, so the same people can
+  still open it. A file that was archived before someone got access stayed hidden from them until
+  [decision 0020](0020-console-and-assistant-actions.md#replaced).
 - Its entries in the change log, which then follow the file and not the document.
 
-A file that becomes a record does not count as a document in the quota.
+A file that becomes a record counts as a document in the quota, since decision 0020.
 
 ## 4. Alternatives
 
@@ -742,7 +747,6 @@ The tables, the two layers and the upgrade work with made-up data. These details
   save, and points to the version with a column of its own.
 - A version is visible if it was replaced **after** the person got access, not at the same moment. Removing
   a password and sharing the document in one save does not show the password.
-- Owners see their archived files, no matter when they became owner. Otherwise nobody could restore them.
 - Texts, versions, prefix, sensitivity and trash change only through functions, never with a plain `UPDATE`.
 - A save uses the spelling of a prefix that the space already has.
 
@@ -750,12 +754,11 @@ The tables, the two layers and the upgrade work with made-up data. These details
 
 - Levels are checked apart from the rights of the sign-in, and both must allow it. An approval
   works for a document with `context:read` and for a file with `vault:read`, to edit with the right to write.
-- An approval does not work while the record is archived, and works again after it is restored.
+- An approval goes on while the record is archived, but nobody can edit it before a restore.
 - An assistant below **Edit** cannot create, upload or import. There is no record yet that it could ask for.
 - To attach, it needs Edit for the document and Find for the file.
-- It cannot invite people to a circle that holds sensitive records, because they could then open them, or
-  raise a role there, because an owner can invite. It cannot restore such a circle either. The person
-  [allows that](../actions.md#one-click).
+- It cannot invite people to a circle that holds sensitive records, because they could then open them, and
+  it cannot restore such a circle. The person [allows that](../actions.md#one-click).
 - An assistant limited to selected documents can add a file to one of them. The file joins the selection.
 - One question holds at most 20 records, and an assistant can ask 20 questions in 10 minutes. The page of
   the assistant also shows what was denied, and can let it ask again.
@@ -803,15 +806,15 @@ The tables, the two layers and the upgrade work with made-up data. These details
 
 - **An approval does not let an assistant share or move a sensitive record.** It asks for that one change, and
   [the list of actions](../actions.md) says how.
-- An assistant can go back to an earlier version of an ordinary record. That adds a version and removes none.
-- An answer allows no more than the person and the assistant can do at that moment. An archived record is
-  denied, also if the question still names it.
+- An assistant can go back to an earlier version of a record that it may edit. That adds a version and removes none.
+- An answer allows no more than the person and the assistant can do at that moment. It gives no right to
+  edit an archived record, also if the question still names it.
 - If the sign-in misses a scope, the assistant gets that as an error, and no question is made.
 - Lists leave out the description of a sensitive file, also for people, because only opening a file is
   logged.
 - An archived file cannot be attached, and nothing can be attached to an archived document. An archived
   document still shows its archived files.
-- An assistant that browses by prefix, tag or date finds files too. Without these it lists documents.
+- A list has documents and files, unless a filter leaves one of them out.
 - A link to upload holds no right to share. So the assistant hears who cannot see the file when it makes the
   link, not when the file arrives.
 - An assistant finds a file without its description, because that is the text of the file.
