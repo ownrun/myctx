@@ -217,7 +217,7 @@ ask for the rest of the text too.
 ```mermaid
 stateDiagram-v2
     accTitle: Archive, trash and final deletion
-    accDescr: A record in use can be archived and restored at any time. Deleting moves it to the trash, where owners can restore it for 30 days. After the days, or with Delete now, nobody can open or restore it. The next run of myctx gc removes it with its contents.
+    accDescr: A record in use can be archived and restored at any time. Deleting moves it to the trash, where owners can restore it for 30 days, archived again if it was archived. After the days, or with Delete now, nobody can open or restore it. The next run of myctx gc removes it with its contents.
     InUse: In use
     Archived: Archived, kept forever
     Trash: In the trash, only owners see it
@@ -227,7 +227,8 @@ stateDiagram-v2
     Archived --> InUse: Restore
     InUse --> Trash: Delete
     Archived --> Trash: Delete
-    Trash --> InUse: Restore
+    Trash --> InUse: Restore, if it was in use
+    Trash --> Archived: Restore, if it was archived
     Trash --> Due: 30 days are over, or Delete now
     Due --> [*]: Next run of myctx gc
 ```
@@ -522,11 +523,11 @@ may be found and what may be read cannot be in one row.
 | --- | --- | --- |
 | Create, change, Replace, attach | Write | The level [Edit](#29-what-an-assistant-may-do), and `context:write` for documents, `vault:write` for files, both to attach |
 | Archive and restore | Owner | The level Edit and the same rights |
-| Share, move to another space | Owner, as today | The level Edit, `sharing:write` and the right for the kind. An approval does not count here. For a sensitive record: [the person allows it once](../actions.md#one-click) |
+| Share, move to another space | Owner, as today | The level Edit, `sharing:write` and the right for the kind. An approval does not count here. For a sensitive record or a new owner: [the person allows it once](../actions.md#one-click) |
 | Change a sensitive record | Write | An approval to edit |
 | Make sensitive | Owner | The level Edit and the same rights |
 | Make ordinary | Owner | [The person allows it once](../actions.md#one-click) |
-| Delete | Owner | [The person allows it once](../actions.md#one-click) |
+| Delete | Owner | [The person allows it once](../actions.md#one-click). If the trash keeps nothing, it only gives a link to the console |
 | Restore from the trash | Owner | Not possible, only in the console |
 
 Sharing or moving a sensitive record asks for confirmation, as today.
@@ -819,8 +820,8 @@ The tables, the two layers and the upgrade work with made-up data. These details
   link, not when the file arrives.
 - An assistant finds a file without its description, because that is the text of the file.
 - A document is no longer found by the text or the names of its files. Each file is a result of its own.
-- An approval ends when the person or the assistant can no longer find the record. Raising the role of
-  someone who can open a sensitive record already does not ask again.
+- An approval ends when the person or the assistant can no longer find the record. Letting
+  someone edit a sensitive record who can read it already does not ask again.
 - An import leaves out attachments that the assistant may not save, and says which.
 - Contents that a file no longer uses are deleted by the same daily run, not before it.
 - On Railway the clean-up empties only the trash. The files stay on the volume until someone
