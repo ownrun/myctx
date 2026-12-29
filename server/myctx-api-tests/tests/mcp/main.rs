@@ -84,6 +84,11 @@ async fn work_for_sources() -> Result<()> {
     with_server(async |env| source_costs::work_for_sources(env).await).await
 }
 
+#[test]
+fn another_thread_logs_first() -> Result<()> {
+    source_costs::another_thread_logs_first()
+}
+
 #[tokio::test]
 async fn import_keys() -> Result<()> {
     with_server(async |env| saving::import_keys(env).await).await

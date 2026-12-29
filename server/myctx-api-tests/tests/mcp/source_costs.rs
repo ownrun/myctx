@@ -1,15 +1,23 @@
 //! How often a request opens a connection to another system and asks the database.
 use std::fmt::Debug;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use anyhow::Result;
 use http::StatusCode;
 use myctx_test_support::fixtures::{TestServer, json_str};
 use serde_json::{Value, json};
-use tracing::Level;
+use tracing::dispatcher::DefaultGuard;
 use tracing::field::Field;
+use tracing::level_filters::LevelFilter;
+use tracing::subscriber::set_default;
+use tracing::{Dispatch, Level};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+
+/// With a single subscriber, `tracing` only asks the thread that reaches a log statement first. If that is another test,
+/// nobody hears the statement again. So this one exists before the first counter and stays.
+static SILENT: LazyLock<Dispatch> =
+    LazyLock::new(|| Dispatch::new(tracing_subscriber::registry().with(LevelFilter::OFF)));
 
 #[derive(Clone, Default)]
 struct Work {
@@ -42,6 +50,14 @@ fn is_cleanup(event: &tracing::Event<'_>) -> bool {
 }
 
 impl Work {
+    /// Counts until the caller drops the guard.
+    fn of_this_thread() -> (Self, DefaultGuard) {
+        LazyLock::force(&SILENT);
+        let work = Self::default();
+        let counting = set_default(tracing_subscriber::registry().with(work.clone()));
+        (work, counting)
+    }
+
     /// The work since the last call.
     fn take(&self) -> (usize, usize) {
         let take = |counter: &AtomicUsize| counter.swap(0, Ordering::Relaxed);
@@ -68,9 +84,7 @@ pub async fn work_for_sources(env: &TestServer) -> Result<()> {
     }))
     .await?;
 
-    let work = Work::default();
-    let _counting =
-        tracing::subscriber::set_default(tracing_subscriber::registry().with(work.clone()));
+    let (work, _counting) = Work::of_this_thread();
     let message = |uid: u32| json!({ "folder": "INBOX", "uid": uid, "uidvalidity": 9001 });
     let thread = |uids: &[u32]| json!({ "messages": uids.iter().map(|uid| message(*uid)).collect::<Value>() });
     let mails = format!("/api/sources/{mail}/emails");
@@ -146,4 +160,15 @@ fn check(what: &str, done: (usize, usize), limit: (usize, usize)) {
         done.0 <= limit.0 && done.1 <= limit.1,
         "{what}: {done:?} connections and queries instead of {limit:?}"
     );
+}
+
+pub fn another_thread_logs_first() -> Result<()> {
+    let query = || tracing::debug!(target: "sqlx::query", summary = "SELECT");
+    let (work, _counting) = Work::of_this_thread();
+    std::thread::spawn(query)
+        .join()
+        .map_err(|_panic| anyhow::anyhow!("the other thread failed"))?;
+    query();
+    assert_eq!(work.take(), (0, 1));
+    Ok(())
 }
