@@ -5,15 +5,15 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::access::{
-    AllowedRecord, AnswerQuestionRequest, ApprovalTime, ChangeView, ChangedRecordView,
-    QuestionRecordView,
+    AllowedRecord, AnswerQuestionRequest, ApprovalTime, ChangeView, QuestionRecordView,
 };
 use myctx_types::{QuestionUuid, RecordLevel, RecordUuid, Username};
 
 use self::model::{TIMES, allow_label, count_of_records, describe_record, level_choices};
+use super::change_details::change_details;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{Loaded, PageFrame, RouteLink};
-use crate::routes::{ConsoleRoute, DocPanel, HistoryMode, SettingsRoute};
+use crate::routes::{ConsoleRoute, SettingsRoute};
 use crate::ui::{
     AliveGuard, EmptyState, FlashError, RadioLine, format_day_time, format_day_time_ts, try_focus,
 };
@@ -373,34 +373,20 @@ fn ChangeForm(
         .into_any(),
         None => {
             let (agent_name, change, why) = parts.get_value();
+            let can_allow = change.seen.is_some();
             view! {
                 <section class="question">
                     <div class="question-state">
                         <strong>"Waiting for you"</strong>
                         <span>{format!("Open until {until}")}</span>
                     </div>
-                    <h2><bdi>{change.title}</bdi></h2>
+                    <h2><bdi>{change.title.clone()}</bdi></h2>
                     <p><bdi>{agent_name}</bdi>" asks for this. It happens as soon as you allow it."</p>
-                    {change.reason.map(|reason| view! { <p>{reason}</p> })}
-                    {(!change.records.is_empty()).then(|| view! {
-                        <ul class="question-records">
-                            {change.records.into_iter().map(changed_record).collect_view()}
-                        </ul>
-                    })}
-                    <ul class="question-effects">
-                        {change.effects.into_iter().map(|line| view! { <li><bdi>{line}</bdi></li> }).collect_view()}
-                    </ul>
-                    {(!change.lasting.is_empty()).then(|| view! {
-                        <div class="question-lasting">
-                            <strong>"You cannot take this back"</strong>
-                            <ul>
-                                {change.lasting.into_iter().map(|line| view! { <li><bdi>{line}</bdi></li> }).collect_view()}
-                            </ul>
-                        </div>
-                    })}
+                    {change.reason.clone().map(|reason| view! { <p>{reason}</p> })}
+                    {change_details(change)}
                     {move || error.get().map(|message| view! { <FlashError message /> })}
                     <div class="question-actions">
-                        {change.seen.is_some().then(|| view! {
+                        {can_allow.then(|| view! {
                             <button type="button" class="btn btn-primary" disabled=move || busy.get() on:click=move |_| answer(true)>
                                 "Allow"
                             </button>
@@ -421,40 +407,6 @@ fn ChangeForm(
             .into_any()
         }
     }
-    }
-}
-
-/// A record of a change, with what the person may not know: that it is sensitive, and what an assistant did to it.
-fn changed_record(record: ChangedRecordView) -> impl IntoView {
-    let mut route = ConsoleRoute::record(record.id, record.kind);
-    if let ConsoleRoute::Record {
-        view,
-        hmode,
-        version,
-        ..
-    } = &mut route
-        && record.version.is_some()
-    {
-        (*view, *hmode, *version) = (DocPanel::History, HistoryMode::Snapshot, record.version);
-    }
-    view! {
-        <li class="question-record">
-            <a
-                href=route.to_href()
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label=format!("Open {} in a new tab", record.title)
-            >
-                <bdi>{record.title.clone()}</bdi>
-            </a>
-            {record.sensitive.then(|| view! { <small>" \u{00B7} Sensitive"</small> })}
-            {record.title_before.map(|title| view! {
-                <p>"Earlier title: "<strong><bdi>{title}</bdi></strong></p>
-            })}
-            {record.by_assistant.map(|at| view! {
-                <p><small>{format!("Last changed by an assistant on {}", format_day_time_ts(at))}</small></p>
-            })}
-        </li>
     }
 }
 

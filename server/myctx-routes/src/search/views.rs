@@ -29,7 +29,7 @@ fn circle_summary(row: MyCircleRow) -> CircleSummary {
     CircleSummary {
         circle: row.circle,
         role: row.role,
-        auto_co_own: row.auto_co_own,
+        joint_ownership: row.auto_co_own,
         description: row.description,
         member_count: row.member_count,
         document_count: row.document_count,

@@ -108,17 +108,6 @@ pub async fn check_access_each(tx: &mut UserTx) -> Result<(), ServiceError> {
     Ok(())
 }
 
-/// Whether sharing the record needs a confirmation.
-pub async fn is_sensitive(tx: &mut UserTx, record_id: RecordUuid) -> Result<bool, ServiceError> {
-    sqlx::query_scalar(
-        "SELECT coalesce((SELECT sensitive FROM context.records WHERE id = $1), false)",
-    )
-    .bind(record_id.as_uuid())
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(from_sqlx)
-}
-
 /// Resolve an enabled user's UUID by username via `context.resolve_user_id($1)`.
 pub(crate) async fn resolve_enabled_user_id(
     tx: &mut UserTx,

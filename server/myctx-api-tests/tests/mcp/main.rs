@@ -650,6 +650,21 @@ async fn sharing_in_the_console_only_adds() -> Result<()> {
 }
 
 #[tokio::test]
+async fn the_console_asks_like_an_assistant() -> Result<()> {
+    with_server(async |env| access_changes::the_console_asks_like_an_assistant(env).await).await
+}
+
+#[tokio::test]
+async fn the_console_does_what_the_person_saw() -> Result<()> {
+    with_server(async |env| access_changes::the_console_does_what_the_person_saw(env).await).await
+}
+
+#[tokio::test]
+async fn a_call_that_changes_little() -> Result<()> {
+    with_server(async |env| access_changes::a_call_that_changes_little(env).await).await
+}
+
+#[tokio::test]
 async fn the_higher_role_stays() -> Result<()> {
     with_server(async |env| access_changes::the_higher_role_stays(env).await).await
 }

@@ -3674,6 +3674,7 @@ dependencies = [
  "myctx-types",
  "reqwest",
  "secrecy",
+ "serde",
  "serde_json",
  "sha2 0.11.3",
  "sqlx",

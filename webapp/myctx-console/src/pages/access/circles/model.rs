@@ -281,7 +281,7 @@ pub(super) fn format_circle_summary(circle: &CircleView) -> String {
     if !shown.is_empty() {
         parts.push(shown);
     }
-    if circle.auto_co_own {
+    if circle.joint_ownership {
         parts.push("Joint ownership".to_string());
     }
     if parts.is_empty() {
@@ -353,18 +353,19 @@ pub(super) fn validate_create_inputs(
 
 pub(super) fn build_circle_update_request(
     orig_desc: &str,
-    orig_auto_co_own: bool,
+    orig_joint_ownership: bool,
     next_desc: &ShortDescription,
-    next_auto_co_own: bool,
+    next_joint_ownership: bool,
 ) -> Option<UpdateCircleRequest> {
     let description = (next_desc.as_str() != orig_desc.trim()).then(|| next_desc.clone());
-    let auto_co_own = (next_auto_co_own != orig_auto_co_own).then_some(next_auto_co_own);
-    if description.is_none() && auto_co_own.is_none() {
+    let joint_ownership =
+        (next_joint_ownership != orig_joint_ownership).then_some(next_joint_ownership);
+    if description.is_none() && joint_ownership.is_none() {
         return None;
     }
     Some(UpdateCircleRequest {
         description,
-        auto_co_own,
+        joint_ownership,
         reason: None,
     })
 }
@@ -428,7 +429,7 @@ pub(super) fn hydration_key_for_circle(c: &CircleView) -> String {
         "{}:{}:{}:{}",
         c.name,
         c.description,
-        if c.auto_co_own { "1" } else { "0" },
+        if c.joint_ownership { "1" } else { "0" },
         if can_edit { "1" } else { "0" },
     )
 }

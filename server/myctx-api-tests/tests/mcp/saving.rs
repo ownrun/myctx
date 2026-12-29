@@ -42,9 +42,8 @@ async fn add_file(
 }
 
 async fn share(alice: &WebClient<'_>, id: RecordUuid, person: &str, role: &str) -> Result<()> {
-    let path = format!("/api/content/records/{id}/members");
-    let body = json!({ "member": person, "role": role, "confirm_share_sensitive": true });
-    alice.post_status(&path, body, StatusCode::CREATED).await?;
+    let with = json!({ "member": person, "role": role });
+    alice.share([id], with).await?;
     Ok(())
 }
 
@@ -188,10 +187,8 @@ pub async fn who_may_save(env: &TestServer) -> Result<()> {
         save(&bob, 1, "NOT_FOUND").await?;
         share(&alice, id, &env.bob_role, "read").await?;
         save(&bob, 1, "WRITE_ACCESS_DENIED").await?;
-        let member = format!("/api/content/records/{id}/members/{}", env.bob_role);
-        alice
-            .put_status(&member, json!({ "role": "write" }), StatusCode::OK)
-            .await?;
+        let write = json!({ "member": env.bob_role, "role": "write" });
+        alice.set_role([id], write).await?;
         let weak = env.mint_jwt_with_scopes("rauthy-sub-bob", other_rights)?;
         let refused = save(&weak, 1, "INSUFFICIENT_SCOPE").await?;
         let needed = &refused["error"]["details"]["required_scopes"];

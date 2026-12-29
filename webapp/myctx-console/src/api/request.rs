@@ -330,7 +330,7 @@ mod tests {
             CircleName::try_new("family")?,
             &UpdateCircleRequest {
                 description: Some(desc),
-                auto_co_own: None,
+                joint_ownership: None,
                 reason: None,
             },
         )
@@ -343,7 +343,7 @@ mod tests {
         assert!(matches!(
             put_req.json_body(),
             Some(Ok(
-                r#"{"description":"Home","auto_co_own":null,"reason":null}"#
+                r#"{"description":"Home","joint_ownership":null,"reason":null}"#
             ))
         ));
 

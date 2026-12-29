@@ -98,7 +98,7 @@ async fn circles_renders_free_text_invite_input_when_all_known_users_are_members
             circle_member_view("bob", myctx_types::AclRole::Write)?,
         ],
     )?;
-    family.auto_co_own = true;
+    family.joint_ownership = true;
     let mut response = empty_circles_response()?;
     response.circles = vec![family];
     response.known_users = vec![
@@ -273,7 +273,7 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
                 else {
                     return RouteAction::Abort;
                 };
-                created.auto_co_own = payload.auto_co_own.unwrap_or(false);
+                created.joint_ownership = payload.joint_ownership.unwrap_or(false);
                 created.document_count = 0;
                 created.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
                 circles_route.lock().await.push(created.clone());
@@ -374,7 +374,7 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
         Some("Shared mountain cabin notes")
     );
     assert_eq!(
-        recorded_create.as_ref().and_then(|r| r.auto_co_own),
+        recorded_create.as_ref().and_then(|r| r.joint_ownership),
         Some(false)
     );
 

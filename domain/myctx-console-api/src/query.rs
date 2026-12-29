@@ -1,8 +1,6 @@
 //! How the queries of [`crate::endpoints`] are written. The server reads them with `Deserialize`.
 
-use crate::access::{
-    ActionsQuery, AgentApprovalsQuery, AgentRecordsQuery, CirclesListQuery, UnsharedFilesQuery,
-};
+use crate::access::{ActionsQuery, AgentApprovalsQuery, AgentRecordsQuery, CirclesListQuery};
 use crate::records::DocumentDetailQuery;
 use crate::search::{OverviewQuery, RecordsQuery};
 use crate::transfers::{FileDownloadQuery, UploadFileQuery};
@@ -132,16 +130,6 @@ impl QueryValues for UploadFileQuery {
             ("sensitive", sensitive.then(|| "true".to_string())),
             ("replace_file_id", text(*replace_file_id)),
             ("expected_revision", text(*expected_revision)),
-        ]
-    }
-}
-
-impl QueryValues for UnsharedFilesQuery {
-    fn values(&self) -> Values {
-        let Self { member, circle } = self;
-        vec![
-            ("member", text(member.as_ref())),
-            ("circle", text(circle.as_ref())),
         ]
     }
 }

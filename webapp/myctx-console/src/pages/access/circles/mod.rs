@@ -53,13 +53,13 @@ pub fn CirclesView(
     // Create circle form state
     let (create_name, set_create_name) = signal(String::new());
     let (create_desc, set_create_desc) = signal(String::new());
-    let (create_auto_co_own, set_create_auto_co_own) = signal(false);
+    let (create_joint_ownership, set_create_joint_ownership) = signal(false);
     let (creating, set_creating) = signal(false);
     let (create_error, set_create_error) = signal(Option::<String>::None);
 
     // Selected circle settings form state
     let (edit_desc, set_edit_desc) = signal(String::new());
-    let (edit_auto_co_own, set_edit_auto_co_own) = signal(false);
+    let (edit_joint_ownership, set_edit_joint_ownership) = signal(false);
     let (settings_error, set_settings_error) = signal(Option::<String>::None);
     let last_hydrated_key = StoredValue::new(String::new());
 
@@ -172,7 +172,7 @@ pub fn CirclesView(
             last_hydrated_key.set_value(key);
             if let Some(c) = selected_circle.get_untracked() {
                 set_edit_desc.set(c.description);
-                set_edit_auto_co_own.set(c.auto_co_own);
+                set_edit_joint_ownership.set(c.joint_ownership);
                 set_settings_error.set(None);
             }
         }
@@ -187,14 +187,14 @@ pub fn CirclesView(
             CircleSelection::Creating => {
                 !create_name.get().trim().is_empty()
                     || !create_desc.get().trim().is_empty()
-                    || create_auto_co_own.get()
+                    || create_joint_ownership.get()
             }
             CircleSelection::Detail(_) => selected_circle.with(|opt| {
                 opt.as_ref().is_some_and(|c| {
                     c.my_role.is_owner()
                         && c.archived_at.is_none()
                         && (edit_desc.get().trim() != c.description.trim()
-                            || edit_auto_co_own.get() != c.auto_co_own)
+                            || edit_joint_ownership.get() != c.joint_ownership)
                 })
             }),
             CircleSelection::List => false,
@@ -669,7 +669,7 @@ pub fn CirclesView(
             )));
             return;
         };
-        let auto_co_own = create_auto_co_own.get_untracked();
+        let joint_ownership = create_joint_ownership.get_untracked();
         set_creating.set(true);
         set_create_error.set(None);
         spawn_local(async move {
@@ -677,7 +677,7 @@ pub fn CirclesView(
                 .create_circle(&CreateCircleRequest {
                     name: name.clone(),
                     description: Some(description),
-                    auto_co_own: Some(auto_co_own),
+                    joint_ownership: Some(joint_ownership),
                     reason: None,
                 })
                 .await;
@@ -704,7 +704,7 @@ pub fn CirclesView(
                     if is_alive {
                         let _ = set_create_name.try_set(String::new());
                         let _ = set_create_desc.try_set(String::new());
-                        let _ = set_create_auto_co_own.try_set(false);
+                        let _ = set_create_joint_ownership.try_set(false);
                         let _ = on_unsaved.try_run(false);
                         if same_selection {
                             navigate_target(Some(CircleRouteTarget::Detail(created_name.clone())));
@@ -745,12 +745,12 @@ pub fn CirclesView(
                 return;
             }
         };
-        let auto_co_own = edit_auto_co_own.get_untracked();
+        let joint_ownership = edit_joint_ownership.get_untracked();
         let Some(req) = build_circle_update_request(
             &circle.description,
-            circle.auto_co_own,
+            circle.joint_ownership,
             &desc,
-            auto_co_own,
+            joint_ownership,
         ) else {
             return;
         };
@@ -929,10 +929,10 @@ pub fn CirclesView(
                                 </div>
                             </div>
                             <ToggleSwitch
-                                checked=create_auto_co_own
+                                checked=create_joint_ownership
                                 aria_label="Toggle joint ownership"
                                 disabled=creating
-                                on_toggle=Callback::new(move |()| set_create_auto_co_own.update(|v| *v = !*v))
+                                on_toggle=Callback::new(move |()| set_create_joint_ownership.update(|v| *v = !*v))
                             />
                         </div>
 
@@ -945,7 +945,7 @@ pub fn CirclesView(
                                     on:click=move |_| {
                                         set_create_name.set(String::new());
                                         set_create_desc.set(String::new());
-                                        set_create_auto_co_own.set(false);
+                                        set_create_joint_ownership.set(false);
                                         set_create_error.set(None);
                                         let _ = on_unsaved.try_run(false);
                                         navigate_target(None);
@@ -996,12 +996,12 @@ pub fn CirclesView(
                     })
                 });
                 let orig_co_own = Memo::new(move |_| {
-                    selected_circle.with(|c| c.as_ref().is_some_and(|c| c.auto_co_own))
+                    selected_circle.with(|c| c.as_ref().is_some_and(|c| c.joint_ownership))
                 });
                 let settings_dirty = move || {
                     can_edit_settings.get()
                         && (edit_desc.get().trim() != orig_desc.get().trim()
-                            || edit_auto_co_own.get() != orig_co_own.get())
+                            || edit_joint_ownership.get() != orig_co_own.get())
                 };
                 let is_circle_busy = Signal::derive(move || {
                     target_store.with_value(|cname| coordinator.state.with(|m| m.is_locked(cname)))
@@ -1183,7 +1183,7 @@ pub fn CirclesView(
                                     <ToggleSwitch
                                         checked=Signal::derive(move || {
                                             if can_edit_settings.get() {
-                                                edit_auto_co_own.get()
+                                                edit_joint_ownership.get()
                                             } else {
                                                 orig_co_own.get()
                                             }
@@ -1192,7 +1192,7 @@ pub fn CirclesView(
                                         disabled=Signal::derive(move || !can_edit_settings.get() || is_circle_busy.get())
                                         on_toggle=Callback::new(move |()| {
                                             if can_edit_settings.get_untracked() {
-                                                set_edit_auto_co_own.update(|v| *v = !*v);
+                                                set_edit_joint_ownership.update(|v| *v = !*v);
                                             }
                                         })
                                     />
@@ -1208,7 +1208,7 @@ pub fn CirclesView(
                                                 disabled=move || is_circle_busy.get()
                                                 on:click=move |_| {
                                                     set_edit_desc.set(orig_desc.get_untracked());
-                                                    set_edit_auto_co_own.set(orig_co_own.get_untracked());
+                                                    set_edit_joint_ownership.set(orig_co_own.get_untracked());
                                                     set_settings_error.set(None);
                                                 }
                                             >

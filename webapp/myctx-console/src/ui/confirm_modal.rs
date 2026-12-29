@@ -84,7 +84,7 @@ pub fn ConfirmModal(
             dialog_class="modal-dialog"
             scrim_label="Close confirmation dialog"
             aria_labelledby="confirm-modal-title"
-            aria_describedby="confirm-modal-body"
+            aria_describedby="confirm-modal-body confirm-modal-details"
             dialog_ref=dialog_ref
             close_disabled=busy
             on_close=on_cancel

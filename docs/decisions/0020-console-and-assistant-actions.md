@@ -712,7 +712,7 @@ record, circle or person, why in its own words, what followed, and if the person
 | **One or many is the same call** | `ids`, in any order. A document and its attached files are named together. If one cannot be changed, nothing changes, and the error names all that failed. The schema gives the most that one call can name, and a larger call is refused before any work. One confirmation is one call: if somebody selects more, the console says so before it asks, and changes nothing |
 | **Repeating a change is safe** | Most changes that are already so succeed, and the answer says what changed. But a call with `expected_revision` fails the second time with `VERSION_CONFLICT`, and leaving with `NOT_FOUND`. An import finds what it imported before. Only a new document without `external_key` and a new file are there twice |
 | **One way to load more** | `limit` and `cursor`, answer `next_cursor`. It is missing at the end. The caller copies `cursor` and `seen` and does not take them apart. The cursor works only with the same inputs, otherwise the call fails with `INVALID_INPUT` |
-| **A change says what it is based on** | `expected_revision` is required to save (except by `external_key`), to replace a file and to go back to a version, and in the console to change the limits of an assistant. In the console every call with `ids` also takes `expected_revisions?`, which maps an ID to the revision that the page showed. P2 and P5 need it. If one does not match, nothing changes |
+| **A change says what it is based on** | `expected_revision` is required to save (except by `external_key`), to replace a file and to go back to a version, and in the console to change the limits of an assistant. In the console every call with `ids` also takes `expected_revisions?`, which maps an ID to the revision that the page showed. P2 and P5 need it. If one does not match, nothing changes. A repeated call with nothing left to change succeeds without this check |
 | **`reason` says why** | Every change of a record or circle and every import takes it, and over MCP also A4. It is required over MCP and optional in the console. **Others can read it:** everybody who can read the record, and for a circle all its members. It is not encrypted, also not for something sensitive, so it must not hold a password, a number or something private from the conversation |
 | **Names and IDs** | `member`, `circle` and `space` are names, because people type them. The administrator can rename a person, and their own space with them. A circle keeps its name. Everything else has an ID |
 
@@ -723,8 +723,10 @@ The schemas that the server sends with its tools are the reference for the input
 
 - **An assistant** gets the link and a `request_id`. It does not get `records` and `effects`, because they can name what it may not see. No tool has an input to
   confirm.
-- **The console** gets `records`, `effects` and `seen`. It shows them in one dialog, with the words of the server, and repeats the call with `seen`, which allows
-  exactly that. So for records and circles it asks wherever an assistant needs a click, and in some more cases. The console does not ask for A4.
+- **The console** gets `title`, `records`, `effects`, `lasting`, `files_left_out` and `seen`. It shows them in one dialog, with the words of the server, and repeats
+  the call with `seen`, which allows exactly that. If something changed since then, nothing happens and the call answers with the new text. So for records and
+  circles it asks wherever an assistant needs a click, and in some more cases. The console does not ask for A4.
+  To share right after an upload, it makes one call for each person or circle. If a later one fails, it says who has the file already.
 
 <details>
 <summary><b>The answer of a change</b></summary>

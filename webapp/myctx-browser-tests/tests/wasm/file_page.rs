@@ -3,13 +3,12 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, attached_to, changed, content_file_view, document_summary,
-    empty_circles_response, empty_overview, empty_records_response, file_detail, in_version,
-    owner_member, signed_in_me_builder, text_page, trash_response, uploaded_file, utc_ts,
-    version_conflict,
+    DEFAULT_TIMESTAMP, access_changed, api_error, attached_to, changed, content_file_view,
+    document_summary, empty_circles_response, empty_overview, empty_records_response, file_detail,
+    in_version, owner_member, signed_in_me_builder, text_page, trash_response, uploaded_file,
+    utc_ts, version_conflict,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
-use myctx_console_api::OkResponse;
 use myctx_console_api::access::CannotSee;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::records::{
@@ -636,7 +635,7 @@ async fn attaching_shares_nothing_until_the_person_ticks_somebody() -> Result<()
                 return RouteAction::Abort;
             };
             seen.lock().await.push(body);
-            RouteAction::json(OkResponse { ok: true })
+            RouteAction::json(access_changed(Vec::new()))
         }
     })
     .await?;

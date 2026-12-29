@@ -81,7 +81,7 @@ pub(crate) fn records_to_change(
     Ok(records)
 }
 
-pub(crate) fn changed_records<F>(done: ChangedRecords<F>) -> axum::response::Response {
+fn changed_records<F>(done: ChangedRecords<F>) -> axum::response::Response {
     let records = done
         .records
         .into_iter()

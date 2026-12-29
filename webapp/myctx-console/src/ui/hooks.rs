@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -116,12 +116,28 @@ pub fn try_focus(el: &web_sys::HtmlElement) -> bool {
     focused
 }
 
-/// Capture the currently focused `HtmlElement` (for restoring focus when a modal closes).
+thread_local! {
+    static LAST_FOCUSED: RefCell<Option<web_sys::HtmlElement>> = const { RefCell::new(None) };
+}
+
+/// Remember what had the focus last, for [`capture_active_element`].
+pub(crate) fn remember_focus() {
+    let listener = window_event_listener(leptos::ev::focusin, |ev| {
+        let focused = ev.target().and_then(|target| target.dyn_into().ok());
+        LAST_FOCUSED.set(focused);
+    });
+    on_cleanup(move || listener.remove());
+}
+
+/// Capture the focused `HtmlElement` (for restoring focus when a modal closes). A button that is disabled while the
+/// server answers loses the focus, so then it is the last one that had it.
 pub fn capture_active_element() -> Option<web_sys::HtmlElement> {
     web_sys::window()
         .and_then(|w| w.document())
         .and_then(|d| d.active_element())
+        .filter(|el| el.tag_name() != "BODY")
         .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+        .or_else(|| LAST_FOCUSED.with_borrow(Clone::clone))
 }
 
 /// Returns `true` for an unmodified primary mouse click (left button, no Cmd/Ctrl/Shift/Alt).
@@ -293,9 +309,16 @@ pub fn restore_focus_deferred(target: Option<web_sys::HtmlElement>) {
 }
 
 /// Restore focus to `target` on the next animation frame if it is still connected and not
-/// disabled; otherwise focus the main landmark heading (`main h2, main h1, main`).
+/// disabled; otherwise focus the main landmark heading (`main h2, main h1, main`). A dialog that has it since
+/// keeps it.
 pub(crate) fn restore_focus_or_fallback_deferred(target: Option<web_sys::HtmlElement>) {
     request_animation_frame(move || {
+        let has_focus = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.active_element());
+        if has_focus.is_some_and(|el| matches!(el.closest("[role=\"dialog\"]"), Ok(Some(_)))) {
+            return;
+        }
         let restored = target.is_some_and(|el| {
             if el.has_attribute("disabled") || !try_focus(&el) {
                 return false;

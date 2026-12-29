@@ -5,12 +5,13 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    ALICE_USER_UUID, api_error, api_error_with_code, changed, content_file_view, document_detail,
-    empty_circles_response, empty_overview, empty_records_response, empty_relations_response,
-    owner_member, signed_in_me, text_page, version_conflict,
+    ALICE_USER_UUID, access_changed, api_error, api_error_with_code, asks_first, changed,
+    content_file_view, document_detail, empty_circles_response, empty_overview,
+    empty_records_response, empty_relations_response, owner_member, signed_in_me, text_page,
+    version_conflict,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
-use myctx_console_api::access::{DocumentAclMutationResponse, DocumentMemberView};
+use myctx_console_api::access::DocumentMemberView;
 use myctx_console_api::records::{
     ChangeRecordsRequest, ContentDocumentDetailResponse, MailView, UpdateContentDocumentRequest,
 };
@@ -914,38 +915,39 @@ async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments(
     )
     .await?;
 
-    page.route(
-        format!("**/api/content/records/{doc_id}/members"),
-        move |req| {
-            let members_route = Arc::clone(&members);
-            async move {
-                if req.method != "POST" {
-                    return RouteAction::method_not_allowed(&req.method);
-                }
-                if !req.has_csrf("fixture") {
-                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
-                }
-                let mut current = members_route.lock().await;
-                let Ok(member) = myctx_types::Username::try_new("demo_dad") else {
-                    return RouteAction::Abort;
-                };
-                current.push(DocumentMemberView {
-                    member,
-                    role: myctx_types::AclRole::Read,
-                    added_at: myctx_browser_tests::fixtures::DEFAULT_TIMESTAMP,
-                });
-                RouteAction::json(DocumentAclMutationResponse {
-                    record_id: doc_id,
-                    revision: Some(2),
-                    my_access: Some(myctx_types::AclRole::Owner),
-                    members: current.clone(),
-                    circles: Vec::new(),
-                    sensitive: true,
-                    files_not_shared: Vec::new(),
-                })
+    page.route("**/api/content/records/access", move |req| {
+        let members_route = Arc::clone(&members);
+        async move {
+            if req.method != "POST" {
+                return RouteAction::method_not_allowed(&req.method);
             }
-        },
-    )
+            if !req.has_csrf("fixture") {
+                return RouteAction::json_status(403, api_error("Missing CSRF token"));
+            }
+            // The document is sensitive, so the server asks first.
+            let Ok(body) = req.post_data_json() else {
+                return RouteAction::Abort;
+            };
+            if body["seen"].is_null() {
+                return asks_first(
+                    &"a".repeat(64),
+                    "Share \"Travel Dossier\" with demo_dad, to read",
+                    "demo_dad can only read it.",
+                    &[],
+                );
+            }
+            let mut current = members_route.lock().await;
+            let Ok(member) = myctx_types::Username::try_new("demo_dad") else {
+                return RouteAction::Abort;
+            };
+            current.push(DocumentMemberView {
+                member,
+                role: myctx_types::AclRole::Read,
+                added_at: myctx_browser_tests::fixtures::DEFAULT_TIMESTAMP,
+            });
+            RouteAction::json(access_changed(Vec::new()))
+        }
+    })
     .await?;
 
     page.goto(&env.url(&format!("/?document={doc_id}"))).await?;

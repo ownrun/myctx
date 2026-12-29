@@ -2,17 +2,16 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use myctx_types::{
-    AgentId, CircleName, DocumentBody, DocumentTitle, ExternalKey, LinkRelation, QuestionUuid,
-    RecordPrefix, RecordTitle, RecordUuid, Sha256Hex, ShortDescription, SpaceName, UserId,
-    Username,
+    AgentId, CircleAccess, CircleName, DocumentBody, DocumentTitle, ExternalKey, LinkRelation,
+    QuestionUuid, RecordPrefix, RecordTitle, RecordUuid, Sha256Hex, ShortDescription, SpaceName,
+    UserId, Username,
 };
 use uuid::Uuid;
 
 use crate::access::{
     AclRole, AgentLimitsRequest, AgentNameRequest, AgentRecordsQuery, AgentView,
-    AnswerQuestionRequest, ApprovalTime, CircleAccess, CreateCircleRequest,
+    AnswerQuestionRequest, ApprovalTime, ChangeAccessRequest, CreateCircleRequest,
     InviteCircleMemberRequest, MoveRecordsRequest, QuestionView, RecordLevel, RecordReadView,
-    SetCircleAccessRequest,
 };
 use crate::auth::{ConsoleFlashError, LinkIdentityPayload, MeResponse, UploadCapabilitiesView};
 use crate::plugins::{EmailImportStatusWire, ImapTlsModeWire, PluginPayload, SyncModeWire};
@@ -269,14 +268,18 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
     }))?;
     assert_eq!(invite.role, AclRole::Owner);
     assert!(
-        serde_json::from_value::<SetCircleAccessRequest>(serde_json::json!({ "access": "admin" }))
-            .is_err()
+        serde_json::from_value::<ChangeAccessRequest>(serde_json::json!({
+            "ids": [], "role": "admin"
+        }))
+        .is_err()
     );
-    assert_eq!(
-        serde_json::from_value::<SetCircleAccessRequest>(serde_json::json!({ "access": "read" }))?
-            .access,
-        CircleAccess::Read
-    );
+    // The old names do not work any more, so that nothing is shared by mistake.
+    ["access", "confirm_share_sensitive"]
+        .into_iter()
+        .for_each(|old| {
+            let old = serde_json::json!({ "ids": [], old: null });
+            assert!(serde_json::from_value::<ChangeAccessRequest>(old).is_err());
+        });
 
     let answer = |level: &str, time: &str| {
         serde_json::from_value::<AnswerQuestionRequest>(serde_json::json!({
@@ -1062,7 +1065,7 @@ fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
         "circles": [{
             "name": "family",
             "description": "Home",
-            "auto_co_own": false,
+            "joint_ownership": false,
             "my_role": "owner",
             "document_count": 2,
             "file_count": 1,
@@ -1082,7 +1085,7 @@ fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
         serde_json::from_value::<CircleView>(serde_json::json!({
             "name": "1bad",
             "description": "",
-            "auto_co_own": false,
+            "joint_ownership": false,
             "my_role": "owner",
             "document_count": 0,
             "file_count": 0,
@@ -1096,7 +1099,7 @@ fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
     let circle_summary: CircleSummary = serde_json::from_value(serde_json::json!({
         "circle": "family",
         "role": "read",
-        "auto_co_own": false,
+        "joint_ownership": false,
         "description": "",
         "member_count": 2,
         "document_count": 3,

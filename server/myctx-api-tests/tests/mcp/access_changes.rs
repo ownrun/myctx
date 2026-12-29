@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode};
-use myctx_test_support::fixtures::{TestServer, json_arr, json_str};
+use myctx_test_support::fixtures::{RECORD_ACCESS, TestServer, json_arr, json_str, named};
 use myctx_types::{RecordKind, RecordUuid};
 use serde_json::{Value, json};
 
@@ -102,12 +102,8 @@ pub async fn sharing_only_adds(env: &TestServer) -> Result<()> {
         // An owner stays an owner.
         let id = add(env, kind, "Alarm").await?;
         let bob = json!({ "member": env.bob_role });
-        let mut owner = with_role(&bob, "owner");
-        owner["ids"] = json!([id]);
-        env.alice_web()
-            .await?
-            .post_json("/api/content/records/access", owner, StatusCode::OK)
-            .await?;
+        let alice = env.alice_web().await?;
+        alice.share([id], with_role(&bob, "owner")).await?;
         let lower = call("share", &[id], with_role(&bob, "write"));
         let lower = env.tool_ok(&jwt, ACCESS, lower).await?;
         assert_eq!(lower["kept"], json!([id]), "{lower}");
@@ -116,53 +112,215 @@ pub async fn sharing_only_adds(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
-/// Every way to share in the console gives at least the role too.
+/// Sharing in the console gives at least the role too.
 pub async fn sharing_in_the_console_only_adds(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
     for with in [
         json!({ "member": env.bob_role }),
         json!({ "circle": "family" }),
     ] {
-        for one in [true, false] {
-            let id = add(env, RecordKind::Document, "Alarm").await?;
-            for (asked, now) in [("read", "read"), ("write", "write"), ("read", "write")] {
-                let mut share = with.clone();
-                let (name, list) = match with["circle"].as_str() {
-                    Some(_) => ("access", "circles"),
-                    None => ("role", "members"),
-                };
-                share[name] = json!(asked);
-                if one {
-                    let url = format!("{}/{list}", path(id));
-                    let shown = alice.post_json(&url, share, StatusCode::CREATED).await?;
-                    assert!(
-                        json_arr(&shown, list)?.iter().any(|row| row[name] == now),
-                        "{shown}"
-                    );
-                } else {
-                    share["ids"] = json!([id]);
-                    alice
-                        .post_json("/api/content/records/access", share, StatusCode::OK)
-                        .await?;
-                }
-                assert_eq!(role(env, id, &with).await?.as_deref(), Some(now));
-            }
+        let id = add(env, RecordKind::Document, "Alarm").await?;
+        for (asked, now) in [("read", "read"), ("write", "write"), ("read", "write")] {
+            let shared = alice.share([id], with_role(&with, asked)).await?;
+            assert_eq!(role(env, id, &with).await?.as_deref(), Some(now));
+            let kept = if asked == now { json!([]) } else { json!([id]) };
+            assert_eq!(shared["kept"], kept, "{shared}");
         }
+        let lower = alice.set_role([id], with_role(&with, "read")).await?;
+        assert_eq!(lower["records"][0]["changed"], true, "{lower}");
+        assert_eq!(role(env, id, &with).await?.as_deref(), Some("read"));
     }
-    // Without a level, a link that exists keeps its own. A new one lets the circle edit.
-    let id = add(env, RecordKind::Document, "Alarm").await?;
+    Ok(())
+}
+
+/// The console asks the person exactly where an assistant needs a click, with the same words.
+pub async fn the_console_asks_like_an_assistant(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    // The same steps for two records: one in the console, and one by the assistant.
+    let same = async |step: &str, console, assistant, with: Value| {
+        let (method, path) = match step {
+            "share" => (Method::POST, RECORD_ACCESS),
+            "set_role" => (Method::PUT, RECORD_ACCESS),
+            "unshare" => (Method::DELETE, RECORD_ACCESS),
+            "leave" => (Method::POST, "/api/content/records/leave"),
+            _ => (Method::PUT, "/api/content/records/space"),
+        };
+        let mut body = named([console], with.clone())?;
+        let answer = alice.api(method.clone(), path, Some(body.clone())).await?;
+        let asked = answer.status() == StatusCode::CONFLICT;
+        let answer: Value = answer.json().await?;
+        let call = call(step, &[assistant], with);
+        if !asked {
+            let done = env.tool_ok(&jwt, ACCESS, call).await?;
+            // MCP leaves out an empty list.
+            let effects = done.get("effects").cloned().unwrap_or(json!([]));
+            assert_eq!(answer["effects"], effects, "{step}: {answer}");
+            return anyhow::Ok(false);
+        }
+        assert_eq!(answer["code"], "person_required", "{step}: {answer}");
+        let look = &answer["error"]["details"];
+        let refused = env.tool_err(&jwt, ACCESS, call, "PERSON_REQUIRED").await?;
+        let change = alice.answer_change(&refused, true).await?;
+        ["title", "reason", "effects", "lasting"]
+            .into_iter()
+            .for_each(|key| assert_eq!(look[key], change[key], "{step}: {key}"));
+        body["seen"] = look["seen"].clone();
+        alice
+            .req_status(method, path, Some(body), StatusCode::OK)
+            .await?;
+        Ok(true)
+    };
+
+    let console = add(env, RecordKind::Document, "Alarm").await?;
+    let assistant = add(env, RecordKind::Document, "Alarm").await?;
+    let bob = json!({ "member": env.bob_role });
+    let me = json!({ "member": env.alice_role });
     let family = json!({ "circle": "family" });
-    let circles = format!("{}/circles", path(id));
-    alice
-        .post_status(&circles, family.clone(), StatusCode::CREATED)
+    for (step, with, asks) in [
+        ("share", with_role(&bob, "read"), false),
+        ("share", with_role(&bob, "write"), false),
+        ("set_role", with_role(&bob, "read"), false),
+        ("unshare", bob.clone(), false),
+        ("share", with_role(&bob, "read"), false),
+        ("share", with_role(&family, "read"), false),
+        ("set_role", with_role(&family, "write"), false),
+        ("move", json!({ "space": "family" }), false),
+        ("sensitive", json!({}), false),
+        // Also into the own space of the person.
+        ("move", json!({ "space": env.alice_space }), true),
+        ("share", with_role(&family, "read"), true),
+        ("set_role", with_role(&family, "write"), false),
+        ("unshare", family.clone(), false),
+        ("set_role", with_role(&bob, "write"), false),
+        ("set_role", with_role(&bob, "owner"), true),
+        ("set_role", with_role(&me, "write"), true),
+        ("leave", json!({}), true),
+    ] {
+        if step == "sensitive" {
+            for id in [console, assistant] {
+                alice.set_sensitive(&id.to_string(), true).await?;
+            }
+            continue;
+        }
+        let asked = same(step, console, assistant, with.clone()).await?;
+        assert_eq!(asked, asks, "{step} {with}");
+    }
+
+    // Alice owns the circle, but not these records of Bob.
+    let console = add_for_bob(env, RecordKind::Document).await?;
+    let assistant = add_for_bob(env, RecordKind::Document).await?;
+    let bob = env.bob_web().await?;
+    bob.share([console, assistant], with_role(&family, "read"))
         .await?;
-    assert_eq!(role(env, id, &family).await?.as_deref(), Some("write"));
-    let lower = call("set_role", &[id], with_role(&family, "read"));
-    env.tool_ok(&env.alice_jwt()?, ACCESS, lower).await?;
+    assert!(same("unshare", console, assistant, family).await?);
+    Ok(())
+}
+
+/// A confirmation counts only for what the page showed, and a change only for the revisions that it showed.
+pub async fn the_console_does_what_the_person_saw(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let id = add(env, RecordKind::Document, "Alarm").await?;
+    let bob = json!({ "member": env.bob_role });
+    alice.set_sensitive(&id.to_string(), true).await?;
+    let ask = async |body: &Value, code: &str| {
+        let (path, body) = (RECORD_ACCESS, Some(body.clone()));
+        let refused = alice
+            .expect_err(Method::POST, path, body, StatusCode::CONFLICT, code)
+            .await?;
+        anyhow::Ok(refused["error"]["details"]["seen"].clone())
+    };
+    let mut share = named([id], with_role(&bob, "read"))?;
+    share["seen"] = ask(&share, "person_required").await?;
+    let old = share["seen"].clone();
+    // It is another revision now.
+    alice.set_sensitive(&id.to_string(), false).await?;
+    alice.set_sensitive(&id.to_string(), true).await?;
+    share["seen"] = ask(&share, "person_required").await?;
+    assert_ne!(share["seen"], old);
+    assert_eq!(role(env, id, &bob).await?, None);
+
+    let now = alice.get_json(&path(id)).await?["revision"].clone();
+    share["expected_revisions"] = json!({ id.to_string(): 1 });
+    ask(&share, "version_conflict").await?;
+    assert_eq!(role(env, id, &bob).await?, None);
+    share["expected_revisions"] = json!({ id.to_string(): now });
     alice
-        .post_status(&circles, family.clone(), StatusCode::CREATED)
+        .post_json(RECORD_ACCESS, share, StatusCode::OK)
         .await?;
-    assert_eq!(role(env, id, &family).await?.as_deref(), Some("read"));
+    assert_eq!(role(env, id, &bob).await?.as_deref(), Some("read"));
+
+    // The fields of the old addresses are errors, so nobody believes that they still work.
+    for (old, value) in [
+        ("confirm_share_sensitive", json!(true)),
+        ("access", json!("read")),
+    ] {
+        let mut body = named([id], with_role(&json!({ "circle": "family" }), "read"))?;
+        body[old] = value;
+        alice
+            .post_status(RECORD_ACCESS, body, StatusCode::BAD_REQUEST)
+            .await?;
+    }
+    for (method, path, field) in [
+        (Method::PUT, "/api/content/records/space", "space"),
+        (Method::POST, RECORD_ACCESS, "member"),
+        (Method::POST, RECORD_ACCESS, "circle"),
+    ] {
+        let mut body = named([id], json!({}))?;
+        body[field] = json!("bad name");
+        let refused = alice
+            .expect_err(
+                method,
+                path,
+                Some(body),
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+            )
+            .await?;
+        assert_eq!(refused["error"]["code"], "invalid_input", "{refused}");
+    }
+    Ok(())
+}
+
+/// If one record changes, the revisions of all count. If none does, there is nothing to look at.
+pub async fn a_call_that_changes_little(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let there = env
+        .add_document(env.alice_id, "family", "Rent", false)
+        .await?;
+    let here = add(env, RecordKind::Document, "Alarm").await?;
+    let old = async |id| {
+        let now = alice.get_json(&path(id)).await?["revision"].as_i64();
+        anyhow::Ok(json!(now.context("revision")? - 1))
+    };
+    let space = "/api/content/records/space";
+    let body = |shown: Value| {
+        let mut body = named([there, here], json!({ "space": "family" }))?;
+        body["expected_revisions"] = shown;
+        anyhow::Ok(body)
+    };
+    let shown = json!({ there.to_string(): old(there).await? });
+    alice
+        .expect_err(
+            Method::PUT,
+            space,
+            Some(body(shown)?),
+            StatusCode::CONFLICT,
+            "version_conflict",
+        )
+        .await?;
+    assert_ne!(alice.get_json(&path(here)).await?["space"], "family");
+    alice.change(Method::PUT, space, body(json!({}))?).await?;
+    let shown = json!({ there.to_string(): old(there).await?, here.to_string(): old(here).await? });
+    let again = body(shown)?;
+    let again = alice.put_json(space, again, StatusCode::OK).await?;
+    assert_eq!(again["records"][0]["changed"], false, "{again}");
+
+    // An account that is not there any more has no name for a question.
+    let gone = named([here], json!({ "member": "nobody" }))?;
+    let stopped = alice
+        .delete_json(RECORD_ACCESS, Some(gone), StatusCode::OK)
+        .await?;
+    assert_eq!(stopped["records"][0]["changed"], false, "{stopped}");
     Ok(())
 }
 
@@ -186,20 +344,16 @@ pub async fn a_role_for_something_sensitive(env: &TestServer) -> Result<()> {
 pub async fn raising_needs_the_same_as_sharing(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let id = add(env, RecordKind::Document, "Alarm").await?;
-    for (with, sql, name, list, level) in [
+    for (with, sql, name) in [
         (
             json!({ "member": env.bob_role }),
             "UPDATE context.users SET enabled = false WHERE username = $1",
             env.bob_role.as_str(),
-            "members",
-            "role",
         ),
         (
             json!({ "circle": "family" }),
             "UPDATE context.circles SET archived_at = now() WHERE name = $1",
             "family",
-            "circles",
-            "access",
         ),
     ] {
         let read = call("share", &[id], with_role(&with, "read"));
@@ -212,11 +366,9 @@ pub async fn raising_needs_the_same_as_sharing(env: &TestServer) -> Result<()> {
 
         let raise = call("share", &[id], with_role(&with, "write"));
         env.tool_err(&jwt, ACCESS, raise, "INVALID_INPUT").await?;
-        let mut one = with.clone();
-        one[level] = json!("write");
-        let url = format!("{}/{list}", path(id));
+        let raise = named([id], with_role(&with, "write"))?;
         alice
-            .post_status(&url, one, StatusCode::BAD_REQUEST)
+            .post_status(RECORD_ACCESS, raise, StatusCode::BAD_REQUEST)
             .await?;
         assert_eq!(role(env, id, &with).await?.as_deref(), Some("read"));
     }
@@ -395,17 +547,14 @@ pub async fn leaving_and_moving_lock_in_order(env: &TestServer) -> Result<()> {
     let leave = call("leave", &ids, json!({}));
     let asked = env.tool_err(&jwt, ACCESS, leave, "PERSON_REQUIRED");
     waits_only_for(env, ids[0], (LOCK_RECORD, ids[1]), asked).await?;
-    let me = format!("{}/members/{}", path(ids[0]), env.alice_role);
     let member = "SELECT FROM context.record_members WHERE record_id = $1 AND role = 'read' FOR UPDATE NOWAIT";
-    let left = alice.req_status(Method::DELETE, &me, Some(json!({})), StatusCode::OK);
+    let left = alice.leave([ids[0]]);
     waits_only_for(env, ids[0], (member, ids[0]), left).await?;
 
     // She can change the first one through a circle, and reads the second one.
     let ids = two_of_bob(env, &env.bob_role).await?;
-    let family = json!({ "circle": "family", "access": "write" });
-    let circles = format!("{}/circles", path(ids[0]));
-    bob.post_status(&circles, family, StatusCode::CREATED)
-        .await?;
+    let family = json!({ "circle": "family", "role": "write" });
+    bob.share([ids[0]], family).await?;
     share_with_alice(env, ids[1], "read").await?;
     let into = call("move", &ids, json!({ "space": env.alice_space }));
     let refused = env.tool_err(&jwt, ACCESS, into, "OWNER_ACCESS_REQUIRED");
@@ -434,8 +583,7 @@ pub async fn a_click_takes_no_other_record_out_of_a_circle(env: &TestServer) -> 
         .add_document(env.bob_id, "family", "Rent", false)
         .await?;
     let kid = json!({ "member": env.kid_role, "role": "owner" });
-    bob.post_status(&format!("{}/members", path(id)), kid, StatusCode::CREATED)
-        .await?;
+    bob.share([id], kid).await?;
     let leave = json!({ "action": "leave", "circle": "family", "reason": "test" });
     let asked = env
         .tool_err(&jwt, "manage_circle", leave, "PERSON_REQUIRED")
@@ -455,10 +603,8 @@ pub async fn a_click_takes_no_other_record_out_of_a_circle(env: &TestServer) -> 
     assert_eq!(locked.rows_affected(), 1);
     let gives_up = async {
         somebody_waits_for(env, &mut held).await?;
-        let me = format!("{}/members/{}", path(id), env.bob_role);
-        let read = Some(json!({ "role": "read" }));
-        bob.req_status(Method::PUT, &me, read, StatusCode::OK)
-            .await?;
+        let read = json!({ "member": env.bob_role, "role": "read" });
+        bob.set_role([id], read).await?;
         held.rollback().await?;
         anyhow::Ok(())
     };
@@ -488,10 +634,7 @@ pub async fn effects_do_not_promise_too_much(env: &TestServer) -> Result<()> {
     );
     let id = add(env, RecordKind::Document, "Alarm").await?;
     let owner = json!({ "member": env.kid_role, "role": "owner" });
-    let members = format!("{}/members", path(id));
-    alice
-        .post_status(&members, owner, StatusCode::CREATED)
-        .await?;
+    alice.share([id], owner).await?;
     let circle = json!({ "name": "team", "description": "" });
     kid.post_status("/api/circles", circle, StatusCode::CREATED)
         .await?;
@@ -499,9 +642,8 @@ pub async fn effects_do_not_promise_too_much(env: &TestServer) -> Result<()> {
     let invite = with_role(&bob, "read");
     kid.post_status("/api/circles/team/members", invite, StatusCode::CREATED)
         .await?;
-    let link = json!({ "circle": "team", "access": "read" });
-    kid.post_status(&format!("{}/circles", path(id)), link, StatusCode::CREATED)
-        .await?;
+    let link = json!({ "circle": "team", "role": "read" });
+    kid.share([id], link).await?;
 
     let share = call("share", &[id], with_role(&bob, "read"));
     env.tool_ok(&jwt, ACCESS, share).await?;
@@ -545,15 +687,7 @@ pub async fn a_click_gives_the_same_answer(env: &TestServer) -> Result<()> {
     let ask = call("share", &ids, with_role(&kid, "read"));
     let asked = env.tool_err(&jwt, ACCESS, ask, "PERSON_REQUIRED").await?;
     // Meanwhile they can edit the first one, and that stays.
-    let mut more = with_role(&kid, "write");
-    more["confirm_share_sensitive"] = json!(true);
-    alice
-        .post_status(
-            &format!("{}/members", path(kept)),
-            more,
-            StatusCode::CREATED,
-        )
-        .await?;
+    alice.share([kept], with_role(&kid, "write")).await?;
     let change = alice.answer_change(&asked, true).await?;
     assert!(
         change["effects"]
@@ -590,14 +724,8 @@ pub async fn a_click_gives_the_same_answer(env: &TestServer) -> Result<()> {
     // The same call at once.
     alice.set_sensitive(&shared.to_string(), false).await?;
     alice.set_sensitive(&kept.to_string(), false).await?;
-    let stop = json!({ "ids": [shared], "member": env.kid_role });
     alice
-        .req_status(
-            Method::DELETE,
-            "/api/content/records/access",
-            Some(stop),
-            StatusCode::OK,
-        )
+        .unshare([shared], json!({ "member": env.kid_role }))
         .await?;
     let at_once = call("share", &ids, with_role(&kid, "read"));
     let at_once = env.tool_ok(&jwt, ACCESS, at_once).await?;
@@ -701,11 +829,7 @@ pub async fn nothing_to_do_is_no_way_around(env: &TestServer) -> Result<()> {
 /// Let the kid see a file, so that a call that stops sharing would list it.
 async fn share_file(env: &TestServer, file: RecordUuid) -> Result<()> {
     let kid = json!({ "member": env.kid_role, "role": "read" });
-    let members = format!("{}/members", path(file));
-    env.alice_web()
-        .await?
-        .post_status(&members, kid, StatusCode::CREATED)
-        .await?;
+    env.alice_web().await?.share([file], kid).await?;
     Ok(())
 }
 
@@ -1063,13 +1187,7 @@ pub async fn open_requests_stay(env: &TestServer) -> Result<()> {
     assert_eq!(stored, before);
     // Meanwhile he can read it.
     let member = json!({ "member": env.bob_role, "role": "read" });
-    alice
-        .post_status(
-            &format!("{}/members", path(id)),
-            member,
-            StatusCode::CREATED,
-        )
-        .await?;
+    alice.share([id], member).await?;
     let change = alice.answer_change(&asked, true).await?;
     let title = json_str(&change, "title")?;
     assert!(

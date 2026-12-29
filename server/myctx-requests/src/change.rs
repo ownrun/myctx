@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::Timestamp;
 use myctx_access::circles::{lock_target, records_that_leave};
 use myctx_access::requests::{FoundRecord, RequestedRecord};
-use myctx_access::rights::lock_records;
+use myctx_access::rights::{RecordsToChange, lock_records};
 use myctx_access::sharing::{FileLeftOut, lock_access};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
@@ -294,43 +294,6 @@ async fn lock(tx: &mut UserTx, action: &AssistantAction) -> Result<(), ServiceEr
     lock_access(tx, action.records(), into, out_of).await
 }
 
-/// Change who has access to records, or where they are. The caller commits it.
-pub(crate) async fn make(
-    tx: &mut UserTx,
-    user: UserId,
-    action: &AssistantAction,
-) -> Result<AccessChanged, ServiceError> {
-    let ids = action.records();
-    lock(tx, action).await?;
-    let before = states(tx, ids).await?;
-    // Whoever calls names no revision. What is not found is an error there, with all IDs.
-    let records = ids.iter().map(|id| (*id, None)).collect();
-    let outcome = perform(tx, user, action, records, 0).await?;
-    let after = after(&before, states(tx, ids).await?, false);
-    let mut effects = differences(&before, &after);
-    if !matches!(action, AssistantAction::Move { .. }) {
-        effects.extend(moved(&before, &after));
-    }
-    let records = after
-        .into_iter()
-        .map(|State { record, .. }| RequestedRecord {
-            id: record.id,
-            found: Some(FoundRecord {
-                kind: record.kind,
-                title: record.title,
-                revision: Some(record.revision),
-                changed: !outcome.unchanged.contains(&record.id),
-            }),
-        })
-        .collect();
-    Ok(AccessChanged {
-        records,
-        effects,
-        kept: outcome.kept,
-        files_left_out: outcome.files_left_out,
-    })
-}
-
 /// The records after a change, in the order from before. One that is missing then is gone for the person.
 fn after(before: &[State], found: Vec<State>, deleted: bool) -> Vec<State> {
     let mut found = found.into_iter().peekable();
@@ -344,23 +307,42 @@ fn after(before: &[State], found: Vec<State>, deleted: bool) -> Vec<State> {
         .collect()
 }
 
-/// Make the change and say what is different afterwards. The caller commits or undoes it. Making a record ordinary is
-/// only checked here, because PostgreSQL may not get a readable text for a look, not even in what is undone. After the
-/// person allowed what they saw, `make_ordinary` does it.
-pub(crate) async fn run(
+/// A change that was made, and what it did.
+pub(crate) struct Ran {
+    /// For the person who has to allow it. Missing if everything was like this already.
+    pub(crate) change: Option<Change>,
+    pub(crate) outcome: Outcome,
+    /// For the one who made it.
+    pub(crate) done: AccessChanged,
+    /// The console asks first, because PostgreSQL would refuse it to an assistant.
+    pub(crate) needs_person: bool,
+}
+
+/// [`run`] for a request, which ends if there is nothing left to do.
+pub(crate) async fn run_request(
     tx: &mut UserTx,
     user: UserId,
     action: &AssistantAction,
     trash_days: u16,
 ) -> Result<(Change, Outcome), ServiceError> {
+    let ran = run(tx, user, action, &RecordsToChange::new(), trash_days).await?;
+    Ok((ran.change.ok_or_else(like_this)?, ran.outcome))
+}
+
+/// Make the change and say what is different afterwards. The caller commits or undoes it. `shown` has the revisions that
+/// the page showed, and an assistant names none. Making a record ordinary is only checked here, because PostgreSQL may
+/// not get a readable text for a look, not even in what is undone. After the person allowed what they saw,
+/// `make_ordinary` does it.
+pub(crate) async fn run(
+    tx: &mut UserTx,
+    user: UserId,
+    action: &AssistantAction,
+    shown: &RecordsToChange,
+    trash_days: u16,
+) -> Result<Ran, ServiceError> {
     lock(tx, action).await?;
     let before = states(tx, action.records()).await?;
-    if before.len() != action.records().len() {
-        return Err(ServiceError::tool(ErrorCode::NotFound, "Not found."));
-    }
-    if !is_due(tx, action).await? {
-        return Err(like_this());
-    }
+    let is_due = is_due(tx, action).await?;
     let mut effects = Vec::new();
     // Before the change, because then it is gone.
     let leaving = match action {
@@ -394,10 +376,13 @@ pub(crate) async fn run(
         _ => {}
     }
 
-    let records = before
-        .iter()
-        .map(|state| (state.record.id, Some(state.record.revision)))
-        .collect();
+    // One that is not found has no revision, and is an error there, with all IDs.
+    let mut records: RecordsToChange = action.records().iter().map(|id| (*id, None)).collect();
+    records.extend(
+        before
+            .iter()
+            .map(|state| (state.record.id, Some(state.record.revision))),
+    );
     let outcome = perform(tx, user, action, records, trash_days).await?;
     // Nothing locks who owns the records of a circle, so others can leave it than the list says.
     if let Some(ids) = ids
@@ -408,16 +393,58 @@ pub(crate) async fn run(
             "Somebody just changed who owns a record of this circle. Try again.",
         ));
     }
-    let (same, before): (Vec<State>, Vec<_>) = before
-        .into_iter()
-        .partition(|state| outcome.unchanged.contains(&state.record.id));
-    if before.is_empty() && !same.is_empty() {
-        return Err(like_this());
-    }
-    let mut found = states(tx, action.records()).await?;
-    found.retain(|now| !outcome.unchanged.contains(&now.record.id));
+    let found = states(tx, action.records()).await?;
+    let still_there: BTreeSet<_> = found.iter().map(|now| now.record.id).collect();
     let deleted = matches!(action, AssistantAction::Delete { .. });
     let after = after(&before, found, deleted);
+    let records = after
+        .iter()
+        .map(|State { record, .. }| RequestedRecord {
+            id: record.id,
+            found: Some(FoundRecord {
+                kind: record.kind,
+                title: record.title.clone(),
+                revision: still_there.contains(&record.id).then_some(record.revision),
+                changed: !outcome.unchanged.contains(&record.id),
+            }),
+        })
+        .collect();
+    let (same, changed): (Vec<_>, Vec<_>) = before
+        .into_iter()
+        .zip(after)
+        .partition(|(was, _)| outcome.unchanged.contains(&was.record.id));
+    let same: Vec<State> = same.into_iter().map(|(was, _)| was).collect();
+    let (before, after): (Vec<_>, Vec<_>) = changed.into_iter().unzip();
+    // A repeated call changes nothing, so it needs no check. Otherwise all of them count.
+    let is_old = |State { record, .. }: &State| {
+        let seen = shown.get(&record.id).copied().flatten();
+        seen.is_some_and(|revision| revision != record.revision)
+    };
+    if !before.is_empty() && before.iter().chain(&same).any(is_old) {
+        return Err(ServiceError::tool(
+            ErrorCode::VersionConflict,
+            "Somebody changed it since you opened the page. Load the page again and look once more.",
+        ));
+    }
+    let moves = match action {
+        AssistantAction::Move { .. } => Vec::new(),
+        _ => moved(&before, &after),
+    };
+    let mut done = AccessChanged {
+        records,
+        effects: differences(&before, &after),
+        kept: outcome.kept.clone(),
+        files_left_out: outcome.files_left_out.clone(),
+    };
+    done.effects.extend(moves.iter().cloned());
+    if !is_due || before.is_empty() && !same.is_empty() {
+        return Ok(Ran {
+            change: None,
+            outcome,
+            done,
+            needs_person: false,
+        });
+    }
     // From here on only the records that change count.
     effects.extend((!same.is_empty()).then(|| format!("Nothing changes for {}.", titles(&same))));
     let what = match before.as_slice() {
@@ -612,6 +639,8 @@ pub(crate) async fn run(
         }
     };
 
+    // What the person cannot take back.
+    let for_good = not_yours_again(&before, &after);
     match action {
         // Nobody new gets it, but it matters who has it.
         AssistantAction::MarkOrdinary { .. } => {
@@ -635,10 +664,8 @@ pub(crate) async fn run(
         | AssistantAction::SetAssistantAccess { .. } => {}
         _ => {
             effects.extend(differences_or_none(&before, &after));
-            lasting.extend(not_yours_again(&before, &after));
-            if !matches!(action, AssistantAction::Move { .. }) {
-                effects.extend(moved(&before, &after));
-            }
+            lasting.extend(for_good.iter().cloned());
+            effects.extend(moves);
             effects.extend(
                 to_circle.then(|| "People who join the circle later get the same.".to_string()),
             );
@@ -655,6 +682,9 @@ pub(crate) async fn run(
                 .any(|(name, level)| *level == owner && was.people.get(name) != Some(level))
         }),
     };
+    let not_yours = before
+        .iter()
+        .any(|state| state.people.get(YOU) != Some(&AclRole::Owner.level()));
     let mut records: Vec<ChangedRecord> = before.into_iter().map(|state| state.record).collect();
     if let AssistantAction::Delete {
         version: Some(version),
@@ -690,6 +720,16 @@ pub(crate) async fn run(
         ));
     }
     let sensitive = records.iter().any(|record| record.sensitive);
+    let needs_person = match action {
+        AssistantAction::Move { .. } | AssistantAction::Share { .. } => {
+            sensitive || !for_good.is_empty()
+        }
+        AssistantAction::SetMemberRole { .. }
+        | AssistantAction::SetCircleAccess { .. }
+        | AssistantAction::UnshareMember { .. } => !for_good.is_empty(),
+        AssistantAction::Unshare { .. } => not_yours,
+        _ => true,
+    };
     records.extend(same.into_iter().map(|state| state.record));
     records.sort_by_key(|record| !record.sensitive);
     let change = Change {
@@ -700,7 +740,12 @@ pub(crate) async fn run(
         lasting,
         others,
     };
-    Ok((change, outcome))
+    Ok(Ran {
+        change: Some(change),
+        outcome,
+        done,
+        needs_person,
+    })
 }
 
 /// Why this needs a click.

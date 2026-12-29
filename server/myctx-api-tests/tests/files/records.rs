@@ -399,20 +399,12 @@ pub async fn versions_of_a_file(env: &TestServer) -> Result<()> {
     let refused = upload(&bob, &replace(2), "lease.txt", "x").await?;
     assert_eq!(refused.status(), StatusCode::NOT_FOUND);
     alice
-        .post_status(
-            &format!("/api/content/records/{id}/members"),
-            json!({"member": env.bob_role, "role": "read"}),
-            StatusCode::CREATED,
-        )
+        .share([&id], json!({"member": env.bob_role, "role": "read"}))
         .await?;
     let refused = upload(&bob, &replace(2), "lease.txt", "x").await?;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     alice
-        .put_status(
-            &format!("/api/content/records/{id}/members/{}", env.bob_role),
-            json!({"role": "write"}),
-            StatusCode::OK,
-        )
+        .set_role([&id], json!({"member": env.bob_role, "role": "write"}))
         .await?;
     // Two people replace the same version. The second one learns it.
     let third = created(upload(&bob, &replace(2), "lease.txt", "by Bob").await?).await?;
@@ -727,19 +719,12 @@ pub async fn who_may_upload(env: &TestServer) -> Result<()> {
     let place = format!("attach_to={document}");
     let refused = upload(&bob, &place, "a.txt", "x").await?;
     assert_eq!(refused.status(), StatusCode::NOT_FOUND);
-    let members = format!("/api/content/records/{document}/members");
     let reader = json!({"member": env.bob_role, "role": "read"});
-    alice
-        .post_status(&members, reader, StatusCode::CREATED)
-        .await?;
+    alice.share([document], reader).await?;
     let refused = upload(&bob, &place, "a.txt", "x").await?;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     alice
-        .put_status(
-            &format!("{members}/{}", env.bob_role),
-            json!({"role": "write"}),
-            StatusCode::OK,
-        )
+        .set_role([document], json!({"member": env.bob_role, "role": "write"}))
         .await?;
     // The file is Bob's. The owner of the document does not see it until Bob shares it.
     let ticket = created(upload(&bob, &place, "a.txt", "ticket").await?).await?;

@@ -64,22 +64,24 @@ What confirms an action depends on what can go wrong:
 
 | Action | Console | Assistant: ordinary | Assistant: sensitive | Server | MCP |
 | --- | --- | --- | --- | --- | --- |
-| Share with a person | Dialog for an owner or something sensitive | No. One click for a new owner | One click | `POST /api/content/records/{id}/members`, `POST /api/content/records/access` | `manage_record_access: share` |
-| Change what a person can do | Dialog to make an owner. Stepping down is not built | No. One click for a new owner, or to step down | No. One click for a new owner, or to step down | `PUT /api/content/records/{id}/members/{member}` | `manage_record_access: set_role` |
-| Stop sharing with a person | Dialog | No | No | `DELETE /api/content/records/{id}/members/{member}`, `DELETE /api/content/records/access` | `manage_record_access: unshare` |
-| Give up your own access | Dialog, only for an owner beside another one | One click | One click | `DELETE /api/content/records/{id}/members/{member}` | `manage_record_access: leave` |
-| Share with a circle | Dialog for something sensitive | No. One click if it adds owners | One click | `POST /api/content/records/{id}/circles`, `POST /api/content/records/access` | `manage_record_access: share` |
-| Change what a circle can do | No | No | No | `PUT /api/content/records/{id}/circles/{circle}` | `manage_record_access: set_role` |
-| Stop sharing with a circle | Dialog | No. One click if the person does not own the record | No. One click if the person does not own the record | `DELETE /api/content/records/{id}/circles/{circle}`, `DELETE /api/content/records/access` | `manage_record_access: unshare` |
-| See which attached files are not shared | No | No | No | `GET /api/content/records/{id}/unshared-files` | In the answer of `manage_record_access`, or in the result after a click |
-| Move to another space | Dialog if it is sensitive or has files | No. One click if it adds owners | One click | `PUT /api/content/records/space` | `manage_record_access: move` |
+| Share with a person | Dialog for an owner or something sensitive | No. One click for a new owner | One click | `POST /api/content/records/access` | `manage_record_access: share` |
+| Change what a person can do | Dialog to make an owner. Stepping down is not built | No. One click for a new owner, or to step down | No. One click for a new owner, or to step down | `PUT /api/content/records/access` | `manage_record_access: set_role` |
+| Stop sharing with a person | Dialog | No | No | `DELETE /api/content/records/access` | `manage_record_access: unshare` |
+| Give up your own access | Dialog, only for an owner beside another one | One click | One click | `POST /api/content/records/leave` | `manage_record_access: leave` |
+| Share with a circle | Dialog for something sensitive, or if it adds owners | No. One click if it adds owners | One click | `POST /api/content/records/access` | `manage_record_access: share` |
+| Change what a circle can do | No | No | No | `PUT /api/content/records/access` | `manage_record_access: set_role` |
+| Stop sharing with a circle | Dialog | No. One click if the person does not own the record | No. One click if the person does not own the record | `DELETE /api/content/records/access` | `manage_record_access: unshare` |
+| See which attached files are not shared | No | No | No | In the answers of the calls above | In the answer of `manage_record_access`, or in the result after a click |
+| Move to another space | Dialog if it is sensitive, adds owners or has files | No. One click if it adds owners | One click | `PUT /api/content/records/space` | `manage_record_access: move` |
 
 Sharing gives at least the role that it names, in the console and over MCP. Who can do more already keeps that. To lower a role,
 change it with `set_role` or in the console. An assistant names up to 100 records in one call. If one of them cannot change, none
 does, and the error names all that cannot.
 
 Sharing with a circle for writing, or moving a record into it, can add owners: if the circle has
-[joint ownership](sharing.md#joint-ownership), its owners become owners of the record. The console does not ask about that yet.
+[joint ownership](sharing.md#joint-ownership), its owners become owners of the record.
+
+In the console, the server says when to ask, and what the change does. It asks wherever an assistant needs a click for the same change.
 
 ### 2.4 Sensitive, archive and trash
 

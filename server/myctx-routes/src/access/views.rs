@@ -1,15 +1,17 @@
 use myctx_access::actions::{Action, ActionRecord};
-use myctx_access::sharing::{CannotSee, RecordName};
+use myctx_access::sharing::{CannotSee, FileLeftOut, RecordName};
 use myctx_access::{DocumentCircleRow, DocumentMemberRow, agents, approvals};
 use myctx_caller::ServiceError;
 use myctx_console_api::access as wire;
 use myctx_console_api::access::{
-    ActionAssistantView, ActionEffectView, ActionRecordView, ActionView, AgentApprovalView,
-    AgentApprovalsResponse, AgentRecordView, AgentRecordsView, AgentTokenView, AgentView,
-    ChangeView, ChangedRecordView, DeniedRequestView, DocumentAccessSummary, DocumentCircleView,
-    DocumentMemberView, InactiveAgentView, OpenQuestionView, QuestionRecordView, QuestionView,
+    AccessChangedResponse, AccessRecordView, ActionAssistantView, ActionEffectView,
+    ActionRecordView, ActionView, AgentApprovalView, AgentApprovalsResponse, AgentRecordView,
+    AgentRecordsView, AgentTokenView, AgentView, ChangeView, ChangedRecordView, ConfirmView,
+    DeniedRequestView, DocumentAccessSummary, DocumentCircleView, DocumentMemberView,
+    FileLeftOutView, InactiveAgentView, OpenQuestionView, QuestionRecordView, QuestionView,
     RecordAgentView, RecordReadView, RecordReader, RecordRef,
 };
+use myctx_requests::{AccessChanged, Change};
 use myctx_types::AUDIT_ACTOR_UI;
 
 pub fn document_member_view(row: DocumentMemberRow) -> DocumentMemberView {
@@ -135,33 +137,75 @@ pub fn question_view(row: approvals::Question) -> QuestionView {
     }
 }
 
-pub fn request_view(row: myctx_requests::Request) -> Result<QuestionView, ServiceError> {
-    let seen = row
-        .change
-        .as_ref()
-        .map(myctx_requests::Change::digest)
-        .transpose()?;
-    let change = match row.change {
-        Some(change) => ChangeView {
-            title: change.title,
-            reason: Some(change.reason.into()),
-            records: change
-                .records
-                .into_iter()
-                .map(|record| ChangedRecordView {
+fn change_view(change: Change) -> Result<ChangeView, ServiceError> {
+    Ok(ChangeView {
+        seen: Some(change.digest()?),
+        title: change.title,
+        reason: Some(change.reason.into()),
+        records: change
+            .records
+            .into_iter()
+            .map(|record| ChangedRecordView {
+                id: record.id,
+                kind: record.kind,
+                title: record.title,
+                sensitive: record.sensitive,
+                by_assistant: record.by_assistant,
+                title_before: record.title_before,
+                version: record.version,
+            })
+            .collect(),
+        effects: change.effects,
+        lasting: change.lasting,
+    })
+}
+
+pub fn confirm_view(
+    change: Change,
+    files_left_out: Vec<FileLeftOut>,
+) -> Result<ConfirmView, ServiceError> {
+    Ok(ConfirmView {
+        change: change_view(change)?,
+        files_left_out: files_left_out.into_iter().map(file_left_out_view).collect(),
+    })
+}
+
+pub fn access_changed_view(done: AccessChanged) -> AccessChangedResponse {
+    AccessChangedResponse {
+        records: done
+            .records
+            .into_iter()
+            .filter_map(|record| {
+                record.found.map(|found| AccessRecordView {
                     id: record.id,
-                    kind: record.kind,
-                    title: record.title,
-                    sensitive: record.sensitive,
-                    by_assistant: record.by_assistant,
-                    title_before: record.title_before,
-                    version: record.version,
+                    kind: found.kind,
+                    title: found.title,
+                    revision: found.revision,
+                    changed: found.changed,
                 })
-                .collect(),
-            effects: change.effects,
-            lasting: change.lasting,
-            seen,
-        },
+            })
+            .collect(),
+        effects: done.effects,
+        kept: done.kept,
+        files_left_out: done
+            .files_left_out
+            .into_iter()
+            .map(file_left_out_view)
+            .collect(),
+    }
+}
+
+fn file_left_out_view(left: FileLeftOut) -> FileLeftOutView {
+    FileLeftOutView {
+        file: record_ref(left.file),
+        archived_at: left.archived_at,
+        cannot_change: left.cannot_change,
+    }
+}
+
+pub fn request_view(row: myctx_requests::Request) -> Result<QuestionView, ServiceError> {
+    let change = match row.change {
+        Some(change) => change_view(change)?,
         None => ChangeView {
             title: "This cannot be done any more".into(),
             reason: None,

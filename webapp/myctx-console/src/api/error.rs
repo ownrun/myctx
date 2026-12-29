@@ -1,8 +1,10 @@
 use std::fmt;
 
 use myctx_console_api::ApiErrorEnvelope;
+use myctx_console_api::access::ConfirmView;
 use myctx_console_api::transfers::UploadedFileView;
 use myctx_types::RecordUuid;
+use serde::Deserialize as _;
 
 /// Whether an HTTP endpoint is a pure read or can mutate server state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,6 +182,13 @@ impl ApiClientError {
             || (self.status == 403
                 && self.code.as_deref() == Some("fresh_auth_required")
                 && self.reauth_url.is_some())
+    }
+
+    /// What the person has to look at before the server makes this change.
+    pub fn to_confirm(&self) -> Option<ConfirmView> {
+        (self.status == 409 && self.code.as_deref() == Some("person_required"))
+            .then(|| ConfirmView::deserialize(self.details.as_deref()?).ok())
+            .flatten()
     }
 
     pub fn requires_sensitive_share_confirm(&self) -> bool {
@@ -424,6 +433,23 @@ mod tests {
         assert!(!err.ambiguous);
         assert!(!err.timed_out);
         assert!(err.details.is_some());
+    }
+
+    #[test]
+    fn a_question_of_the_server_has_its_text() {
+        let seen = "a".repeat(64);
+        let question = |code: &str| {
+            let raw = format!(
+                r#"{{"error":{{"message":"Look","code":"{code}","details":{{"seen":"{seen}","title":"Give up your own access","reason":null,"records":[],"effects":["You can no longer open it."],"lasting":[],"files_left_out":[]}}}},"code":"{code}"}}"#
+            );
+            parse_api_error(409, &raw).to_confirm()
+        };
+        let look = question("person_required");
+        assert_eq!(
+            look.map(|look| look.change.effects),
+            Some(vec!["You can no longer open it.".to_string()])
+        );
+        assert_eq!(question("version_conflict"), None);
     }
 
     #[test]

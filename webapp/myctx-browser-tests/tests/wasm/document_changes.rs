@@ -4,12 +4,11 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, api_error_with_code, changed, document_summary,
-    empty_records_response, file_list_entry, in_version, signed_in_me_builder, uploaded_file,
-    utc_ts, version_conflict,
+    DEFAULT_TIMESTAMP, access_changed, api_error, api_error_with_code, asks_first, changed,
+    document_summary, empty_records_response, file_list_entry, in_version, signed_in_me_builder,
+    uploaded_file, utc_ts, version_conflict,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_console_api::OkResponse;
 use myctx_console_api::access::CannotSee;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::records::{
@@ -713,10 +712,18 @@ async fn an_existing_file_is_attached_offered_and_detached() -> Result<()> {
         )
         .await?;
     let shared = page
-        .record_json(
+        .answer_in_turn(
             "**/api/content/records/access",
             "POST",
-            OkResponse { ok: true },
+            vec![
+                RouteAction::json(access_changed(Vec::new())),
+                asks_first(
+                    &"a".repeat(64),
+                    "Share \"codes.pdf\" with the circle family, to read",
+                    "lee can only read it.",
+                    &[],
+                ),
+            ],
         )
         .await?;
 
@@ -736,10 +743,27 @@ async fn an_existing_file_is_attached_offered_and_detached() -> Result<()> {
         .await?;
     assert_eq!(offer.locator("input:checked").count().await?, 0);
     page.screenshots("files-offer").await?;
+    offer.get_by_label("bob").check().await?;
     offer.get_by_label("family").check().await?;
     offer
         .get_by_role("button", Some(NameMatch::exact("Share")))
         .click()
+        .await?;
+    // Bob has it. The server asks about the circle, and the person changes their mind.
+    let question = page.get_by_role(
+        "dialog",
+        Some(NameMatch::contains("with the circle family, to read?")),
+    );
+    question
+        .get_by_text("lee can only read it.")
+        .wait_for()
+        .await?;
+    question
+        .get_by_role("button", Some(NameMatch::exact("Cancel")))
+        .click()
+        .await?;
+    page.get_by_text("Shared with bob, but not with family.")
+        .wait_for()
         .await?;
     offer.wait_for_detached().await?;
     assert_eq!(
@@ -749,12 +773,13 @@ async fn an_existing_file_is_attached_offered_and_detached() -> Result<()> {
         })
     );
     let sent = shared.lock().await.clone();
-    assert_eq!(sent.len(), 1);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["member"], "bob");
     assert_eq!(
-        (&sent[0]["circle"], &sent[0]["access"]),
+        (&sent[1]["circle"], &sent[1]["role"]),
         (&json!("family"), &json!("read"))
     );
-    assert_eq!(sent[0]["ids"], json!([files()?[1].id]));
+    assert_eq!(sent[1]["ids"], json!([files()?[1].id]));
 
     serve_document(&page, &doc).await?;
     page.reload().await?;

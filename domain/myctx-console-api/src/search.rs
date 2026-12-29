@@ -101,7 +101,7 @@ pub struct ContentOverviewResponse {
 pub struct CircleSummary {
     pub circle: CircleName,
     pub role: AclRole,
-    pub auto_co_own: bool,
+    pub joint_ownership: bool,
     pub description: String,
     pub member_count: i64,
     pub document_count: i64,

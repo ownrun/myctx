@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 
-use myctx_console_api::access::{AclRole, CircleAccess, CircleView};
+use myctx_console_api::access::{AclRole, CircleAccess, CircleView, ConfirmView};
 use myctx_console_api::records::ContentDocumentDetailResponse;
 use myctx_types::{CircleName, SpaceName, Username};
+
+use super::change::{Call, ShareTarget};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct EffectivePerson {
@@ -73,33 +75,16 @@ pub(super) fn merge_effective_people(
     out
 }
 
-#[derive(Debug, Clone)]
-pub(super) enum PendingAccessAction {
-    ConfirmMoveSpace {
+/// What the person has to answer before the change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Pending {
+    /// The document has files, so ask which of them move too.
+    MoveWithFiles {
         space: SpaceName,
         /// As the question shows it.
         revision: i32,
-        sensitive: bool,
     },
-    ConfirmAddMember {
-        member: Username,
-        role: AclRole,
-        sensitive: bool,
-    },
-    ConfirmLinkCircle {
-        circle: CircleName,
-        access: CircleAccess,
-    },
-    PromoteOrDemoteMember {
-        member: Username,
-        new_role: AclRole,
-        is_self_step_down: bool,
-    },
-    RemoveMember {
-        member: Username,
-        is_self: bool,
-    },
-    UnlinkCircle {
-        circle: CircleName,
-    },
+    Stop(ShareTarget),
+    /// The server asks.
+    Confirm(Call, Box<ConfirmView>),
 }

@@ -438,10 +438,9 @@ pub async fn assistants_of_a_record(env: &TestServer) -> Result<()> {
     let path = format!("/api/content/records/{document}/agents");
     bob.get_status(&path, StatusCode::NOT_FOUND).await?;
     alice
-        .post_status(
-            &format!("/api/content/records/{document}/members"),
-            json!({ "member": env.bob_role, "role": "read", "confirm_share_sensitive": true }),
-            StatusCode::CREATED,
+        .share(
+            [&document],
+            json!({ "member": env.bob_role, "role": "read" }),
         )
         .await?;
     assert_eq!(bob.get_json(&path).await?, json!([]));
@@ -451,11 +450,7 @@ pub async fn assistants_of_a_record(env: &TestServer) -> Result<()> {
         .add_document(env.alice_id, &env.alice_space, "Old notes", false)
         .await?;
     alice
-        .post_status(
-            &format!("/api/content/records/{id}/members"),
-            json!({ "member": env.bob_role, "role": "write" }),
-            StatusCode::CREATED,
-        )
+        .share([&id], json!({ "member": env.bob_role, "role": "write" }))
         .await?;
     env.tool_ok(&env.bob_jwt()?, "orient", json!({})).await?;
     let path = format!("/api/content/records/{id}/agents");
@@ -847,14 +842,11 @@ pub async fn pages_for_the_person(env: &TestServer) -> Result<()> {
         .post_json("/api/circles", circle, StatusCode::CREATED)
         .await?;
     for id in [scan, alone] {
-        let member =
-            json!({ "member": env.bob_role, "role": "read", "confirm_share_sensitive": true });
-        let circle = json!({
-            "circle": "travel-files", "access": "read", "confirm_share_sensitive": true
-        });
-        for (what, body) in [("members", member), ("circles", circle)] {
-            let path = format!("/api/content/records/{id}/{what}");
-            alice.post_status(&path, body, StatusCode::CREATED).await?;
+        for with in [
+            json!({ "member": env.bob_role, "role": "read" }),
+            json!({ "circle": "travel-files", "role": "read" }),
+        ] {
+            alice.share([id], with).await?;
         }
         let link = json!({ "to_id": id, "relation": "related" });
         let path = format!("/api/content/records/{document}/links");
@@ -1285,15 +1277,8 @@ pub async fn asking_needs_a_scope(env: &TestServer) -> Result<()> {
         .await?;
     assert_eq!(before, after);
     // More scopes cannot help Bob to edit what he may only read.
-    let shared = json!({ "member": env.bob_role, "role": "read", "confirm_share_sensitive": true });
-    env.alice_web()
-        .await?
-        .post_status(
-            &format!("/api/content/records/{document}/members"),
-            shared,
-            StatusCode::CREATED,
-        )
-        .await?;
+    let shared = json!({ "member": env.bob_role, "role": "read" });
+    env.alice_web().await?.share([&document], shared).await?;
     let bob = env.mint_jwt_with_scopes("rauthy-sub-bob", "context:read")?;
     let asked = ask(env, &bob, &[], &[document]).await?;
     assert_eq!(status(&asked, document)?, "not_allowed");
@@ -1328,11 +1313,7 @@ pub async fn approvals_need_access(env: &TestServer) -> Result<()> {
     });
     for id in [document, alone] {
         alice
-            .post_status(
-                &format!("/api/content/records/{id}/members"),
-                json!({ "member": env.bob_role, "role": "read", "confirm_share_sensitive": true }),
-                StatusCode::CREATED,
-            )
+            .share([&id], json!({ "member": env.bob_role, "role": "read" }))
             .await?;
     }
     // Bob can only read, so his assistant cannot ask for more.
@@ -1353,8 +1334,8 @@ pub async fn approvals_need_access(env: &TestServer) -> Result<()> {
         json_str(&agent(&bob).await?, "id")?
     );
     assert_eq!(bob.get_json(&approvals).await?["total"], 2);
-    let member = format!("/api/content/records/{document}/members/{}", env.bob_role);
-    alice.delete_json(&member, None, StatusCode::OK).await?;
+    let bobs = json!({ "member": env.bob_role });
+    alice.unshare([document], bobs).await?;
     let asked = ask(env, &bob_jwt, &[document, alone], &[]).await?;
     assert_eq!(status(&asked, document)?, "not_found");
     assert_eq!(status(&asked, alone)?, "approved");
@@ -1640,10 +1621,9 @@ pub async fn opened_records_are_recorded(env: &TestServer) -> Result<()> {
 
     let path = format!("/api/content/records/{}", records.document);
     alice
-        .post_status(
-            &format!("{path}/members"),
-            json!({ "member": env.bob_role, "role": "read", "confirm_share_sensitive": true }),
-            StatusCode::CREATED,
+        .share(
+            [records.document],
+            json!({ "member": env.bob_role, "role": "read" }),
         )
         .await?;
     bob.get_status(&path, StatusCode::OK).await?;

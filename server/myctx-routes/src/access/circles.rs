@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -8,32 +7,23 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use myctx_access::MemberOrder;
 use myctx_access::circles as circles_domain;
-use myctx_access::circles::{
-    AddDocumentMemberParams, CircleDetail, CircleDetailOptions, DocumentAclResult,
-    LinkDocumentCircleParams, MoveRecordsParams,
-};
-use myctx_access::sharing::FileToShare;
+use myctx_access::circles::{CircleDetail, CircleDetailOptions};
 use myctx_auth::WebSessionUser;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_console_api::access::{
-    AclRole, AddDocumentMemberRequest, CircleAccess, CircleEnvelope, CircleMemberView, CircleView,
-    CirclesListQuery, CirclesListResponse, CreateCircleRequest, DocumentAclMutationResponse,
-    InviteCircleMemberRequest, LinkDocumentCircleRequest, MoveRecordsRequest,
-    OptionalReasonRequest, RecordRef, RemoveCircleMemberResponse, RestoreCircleRequest,
-    SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
+    AclRole, CircleEnvelope, CircleMemberView, CircleView, CirclesListQuery, CirclesListResponse,
+    CreateCircleRequest, InviteCircleMemberRequest, OptionalReasonRequest,
+    RemoveCircleMemberResponse, RestoreCircleRequest, SetRoleRequest, UpdateCircleRequest,
 };
 use myctx_console_api::endpoints;
-use myctx_types::{AuditReason, CircleName, RecordUuid, ShortDescription, SpaceName, Username};
+use myctx_types::{AuditReason, CircleName, ShortDescription, Username};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::views::{document_circle_view, document_member_view, record_ref};
 use crate::ConsoleState;
 use crate::http::EndpointRouter as _;
-use crate::http::{ApiErr, ApiResult, ConsoleRouter, parse_document_id, parse_json, parse_query};
+use crate::http::{ApiErr, ApiResult, ConsoleRouter, parse_json, parse_query};
 use crate::http::{api_error, api_json};
-use crate::records::document::reload_first;
-use crate::records::mutations::{changed_records, records_to_change};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
@@ -55,25 +45,6 @@ pub fn router() -> ConsoleRouter {
             endpoints::REMOVE_CIRCLE_MEMBER,
             delete_api_remove_circle_member,
         )
-        .on(endpoints::MOVE_RECORDS, put_api_move_records)
-        .on(endpoints::ADD_RECORD_MEMBER, post_api_add_document_member)
-        .on(
-            endpoints::SET_RECORD_MEMBER_ROLE,
-            put_api_set_document_member_role,
-        )
-        .on(
-            endpoints::REMOVE_RECORD_MEMBER,
-            delete_api_remove_document_member,
-        )
-        .on(endpoints::LINK_RECORD_CIRCLE, post_api_link_document_circle)
-        .on(
-            endpoints::SET_RECORD_CIRCLE_ACCESS,
-            put_api_set_document_circle_access,
-        )
-        .on(
-            endpoints::UNLINK_RECORD_CIRCLE,
-            delete_api_unlink_document_circle,
-        )
 }
 
 const CONSOLE_CIRCLE_DETAIL: CircleDetailOptions =
@@ -84,7 +55,7 @@ fn circle_view(c: CircleDetail) -> CircleView {
     CircleView {
         name: c.name,
         description: c.description,
-        auto_co_own: c.auto_co_own,
+        joint_ownership: c.auto_co_own,
         my_role: c.my_role.unwrap_or(AclRole::Read),
         document_count: counts.documents,
         file_count: counts.files,
@@ -102,27 +73,6 @@ fn circle_view(c: CircleDetail) -> CircleView {
     }
 }
 
-fn acl_mutation_response(r: DocumentAclResult) -> DocumentAclMutationResponse {
-    DocumentAclMutationResponse {
-        record_id: r.document_id,
-        revision: r.revision,
-        my_access: r.my_access,
-        members: r.members.into_iter().map(document_member_view).collect(),
-        circles: r.circles.into_iter().map(document_circle_view).collect(),
-        sensitive: r.sensitive,
-        files_not_shared: can_share(r.files_not_shared),
-    }
-}
-
-/// The console offers to share these too.
-fn can_share(files: Vec<FileToShare>) -> Vec<RecordRef> {
-    files
-        .into_iter()
-        .filter(|found| found.can_share)
-        .map(|found| record_ref(found.file))
-        .collect()
-}
-
 fn reason_or_default(reason: Option<AuditReason>, default: &'static str) -> String {
     reason.map_or_else(|| default.to_string(), AuditReason::into_inner)
 }
@@ -137,7 +87,7 @@ struct RawCreateCircleInput {
     #[serde(default)]
     description: Option<String>,
     #[serde(default)]
-    auto_co_own: Option<bool>,
+    joint_ownership: Option<bool>,
     #[serde(default)]
     reason: Option<String>,
 }
@@ -149,7 +99,7 @@ impl TryFrom<RawCreateCircleInput> for CreateCircleRequest {
         Ok(Self {
             name: CircleName::try_new(raw.name)?,
             description: raw.description.map(ShortDescription::try_new).transpose()?,
-            auto_co_own: raw.auto_co_own,
+            joint_ownership: raw.joint_ownership,
             reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
@@ -161,7 +111,7 @@ struct RawUpdateCircleInput {
     #[serde(default)]
     description: Option<String>,
     #[serde(default)]
-    auto_co_own: Option<bool>,
+    joint_ownership: Option<bool>,
     #[serde(default)]
     reason: Option<String>,
 }
@@ -172,38 +122,7 @@ impl TryFrom<RawUpdateCircleInput> for UpdateCircleRequest {
     fn try_from(raw: RawUpdateCircleInput) -> Result<Self, Self::Error> {
         Ok(Self {
             description: raw.description.map(ShortDescription::try_new).transpose()?,
-            auto_co_own: raw.auto_co_own,
-            reason: AuditReason::try_optional(raw.reason.as_deref())?,
-        })
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawLinkDocumentCircleInput {
-    circle: String,
-    #[serde(default)]
-    access: Option<String>,
-    #[serde(default)]
-    confirm_share_sensitive: Option<bool>,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-impl TryFrom<RawLinkDocumentCircleInput> for LinkDocumentCircleRequest {
-    type Error = ServiceError;
-
-    fn try_from(raw: RawLinkDocumentCircleInput) -> Result<Self, Self::Error> {
-        let circle = CircleName::try_new(raw.circle)?;
-        let access = raw
-            .access
-            .as_deref()
-            .map(parse_circle_access_enum)
-            .transpose()?;
-        Ok(Self {
-            circle,
-            access,
-            confirm_share_sensitive: raw.confirm_share_sensitive,
+            joint_ownership: raw.joint_ownership,
             reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
@@ -252,76 +171,6 @@ impl TryFrom<RawSetRoleInput> for SetRoleRequest {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawAddDocumentMemberInput {
-    member: String,
-    role: String,
-    #[serde(default)]
-    confirm_share_sensitive: Option<bool>,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-impl TryFrom<RawAddDocumentMemberInput> for AddDocumentMemberRequest {
-    type Error = ServiceError;
-
-    fn try_from(raw: RawAddDocumentMemberInput) -> Result<Self, Self::Error> {
-        Ok(Self {
-            member: Username::parse_normalized(&raw.member)?,
-            role: parse_acl_role_enum(&raw.role)?,
-            confirm_share_sensitive: raw.confirm_share_sensitive,
-            reason: AuditReason::try_optional(raw.reason.as_deref())?,
-        })
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawSetCircleAccessInput {
-    access: String,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-impl TryFrom<RawSetCircleAccessInput> for SetCircleAccessRequest {
-    type Error = ServiceError;
-
-    fn try_from(raw: RawSetCircleAccessInput) -> Result<Self, Self::Error> {
-        Ok(Self {
-            access: parse_circle_access_enum(&raw.access)?,
-            reason: AuditReason::try_optional(raw.reason.as_deref())?,
-        })
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawMoveRecordsInput {
-    ids: Vec<RecordUuid>,
-    #[serde(default)]
-    expected_revisions: BTreeMap<RecordUuid, i32>,
-    space: String,
-    #[serde(default)]
-    confirm_share_sensitive: Option<bool>,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-impl TryFrom<RawMoveRecordsInput> for MoveRecordsRequest {
-    type Error = ServiceError;
-
-    fn try_from(raw: RawMoveRecordsInput) -> Result<Self, Self::Error> {
-        Ok(Self {
-            ids: raw.ids,
-            expected_revisions: raw.expected_revisions,
-            space: SpaceName::try_new(raw.space)?,
-            confirm_share_sensitive: raw.confirm_share_sensitive,
-            reason: AuditReason::try_optional(raw.reason.as_deref())?,
-        })
-    }
-}
-
 fn normalize_circle_name(raw: &str) -> Result<CircleName, ServiceError> {
     CircleName::try_new(raw).map_err(ServiceError::from)
 }
@@ -335,15 +184,6 @@ fn parse_acl_role_enum(raw: &str) -> Result<AclRole, ServiceError> {
         ServiceError::tool(
             ErrorCode::InvalidInput,
             "Invalid role: expected `read`, `write`, or `owner`.",
-        )
-    })
-}
-
-fn parse_circle_access_enum(raw: &str) -> Result<CircleAccess, ServiceError> {
-    CircleAccess::parse_case_insensitive(raw).ok_or_else(|| {
-        ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "Invalid circle access: expected `read` or `write`.",
         )
     })
 }
@@ -425,7 +265,7 @@ async fn post_api_create_circle(
         &caller,
         req.name,
         description,
-        req.auto_co_own.unwrap_or(false),
+        req.joint_ownership.unwrap_or(false),
         CONSOLE_CIRCLE_DETAIL,
     )
     .await?;
@@ -446,10 +286,10 @@ async fn put_api_update_circle(
     let req = UpdateCircleRequest::try_from(parse_json(payload)?)?;
     let name = normalize_circle_name(&raw_name)?;
     let description = req.description.map(ShortDescription::into_inner);
-    if description.is_none() && req.auto_co_own.is_none() {
+    if description.is_none() && req.joint_ownership.is_none() {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
-            "Provide `description` and/or `auto_co_own` to update circle settings.",
+            "Provide `description` and/or `joint_ownership` to update circle settings.",
         )
         .into());
     }
@@ -460,7 +300,7 @@ async fn put_api_update_circle(
         &caller,
         name,
         description,
-        req.auto_co_own,
+        req.joint_ownership,
         ErrorCode::RecordArchived,
         CONSOLE_CIRCLE_DETAIL,
     )
@@ -632,195 +472,6 @@ async fn delete_api_remove_circle_member(
 }
 
 // ============================================================================
-// Document Access / Sharing Endpoints
-// ============================================================================
-
-async fn post_api_add_document_member(
-    State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
-    Session(session): Session,
-    payload: Result<Json<RawAddDocumentMemberInput>, JsonRejection>,
-) -> ApiResult {
-    let document_id = parse_document_id(&raw_id)?;
-    let req = AddDocumentMemberRequest::try_from(parse_json(payload)?)?;
-    let role = req.role;
-    let reason = reason_or_default(req.reason, "Shared document from web console");
-    let caller = session.caller().with_reason(reason);
-    let acl = circles_domain::add_document_member(
-        &state.access,
-        &caller,
-        AddDocumentMemberParams {
-            document_id,
-            member: req.member,
-            role,
-            confirm_share_sensitive: req.confirm_share_sensitive.unwrap_or(false),
-            member_order: MemberOrder::RoleThenUsername,
-        },
-    )
-    .await?;
-    Ok(api_json(StatusCode::CREATED, &acl_mutation_response(acl)))
-}
-
-async fn put_api_set_document_member_role(
-    State(state): State<Arc<ConsoleState>>,
-    Path((raw_id, raw_member)): Path<(String, String)>,
-    Session(session): Session,
-    payload: Result<Json<RawSetRoleInput>, JsonRejection>,
-) -> ApiResult {
-    let document_id = parse_document_id(&raw_id)?;
-    let raw = parse_json(payload)?;
-    let member = normalize_member_role(&raw_member)?;
-    let req = SetRoleRequest::try_from(raw)?;
-    let new_role = req.role;
-    let reason = reason_or_default(req.reason, "Updated document member role from web console");
-    let caller = session.caller().with_reason(reason);
-    let acl = circles_domain::set_document_member_role(
-        &state.access,
-        &caller,
-        document_id,
-        member,
-        new_role,
-        MemberOrder::RoleThenUsername,
-    )
-    .await?;
-    Ok(api_json(StatusCode::OK, &acl_mutation_response(acl)))
-}
-
-async fn delete_api_remove_document_member(
-    State(state): State<Arc<ConsoleState>>,
-    Path((raw_id, raw_member)): Path<(String, String)>,
-    Session(session): Session,
-    body: Bytes,
-) -> ApiResult {
-    let document_id = parse_document_id(&raw_id)?;
-    let member = normalize_member_role(&raw_member)?;
-    let is_self_leave = member == session.db_role;
-    let default_reason = if is_self_leave {
-        "Left document from web console"
-    } else {
-        "Removed document member from web console"
-    };
-    let reason = parse_optional_reason_body(&body, default_reason)?;
-    let caller = session.caller().with_reason(reason);
-    let acl = if is_self_leave {
-        circles_domain::leave_document(
-            &state.access,
-            &caller,
-            document_id,
-            MemberOrder::RoleThenUsername,
-        )
-        .await?
-    } else {
-        circles_domain::remove_document_member(
-            &state.access,
-            &caller,
-            document_id,
-            member,
-            MemberOrder::RoleThenUsername,
-        )
-        .await?
-    };
-    Ok(api_json(StatusCode::OK, &acl_mutation_response(acl)))
-}
-
-async fn post_api_link_document_circle(
-    State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
-    Session(session): Session,
-    payload: Result<Json<RawLinkDocumentCircleInput>, JsonRejection>,
-) -> ApiResult {
-    let document_id = parse_document_id(&raw_id)?;
-    let req = LinkDocumentCircleRequest::try_from(parse_json(payload)?)?;
-    let reason = reason_or_default(req.reason, "Linked document to circle from web console");
-    let caller = session.caller().with_reason(reason);
-    let acl = circles_domain::link_document_circle(
-        &state.access,
-        &caller,
-        LinkDocumentCircleParams {
-            document_id,
-            circle: req.circle,
-            access: req.access,
-            confirm_share_sensitive: req.confirm_share_sensitive.unwrap_or(false),
-            member_order: MemberOrder::RoleThenUsername,
-        },
-    )
-    .await?;
-    Ok(api_json(StatusCode::CREATED, &acl_mutation_response(acl)))
-}
-
-async fn put_api_set_document_circle_access(
-    State(state): State<Arc<ConsoleState>>,
-    Path((raw_id, raw_circle)): Path<(String, String)>,
-    Session(session): Session,
-    payload: Result<Json<RawSetCircleAccessInput>, JsonRejection>,
-) -> ApiResult {
-    let document_id = parse_document_id(&raw_id)?;
-    let raw = parse_json(payload)?;
-    let circle = normalize_circle_name(&raw_circle)?;
-    let req = SetCircleAccessRequest::try_from(raw)?;
-    let access = req.access;
-    let reason = reason_or_default(
-        req.reason,
-        "Updated document circle access from web console",
-    );
-    let caller = session.caller().with_reason(reason);
-    let acl = circles_domain::set_document_circle_access(
-        &state.access,
-        &caller,
-        document_id,
-        circle,
-        access,
-        MemberOrder::RoleThenUsername,
-    )
-    .await?;
-    Ok(api_json(StatusCode::OK, &acl_mutation_response(acl)))
-}
-
-async fn delete_api_unlink_document_circle(
-    State(state): State<Arc<ConsoleState>>,
-    Path((raw_id, raw_circle)): Path<(String, String)>,
-    Session(session): Session,
-    body: Bytes,
-) -> ApiResult {
-    let document_id = parse_document_id(&raw_id)?;
-    let circle = normalize_circle_name(&raw_circle)?;
-    let reason =
-        parse_optional_reason_body(&body, "Unlinked circle from document via web console")?;
-    let caller = session.caller().with_reason(reason);
-    let acl = circles_domain::unlink_document_circle(
-        &state.access,
-        &caller,
-        document_id,
-        circle,
-        MemberOrder::RoleThenUsername,
-    )
-    .await?;
-    Ok(api_json(StatusCode::OK, &acl_mutation_response(acl)))
-}
-
-async fn put_api_move_records(
-    State(state): State<Arc<ConsoleState>>,
-    Session(session): Session,
-    payload: Result<Json<RawMoveRecordsInput>, JsonRejection>,
-) -> ApiResult {
-    let req = MoveRecordsRequest::try_from(parse_json(payload)?)?;
-    let personal_space = SpaceName::try_new(session.db_role.as_str())
-        .map_err(|err| ServiceError::Internal(err.into()))?;
-    let params = MoveRecordsParams {
-        records: records_to_change(&req.ids, req.expected_revisions, false)?,
-        target_space: req.space,
-        confirm_share_sensitive: req.confirm_share_sensitive.unwrap_or(false),
-        skip_confirm_space: Some(personal_space),
-    };
-    let reason = reason_or_default(req.reason, "Moved from web console");
-    let caller = session.caller().with_reason(reason);
-    let moved = circles_domain::move_records(&state.access, &caller, params)
-        .await
-        .map_err(reload_first)?;
-    Ok(changed_records(moved))
-}
-
-// ============================================================================
 // Unit Tests
 // ============================================================================
 
@@ -845,10 +496,6 @@ mod tests {
         assert_eq!(parse_acl_role_enum("write")?, AclRole::Write);
         assert_eq!(parse_acl_role_enum("READ")?, AclRole::Read);
         assert!(parse_acl_role_enum("admin").is_err());
-
-        assert_eq!(parse_circle_access_enum("write")?, CircleAccess::Write);
-        assert_eq!(parse_circle_access_enum("READ")?, CircleAccess::Read);
-        assert!(parse_circle_access_enum("owner").is_err());
         Ok(())
     }
 
@@ -921,64 +568,6 @@ mod tests {
         assert!(
             serde_json::from_str::<RawCreateCircleInput>(r#"{"name":"home","unknown":1}"#).is_err()
         );
-        assert!(
-            serde_json::from_str::<AddDocumentMemberRequest>(
-                r#"{"member":"bob","role":"read","confirm_share_sensitive":true}"#
-            )
-            .is_ok()
-        );
-        assert!(
-            serde_json::from_str::<RawLinkDocumentCircleInput>(
-                r#"{"circle":"family","access":"read","extra":1}"#
-            )
-            .is_err()
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn move_records_validation_and_schema() -> anyhow::Result<()> {
-        let id = RecordUuid::now_v7();
-        let parse = |mut body: serde_json::Value| {
-            body["ids"] = serde_json::json!([id]);
-            serde_json::from_value::<RawMoveRecordsInput>(body)
-        };
-        let parsed = MoveRecordsRequest::try_from(parse(serde_json::json!({
-            "space": "  Family-2026 ", "expected_revisions": { id.to_string(): 1 },
-            "confirm_share_sensitive": true, "reason": "Promote to family"
-        }))?)?;
-        assert_eq!(parsed.space.as_str(), "family-2026");
-        assert_eq!(parsed.expected_revisions, BTreeMap::from([(id, 1)]));
-        assert_eq!(parsed.confirm_share_sensitive, Some(true));
-        assert_eq!(
-            parsed.reason.as_ref().map(AuditReason::as_str),
-            Some("Promote to family")
-        );
-
-        let max_len =
-            MoveRecordsRequest::try_from(parse(serde_json::json!({ "space": "a".repeat(63) }))?)?;
-        assert_eq!(max_len.space.as_str().len(), 63);
-
-        for bad_space in ["", "1space", "bad space", "bad/slash", &"a".repeat(64)] {
-            let err =
-                MoveRecordsRequest::try_from(parse(serde_json::json!({ "space": bad_space }))?)
-                    .err()
-                    .context("expected invalid MoveRecordsRequest")?;
-            let resp = crate::http::app_error_response(err);
-            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-            let body = axum::body::to_bytes(resp.into_body(), 4096).await?;
-            let json: serde_json::Value = serde_json::from_slice(&body)?;
-            assert_eq!(json["code"], "invalid_input");
-            assert_eq!(json["error"]["code"], "invalid_input");
-        }
-
-        let minimal =
-            MoveRecordsRequest::try_from(parse(serde_json::json!({ "space": "alice" }))?)?;
-        assert_eq!(minimal.space.as_str(), "alice");
-        assert_eq!(minimal.confirm_share_sensitive, None);
-        assert_eq!(minimal.reason, None);
-
-        assert!(parse(serde_json::json!({ "space": "family", "extra": 1 })).is_err());
         Ok(())
     }
 
@@ -999,28 +588,7 @@ mod tests {
         )?)?;
         assert_eq!(set_role.role, AclRole::Read);
 
-        let add_member =
-            AddDocumentMemberRequest::try_from(serde_json::from_str::<RawAddDocumentMemberInput>(
-                r#"{"member":"Bob","role":"WRITE","confirm_share_sensitive":true}"#,
-            )?)?;
-        assert_eq!(add_member.member.as_str(), "bob");
-        assert_eq!(add_member.role, AclRole::Write);
-        assert_eq!(add_member.confirm_share_sensitive, Some(true));
-
-        let link_circle = LinkDocumentCircleRequest::try_from(serde_json::from_str::<
-            RawLinkDocumentCircleInput,
-        >(
-            r#"{"circle":" Family ","access":"READ"}"#,
-        )?)?;
-        assert_eq!(link_circle.circle.as_str(), "family");
-        assert_eq!(link_circle.access, Some(CircleAccess::Read));
-
-        let set_access = SetCircleAccessRequest::try_from(serde_json::from_str::<
-            RawSetCircleAccessInput,
-        >(r#"{"access":"Write"}"#)?)?;
-        assert_eq!(set_access.access, CircleAccess::Write);
-
-        // Invalid roles, access levels, and member names preserve 400 + invalid_input.
+        // Invalid roles and member names preserve 400 + invalid_input.
         let bad_errors = [
             InviteCircleMemberRequest::try_from(
                 serde_json::from_str::<RawInviteCircleMemberInput>(
@@ -1041,23 +609,6 @@ mod tests {
             )?)
             .err()
             .context("expected invalid SetRoleRequest")?,
-            AddDocumentMemberRequest::try_from(serde_json::from_str::<RawAddDocumentMemberInput>(
-                r#"{"member":"bad-dash","role":"read"}"#,
-            )?)
-            .err()
-            .context("expected invalid AddDocumentMemberRequest")?,
-            LinkDocumentCircleRequest::try_from(
-                serde_json::from_str::<RawLinkDocumentCircleInput>(
-                    r#"{"circle":"family","access":"owner"}"#,
-                )?,
-            )
-            .err()
-            .context("expected invalid LinkDocumentCircleRequest")?,
-            SetCircleAccessRequest::try_from(serde_json::from_str::<RawSetCircleAccessInput>(
-                r#"{"access":"owner"}"#,
-            )?)
-            .err()
-            .context("expected invalid SetCircleAccessRequest")?,
         ];
 
         for err in bad_errors {
@@ -1077,35 +628,6 @@ mod tests {
             .is_err()
         );
         assert!(serde_json::from_str::<RawSetRoleInput>(r#"{"role":"read","extra":1}"#).is_err());
-        assert!(
-            serde_json::from_str::<RawAddDocumentMemberInput>(
-                r#"{"member":"bob","role":"read","extra":1}"#
-            )
-            .is_err()
-        );
-        assert!(
-            serde_json::from_str::<RawSetCircleAccessInput>(r#"{"access":"read","extra":1}"#)
-                .is_err()
-        );
-
-        // Precedence: when both circle and access are invalid, circle is validated first.
-        let both_bad = LinkDocumentCircleRequest::try_from(serde_json::from_str::<
-            RawLinkDocumentCircleInput,
-        >(
-            r#"{"circle":"bad space","access":"owner"}"#,
-        )?)
-        .err()
-        .context("expected invalid LinkDocumentCircleRequest")?;
-        let resp = crate::http::app_error_response(both_bad);
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let body = axum::body::to_bytes(resp.into_body(), 4096).await?;
-        let json: serde_json::Value = serde_json::from_slice(&body)?;
-        assert_eq!(json["code"], "invalid_input");
-        let msg = json["error"]["message"].as_str().unwrap_or_default();
-        assert!(
-            msg.to_ascii_lowercase().contains("circle"),
-            "expected circle validation error before access error, got: {msg}"
-        );
         Ok(())
     }
 }
