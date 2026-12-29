@@ -245,11 +245,12 @@ pub async fn set_sensitive_in_tx(
         .filter(|record| record.sensitive != sensitive)
         .map(|record| (record.id, record.revision))
         .unzip();
-    if let (Some(id), Some(revision)) = (ids.first(), revisions.first()) {
+    if !ids.is_empty() {
         sharing::check_seen(&records)?;
-        for id in &ids {
-            sharing::check_assistant(tx, *id, false).await?;
-        }
+    }
+    let changes = |record: &sharing::OwnedRecord| record.sensitive != sensitive;
+    sharing::check_assistant_all(tx, &records, false, changes).await?;
+    if let (Some(id), Some(revision)) = (ids.first(), revisions.first()) {
         convert_texts(tx, (*id, *revision), sensitive, (&ids, &revisions), keys).await?;
     }
     let all: Vec<_> = records.iter().map(|record| record.id).collect();

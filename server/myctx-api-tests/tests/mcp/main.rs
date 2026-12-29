@@ -433,6 +433,11 @@ async fn many_at_once() -> Result<()> {
 }
 
 #[tokio::test]
+async fn approvals_are_locked_in_one_order() -> Result<()> {
+    with_server(async |env| sharing::approvals_are_locked_in_one_order(env).await).await
+}
+
+#[tokio::test]
 async fn assistants_change_several_records() -> Result<()> {
     with_server(async |env| sharing::assistants_change_several(env).await).await
 }

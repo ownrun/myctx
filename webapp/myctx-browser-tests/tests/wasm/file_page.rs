@@ -604,14 +604,22 @@ async fn an_owner_archives_restores_and_deletes() -> Result<()> {
         .await?;
     page.wait_for_url(|url| url.query() == Some("tab=files"))
         .await?;
-    let sent: Vec<String> = server
-        .lock()
-        .await
+    let server = server.lock().await;
+    let id = server.file.id;
+    let sent: Vec<_> = server
         .sent
         .iter()
-        .map(|(what, _)| what.clone())
+        .map(|(what, body)| (what.as_str(), &body["ids"], &body["expected_revisions"]))
         .collect();
-    assert_eq!(sent, ["POST /archive", "POST /restore", "POST /delete"]);
+    let shown = |revision: i32| json!({ id.to_string(): revision });
+    assert_eq!(
+        sent,
+        [
+            ("POST /archive", &json!([id]), &shown(7)),
+            ("POST /restore", &json!([id]), &shown(8)),
+            ("POST /delete", &json!([id]), &shown(9)),
+        ]
+    );
     page.close().await
 }
 

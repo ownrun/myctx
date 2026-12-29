@@ -20,7 +20,7 @@ use myctx_wire::content::{AttachedRecordView, ContentDocumentDetailResponse, Uns
 use self::assistants::AssistantAccess;
 use self::model::{PendingAccessAction, merge_effective_people};
 use self::offer::ShareTarget;
-pub(crate) use self::offer::{AlsoFiles, SharingOffer, SharingOfferDialog, change_shown};
+pub(crate) use self::offer::{AlsoFiles, SharingOffer, SharingOfferDialog, shown};
 pub(crate) use self::sensitive::{SensitiveChange, SensitiveDialog};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{ConsoleRoute, FlashMessage};
@@ -189,16 +189,15 @@ pub fn AccessPanel(
         set_moving_space.set(true);
         set_panel_error.set(None);
         spawn_local(async move {
-            let res = change_shown((doc_now.id, revision), &ticked, |ids, shown| {
-                client.move_records(&MoveRecordsRequest {
-                    ids,
-                    expected_revisions: shown,
-                    space: sp.clone(),
-                    confirm_share_sensitive: confirm_share_sensitive.then_some(true),
-                    reason: None,
-                })
-            })
-            .await;
+            let (ids, expected_revisions) = shown((doc_now.id, revision), &ticked);
+            let req = MoveRecordsRequest {
+                ids,
+                expected_revisions,
+                space: sp.clone(),
+                confirm_share_sensitive: confirm_share_sensitive.then_some(true),
+                reason: None,
+            };
+            let res = client.move_records(&req).await;
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }

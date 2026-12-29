@@ -556,9 +556,9 @@ async fn moving_a_document_takes_only_the_ticked_files() -> Result<()> {
     page.close().await
 }
 
-/// The server takes at most 100 records in one request.
+/// The server takes at most 100 records in one request, and one action is one request.
 #[tokio::test]
-async fn all_files_of_a_document_with_many_files_can_be_shared() -> Result<()> {
+async fn nobody_can_tick_more_files_than_one_request_takes() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let doc = insurance()?;
@@ -586,19 +586,87 @@ async fn all_files_of_a_document_with_many_files_can_be_shared() -> Result<()> {
         Some(NameMatch::exact("Share its files with bob too?")),
     );
     offer
-        .get_by_role("button", Some(NameMatch::exact("All or none")))
+        .get_by_text("You can tick up to 100 at once.")
+        .wait_for()
+        .await?;
+    offer
+        .get_by_role("button", Some(NameMatch::exact("The first 100 or none")))
         .click()
         .await?;
+    let last = offer.get_by_label("scan-100.pdf");
+    assert!(last.is_disabled().await?);
+    offer.get_by_label("scan-7.pdf").click().await?;
+    last.check().await?;
     offer
         .get_by_role("button", Some(NameMatch::exact("Share")))
         .click()
         .await?;
     offer.wait_for_detached().await?;
     let sent = shared.lock().await.clone();
-    let ids: Vec<_> = many.iter().map(|file| file.id).collect();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0]["ids"], json!(ids[..100]));
-    assert_eq!(sent[1]["ids"], json!(ids[100..]));
-    assert_eq!(sent[1]["member"], "bob");
+    let ids: Vec<_> = many
+        .iter()
+        .filter(|file| file.title != "scan-7.pdf")
+        .map(|file| file.id)
+        .collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["ids"], json!(ids));
+    assert_eq!(sent[0]["member"], "bob");
+
+    // Moving names the document in the same request, so one file fewer.
+    let files: Vec<_> = many
+        .iter()
+        .map(|file| AttachedRecordView {
+            record: file.clone(),
+            revision: 3,
+            archived: false,
+            also_on: Vec::new(),
+            shared_with: Vec::new(),
+        })
+        .collect();
+    page.route_json(format!("**/api/content/records/{DOC}/attached"), files)
+        .await?;
+    let moved = page
+        .record_json(
+            "**/api/content/records/space",
+            "PUT",
+            changed(doc.id, doc.revision + 1),
+        )
+        .await?;
+    page.get_by_role("combobox", Some(NameMatch::exact("Move to space")))
+        .or(&page.get_by_role("button", Some(NameMatch::exact("Move to space"))))
+        .click()
+        .await?;
+    page.get_by_role("option", Some(NameMatch::contains("family")))
+        .click()
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Move")))
+        .click()
+        .await?;
+    let dialog = page.get_by_role("dialog", None);
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("The first 99 or none")))
+        .click()
+        .await?;
+    dialog
+        .get_by_text("You can tick up to 99 at once.")
+        .wait_for()
+        .await?;
+    page.screenshots("access-move-many").await?;
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("Move")))
+        .click()
+        .await?;
+    page.get_by_text("Moved document to new space.")
+        .wait_for()
+        .await?;
+    let sent = moved.lock().await.clone();
+    assert_eq!(sent.len(), 1);
+    let expected: serde_json::Map<_, _> = many[..99]
+        .iter()
+        .map(|file| (file.id.to_string(), json!(3)))
+        .chain([(doc.id.to_string(), json!(doc.revision))])
+        .collect();
+    assert_eq!(sent[0]["ids"].as_array().map(Vec::len), Some(100));
+    assert_eq!(sent[0]["expected_revisions"], json!(expected));
     page.close().await
 }

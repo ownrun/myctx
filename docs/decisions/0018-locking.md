@@ -59,7 +59,7 @@ A transaction takes only the locks it needs, and skips the rest:
 - A few rare actions still take two of these locks in the other order. PostgreSQL then stops one of
   them, and nothing is lost: choosing records for an assistant while the daily clean-up removes
   one of them, deleting a document in the moment its upload link is used, removing one for good while the person allows a
-  request about it, going back to an earlier version
+  request about it, asking for a record while it is moved together with another one, going back to an earlier version
   of a file while somebody uploads the same contents to it, and moving a record into a circle that has it
   already while its owner is removed from that circle.
 

@@ -60,6 +60,40 @@ pub(crate) async fn check_assistant(
     ))
 }
 
+/// [`check_assistant`] for each record that a call names, before it changes any. A right that the assistant lacks comes
+/// first, also for a record that stays as it is, so that nobody is asked for more than the assistant may do itself. The
+/// person is only needed for those that change.
+pub(crate) async fn check_assistant_all(
+    tx: &mut UserTx,
+    records: &[OwnedRecord],
+    sharing: bool,
+    changes: impl Fn(&OwnedRecord) -> bool,
+) -> Result<(), ServiceError> {
+    let mut to_ask = None;
+    for record in records {
+        match check_assistant(tx, record.id, sharing).await {
+            Err(err) if err.code() == ErrorCode::PersonRequired => {
+                to_ask = to_ask.or(changes(record).then_some(err));
+            }
+            checked => checked?,
+        }
+    }
+    to_ask.map_or(Ok(()), Err)
+}
+
+/// Lock the approvals of the records that this transaction takes away from somebody.
+pub(crate) async fn lock_approvals(
+    tx: &mut UserTx,
+    ids: &[RecordUuid],
+) -> Result<(), ServiceError> {
+    sqlx::query("SELECT context.lock_approvals($1)")
+        .bind(to_raw_uuids(ids))
+        .execute(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    Ok(())
+}
+
 /// The records that one call changes, each once and in the order of their locks, with the revision that the page
 /// showed. An assistant names no revision here.
 pub type RecordsToChange = BTreeMap<RecordUuid, Option<i32>>;
@@ -504,7 +538,9 @@ pub(crate) async fn unshare(
     with: &UnshareWith,
 ) -> Result<Vec<RecordUuid>, ServiceError> {
     let mut skipped = Vec::new();
-    for id in in_lock_order(ids) {
+    let ids = in_lock_order(ids);
+    lock_approvals(tx, &ids).await?;
+    for id in ids {
         // One that they cannot find is an error, not "not shared".
         circles::fetch_document_access_meta(tx, id).await?;
         match with {

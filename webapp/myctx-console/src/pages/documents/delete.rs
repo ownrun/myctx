@@ -5,7 +5,7 @@ use leptos::task::spawn_local;
 use myctx_types::{RecordKind, RecordUuid};
 use myctx_wire::content::{AttachedRecordView, ChangeRecordsRequest};
 
-use super::access::{AlsoFiles, change_shown};
+use super::access::{AlsoFiles, shown};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, format_short_date_ts};
@@ -46,14 +46,13 @@ pub(crate) fn DeleteRecordDialog(
         let ticked = also.get_untracked();
         busy.set(true);
         spawn_local(async move {
-            let res = change_shown((record.id, record.revision), &ticked, |ids, shown| {
-                client.delete_records(&ChangeRecordsRequest {
-                    ids,
-                    expected_revisions: shown,
-                    reason: None,
-                })
-            })
-            .await;
+            let (ids, expected_revisions) = shown((record.id, record.revision), &ticked);
+            let req = ChangeRecordsRequest {
+                ids,
+                expected_revisions,
+                reason: None,
+            };
+            let res = client.delete_records(&req).await;
             let on_page = alive_tok.load(Ordering::Acquire);
             if on_page {
                 busy.set(false);

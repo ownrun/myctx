@@ -1643,13 +1643,23 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     let wb = alice
         .post_json(arch_path, archive_ids(&ids), StatusCode::OK)
         .await?;
-    let wb = json_arr(&wb, "records")?;
-    assert_eq!(wb.len(), 3);
-    assert!(
-        wb.iter()
-            .all(|record| record["changed"] == json!(record["id"] != json!(dup_web_id))),
-        "{wb:?}"
-    );
+    // The answer is in the order of the IDs.
+    let changes = |answer: &Value| -> Result<Vec<(String, bool)>> {
+        json_arr(answer, "records")?
+            .iter()
+            .map(|record| {
+                let changed = record["changed"].as_bool().context("changed")?;
+                Ok((json_str(record, "id")?.to_owned(), changed))
+            })
+            .collect()
+    };
+    let mut expected = [
+        (bulk_a_id.clone(), true),
+        (bulk_b_id.clone(), true),
+        (dup_web_id.clone(), false),
+    ];
+    expected.sort_unstable();
+    assert_eq!(changes(&wb)?, expected);
 
     // 14.4 MCP `manage_record(archive, ids: [...])` bulk mode
     let mb1_id = json_str(
@@ -1689,14 +1699,13 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
             archive(&[&mb1_id, &mb2_id, &bulk_a_id]),
         )
         .await?;
-    let mcp_bulk = json_arr(&mcp_bulk, "records")?;
-    assert_eq!(mcp_bulk.len(), 3);
-    assert!(
-        mcp_bulk
-            .iter()
-            .all(|record| record["changed"] == json!(record["id"] != json!(bulk_a_id))),
-        "{mcp_bulk:?}"
-    );
+    let mut expected = [
+        (mb1_id.clone(), true),
+        (mb2_id.clone(), true),
+        (bulk_a_id.clone(), false),
+    ];
+    expected.sort_unstable();
+    assert_eq!(changes(&mcp_bulk)?, expected);
 
     // 14.5 MCP `manage_record(restore)` (document mode) + 14.6 (file mode)
     let mcp_res_id = json_str(

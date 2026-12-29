@@ -38,7 +38,8 @@ fn content_mutation_validation_and_access_level_mapping() -> anyhow::Result<()> 
         records_to_change(ids, shown.iter().copied().collect(), all).ok()
     };
     let both = RecordsToChange::from([(a, Some(3)), (b, None)]);
-    assert_eq!(some(&[b, a, b], &[(a, 3)], false), Some(both));
+    assert_eq!(some(&[a, b, a, b], &[(a, 3)], false), Some(both));
+    assert!(some(&[a, a], &[(a, 3)], true).is_some());
     assert_eq!(some(&[a, b], &[(a, 3)], true), None);
     assert!(some(&[a, b], &[(a, 3), (b, 1)], true).is_some());
     assert_eq!(some(&[a], &[(b, 1)], false), None);

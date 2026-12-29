@@ -9,7 +9,7 @@ use myctx_wire::content::{
     UnsharedFileView,
 };
 
-use crate::api::{ApiCall, ApiClientError, ConsoleApi};
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::Loaded;
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, TickList, TickRow};
@@ -192,12 +192,10 @@ pub(crate) fn SharingOfferDialog(
             .enumerate()
             .filter(|(number, _)| chosen.contains(number))
             .for_each(|(_, asked)| {
-                // The server takes this many in one request. Those that the question did not call sensitive
-                // go on their own, so that the server refuses them if they are sensitive now.
-                match requests.iter_mut().find(|(known, sensitive, ids)| {
-                    *known == asked.with
-                        && *sensitive == asked.sensitive
-                        && ids.len() < MAX_BULK_ARCHIVE_IDS
+                // One request is for one person or circle. Those that the question did not call sensitive go on
+                // their own, so that the server refuses them if they are sensitive now.
+                match requests.iter_mut().find(|(known, sensitive, _)| {
+                    *known == asked.with && *sensitive == asked.sensitive
                 }) {
                     Some((_, _, ids)) => ids.push(asked.file),
                     None => requests.push((asked.with, asked.sensitive, vec![asked.file])),
@@ -273,6 +271,7 @@ pub(crate) fn SharingOfferDialog(
                         legend=if asked.stop { "Stop sharing" } else { "Share" }
                         rows=rows
                         ticked=ticked
+                        limit=MAX_BULK_ARCHIVE_IDS
                     />
                 </ConfirmModal>
             }
@@ -312,36 +311,17 @@ async fn change_sharing(
     client.share_records(&req).await.map(|_| ())
 }
 
-/// Change the open record and the ticked files, as far as one call can name them together. The open one is in the last
-/// call, so the dialog still fits if an earlier one fails. Returns the last answer.
-pub(crate) async fn change_shown<T: 'static>(
+/// The open record and the ticked files for one request, with the revisions that the page showed.
+pub(crate) fn shown(
     open: (RecordUuid, i32),
     ticked: &[AttachedRecordView],
-    send: impl Fn(Vec<RecordUuid>, BTreeMap<RecordUuid, i32>) -> ApiCall<T>,
-) -> Result<T, ApiClientError> {
-    let (last, before) = calls(open, ticked);
-    for shown in before {
-        send(shown.keys().copied().collect(), shown).await?;
-    }
-    send(last.keys().copied().collect(), last).await
-}
-
-type Shown = BTreeMap<RecordUuid, i32>;
-
-/// The call with the open record, and those that come before it.
-fn calls(open: (RecordUuid, i32), ticked: &[AttachedRecordView]) -> (Shown, Vec<Shown>) {
-    let mut files = ticked.iter().map(|file| (file.record.id, file.revision));
-    let last = files
-        .by_ref()
-        .take(MAX_BULK_ARCHIVE_IDS - 1)
+) -> (Vec<RecordUuid>, BTreeMap<RecordUuid, i32>) {
+    let revisions: BTreeMap<_, _> = ticked
+        .iter()
+        .map(|file| (file.record.id, file.revision))
         .chain([open])
         .collect();
-    let rest: Vec<_> = files.collect();
-    let before = rest
-        .chunks(MAX_BULK_ARCHIVE_IDS)
-        .map(|files| files.iter().copied().collect())
-        .collect();
-    (last, before)
+    (revisions.keys().copied().collect(), revisions)
 }
 
 /// The files on a document that the person can change too, none ticked at first. It names only what the person owns,
@@ -378,7 +358,9 @@ pub(crate) fn AlsoFiles(
                             .collect(),
                     );
                 });
-                view! { <TickList legend=legend.clone() rows=rows ticked=ticked /> }.into_any()
+                // The record itself is in the same request.
+                let limit = MAX_BULK_ARCHIVE_IDS - 1;
+                view! { <TickList legend=legend.clone() rows=rows ticked=ticked limit=limit /> }.into_any()
             }
         />
     }
@@ -410,32 +392,6 @@ mod tests {
             title: format!("scan-{number}.pdf"),
             sensitive: false,
         })
-    }
-
-    #[test]
-    fn a_call_names_no_more_than_the_server_accepts() -> anyhow::Result<()> {
-        let attached = |number| -> anyhow::Result<_> {
-            Ok(AttachedRecordView {
-                record: file(number)?,
-                revision: 2,
-                archived: false,
-                also_on: Vec::new(),
-                shared_with: Vec::new(),
-            })
-        };
-        let open = file(1000)?.id;
-        let few: Vec<_> = (1..=99).map(attached).collect::<Result<_, _>>()?;
-        let (last, before) = calls((open, 7), &few);
-        assert_eq!((last.len(), last.get(&open)), (100, Some(&7)));
-        assert!(before.is_empty());
-        let many: Vec<_> = (1..=250).map(attached).collect::<Result<_, _>>()?;
-        let (last, before) = calls((open, 7), &many);
-        assert_eq!((last.len(), last.get(&open)), (100, Some(&7)));
-        assert_eq!(
-            before.iter().map(BTreeMap::len).collect::<Vec<_>>(),
-            [100, 51]
-        );
-        Ok(())
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use axum::Json;
@@ -69,7 +69,9 @@ pub(crate) fn records_to_change(
     all_shown: bool,
 ) -> Result<RecordsToChange, ApiErr> {
     check_count(ids)?;
-    let records: RecordsToChange = ids.iter().map(|id| (*id, shown.remove(id))).collect();
+    // Each once, or the second one would find no revision.
+    let ids: BTreeSet<_> = ids.iter().copied().collect();
+    let records: RecordsToChange = ids.into_iter().map(|id| (id, shown.remove(&id))).collect();
     if all_shown && records.values().any(Option::is_none) {
         return Err(bad_request(
             "`expected_revisions` must name the revision of each record.",

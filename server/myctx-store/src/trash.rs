@@ -4,7 +4,7 @@ use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
 use sqlx::Row;
 use uuid::Uuid;
@@ -83,7 +83,12 @@ pub async fn delete(
     days: u16,
 ) -> Result<Timestamp, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
-    // No locks yet, because each step first takes the links to the record.
+    let ids: Vec<_> = records.keys().copied().collect();
+    sqlx::query("SELECT context.lock_to_delete($1)")
+        .bind(to_raw_uuids(&ids))
+        .execute(&mut *tx)
+        .await
+        .map_err(from_sqlx)?;
     let owned = read_owned(&mut tx, records).await?;
     check_seen(&owned)?;
     let mut purge_at = Timestamp::now();

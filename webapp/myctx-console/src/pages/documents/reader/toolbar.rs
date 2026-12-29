@@ -8,7 +8,7 @@ use myctx_wire::content::{
     AttachedRecordView, ChangeRecordsRequest, ContentDocumentDetailResponse,
 };
 
-use super::super::access::{AlsoFiles, change_shown};
+use super::super::access::{AlsoFiles, shown};
 use super::super::delete::RecordToDelete;
 use super::model::DocPanel;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -129,18 +129,17 @@ pub(super) fn ReaderTopbarAndConfirm(
         let ticked = also.get_untracked();
         set_lifecycle_busy.set(true);
         spawn_local(async move {
-            let res = change_shown((id, doc.revision), &ticked, |ids, shown| {
-                let req = ChangeRecordsRequest {
-                    ids,
-                    expected_revisions: shown,
-                    reason: reason.clone(),
-                };
-                if is_archived {
-                    client.restore_records(&req)
-                } else {
-                    client.archive_records(&req)
-                }
-            })
+            let (ids, expected_revisions) = shown((id, doc.revision), &ticked);
+            let req = ChangeRecordsRequest {
+                ids,
+                expected_revisions,
+                reason,
+            };
+            let res = if is_archived {
+                client.restore_records(&req)
+            } else {
+                client.archive_records(&req)
+            }
             .await;
             if !alive_tok.load(Ordering::Acquire) {
                 if let Err(err) = res {

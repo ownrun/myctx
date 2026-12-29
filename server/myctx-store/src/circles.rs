@@ -11,7 +11,7 @@ use sqlx::Row;
 
 use crate::sharing::{
     ChangedRecords, FileToShare, OwnedRecord, RecordChange, RecordsToChange, check_assistant,
-    check_seen, files_by_share, lock_owned,
+    check_assistant_all, check_seen, files_by_share, lock_approvals, lock_owned,
 };
 use crate::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, check_access_each, check_access_once,
@@ -1642,9 +1642,17 @@ pub(crate) async fn move_records_in_tx(
             "Archived records cannot be moved. Restore them first.",
         ));
     }
-    if owned.iter().any(|record| record.space != *target) {
+    let moving: Vec<_> = owned
+        .iter()
+        .filter(|record| record.space != *target)
+        .map(|record| record.id)
+        .collect();
+    if !moving.is_empty() {
         check_seen(&owned)?;
     }
+    check_assistant_all(tx, &owned, true, |record| record.space != *target).await?;
+    // Moving ends the approvals of those who lose a record.
+    lock_approvals(tx, &moving).await?;
     let confirmed =
         params.confirm_share_sensitive || params.skip_confirm_space.as_ref() == Some(target);
     let mut records = Vec::with_capacity(owned.len());
@@ -1652,7 +1660,6 @@ pub(crate) async fn move_records_in_tx(
         let changed = record.space != *target;
         let (id, mut revision) = (record.id, record.revision);
         if changed {
-            check_assistant(tx, id, true).await?;
             if record.sensitive && !confirmed {
                 return Err(confirm_move(tx, &record, target).await?);
             }

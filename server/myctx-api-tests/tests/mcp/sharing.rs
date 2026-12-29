@@ -1,4 +1,6 @@
 //! Who may share, move and archive documents and files, one or several at once.
+use std::time::Duration;
+
 use anyhow::{Context, Result};
 use http::{Method, StatusCode};
 use myctx_test_support::fixtures::{TestServer, WebClient, json_arr, json_str, shown};
@@ -929,6 +931,18 @@ pub async fn changing_several(env: &TestServer) -> Result<()> {
                 .await
         };
         refused(title, StatusCode::CONFLICT, "version_conflict").await?;
+        // Also if the changed one is named twice.
+        let mut twice = shown([(document, 1), (title, 1)], more.clone());
+        twice["ids"] = json!([title, document, title]);
+        alice
+            .expect_err(
+                method.clone(),
+                &url,
+                Some(twice),
+                StatusCode::CONFLICT,
+                "version_conflict",
+            )
+            .await?;
         refused(of_bob, StatusCode::FORBIDDEN, "owner_access_required").await?;
         let of_others = refused(hidden, StatusCode::NOT_FOUND, "not_found").await?;
         let nothing = RecordUuid::now_v7();
@@ -956,16 +970,14 @@ pub async fn changing_several(env: &TestServer) -> Result<()> {
         (Method::POST, "delete", json!({})),
         (Method::PUT, "sensitive", json!({ "sensitive": false })),
     ] {
-        let mut body = shown([(document, 1)], more);
-        body["expected_revisions"] = json!({});
-        alice
-            .req_status(
-                method,
-                &format!("{RECORDS}/{action}"),
-                Some(body),
-                StatusCode::BAD_REQUEST,
-            )
-            .await?;
+        let url = format!("{RECORDS}/{action}");
+        for known in [json!({}), json!({ document.to_string(): 1 })] {
+            let mut body = shown([(document, 1), (loose, 1)], more.clone());
+            body["expected_revisions"] = known;
+            alice
+                .req_status(method.clone(), &url, Some(body), StatusCode::BAD_REQUEST)
+                .await?;
+        }
     }
     assert_eq!(states().await?, before);
 
@@ -1419,39 +1431,153 @@ pub async fn assistants_change_several(env: &TestServer) -> Result<()> {
     assert_eq!(get(engine).await?["sensitive"], true);
     assert_eq!(get(sails).await?["sensitive"], false);
 
-    // The person allows the whole list at once. The document does not have to be the first, or in it.
+    // Only the person can change what is sensitive. But an assistant that may not change files, or documents, at all
+    // gets no question for a list with one, sensitive or not and wherever it is in the list.
+    let files_only = env.mint_jwt_with_scopes(
+        "rauthy-sub-alice",
+        "context:read vault:read vault:write sharing:write",
+    )?;
+    let questions = async || alice.get_json("/api/questions").await;
+    let ordinary_document = add(env, RecordKind::Document, "Harbour fees").await?;
+    for (jwt, sensitive, others) in [
+        (&documents_only, document, [engine, sails]),
+        (&files_only, engine, [document, ordinary_document]),
+    ] {
+        for other in others {
+            for action in ["mark_ordinary", "move_space"] {
+                let mut call = call(action, &[sensitive, other]);
+                // Each of them would change.
+                if action == "move_space" {
+                    call["target_space"] = json!(env.alice_space);
+                }
+                refused(jwt, call, "INSUFFICIENT_SCOPE").await?;
+            }
+        }
+    }
+    let both = [document, engine];
+    apply("archive").await?;
+    for jwt in [&documents_only, &files_only] {
+        refused(jwt, call("restore", &both), "INSUFFICIENT_SCOPE").await?;
+    }
+    // The settings of the person count in the same way.
+    set_levels(&alice, "edit", "read").await?;
+    refused(&jwt, call("restore", &both), "WRITE_ACCESS_DENIED").await?;
+    set_levels(&alice, "read", "edit").await?;
+    refused(&jwt, call("restore", &both), "WRITE_ACCESS_DENIED").await?;
+    set_levels(&alice, "edit", "edit").await?;
+    assert_eq!(questions().await?, json!([]));
+    let back = json!({ "ids": [document, engine, loose] });
+    alice
+        .post_json("/api/content/records/restore", back, StatusCode::OK)
+        .await?;
+
+    // The person allows the whole list at once. The document does not have to be in it, and the order does not count.
     let ordinary = call("mark_ordinary", &[loose, engine]);
+    let other_way = call("mark_ordinary", &[engine, loose]);
+    let link = |asked: &Value| asked["error"]["details"]["approval_url"].clone();
     let asked = refused(&jwt, ordinary.clone(), "PERSON_REQUIRED").await?;
+    assert!(link(&asked).is_string(), "{asked}");
+    let again = refused(&jwt, other_way, "PERSON_REQUIRED").await?;
+    assert_eq!(link(&again), link(&asked));
+    // A server from before this change did not sort the list either.
+    let mut unsorted = [engine, loose];
+    unsorted.sort_unstable();
+    unsorted.reverse();
+    sqlx::query(
+        "UPDATE context.action_requests SET action = jsonb_set(action, '{ids}', $1), records = $2",
+    )
+    .bind(json!(unsorted))
+    .bind(unsorted.map(RecordUuid::into_uuid))
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    let again = refused(&jwt, ordinary, "PERSON_REQUIRED").await?;
+    assert_eq!(link(&again), link(&asked));
+    assert_eq!(questions().await?.as_array().map(Vec::len), Some(1));
     let change = alice.answer_change(&asked, true).await?;
     assert_eq!(json_arr(&change, "records")?.len(), 2, "{change}");
     for (id, sensitive) in [(document, true), (engine, false), (loose, false)] {
         assert_eq!(get(id).await?["sensitive"], sensitive);
     }
-    // The same list in another order is the same request.
-    let done = env
-        .tool_ok(
-            &jwt,
-            "manage_record",
-            call("mark_ordinary", &[engine, loose]),
-        )
-        .await?;
-    assert_eq!(changed(&done)?, [false; 2]);
+    Ok(())
+}
 
-    // A request from before an upgrade can have the document first.
-    env.tool_ok(
-        &jwt,
-        "manage_record",
-        call("mark_sensitive", &[engine, loose]),
-    )
-    .await?;
-    let asked = refused(&jwt, ordinary, "PERSON_REQUIRED").await?;
-    sqlx::query(
-        "UPDATE context.action_requests SET action = jsonb_set(action, '{ids}', $1) WHERE action->>'do' = 'mark_ordinary'",
-    )
-    .bind(json!([loose, engine]))
-    .execute(&env.ephemeral_admin_pool)
-    .await?;
-    alice.answer_change(&asked, true).await?;
-    assert_eq!(get(loose).await?["sensitive"], false);
+/// Whoever ends approvals locks them by ID. A change of several records does the same, or each could wait for the other.
+pub async fn approvals_are_locked_in_one_order(env: &TestServer) -> Result<()> {
+    const RECORDS: &str = "/api/content/records";
+    let alice = env.alice_web().await?;
+    env.tool_ok(&env.bob_jwt()?, "orient", json!({})).await?;
+    for (method, action, more) in [
+        (Method::PUT, "space", json!({ "space": env.alice_space })),
+        (Method::PUT, "sensitive", json!({ "sensitive": true })),
+        (Method::DELETE, "access", json!({})),
+        (Method::POST, "delete", json!({})),
+    ] {
+        let mut ids = Vec::new();
+        for title in ["Rent", "Lease"] {
+            let id = env
+                .add_document(env.alice_id, "family", title, false)
+                .await?;
+            let bob = json!({ "member": env.bob_role, "role": "read" });
+            alice
+                .post_status(&format!("{}/members", path(id)), bob, StatusCode::CREATED)
+                .await?;
+            ids.push(id);
+        }
+        ids.sort_unstable();
+        // The approval of the second record comes first.
+        let mut approvals = [uuid::Uuid::now_v7(), uuid::Uuid::now_v7()];
+        approvals.sort_unstable();
+        let [first, second] = approvals;
+        for (approval, record) in [(second, ids[0]), (first, ids[1])] {
+            sqlx::query(
+                "INSERT INTO context.record_grants (id, user_id, agent_id, record_id, asked, level, granted_at)
+                 SELECT $1, user_id, agent_id, $2, 'read', 'read', now() FROM context.agents WHERE user_id = $3 LIMIT 1",
+            )
+            .bind(approval)
+            .bind(record.as_uuid())
+            .bind(env.bob_id.as_uuid())
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
+        }
+
+        let lock = "SELECT FROM context.record_grants WHERE id = $1 FOR UPDATE NOWAIT";
+        let mut ending = env.ephemeral_admin_pool.begin().await?;
+        let locked = sqlx::query(lock).bind(first).execute(&mut *ending).await?;
+        assert_eq!(locked.rows_affected(), 1);
+        let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *ending)
+            .await?;
+        let end = async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(blocker)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // The change waits, and does not hold this one meanwhile.
+            sqlx::query(lock)
+                .bind(second)
+                .execute(&mut *ending)
+                .await
+                .with_context(|| format!("{action} holds the second approval"))?;
+            ending.rollback().await?;
+            anyhow::Ok(())
+        };
+        let body = if action == "access" {
+            json!({ "ids": ids, "member": env.bob_role })
+        } else {
+            shown(ids.iter().map(|id| (*id, 1)), more)
+        };
+        let url = format!("{RECORDS}/{action}");
+        let change = alice.req_status(method, &url, Some(body), StatusCode::OK);
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::try_join!(end, change)
+        })
+        .await
+        .with_context(|| format!("{action} did not wait"))??;
+    }
     Ok(())
 }

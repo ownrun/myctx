@@ -13,32 +13,37 @@ pub struct TickRow {
     pub disabled: bool,
 }
 
-/// Rows with a box to tick. `ticked` holds the numbers of the ticked ones.
+/// Rows with a box to tick, `limit` of them at once. `ticked` holds the numbers of the ticked ones.
 #[component]
 pub fn TickList(
     #[prop(into)] legend: String,
     rows: Vec<TickRow>,
     ticked: RwSignal<BTreeSet<usize>>,
+    limit: usize,
 ) -> impl IntoView {
     let enabled: BTreeSet<usize> = rows
         .iter()
         .enumerate()
         .filter_map(|(number, row)| (!row.disabled).then_some(number))
         .collect();
+    let too_many = enabled.len() > limit;
+    // The first ones, if not all can be ticked.
+    let offered: BTreeSet<usize> = enabled.iter().copied().take(limit).collect();
     view! {
         <fieldset class="tick-list">
             <legend>{legend}</legend>
+            {too_many.then(|| view! { <small>{format!("You can tick up to {limit} at once.")}</small> })}
             {(enabled.len() > 1).then(|| view! {
                 <button
                     type="button"
                     class="inline-link"
                     on:click=move |_| {
                         ticked.update(|set| {
-                            if *set == enabled { set.clear() } else { set.clone_from(&enabled) }
+                            if *set == offered { set.clear() } else { set.clone_from(&offered) }
                         });
                     }
                 >
-                    "All or none"
+                    {if too_many { format!("The first {limit} or none") } else { "All or none".to_string() }}
                 </button>
             })}
             <div class="tick-rows">
@@ -46,7 +51,8 @@ pub fn TickList(
                     <label class="tick-row">
                         <input
                             type="checkbox"
-                            disabled=row.disabled
+                            disabled=move || row.disabled
+                                || ticked.with(|set| set.len() >= limit && !set.contains(&number))
                             prop:checked=move || ticked.with(|set| set.contains(&number))
                             on:change=move |ev| {
                                 let on = event_target_checked(&ev);

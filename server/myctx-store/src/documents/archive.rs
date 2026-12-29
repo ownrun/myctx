@@ -9,7 +9,7 @@ use sqlx::postgres::PgRow;
 
 use crate::VersionConflictDetails;
 use crate::sharing::{
-    AttachedRecord, ChangedRecords, RecordChange, RecordsToChange, check_assistant, check_seen,
+    AttachedRecord, ChangedRecords, RecordChange, RecordsToChange, check_assistant_all, check_seen,
     lock_owned, own_attached_in_tx,
 };
 
@@ -123,6 +123,8 @@ pub(crate) async fn archive_records_in_tx(
     if owned.iter().any(|record| record.archived != archive) {
         check_seen(&owned)?;
     }
+    // Archiving only takes a record away, so an assistant may do it with a sensitive one too.
+    check_assistant_all(tx, &owned, false, |record| record.archived && !archive).await?;
     let mut changes = Vec::with_capacity(owned.len());
     // One after the other, because of two restored records with the same key only one can keep it.
     for record in &owned {
@@ -153,11 +155,6 @@ async fn archive_record(
     id: RecordUuid,
     archive: bool,
 ) -> Result<i32, ServiceError> {
-    match check_assistant(tx, id, false).await {
-        // Archiving only takes a record away, so an assistant may do it with a sensitive one too.
-        Err(err) if archive && err.code() == ErrorCode::PersonRequired => {}
-        checked => checked?,
-    }
     sqlx::query_scalar(
         "UPDATE context.records SET archived_at = CASE WHEN $2 THEN now() END WHERE id = $1 RETURNING revision",
     )
