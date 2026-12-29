@@ -11,7 +11,6 @@ base64 = { workspace = true }
 http = { workspace = true }
 jiff = { workspace = true }
 myctx-access = { workspace = true }
-myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-plugins = { workspace = true }
 myctx-records = { workspace = true }
@@ -29,6 +28,7 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+myctx-blobs = { workspace = true }
 myctx-db = { workspace = true }
 myctx-transfers = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }

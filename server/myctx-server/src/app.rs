@@ -16,7 +16,6 @@ use axum::routing::get;
 use axum::{Json, Router};
 use myctx_access::Access;
 use myctx_auth::{OAuthState, SignIns};
-use myctx_blobs::BlobStore;
 use myctx_config::Config;
 use myctx_db::db::DbPools;
 use myctx_mcp::ToolDeps;
@@ -59,7 +58,6 @@ pub struct ServerComponents {
     pub pools: DbPools,
     pub oauth: Arc<OAuthState>,
     pub files: Arc<FilesState>,
-    pub blobs: Arc<dyn BlobStore>,
     pub plugins: Option<PluginsHandle>,
 }
 
@@ -93,7 +91,6 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         pools,
         oauth,
         files,
-        blobs,
         plugins,
     } = components;
 
@@ -140,7 +137,6 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         search: search.clone(),
         connections: connections.clone(),
         transfers: files.transfers.clone(),
-        blobs: blobs.clone(),
         plugins: plugins.clone(),
     })?;
     let mcp_cors = build_mcp_cors(&config)?;
@@ -223,7 +219,6 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         connections,
         oauth,
         plugins,
-        blobs,
         transfers,
     });
     let console_routes = myctx_routes::router(console_state);
@@ -536,14 +531,14 @@ blob_dir = "{}"
             std::time::Duration::from_secs(10),
             std::time::Duration::from_secs(30),
         );
-        let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(
+        let blobs = Arc::new(LocalPlaintextBlobStore::open(
             blob_dir.path().to_path_buf(),
         )?);
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let files = Arc::new(FilesState::new(
             Arc::new(file_options(&config)),
             pools.clone(),
-            blobs.clone(),
+            blobs,
         ));
 
         let app = build_app(ServerComponents {
@@ -551,7 +546,6 @@ blob_dir = "{}"
             pools,
             oauth,
             files,
-            blobs,
             plugins: None,
         })?;
         Ok((app, config, blob_dir))
@@ -1277,7 +1271,6 @@ recipients = ["{pub_rec}"]
         secrets.store_secrets = store_secrets;
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         let registry = Arc::new(myctx_options::stores::open_registry(&config).await?);
-        let blobs: Arc<dyn BlobStore> = registry.clone();
 
         // Lazy pool pointing to unreachable port 1 so DB is deterministically "error",
         // isolating `blob_store` health field in `/readyz` response JSON.
@@ -1305,7 +1298,6 @@ recipients = ["{pub_rec}"]
             pools,
             oauth,
             files,
-            blobs,
             plugins: None,
         })?;
 

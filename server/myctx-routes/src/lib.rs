@@ -23,7 +23,6 @@ use std::sync::Arc;
 pub use auth::oauth;
 use myctx_access::Access;
 use myctx_auth::{OAuthState, SignIns};
-use myctx_blobs::BlobStore;
 use myctx_plugins::{Connections, PluginsHandle};
 use myctx_records::Records;
 use myctx_requests::Requests;
@@ -46,6 +45,5 @@ pub struct ConsoleState {
     pub connections: Connections,
     pub oauth: Arc<OAuthState>,
     pub plugins: Option<PluginsHandle>,
-    pub blobs: Arc<dyn BlobStore>,
     pub transfers: Arc<FileTransfers>,
 }

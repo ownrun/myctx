@@ -139,6 +139,7 @@ Each promise needs only the crates in the last column, not the whole code.
 | Routes and tools cannot open a transaction | They cannot use `myctx-db`. They only know `myctx-caller` and the services | `crates.toml` |
 | An address that a person enters cannot reach our own network | Plugins open every connection through one crate | `myctx-outbound` |
 | All tools for assistants are in one place | One crate, without SQL | `myctx-mcp` |
+| Routes and tools cannot open a stored file without a check of who asks | They have no access to the file stores. They save new bytes and get files through one service, which asks PostgreSQL first | `myctx-transfers`, `database/sql/rules/` |
 | The code for documents cannot touch stored bytes | It has no access to the file store | `myctx-records` |
 | A file link does only what it was made for | All that works with a file link, also without sign-in, is in one crate | `myctx-transfers` |
 | A web address or a tool cannot use a key | Only services get the opened keys | `myctx-sealing`, `myctx-db` |

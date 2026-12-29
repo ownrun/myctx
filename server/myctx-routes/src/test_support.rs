@@ -15,7 +15,7 @@ use myctx_plugins::{Connections, Plugins};
 use myctx_records::Records;
 use myctx_requests::Requests;
 use myctx_search::Search;
-use myctx_transfers::FileTransfers;
+use myctx_transfers::{FileStore, FileTransfers};
 use myctx_types::{EffectiveScopes, OidcIssuer, OidcProviderId, ProviderRegistrationMode};
 use sqlx::postgres::PgPoolOptions;
 
@@ -150,11 +150,10 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
         sign_ins: SignIns::new(pools.clone()),
         connections: Connections::new(pools.clone(), test_plugins()),
         plugins: None,
-        blobs: Arc::new(TestBlobStore(|| async { None })),
         transfers: Arc::new(FileTransfers::new(
             Arc::new(myctx_transfers::test_support::test_options()),
             pools,
-            None,
+            FileStore::new(Arc::new(TestBlobStore)),
         )),
     })
 }
@@ -169,13 +168,10 @@ pub fn test_sync_options() -> SyncOptions {
     }
 }
 
-pub struct TestBlobStore<F>(pub F);
+/// Has no files and saves none.
+struct TestBlobStore;
 
-impl<F, Fut> BlobStore for TestBlobStore<F>
-where
-    F: Fn() -> Fut + Send + Sync,
-    Fut: Future<Output = Option<myctx_types::BlobMeta>> + Send + 'static,
-{
+impl BlobStore for TestBlobStore {
     fn put(
         &self,
         _reader: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
@@ -202,8 +198,7 @@ where
         _blob_ref: &myctx_types::BlobRef,
     ) -> myctx_types::BoxFuture<'_, Result<Option<myctx_types::BlobMeta>, myctx_types::BlobError>>
     {
-        let get = (self.0)();
-        Box::pin(async move { Ok(get.await) })
+        Box::pin(async { Ok(None) })
     }
 
     fn delete(

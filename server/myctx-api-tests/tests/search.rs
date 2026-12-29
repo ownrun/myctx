@@ -9,7 +9,6 @@ use http::StatusCode;
 use myctx_admin::database::connect;
 use myctx_admin::embedding_models::{ModelAction, run_models};
 use myctx_api_tests::{with_configured_server, with_server};
-use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_db::db::DbPools;
 use myctx_options::pools::pool_options;
 use myctx_options::search::search_options;
@@ -562,10 +561,10 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     // wake the embedding worker when its page inserts commit.
     let (_shutdown, stop) = watch::channel(false);
     let extractor = Extractor { embeddings: true };
-    let blobs = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
+    let store = env.files.transfers.store().clone();
     run_until(
         env,
-        extractor.run(env.pools.clone(), blobs, stop.clone()),
+        extractor.run(env.pools.clone(), store, stop.clone()),
         "SELECT count(*) FROM context.record_pages",
         1,
     )
@@ -967,13 +966,13 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     tx.commit().await?;
 
     let extractor = Extractor { embeddings: true };
-    let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
+    let store = env.files.transfers.store();
     let (mut cursor, mut unreadable) = (None, UnreadableFiles::new());
     let mut processed = 0;
     while extractor
         .index_one(
             &env.pools,
-            &blobs,
+            store,
             env.alice_id,
             &mut cursor,
             &mut unreadable,
@@ -992,7 +991,7 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
         !extractor
             .index_one(
                 &env.pools,
-                &blobs,
+                store,
                 env.alice_id,
                 &mut cursor,
                 &mut unreadable,
@@ -1035,9 +1034,10 @@ async fn text_worker_checks_once(env: &TestServer) -> Result<()> {
 
 async fn readable_text_files(env: &TestServer) -> Result<()> {
     let admin = &env.ephemeral_admin_pool;
-    let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
+    let store = env.files.transfers.store();
     let database = myctx_schema_tests::store_blob(admin, "in the database").await?;
-    let folder = blobs
+    let folder = env
+        .blobs
         .put(Box::pin("in the folder".as_bytes()), 1024)
         .await?;
     sqlx::query(
@@ -1071,7 +1071,7 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
             match extractor
                 .index_one(
                     &env.pools,
-                    &blobs,
+                    store,
                     env.alice_id,
                     &mut cursor,
                     &mut unreadable,

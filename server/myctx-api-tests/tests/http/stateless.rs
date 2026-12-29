@@ -357,7 +357,7 @@ async fn shared_state(
     let issuer = FilesState::new(
         env.files.transfers.options().clone(),
         env.pools.clone(),
-        peer.blobs.clone(),
+        env.blobs.clone(),
     );
     let abandoned = issuer.reserve_upload(token).await?;
     assert!(peer.reserve_upload(token).await.is_err());
@@ -517,8 +517,9 @@ async fn shared_state(
     assert!(issuer.reserve_upload(late_token).await.is_err());
     let bytes = b"%PDF-1.4\n%slow upload\n%%EOF\n".to_vec();
     let staged = peer
-        .blobs
-        .put(Box::pin(std::io::Cursor::new(bytes)), 1024)
+        .transfers
+        .store()
+        .stage(Box::pin(std::io::Cursor::new(bytes)), 1024)
         .await?;
     let published = accepted
         .run(accepted.publish(

@@ -1,9 +1,7 @@
 //! A file is a record of its own: where it goes, who may replace it, and what an approval opens.
-use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode, header};
-use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ErrorCode};
 use myctx_records::files::contents::NewContents;
 use myctx_records::files::place::UploadPlace;
@@ -556,7 +554,7 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
     assert!(!missing.to_string().contains("scan"));
 
     // The worker never reads the text of a sensitive file. It acts for the person, not the assistant.
-    let blobs: Arc<dyn BlobStore> = env.blobs.clone();
+    let store = env.files.transfers.store();
     for (sensitive, pages) in [(true, None), (false, Some("by a person"))] {
         if !sensitive {
             alice.set_sensitive(&file.to_string(), false).await?;
@@ -565,7 +563,7 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
         while (Extractor { embeddings: true })
             .index_one(
                 &env.pools,
-                &blobs,
+                store,
                 env.alice_id,
                 &mut cursor,
                 &mut unreadable,
@@ -851,8 +849,10 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
         })
     };
     let store = async |text: &'static str| {
-        env.blobs
-            .put(Box::pin(text.as_bytes()), text.len() as u64)
+        env.files
+            .transfers
+            .store()
+            .stage(Box::pin(text.as_bytes()), text.len() as u64)
             .await
     };
     let contents = |place| NewContents {

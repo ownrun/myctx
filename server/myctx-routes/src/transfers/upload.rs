@@ -12,7 +12,6 @@ use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use myctx_auth::WebSessionUser;
-use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ServiceError};
 use myctx_console_api::endpoints;
 use myctx_console_api::transfers::NewFileDetails;
@@ -21,8 +20,8 @@ use myctx_records::files::place::{self, PlaceRequest, UploadPlace};
 use myctx_records::quotas::{UploadBudget, upload_budget};
 use myctx_transfers::multipart::{MultipartCaller, MultipartInitInput};
 use myctx_transfers::upload::commit_direct_upload;
-use myctx_transfers::{FileTransfers, UploadError};
-use myctx_types::{BlobPutResult, RecordPrefix, RecordUuid, SpaceName, UploadUuid};
+use myctx_transfers::{FileStore, FileTransfers, Staged, UploadError};
+use myctx_types::{RecordPrefix, RecordUuid, SpaceName, UploadUuid};
 use serde::Deserialize;
 
 use super::form::{
@@ -378,11 +377,11 @@ struct ParsedSingleShotUpload {
     description: String,
     place: UploadPlace,
     reason: String,
-    staged: BlobPutResult,
+    staged: Staged,
 }
 
 async fn parse_and_stage_single_shot_multipart(
-    blobs: &dyn BlobStore,
+    store: &FileStore,
     strict_mime_allowlist: bool,
     place: UploadPlace,
     multipart: Multipart,
@@ -390,7 +389,7 @@ async fn parse_and_stage_single_shot_multipart(
     max_bytes: u64,
 ) -> Result<ParsedSingleShotUpload, ServiceError> {
     let opts = MultipartUploadOpts {
-        blobs,
+        store,
         budget,
         max_bytes,
         mime_policy: UploadMimePolicy::Declared {
@@ -492,7 +491,7 @@ async fn post_api_content_file_upload(
     };
 
     let parsed = match parse_and_stage_single_shot_multipart(
-        state.blobs.as_ref(),
+        state.transfers.store(),
         state.transfers.options().multipart_strict_mime_allowlist,
         place,
         multipart,

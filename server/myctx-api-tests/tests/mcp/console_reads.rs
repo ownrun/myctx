@@ -9,7 +9,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use axum::body::{Body, to_bytes};
 use http::{StatusCode, header};
-use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
+use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_db::tx::UserTx;
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_support::fixtures::{
@@ -1539,11 +1539,11 @@ async fn verify_preview_disabled_plugins_and_triage_check(
     env: &TestServer,
     alice_cookie: &str,
 ) -> Result<()> {
-    let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
+    let blobs = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
     let files = Arc::new(FilesState::new(
         env.files.transfers.options().clone(),
         env.pools.clone(),
-        blobs.clone(),
+        blobs,
     ));
     // Session verification uses the normal OAuth pool. A lazy console pool lets
     // us detect any additional profile lookup without relying on request timing.
@@ -1559,7 +1559,6 @@ async fn verify_preview_disabled_plugins_and_triage_check(
         ),
         oauth: env.oauth.clone(),
         files,
-        blobs,
         plugins: None,
     })?;
 

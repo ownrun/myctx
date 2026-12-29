@@ -2,7 +2,6 @@ use std::io::Read;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use myctx_blobs::BlobStore;
 use myctx_caller::Caller;
 use myctx_config::{Config, DbRole};
 use myctx_db::db::DbPools;
@@ -15,6 +14,7 @@ use myctx_plugins::{
     Connections, Login, LoginChange, PluginAuditActor, PluginAuditMeta, PluginRecord,
     PluginSyncEngine, SyncOutcome,
 };
+use myctx_transfers::FileStore;
 use myctx_types::{
     EffectiveScopes, ImapTlsMode, PluginKind, PluginName, PluginUuid, SyncMode, UserId, Username,
 };
@@ -29,10 +29,10 @@ async fn start_engine() -> Result<(DbPools, PluginSyncEngine)> {
     config.verify_runtime_prereqs()?;
     let (pools, _enabled_users) = connect_database(&config).await?;
 
-    let blobs: Arc<dyn BlobStore> = Arc::new(stores::open_registry(&config).await?);
+    let store = FileStore::new(Arc::new(stores::open_registry(&config).await?));
     // Drop and zeroize all raw age private identities immediately after eager boot validation.
     config.secrets.drop_private_keys();
-    let engine = PluginSyncEngine::new(sync_options(&config), pools.clone(), blobs, plugins());
+    let engine = PluginSyncEngine::new(sync_options(&config), pools.clone(), store, plugins());
     Ok((pools, engine))
 }
 

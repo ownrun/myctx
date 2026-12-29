@@ -59,7 +59,7 @@ pub(crate) async fn image(
     }
     let Some(contents) = deps
         .transfers
-        .find_contents(&deps.blobs, &auth.caller, file.version_id)
+        .find_contents(&auth.caller, file.version_id)
         .await?
     else {
         return Ok(Err(NoPicture::ExternalUriOnly));

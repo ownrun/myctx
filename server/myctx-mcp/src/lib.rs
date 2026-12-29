@@ -1047,7 +1047,7 @@ mod tests {
         let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
             blob_dir.path().to_path_buf(),
         )?);
-        let deps = deps_with(&pools, blobs.clone());
+        let deps = deps_with(&pools, blobs);
         let server = MyctxMcpServer::new(deps.clone());
         let legacy = server.tool_list(None, None)?;
         assert_eq!(legacy.tools.len(), 12);
@@ -1069,7 +1069,7 @@ mod tests {
                 allowed_private_hosts: Vec::new(),
             },
             pools,
-            blobs,
+            deps.transfers.store().clone(),
             myctx_plugins::Plugins::new([]),
         ));
 

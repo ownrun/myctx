@@ -181,7 +181,6 @@ pub async fn upload_file(
 
     let uploaded = store_direct_upload(
         &deps.transfers,
-        &deps.blobs,
         auth,
         DirectUploadRequest {
             place,

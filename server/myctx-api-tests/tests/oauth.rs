@@ -15,7 +15,7 @@ use myctx_admin::users::{
     MergePersonalDocumentsPolicy, UsersAddArgs, UsersMergeArgs, add_user, merge_users,
 };
 use myctx_auth::{OAuthState, encode_identity_id};
-use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
+use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_config::Config;
 use myctx_db::RowTimestamp;
 use myctx_server::options::{file_options, oauth_options};
@@ -315,19 +315,17 @@ blob_dir = "{blob_dir}"
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
 
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), env.pools.clone())?);
-        let blobs: Arc<dyn BlobStore> =
-            Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
+        let blobs = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
         let files = Arc::new(FilesState::new(
             Arc::new(file_options(&config)),
             env.pools.clone(),
-            blobs.clone(),
+            blobs,
         ));
         let app = build_app(ServerComponents {
             config: config.clone(),
             pools: env.pools.clone(),
             oauth: oauth.clone(),
             files,
-            blobs,
             plugins: None,
         })?;
 

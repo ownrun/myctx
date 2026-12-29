@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use futures_util::FutureExt as _;
-use myctx_transfers::test_support::local_files;
+use myctx_blobs::BlobStore as _;
+use myctx_transfers::test_support::{local_files, stored_file};
 
 use super::*;
 
@@ -106,13 +109,14 @@ async fn previews_read_the_file_prefix_and_return_exact_requested_bytes() -> any
     use myctx_blobs::{LocalPlaintextBlobStore, test_helpers::TestTempDir};
 
     let root = TestTempDir::uncreated("preview-ranges");
-    let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
+    let store = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
     let payload = b"%PDF-1.7 example content for a range";
     let put = store
         .put(Box::pin(Cursor::new(payload.to_vec())), 4096)
         .await?;
     // A legacy row without a persisted size must fall back to the blob store.
-    let blob = ManagedBlob::new(&store, &put.blob_ref, None, &put.sha256_hex);
+    let file = stored_file(store, &put, None);
+    let blob = ManagedBlob::of(&file);
     assert_eq!(blob.preview(4).await?, Some(b"%PDF".to_vec()));
     let fixture = myctx_transfers::test_support::local_files()?;
     for (range, expected) in [
@@ -153,11 +157,10 @@ async fn only_head_with_a_known_size_can_skip_a_busy_transfer_queue() -> anyhow:
         .put(Box::pin(Cursor::new(vec![1u8; 32])), 128)
         .await?;
     let headers = HeaderMap::new();
-    let blob =
-        |size| ManagedBlob::new(fixture.blobs.as_ref(), &put.blob_ref, size, &put.sha256_hex);
+    let file = |size| stored_file(fixture.blobs.clone(), &put, size);
+    let (known, legacy) = (file(Some(32)), file(None));
     let held = transfers.acquire().await?;
-    let known = blob(Some(32));
-    let legacy = blob(None);
+    let (known, legacy) = (ManagedBlob::of(&known), ManagedBlob::of(&legacy));
     let request = known.request(transfers, &headers, true, false).await?;
     let response = known
         .serve(request, |_, len, _| assert_eq!(len, 32))

@@ -10,7 +10,6 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::body::{Body, to_bytes};
 use http::{StatusCode, header};
-use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, assert_no_store_headers, json_arr, json_str,
     shown,
@@ -1507,11 +1506,10 @@ async fn verify_successive_edits(
         connections: Connections::new(pools.clone(), mock_plugins()),
         oauth: env.oauth.clone(),
         plugins: None,
-        blobs: Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?),
         transfers: Arc::new(FileTransfers::new(
             env.files.transfers.options().clone(),
             pools,
-            None,
+            env.files.transfers.store().clone(),
         )),
     }));
     let first = app.oneshot(

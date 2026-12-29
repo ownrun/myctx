@@ -1,11 +1,9 @@
 //! Save the text of files for search. No database transaction spans a read of a file.
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use myctx_access::check_access_once;
-use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
@@ -13,6 +11,7 @@ use myctx_db::tx::UserTx;
 use myctx_records::files::FileContents;
 use myctx_records::files::text::{FileText, save_text, saved_text};
 use myctx_transfers::download::{find_contents, log_unreadable};
+use myctx_transfers::{FileStore, FileTransfers};
 use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, RecordUuid, UserId, VersionUuid};
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -58,7 +57,7 @@ pub enum NoText {
 /// The text of a version that the caller may read: that of a text file, or what Paperless read from a scan.
 pub async fn read_text(
     Search { pools, .. }: &Search,
-    blobs: &Arc<dyn BlobStore>,
+    transfers: &FileTransfers,
     caller: &Caller,
     file: &FileContents,
 ) -> Result<Result<String, NoText>, ServiceError> {
@@ -68,7 +67,7 @@ pub async fn read_text(
             .strip_prefix("application/")
             .and_then(|kind| kind.rsplit('+').next())
             .is_some_and(|kind| matches!(kind, "json" | "xml" | "yaml" | "x-yaml"));
-    if is_text && let Some(stored) = find_contents(pools, blobs, caller, file.version_id).await? {
+    if is_text && let Some(stored) = transfers.find_contents(caller, file.version_id).await? {
         let bytes = match stored.read_all(MAX_TEXT as u64).await {
             Ok(bytes) => bytes,
             Err(err) => {
@@ -141,7 +140,7 @@ impl Extractor {
     pub async fn index_one(
         &self,
         pools: &DbPools,
-        blobs: &Arc<dyn BlobStore>,
+        store: &FileStore,
         user: UserId,
         cursor: &mut Option<VersionUuid>,
         unreadable: &mut UnreadableFiles,
@@ -162,7 +161,7 @@ impl Extractor {
         };
         let id = VersionUuid::from_non_nil(raw_id)?;
         *cursor = Some(id);
-        let bytes = find_contents(pools, blobs, &caller, id)
+        let bytes = find_contents(pools, store, &caller, id)
             .await?
             .context("File changed")?
             .read_all(MAX_BYTES)
@@ -190,12 +189,7 @@ impl Extractor {
         Ok(true)
     }
 
-    pub async fn run(
-        self,
-        pools: DbPools,
-        blobs: Arc<dyn BlobStore>,
-        mut shutdown: watch::Receiver<bool>,
-    ) {
+    pub async fn run(self, pools: DbPools, store: FileStore, mut shutdown: watch::Receiver<bool>) {
         let mut cursors = HashMap::new();
         let mut unreadable = UnreadableFiles::new();
         let mut cleared = Instant::now();
@@ -213,7 +207,7 @@ impl Extractor {
                         let mut cursor = cursors.remove(&u.user_id).flatten();
                         tokio::select! {
                             _ = shutdown.changed() => return,
-                            result = self.index_one(&pools, &blobs, u.user_id, &mut cursor, &mut unreadable) => match result {
+                            result = self.index_one(&pools, &store, u.user_id, &mut cursor, &mut unreadable) => match result {
                                 Ok(processed) => busy |= processed,
                                 Err(err) => {
                                     failed = true;

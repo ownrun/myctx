@@ -120,7 +120,7 @@ pub async fn get_record(
     if let (Some(file), Some(text)) = (&file, &mut rec.text) {
         text_of = Some(TextOf::Description);
         if input.text_of != text_of {
-            match read_text(&deps.search, &deps.blobs, caller, file).await? {
+            match read_text(&deps.search, &deps.transfers, caller, file).await? {
                 Ok(contents) => {
                     text.show(&contents, page);
                     text_of = Some(TextOf::Contents);

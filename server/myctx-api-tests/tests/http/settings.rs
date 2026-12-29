@@ -118,7 +118,6 @@ async fn uploads_need_a_store_that_accepts_files(
             connections: Connections::new(env.pools.clone(), mock_plugins()),
             oauth: env.oauth.clone(),
             plugins: None,
-            blobs: env.blobs.clone(),
             transfers: env.files.transfers.clone(),
         }));
         let form = build_multipart_body(
