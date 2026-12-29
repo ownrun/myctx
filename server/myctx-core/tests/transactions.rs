@@ -79,18 +79,6 @@ async fn a_transaction_knows_who_asks_and_a_read_changes_nothing() -> Result<()>
             expected("off", "30s")
         );
 
-        // Nothing of the assistant is left on the connection, also after a commit.
-        pools.begin_write_tx(&assistant).await?.commit().await?;
-        let mut system = pools.begin_system_tx().await?;
-        let left: Vec<String> = sqlx::query_scalar(
-            "SELECT current_setting(name, true) FROM unnest(ARRAY['myctx.user_id', 'myctx.scopes', 'myctx.agent_id',
-               'myctx.credential_id', 'myctx.secret_client', 'myctx.actor', 'myctx.reason']) name
-             WHERE current_setting(name, true) <> ''",
-        )
-        .fetch_all(&mut *system)
-        .await?;
-        assert_eq!(left, Vec::<String>::new());
-        drop(system);
         let worker = Caller::new(
             alice,
             EffectiveScopes::console_full().for_background(),
@@ -100,6 +88,20 @@ async fn a_transaction_knows_who_asks_and_a_read_changes_nothing() -> Result<()>
             seen(&mut pools.begin_read_tx(&worker).await?).await?[3..9],
             ["", "", "", "file-worker", "", "background"]
         );
+        // Nothing of a caller is left on the connection, also after a commit.
+        for caller in [&assistant, &worker] {
+            pools.begin_write_tx(caller).await?.commit().await?;
+            let mut system = pools.begin_system_tx().await?;
+            let left: Vec<String> = sqlx::query_scalar(
+                "SELECT name FROM unnest(ARRAY['myctx.user_id', 'myctx.scopes', 'myctx.agent_id', 'myctx.credential_id',
+                   'myctx.secret_client', 'myctx.actor', 'myctx.reason', 'myctx.caller']) name
+                 WHERE current_setting(name, true) <> ''
+                 UNION ALL SELECT 'role' WHERE current_user <> session_user",
+            )
+            .fetch_all(&mut *system)
+            .await?;
+            assert_eq!(left, Vec::<String>::new());
+        }
 
         let person = Caller::new(alice, EffectiveScopes::console_full(), "console-ui");
         let add = "SELECT context.add_record('document', context.acting_user(), 'Plan')";

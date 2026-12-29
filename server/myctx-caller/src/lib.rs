@@ -21,8 +21,8 @@ pub struct Caller {
 }
 
 impl Caller {
-    /// `actor` is the app, as the history shows it. Clippy refuses this where nobody was
-    /// identified, because the caller gets all the scopes that are given here.
+    /// `actor` is the app, as the history shows it. Clippy refuses this without a reason,
+    /// because the caller gets all the scopes that are given here.
     pub fn new(user_id: UserId, scopes: EffectiveScopes, actor: impl Into<String>) -> Self {
         Self {
             user_id,

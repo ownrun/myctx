@@ -354,7 +354,7 @@ impl AuthRepoBackend for PgAuthRepo {
     }
 
     async fn revoke_all_user_sessions(&self, session: &WebSessionUser) -> Result<(u64, Timestamp)> {
-        #[expect(clippy::disallowed_methods, reason = "a fixed name")]
+        #[expect(clippy::disallowed_methods, reason = "the console, not a worker")]
         let caller = session
             .caller()
             .with_actor("console-ui")

@@ -110,7 +110,7 @@ pub async fn manage_assistant(
         }
     };
     ask_person(deps, auth, &input.reason, None, &action).await?;
-    #[expect(clippy::disallowed_methods, reason = "the person was just asked")]
+    #[expect(clippy::disallowed_methods, reason = "the person allowed this")]
     let person = as_person(&auth.caller);
     // The data first, so that a failed read does not use up the answer.
     let data = match &action {
