@@ -4,7 +4,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_blobs::BlobStore;
-use myctx_caller::{Caller, ServiceError};
+use myctx_caller::{Caller, ErrorCode};
 use myctx_database_tests::enroll_embeddings;
 use myctx_records::files::contents::NewContents;
 use myctx_records::files::place::UploadPlace;
@@ -13,11 +13,10 @@ use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, build_multipart_body, count_disk_blobs,
     json_str, protect, shown,
 };
+use myctx_transfers::UploadState;
 use myctx_transfers::upload::commit_direct_upload;
-use myctx_transfers::{MintUploadRequest, UploadState};
 use myctx_types::{
-    ApprovalTime, DbRole, EffectiveScopes, RecordPrefix, RecordUuid, ShortDescription, SpaceName,
-    VersionUuid,
+    ApprovalTime, EffectiveScopes, RecordPrefix, RecordUuid, SpaceName, VersionUuid,
 };
 use reqwest::Response;
 use serde_json::{Value, json};
@@ -700,6 +699,11 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
         .await?;
     let file = created(upload(&web, "", "note.txt", "one").await?).await?;
     let old: VersionUuid = json_str(&file, "version_id")?.parse()?;
+    let replacing =
+        json!({"replace_file_id": file["file_id"], "expected_revision": 1, "reason": "test"});
+    let link = env
+        .tool_ok(&env.alice_jwt()?, "create_upload_link", replacing)
+        .await?;
     let place = format!(
         "replace_file_id={}&expected_revision=1",
         json_str(&file, "file_id")?
@@ -737,44 +741,49 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
     let (in_database, in_store) = (saved().await?, count_disk_blobs(&env.blob_dir));
 
     let refusals = [
-        (&bob, new(Some(&env.alice_space), None)?, "in her space"),
-        (&bob, new(None, Some(document))?, "on her document"),
-        (&bob, UploadPlace::Replace { version: current }, "her file"),
-        (&alice, UploadPlace::Replace { version: old }, "old version"),
+        (
+            &bob,
+            new(Some(&env.alice_space), None)?,
+            ErrorCode::SpaceAccessDenied,
+            "in her space",
+        ),
+        (
+            &bob,
+            new(None, Some(document))?,
+            ErrorCode::SpaceAccessDenied,
+            "on her document",
+        ),
+        (
+            &bob,
+            UploadPlace::Replace { version: current },
+            ErrorCode::NotFound,
+            "her file",
+        ),
+        (
+            &alice,
+            UploadPlace::Replace { version: old },
+            ErrorCode::VersionConflict,
+            "old version",
+        ),
     ];
     let expected_in_store = in_store + refusals.len();
-    for (caller, place, text) in refusals {
+    for (caller, place, code, text) in refusals {
         let stored = store(text).await?;
         let refused =
             commit_direct_upload(&env.files.transfers, caller, contents(place), stored).await;
-        assert!(
-            matches!(
-                refused,
-                Err(ServiceError::Forbidden(_)
-                    | ServiceError::NotFound(_)
-                    | ServiceError::Tool { .. })
-            ),
-            "{text}: {refused:?}"
-        );
+        assert_eq!(refused.err().map(|err| err.code()), Some(code), "{text}");
         assert_eq!(saved().await?, in_database, "{text}");
     }
     assert_eq!(count_disk_blobs(&env.blob_dir), expected_in_store);
     remove_unused_contents(env).await?;
     assert_eq!(count_disk_blobs(&env.blob_dir), in_store);
 
-    // Publishing uses up the link and adds the file in one transaction.
-    let (token, _) = env
-        .files
-        .links()
-        .mint_upload(MintUploadRequest {
-            place: UploadPlace::Replace { version: old },
-            caller: alice,
-            db_role: DbRole::parse(&env.alice_role)?,
-            description: ShortDescription::default(),
-            reason: None,
-        })
-        .await?;
-    let link = env.files.reserve_upload(&token).await?;
+    // Publishing uses up the link and adds the file in one transaction. Adding it is what fails here.
+    let token = json_str(&link, "upload_url")?
+        .rsplit('/')
+        .next()
+        .context("token")?;
+    let link = env.files.reserve_upload(token).await?;
     let stored = store("by a link").await?;
     let publish = link.publish(
         "late.txt".into(),
@@ -783,12 +792,13 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
         stored,
         "Upload",
     );
-    assert!(link.run(publish).await.is_err());
+    let refused = link.run(publish).await.err().map(|err| err.code());
+    assert_eq!(refused, Some(ErrorCode::VersionConflict));
     assert_eq!(saved().await?, in_database);
     let state = env
         .files
         .links()
-        .get_upload(&token)
+        .get_upload(token)
         .await?
         .context("the link is gone")?
         .state;
