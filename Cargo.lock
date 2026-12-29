@@ -2955,6 +2955,7 @@ dependencies = [
  "myctx-oauth",
  "myctx-options",
  "myctx-records",
+ "myctx-requests",
  "myctx-search",
  "myctx-sources",
  "myctx-test-support",
@@ -3243,6 +3244,7 @@ dependencies = [
  "myctx-keyfiles",
  "myctx-oauth",
  "myctx-records",
+ "myctx-requests",
  "myctx-sealing",
  "myctx-search",
  "myctx-sources",
@@ -3308,6 +3310,7 @@ dependencies = [
  "myctx-files",
  "myctx-oauth",
  "myctx-records",
+ "myctx-requests",
  "myctx-sealing",
  "myctx-search",
  "myctx-sources",
@@ -3388,7 +3391,6 @@ name = "myctx-records"
 version = "0.2.0"
 dependencies = [
  "anyhow",
- "hex",
  "jiff",
  "jiff-sqlx",
  "myctx-access",
@@ -3397,11 +3399,28 @@ dependencies = [
  "myctx-types",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "sqlx",
  "thiserror 2.0.24",
- "tracing",
  "uuid",
+]
+
+[[package]]
+name = "myctx-requests"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "jiff",
+ "myctx-access",
+ "myctx-caller",
+ "myctx-core",
+ "myctx-records",
+ "myctx-types",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "tracing",
 ]
 
 [[package]]

@@ -1,109 +1,21 @@
-//! Changes that an assistant may only ask for. The person allows one in the console, and then the server makes it as
-//! the person, in the same transaction as the answer.
+//! What the person reads before they allow a change: what it is, and who can do more or less afterwards.
 use std::collections::{BTreeMap, BTreeSet};
 
-use jiff::Timestamp;
-use myctx_access::agents::{self, AgentDirectoryEntry, AgentLimits};
-use myctx_access::approvals::{self, Decided, approvals_in_tx};
-use myctx_access::circles::{self, InviteCircleMemberParams, MoveRecordsParams};
-use myctx_access::requests::{AskedAction, answer, ask};
-use myctx_access::rights::{RecordsToChange, lock_owned};
-use myctx_access::sharing::{share, unshare};
-use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_core::db::DbPools;
+use myctx_access::approvals::approvals_in_tx;
+use myctx_caller::{ErrorCode, ServiceError};
 use myctx_core::tx::UserTx;
-use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
+use myctx_core::{RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
-    AUDIT_ACTOR_UI, AclRole, AgentId, AssistantAction, AuditReason, CircleAccess, CircleName,
-    EffectiveScopes, NewLimits, QuestionUuid, RecordKind, RecordLevel, RecordUuid, RequestStatus,
-    Sha256Hex, ShareWith, SpaceName, StoredOidcIssuer, UnshareWith, UserId, Username,
+    AclRole, AssistantAction, CircleAccess, RecordKind, RecordUuid, Sha256Hex, ShareWith,
+    SpaceName, UnshareWith, UserId, Username,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use sqlx::types::Json;
 
-use crate::documents::archive::archive_records_in_tx;
-use crate::files::restore_version_in_tx;
-use crate::sensitive::set_sensitive_in_tx;
-
-/// The person has seen who gets access, so nothing asks again.
-const CONFIRMED: bool = true;
-
-/// Ask the person to let the server do something. It tries that first and undoes it, so that the person gets no
-/// question about something that cannot work.
-pub async fn ask_action(
-    pools: &DbPools,
-    caller: &Caller,
-    action: &AssistantAction,
-    expected_revision: Option<i32>,
-    why: &AuditReason,
-) -> Result<AskedAction, ServiceError> {
-    let seen = call_ask(pools, caller, action, why, false).await?;
-    if seen.status != RequestStatus::New {
-        return Ok(seen);
-    }
-    #[expect(clippy::disallowed_methods, reason = "tries it out and undoes it")]
-    let person = as_person(caller);
-    // Nothing commits this transaction, so it is undone.
-    let mut tx = pools.begin_write_tx(&person).await?;
-    let change = run(&mut tx, caller.user_id(), action).await?;
-    if let (Some(expected), Some(record)) = (expected_revision, change.records.first())
-        && expected != record.revision
-    {
-        return Err(ServiceError::tool(
-            ErrorCode::VersionConflict,
-            "The record changed. Load it again before you ask the person.",
-        ));
-    }
-    tx.rollback().await.map_err(from_sqlx)?;
-    call_ask(pools, caller, action, why, true).await
-}
-
-/// The rights with which the server does what the person allowed, or tries it out before it asks them.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the person allowed it, or it is undone"
-)]
-pub fn as_person(caller: &Caller) -> Caller {
-    Caller::new(
-        caller.user_id(),
-        EffectiveScopes::console_full(),
-        AUDIT_ACTOR_UI,
-    )
-}
-
-async fn call_ask(
-    pools: &DbPools,
-    caller: &Caller,
-    action: &AssistantAction,
-    why: &AuditReason,
-    create: bool,
-) -> Result<AskedAction, ServiceError> {
-    let (action, why) = (action.clone(), why.clone());
-    pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move { ask(tx, &action, &why, create).await })
-        })
-        .await
-}
-
-/// A request that waits for the person.
-#[derive(Debug, Clone)]
-pub struct Request {
-    pub id: QuestionUuid,
-    pub agent_id: AgentId,
-    pub agent_name: String,
-    pub reported_name: Option<String>,
-    pub client: String,
-    pub issuer: StoredOidcIssuer,
-    pub unidentified: bool,
-    pub why: Option<String>,
-    pub asked_at: Timestamp,
-    pub answer_until: Timestamp,
-    /// Missing if it cannot be done any more, for example because the person did it already.
-    pub change: Option<Change>,
-}
+use crate::limits::{assistant_now, limit_changes, merged};
+use crate::perform::perform;
 
 /// What the person reads before they allow it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -132,144 +44,13 @@ impl Change {
     }
 }
 
-/// A request with what it would change now. `None` once it is answered, its time is over, or it belongs to somebody
-/// else. This makes the change and undoes it.
-pub async fn open_request(
-    pools: &DbPools,
-    caller: &Caller,
-    id: QuestionUuid,
-) -> Result<Option<Request>, ServiceError> {
-    let mut tx = pools.begin_write_tx(caller).await?;
-    let Some(row) = sqlx::query(
-        "SELECT q.action, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
-                q.reported_name, g.client_id, g.issuer, g.client_id = 'external-as' AS unidentified, q.why, q.asked_at, q.answer_until
-         FROM context.action_requests q JOIN context.agents g USING (user_id, agent_id) WHERE q.id = $1",
-    )
-    .bind(id.as_uuid())
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(from_sqlx)?
-    else {
-        return Ok(None);
-    };
-    let Json(action): Json<AssistantAction> = row.get("action");
-    let change = run_if_possible(&mut tx, caller.user_id(), id, &action).await?;
-    tx.rollback().await.map_err(from_sqlx)?;
-    Ok(Some(Request {
-        id,
-        agent_id: row.validated("agent_id")?,
-        agent_name: row.get("agent_name"),
-        reported_name: row.get("reported_name"),
-        client: row.get("client_id"),
-        issuer: row.validated("issuer")?,
-        unidentified: row.get("unidentified"),
-        why: row.get("why"),
-        asked_at: row.timestamp("asked_at"),
-        answer_until: row.timestamp("answer_until"),
-        change,
-    }))
-}
-
-/// Deny a request, or allow it with the digest of the change that the person saw, and make that change. `false` if there
-/// is no such open request.
-pub async fn answer_request(
-    pools: &DbPools,
-    caller: &Caller,
-    id: QuestionUuid,
-    seen: Option<Sha256Hex>,
-) -> Result<bool, ServiceError> {
-    let (user, keys, allow) = (caller.user_id(), pools.keys().clone(), seen.is_some());
-    let answered = pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                let Some(action) = answer(tx, id, allow).await? else {
-                    return Ok(false);
-                };
-                let Some(seen) = seen else {
-                    return Ok(true);
-                };
-                let ordinary = matches!(action, AssistantAction::MarkOrdinary { .. });
-                if ordinary {
-                    // Editing and sharing them waits, so the look is still true when they change.
-                    sqlx::query("SELECT FROM context.records WHERE id = ANY($1) ORDER BY id FOR UPDATE")
-                        .bind(to_raw_uuids(action.records()))
-                        .execute(&mut **tx)
-                        .await
-                        .map_err(from_sqlx)?;
-                }
-                let now = run_if_possible(tx, user, id, &action).await?;
-                let digest = now.as_ref().map(Change::digest).transpose()?;
-                let Some(change) = now.filter(|_| digest == Some(seen)) else {
-                    // This also undoes the change and the answer.
-                    return Err(ServiceError::tool(
-                        ErrorCode::VersionConflict,
-                        "Something changed since you opened this. Load the page again and look once more.",
-                    ));
-                };
-                if ordinary {
-                    make_ordinary(tx, &change.records, &keys).await?;
-                }
-                Ok(true)
-            })
-        })
-        .await?;
-    if answered && allow {
-        pools.wake_file_indexing();
-        pools.wake_embeddings();
-    }
-    Ok(answered)
-}
-
-/// `None` if it cannot be done any more. The log says why.
-async fn run_if_possible(
-    tx: &mut UserTx,
-    user: UserId,
-    id: QuestionUuid,
-    action: &AssistantAction,
-) -> Result<Option<Change>, ServiceError> {
-    match run(tx, user, action).await {
-        Ok(change) => Ok(Some(change)),
-        Err(err) if may_pass(&err) => Err(err),
-        Err(err) => {
-            tracing::info!(request = %id, error = %err, "a request cannot be done any more");
-            Ok(None)
-        }
-    }
-}
-
-/// Decrypt the records that the person saw, now that they allowed it.
-async fn make_ordinary(
-    tx: &mut UserTx,
-    records: &[ChangedRecord],
-    keys: &Keys,
-) -> Result<(), ServiceError> {
-    let records = records
-        .iter()
-        .map(|record| (record.id, Some(record.revision)))
-        .collect();
-    set_sensitive_in_tx(tx, &records, false, keys).await?;
-    Ok(())
-}
-
-fn no_record() -> ServiceError {
-    ServiceError::tool(ErrorCode::InvalidInput, "Name at least one record.")
-}
-
-/// Trying again can help, so this says nothing about the request.
-fn may_pass(err: &ServiceError) -> bool {
-    matches!(
-        err.code(),
-        ErrorCode::InternalError | ErrorCode::QueryTimeout | ErrorCode::LockTimeout
-    )
-}
-
 const YOU: &str = "You";
 
 /// A record and what people can do with it, by their name: 1 read, 2 write, 3 owner. The person that is asked is
 /// [`YOU`], and a circle that they are not in stands for its members.
 #[derive(Debug, Clone)]
-struct State {
-    record: ChangedRecord,
+pub(crate) struct State {
+    pub(crate) record: ChangedRecord,
     space: SpaceName,
     people: BTreeMap<String, i16>,
 }
@@ -362,8 +143,8 @@ async fn is_due(tx: &mut UserTx, action: &AssistantAction) -> Result<bool, Servi
 
 /// Make the change and say what is different afterwards. The caller commits or undoes it. Making a record ordinary is
 /// only checked here, because PostgreSQL may not get a readable text for a look, not even in what is undone. After the
-/// person allowed what they saw, [`make_ordinary`] does it.
-async fn run(
+/// person allowed what they saw, `make_ordinary` does it.
+pub(crate) async fn run(
     tx: &mut UserTx,
     user: UserId,
     action: &AssistantAction,
@@ -611,7 +392,7 @@ async fn run(
 }
 
 /// `Dad (dad), Lee (lee) and Harvey (harvey)`.
-fn all(names: &[String]) -> String {
+pub(crate) fn all(names: &[String]) -> String {
     match names.split_last() {
         Some((last, [])) => last.clone(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
@@ -731,256 +512,6 @@ fn moved(before: &[State], after: &[State]) -> Vec<String> {
 }
 
 const READ_ONCE: &str = "It can read this once, in the next 10 minutes.";
-
-async fn assistant_now(tx: &mut UserTx, id: &AgentId) -> Result<AgentDirectoryEntry, ServiceError> {
-    agents::all(tx)
-        .await?
-        .into_iter()
-        .find(|agent| agent.id == *id)
-        .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "No such assistant."))
-}
-
-/// The settings afterwards. Naming circles or records limits the assistant to them.
-fn merged(now: &AgentDirectoryEntry, new: &NewLimits) -> Result<AgentLimits, ServiceError> {
-    let named = new.circles.is_some() || new.records.is_some();
-    let selected = new.selected.unwrap_or(now.selected || named);
-    if named && !selected {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "Name circles and records only for an assistant that is limited to them.",
-        ));
-    }
-    Ok(AgentLimits {
-        revision: now.revision,
-        selected,
-        documents: new.documents.unwrap_or(now.documents),
-        files: new.files.unwrap_or(now.files),
-        // What is missing stays, also if the person cannot see it now, such as an archived circle.
-        records: new.records.clone(),
-        circles: new.circles.clone(),
-    })
-}
-
-/// Old and new settings in words.
-async fn limit_changes(
-    tx: &mut UserTx,
-    now: &AgentDirectoryEntry,
-    next: &AgentLimits,
-) -> Result<Vec<String>, ServiceError> {
-    let can = |level: RecordLevel| match level {
-        RecordLevel::Find => "only find",
-        RecordLevel::Read => "find and read",
-        RecordLevel::Edit => "find, read and change",
-    };
-    let same_levels = (now.documents, now.files) == (next.documents, next.files);
-    // What stays matters too: the same level opens much more without a selection.
-    let mut lines: Vec<String> = [
-        ("documents", now.documents, next.documents),
-        ("files", now.files, next.files),
-    ]
-    .into_iter()
-    .map(|(kind, before, after)| {
-        if before == after {
-            format!("It can still {} ordinary {kind}.", can(after))
-        } else {
-            format!(
-                "It can {} ordinary {kind}. Until now: {}.",
-                can(after),
-                can(before)
-            )
-        }
-    })
-    .collect();
-    let was = selection(tx, &now.circles, &now.records).await?;
-    let will = selection(
-        tx,
-        next.circles.as_ref().unwrap_or(&now.circles),
-        next.records.as_ref().unwrap_or(&now.records),
-    )
-    .await?;
-    match (now.selected, next.selected) {
-        (true, false) => {
-            lines = vec![
-                "It is no longer limited to a selection, and finds everything you can.".into(),
-                format!("It can {} ordinary documents.", can(next.documents)),
-                format!("It can {} ordinary files.", can(next.files)),
-                "It can also create and share records and use your sources, as far as its sign-in allows.".into(),
-            ];
-        }
-        // By ID, because two records can have the same title.
-        (_, true) if !now.selected || was != will => {
-            let names = |selection: &BTreeMap<String, String>| {
-                selection.values().cloned().collect::<Vec<_>>()
-            };
-            lines.push(if will.is_empty() {
-                "It finds nothing until you select something for it.".into()
-            } else {
-                format!("It finds only {}.", all(&names(&will)))
-            });
-            if now.selected && !was.is_empty() {
-                lines.push(format!("Until now it finds only {}.", all(&names(&was))));
-            }
-        }
-        _ if same_levels => {
-            return Err(ServiceError::tool(
-                ErrorCode::InvalidInput,
-                "It has these settings already.",
-            ));
-        }
-        (false, _) => lines.push("It still finds everything you can.".into()),
-        (true, _) if will.is_empty() => {
-            // What the person selected before can be archived now.
-            lines.push("It still finds nothing at the moment.".into());
-        }
-        (true, _) => lines.push(format!(
-            "It still finds only {}.",
-            all(&will.values().cloned().collect::<Vec<_>>())
-        )),
-    }
-    Ok(lines)
-}
-
-/// Circles and titles with their spaces, for the person, by their name or ID.
-async fn selection(
-    tx: &mut UserTx,
-    circles: &[CircleName],
-    records: &[RecordUuid],
-) -> Result<BTreeMap<String, String>, ServiceError> {
-    let found: Vec<(String, String)> = sqlx::query_as(
-        "SELECT name::text, 'the circle ' || name FROM context.circles WHERE name = ANY($1)
-         UNION ALL
-         SELECT id::text, '\"' || title || '\" in ' || space FROM context.records WHERE id = ANY($2)",
-    )
-    .bind(circles.iter().map(CircleName::as_str).collect::<Vec<_>>())
-    .bind(to_raw_uuids(records))
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(from_sqlx)?;
-    let found: BTreeMap<_, _> = found.into_iter().collect();
-    let asked: BTreeSet<String> = circles
-        .iter()
-        .map(ToString::to_string)
-        .chain(records.iter().map(ToString::to_string))
-        .collect();
-    if found.len() != asked.len() {
-        return Err(ServiceError::tool(ErrorCode::NotFound, "Not found."));
-    }
-    Ok(found)
-}
-
-async fn perform(
-    tx: &mut UserTx,
-    user: UserId,
-    action: &AssistantAction,
-    before: &[State],
-) -> Result<(), ServiceError> {
-    let records: RecordsToChange = before
-        .iter()
-        .map(|state| (state.record.id, Some(state.record.revision)))
-        .collect();
-    match action.clone() {
-        AssistantAction::Move { space, .. } => {
-            let params = MoveRecordsParams {
-                records,
-                target_space: space,
-                confirm_share_sensitive: CONFIRMED,
-                skip_confirm_space: None,
-            };
-            circles::move_records_in_tx(tx, &params).await?;
-        }
-        AssistantAction::MarkOrdinary { .. } => {
-            lock_owned(tx, &records).await?;
-        }
-        AssistantAction::Restore { .. } => {
-            archive_records_in_tx(tx, &records, false).await?;
-        }
-        AssistantAction::RestoreVersion { ids: [id], version } => {
-            let revision = before.first().ok_or_else(no_record)?.record.revision;
-            restore_version_in_tx(tx, id, revision, version).await?;
-        }
-        AssistantAction::Share { ids, with } => {
-            let all = ids.len();
-            if share(tx, ids, &with, CONFIRMED).await?.len() == all {
-                return Err(ServiceError::tool(
-                    ErrorCode::ExternalKeyConflict,
-                    "They have it already. Change what they can do with `set_member_role` or `set_circle_access`.",
-                ));
-            }
-        }
-        AssistantAction::Unshare { ids, with } => {
-            let all = ids.len();
-            if unshare(tx, ids, &with).await?.len() == all {
-                return Err(ServiceError::tool(
-                    ErrorCode::NotFound,
-                    "It is not shared with them directly.",
-                ));
-            }
-        }
-        AssistantAction::SetMemberRole {
-            ids: [id],
-            member,
-            role,
-        } => circles::change_member_role(tx, user, id, &member, role).await?,
-        AssistantAction::SetCircleAccess {
-            ids: [id],
-            circle,
-            access,
-        } => circles::change_circle_access(tx, id, &circle, access).await?,
-        AssistantAction::Leave { ids: [id] } => {
-            circles::leave(tx, id).await?;
-        }
-        AssistantAction::AddCircleMember {
-            circle,
-            member,
-            role,
-        } => {
-            let params = InviteCircleMemberParams {
-                circle,
-                member,
-                role,
-                confirm_share_sensitive: CONFIRMED,
-                archived_circle_code: ErrorCode::InvalidInput,
-            };
-            circles::add_to_circle(tx, &params).await?;
-        }
-        AssistantAction::SetCircleMemberRole {
-            circle,
-            member,
-            role,
-        } => {
-            circles::change_circle_role(tx, user, &circle, &member, role, ErrorCode::InvalidInput)
-                .await?;
-        }
-        AssistantAction::RestoreCircle { circle } => {
-            circles::archive_circle(tx, &circle, false, CONFIRMED).await?;
-        }
-        // The assistant reads it with its next call.
-        AssistantAction::ListAssistants | AssistantAction::ListSignIns => {}
-        AssistantAction::ListReads { ids: [id] } => {
-            let logged: bool = sqlx::query_scalar(
-                "SELECT sensitive AND context.my_record_access(id) = 3 FROM context.records WHERE id = $1",
-            )
-            .bind(id.as_uuid())
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(from_sqlx)?;
-            if !logged {
-                return Err(ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    "Nobody can see that. The log shows only who opened a sensitive record, and only to its owners.",
-                ));
-            }
-        }
-        AssistantAction::SetAssistantAccess { assistant, limits } => {
-            let limits = merged(&assistant_now(tx, &assistant).await?, &limits)?;
-            agents::set_access(tx, &assistant, limits).await?;
-        }
-        AssistantAction::EndApprovals { assistant, record } => {
-            approvals::end(tx, &assistant, Decided::Approvals, record).await?;
-        }
-    }
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests {
