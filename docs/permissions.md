@@ -542,7 +542,7 @@ Some changes matter so much that an assistant only starts them, and no approval 
 
 It does the opposite at once: it can stop sharing something sensitive, and let somebody edit it who can read it already. An assistant that tries one of the changes above gets a link. The person sees there what would change and who gets or loses access, and allows it or not. Then the server makes the change as the person.
 
-In the same way an assistant can ask for another level or other limits of its own, at every level. For everything else about assistants, logs and sign-ins it gets a link to the page, and the person sees or does it there. The link is the same for what does not exist.
+In the same way an assistant can ask for another level or other limits of its own, at every level. For everything else about assistants, logs, sign-ins, the trash and the settings of plugins that only the person can change, it has only the addresses of the pages, and the person sees or does it there. `orient` gives them to every assistant, and `get_record`, which needs `context:read`, gives the one of the log of a sensitive record that the person owns. They say nothing about what is there.
 
 | Rule | Enforced by |
 | --- | --- |
@@ -628,7 +628,8 @@ Every tool also needs the person's role from the tables above. A record that is 
 
 | Tool | Scopes |
 | --- | --- |
-| `orient`, `search_records`, `get_record` | `context:read`. The source list in `orient` also needs `sources:read` |
+| `orient` | `context:read` or `vault:read`. Without `context:read` it returns only the level of the assistant and the addresses of the pages, and does not say whether there is a selection. The source list needs `context:read` and `sources:read` |
+| `search_records`, `get_record` | `context:read` |
 | `search_files`, `get_file` | `vault:read`. With only `context:read` it finds files but does not open them. The filters by document need `context:read` |
 | `create_approval_link` | `context:read` or `vault:read`, and for each record what reading or editing it needs. Otherwise it names the missing scopes and asks nothing |
 | `save_record` | `context:write`. For a file, `vault:write` is enough. Adding co-owners or other circles also needs `sharing:write` |
@@ -640,7 +641,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `manage_circle`: leave | `sharing:write` |
 | `manage_circle`: everything else | `sharing:write`, `context:write` and `vault:write` |
 | `manage_record_access` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file. With several records, for each one, and one refusal changes none |
-| `manage_assistant` | `context:read` or `vault:read`. The person allows new limits of the assistant itself. Every other action only returns the link to the page. So does every action for an app that cannot be identified |
+| `manage_assistant` | `context:read` or `vault:read`. It is only about the assistant itself, and the person allows the new limits. An app that cannot be identified gets a link to the page |
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
 | `search_sources`, `get_source_document` | `sources:read` |
 | `import_source_document` | `sources:write` + `context:write`. Attachments that it may not add are left out and named |

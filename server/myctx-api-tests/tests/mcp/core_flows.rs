@@ -101,10 +101,22 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
     assert_eq!(orient_out["username"], env.alice_role);
     assert_eq!(orient_out["level"], "edit");
     assert_eq!(orient_out["selected_only"], false);
-    assert_eq!(
-        orient_out["sources_console_url"],
-        format!("{}/?tab=sources", env.base_url)
-    );
+    let mut pages = json!({
+        "trash": env.url("/?tab=trash"),
+        "plugins": env.url("/?tab=plugins"),
+        "requests": env.url("/?tab=agents"),
+        "assistants": env.url("/?tab=agents"),
+        "account": env.url("/?tab=auth"),
+    });
+    assert_eq!(orient_out["console_pages"], pages);
+    // This server has no plugins.
+    let without = env
+        .tool_on_replica(env.config.clone(), alice_jwt, "orient", json!({}))
+        .await?;
+    pages
+        .as_object_mut()
+        .and_then(|pages| pages.remove("plugins"));
+    assert_eq!(without["console_pages"], pages);
     assert!(orient_out["sources"].is_array());
     assert!(orient_out.get("search_languages").is_none());
     Ok(())

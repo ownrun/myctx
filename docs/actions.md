@@ -6,7 +6,7 @@ use. [Decision 0020](decisions/0020-console-and-assistant-actions.md) has the re
 
 ## 1. Who confirms
 
-**What the console can do, an assistant can do or ask for, unless a table below says that only the person can do it.** Both go
+**What the console can do, an assistant can do or ask for, or it gives the person a link to the page.** Both go
 through the same functions and the same rules in PostgreSQL.
 
 What confirms an action depends on what can go wrong:
@@ -17,7 +17,7 @@ What confirms an action depends on what can go wrong:
 | **Dialog** | The console asks before it happens | A mistake would be annoying or would show something to others |
 | **Approval** | The person allows reading or editing the named records, for a time that they choose. Then the assistant does it | The contents of something sensitive, or more than the assistant's level |
 | **One click** | The person sees what one request would change and allows it. Then the server does it, once | It gives more people something sensitive, it adds an owner, somebody loses what they cannot take back, it deletes something, or an assistant wants other limits |
-| **Only the person** | An assistant cannot do it and cannot ask for it | It cannot be undone, it needs a password, or it is about being asked |
+| **A link to the page** | An assistant cannot do it and cannot ask for it. It gives the person the address, and learns nothing about what is there | It cannot be undone, it needs a password, or it is about being asked |
 
 - "Ordinary" and "Sensitive" in the tables are about the record. For an ordinary one the assistant needs the
   [level](permissions.md#levels) Edit and the scopes, and mostly nobody is asked. It is told to ask in the chat before it moves
@@ -87,8 +87,8 @@ Sharing with a circle for writing, or moving a record into it, can add owners: i
 | Archive | Dialog, but not for one file | No | No | `POST /api/content/records/archive` | `manage_record: archive` |
 | Restore from the archive | Dialog, but not for a file | No | No | `POST /api/content/records/restore` | `manage_record: restore` |
 | Delete a record or an earlier version | Dialog | One click | One click | `POST /api/content/records/delete`, `POST /api/content/records/{id}/versions/{version}/delete` | `manage_record: delete` |
-| See the trash, or restore from it | No | Only the person | Only the person | `GET /api/trash`, `POST /api/trash/{id}/restore` | - |
-| Delete for good now | Dialog | Only the person | Only the person | `POST /api/trash/{id}/delete-now` | - |
+| See the trash, or restore from it | No | It gives a link to the page | It gives a link to the page | `GET /api/trash`, `POST /api/trash/{id}/restore` | `orient` |
+| Delete for good now | Dialog | It gives a link to the page | It gives a link to the page | `POST /api/trash/{id}/delete-now` | `orient` |
 
 <a name="archived-and-deleted"></a>
 
@@ -158,39 +158,39 @@ Here "sensitive" means that something sensitive is shared with the circle, in us
 | Import | No | No. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `POST /api/sources/{id}/emails/import`, `POST /api/sources/{id}/emails/import-thread`, `POST /api/sources/{id}/paperless/import` | `import_source_document` |
 | Connect a source | The person enters the password | It prepares a link, and the person enters the password there | `POST /api/sources`, `GET /api/draft/{tok}` | `manage_source: setup_link` |
 | Change the name, or turn it or its sync on or off | No | No | `PUT /api/sources/{id}`, `POST /api/sources/{id}/toggle` | `manage_source: update` |
-| Change the server, login, folders or rules | No | Only the person | `PUT /api/sources/{id}` | - |
+| Change the server, login, folders or rules | No | It gives a link to the page | `PUT /api/sources/{id}` | `orient` |
 | Test | No | No | `POST /api/sources/{id}/test` | `manage_source: test` |
 | Sync now | No | No, only if it syncs by itself | `POST /api/sources/{id}/sync` | `manage_source: sync` |
 | Hide an item | No | No | `POST /api/sources/{id}/emails/dismiss`, `POST /api/sources/{id}/paperless/dismiss` | `manage_source: dismiss` |
 | Show it again | No | No | `POST /api/sources/{id}/emails/undismiss`, `POST /api/sources/{id}/paperless/undismiss` | `manage_source: undismiss` |
-| Delete a source | Dialog | Only the person | `DELETE /api/sources/{id}` | - |
+| Delete a source | Dialog | It gives a link to the page | `DELETE /api/sources/{id}` | `orient` |
 
 ### 2.7 Assistants, approvals and logs
 
 | Action | Console | Assistant | Server | MCP |
 | --- | --- | --- | --- | --- |
 | Ask to read or edit something sensitive | - | It gets a link for the person | - | `create_approval_link` |
-| See and answer what assistants ask | The answer is the confirmation | Only the person | `GET /api/questions`, `GET /api/questions/{id}`, `POST /api/questions/{id}` | - |
-| See assistants, their limits and approvals | No | It gives a link to the page | `GET /api/agents`, `GET /api/agents/{agent}`, `GET /api/agents/{agent}/approvals`, `GET /api/content/records/{id}/agents` | `manage_assistant: list` |
-| Change what an assistant may do | No | One click for itself. For another one it gives a link to the page | `PUT /api/agents/{agent}` | `manage_assistant: set_access` |
-| End approvals | No | It gives a link to the page | `DELETE /api/agents/{agent}/approvals`, `DELETE /api/agents/{agent}/approvals/{record}` | `manage_assistant: end_approvals` |
-| Let it ask again, for all denials at once | No | Only the person | `DELETE /api/agents/{agent}/denials` | - |
-| Rename an assistant | No | Only the person | `PUT /api/agents/{agent}/name` | - |
-| Forget an assistant | Dialog | Only the person | `GET /api/agents/inactive`, `POST /api/agents/{agent}/forget` | - |
-| Limit new assistants | No | Only the person | `GET /api/agent-defaults`, `PUT /api/agent-defaults` | - |
-| See who opened something sensitive | No | It gives a link to the page | `GET /api/content/records/{id}/reads` | `manage_assistant: list_reads` |
+| See and answer what assistants ask | The answer is the confirmation | It gives a link to the page | `GET /api/questions`, `GET /api/questions/{id}`, `POST /api/questions/{id}` | `orient` |
+| See assistants, their limits and approvals | No | It gives a link to the page | `GET /api/agents`, `GET /api/agents/{agent}`, `GET /api/agents/{agent}/approvals`, `GET /api/content/records/{id}/agents` | `orient` |
+| Change what an assistant may do | No | One click for itself. For another one it gives a link to the page | `PUT /api/agents/{agent}` | `manage_assistant`, `orient` |
+| End approvals | No | It gives a link to the page | `DELETE /api/agents/{agent}/approvals`, `DELETE /api/agents/{agent}/approvals/{record}` | `orient` |
+| Let it ask again, for all denials at once | No | It gives a link to the page | `DELETE /api/agents/{agent}/denials` | `orient` |
+| Rename an assistant | No | It gives a link to the page | `PUT /api/agents/{agent}/name` | `orient` |
+| Forget an assistant | Dialog | It gives a link to the page | `GET /api/agents/inactive`, `POST /api/agents/{agent}/forget` | `orient` |
+| Limit new assistants | No | It gives a link to the page | `GET /api/agent-defaults`, `PUT /api/agent-defaults` | `orient` |
+| See who opened something sensitive | No | It gives a link to the page, if the person owns the record | `GET /api/content/records/{id}/reads` | `get_record` |
 
 ### 2.8 Account
 
 | Action | Console | Assistant | Server | MCP |
 | --- | --- | --- | --- | --- |
-| See the latest sign-ins | No | It gives a link to the page | `GET /api/auth/activity` | `manage_assistant: list_sign_ins` |
-| See your account, sessions and linked sign-ins | No | Only the person | `GET /api/me`, `GET /api/auth`, `GET /api/auth/sessions`, `GET /api/auth/identities` | - |
-| Sign out here | No | Only the person | `POST /api/auth/logout`, `POST /api/logout` | - |
-| Sign out another session | Dialog | It gives a link to the page | `DELETE /api/auth/sessions/{id}` | `manage_assistant: sign_out` |
-| Sign out everywhere | Dialog and a new sign-in | It gives a link to the page | `POST /api/auth/logout-all` | `manage_assistant: sign_out` |
-| Link another sign-in | A new sign-in | Only the person | `POST /api/auth/identities/link` | - |
-| Remove a linked sign-in | Dialog and a new sign-in | Only the person | `DELETE /api/auth/identities/{id}` | - |
+| See the latest sign-ins | No | It gives a link to the page | `GET /api/auth/activity` | `orient` |
+| See your account, sessions and linked sign-ins | No | It gives a link to the page | `GET /api/me`, `GET /api/auth`, `GET /api/auth/sessions`, `GET /api/auth/identities` | `orient` |
+| Sign out here | No | It gives a link to the page | `POST /api/auth/logout`, `POST /api/logout` | `orient` |
+| Sign out another session | Dialog | It gives a link to the page | `DELETE /api/auth/sessions/{id}` | `orient` |
+| Sign out everywhere | Dialog and a new sign-in | It gives a link to the page | `POST /api/auth/logout-all` | `orient` |
+| Link another sign-in | A new sign-in | It gives a link to the page | `POST /api/auth/identities/link` | `orient` |
+| Remove a linked sign-in | Dialog and a new sign-in | It gives a link to the page | `DELETE /api/auth/identities/{id}` | `orient` |
 
 `GET /api/auth/providers` serves the sign-in page. `/api/auth/sessions/revoke-all` is an old address that answers "not found".
 
