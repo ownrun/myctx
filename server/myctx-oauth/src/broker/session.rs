@@ -6,10 +6,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_config::{DbRole, OidcProviderConfig, ProviderRegistrationMode};
 use myctx_types::{
-    AUDIT_ACTOR_UI, AuthTransactionPurpose, AuthTxUuid, EffectiveScopes, OidcProviderId,
-    OidcSubject, SessionUuid, StoredOidcIssuer, TokenHash, UserId, Username,
+    AUDIT_ACTOR_UI, AuthTransactionPurpose, AuthTxUuid, DbRole, EffectiveScopes, OidcProviderId,
+    OidcSubject, ProviderRegistrationMode, SessionUuid, StoredOidcIssuer, TokenHash, UserId,
+    Username,
 };
 use rand::Rng as _;
 use sha2::{Digest as _, Sha256};
@@ -20,6 +20,7 @@ use super::OAuthState;
 use super::oidc::{OidcProviderRuntime, discover_oidc_provider};
 use crate::audit::AuthAuditAction;
 use crate::db::NewAuthTransaction;
+use crate::options::ProviderOptions;
 
 const MAX_WEB_RETURN_TO_LEN: usize = 1024;
 pub fn sanitize_web_return_to(raw: &str) -> String {
@@ -188,7 +189,7 @@ pub async fn begin_oidc_browser_tx(
         id: AuthTxUuid::now_v7(),
         tx_hash,
         purpose,
-        provider_id: provider.config.id.clone(),
+        provider_id: provider.options.id.clone(),
         state_hash,
         nonce: upstream_nonce.clone(),
         pkce_verifier: upstream_code_verifier,
@@ -200,10 +201,10 @@ pub async fn begin_oidc_browser_tx(
     };
     let _ = state.repo.create_auth_tx(&new_tx).await?;
 
-    let max_age = require_fresh_auth.then_some(state.config.auth.sessions.fresh_auth_ttl);
+    let max_age = require_fresh_auth.then_some(state.sessions.fresh_auth_ttl);
     let url = build_oidc_authorize_url(
         state,
-        &provider.config,
+        &provider.options,
         &doc.authorization_endpoint,
         &upstream_state,
         &upstream_nonce,
@@ -218,16 +219,16 @@ pub async fn begin_oidc_browser_tx(
 
 fn build_oidc_authorize_url(
     state: &OAuthState,
-    provider: &OidcProviderConfig,
+    provider: &ProviderOptions,
     authorization_endpoint: &str,
     upstream_state: &str,
     upstream_nonce: &str,
     upstream_code_challenge: &str,
     max_age: Option<Duration>,
 ) -> Result<Url> {
-    let base = state.config.server.public_base_url_trimmed();
+    let base = &state.public_base_url;
     let callback = format!("{base}/oauth/callback");
-    let scopes = provider.scopes_param();
+    let scopes = provider.scopes.join(" ");
     let mut url =
         Url::parse(authorization_endpoint).context("invalid OIDC authorization_endpoint URL")?;
     {
@@ -354,17 +355,16 @@ impl OAuthState {
         }
 
         let provider = self.resolve_provider_by_issuer(&session.identity_issuer);
-        let provider_id = provider.as_ref().map(|p| p.config.id.clone());
+        let provider_id = provider.as_ref().map(|p| p.options.id.clone());
 
         // Enforce continuing group eligibility recheck TTL for `registration = "group"` providers.
         if let Some(prov) = provider
-            && prov.config.registration == ProviderRegistrationMode::Group
+            && prov.options.registration == ProviderRegistrationMode::Group
         {
-            let recheck_ttl =
-                SignedDuration::try_from(self.config.auth.sessions.eligibility_recheck_ttl)
-                    .unwrap_or(SignedDuration::MAX);
+            let recheck_ttl = SignedDuration::try_from(self.sessions.eligibility_recheck_ttl)
+                .unwrap_or(SignedDuration::MAX);
             if now.duration_since(session.eligibility_checked_at) > recheck_ttl {
-                let pid = prov.config.id_str().to_string();
+                let pid = prov.options.id.as_str().to_string();
                 let reauth_url = format!("/login?provider={pid}");
                 return Err(ConsoleSessionError::EligibilityRecheckRequired {
                     provider_id: pid,
@@ -377,8 +377,8 @@ impl OAuthState {
         let mut last_seen_at = session.last_seen_at;
         let mut idle_expires_at = session.idle_expires_at;
         if now.duration_since(session.last_seen_at) >= SESSION_SLIDING_DEBOUNCE {
-            let idle_ttl = SignedDuration::try_from(self.config.auth.sessions.idle_ttl)
-                .unwrap_or(SignedDuration::MAX);
+            let idle_ttl =
+                SignedDuration::try_from(self.sessions.idle_ttl).unwrap_or(SignedDuration::MAX);
             let next_idle = (now + idle_ttl).min(session.absolute_expires_at);
             self.repo
                 .touch_web_session_row(session.id, now, next_idle)
@@ -417,7 +417,7 @@ impl OAuthState {
         };
         let _ = self.repo.revoke_web_session_by_id(session.id).await?;
         let provider = self.resolve_provider_by_issuer(&session.identity_issuer);
-        let provider_id = provider.as_ref().map(|p| p.config.id_str());
+        let provider_id = provider.as_ref().map(|p| p.options.id.as_str());
 
         self.repo
             .record_auth_audit(
@@ -431,14 +431,14 @@ impl OAuthState {
             .await;
 
         if let Some(prov) = provider
-            && prov.config.rp_initiated_logout
+            && prov.options.rp_initiated_logout
             && let Ok(doc) = discover_oidc_provider(self, prov).await
             && let Some(ref end_session) = doc.end_session_endpoint
             && let Ok(mut url) = Url::parse(end_session)
         {
-            let post_logout = format!("{}/", self.config.server.public_base_url_trimmed());
+            let post_logout = format!("{}/", self.public_base_url);
             url.query_pairs_mut()
-                .append_pair("client_id", &prov.config.client_id)
+                .append_pair("client_id", &prov.options.client_id)
                 .append_pair("post_logout_redirect_uri", &post_logout);
             return Ok(Some(url.into()));
         }
@@ -506,7 +506,7 @@ impl OAuthState {
             .await?;
         let provider_id = self
             .resolve_provider_by_issuer(&issuer)
-            .map(|p| p.config.id_str().to_string());
+            .map(|p| p.options.id.as_str().to_string());
         self.repo
             .record_auth_audit(
                 Some(session.user_id),
