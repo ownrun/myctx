@@ -1,6 +1,6 @@
 # Let assistants do what the console does, and ask the person for what matters
 
-**Proposed.** The code follows it. This page has the rules and the reasons. What each action does is in
+**Accepted.** The code follows it. This page has the rules and the reasons. What each action does is in
 [the list of actions](../actions.md), who may do it in [permissions](../permissions.md), and what an upgrade changes in the
 [changelog](../../CHANGELOG.md).
 

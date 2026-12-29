@@ -90,7 +90,7 @@ Circle owners can unlink documents. A circle link grants at most `write`. [Joint
 
 ### 3.3 Joint ownership
 
-Owners cannot remove or demote each other. An owner can step down only if another owner remains. Everybody else can always leave a document or file that somebody shared with them directly. **Leave** ends only this direct access. Who also has access through a circle keeps that until they leave the circle. Both are under **Access and sharing**, in the row with your own name. If you are the only owner, make somebody else an owner first, or delete it.
+Owners cannot remove or demote each other. An owner can step down only if another owner remains. Everybody else can always leave a document or file that somebody shared with them directly. **Leave** ends only this direct access. Who also has access through a circle keeps that until they leave the circle, but can lose [earlier versions](#what-new-members-can-see). The console says so before you leave. You find both under **Access and sharing**, in the row with your own name. If you are the only owner, make somebody else an owner first, or delete it.
 
 With joint ownership on (`joint_ownership` over MCP), giving a circle write access can make its current owners direct co-owners of the document.
 

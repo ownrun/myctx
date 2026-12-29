@@ -16,7 +16,7 @@
 - **Approvals go on while a record is archived**, and an assistant can ask for a new one to read. Before, somebody had to restore the record first. The download link for programs works for an archived file too.
 - **An assistant can mark a document or file as sensitive** if it may edit it and you own it, and save a new one as sensitive right away. It tells you what is lost with that. See [sensitive records](docs/sharing.md#sensitive).
 - **You no longer have to repeat in the console what you asked your assistant for.** When it wants to share or move something sensitive or make it ordinary, it gives you a link. The page says first what is sensitive, then who gets access and what you cannot take back, and one click makes the change. It also shows an earlier title if an assistant changed the document or file a short time ago. The same counts for inviting to a circle that holds something sensitive, also if it is archived. See [allow a change](docs/sharing.md#allow-a-change). It can now archive something sensitive on its own and restore it from the archive.
-- **An assistant now asks before you lose something or somebody becomes an owner, also for ordinary documents and files.** Before, these happened at once: making somebody an owner of a document, file or circle that exists, sharing or moving something to a circle with joint ownership if that adds an owner, turning joint ownership on, stepping down as an owner, leaving a document, file or circle, removing a member of a circle, and taking a document or file that you do not own out of a circle. If a member goes, the page lists what leaves the circle too. It no longer asks before it stops sharing something sensitive of yours or lets somebody edit it who can read it already.
+- **An assistant now asks before you lose something or somebody becomes an owner, also for ordinary documents and files.** Before, these happened at once: making somebody an owner of a document, file or circle that exists, sharing or moving something to a circle with joint ownership if that adds an owner, turning joint ownership on, stepping down as an owner, leaving a document, file or circle, removing a member of a circle, and taking a document or file that you do not own out of a circle. If a member goes, the page lists what leaves the circle too. It needs no click to stop sharing something sensitive of yours, or to let somebody edit it who can read it already.
 - **An assistant can now ask you to delete something**, such as a document, several files or an earlier version. You get a link and allow it with one click. The page says which attached files stay and for how many days an owner can restore everything from the trash. If your server keeps deleted things for 0 days, the assistant gives you only a link to the page.
 - **An assistant gets the result of what you allowed**, for one day after your click, also when several requests wait. After a **no** it cannot ask about the same documents, files or circle for a day, neither to open nor to change them. **Let it ask again** on the page of the assistant now ends all of that with one click. After 5 denials within a day it cannot ask for anything for a day.
 
@@ -25,7 +25,7 @@
 
   **After the upgrade, an assistant that you gave no access to files asks for each document too.** If you turned off **Allow ordinary files** before v0.2.0, that version gave it **Edit** for documents and **Find** for files. The upgrade takes the lower one of the two, so that no assistant can do more than before, and here that is **Find** for both. To raise it, open **Assistants** in the console, choose the assistant and pick a level under **What it may do without asking**, or allow it when the assistant asks. To let it change only documents or only files, sign it in again without the scope for the other kind.
 - An app that cannot be identified now gets a link to the page where you make something ordinary or change what it may do.
-- **An assistant can ask you for other limits of its own**, such as "from now on, only read". With the new tool `manage_assistant` it asks, and you allow it with a click. For your other assistants, approvals, the trash, plugins, who opened a sensitive record, your sign-ins and signing out it gives you the link to the page.
+- **An assistant can ask you for other limits of its own**, such as "from now on, only read". It asks, and you allow it with a click. For your other assistants, approvals, the trash, plugins, who opened a sensitive record, your sign-ins and signing out it gives you the link to the page.
 - **What assistants did**, a new page under **Assistants**, lists what your assistants changed, why, and if you allowed it. If one of them archived several records at once, one click restores them. Changes from before the upgrade are not in the list. See [what assistants did](docs/sharing.md#what-assistants-did).
 - An assistant can go back to an earlier version of a document or file that it may edit. For something sensitive that needs an approval to edit it.
 - It sees photos of up to 4 MB, and the names of people beside their usernames. For a PDF or scan without text, it offers to save what it says, so that you can find it.
@@ -33,117 +33,65 @@
 - When an assistant shares a document or moves it to a circle, it hears which attached files the new readers cannot see, and which ones only you can share. When you limited it to a selection, it says so instead of asking you to sign in again.
 - **An assistant can read the text of a file**: of text files, and of scans that came from Paperless with their text. Other PDFs are still only links. Reading a file needs the same rights and approvals as before.
 - It can share up to 100 documents and files in one call, stop sharing them, or mark them as sensitive, all or none. It can also move, archive or restore up to 100 of them in one call. Documents and files are in one list, whether they are attached or not.
-- **An assistant has one search for documents and files.** `search_records` now also finds files by their type, on one document or on none, and only what is archived. It lists what one person or circle can open of what you can open, or what others share with you. An app that may only read files can use it and `get_record` too, and finds only files. For such apps, [the server must not require `context:read`](docs/setup.md#register-the-oidc-client) at sign-in. `search_files` is gone, so connect your assistants again after the upgrade.
-- **The console has one list for documents and files**, under **All records**. Under **Filter** you choose documents or files, types of files, files on no document, and what is sensitive or archived. The counts of tags and **Expiring soon** now include files. Titles in the list are links, so you can open them in a new tab. Old links to the lists still work, but a link to the list of documents now shows files too. In the web API, `GET /api/content/overview` has the prefixes of all spaces, and `GET /api/content/prefixes` is gone. A tag there has `record_count` instead of `document_count`.
+- **An assistant has one search for documents and files.** It now also finds files by their type, on one document or on none, and only what is archived. Without a filter it lists files too. It lists what one person or circle can open of what you can open, or what others share with you. An app that may only read files can search and open them too, and finds nothing else. For such apps, [the server must not require `context:read`](docs/setup.md#register-the-oidc-client) at sign-in.
+- **The console has one list for documents and files**, under **All records**. Under **Filter** you choose documents or files, types of files, files on no document, and what is sensitive or archived. The counts of tags and **Expiring soon** now include files. Titles in the list are links, so you can open them in a new tab. Old links to the lists still work, but a link to the list of documents now shows files too.
 - **A file has the same page as a document in the console**, with the same buttons, the same history that compares two versions, and an editor that saves while you type. Who has access, and the documents that the file is on, open with the buttons at the top. The history of a document now also says what each version changed.
 - **The console now shows and changes the search aliases of a document or file.** They are under **Other words to find it by** when you edit it. Before, only an assistant could change them.
 - **The page of a file asks before it archives, restores or detaches**, with the same dialogs as a document, and takes a reason. Before, one click did it at once.
 - **You can leave a document or file that somebody shared with you directly**, and step down as an owner beside another one, under **Access and sharing**. This ends only your direct access. If you also have access through a circle, you keep that until you leave the circle. An owner of a circle can take what others put in out of it there. Before, only an owner beside another one could leave in the console, and nobody could step down there.
 - **Before something comes back, the console says who can open it then**: when you restore from the trash, and when you go back to an earlier version. For a version it also names who cannot read it now, because they got access later. Before, restoring from the trash took one click and said nothing.
 - **The page of something that you deleted says until when you can restore it**, with a link to the trash. For everybody else it still does not exist.
-- **The console shows archived circles to all their members**, who can also leave them there. Before, only their owners saw them. Before you archive a circle, it now says who loses access.
-- **Sync now** works only for a mailbox that syncs by itself, for programs too. In the web API, `GET /api/actions` takes `cursor` and answers with `next_cursor`, and `GET /api/auth` replaces `GET /api/auth/sessions`, `/identities` and `/activity`.
+- **The console shows archived circles to all their members.** Before, only their owners saw them there.
+- **Sync now** works only for a mailbox that syncs by itself. Before, the console could also start it for the others.
 - **The console says for how many days you can restore what you delete.** If your server keeps deleted things for 0 days, it says before and after that this is final. Before, it promised a restore.
 - **A refused upload keeps what you typed**, so you can correct it and send it again.
 - **A link to the first version of an old file opens that version.** For a file from before versions had IDs of their own, the link that an assistant gave you opened the current contents. The assistant itself also got the current contents, if you had allowed it to read the file and it asked for the first version.
 - **A long list no longer skips or repeats a record** when something in it changes while you load more. A search by words ends at its best matches, and now says when there may be more.
 - Imported mail and scans can go straight to a prefix. An assistant can choose single attachments of a mail, test a plugin, and page through a mailbox.
-- **The MCP tools for documents and files have new names**, because they always worked on both. Connect your assistants again after the upgrade:
-
-  | Before | Now |
-  | --- | --- |
-  | `search_documents` | `search_records` |
-  | `get_document` | `get_record` |
-  | `save_document` | `save_record` |
-  | `manage_document` | `manage_record` |
-  | `manage_document_access` | `manage_record_access` |
-  | `manage_document_links` | `manage_record_links` |
-  | `search_sources` | `search_plugin_items` |
-  | `get_source_document` | `get_plugin_item` |
-  | `import_source_document` | `import_plugin_items` |
-  | `manage_source` | `manage_plugin` |
-  | `search_files` | `search_records` with `kind: file` |
-  | `get_file` | `get_record` |
-
-  `search_records` returns its list as `records`. `orient` returns shorter lists, with `recent_records` for documents and files instead of `recent_documents`, and with `username`, `tags`, `level`, `archived_circles` and `known_users`. If there are many people, `known_users` starts with those from your circles, and `people_truncated` says that there are more. In `manage_circle`, `add_member` and `remove_member` replace `invite` and `remove`. Its action `list` is gone, because `orient` lists the circles, and `joint_ownership` replaces `auto_co_own` in both. A link in `get_record` and the answer of `manage_record_access` name the record as `id`, and a link has `archived_at` instead of `archived`.
-
-  `get_record` reads files too. `text` replaces `body` in its answer and in `save_record`, and `description` in `upload_file` and `create_upload_link`. In the web API, `PATCH /api/content/records/{id}` takes `text` too. `text_offset`, `max_text_chars` and `next_text_offset` replace `body_offset`, `max_body_chars` and `next_body_offset`. `body_truncated` is gone: without `next_text_offset` it is the end. For a file, the text is what the file says, or its description if there is no such text. `text_of` tells which one it is, and as an input it chooses one. `file_as: image` shows a picture, and `file_as: download` gives a link for you and one for programs. `contents` has the type, size and description of a file. The documents that a file is attached to are in `links` under `incoming`, instead of `attached_to`. An earlier version needs `id` and `version`. An ID that a version of a file had before works only in links, not in the tools any more.
-
-  `search_records` takes `archived` (`exclude`, `include` or `only`) instead of `include_archived`. For the next page, send `next_cursor` of the page before as `cursor` with the same inputs. Its answer has no `returned` and `has_more`. `narrow_search` says that there may be more records than a search lists, and `needs_approval_left_out` that sensitive files were left out because the assistant may not know their type. `include_overdue`, and `recent_limit`, `expiring_days` and `catalog_limit` of `orient`, are gone. In the web API, `GET /api/content/records` replaces `GET /api/content/search`, `/documents` and `/files`. `GET /api/content/records/{id}` takes `version` and `text_of` and replaces `GET /api/content/records/{id}/versions/{version}` and `GET /api/content/files/{id}/text`. Its answer has the text as `text` and `next_text_offset`, like `get_record`.
-- **Sharing never takes access away.** If you share something for reading with a person or circle that can already edit it, they keep that, and an assistant hears it. If you share it for editing with somebody who only reads it, they can edit it now. This counts in the console too, where both changed nothing before. To lower a role, change the role. In the web API, sharing with an archived circle now fails with the status 400, before 409.
-- **An assistant shares, moves and changes roles with one tool, for up to 100 documents and files at once**, all or none. If some of them cannot change, the error names all of them, not only the first. The answer says in sentences who can do more or less now. It also lists the attached files that the call did not name and that the others cannot see, or can still see after you stopped sharing. It names the first 100 of them and says how many more there are.
-
-  | Before | Now, in `manage_record_access` |
-  | --- | --- |
-  | `add_member`, `link_circle` | `share` with `member` or `circle`, and `role` |
-  | `set_member_role`, `set_circle_access` | `set_role` with `member` or `circle`, and `role` |
-  | `remove_member`, `unlink_circle` | `unshare` with `member` or `circle` |
-  | `move_space` in `manage_document`, `target_space` | `move`, `space` |
-  | `id`, `access` | `ids`, `role` |
-
-  `role` is required now. Without `access`, `link_circle` let the circle edit. A move needs `context:read` and `sharing:write`, and the write scope of each record. The answer has `records`, `effects`, `kept` and `files_left_out`, and nothing of what it had before. **A call with an old name of a tool, action or input changes nothing**, and the error says the new name.
-
-  `save_record` no longer takes `co_owners` and `circles`. Save the document, in a circle with `space` if you like, and then share it. `manage_record` answers in the same way as `manage_record_access`: `records` with `kind` and `title`, also after `restore_version`, and `files_left_out` instead of `files_archived`. The error for something archived is `RECORD_ARCHIVED`, before `DOCUMENT_ARCHIVED`, because it can be a file too. In the web API it is `record_archived`.
+- **The tools of assistants have new names.** Connect your assistants again after the upgrade, so that they load the new list. Some apps do that by themselves, others need a new chat or a refresh in their settings. Saved prompts and lists of allowed tools need [the new names](#new-names).
+- **Sharing never takes access away.** If you share something for reading with a person or circle that can already edit it, they keep that, and an assistant hears it. If you share it for editing with somebody who only reads it, they can edit it now. This counts in the console too, where both changed nothing before. To lower a role, change the role.
+- **An assistant shares, moves and changes roles with one tool, for up to 100 documents and files at once**, all or none. If some of them cannot change, the error names all of them, not only the first. The answer says in sentences who can do more or less now. It also lists the attached files that the call did not name and that the others cannot see, or can still see after you stopped sharing.
 - **The console asks you with the same words as the link of an assistant**, before you share, move or delete something, make it ordinary, change a role, give up your own access, or change who is in a circle. The question lists the documents and files, says who can do more or less afterwards, and what you cannot take back. It now also asks when an owner of a circle with joint ownership would become an owner of the document or file, when you move something sensitive to your own space, and before joint ownership is turned on for a circle. If something changed while you read the question, nothing happens and it shows the new one. If you share a new file with several people and it fails for one of them, the page says who has it already.
-
-  In the web API, sharing, changing a role, moving and leaving have one address each for one or many documents and files. A change that needs you fails with the status 409 and `person_required`. The answer says what would change, and the same call with its `seen` makes exactly this change.
-
-  | Before | Now |
-  | --- | --- |
-  | `POST /api/content/records/{id}/members` or `/circles` | `POST /api/content/records/access` with `ids` |
-  | `PUT /api/content/records/{id}/members/{member}` or `/circles/{circle}` | `PUT /api/content/records/access` |
-  | `DELETE /api/content/records/{id}/members/{member}` or `/circles/{circle}` | `DELETE /api/content/records/access`, or `POST /api/content/records/leave` for your own access |
-  | `GET /api/content/records/{id}/unshared-files` | `files_left_out` in the answer |
-  | `access` for a circle | `role`, which is required |
-  | `confirm_share_sensitive`, also for circles | `seen` |
-  | `detached_document_count` and `detached_file_count` after somebody left a circle | Gone. The question names what leaves with them |
-  | A change of an archived circle fails with 409 `record_archived` | 400 `invalid_input` |
-  | `auto_co_own` | `joint_ownership` |
-- For apps that use the MCP tools: `manage_record` takes the documents and files to change as `ids`, without `expected_revision`, and answers with `records`. If one of them cannot change, nothing changes. Before, archiving several skipped it. Only `restore_version` takes `id` and `expected_revision`. `create_upload_link` needs `expected_revision` together with `replace_file_id`, like `upload_file`. Its answer no longer has `accepted_types`, because the link takes every type of file. The answer of `manage_circle` no longer has `detached_document_count` and `detached_file_count`. A change that only the person can allow fails with the new error `PERSON_REQUIRED`, a link and a `request_id`. After the person answered, the same call with `request_id` returns the result and changes nothing. After a denial the error is `REQUEST_DENIED`, and with too many open links `TOO_MANY_REQUESTS`. `orient` returns the addresses of the console pages as `console_pages`, before only `sources_console_url`. It also works with only `vault:read`, and then returns the level and these addresses. `get_record` returns `log_url`, the page where the owner sees who opened something sensitive.
 - **A sign-out at your sign-in provider that names you now also ends access tokens from the last moment before it.** If the clock of the provider was ahead of the database, such a token kept working until it expired. A new sign-in right after the sign-out may have to wait about a second longer than the clocks differ.
 - **Search in the console no longer highlights bold text that does not match.** A match in a document with bold text is now always highlighted, also in a second search language.
 - **Docker Compose:** the first start of a new installation no longer fails now and then with `failed to mkdir ... file exists`. `worker` and `gc` now start after `myctx`.
 - **An upload link says where the file goes.** Its page shows the space, who can open the file there and whether it is sensitive.
-- **The approval for a sensitive record also covers its original.** An assistant asks before it opens or imports a mail or Paperless document that you saved as sensitive, and each read is in the list **Who opened it**. The sync leaves out new messages of a sensitive conversation. You find them in the feed of the console. Only you can detach a sensitive file from its document. See [the limits](docs/permissions.md#mail-and-paperless-sources).
+- **The approval for a sensitive record also covers its original.** An assistant asks before it opens or imports a mail or Paperless document that you saved as sensitive, and each read is in the list **Who opened it**. The sync leaves out new messages of a sensitive conversation. You find them in the feed of the console. See [the limits](docs/permissions.md#mail-and-paperless-sources).
 - **`myctx users merge` no longer lets a token work again that was revoked before.** If you merged an account after signing it out everywhere or disabling it, run `myctx users revoke-sessions` for the account that you merged it into.
 - `myctx users revoke-sessions` and `myctx users disable` now refuse an account that was merged into another one. Before, they reported success and ended nothing. An invite made while the account is being disabled no longer survives.
 - **Archiving or replacing a PDF no longer deletes the text that the former PDF service saved for it.** It is found again when you restore the file or go back to the earlier version. Text that was deleted before stays lost, but the PDF does not.
 - **A description that is too long is no longer cut when you upload a file.** The upload is refused and says how long it may be. Programs that send `X-Description` get an error too. An upload through a link that is refused this way no longer leaves its file in an encrypted store.
 - **Delete now** in the trash is only for what no other owner can restore. The rest stays until its days are over.
-- **New replies to an imported email thread no longer get lost.** If someone removed the `Message-Keys` line from the text of the document, the feed showed new replies as imported, and an import did nothing without saying so. Now the feed shows them as new, and the import explains what to do.
 - **`myctx sync-plugins` no longer fails because of a Paperless server.** It now leaves out what finds nothing on its own. Before, it saved an error at each connected Paperless server.
 - **Mail servers:** a mail no longer goes missing from a list or an import when the server first sends a line with only its flags. If a server repeats the password when it refuses a sign-in, the error that you see leaves that answer out.
 - **Log filters:** no message has a target in `myctx_store`, `myctx_files`, `myctx_http`, `myctx_oauth`, `myctx_sources` or `myctx_core` any more. Search, the embeddings worker and the worker that reads the text of files now log as `myctx_search`, for example `myctx_search::embeddings`, uploads, downloads and file links as `myctx_transfers`, changes that an assistant asks you for as `myctx_requests`, the web addresses of the server as `myctx_routes`, sign-ins as `myctx_auth`, the database as `myctx_db`, and the connections to mailboxes and Paperless servers as `myctx_plugin_imap` and `myctx_plugin_paperless` instead of `myctx_sources::imap` and `myctx_sources::paperless`. The sync and the imports from them log as `myctx_plugins`, for example `myctx_plugins::sync::scheduler`. The start of the server and the worker, their background jobs and the readiness check now log as `myctx_server`, for example `myctx_server::run`, instead of `myctx` and `myctx::server`. The commands of the owner, such as `myctx gc --daily`, log as `myctx_admin`. A filter for `myctx` still includes all of these. Change it if you filter by an old name, for example in `RUST_LOG`.
 
-- **Connected mailboxes and Paperless servers are now called plugins.** Before, they were connectors in the console and sources everywhere else. They stay connected, with their logins, and automatic sync goes on. `myctx db migrate` renames the tables.
+- **Connected mailboxes and Paperless servers are now called plugins.** Before, they were connectors in the console and sources everywhere else. They stay connected, with their logins, and automatic sync goes on. `myctx db migrate` renames the tables, such as `ingest.sources` to `ingest.plugins`.
   - **They are on as soon as the database has [its key](docs/operations/secrets.md#turn-on-encryption),** also if `config.toml` does not mention them. To keep them off, set `enabled = false` under `[plugins]`.
   - Rename `[sources]` to `[plugins]` and `max_sources_per_user` to `max_plugins_per_user` in `config.toml` when you like. The old names still work, but not both tables in one file. The commands are `myctx sync-plugins`, with `--plugin`, and `myctx upsert-plugin`. The old ones still work too.
-  - For apps that use the MCP tools: `source_id` is `plugin_id`, and answers say `plugin` where they said `source`, such as `plugins` in `orient`. `manage_plugin` with `setup_link` and a `plugin_id` takes no settings any more, because the person changes them on the page.
-  - `search_plugin_items` gives each mail and Paperless document an `item`, a text to copy. `get_plugin_item` takes it instead of folder, numbers or document ID. `import_plugin_items` and the actions `dismiss` and `undismiss` take `items`. The list pages with `cursor` instead of a date.
   - The log of plugins, `ingest.audit_log`, says `plugin.created` instead of `source.created` in new entries. Old ones stay as they are.
 - **You decide for each assistant if it can use your mail and Paperless.** The new switch **Use plugins** is on the page of the assistant. While it is on, the assistant can search and read everything there, and import as far as its level and sign-in allow. While it is off, it can ask you, and you allow it with a click. It is always off for an assistant that is limited to a selection, and for an app that cannot be identified.
 
   **After the upgrade it is off for all your assistants, also for those that could read your mail before.** Each one has to ask you once, or you turn it on. Automatic sync goes on, and assistants can still read what it saved.
   - The scopes `sources:read` and `sources:write` give no rights any more. **An assistant has to sign in again if its sign-in has only these two, or only these and the ones for files:** plugins now need `context:read`, and importing `context:write`. An assistant with only the two gets no access at all, also not the `default_scopes`.
   - Your `config.toml` still works. In `scopes_supported` and `required_scopes` the two are only names now, and in `default_scopes` the server ignores them and logs a warning. They can stay at your sign-in provider, because some apps still ask for them.
-  - For apps that use the MCP tools: the tools for plugins answer `PLUGINS_OFF` while the switch is off. `manage_assistant` takes `use_plugins`, and `orient` returns it and lists the plugins only if it is on.
-- **Only you change your plugins, in the console.** For a new name, automatic sync, pausing or deleting, an assistant gives you the link to the page. Before, it could rename a plugin and turn it or its sync on or off. It can still search, import, test, start a sync, hide mails and prepare a new connection. In the MCP tools, `manage_plugin` no longer has the action `update`.
+- **Only you change your plugins, in the console.** For a new name, automatic sync, pausing or deleting, an assistant gives you the link to the page. Before, it could rename a plugin and turn it or its sync on or off. It can still search, import, test, start a sync, hide mails and prepare a new connection.
 - **New: connect Bitwarden or Vaultwarden, so that the server knows which logins and other items you have.** Add it under **Settings > Plugins** with your personal API key, never with your master password. For each update your phone asks you first, and the console shows the same five words. The server keeps, encrypted, the kind and name of each item, its web addresses and apps, username, folder and collections, the names of your own fields, and which secrets it has, but no secret itself. Nobody has tried this with a real server and phone yet. See [the guide](docs/using.md#password-manager).
 - **New: you decide for each assistant if it can find your logins.** The switch **Use passwords** is on the page of the assistant and off at first. While it is on, the assistant can search the list of your password manager with the new tool `search_passwords`: names, web addresses, usernames, folders and which secrets there are. It sees no secret there. Like **Use plugins**, it is always off for an assistant with a selection and for an app that cannot be identified.
-  - For apps that use the MCP tools: `search_passwords` answers `PASSWORDS_OFF` while the switch is off, `manage_assistant` takes `use_passwords`, and `orient` returns it.
-- **New: with "Use passwords", an assistant can ask you for one secret of your password manager.** `get_password` takes `plugin_id`, `item_id`, `key` and a `reason`, and after your answer the assistant repeats all of them with `request_id`. It gives you a link. You choose **Allow** there, and then approve on your phone if it shows the same five words as the page. The assistant gets the secret once, and the server does not save it. No assistant gets a secret of an item for which Bitwarden asks for your master password again. Nobody has tried this with a real server and phone yet either. See [the guide](docs/using.md#a-secret-for-an-assistant).
-  - For apps that use the MCP tools: `get_password` takes `plugin_id`, `item_id` and `key` from `search_passwords`, and `request_id` after the person allowed it.
+- **New: with "Use passwords", an assistant can ask you for one secret of your password manager.** It uses the new tool `get_password` and gives you a link. You choose **Allow** there, and then approve on your phone if it shows the same five words as the page. The assistant gets the secret once, and the server does not save it. No assistant gets a secret of an item for which Bitwarden asks for your master password again. Nobody has tried this with a real server and phone yet either. See [the guide](docs/using.md#a-secret-for-an-assistant).
   - The server has no log level `trace` any more, because a library would write the answers of the tools there. `debug` stays.
 - **What you delete stays away from mail and Paperless too.** While a document is in the trash, an assistant no longer finds the mail or scan it came from, and to you the feed shows it as skipped. After that it stays skipped. Before, it looked new again, and the sync could import it again if the mailbox was read from the start. You can still import it yourself.
-- **The server remembers which mails, scans and files a document was imported from.** Before, the text of a conversation listed its mails in the line `Message-Keys`. You can now edit the text, remove the import key or detach a file, and the next import still adds no copy. The sync no longer adds a mail that is saved as a part of a conversation. To import one mail of a saved conversation answers with that conversation. New documents no longer have the lines `Message-Keys`, `Thread-ID` and `Source-ID`. Documents from before keep their text.
-  - **`myctx db migrate` reads the old texts once. If there are sensitive mails or conversations, it needs the server key,** in `MYCTX_SERVER_KEY_FILE` or `MYCTX_SERVER_KEY` as the server has it. Without it, it says so and changes nothing. With Docker Compose, the `admin` service has the key since you [turned on encryption](docs/operations/secrets.md#turn-on-encryption).
-  - The version before cannot read this. `myctx db revert` refuses if a conversation has no list in its text, so make a backup before the upgrade.
+- **The server remembers which mails, scans and files a document was imported from.** Before, the text of a conversation listed its mails in the line `Message-Keys`. You can now edit the text, remove the import key or detach a file, and the next import still adds no copy and finds new replies. If no saved version of an old conversation lists its mails any more, an import says so, and you import each new reply alone. Before, an import without that line did nothing and said nothing. The sync no longer adds a mail that is saved as a part of a conversation. To import one mail of a saved conversation answers with that conversation. New documents no longer have the lines `Message-Keys`, `Thread-ID` and `Source-ID`. Documents from before keep their text.
 - **You can edit the text of an imported mail, and the console still shows who sent it and when.** Both come from the database now and not from the text.
 - **An assistant can detach a sensitive file and change an import key like anything else in a record.** It needs an approval if the document is sensitive. Before, it had to ask you to do it. The original mail or scan stays protected.
 
 ### Upgrade from v0.2.0
 
 Follow the [upgrade guide](docs/operations.md#upgrade). The migration saves the present name, description, tags and dates of each file in its newest version. If the name or description changed after the last upload, it adds a version with them. It does not copy contents. Earlier versions of files stay as they are, without tags and dates.
+
+**`myctx db migrate` needs the server key if you have sensitive mails or conversations,** because it reads once from the texts which mails they came from. It takes it from `MYCTX_SERVER_KEY_FILE` or `MYCTX_SERVER_KEY`, as the server does. Without it, it says so and changes nothing. With Docker Compose, the `admin` service has the key since you [turned on encryption](docs/operations/secrets.md#turn-on-encryption).
+
+**After the upgrade,** connect your assistants again. Under **Assistants** in the console, raise the level of those that can do too little now, and turn on **Use plugins** for those that should read your mail and Paperless.
 
 **If you set `documents` or `content_bytes` in `[quotas]`:** files count there after the upgrade. Whoever is then over a limit keeps everything, but cannot add more. To see who that is, run this as the database owner before the upgrade, and compare it with the limits in your `config.toml`:
 
@@ -192,7 +140,91 @@ GROUP BY r.id, l.circle ORDER BY r.title, l.circle;
 
 To keep a file shared with the circle, and open it for these people too, restore it in the console before the upgrade. You can archive it again right away.
 
-You can [go back](docs/operations.md#upgrade) with `myctx db revert` as long as no earlier version of a file has tags or dates. After that it refuses, and you need the backup. It also refuses if the upgrade stopped sharing an archived file, and while an upload in parts is open that has a title, tags, dates, search aliases, or a description that is long or has several lines. Finish or cancel these uploads and try again. Afterwards the server no longer knows whether an earlier version of a file had no tags or whether they were never saved.
+You can [go back](docs/operations.md#upgrade) with `myctx db revert` as long as no earlier version of a file has tags or dates. After that it refuses, and you need the backup. It also refuses if the upgrade stopped sharing an archived file, and while an upload in parts is open that has a title, tags, dates, search aliases, or a description that is long or has several lines. Finish or cancel these uploads and try again. It refuses while a password manager is connected too: delete it in the console first. And it refuses if you have an imported conversation that is encrypted or does not list all its mails in its text, as all that you import after the upgrade, because the version before finds the mails only there. After going back, the server no longer knows whether an earlier version of a file had no tags or whether they were never saved.
+
+<a name="new-names"></a>
+
+### New names for programs
+
+Everything here is about apps that call the MCP tools, and about saved prompts. **A call with an old name changes nothing.** It fails, and the error says the new one. For other programs than the console, use MCP: the web API belongs to the console, needs the session of a browser and can change with every release.
+
+| MCP tool before | Now |
+| --- | --- |
+| `search_documents`, `search_files` | `search_records`. `kind` is `document` or `file` |
+| `get_document`, `get_file` | `get_record` |
+| `save_document` | `save_record` |
+| `manage_document` | `manage_record`. For `move_space` see below |
+| `manage_document_access` | `manage_record_access` |
+| `manage_document_links` | `manage_record_links` |
+| `search_sources` | `search_plugin_items` |
+| `get_source_document` | `get_plugin_item` |
+| `import_source_document` | `import_plugin_items` |
+| `manage_source` | `manage_plugin` |
+
+New are the tools `manage_assistant`, `search_passwords` and `get_password`, the actions `mark_sensitive`, `mark_ordinary`, `restore_version` and `delete` in `manage_record`, and `test` in `manage_plugin`.
+
+| MCP action before | Now |
+| --- | --- |
+| `manage_document_access`: `add_member`, `link_circle` | `share` with `member` or `circle`, and `role` |
+| `manage_document_access`: `set_member_role`, `set_circle_access` | `set_role` with `member` or `circle`, and `role` |
+| `manage_document_access`: `remove_member`, `unlink_circle` | `unshare` with `member` or `circle` |
+| `manage_document`: `move_space` with `target_space` | `manage_record_access`: `move` with `space` |
+| `manage_circle`: `invite`, `remove` | `add_member`, `remove_member` |
+| `manage_circle`: `list` | `orient`, which has `circles`, `archived_circles` and `known_users` |
+| `manage_source`: `update` | Gone. The person does it on the page in `console_pages` |
+
+| MCP input before | Now |
+| --- | --- |
+| `id` and `expected_revision` in `manage_document`, `id` in `manage_document_access` | `ids`, up to 100, all or none. Only `restore_version` takes `id`, `version` and `expected_revision`. `delete` with `version` deletes only that earlier version of one record |
+| `access` in `manage_document_access` | `role`, which is required. Without `access`, a circle could edit |
+| `co_owners` and `circles` in `save_document` | Gone. Save it, in a circle with `space` if you like, and then `share` it |
+| `include_archived` in `search_documents` | `archived`: `exclude`, `include` or `only` |
+| `kind` in `search_files` | `file_type` |
+| `include_overdue` in `search_documents`, and `recent_limit`, `catalog_limit` and `expiring_days` in `orient` | Gone |
+| `body` in `save_document`, `description` in `upload_file` and `create_upload_link` | `text` |
+| `body_offset`, `max_body_chars` | `text_offset`, `max_text_chars` |
+| `file_id` in `get_file` | `id`, and `version` for an earlier one. `include_versions` lists them. An ID that a version of a file had before works only in links |
+| `inline_image: true` | `file_as: image`. `file_as: download` gives the links |
+| `include_archived` in `get_document` | Gone. Something archived always opens |
+| `replace_file_id` in `create_upload_link` | It also needs `expected_revision`, as in `upload_file` |
+| No `reason` in `create_upload_link` | `reason` is required |
+| `auto_co_own`, `include_archived` in `manage_circle` | `joint_ownership`, gone |
+| `source_id` | `plugin_id` where the plugin itself is meant |
+| `source_id` with `folder`, `uid` and `uidvalidity`, `paperless_document_id`, `thread_messages`, or `external_key` of a mail | `item` in `get_plugin_item`, `items` in `import_plugin_items`, `dismiss` and `undismiss`. `search_plugin_items` gives each mail and Paperless document this text to copy |
+| `save_attachments` | `save_files` |
+| `source_id` with other settings in `manage_source`: `setup_link` | Only `plugin_id`. The person changes the settings on the page |
+
+| MCP answer before | Now |
+| --- | --- |
+| `db_user`, `catalog`, `catalog_truncated`, `recent_documents` in `orient` | `username`, `tags`, `tags_truncated`, `recent_records` for documents and files |
+| `documents` and `files` in `orient`, one level for each | `level` |
+| `sources`, `sources_console_url` in `orient` | `plugins`, `console_pages` |
+| `documents` of `search_documents`, `files` of `search_files` | `records` |
+| `returned`, `has_more` | Gone. Send `next_cursor` as `cursor` with the same inputs. Without it, it is the end |
+| `file_id` of `search_files`, `filename` of `search_files` and `get_file` | `id`, `title` |
+| `body`, `body_total_chars`, `next_body_offset` | `text`, `text_total_chars`, `next_text_offset` |
+| `body_truncated` | Gone. Without `next_text_offset`, it is the end. `get_plugin_item` has `text_truncated` |
+| `description`, `mime_type`, `size_bytes` and the like of `get_file` | The same names in `contents`. If `description_truncated` is there, `text_of: description` returns all of it as `text` |
+| `inline_image_skipped_reason` of `get_file` | `image_skipped_reason` |
+| `attached_to` of `get_file` | `links`, under `incoming` |
+| `document_id` and `archived` of a link | `id`, `archived_at` |
+| All answers of `manage_document` and `manage_document_access` | `records`, `effects`, `kept` and `files_left_out` |
+| `detached_document_count`, `detached_file_count` of `manage_circle` | Gone |
+| `accepted_types` of `create_upload_link` | Gone. The link takes every type of file |
+| `source_id`, `source_name`, and `documents` and `sources` of `search_sources` | `items` and `plugins`. Each entry has its `plugin_id` and `plugin_name` |
+| `import_status` of `dismiss` and `undismiss` | `import_statuses`, in the order of `items` |
+| `auto_co_own` of a circle | `joint_ownership` |
+| `document_id` of `import_source_document` | `id` |
+| `default_save_pdf` of `get_source_document` | `default_save_files` |
+
+- **For a file, `text` is what the file says,** or its description if there is no such text. `text_of` tells which one it is, and as an input it chooses one.
+- `search_records` answers `narrow_search` if there may be more than it lists, and `needs_approval_left_out` if it left out files that the assistant may not read, because it may not know their type.
+- `files_left_out` has the first 100 attached files that a call left out, and `more_files_left_out` says how many more there are.
+- `known_users` in `orient` has a `member` and maybe a `name` for each person. Before, it was a list of usernames. It starts with the people from your circles, and `people_truncated` says that there are more.
+- `orient` also works with only `vault:read`, and then returns the level and the addresses of the pages. `get_record` returns `log_url`, the page where the owner sees who opened something sensitive.
+- To move something needs `context:read`, `sharing:write` and the write scope of each record.
+- **New errors:** a change that only the person can allow fails with `PERSON_REQUIRED`, a link and a `request_id`. After the person answered, the same call with `request_id` returns the result and changes nothing. Without a `request_id`, the person does it on the linked page, and the call is not repeated. After a denial the error is `REQUEST_DENIED`, and with too many open links `TOO_MANY_REQUESTS`. For something archived it is `RECORD_ARCHIVED` instead of `DOCUMENT_ARCHIVED`. The tools for plugins answer `PLUGINS_OFF` while [**Use plugins**](docs/permissions.md#use-plugins) is off, and those for passwords `PASSWORDS_OFF` while [**Use passwords**](docs/permissions.md#use-passwords) is off. `manage_assistant` can ask for `use_plugins` and `use_passwords`, and `orient` returns them.
+- `get_password` takes `plugin_id`, `item_id` and `key` from `search_passwords`, and a `reason`. After the person allowed it, the same call with `request_id` returns the secret, but only once.
 
 ## v0.2.0
 

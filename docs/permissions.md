@@ -684,12 +684,7 @@ Each write scope also needs its read scope, and `sharing:write` needs `context:r
 
 ### 6.5 Where the console and assistants differ
 
-[The list of actions](actions.md#2-all-actions) has every action with its counterpart on the other side, and who confirms it. These differences are smaller:
-
-| Action | Console | Assistant |
-| --- | --- | --- |
-| Mark a record as sensitive | Only that record and the files you tick | A new file that it uploads or imports to a sensitive document becomes sensitive too. Attaching an existing file does not change it |
-| Version check when moving | No | Yes |
+[The list of actions](actions.md) is the one place that compares them: every action, what each side can do, and who confirms it.
 
 <a name="links-uploads-and-background-work"></a>
 
@@ -750,7 +745,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 
 | Work | Acts as | Scopes | Limited by |
 | --- | --- | --- | --- |
-| Mail sync | The plugin's owner | Read and write for `context`, `vault` and `sources` | Own personal space only, by server. Row rules limit it to the owner's plugins. Function checks that the plugin is unchanged |
+| Mail sync | The plugin's owner | Read and write for `context` and `vault` | Own personal space only, by server. Row rules limit it to the owner's plugins. Function checks that the plugin is unchanged |
 | Reading text out of files | Each enabled person | `console:full` | Row rule: active files they can edit. Only the server leaves out sensitive files and encrypted stores that semantic search does not cover |
 | Indexing for semantic search | An enrolled person who can edit the record | `console:full` | Function and row rule. No model gets a sensitive record |
 | Cleaning up old sessions, links and uploads | No one: runs as the server login | - | Expired or stale entries |
