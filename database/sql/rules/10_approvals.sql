@@ -364,9 +364,9 @@ BEGIN
 END;
 $$;
 
--- Lock the records of an owner that one transaction changes, and then all their approvals. The owner of p_circle can take
--- any record out of it, so those count too. The triggers below end the approvals record by record, but everybody else
--- locks them by ID. Without this, each could wait for the other.
+-- Lock the records of an owner that one transaction changes, and then all their approvals. The owner of p_circle can
+-- take any record out of it, so those count too. The triggers below end the approvals record by record, but everybody
+-- else locks them by ID. Without this, each could wait for the other.
 CREATE FUNCTION context.lock_approvals(p_records uuid[], p_circle text DEFAULT null) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
