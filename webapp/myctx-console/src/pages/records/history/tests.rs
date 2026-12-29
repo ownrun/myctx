@@ -22,6 +22,7 @@ fn ver_row(version: i32) -> anyhow::Result<ContentVersionSummary> {
         ends_on: None,
         body_chars: 120,
         contents: None,
+        new_readers: None,
     })
 }
 

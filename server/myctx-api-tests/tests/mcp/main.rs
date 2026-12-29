@@ -506,6 +506,11 @@ async fn delete_now_with_another_owner() -> Result<()> {
 }
 
 #[tokio::test]
+async fn who_can_open_after_a_restore() -> Result<()> {
+    with_server(async |env| trash::who_can_open_after_a_restore(env).await).await
+}
+
+#[tokio::test]
 async fn an_earlier_version_in_the_trash() -> Result<()> {
     with_server(async |env| trash::an_earlier_version_in_the_trash(env).await).await
 }

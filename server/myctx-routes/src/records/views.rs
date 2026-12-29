@@ -5,17 +5,29 @@ use myctx_console_api::records::{
 use myctx_records::documents::history;
 use myctx_records::files::{AttachedTo, FileRow};
 use myctx_records::trash;
+use myctx_requests::VersionReaders;
 use myctx_types::FileStorageKind;
 
 use crate::transfers::preview::classify_preview_kind;
 
-pub fn history_view(row: history::DocumentHistory) -> ContentDocumentVersionsResponse {
+pub fn history_view(
+    row: history::DocumentHistory,
+    mut readers: VersionReaders,
+) -> ContentDocumentVersionsResponse {
     ContentDocumentVersionsResponse {
         record_id: row.document_id,
         current_version: row.current_version,
         revision: row.revision,
         hidden_earlier_versions: row.hidden_earlier_versions,
-        versions: row.versions.into_iter().map(version_summary).collect(),
+        who_can_open: readers.who_can_open,
+        versions: row
+            .versions
+            .into_iter()
+            .map(|row| {
+                let new_readers = readers.new_readers.remove(&row.version);
+                version_summary(row, new_readers)
+            })
+            .collect(),
     }
 }
 
@@ -31,7 +43,10 @@ fn version_contents(row: history::VersionContents) -> VersionContentsView {
     }
 }
 
-fn version_summary(row: history::VersionSummary) -> ContentVersionSummary {
+fn version_summary(
+    row: history::VersionSummary,
+    new_readers: Option<String>,
+) -> ContentVersionSummary {
     ContentVersionSummary {
         version_id: row.version_id,
         version: row.version,
@@ -46,6 +61,7 @@ fn version_summary(row: history::VersionSummary) -> ContentVersionSummary {
         ends_on: row.ends_on,
         body_chars: row.body_chars,
         contents: row.contents.map(version_contents),
+        new_readers,
     }
 }
 

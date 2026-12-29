@@ -7,6 +7,7 @@ use myctx_console_api::endpoints;
 use myctx_console_api::records::AttachedRecordView;
 use myctx_records::documents::history;
 use myctx_records::files::own_attached;
+use myctx_requests::who_reads_versions;
 
 use super::views::history_view;
 use crate::ConsoleState;
@@ -29,15 +30,18 @@ async fn get_api_content_document_versions(
     let document_id = parse_document_id(&raw_id)?;
     let caller = session.caller();
 
-    let res = history::list(&state.records, &caller, document_id).await;
-    match res {
-        Ok(Some(history)) => Ok(api_json(StatusCode::OK, &history_view(history))),
-        Ok(None) | Err(ServiceError::Tool { .. }) => Err(ApiErr::from(api_error(
-            StatusCode::NOT_FOUND,
-            "Document not found.",
-        ))),
-        Err(err) => Err(ApiErr::from(err)),
-    }
+    let found = match history::list(&state.records, &caller, document_id).await {
+        Ok(Some(history)) => who_reads_versions(&state.requests, &caller, document_id)
+            .await?
+            .map(|readers| (history, readers)),
+        Ok(None) | Err(ServiceError::Tool { .. }) => None,
+        Err(err) => return Err(ApiErr::from(err)),
+    };
+    let Some((history, readers)) = found else {
+        let answer = api_error(StatusCode::NOT_FOUND, "Document not found.");
+        return Err(ApiErr::from(answer));
+    };
+    Ok(api_json(StatusCode::OK, &history_view(history, readers)))
 }
 
 async fn get_attached(

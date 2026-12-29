@@ -61,6 +61,7 @@ async fn shortcuts_modal_sidebar_collapse_document_reader_shortcuts_and_mobile_n
             current_version: 1,
             revision: 1,
             hidden_earlier_versions: false,
+            who_can_open: "Only you can open it.".to_string(),
             versions: Vec::new(),
         },
     )

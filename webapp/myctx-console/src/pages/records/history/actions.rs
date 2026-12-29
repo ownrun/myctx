@@ -67,13 +67,15 @@ pub(super) fn version_buttons(
 }
 
 /// An earlier version that becomes the current one again, or that goes to the trash.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VersionChange {
     pub record_id: RecordUuid,
     pub version: i32,
     /// Of the record.
     pub revision: i32,
     pub delete: bool,
+    /// Who can open it after a restore, in the words of the server.
+    pub readers: String,
 }
 
 #[component]
@@ -105,6 +107,7 @@ pub(crate) fn VersionChangeDialog(
             version,
             revision,
             delete,
+            ..
         } = asked;
         let req = VersionMutationRequest {
             expected_revision: revision,
@@ -194,8 +197,10 @@ pub(crate) fn VersionChangeDialog(
             } else {
                 ConfirmDialogSpec {
                     title: format!("Restore version {}?", asked.version),
-                    body: "It becomes a new version. The current one stays in the history."
-                        .to_string(),
+                    body: format!(
+                        "It becomes a new version. The current one stays in the history. {}",
+                        asked.readers
+                    ),
                     confirm_label: "Restore".to_string(),
                     danger: false,
                 }

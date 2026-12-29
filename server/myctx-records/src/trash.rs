@@ -224,18 +224,24 @@ pub async fn restore(
 ) -> Result<i32, ServiceError> {
     let revision = pools
         .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                sqlx::query_scalar("SELECT context.restore_from_trash($1, $2)")
-                    .bind(id.as_uuid())
-                    .bind(version.map(VersionUuid::into_uuid))
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(|err| not_there(err, "It is not in your trash."))
-            })
+            Box::pin(async move { restore_in_tx(tx, id, version).await })
         })
         .await?;
     pools.wake_file_indexing();
     Ok(revision)
+}
+
+pub async fn restore_in_tx(
+    tx: &mut UserTx,
+    id: RecordUuid,
+    version: Option<VersionUuid>,
+) -> Result<i32, ServiceError> {
+    sqlx::query_scalar("SELECT context.restore_from_trash($1, $2)")
+        .bind(id.as_uuid())
+        .bind(version.map(VersionUuid::into_uuid))
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|err| not_there(err, "It is not in your trash."))
 }
 
 /// Delete a record or version in the trash for good, if it has been there since the caller saw it with this

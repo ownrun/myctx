@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::records::{
@@ -9,7 +11,7 @@ use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{Loaded, PageFrame};
 use crate::routes::FlashMessage;
 use crate::ui::{
-    ConfirmDialogSpec, ConfirmModal, EmptyState, Icon, IconName, IconSize, MascotScene,
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, EmptyState, Icon, IconName, IconSize, MascotScene,
     format_person, format_place, format_relative_future_ts, format_relative_past_ts,
     format_short_date_ts, format_ts_iso, try_focus,
 };
@@ -49,7 +51,11 @@ pub fn TrashView(
     });
     let reload = RwSignal::new(0u32);
     let busy = RwSignal::new(false);
-    let confirming = RwSignal::new(Option::<TrashEntryView>::None);
+    // The server says who can open it. This disables no button, because a disabled one loses the focus.
+    let asking = RwSignal::new(false);
+    let alive = AliveGuard::new();
+    // With who can open it after a restore, or nothing to delete it for good.
+    let confirming = RwSignal::new(Option::<(TrashEntryView, Option<String>)>::None);
 
     let run = Callback::new(move |(action, entry): (Action, TrashEntryView)| {
         if busy.get_untracked() {
@@ -100,6 +106,42 @@ pub fn TrashView(
         });
     });
 
+    let ask_restore = Callback::new(move |entry: TrashEntryView| {
+        let Some(alive) = alive.token().filter(|_| !asking.get_untracked()) else {
+            return;
+        };
+        asking.set(true);
+        let version_id = entry.version_id;
+        let call = api.with_value(|api| {
+            api.who_can_open_restored(entry.id, &RestoreFromTrashRequest { version_id })
+        });
+        spawn_local(async move {
+            let res = call.await;
+            if !alive.load(Ordering::Acquire) {
+                return;
+            }
+            let _ = asking.try_set(false);
+            match res {
+                Ok(found) => {
+                    let _ = confirming.try_set(Some((entry, Some(found.who_can_open))));
+                }
+                Err(err) if err.requires_auth_redirect() => {
+                    let _ = on_auth_err.try_run(err);
+                }
+                Err(err) => {
+                    let _ = on_flash.try_run(FlashMessage::err(err.message));
+                    let _ = reload.try_update(|n| *n += 1);
+                }
+            }
+        });
+    });
+
+    let ask_delete = Callback::new(move |entry: TrashEntryView| {
+        if !asking.get_untracked() {
+            confirming.set(Some((entry, None)));
+        }
+    });
+
     view! {
         <PageFrame title=Signal::stored("Trash".to_string())>
             <Loaded
@@ -116,7 +158,10 @@ pub fn TrashView(
                         if let Some(section) = section.get()
                             && reload.get_untracked() > 0
                         {
-                            try_focus(&section);
+                            // After the dialog, which gives the focus back when it closes.
+                            request_animation_frame(move || {
+                                try_focus(&section);
+                            });
                         }
                     });
                     view! {
@@ -134,25 +179,40 @@ pub fn TrashView(
                             })}
                             <ul class="flush-list record-rows" aria-label="Deleted records">
                                 {trash.entries.into_iter().map(|entry| view! {
-                                    <TrashRow entry busy run confirming />
+                                    <TrashRow entry busy ask_restore ask_delete />
                                 }).collect_view()}
                             </ul>
                         </section>
                     }
                 }
             />
-            {move || confirming.get().map(|entry| {
+            {move || confirming.get().map(|(entry, who_can_open)| {
                 let what = trash_title(&entry);
-                view! {
-                    <ConfirmModal
-                        spec=ConfirmDialogSpec {
+                let (action, spec) = match who_can_open {
+                    Some(who_can_open) => {
+                        let back = match entry.version_id {
+                            Some(_) => "It is in the history again afterwards.",
+                            None => "It comes back as it was.",
+                        };
+                        (Action::Restore, ConfirmDialogSpec {
+                            title: format!("Restore \"{what}\"?"),
+                            body: format!("{back} {who_can_open}"),
+                            confirm_label: "Restore".to_string(),
+                            danger: false,
+                        })
+                    }
+                    None => (Action::DeleteNow, ConfirmDialogSpec {
                             title: format!("Delete \"{what}\" for good?"),
                             body: "Nobody can open or restore it afterwards. Backups keep a copy until they expire, and people or assistants may have copied it. A password that leaked must still be changed.".to_string(),
                             confirm_label: "Delete now".to_string(),
                             danger: true,
-                        }
+                        }),
+                };
+                view! {
+                    <ConfirmModal
+                        spec=spec
                         busy=busy.into()
-                        on_confirm=Callback::new(move |()| run.run((Action::DeleteNow, entry.clone())))
+                        on_confirm=Callback::new(move |()| run.run((action, entry.clone())))
                         on_cancel=Callback::new(move |()| confirming.set(None))
                     />
                 }
@@ -203,8 +263,8 @@ fn OverdueNote(overdue: OverdueTrashView) -> impl IntoView {
 fn TrashRow(
     entry: TrashEntryView,
     busy: RwSignal<bool>,
-    run: Callback<(Action, TrashEntryView)>,
-    confirming: RwSignal<Option<TrashEntryView>>,
+    ask_restore: Callback<TrashEntryView>,
+    ask_delete: Callback<TrashEntryView>,
 ) -> impl IntoView {
     let title = trash_title(&entry);
     let (icon, kind) = match entry.kind {
@@ -244,7 +304,7 @@ fn TrashRow(
                     class="btn btn-sm"
                     aria-label=restore_label
                     disabled=move || busy.get()
-                    on:click=move |_| run.run((Action::Restore, entry.get_value()))
+                    on:click=move |_| ask_restore.run(entry.get_value())
                 >
                     "Restore"
                 </button>
@@ -254,7 +314,7 @@ fn TrashRow(
                         class="btn btn-sm btn-danger"
                         aria-label=delete_label
                         disabled=move || busy.get()
-                        on:click=move |_| confirming.set(Some(entry.get_value()))
+                        on:click=move |_| ask_delete.run(entry.get_value())
                     >
                         "Delete now"
                     </button>

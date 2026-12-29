@@ -109,6 +109,14 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
         assert!(found[0]["version_id"].is_null() && found[0]["deleted_at"].is_string());
         assert_eq!(trash(&bob).await?.len(), 0);
 
+        // Asking who can open it then restores nothing.
+        let who = format!("/api/trash/{id}/who-can-open");
+        bob.get_status(&who, StatusCode::NOT_FOUND).await?;
+        let line = format!("You and Bob ({}) can open it.", env.bob_role);
+        assert_eq!(alice.get_json(&who).await?, json!({ "who_can_open": line }));
+        alice.get_status(&path, StatusCode::NOT_FOUND).await?;
+        assert_eq!(trash(&alice).await?, found);
+
         let restore = format!("/api/trash/{id}/restore");
         let delete_now = format!("/api/trash/{id}/delete-now");
         let seen = json!({ "purge_at": deleted["purge_at"] });
@@ -253,6 +261,137 @@ pub async fn an_earlier_version_in_the_trash(env: &TestServer) -> Result<()> {
             .await?;
         assert_eq!(trash(&alice).await?.len(), 0);
     }
+    Ok(())
+}
+
+/// Alice learns the names that she sees on the access list. Bob shows her note to a circle that she is not in.
+pub async fn who_can_open_after_a_restore(env: &TestServer) -> Result<()> {
+    let (alice, bob) = (env.alice_web().await?, env.bob_web().await?);
+    let id = add(env, RecordKind::Document, "Song").await?;
+    let path = format!("/api/content/records/{id}");
+    let save = |revision: &Value, body: &str| json!({ "id": id, "expected_revision": revision, "body": body, "reason": "test" });
+    let jwt = env.alice_jwt()?;
+    let readers_of = async |path: &str, version: usize| -> Result<(Value, Value)> {
+        let history = alice.get_json(&format!("{path}/versions")).await?;
+        let versions = json_arr(&history, "versions")?;
+        let found = versions.iter().find(|row| row["version"] == version);
+        let line = found.context("version")?["new_readers"].clone();
+        Ok((history["who_can_open"].clone(), line))
+    };
+    let readers = async |version: usize| readers_of(&path, version).await;
+    env.tool_ok(&jwt, "save_record", save(&json!(1), "Second"))
+        .await?;
+    let only_you = json!("Only you can open it.");
+    assert_eq!(readers(1).await?, (only_you.clone(), Value::Null));
+
+    let owner = json!({ "member": env.bob_role, "role": "owner" });
+    alice.share([id], owner).await?;
+    bob.post_status(
+        "/api/circles",
+        json!({ "name": "band" }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    bob.post_status(
+        "/api/circles/band/members",
+        json!({ "member": env.kid_role, "role": "read" }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    bob.share([id], json!({ "circle": "band", "role": "read" }))
+        .await?;
+    let bob_and_band = format!("Bob ({}) and the members of the circle band", env.bob_role);
+    let everybody = json!(format!("You, {bob_and_band} can open it."));
+    let late = json!(format!(
+        "{bob_and_band} cannot read this version now, but can after you restore it."
+    ));
+    assert_eq!(readers(1).await?, (everybody.clone(), late));
+    // They saw the second one while it was current. Alice cannot know who joined the circle later.
+    let revision = alice.get_json(&path).await?["revision"].clone();
+    let saved = env
+        .tool_ok(&jwt, "save_record", save(&revision, "Third"))
+        .await?;
+    let joined = json!(
+        "The members of the circle band who joined later cannot read this version now, but can after you restore it."
+    );
+    assert_eq!(readers(2).await?, (everybody.clone(), joined));
+
+    // The first version comes back only for Alice, and the record for everybody.
+    let mut seen = json!({ "expected_revision": saved["revision"] });
+    alice
+        .post_json(&format!("{path}/versions/1/delete"), seen, StatusCode::OK)
+        .await?;
+    let version = trash(&alice).await?[0]["version_id"].clone();
+    let version = version.as_str().context("version_id")?;
+    let who = format!("/api/trash/{id}/who-can-open");
+    let one = format!("{who}?version_id={version}");
+    assert_eq!(alice.get_json(&one).await?["who_can_open"], only_you);
+    bob.get_status(&one, StatusCode::NOT_FOUND).await?;
+    // The question restored nothing.
+    assert_eq!(trash(&alice).await?[0]["version_id"], version);
+    alice
+        .get_status(&format!("{path}?version=1"), StatusCode::NOT_FOUND)
+        .await?;
+    // The members of the circle could read the second one, but nothing tells Alice who was in it then.
+    seen = json!({ "expected_revision": alice.get_json(&path).await?["revision"] });
+    alice
+        .post_json(&format!("{path}/versions/2/delete"), seen, StatusCode::OK)
+        .await?;
+    let found = trash(&alice).await?;
+    let second = found.iter().find(|entry| entry["version"] == 2);
+    let version = json_str(second.context("version 2")?, "version_id")?;
+    assert_eq!(
+        alice
+            .get_json(&format!("{who}?version_id={version}"))
+            .await?["who_can_open"],
+        json!(format!(
+            "You, {bob_and_band} who were in it before can open it."
+        ))
+    );
+    seen = shown(
+        [(id, alice.get_json(&path).await?["revision"].clone())],
+        json!({}),
+    );
+    alice
+        .post_json("/api/content/records/delete", seen, StatusCode::OK)
+        .await?;
+    assert_eq!(alice.get_json(&who).await?["who_can_open"], everybody);
+    // An archived circle opens nothing, also for somebody who is not in it.
+    bob.post_json("/api/circles/band/archive", json!({}), StatusCode::OK)
+        .await?;
+    let only_bob = json!(format!("You and Bob ({}) can open it.", env.bob_role));
+    assert_eq!(alice.get_json(&who).await?["who_can_open"], only_bob);
+
+    // Alice is in this circle, so she sees who was in it before the first version was replaced and who came later. A
+    // later share of his own takes nothing from the kid.
+    let id = add(env, RecordKind::Document, "Hymn").await?;
+    let path = format!("/api/content/records/{id}");
+    let join = async |member: &str| {
+        let body = json!({ "member": member, "role": "read" });
+        alice
+            .post_status("/api/circles/choir/members", body, StatusCode::CREATED)
+            .await
+    };
+    alice
+        .post_status(
+            "/api/circles",
+            json!({ "name": "choir" }),
+            StatusCode::CREATED,
+        )
+        .await?;
+    join(&env.kid_role).await?;
+    let choir = json!({ "action": "share", "ids": [id], "circle": "choir", "role": "read", "reason": "test" });
+    env.tool_ok(&jwt, "manage_record_access", choir).await?;
+    let save = json!({ "id": id, "expected_revision": 1, "body": "Second", "reason": "test" });
+    env.tool_ok(&jwt, "save_record", save).await?;
+    join(&env.bob_role).await?;
+    let own = json!({ "action": "share", "ids": [id], "member": env.kid_role, "role": "read", "reason": "test" });
+    env.tool_ok(&jwt, "manage_record_access", own).await?;
+    let late = format!(
+        "Bob ({}) cannot read this version now, but can after you restore it.",
+        env.bob_role
+    );
+    assert_eq!(readers_of(&path, 1).await?.1, json!(late));
     Ok(())
 }
 
