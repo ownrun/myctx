@@ -1,11 +1,11 @@
 use anyhow::Result;
 use http::{StatusCode, header};
 use myctx_caller::{Caller, ServiceError};
-use myctx_config::options::pools::pool_options;
 use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
 use myctx_records::quotas::reserve_embedding_bytes;
+use myctx_server::options::pool_options;
 use myctx_test_support::fixtures::{TestServer, build_multipart_body, count_disk_blobs, json_str};
 use myctx_types::EffectiveScopes;
 use serde_json::{Value, json};

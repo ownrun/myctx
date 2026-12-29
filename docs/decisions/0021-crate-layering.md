@@ -216,8 +216,8 @@ topics. A test compares it with `cargo metadata` and with the SQL in the code.
 
 - **Only `myctx-server` and `myctx-admin` use the settings of `myctx-config`.** They give each
   crate a small options type of its own. A service never sees the secrets of another one.
-  `myctx-config` also makes the options that both of them need. It runs no SQL and answers no
-  requests. `myctx-server` makes the options that only the server needs.
+  Both need the stores and the embedding models, so `myctx-config` makes the options of these. All
+  others are made in the program that needs them.
 - **Engines have their own errors. Services share one type** in `myctx-caller` that says
   what happened, with a code. Only `myctx-routes` and `myctx-mcp` decide how to answer.
 - **Each layer has its own tests**, which do not build the layers above. The helpers of the

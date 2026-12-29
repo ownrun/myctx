@@ -1,6 +1,6 @@
-//! What is set, is it valid, and what does each part get?
+//! What is set, is it valid, and which stores and models does it name?
 //!
-//! Never knows: Requests, SQL and the rights of the owner of the database.
+//! Never knows: Requests, the database and the rights of its owner.
 
 mod auth;
 mod cli_loaders;

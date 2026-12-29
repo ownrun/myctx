@@ -1,8 +1,7 @@
-//! Turns the settings into the options that the server and the commands of the owner both need.
+//! Opens the stores and makes the options of the search, which the server and the commands of the owner both need.
 //!
 //! The options of a service that only the server uses are made where the server is put together.
 
-pub mod pools;
 pub mod search;
 pub mod stores;
 

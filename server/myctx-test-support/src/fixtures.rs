@@ -17,7 +17,6 @@ use myctx_auth::{OAuthState, generate_random_token};
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, encode_hex_lower};
 use myctx_caller::Caller;
-use myctx_config::options::pools::pool_options;
 use myctx_config::options::search::search_options;
 use myctx_config::options::stores::open_registry;
 use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, S3Credentials, StoreSecrets};
@@ -32,7 +31,9 @@ use myctx_requests::Requests;
 use myctx_schema_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_sealing::{SealedKey, new_identity};
 use myctx_search::Search;
-use myctx_server::options::{file_options, http_options, mcp_options, oauth_options, sync_options};
+use myctx_server::options::{
+    file_options, http_options, mcp_options, oauth_options, pool_options, sync_options,
+};
 use myctx_transfers::{FileTransfers, FilesState};
 use myctx_types::{
     BlobPutResult, EffectiveScopes, EmbeddingProfile, RecordUuid, SealedValue, StoreId, StoreName,

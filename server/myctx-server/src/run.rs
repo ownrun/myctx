@@ -4,7 +4,6 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use myctx_auth::OAuthState;
 use myctx_config::Config;
-use myctx_config::options::pools::pool_options;
 use myctx_config::options::search::search_options;
 use myctx_config::options::stores;
 use myctx_db::db::DbPools;
@@ -16,6 +15,7 @@ use tokio::task::JoinSet;
 
 use crate::app::{ServerComponents, build_app};
 use crate::doctor::format_zero_users_hint;
+use crate::options::pool_options;
 use crate::options::{file_options, oauth_options, sync_options};
 use crate::plugins::plugins;
 use crate::self_check::boot_self_check;
