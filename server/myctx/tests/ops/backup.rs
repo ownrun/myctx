@@ -20,11 +20,13 @@ use myctx_keyfiles::ParsedIdentities;
 use myctx_config::options::stores;
 use myctx_schema_tests::{begin_role_tx, isolated, replace_db_and_creds};
 use myctx_test_support::fixtures::{
-    StoredBlob, attach_stored_file, check_attachment, encryption_toml_block,
+    StoredBlob, attach_stored_file, check_attachment, encryption_toml_block, sha256_hex,
 };
 use myctx_types::{StoreId, StoreName};
 use secrecy::SecretString;
 use uuid::Uuid;
+
+use super::cli::cli_with;
 
 fn no_file(_: &str) -> std::io::Result<String> {
     Err(std::io::ErrorKind::NotFound.into())
@@ -82,7 +84,8 @@ async fn a_restored_backup_opens_all_files() -> Result<()> {
         let second =
             run_keys_rotate_gen_init_encrypted(&stores::maintenance(&with_first)?, Some(&parsed))
                 .await?;
-        let toml = format!(
+        // Without the store in S3, because a migration opens all stores.
+        let on_disk = format!(
             r#"
 [server]
 bind_addr = "127.0.0.1:0"
@@ -97,7 +100,12 @@ client_id = "myctx-console"
 [files.stores.local]
 type = "local"
 blob_dir = "{}"
-
+"#,
+            generations(2, &[first_key, (2, second.commitment.as_str())]),
+            dir.join("readable").display(),
+        );
+        let toml = format!(
+            r#"{on_disk}
 [files.stores.myb2]
 type = "s3"
 endpoint = "https://s3.example.com"
@@ -106,8 +114,6 @@ bucket = "myctx"
 prefix = "prod"
 
 {}"#,
-            generations(2, &[first_key, (2, second.commitment.as_str())]),
-            dir.join("readable").display(),
             encryption_toml_block(
                 "myb2",
                 StoreId::now_v7(),
@@ -117,9 +123,7 @@ prefix = "prod"
                 &[&recipient]
             ),
         );
-        LocalPlaintextBlobStore::open(dir.join("readable"))?
-            .put(Box::pin(&b"no longer in use"[..]), 1024)
-            .await?;
+        let readable = LocalPlaintextBlobStore::open(dir.join("readable"))?;
         let secret = SecretString::from(private.clone());
         let store = stores::open_encrypted_store(&load(&toml)?, &secret).await?;
 
@@ -129,15 +133,18 @@ prefix = "prod"
                 .fetch_one(&mut *tx)
                 .await?;
         tx.commit().await?;
-        let newest = Uuid::now_v7();
-        for (contents, generation, version, archived) in [
-            ("current", 1, Uuid::now_v7(), false),
-            ("archived", 1, Uuid::now_v7(), true),
-            ("newest", 2, newest, false),
+        let migrated = Uuid::now_v7();
+        for (contents, version, archived) in [
+            ("current", Uuid::now_v7(), false),
+            ("archived", Uuid::now_v7(), true),
+            ("migrated", migrated, false),
         ] {
-            let stored = store
-                .put_with_gen(Box::pin(contents.as_bytes()), 1024, generation)
-                .await?;
+            let bytes = Box::pin(contents.as_bytes());
+            let stored = if version == migrated {
+                readable.put(bytes, 1024).await?
+            } else {
+                store.put_with_gen(bytes, 1024, 1).await?
+            };
             let blob = StoredBlob::from(&stored);
             let filename = format!("{contents}.txt");
             attach_stored_file(
@@ -161,6 +168,13 @@ prefix = "prod"
         let moved = run_keys_rotate_gen_reencrypt_encrypted(&store, &owner, options).await?;
         assert_eq!((moved.reencrypted, moved.failed), (2, 0));
         owner.close().await;
+        let settings = [
+            ("MYCTX_CONFIG_TOML", on_disk.as_str()),
+            ("MYCTX_STORE_LOCAL_ENC_IDENTITIES", private.as_str()),
+        ];
+        let migrate = ["migrate-blobs", "--from", "local", "--to", "local_enc"];
+        let report = cli_with(db, &settings, &migrate, None)?;
+        assert!(report.contains("\"migrated\": 1"), "{report}");
 
         db.with_sibling(async |restored_db| {
             let (source, target) = (db.name.clone(), restored_db.name.clone());
@@ -172,6 +186,11 @@ prefix = "prod"
             };
             let config = fs::read_to_string(restored(&root.join("config.toml"))?)?;
             let files = Config::from_toml_files_only(&config)?;
+            // The migration left the first copy in the readable store, and that store is saved too.
+            let hash = sha256_hex(b"migrated");
+            let readable = restored(&dir.join("readable/sha256"))?;
+            let first_copy = readable.join(&hash[..2]).join(&hash[2..4]).join(&hash);
+            assert_eq!(fs::read(first_copy)?, b"migrated");
             let mut local = files
                 .local_encrypted_store(&name)
                 .context("missing restored store")?
@@ -203,7 +222,7 @@ prefix = "prod"
                 report.failed == 0 && report.verified == 3,
                 "restored blob verification failed: {report:?}"
             );
-            check_attachment(&pool, &store, document, newest, b"newest").await?;
+            check_attachment(&pool, &store, document, migrated, b"migrated").await?;
             pool.close().await;
             Ok(())
         })

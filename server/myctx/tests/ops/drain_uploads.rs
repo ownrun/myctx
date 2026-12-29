@@ -6,6 +6,7 @@ use myctx_schema_tests::isolated;
 use myctx_test_support::fixtures::encryption_toml_block;
 use myctx_types::StoreId;
 use tokio::process::Command;
+use uuid::Uuid;
 
 /// The upload is already `aborted`, so another run would not repeat the request.
 #[tokio::test]
@@ -39,22 +40,30 @@ allow_insecure_http = true
             encryption_toml_block("myb2", store, 2, 3, &[(1, &old), (2, &active)], &[&recipient]),
         );
 
-        // All parts arrived, but the file is not in any record.
+        // All parts of both arrived, but only one file is in a record.
+        let add_upload = async |key: &str, status: &str| -> Result<Uuid> {
+            s3.put_raw_object(key, b"parts".to_vec());
+            Ok(sqlx::query_scalar(
+                "INSERT INTO mcp.blob_uploads (user_id, actor, space, store_name, store_id, blob_id, s3_key, s3_upload_id,
+                   chunks_per_part, gen_id, gen_commitment, encrypted_dek, filename, resolved_mime_type, reason,
+                   total_size_bytes, part_size_bytes, total_parts, next_part_number, computed_sha256, status, expires_at)
+                 VALUES ($1, 'console', 'mom', 'myb2', $2, uuidv7(), $3, 'upload', 5, 1, $4,
+                   CASE WHEN $5 <> 'published' THEN decode(repeat('00', 72), 'hex') END, 'scan.pdf', 'application/pdf',
+                   'Scan', 5, 5242880, 1, 2, repeat('c', 64), $5, now() + interval '1 hour')
+                 RETURNING id",
+            )
+            .bind(mom)
+            .bind(store.as_uuid())
+            .bind(key)
+            .bind(&old)
+            .bind(status)
+            .fetch_one(&db.admin)
+            .await?)
+        };
         let key = "prod/blobs/unpublished";
-        s3.put_raw_object(key, b"parts".to_vec());
-        sqlx::query(
-            "INSERT INTO mcp.blob_uploads (user_id, actor, space, store_name, store_id, blob_id, s3_key, s3_upload_id,
-               chunks_per_part, gen_id, gen_commitment, encrypted_dek, filename, resolved_mime_type, reason,
-               total_size_bytes, part_size_bytes, total_parts, next_part_number, computed_sha256, status, expires_at)
-             VALUES ($1, 'console', 'mom', 'myb2', $2, uuidv7(), $3, 'upload', 5, 1, $4, decode(repeat('00', 72), 'hex'),
-               'scan.pdf', 'application/pdf', 'Scan', 5, 5242880, 1, 2, repeat('c', 64), 'completing', now() + interval '1 hour')",
-        )
-        .bind(mom)
-        .bind(store.as_uuid())
-        .bind(key)
-        .bind(&old)
-        .execute(&db.admin)
-        .await?;
+        let published_key = "prod/blobs/published";
+        let published = add_upload(published_key, "published").await?;
+        let unpublished = add_upload(key, "completing").await?;
 
         s3.inject_next_error(StatusCode::FORBIDDEN, "AccessDenied", "Access Denied");
         let drain = Command::new(env!("CARGO_BIN_EXE_myctx"))
@@ -76,10 +85,15 @@ allow_insecure_http = true
         assert_eq!(report["s3_deleted_objects"], 1);
         assert_eq!(report["remaining_non_terminal"], 0);
         assert!(s3.get_raw_object(key).is_none());
-        let status: String = sqlx::query_scalar("SELECT status FROM mcp.blob_uploads")
-            .fetch_one(&db.admin)
-            .await?;
-        assert_eq!(status, "aborted");
+        assert!(s3.get_raw_object(published_key).is_some());
+        let status = async |id: Uuid| {
+            sqlx::query_scalar::<_, String>("SELECT status FROM mcp.blob_uploads WHERE id = $1")
+                .bind(id)
+                .fetch_one(&db.admin)
+                .await
+        };
+        assert_eq!(status(unpublished).await?, "aborted");
+        assert_eq!(status(published).await?, "published");
         Ok(())
     })
     .await

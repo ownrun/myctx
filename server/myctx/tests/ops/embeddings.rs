@@ -4,7 +4,6 @@ use myctx_schema_tests::isolated;
 use myctx_test_support::fixtures::{
     add_embedding_sources, add_vectors_without_the_last_letter, complete_vectors,
 };
-use sqlx::Executor as _;
 
 use super::cli::cli_with;
 
@@ -15,13 +14,19 @@ async fn status_counts_the_pieces_of_each_model() -> Result<()> {
         db.prepare().await?;
         let mom = db.create_user("mom").await?;
         add_embedding_sources(&db.admin, mom).await?;
-        db.admin
-            .execute(
-                "INSERT INTO context.embedding_models (name, model, dimensions, trusted_local, state) VALUES
-                   ('default', 'compatible/v1/3/local', 3, true, 'active'),
-                   ('outside', 'compatible/v1/3/outside', 3, false, 'indexing')",
-            )
-            .await?;
+        let url = "http://127.0.0.1:9/embeddings";
+        let settings = [
+            ("MYCTX_LOCAL_EMBEDDING_URL", url),
+            ("MYCTX_EMBEDDING_MODEL", "local"),
+            ("MYCTX_EMBEDDING_DIMENSIONS", "3"),
+            ("MYCTX_EMBEDDING_PROFILES", "outside"),
+            ("MYCTX_PROFILE_OUTSIDE_EMBEDDING_URL", url),
+            ("MYCTX_PROFILE_OUTSIDE_EMBEDDING_MODEL", "outside"),
+            ("MYCTX_PROFILE_OUTSIDE_EMBEDDING_DIMENSIONS", "3"),
+        ];
+        ["default", "outside"].into_iter().try_for_each(|name| {
+            cli_with(db, &settings, &["embeddings", "models", "add", name], None).map(drop)
+        })?;
         let both_say = |counts: &str| -> Result<()> {
             let status = cli_with(db, &[], &["embeddings", "models", "status"], None)?;
             assert_eq!(status.matches(counts).count(), 2, "{status}");
