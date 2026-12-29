@@ -382,7 +382,7 @@ macro_rules! fits {
          AND ($10::boolean IS NULL OR i.sensitive = $10)
          AND ($11::text IS NULL
            OR i.kind = 'document' AND ($11 = 'email') = (i.external_key IS NOT NULL))
-         AND ($12::text IS NULL OR split_part(i.external_key, ':', 2) = $12)
+         AND ($12::text IS NULL OR starts_with(split_part(i.external_key, ':', 2), $12))
          -- Empty for what others share with the caller.
          AND ($13::text IS NULL OR CASE WHEN $13 = ''
            THEN NOT EXISTS (SELECT FROM context.whoami() w WHERE i.space = ANY(w.allowed_spaces))

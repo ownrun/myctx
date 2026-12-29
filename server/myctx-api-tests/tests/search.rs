@@ -885,8 +885,9 @@ pub async fn filtered_search(env: &TestServer) -> Result<()> {
         for filter in [
             "origin=email",
             "plugin_prefix=abcdef12abcdef12abcdef12abcdef12",
+            "plugin_prefix=abcdef12",
             "origin=email&query=repo%20review",
-            "plugin_prefix=abcdef12abcdef12abcdef12abcdef12&query=repo%20review",
+            "plugin_prefix=abcdef12&query=repo%20review",
         ] {
             let page = web
                 .get_json(&format!("/api/content/records?kind=document&{filter}"))
@@ -894,6 +895,21 @@ pub async fn filtered_search(env: &TestServer) -> Result<()> {
             let found = page["records"].as_array().context("records")?;
             assert_eq!(found.len(), 1, "{kind} {filter}");
             assert_eq!(found[0]["id"], id.to_string(), "{kind} {filter}");
+        }
+        for filter in [
+            "origin=note",
+            "plugin_prefix=abcdef13",
+            "origin=note&query=repo%20review",
+            "plugin_prefix=abcdef13&query=repo%20review",
+        ] {
+            let page = web
+                .get_json(&format!("/api/content/records?kind=document&{filter}"))
+                .await?;
+            let found = page["records"].as_array().context("records")?;
+            assert!(
+                found.iter().all(|r| r["id"] != id.to_string()),
+                "{kind} {filter}"
+            );
         }
         let overview = web.get_json("/api/content/overview").await?;
         assert_eq!(overview["email_count"], 1, "{kind}");

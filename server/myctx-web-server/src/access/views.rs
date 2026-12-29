@@ -80,7 +80,6 @@ fn agent_record_view(row: agents::AgentRecordEntry) -> AgentRecordView {
         title: row.title,
         space: row.space,
         prefix: row.prefix,
-        role: row.role,
         archived: row.archived,
         sensitive: row.sensitive,
         most: row.most,

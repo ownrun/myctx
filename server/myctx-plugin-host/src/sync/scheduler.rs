@@ -287,6 +287,9 @@ impl PluginSyncEngine {
             .await
             .map_err(|err| match err.downcast() {
                 Ok(NotStarted(refusal)) => refusal,
+                Err(err) if matches!(err.downcast_ref(), Some(ServiceError::Conflict(_))) => {
+                    ServiceError::Conflict("The plugin changed during the sync. Try again.".into())
+                }
                 Err(err) => {
                     tracing::warn!(plugin_id = %plugin.id, error = %format!("{err:#}"), "sync failed");
                     ServiceError::PluginFailed(err.to_string())
@@ -298,12 +301,12 @@ impl PluginSyncEngine {
     pub fn check_syncs(&self, plugin: &PluginRecord) -> Result<(), ServiceError> {
         let name = &plugin.name;
         let why = if !self.can_sync(plugin.kind) {
-            format!("{name:?} never syncs. Import single items instead.")
+            format!("{name:?} never syncs.")
         } else if !plugin.enabled {
-            format!("{name:?} is paused. Resume it in the console first.")
+            format!("{name:?} is paused. Resume it first.")
         } else if plugin.settings.sync_mode == SyncMode::Manual {
             format!(
-                "{name:?} does not sync by itself. Turn on automatic sync in the console first, or import single items."
+                "{name:?} does not sync by itself. A person can turn that on in Settings. Single items can still be imported."
             )
         } else {
             return Ok(());
@@ -593,7 +596,7 @@ impl PluginSyncEngine {
     ) -> Result<Option<u32>> {
         let space =
             SpaceName::try_new(owner_username.as_str()).map_err(|err| anyhow::anyhow!(err))?;
-        let reason = format!("Synced email from {} ({part})", plugin.name);
+        let reason = format!("Synced {} from {} ({part})", draft.label, plugin.name);
 
         let saved_keys = std::mem::take(&mut draft.saved_keys);
         let (preflight_space, preflight_keys) = (space.clone(), saved_keys.clone());

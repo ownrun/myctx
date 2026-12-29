@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AclRole, AgentId, AgentName, CircleName, QuestionUuid, RecordPrefix, RecordUuid, Sha256Hex,
-    SpaceName, StoredOidcIssuer,
+    AgentId, AgentName, CircleName, QuestionUuid, RecordPrefix, RecordUuid, Sha256Hex, SpaceName,
+    StoredOidcIssuer,
 };
 pub use myctx_types::{ApprovalTime, AuthScope, RecordKind, RecordLevel};
 use serde::{Deserialize, Serialize};
@@ -44,7 +44,6 @@ pub struct AgentRecordView {
     pub title: String,
     pub space: SpaceName,
     pub prefix: RecordPrefix,
-    pub role: AclRole,
     pub archived: bool,
     pub sensitive: bool,
     /// The most that an assistant of the person can do with it without asking.

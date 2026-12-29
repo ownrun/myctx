@@ -364,7 +364,10 @@ pub async fn plugins_ui_and_sync(
             StatusCode::BAD_REQUEST,
         )
         .await?;
-    assert!(refused.to_string().contains("automatic sync"), "{refused}");
+    assert!(
+        refused.to_string().contains("does not sync by itself"),
+        "{refused}"
+    );
     sync_by_itself(&alice_web, &plugin_id.to_string()).await?;
     let queued = get_user_plugin(
         &Connections::new(env.pools.clone(), mock_plugins()),
@@ -658,7 +661,7 @@ pub async fn plugins_ui_and_sync(
         .as_str()
         .unwrap_or_default();
     assert!(
-        refused_msg.contains("Turn on automatic sync in the console"),
+        refused_msg.contains("A person can turn that on in Settings"),
         "expected clear manual-mode refusal message, got: {refused_msg}"
     );
 

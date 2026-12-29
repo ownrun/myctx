@@ -181,11 +181,14 @@ pub struct ContentDocumentSummary {
     pub attached_to: Vec<AttachedToView>,
 }
 
+/// Whether a record with this key is an imported mail or conversation.
+pub fn is_mail_key(key: Option<&str>) -> bool {
+    key.is_some_and(|key| key.starts_with("email:") || key.starts_with("thread:"))
+}
+
 impl ContentDocumentSummary {
     pub fn is_email_document(&self) -> bool {
-        self.external_key
-            .as_deref()
-            .is_some_and(|k| k.starts_with("email:"))
+        is_mail_key(self.external_key.as_deref())
             || self.tags.iter().any(|t| t.eq_ignore_ascii_case("email"))
     }
 }

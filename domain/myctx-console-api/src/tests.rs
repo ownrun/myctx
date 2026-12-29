@@ -16,7 +16,7 @@ use crate::access::{
 use crate::auth::{ConsoleFlashError, LinkIdentityPayload, MeResponse, UploadCapabilitiesView};
 use crate::plugins::{EmailImportStatusWire, ImapTlsModeWire, PluginPayload, SyncModeWire};
 use crate::records::{CreateDocumentLinkRequest, UpdateContentDocumentRequest};
-use crate::search::RecordsQuery;
+use crate::search::{RecordsQuery, is_mail_key};
 use crate::transfers::{FileStorageKind, MultipartInitRequest, UploadFileQuery, UploadedFileView};
 use crate::{ApiErrorBody, ApiErrorEnvelope, DeletedResponse, OkResponse, endpoints};
 
@@ -604,6 +604,13 @@ fn an_import_key_marks_an_email() -> TestResult {
     }))?;
 
     assert!(doc.is_email_document());
+    [
+        ("email:1", true),
+        ("thread:1", true),
+        ("paperless:1", false),
+    ]
+    .into_iter()
+    .for_each(|(key, mail)| assert_eq!(is_mail_key(Some(key)), mail, "{key}"));
     Ok(())
 }
 

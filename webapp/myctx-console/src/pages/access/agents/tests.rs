@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use myctx_console_api::access::{AclRole, AgentRecordView, RecordKind, RecordLevel};
+use myctx_console_api::access::{AgentRecordView, RecordKind, RecordLevel};
 use myctx_types::{AuthScope, RecordPrefix, SpaceName, StoredOidcIssuer};
 use uuid::Uuid;
 
@@ -31,7 +31,6 @@ fn sample_record(kind: RecordKind, most: RecordLevel) -> anyhow::Result<AgentRec
         title: "Taxes".to_string(),
         prefix: RecordPrefix::default(),
         space: SpaceName::try_new("personal")?,
-        role: AclRole::Owner,
         archived: false,
         sensitive: false,
         most,

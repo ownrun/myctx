@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use myctx_caller::{AuthUser, Caller};
+use myctx_caller::{AuthUser, Caller, ServiceError};
 use myctx_plugin_api::{
     Asked, Connection, Content, Draft, DraftFile, DraftMessage, FindsNew, Found, ItemRef, Items,
     ListedItem, Login, NewItem, News, Page, Plugin, PluginError, Preview, Query, Settings, Tested,
@@ -27,6 +27,7 @@ use myctx_types::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sqlx::Executor as _;
 
 /// Notebooks with numbered notes. A note has a picture and no sender, folder or original on a server.
 struct Notebooks {
@@ -493,6 +494,26 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     .await?;
     let each_once: Vec<_> = (1..=7).map(|number| format!("Note {number}")).collect();
     assert_eq!(titles, each_once);
+
+    // Somebody changes the plugin while it syncs. That is no failure of the notebooks.
+    let change = |sql: &'static str| env.ephemeral_admin_pool.execute(sql);
+    change(
+        "CREATE FUNCTION public.change_plugin() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN
+           UPDATE ingest.plugins SET updated_at = clock_timestamp() + '1 s' WHERE id = NEW.plugin_id; RETURN NULL; END $$;
+         CREATE TRIGGER change_plugin AFTER UPDATE ON ingest.sync_places
+           FOR EACH ROW EXECUTE FUNCTION public.change_plugin()",
+    )
+    .await?;
+    notebooks.written.store(8, Ordering::SeqCst);
+    let changing = get_user_plugin(&connections, &auth.caller, plugin.id)
+        .await?
+        .context("the plugin is gone")?;
+    let changed = engine.sync_now(auth, &changing, AUDIT).await;
+    assert!(
+        matches!(changed, Err(ServiceError::Conflict(_))),
+        "{changed:?}"
+    );
+    change("DROP TRIGGER change_plugin ON ingest.sync_places").await?;
 
     // A plugin that failed comes back on the next page. Alone it gives no next page, or a caller would never stop.
     notebooks.written.store(3, Ordering::SeqCst);

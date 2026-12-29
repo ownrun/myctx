@@ -17,7 +17,7 @@ use myctx_test_server::fixtures::{
     json_uuid,
 };
 use myctx_transfers::FilesState;
-use myctx_types::RecordUuid;
+use myctx_types::{PluginPrefix, RecordUuid};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -988,9 +988,9 @@ async fn verify_preview_facets_versions_and_relations(
         email_documents.iter().all(|i| {
             i["external_key"]
                 .as_str()
-                .is_some_and(|k| k.starts_with("email:"))
+                .is_some_and(|key| PluginPrefix::from_import_key(key).is_some())
         }),
-        "origin=email must return only email:* documents"
+        "origin=email must return only what a plugin imported"
     );
 
     alice

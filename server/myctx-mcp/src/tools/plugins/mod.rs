@@ -501,7 +501,7 @@ async fn manage_plugin_sync(
         )
         .await
         .map_err(|err| match err {
-            // The answer of the other server does not belong in a chat.
+            // The person finds the details in the console.
             ServiceError::PluginFailed(_) => ServiceError::tool(
                 ErrorCode::InternalError,
                 format!(
@@ -557,7 +557,7 @@ async fn manage_plugin_test(
         .sync
         .test_plugin(auth, plugin_id, audit)
         .await
-        // The answer of the other server does not belong in a chat.
+        // The person finds the details in the console.
         .map_err(|TestFailure { error, short }| {
             tracing::warn!(%plugin_id, error = %format!("{error:#}"), "testing a plugin failed");
             ServiceError::PluginFailed(short.to_owned())

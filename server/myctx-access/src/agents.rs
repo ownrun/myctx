@@ -8,8 +8,8 @@ use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_db::{from_sqlx, to_raw_uuids};
 use myctx_types::{
-    AclRole, AgentClientIdentity, AgentId, AuthScope, CircleName, EffectiveScopes, RecordKind,
-    RecordLevel, RecordPrefix, RecordUuid, SpaceName, StoredOidcIssuer,
+    AgentClientIdentity, AgentId, AuthScope, CircleName, EffectiveScopes, RecordKind, RecordLevel,
+    RecordPrefix, RecordUuid, SpaceName, StoredOidcIssuer,
 };
 use serde::Deserialize;
 use sqlx::types::Json;
@@ -94,7 +94,6 @@ pub struct AgentRecordEntry {
     pub title: String,
     pub space: SpaceName,
     pub prefix: RecordPrefix,
-    pub role: AclRole,
     pub archived: bool,
     pub sensitive: bool,
     /// The most that an assistant of the person can do with it without asking.
@@ -238,8 +237,7 @@ pub async fn records(
               'circles', ARRAY(SELECT circle FROM context.my_circles()),
               'records', ARRAY(
                 SELECT jsonb_build_object('id',r.id,'kind',r.kind,'title',r.title,'space',r.space,'prefix',r.prefix,
-                  'archived',r.archived_at IS NOT NULL,'role',context.my_record_access_name(r.id),
-                  'sensitive',r.sensitive,
+                  'archived',r.archived_at IS NOT NULL,'sensitive',r.sensitive,
                   'most',CASE WHEN r.sensitive THEN 'find' WHEN ", level_of_person!(), " = 3 THEN 'edit' ELSE 'read' END,
                   'circles',ARRAY(SELECT ic.circle FROM context.record_circles ic WHERE ic.record_id=r.id))
                 FROM context.records r WHERE ($2 OR context.agent_includes(g.agent_id,r.id))
@@ -312,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_documents_page_decodes_roles_circles_and_rejects_invalid_role() -> anyhow::Result<()> {
+    fn agent_documents_page_decodes_circles_and_rejects_an_unknown_level() -> anyhow::Result<()> {
         let mut json = json!({
             "revision": 2,
             "circles": ["family", "taxes"],
@@ -323,7 +321,6 @@ mod tests {
                 "space": "family",
                 "prefix": "Insurance",
                 "archived": false,
-                "role": "owner",
                 "sensitive": true,
                 "most": "find",
                 "circles": ["family"]
@@ -332,11 +329,11 @@ mod tests {
         let page: AgentRecordsPage = serde_json::from_value(json.clone())?;
         assert_eq!(page.revision, 2);
         assert_eq!(page.circles.len(), 2);
-        assert_eq!(page.records[0].role, AclRole::Owner);
+        assert_eq!(page.records[0].most, RecordLevel::Find);
         assert_all_required::<AgentRecordsPage>(&json);
         assert_all_required::<AgentRecordEntry>(&json["records"][0]);
 
-        json["records"][0]["role"] = json!("superuser");
+        json["records"][0]["most"] = json!("everything");
         assert!(serde_json::from_value::<AgentRecordsPage>(json).is_err());
         Ok(())
     }
