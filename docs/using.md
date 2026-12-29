@@ -115,6 +115,7 @@ If a password was in an ordinary note before, assistants may have read it. Chang
 - In **Version history**, or under **Versions** of a file, you can delete one earlier version. Use this for a text that should never have been saved.
 - To delete the current text, save a new one first. Then delete the earlier version.
 - Copies that others made, chats and [backups](operations/backup-and-restore.md) keep what was in them. A password that got out must still be changed.
+- A deleted mail or Paperless document does not come back by automatic sync, also not after its last day. You find it in the feed under **Skipped** and can import it again.
 - What waits in the trash still counts against your [quota](operations/quotas.md#what-counts).
 
 <a name="1-record-anatomy-and-glossary"></a>

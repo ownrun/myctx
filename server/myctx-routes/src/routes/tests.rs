@@ -19,24 +19,17 @@ async fn email_routes_return_404_when_plugins_disabled_and_401_when_signed_out()
 
     let mut state = test_state()?;
 
-    let plugin_id = Uuid::now_v7();
     let paths = [
-        "/api/plugins/feed".to_string(),
-        format!("/api/plugins/{plugin_id}/emails/search"),
-        format!("/api/plugins/{plugin_id}/emails/preview"),
-        format!("/api/plugins/{plugin_id}/emails/import"),
-        format!("/api/plugins/{plugin_id}/emails/import-thread"),
-        format!("/api/plugins/{plugin_id}/emails/dismiss"),
-        format!("/api/plugins/{plugin_id}/emails/undismiss"),
-        format!("/api/plugins/{plugin_id}/paperless/preview"),
-        format!("/api/plugins/{plugin_id}/paperless/import"),
-        format!("/api/plugins/{plugin_id}/paperless/dismiss"),
-        format!("/api/plugins/{plugin_id}/paperless/undismiss"),
+        "/api/plugins/items/search",
+        "/api/plugins/items/preview",
+        "/api/plugins/items/import",
+        "/api/plugins/items/dismiss",
+        "/api/plugins/items/undismiss",
     ];
 
     // 1. Disabled plugins -> fail-fast 404 before auth or body parsing
     let disabled_app = router(Arc::new(state.clone()));
-    for path in &paths {
+    for path in paths {
         let resp = disabled_app
             .clone()
             .oneshot(
@@ -57,7 +50,7 @@ async fn email_routes_return_404_when_plugins_disabled_and_401_when_signed_out()
     // 2. Enabled plugins, unauthenticated -> fail-fast 401 before body parsing
     state.plugins = Some(plugins_handle(&state)?);
     let enabled_app = router(Arc::new(state));
-    for path in &paths {
+    for path in paths {
         let resp = enabled_app
             .clone()
             .oneshot(

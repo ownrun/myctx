@@ -7,12 +7,12 @@ use myctx_types::{
     EmbeddingProfileError, ExternalKeyError, GenerationCommitmentError, ImapFolderError,
     ImapUidError, ImapUidValidityError, InvalidScopeCombination, InviteTtlHoursError,
     LinkRelationError, MimeTypeError, OidcIssuerError, OidcProviderIdError, OidcSubjectError,
-    PaperlessDocIdError, PluginNameError, PluginPrefixError, PluginUuidError, QuestionUuidError,
-    QuotaResource, RecordLevel, RecordOrVersionUuidError, RecordPrefixError, RecordTitleError,
-    RecordUuid, RecordUuidError, S3BucketError, S3PrefixError, S3RegionError, SessionUuidError,
-    Sha256HexError, ShortDescriptionError, SpaceNameError, StoreBlobUriError, StoreIdError,
-    StoreNameError, StoredOidcIssuerError, TagError, UploadFilenameError, UploadUuidError,
-    UserIdError, UsernameError, ValidationError, VersionUuidError,
+    PaperlessDocIdError, PluginItemError, PluginNameError, PluginPrefixError, PluginUuidError,
+    QuestionUuidError, QuotaResource, RecordLevel, RecordOrVersionUuidError, RecordPrefixError,
+    RecordTitleError, RecordUuid, RecordUuidError, S3BucketError, S3PrefixError, S3RegionError,
+    SessionUuidError, Sha256HexError, ShortDescriptionError, SpaceNameError, StoreBlobUriError,
+    StoreIdError, StoreNameError, StoredOidcIssuerError, TagError, UploadFilenameError,
+    UploadUuidError, UserIdError, UsernameError, ValidationError, VersionUuidError,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -301,6 +301,7 @@ impl_from_validation_error!(
     ImapUidError,
     ImapUidValidityError,
     PaperlessDocIdError,
+    PluginItemError,
     PluginNameError,
     PluginPrefixError,
     UploadFilenameError,

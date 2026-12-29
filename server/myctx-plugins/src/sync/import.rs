@@ -7,7 +7,7 @@ use myctx_access::sharing::has_readers_outside;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
-use myctx_plugin_api::{Content, Draft, DraftFile, PluginError, Wish};
+use myctx_plugin_api::{Asked, Content, Draft, DraftFile, ItemRef, PluginError, Wish};
 use myctx_records::imports::{
     ImportLink, ImportUpdate, ImportedFile, NewImport, SavedImport, UpdatedImport, add_import,
     attach_import, check_may_import, find_import, may_add_files, update_import,
@@ -15,11 +15,12 @@ use myctx_records::imports::{
 use myctx_records::quotas::{UploadTarget, upload_budget};
 use myctx_transfers::upload::add_blob;
 use myctx_types::{
-    AuthScope, BlobPutResult, EffectiveScopes, ExternalKey, PluginUuid, RecordLevel, RecordPrefix,
-    RecordUuid, SpaceName, UserId,
+    AuthScope, BlobPutResult, EffectiveScopes, ExternalKey, MAX_THREAD_IMPORT_MESSAGES, PluginItem,
+    PluginKind, PluginUuid, RecordLevel, RecordPrefix, RecordUuid, SpaceName, UserId,
 };
 use sqlx::Row;
 
+use super::item::open_item;
 use super::types::{
     ImportEmailStatus, ImportOptions, ImportOutcome, ImportRequest, Original, PluginImportStats,
     PluginImportedEmailSummary, SyncAuditContext,
@@ -27,7 +28,7 @@ use super::types::{
 use super::{PluginSyncEngine, SYNC_ACTOR};
 use crate::Connections;
 use crate::error::service_error;
-use crate::store::PluginAuditAction;
+use crate::store::{PluginAuditAction, refuse_deleted_in_tx};
 
 impl PluginSyncEngine {
     /// Import one item, or one conversation, as one document with its files.
@@ -54,9 +55,15 @@ impl PluginSyncEngine {
             None => SpaceName::try_new(auth.db_role.as_str())
                 .map_err(|err| ServiceError::Internal(err.into()))?,
         };
-        let (plugin, system, login) = self
-            .open_plugin(auth, request.plugin_id, request.kind)
-            .await?;
+        let (plugin_id, asked) = open_request(&request.items)?;
+        if matches!(asked, Asked::Conversation(_)) && request.only_files.is_some() {
+            return Err(ServiceError::tool(
+                ErrorCode::InvalidInput,
+                "`attachment_indices` is only for a single mail.",
+            ));
+        }
+        let (plugin, system, login) = self.open_plugin(auth, plugin_id).await?;
+        let kind = plugin.kind;
         let connection = self.connection(&plugin, &login);
         let wish = Wish {
             title,
@@ -64,10 +71,24 @@ impl PluginSyncEngine {
             files: request.files,
             only_files: request.only_files,
         };
-        let draft = system
-            .fetch(&connection, &request.asked, &wish)
-            .await
-            .map_err(service_error)?;
+        let draft = match system.fetch(&connection, &asked, &wish).await {
+            Ok(draft) => draft,
+            Err(err) => {
+                // The reason can describe a mail, such as how many attachments it has. An assistant hears it only if
+                // it may open the mail.
+                if !auth.caller.scopes().is_console_full() {
+                    let mut seen = HashSet::new();
+                    for item in request
+                        .items
+                        .iter()
+                        .filter(|item| seen.insert(item.as_str()))
+                    {
+                        self.preview_item(auth, item, 0).await?;
+                    }
+                }
+                return Err(service_error(err));
+            }
+        };
         let keys: Vec<ExternalKey> = draft.messages.iter().map(|m| m.key.clone()).collect();
         let (label, is_conversation) = (draft.label, draft.is_conversation);
         let mut noted = draft.noted.clone();
@@ -79,6 +100,7 @@ impl PluginSyncEngine {
         let outcome = match preflight {
             ImportPreflight::Archived(saved) => {
                 return Ok(import_outcome(
+                    kind,
                     ImportEmailStatus::ArchivedSkip,
                     saved,
                     &draft,
@@ -92,7 +114,7 @@ impl PluginSyncEngine {
                     .await;
                 return Ok(ImportOutcome {
                     link_added,
-                    ..import_outcome(ImportEmailStatus::Existing, saved, &draft)
+                    ..import_outcome(kind, ImportEmailStatus::Existing, saved, &draft)
                 });
             }
             ImportPreflight::ReadyToUpdate {
@@ -101,7 +123,13 @@ impl PluginSyncEngine {
                 can_add_files,
             } => {
                 let staged = self
-                    .stage(&auth.caller, draft, UploadTarget::Edit(id), can_add_files)
+                    .stage(
+                        &auth.caller,
+                        kind,
+                        draft,
+                        UploadTarget::Edit(id),
+                        can_add_files,
+                    )
                     .await?;
                 let keys = self.pools.keys().clone();
                 self.pools
@@ -116,6 +144,7 @@ impl PluginSyncEngine {
                 let staged = self
                     .stage(
                         &auth.caller,
+                        kind,
                         draft,
                         UploadTarget::NewDocument,
                         can_add_files,
@@ -184,6 +213,7 @@ impl PluginSyncEngine {
     pub(super) async fn stage(
         &self,
         caller: &Caller,
+        kind: PluginKind,
         draft: Draft<'_>,
         target: UploadTarget,
         can_add_files: bool,
@@ -212,6 +242,7 @@ impl PluginSyncEngine {
             staged.push(self.stage_file(file).await?);
         }
         Ok(StagedDraft {
+            kind,
             title: draft.title,
             body: draft.body,
             tags: draft.tags,
@@ -254,13 +285,51 @@ impl PluginSyncEngine {
     }
 }
 
+/// The plugin and the items that one import asks for.
+fn open_request(items: &[PluginItem]) -> Result<(PluginUuid, Asked), ServiceError> {
+    let invalid = |text: String| ServiceError::tool(ErrorCode::InvalidInput, text);
+    let mut seen = HashSet::new();
+    let items: Vec<_> = items
+        .iter()
+        .filter(|item| seen.insert(item.as_str()))
+        .collect();
+    if items.len() > MAX_THREAD_IMPORT_MESSAGES {
+        return Err(invalid(format!(
+            "One import takes at most {MAX_THREAD_IMPORT_MESSAGES} mails."
+        )));
+    }
+    let opened = items
+        .into_iter()
+        .map(open_item)
+        .collect::<Result<Vec<_>, _>>()?;
+    let Some(&(plugin, _)) = opened.first() else {
+        return Err(invalid("`items` is empty.".to_owned()));
+    };
+    if opened.iter().any(|(id, _)| *id != plugin) {
+        return Err(invalid(
+            "All `items` of one import must be mails of one conversation.".to_owned(),
+        ));
+    }
+    let mut items: Vec<ItemRef> = opened.into_iter().map(|(_, item)| item).collect();
+    let asked = match items.pop() {
+        Some(only) if items.is_empty() => Asked::One(only),
+        last => {
+            items.extend(last);
+            Asked::Conversation(items)
+        }
+    };
+    Ok((plugin, asked))
+}
+
 /// The answer about a document that was saved before.
 fn import_outcome(
+    kind: PluginKind,
     outcome: ImportEmailStatus,
     saved: SavedImport,
     draft: &Draft<'_>,
 ) -> ImportOutcome {
     ImportOutcome {
+        kind,
         outcome,
         document_id: saved.id,
         space: saved.space,
@@ -375,32 +444,34 @@ pub(super) async fn require_original_in_tx(
     files: bool,
     checked: Option<RecordUuid>,
 ) -> Result<(), ServiceError> {
-    let sensitive =
-        sqlx::query("SELECT record_id, deleted FROM context.sensitive_imports($1, $2, $3)")
-            .bind(saved_keys)
-            .bind(files)
-            .bind(checked.map(|id| id.as_uuid()))
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(from_sqlx)?;
+    let sensitive = sqlx::query("SELECT record_id FROM context.sensitive_imports($1, $2, $3)")
+        .bind(saved_keys)
+        .bind(files)
+        .bind(checked.map(|id| id.as_uuid()))
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
     let mut refused = Vec::new();
-    let mut deleted = false;
     for row in &sensitive {
         let id: RecordUuid = row.entity_uuid("record_id")?;
         if !use_approval(tx, id).await? {
-            deleted |= row.get::<bool, _>("deleted");
             refused.push(id);
         }
     }
-    if deleted {
-        // An assistant does not learn what is in the trash.
+    if refused.is_empty() {
+        return Ok(());
+    }
+    // An assistant cannot ask for a record that it does not find, and does not hear of it.
+    let ids: Vec<_> = refused.iter().map(|id| id.as_uuid()).collect();
+    let found: i64 = sqlx::query_scalar("SELECT count(*) FROM context.records WHERE id = ANY($1)")
+        .bind(ids)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    if usize::try_from(found).is_ok_and(|found| found < refused.len()) {
         return Err(service_error(PluginError::NotFound));
     }
-    if refused.is_empty() {
-        Ok(())
-    } else {
-        Err(ServiceError::approval_required(&refused, RecordLevel::Read))
-    }
+    Err(ServiceError::approval_required(&refused, RecordLevel::Read))
 }
 
 impl PluginSyncEngine {
@@ -420,6 +491,7 @@ impl PluginSyncEngine {
             keys.collect::<Vec<String>>()
         });
         let label = draft.label;
+        let is_assistant = !auth.caller.scopes().is_console_full();
         let external_key = draft.external_key.clone();
         let space = space.clone();
         let link = link.cloned();
@@ -432,6 +504,9 @@ impl PluginSyncEngine {
             self.pools
         .with_write_tx(&auth.caller, move |tx| {
             Box::pin(async move {
+                if is_assistant {
+                    refuse_deleted_in_tx(tx, &saved_keys).await?;
+                }
                 if let Some(existing) =
                     find_import(tx, &external_key, member_keys.is_some().then_some(&keys)).await?
                 {
@@ -453,7 +528,7 @@ impl PluginSyncEngine {
                         let covered = parse_thread_message_keys_from_header(text, false);
                         if covered.is_empty() {
                             return Err(ServiceError::Conflict(format!(
-                                "This thread is already saved as \"{}\" in `{}`, but the line `Message-Keys` with the list of its messages is gone from the text. Without it nobody knows which replies are new, so nothing was changed. Restore an earlier version of the document that has the line, or import the new messages one at a time with `folder`, `uid` and `uidvalidity`.",
+                                "This thread is already saved as \"{}\" in `{}`, but the line `Message-Keys` with the list of its messages is gone from the text. Without it nobody knows which replies are new, so nothing was changed. Restore an earlier version of the document that has the line, or import each new message alone.",
                                 existing.title, existing.space
                             )));
                         }
@@ -466,14 +541,14 @@ impl PluginSyncEngine {
                                 .await?
                             {
                                 return Err(ServiceError::Conflict(format!(
-                                    "This thread is already saved as \"{}\" in `{}`, and people who cannot read `{space}` can read that record, so the new replies were not added. Confirm with the user, then import again with a destination all of them can read, or import the new messages one at a time with `folder`, `uid` and `uidvalidity`.",
+                                    "This thread is already saved as \"{}\" in `{}`, and people who cannot read `{space}` can read that record, so the new replies were not added. Confirm with the user, then import again with a destination all of them can read, or import each new message alone.",
                                     existing.title, existing.space
                                 )));
                             }
                             // The update rebuilds the record from this request alone.
                             if covered.iter().any(|k| !member_keys.contains(k)) {
                                 return Err(ServiceError::Conflict(format!(
-                                    "This thread is already saved as \"{}\" in `{}`, and this request leaves out messages that record holds, so nothing was changed. Import the whole thread again, or import the new messages one at a time with `folder`, `uid` and `uidvalidity`.",
+                                    "This thread is already saved as \"{}\" in `{}`, and this request leaves out messages that record holds, so nothing was changed. Import the whole thread again, or import each new message alone.",
                                     existing.title, existing.space
                                 )));
                             }
@@ -507,6 +582,7 @@ impl PluginSyncEngine {
 
 /// A draft whose files are stored, for the transaction that saves it.
 pub(super) struct StagedDraft {
+    pub kind: PluginKind,
     pub title: String,
     pub body: String,
     pub tags: Vec<String>,
@@ -708,6 +784,7 @@ async fn use_existing(
         None => false,
     };
     Ok(ImportOutcome {
+        kind: staged.kind,
         outcome,
         document_id: existing.id,
         space: existing.space,
@@ -817,6 +894,7 @@ async fn save_files_and_link(
     };
     let file_saved = staged.files.iter().any(|file| file.blob.is_some());
     Ok(ImportOutcome {
+        kind: staged.kind,
         outcome,
         document_id,
         space: saved.space,
@@ -895,7 +973,43 @@ mod tests {
     use myctx_types::{BlobRef, Sha256Hex};
     use sqlx::types::Uuid;
 
+    use super::super::item::name_item;
     use super::*;
+
+    #[test]
+    fn an_import_takes_the_items_of_one_plugin() -> anyhow::Result<()> {
+        let item = |plugin: u128, number: usize| -> anyhow::Result<PluginItem> {
+            let plugin = PluginUuid::from_non_nil(Uuid::from_u128(plugin))?;
+            Ok(name_item(plugin, &ItemRef::of(&number)?)?)
+        };
+        // How many items the import asks for, and whether they are a conversation.
+        let asks = |items: &[PluginItem]| {
+            open_request(items).ok().map(|(_, asked)| match asked {
+                Asked::One(_) => (1, false),
+                Asked::Conversation(items) => (items.len(), true),
+            })
+        };
+        let many = |count: usize| -> anyhow::Result<Vec<_>> {
+            (0..count).map(|number| item(1, number)).collect()
+        };
+        let most = MAX_THREAD_IMPORT_MESSAGES;
+        [
+            ("none", vec![], None),
+            ("one", vec![item(1, 1)?], Some((1, false))),
+            (
+                "one twice",
+                vec![item(1, 1)?, item(1, 1)?],
+                Some((1, false)),
+            ),
+            ("several", many(3)?, Some((3, true))),
+            ("the most", many(most)?, Some((most, true))),
+            ("too many", many(most + 1)?, None),
+            ("two plugins", vec![item(1, 1)?, item(2, 1)?], None),
+        ]
+        .into_iter()
+        .for_each(|(name, items, expected)| assert_eq!(asks(&items), expected, "{name}"));
+        Ok(())
+    }
 
     #[test]
     fn saved_messages_are_read_from_their_line_only() {
@@ -954,6 +1068,7 @@ mod tests {
                 space: SpaceName::try_new("dad")?,
                 prefix: RecordPrefix::default(),
                 staged: StagedDraft {
+                    kind: PluginKind::Imap,
                     title: "Invoice".into(),
                     body: "Paid".into(),
                     tags: Vec::new(),

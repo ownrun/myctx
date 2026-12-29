@@ -2,22 +2,12 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{
-    EmailImportStatus, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, ImportEmailStatus,
-    PluginKind, PluginName, PluginStatusFilter, PluginUuid, RecordUuid, SyncMode,
+    EmailImportStatus, ExternalKey, ImapFolder, ImportEmailStatus, PluginItem, PluginKind,
+    PluginName, PluginStatusFilter, PluginUuid, RecordUuid, SyncMode,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::IntoStaticStr;
-
-// Raw MCP thread-message reference. Validated after caller scope checks.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(inline)]
-pub struct ImportThreadMessageInput {
-    pub folder: String,
-    pub uid: u32,
-    pub uidvalidity: u32,
-}
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -33,25 +23,21 @@ pub struct SearchPluginItemsInput {
     pub since: Option<String>,
     /// Exclusive.
     pub before: Option<String>,
-    /// `next_before_uid`, with `plugin_id`.
-    pub before_uid: Option<ImapUid>,
     pub status: Option<PluginStatusFilter>,
+    /// `next_cursor`, with the same inputs.
+    pub cursor: Option<String>,
     /// 1..=30 (default 15).
     pub limit: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct EmailSearchThreadMember {
-    pub uid: ImapUid,
-    pub uidvalidity: ImapUidValidity,
-    pub folder: ImapFolder,
+    pub item: PluginItem,
     pub from: String,
     pub subject: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<Timestamp>,
     pub has_attachments: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub external_key: Option<ExternalKey>,
     pub import_status: EmailImportStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_document_id: Option<RecordUuid>,
@@ -65,8 +51,7 @@ pub struct PluginSearchHit {
     pub plugin_id: PluginUuid,
     pub plugin_name: PluginName,
     pub kind: PluginKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub external_key: Option<ExternalKey>,
+    pub item: PluginItem,
     pub import_status: EmailImportStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_document_id: Option<RecordUuid>,
@@ -75,12 +60,6 @@ pub struct PluginSearchHit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<Timestamp>,
     // IMAP fields
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub folder: Option<ImapFolder>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uidvalidity: Option<ImapUidValidity>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uid: Option<ImapUid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -102,8 +81,6 @@ pub struct PluginSearchHit {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub thread_messages: Vec<EmailSearchThreadMember>,
     // Paperless fields
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub paperless_document_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -127,8 +104,6 @@ pub struct SearchPluginStatus {
     pub kind: PluginKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<ImapFolder>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uidvalidity: Option<ImapUidValidity>,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -138,36 +113,20 @@ pub struct SearchPluginStatus {
 
 #[derive(Debug, Serialize)]
 pub struct SearchPluginItemsOutput {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub plugin_id: Option<PluginUuid>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub plugin_name: Option<PluginName>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub folder: Option<ImapFolder>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uidvalidity: Option<ImapUidValidity>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub total_matches: Option<usize>,
-    pub returned: usize,
-    /// There is more, maybe also when `status` leaves nothing of this page.
-    pub has_more: bool,
-    /// Only with the `plugin_id` of a mailbox.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_before_uid: Option<ImapUid>,
     pub plugins: Vec<SearchPluginStatus>,
-    pub documents: Vec<PluginSearchHit>,
+    /// Can be empty although there is a next page, because of `status`.
+    pub items: Vec<PluginSearchHit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetPluginItemInput {
-    pub plugin_id: String,
-    pub paperless_document_id: Option<u64>,
-    pub folder: Option<String>,
-    pub uid: Option<u32>,
-    pub uidvalidity: Option<u32>,
+    /// From a search.
+    pub item: String,
     /// 100..=40000 (default 8000).
-    pub max_body_chars: Option<u32>,
+    pub max_text_chars: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -185,10 +144,9 @@ pub struct GetPluginItemOutput {
     pub plugin_id: PluginUuid,
     pub plugin_name: PluginName,
     pub kind: PluginKind,
-    pub external_key: ExternalKey,
-    pub body: String,
-    pub body_total_chars: usize,
-    pub body_truncated: bool,
+    pub text: String,
+    pub text_total_chars: usize,
+    pub text_truncated: bool,
     pub import_status: EmailImportStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_document_id: Option<RecordUuid>,
@@ -197,10 +155,6 @@ pub struct GetPluginItemOutput {
     // IMAP fields
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<ImapFolder>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uid: Option<ImapUid>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uidvalidity: Option<ImapUidValidity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -214,8 +168,6 @@ pub struct GetPluginItemOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<EmailAttachmentSummary>>,
     // Paperless fields
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub paperless_document_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -233,25 +185,21 @@ pub struct GetPluginItemOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_uri: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub default_save_pdf: Option<bool>,
+    pub default_save_files: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportPluginItemsInput {
-    pub plugin_id: String,
-    pub paperless_document_id: Option<u64>,
-    pub folder: Option<String>,
-    pub uid: Option<u32>,
-    pub uidvalidity: Option<u32>,
-    /// IMAP thread as one document.
-    pub thread_messages: Option<Vec<ImportThreadMessageInput>>,
+    /// One, or the mails of one thread as one document (max 25).
+    pub items: Vec<String>,
     pub space: Option<String>,
     pub prefix: Option<String>,
     pub title: Option<String>,
     pub tags: Option<Vec<String>>,
-    pub save_attachments: Option<bool>,
-    /// Only these, by `index`. Not with `thread_messages`.
+    /// Attachments, or the PDF of Paperless.
+    pub save_files: Option<bool>,
+    /// Only these, by `index`, of one mail.
     pub attachment_indices: Option<Vec<usize>>,
     /// Document to link.
     pub link_to_id: Option<String>,
@@ -303,7 +251,7 @@ impl ManagePluginAction {
 #[serde(deny_unknown_fields)]
 pub struct ManagePluginInput {
     pub action: ManagePluginAction,
-    /// Optional for `setup_link`; required otherwise.
+    /// Not for `dismiss` and `undismiss`.
     pub plugin_id: Option<String>,
     pub kind: Option<PluginKind>,
     pub name: Option<String>,
@@ -314,8 +262,8 @@ pub struct ManagePluginInput {
     /// Default `manual` (Feed triage); set `auto` only if user asks.
     pub sync_mode: Option<SyncMode>,
     pub enabled: Option<bool>,
-    /// Feed item key.
-    pub external_key: Option<String>,
+    /// To dismiss or undismiss, of one plugin.
+    pub items: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -365,9 +313,8 @@ pub struct ManagePluginUpdateOutput {
 #[derive(Debug, Serialize)]
 pub struct ManagePluginTriageOutput {
     pub action: &'static str,
-    pub plugin_id: PluginUuid,
-    pub external_key: ExternalKey,
-    pub import_status: EmailImportStatus,
+    /// In the order of `items`.
+    pub import_statuses: Vec<EmailImportStatus>,
 }
 
 /// Parse a strict `YYYY-MM-DD` date filter for IMAP `SINCE` / `BEFORE`.

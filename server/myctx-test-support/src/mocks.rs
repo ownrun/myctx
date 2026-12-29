@@ -16,8 +16,8 @@ use myctx_plugin_imap::{
 };
 use myctx_plugin_paperless::{
     PaperlessCredentials, PaperlessDocumentDetail, PaperlessDocumentSummary,
-    PaperlessDownloadedPdf, PaperlessListResult, PaperlessPlugin, PaperlessPluginConfig,
-    PaperlessTestResult, PaperlessTransport,
+    PaperlessDownloadedPdf, PaperlessListResult, PaperlessPlace, PaperlessPlugin,
+    PaperlessPluginConfig, PaperlessTestResult, PaperlessTransport,
 };
 use myctx_plugins::Plugins;
 use myctx_types::{
@@ -303,14 +303,9 @@ impl ImapTransport for MockImapTransport {
                 .from
                 .as_deref()
                 .is_none_or(|f| from.to_ascii_lowercase().contains(&f.to_ascii_lowercase()));
-            let matches_subject = req.subject.as_deref().is_none_or(|s| {
-                subject
-                    .to_ascii_lowercase()
-                    .contains(&s.to_ascii_lowercase())
-            });
 
             let mut messages = Vec::new();
-            if matches_query && matches_from && matches_subject {
+            if matches_query && matches_from {
                 messages.push(ImapSearchHit {
                     uid: ImapUid::try_new(202).map_err(ValidationError::from)?,
                     from: from.to_string(),
@@ -435,7 +430,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         _cfg: &'a PaperlessPluginConfig,
         creds: &'a PaperlessCredentials,
         query: Option<&'a str>,
-        limit: usize,
+        place: PaperlessPlace,
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessListResult, PluginError>> {
         Box::pin(async move {
@@ -448,7 +443,7 @@ impl PaperlessTransport for MockPaperlessTransport {
                     || "lease".contains(&ql)
             });
             let mut documents = Vec::new();
-            if matches && limit > 0 {
+            if matches && place.size > 0 {
                 documents.push(PaperlessDocumentSummary {
                     doc_id: mock_paperless_doc_id()?,
                     title: title.to_string(),
@@ -460,9 +455,7 @@ impl PaperlessTransport for MockPaperlessTransport {
                     original_file_name: Some("lease-2026.pdf".to_string()),
                 });
             }
-            let total_count = documents.len() as u64;
             Ok(PaperlessListResult {
-                total_count,
                 has_more: false,
                 documents,
             })

@@ -1,10 +1,8 @@
 use myctx_console_api::endpoint::EmptyJson;
 use myctx_console_api::plugins::{
-    DraftEnvelope, EmailFeedPayload, EmailFeedResponse, EmailImportPayload, EmailPreviewPayload,
-    EmailThreadImportPayload, EmailTriagePayload, EmailTriageResponse, GetEmailOutcomeView,
-    ImportEmailOutcomeView, PaperlessImportPayload, PaperlessPreviewOutcomeView,
-    PaperlessPreviewPayload, PaperlessTriagePayload, PaperlessTriageResponse, PluginEnvelope,
-    PluginPayload, PluginTestResponse, PluginToggleResponse, SyncResponse,
+    DraftEnvelope, EmailFeedResponse, ImportEmailOutcomeView, ItemImportPayload,
+    ItemPreviewPayload, ItemPreviewView, ItemSearchPayload, ItemsPayload, ItemsStatusResponse,
+    PluginEnvelope, PluginPayload, PluginTestResponse, PluginToggleResponse, SyncResponse,
 };
 use myctx_console_api::{DeletedResponse, endpoints};
 use myctx_types::PluginUuid;
@@ -68,107 +66,39 @@ impl ConsoleApi {
         )
     }
 
-    pub fn plugins_feed(&self, req: &EmailFeedPayload) -> ApiCall<EmailFeedResponse> {
+    pub fn search_plugin_items(&self, req: &ItemSearchPayload) -> ApiCall<EmailFeedResponse> {
         self.call(
-            ApiRequest::send(endpoints::BROWSE_EMAILS, (), req)
+            ApiRequest::send(endpoints::SEARCH_PLUGIN_ITEMS, (), req)
                 .route_group(RouteGroup::Slow)
                 .effect(Effect::Read),
         )
     }
 
-    pub fn preview_plugin_email(
-        &self,
-        plugin_id: PluginUuid,
-        req: &EmailPreviewPayload,
-    ) -> ApiCall<GetEmailOutcomeView> {
+    pub fn preview_plugin_item(&self, req: &ItemPreviewPayload) -> ApiCall<ItemPreviewView> {
         self.call(
-            ApiRequest::send(endpoints::PREVIEW_EMAIL, plugin_id, req)
+            ApiRequest::send(endpoints::PREVIEW_PLUGIN_ITEM, (), req)
                 .route_group(RouteGroup::Slow)
                 .effect(Effect::Read),
         )
     }
 
-    pub fn import_plugin_email(
-        &self,
-        plugin_id: PluginUuid,
-        req: &EmailImportPayload,
-    ) -> ApiCall<ImportEmailOutcomeView> {
+    pub fn import_plugin_items(&self, req: &ItemImportPayload) -> ApiCall<ImportEmailOutcomeView> {
         self.call(
-            ApiRequest::send(endpoints::IMPORT_EMAIL, plugin_id, req).route_group(RouteGroup::Slow),
+            ApiRequest::send(endpoints::IMPORT_PLUGIN_ITEMS, (), req).route_group(RouteGroup::Slow),
         )
     }
 
-    pub fn import_plugin_email_thread(
-        &self,
-        plugin_id: PluginUuid,
-        req: &EmailThreadImportPayload,
-    ) -> ApiCall<ImportEmailOutcomeView> {
+    pub fn dismiss_plugin_items(&self, req: &ItemsPayload) -> ApiCall<ItemsStatusResponse> {
         self.call(
-            ApiRequest::send(endpoints::IMPORT_EMAIL_THREAD, plugin_id, req)
+            ApiRequest::send(endpoints::DISMISS_PLUGIN_ITEMS, (), req)
                 .route_group(RouteGroup::Slow),
         )
     }
 
-    pub fn dismiss_plugin_email(
-        &self,
-        plugin_id: PluginUuid,
-        req: &EmailTriagePayload,
-    ) -> ApiCall<EmailTriageResponse> {
-        self.call(ApiRequest::send(endpoints::DISMISS_EMAIL, plugin_id, req))
-    }
-
-    pub fn undismiss_plugin_email(
-        &self,
-        plugin_id: PluginUuid,
-        req: &EmailTriagePayload,
-    ) -> ApiCall<EmailTriageResponse> {
-        self.call(ApiRequest::send(endpoints::UNDISMISS_EMAIL, plugin_id, req))
-    }
-
-    pub fn preview_paperless(
-        &self,
-        plugin_id: PluginUuid,
-        req: &PaperlessPreviewPayload,
-    ) -> ApiCall<PaperlessPreviewOutcomeView> {
+    pub fn undismiss_plugin_items(&self, req: &ItemsPayload) -> ApiCall<ItemsStatusResponse> {
         self.call(
-            ApiRequest::send(endpoints::PREVIEW_PAPERLESS, plugin_id, req)
-                .route_group(RouteGroup::Slow)
-                .effect(Effect::Read),
-        )
-    }
-
-    pub fn import_paperless(
-        &self,
-        plugin_id: PluginUuid,
-        req: &PaperlessImportPayload,
-    ) -> ApiCall<ImportEmailOutcomeView> {
-        self.call(
-            ApiRequest::send(endpoints::IMPORT_PAPERLESS, plugin_id, req)
+            ApiRequest::send(endpoints::UNDISMISS_PLUGIN_ITEMS, (), req)
                 .route_group(RouteGroup::Slow),
         )
-    }
-
-    pub fn dismiss_paperless(
-        &self,
-        plugin_id: PluginUuid,
-        req: &PaperlessTriagePayload,
-    ) -> ApiCall<PaperlessTriageResponse> {
-        self.call(ApiRequest::send(
-            endpoints::DISMISS_PAPERLESS,
-            plugin_id,
-            req,
-        ))
-    }
-
-    pub fn undismiss_paperless(
-        &self,
-        plugin_id: PluginUuid,
-        req: &PaperlessTriagePayload,
-    ) -> ApiCall<PaperlessTriageResponse> {
-        self.call(ApiRequest::send(
-            endpoints::UNDISMISS_PAPERLESS,
-            plugin_id,
-            req,
-        ))
     }
 }

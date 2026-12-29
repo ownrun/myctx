@@ -2,48 +2,63 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use jiff::Timestamp;
 use jiff::civil::Date;
-use jiff::tz::TimeZone;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_db::{RowEntityUuid as _, RowValidated as _, from_sqlx};
-use myctx_plugin_api::{Conversation, ItemRef, ListedItem, Page, Query};
+use myctx_plugin_api::{Conversation, ListedItem, Page, Query};
 use myctx_types::{
-    AuthScope, ExternalKey, ImapFolder, PluginKind, PluginUuid, RecordUuid, SpaceName, SyncPart,
-    UserId,
+    AuthScope, ExternalKey, ImapFolder, PluginItem, PluginKind, PluginUuid, RecordUuid, SpaceName,
+    SyncPart, UserId,
 };
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 use sqlx::Row;
 
 use super::PluginSyncEngine;
-use super::cache::{CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, FeedItem};
+use super::cache::{CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, FeedItem, Place};
 use super::import::{parse_thread_message_keys_from_header, require_original_in_tx};
-use super::old_items::ItemFields;
+use super::item::{from_text, name_item, open_item, to_text};
 use super::types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedPluginStatus, EmailFeedRequest,
-    EmailImportStatus, EmailThreadMember, PreviewOutcome, SearchOutcome,
+    EmailImportStatus, EmailThreadMember, PreviewOutcome,
 };
 use crate::error::service_error;
-use crate::store::{PluginRecord, get_user_plugin, list_dismissed_keys, list_user_plugins};
+use crate::store::{
+    KnownKeys, PluginRecord, get_user_plugin, list_known_keys, list_user_plugins,
+    refuse_deleted_in_tx,
+};
 
 const MAX_FEED_CONCURRENT_PLUGINS: usize = 4;
 const DEFAULT_FEED_LIMIT: usize = 30;
 const MAX_FEED_LIMIT: usize = 100;
 const MAX_FEED_PER_PLUGIN_LIMIT: usize = 50;
+/// A person has at most 100 plugins, and the place in each is shorter than 150 characters.
+const MAX_CURSOR_CHARS: usize = 16 * 1024;
 
 struct FeedFilterParams {
     limit: usize,
     folder: Option<ImapFolder>,
     query: Option<String>,
     from: Option<String>,
-    subject: Option<String>,
     since: Option<Date>,
     before: Option<Date>,
-    unseen_only: bool,
     refresh: bool,
+    cursor: Option<FeedCursor>,
+    /// Stands for everything that must stay the same on the next page.
+    inputs: u64,
+}
+
+/// Where a page ended. It comes back from outside, so its places can be anything.
+#[derive(Serialize, Deserialize)]
+struct FeedCursor {
+    inputs: u64,
+    places: Vec<Place>,
 }
 
 impl FeedFilterParams {
     fn from_request(req: &EmailFeedRequest) -> Result<Self, ServiceError> {
+        let invalid = |text: &str| ServiceError::tool(ErrorCode::InvalidInput, text);
         let limit = if req.limit == 0 {
             DEFAULT_FEED_LIMIT
         } else {
@@ -52,48 +67,97 @@ impl FeedFilterParams {
         let folder = req.folder.clone();
         let query = trim_non_empty(req.query.as_deref());
         let from = trim_non_empty(req.from.as_deref());
-        let subject = trim_non_empty(req.subject.as_deref());
         if let (Some(s), Some(b)) = (req.since, req.before)
             && s >= b
         {
-            return Err(ServiceError::tool(
-                ErrorCode::InvalidInput,
-                "`since` must be earlier than `before`.",
-            ));
+            return Err(invalid("`since` must be earlier than `before`."));
         }
+        let inputs = serde_json::to_vec(&(
+            req.plugin_id,
+            req.kind,
+            &folder,
+            &query,
+            &from,
+            req.since,
+            req.before,
+            req.status.map(EmailImportStatus::as_str),
+            limit,
+        ))
+        .map_err(|err| ServiceError::Internal(err.into()))?;
+        let inputs = Sha256::digest(inputs)
+            .iter()
+            .take(8)
+            .fold(0, |sum, byte| (sum << 8) | u64::from(*byte));
+        let cursor = req
+            .cursor
+            .as_deref()
+            .map(|text| {
+                (text.len() <= MAX_CURSOR_CHARS)
+                    .then(|| from_text(text))
+                    .flatten()
+                    .filter(|cursor: &FeedCursor| cursor.inputs == inputs)
+                    .ok_or_else(|| {
+                        invalid("`cursor` works only with the same inputs as the page before.")
+                    })
+            })
+            .transpose()?;
         Ok(Self {
             limit,
             folder,
             query,
             from,
-            subject,
             since: req.since,
             before: req.before,
-            unseen_only: req.unseen_only,
             refresh: req.refresh,
+            cursor,
+            inputs,
         })
+    }
+
+    /// Which plugins a page shows, where it starts in each, and which ones wait for a later page.
+    fn places(
+        &self,
+        plugins: Vec<PluginRecord>,
+    ) -> (Vec<(PluginRecord, Option<Value>)>, Vec<Place>) {
+        let mut places: Vec<(PluginRecord, Option<Value>)> = match &self.cursor {
+            None => plugins.into_iter().map(|plugin| (plugin, None)).collect(),
+            Some(cursor) => {
+                let mut plugins: HashMap<PluginUuid, PluginRecord> = plugins
+                    .into_iter()
+                    .map(|plugin| (plugin.id, plugin))
+                    .collect();
+                cursor
+                    .places
+                    .iter()
+                    .filter_map(|(id, place)| Some((plugins.remove(id)?, place.clone())))
+                    .collect()
+            }
+        };
+        let waiting = places.split_off(places.len().min(self.limit));
+        let waiting = waiting
+            .into_iter()
+            .map(|(plugin, place)| (plugin.id, place));
+        (places, waiting.collect())
     }
 
     fn cache_key(
         &self,
         owner_user_id: UserId,
-        plugin_id: Option<PluginUuid>,
-        kind: Option<PluginKind>,
+        req: &EmailFeedRequest,
         plugins: &[PluginRecord],
     ) -> FeedCacheKey {
         let revisions = plugins.iter().map(|src| (src.id, src.updated_at)).collect();
         FeedCacheKey {
             revisions,
             owner_user_id,
-            plugin_id,
-            kind,
+            plugin_id: req.plugin_id,
+            kind: req.kind,
             folder: self.folder.clone(),
             query: self.query.clone(),
             from: self.from.clone(),
-            subject: self.subject.clone(),
             since: self.since,
             before: self.before,
-            unseen_only: self.unseen_only,
+            cursor: req.cursor.clone(),
             limit: self.limit,
         }
     }
@@ -107,6 +171,15 @@ enum FeedPluginSelection {
 /// The list of the messages of a conversation is near the start of its text. A list has many rows, so it reads no more.
 const START_CHARS: i32 = 4096;
 
+/// What our database says about import keys.
+#[derive(Default)]
+pub struct Statuses {
+    pub existing: HashMap<String, ExistingDocumentInfo>,
+    pub dismissed: HashSet<String>,
+    /// Of items that an assistant must not see, because their records are in the trash.
+    pub deleted: HashSet<String>,
+}
+
 /// Batch-lookup caller-visible `context.records` (1 transaction) and per-user
 /// `ingest.email_triage` (1 indexed query) for status annotation. `conversation_keys` are the ones of `unique_keys`
 /// that stand for a conversation. Their records list the messages that they have.
@@ -115,12 +188,12 @@ pub async fn resolve_email_statuses(
     auth: &AuthUser,
     unique_keys: &[String],
     conversation_keys: &[String],
-) -> Result<(HashMap<String, ExistingDocumentInfo>, HashSet<String>), ServiceError> {
+) -> Result<Statuses, ServiceError> {
     if unique_keys.is_empty() {
-        return Ok((HashMap::new(), HashSet::new()));
+        return Ok(Statuses::default());
     }
 
-    let existing_map = if auth.caller.scopes().has(AuthScope::ContextRead) {
+    let mut existing = if auth.caller.scopes().has(AuthScope::ContextRead) {
         let keys_for_tx = unique_keys.to_vec();
         let conversation_keys = conversation_keys.to_vec();
         let keys = engine.pools.keys().clone();
@@ -176,36 +249,25 @@ pub async fn resolve_email_statuses(
         HashMap::new()
     };
 
-    let dismissed_set = list_dismissed_keys(&engine.pools, &auth.caller, unique_keys).await?;
-
-    Ok((existing_map, dismissed_set))
+    let KnownKeys {
+        mut dismissed,
+        mut deleted,
+    } = list_known_keys(&engine.pools, &auth.caller, unique_keys).await?;
+    if auth.caller.scopes().is_console_full() {
+        // Only an assistant must not see them at all.
+        dismissed.extend(std::mem::take(&mut deleted));
+    }
+    // The document of a deleted scan can still be in use.
+    existing.retain(|key, _| !deleted.contains(key));
+    Ok(Statuses {
+        existing,
+        dismissed,
+        deleted,
+    })
 }
 
 impl PluginSyncEngine {
-    /// Resolve the effective `EmailImportStatus` for a single `external_key` following strict
-    /// precedence: `Imported > Archived > Dismissed > New`.
-    pub async fn resolve_single_email_status(
-        &self,
-        auth: &AuthUser,
-        external_key: &str,
-    ) -> Result<EmailImportStatus, ServiceError> {
-        let keys = [external_key.to_string()];
-        let (existing_map, dismissed_set) = resolve_email_statuses(self, auth, &keys, &[]).await?;
-        let (status, _, _) =
-            classify_email_status(Some(external_key), &existing_map, &dismissed_set);
-        Ok(status)
-    }
-
-    /// Live feed of all plugins (`POST /api/plugins/feed`).
-    pub async fn fetch_plugins_feed(
-        &self,
-        auth: &AuthUser,
-        req: &EmailFeedRequest,
-    ) -> Result<EmailFeedOutcome, ServiceError> {
-        self.fetch_email_feed(auth, req).await
-    }
-
-    /// Unified multi-plugin live feed (`POST /api/plugins/feed`) across all kinds of plugins.
+    /// One page of the items of all plugins, or of some.
     ///
     /// - Caches **raw headers/summaries only** in a bounded, tenant-isolated 45s TTL cache
     ///   (skipped on partial plugin failure; bypassed when `req.refresh == true`).
@@ -213,7 +275,7 @@ impl PluginSyncEngine {
     ///   on every call (cache hit or miss) so imports, archives, and dismiss/undismiss
     ///   are reflected with zero staleness.
     /// - Performs ZERO database writes.
-    pub async fn fetch_email_feed(
+    pub async fn fetch_plugins_feed(
         &self,
         auth: &AuthUser,
         req: &EmailFeedRequest,
@@ -224,12 +286,7 @@ impl PluginSyncEngine {
             FeedPluginSelection::Plugins(plugins) => plugins,
         };
 
-        let cache_key = filters.cache_key(
-            auth.caller.user_id(),
-            req.plugin_id,
-            req.kind,
-            &selected_plugins,
-        );
+        let cache_key = filters.cache_key(auth.caller.user_id(), req, &selected_plugins);
         let cached_payload = if !filters.refresh {
             let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
             cache.get(&cache_key, Instant::now())
@@ -240,9 +297,8 @@ impl PluginSyncEngine {
         let (payload, was_cached) = if let Some(hit_payload) = cached_payload {
             (hit_payload, true)
         } else {
-            let apply_fair_quota = req.plugin_id.is_none() && selected_plugins.len() >= 2;
             let (fresh_payload, all_plugins_ok) = self
-                .fetch_uncached_feed_payload(auth, selected_plugins, &filters, apply_fair_quota)
+                .fetch_uncached_feed_payload(auth, selected_plugins, &filters)
                 .await;
             // Never cache responses where any plugin failed so transient blips recover on retry.
             if all_plugins_ok {
@@ -255,24 +311,37 @@ impl PluginSyncEngine {
         // ALWAYS annotate fresh status from Postgres (1 transaction + 1 `ingest.email_triage`)
         let (unique_keys, conversation_keys) =
             lookup_keys(payload.hits.iter().map(|hit| &hit.item));
-        let (existing_map, dismissed_set) =
-            resolve_email_statuses(self, auth, &unique_keys, &conversation_keys).await?;
-        let (plugins, counts, messages) =
-            annotate_feed_payload(payload.plugins, payload.hits, &existing_map, &dismissed_set);
-
-        let (next_before, has_more) = compute_feed_pagination(
-            messages.iter().map(|m| m.date),
-            filters.before,
-            payload.truncated_by_limit || payload.any_plugin_has_more,
-        );
+        let statuses = resolve_email_statuses(self, auth, &unique_keys, &conversation_keys).await?;
+        let mut hits = payload.hits;
+        // One deleted mail hides its whole conversation.
+        hits.retain(|hit| {
+            lookup_keys([&hit.item])
+                .0
+                .iter()
+                .all(|key| !statuses.deleted.contains(key))
+        });
+        let (plugins, counts, mut messages) = annotate_feed_payload(
+            payload.plugins,
+            hits,
+            &statuses.existing,
+            &statuses.dismissed,
+        )?;
+        messages.retain(|hit| req.status.is_none_or(|status| hit.import_status == status));
+        let next_cursor = if payload.next.is_empty() {
+            None
+        } else {
+            Some(to_text(&FeedCursor {
+                inputs: filters.inputs,
+                places: payload.next,
+            })?)
+        };
 
         Ok(EmailFeedOutcome {
             cached: was_cached,
             plugins,
             counts,
             messages,
-            next_before,
-            has_more,
+            next_cursor,
         })
     }
 
@@ -282,12 +351,27 @@ impl PluginSyncEngine {
         req: &EmailFeedRequest,
         filters: &FeedFilterParams,
     ) -> Result<FeedPluginSelection, ServiceError> {
+        let mail_only = filters.folder.is_some()
+            || filters.from.is_some()
+            || filters.since.is_some()
+            || filters.before.is_some();
+        let check_kind = |kind| {
+            if mail_only && kind != PluginKind::Imap {
+                return Err(ServiceError::tool(
+                    ErrorCode::InvalidInput,
+                    "`folder`, `from`, `since`, and `before` are only valid for mailboxes.",
+                ));
+            }
+            Ok(())
+        };
+        req.kind.map_or(Ok(()), check_kind)?;
         // Verify ownership BEFORE checking cache when `plugin_id` is provided (uniform 404).
         let selected_plugins: Vec<PluginRecord> = if let Some(plugin_id) = req.plugin_id {
             let Some(src) = get_user_plugin(&self.connections, &auth.caller, plugin_id).await?
             else {
                 return Err(ServiceError::tool(ErrorCode::NotFound, "Plugin not found."));
             };
+            check_kind(src.kind)?;
             if req.kind.is_some_and(|k| k != src.kind) {
                 Vec::new()
             } else if !src.enabled {
@@ -309,6 +393,7 @@ impl PluginSyncEngine {
                 .await?
                 .into_iter()
                 .filter(|s| s.enabled && req.kind.is_none_or(|k| s.kind == k))
+                .filter(|s| !mail_only || s.kind == PluginKind::Imap)
                 .collect()
         };
 
@@ -325,75 +410,72 @@ impl PluginSyncEngine {
         auth: &AuthUser,
         selected_plugins: Vec<PluginRecord>,
         filters: &FeedFilterParams,
-        apply_fair_quota: bool,
     ) -> (CachedFeedPayload, bool) {
         use futures_util::StreamExt as _;
 
-        let plugin_count = selected_plugins.len();
-        let per_plugin_limit = if apply_fair_quota {
-            filters
-                .limit
-                .div_ceil(plugin_count)
-                .clamp(10, MAX_FEED_PER_PLUGIN_LIMIT)
-        } else {
-            filters.limit.min(MAX_FEED_PER_PLUGIN_LIMIT)
-        };
-
-        let per_plugin_results: Vec<(EmailFeedPluginStatus, Vec<FeedItem>, bool)> =
-            futures_util::stream::iter(selected_plugins)
-                .map(|src| async move {
-                    self.fetch_plugin_feed_items(auth, src, filters, per_plugin_limit)
-                        .await
-                })
-                .buffered(MAX_FEED_CONCURRENT_PLUGINS)
-                .collect()
-                .await;
+        let (places, mut next) = filters.places(selected_plugins);
+        // Every item that a plugin lists is on the page, or the next page would miss it. So each gets a part of the
+        // page, and a quiet mailbox is not hidden behind a busy one.
+        let per_plugin_limit =
+            (filters.limit / places.len().max(1)).clamp(1, MAX_FEED_PER_PLUGIN_LIMIT);
+        let per_plugin_results: Vec<(Place, _)> = futures_util::stream::iter(places)
+            .map(|(src, after)| async move {
+                let asked = (src.id, after.clone());
+                let found = self
+                    .fetch_plugin_feed_items(auth, src, after, filters, per_plugin_limit)
+                    .await;
+                (asked, found)
+            })
+            .buffered(MAX_FEED_CONCURRENT_PLUGINS)
+            .collect()
+            .await;
 
         let mut plugins = Vec::with_capacity(per_plugin_results.len());
-        let mut per_plugin_hits = Vec::with_capacity(per_plugin_results.len());
-        let mut any_plugin_has_more = false;
-        let mut all_plugins_ok = true;
-
+        let mut hits = Vec::new();
+        let mut failed = Vec::new();
         per_plugin_results
             .into_iter()
-            .for_each(|(status, src_hits, src_more)| {
-                all_plugins_ok &= status.ok;
-                any_plugin_has_more |= src_more;
+            .for_each(|(asked, (status, items, place))| {
+                next.extend(place.map(|place| (status.plugin_id, Some(place))));
+                if !status.ok {
+                    failed.push(asked);
+                }
                 plugins.push(status);
-                per_plugin_hits.push(src_hits);
+                hits.extend(items);
             });
-
-        let (hits, truncated_by_limit) =
-            merge_feed_hits_with_fair_quota(per_plugin_hits, filters.limit, apply_fair_quota);
-
+        let all_plugins_ok = failed.is_empty();
+        // Try the failed ones again with the next page. Without another page, or if nothing worked, that would never end.
+        if !next.is_empty() && failed.len() < plugins.len() {
+            next.extend(failed);
+        }
+        hits.sort_by(cmp_feed_items);
         (
             CachedFeedPayload {
                 plugins,
                 hits,
-                any_plugin_has_more,
-                truncated_by_limit,
+                next,
             },
             all_plugins_ok,
         )
     }
 
+    /// The last value is where the next page starts, if there is one.
     async fn fetch_plugin_feed_items(
         &self,
         auth: &AuthUser,
         src: PluginRecord,
+        after: Option<Value>,
         filters: &FeedFilterParams,
         per_plugin_limit: usize,
-    ) -> (EmailFeedPluginStatus, Vec<FeedItem>, bool) {
+    ) -> (EmailFeedPluginStatus, Vec<FeedItem>, Option<Value>) {
         let folder = listed_folder(filters.folder.as_ref(), &src.settings.parts);
         let query = Query {
             folder: folder.clone(),
             text: filters.query.clone(),
             from: filters.from.clone(),
-            subject: filters.subject.clone(),
             since: filters.since,
             before: filters.before,
-            before_uid: None,
-            unseen_only: filters.unseen_only,
+            after,
             limit: per_plugin_limit,
         };
         match self.list_items(&src, &query).await {
@@ -403,7 +485,6 @@ impl PluginSyncEngine {
                     src.name.clone(),
                     src.kind,
                     page.folder,
-                    page.uidvalidity,
                     page.items.len(),
                 );
                 let items = page
@@ -416,7 +497,7 @@ impl PluginSyncEngine {
                         item,
                     })
                     .collect();
-                (status, items, page.has_more)
+                (status, items, page.next)
             }
             Err(ListFailure { error, short }) => {
                 tracing::warn!(
@@ -427,7 +508,7 @@ impl PluginSyncEngine {
                     "feed plugin fetch failed"
                 );
                 let status = EmailFeedPluginStatus::err(src.id, src.name, src.kind, folder, short);
-                (status, Vec::new(), false)
+                (status, Vec::new(), None)
             }
         }
     }
@@ -456,52 +537,6 @@ impl PluginSyncEngine {
             })
     }
 
-    /// Look for items in one plugin, and say of each whether it is saved.
-    pub async fn search_plugin(
-        &self,
-        auth: &AuthUser,
-        plugin_id: PluginUuid,
-        kind: PluginKind,
-        query: Query,
-    ) -> Result<SearchOutcome, ServiceError> {
-        let (plugin, system, login) = self.open_plugin(auth, plugin_id, kind).await?;
-        let query = Query {
-            folder: listed_folder(query.folder.as_ref(), &plugin.settings.parts),
-            ..query
-        };
-        let page = system
-            .list(&self.connection(&plugin, &login), &query)
-            .await
-            .map_err(service_error)?;
-
-        let (unique_keys, conversation_keys) = lookup_keys(&page.items);
-        let (existing_map, dismissed_set) =
-            resolve_email_statuses(self, auth, &unique_keys, &conversation_keys).await?;
-        let messages = page
-            .items
-            .into_iter()
-            .map(|item| {
-                let item = FeedItem {
-                    plugin_id: plugin.id,
-                    plugin_name: plugin.name.clone(),
-                    kind,
-                    item,
-                };
-                annotate_item(item, &existing_map, &dismissed_set)
-            })
-            .collect();
-
-        Ok(SearchOutcome {
-            plugin_id: plugin.id,
-            plugin_name: plugin.name,
-            folder: page.folder,
-            uidvalidity: page.uidvalidity,
-            total_matches: page.total,
-            messages,
-            next_before_uid: page.next_before_uid,
-        })
-    }
-
     /// Ask for an approval before an assistant sees the original of a sensitive record.
     pub(super) async fn require_original(
         &self,
@@ -513,9 +548,15 @@ impl PluginSyncEngine {
         let saved_keys = self
             .keys_to_ask_for(auth, saved_keys, conversations_of)
             .await?;
+        let is_assistant = !auth.caller.scopes().is_console_full();
         self.pools
             .with_write_tx(&auth.caller, move |tx| {
-                Box::pin(async move { require_original_in_tx(tx, &saved_keys, files, None).await })
+                Box::pin(async move {
+                    if is_assistant {
+                        refuse_deleted_in_tx(tx, &saved_keys).await?;
+                    }
+                    require_original_in_tx(tx, &saved_keys, files, None).await
+                })
             })
             .await
     }
@@ -524,14 +565,13 @@ impl PluginSyncEngine {
     pub async fn preview_item(
         &self,
         auth: &AuthUser,
-        plugin_id: PluginUuid,
-        kind: PluginKind,
-        item: &ItemRef,
+        item: &PluginItem,
         max_chars: usize,
     ) -> Result<PreviewOutcome, ServiceError> {
-        let (plugin, system, login) = self.open_plugin(auth, plugin_id, kind).await?;
+        let (plugin_id, item) = open_item(item)?;
+        let (plugin, system, login) = self.open_plugin(auth, plugin_id).await?;
         let mut preview = system
-            .preview(&self.connection(&plugin, &login), item)
+            .preview(&self.connection(&plugin, &login), &item)
             .await
             .map_err(service_error)?;
 
@@ -540,9 +580,9 @@ impl PluginSyncEngine {
         self.require_original(auth, saved_keys, conversations_of, preview.text_of_file)
             .await?;
         let keys = [preview.key.as_str().to_owned()];
-        let (existing_map, dismissed_set) = resolve_email_statuses(self, auth, &keys, &[]).await?;
+        let statuses = resolve_email_statuses(self, auth, &keys, &[]).await?;
         let (import_status, existing_document_id, existing_space) =
-            classify_email_status(Some(&keys[0]), &existing_map, &dismissed_set);
+            classify_email_status(Some(&keys[0]), &statuses.existing, &statuses.dismissed);
 
         let (text, total_chars, truncated) =
             truncate_preview_body(&preview.text, max_chars.clamp(100, 50_000));
@@ -550,6 +590,7 @@ impl PluginSyncEngine {
         Ok(PreviewOutcome {
             plugin_id: plugin.id,
             plugin_name: plugin.name,
+            kind: plugin.kind,
             preview,
             total_chars,
             truncated,
@@ -648,14 +689,15 @@ struct AnnotatedThread {
 /// - else `Dismissed` if all members are `Dismissed`,
 /// - else `Archived`.
 fn annotate_thread_members(
+    plugin_id: PluginUuid,
     conversation: &Conversation,
     existing_map: &HashMap<String, ExistingDocumentInfo>,
     dismissed_set: &HashSet<String>,
-) -> AnnotatedThread {
+) -> Result<AnnotatedThread, ServiceError> {
     let thread_info = existing_map.get(&conversation.key);
     let mut annotated_members = Vec::with_capacity(conversation.members.len());
 
-    conversation.members.iter().for_each(|m| {
+    conversation.members.iter().try_for_each(|m| {
         let (mut m_status, mut m_document_id, mut m_space) = classify_email_status(
             m.key.as_ref().map(ExternalKey::as_str),
             existing_map,
@@ -684,11 +726,8 @@ fn annotate_thread_members(
             }
         }
 
-        let place = ItemFields::of(&m.item);
         annotated_members.push(EmailThreadMember {
-            uid: place.uid,
-            uidvalidity: place.uidvalidity,
-            folder: place.folder,
+            item: name_item(plugin_id, &m.item)?,
             from: m.from.clone(),
             subject: m.title.clone(),
             date: m.date,
@@ -699,7 +738,8 @@ fn annotate_thread_members(
             existing_space: m_space,
             matched: m.matched,
         });
-    });
+        Ok::<_, ServiceError>(())
+    })?;
 
     let any_new = annotated_members
         .iter()
@@ -742,12 +782,12 @@ fn annotate_thread_members(
         (EmailImportStatus::Archived, id, space)
     };
 
-    AnnotatedThread {
+    Ok(AnnotatedThread {
         import_status,
         existing_document_id,
         existing_space,
         members: annotated_members,
-    }
+    })
 }
 
 /// Newest first, and items without a date last.
@@ -758,86 +798,22 @@ fn cmp_feed_items(a: &FeedItem, b: &FeedItem) -> Ordering {
         .then_with(|| a.plugin_id.cmp(&b.plugin_id))
 }
 
-/// Apply fair per-mailbox quota when merging hits from multiple plugins (`plugin_id` omitted and `N >= 2`):
-/// - When `total_hits <= limit` (or single-plugin mode), sorts all hits by `(date DESC NULLS LAST, uid DESC)` and truncates to `limit`.
-/// - Otherwise guarantees each plugin with hits up to `floor = (limit / N).max(3)` of its newest hits
-///   (distributed round-robin newest-first so `limit` is never exceeded even when `floor * N > limit`),
-///   fills remaining slots by overall `(date DESC NULLS LAST, uid DESC)`, and sorts the selected `<= limit`
-///   hits cleanly by `(date DESC NULLS LAST, uid DESC)`.
-pub fn merge_feed_hits_with_fair_quota(
-    per_plugin_hits: Vec<Vec<FeedItem>>,
-    limit: usize,
-    apply_fair_quota: bool,
-) -> (Vec<FeedItem>, bool) {
-    let total_hits: usize = per_plugin_hits.iter().map(Vec::len).sum();
-    if !apply_fair_quota || total_hits <= limit {
-        let mut all = Vec::with_capacity(total_hits);
-        per_plugin_hits.into_iter().for_each(|src_hits| {
-            all.extend(src_hits);
-        });
-        all.sort_by(cmp_feed_items);
-        let truncated = all.len() > limit;
-        if truncated {
-            all.truncate(limit);
-        }
-        return (all, truncated);
-    }
-
-    let plugin_count = per_plugin_hits.len().max(1);
-    let floor = (limit / plugin_count).max(3);
-
-    let mut queues: Vec<std::collections::VecDeque<FeedItem>> = per_plugin_hits
-        .into_iter()
-        .filter(|v| !v.is_empty())
-        .map(|mut v| {
-            v.sort_by(cmp_feed_items);
-            std::collections::VecDeque::from(v)
-        })
-        .collect();
-
-    queues.sort_by(|a, b| cmp_feed_items(&a[0], &b[0]));
-
-    let mut selected = Vec::with_capacity(limit);
-
-    // Phase 1: fair per-plugin floor (up to `floor` newest hits per plugin).
-    (0..floor).for_each(|_| {
-        let room = limit - selected.len();
-        selected.extend(
-            queues
-                .iter_mut()
-                .filter_map(|queue| queue.pop_front())
-                .take(room),
-        );
-    });
-
-    // Phase 2: fill remaining slots by overall `(date DESC NULLS LAST, uid DESC)`.
-    if selected.len() < limit {
-        let mut remainder: Vec<FeedItem> = queues.into_iter().flatten().collect();
-        remainder.sort_by(cmp_feed_items);
-        let needed = limit - selected.len();
-        selected.extend(remainder.into_iter().take(needed));
-    }
-
-    // Phase 3: sort final selected hits by `(date DESC NULLS LAST, uid DESC)`.
-    selected.sort_by(cmp_feed_items);
-    (selected, true)
-}
-
 /// Say of one row whether it is saved, in the fields that the web API and the tools have.
 fn annotate_item(
     row: FeedItem,
     existing_map: &HashMap<String, ExistingDocumentInfo>,
     dismissed_set: &HashSet<String>,
-) -> EmailFeedHit {
+) -> Result<EmailFeedHit, ServiceError> {
     let FeedItem {
         plugin_id,
         plugin_name,
         kind,
         item,
     } = row;
-    let place = ItemFields::of(&item.item);
     let annotated = match &item.conversation {
-        Some(conversation) => annotate_thread_members(conversation, existing_map, dismissed_set),
+        Some(conversation) => {
+            annotate_thread_members(plugin_id, conversation, existing_map, dismissed_set)?
+        }
         None => {
             let (import_status, existing_document_id, existing_space) = classify_email_status(
                 item.key.as_ref().map(ExternalKey::as_str),
@@ -860,9 +836,7 @@ fn annotate_item(
         plugin_id,
         plugin_name,
         kind,
-        folder: place.folder,
-        uidvalidity: place.uidvalidity,
-        uid: place.uid,
+        item: name_item(plugin_id, &item.item)?,
         from: item.from,
         to: item.to,
         subject: item.title,
@@ -875,7 +849,6 @@ fn annotate_item(
         import_status: annotated.import_status,
         existing_document_id: annotated.existing_document_id,
         existing_space: annotated.existing_space,
-        doc_id: place.doc_id,
         correspondent: None,
         document_type: None,
         paperless_tags: None,
@@ -895,7 +868,7 @@ fn annotate_item(
         hit.external_uri = Some(document.external_uri);
         hit.archive_serial_number = document.archive_serial_number;
     }
-    hit
+    Ok(hit)
 }
 
 /// Annotate merged raw feed hits against live Postgres status maps and compute per-plugin
@@ -905,18 +878,21 @@ pub fn annotate_feed_payload(
     hits: Vec<FeedItem>,
     existing_map: &HashMap<String, ExistingDocumentInfo>,
     dismissed_set: &HashSet<String>,
-) -> (
-    Vec<EmailFeedPluginStatus>,
-    EmailFeedCounts,
-    Vec<EmailFeedHit>,
-) {
+) -> Result<
+    (
+        Vec<EmailFeedPluginStatus>,
+        EmailFeedCounts,
+        Vec<EmailFeedHit>,
+    ),
+    ServiceError,
+> {
     let mut counts = EmailFeedCounts::default();
     let mut hit_count_by_plugin: HashMap<PluginUuid, usize> = HashMap::new();
     let mut new_count_by_plugin: HashMap<PluginUuid, usize> = HashMap::new();
     let mut messages = Vec::with_capacity(hits.len());
 
-    hits.into_iter().for_each(|raw| {
-        let hit = annotate_item(raw, existing_map, dismissed_set);
+    hits.into_iter().try_for_each(|raw| {
+        let hit = annotate_item(raw, existing_map, dismissed_set)?;
         *hit_count_by_plugin.entry(hit.plugin_id).or_insert(0) += 1;
         match hit.import_status {
             EmailImportStatus::New => {
@@ -929,7 +905,8 @@ pub fn annotate_feed_payload(
         }
         counts.total += 1;
         messages.push(hit);
-    });
+        Ok::<_, ServiceError>(())
+    })?;
 
     plugins.iter_mut().for_each(|src_status| {
         if src_status.ok {
@@ -947,30 +924,7 @@ pub fn annotate_feed_payload(
         }
     });
 
-    (plugins, counts, messages)
-}
-
-fn utc_date(ts: Timestamp) -> Date {
-    TimeZone::UTC.to_datetime(ts).date()
-}
-
-/// Compute day-granular IMAP `BEFORE` pagination cursor (`next_before`, `has_more`).
-/// Guarantees strict monotonic progress (`oldest_date < requested_before`) so pagination can never loop.
-pub fn compute_feed_pagination(
-    dates: impl IntoIterator<Item = Option<Timestamp>>,
-    requested_before: Option<Date>,
-    more_available: bool,
-) -> (Option<Date>, bool) {
-    if !more_available {
-        return (None, false);
-    }
-    let Some(oldest_date) = dates.into_iter().flatten().map(utc_date).min() else {
-        return (None, false);
-    };
-    if requested_before.is_some_and(|b| oldest_date >= b) {
-        return (None, false);
-    }
-    (Some(oldest_date), true)
+    Ok((plugins, counts, messages))
 }
 
 pub fn truncate_preview_body(raw: &str, max_chars: usize) -> (String, usize, bool) {
@@ -981,5 +935,125 @@ pub fn truncate_preview_body(raw: &str, max_chars: usize) -> (String, usize, boo
     } else {
         let truncated: String = trimmed.chars().take(max_chars).collect();
         (truncated, total, true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use anyhow::Result;
+    use jiff::Timestamp;
+    use myctx_plugin_api::Settings;
+    use myctx_types::{PluginKind, PluginName, SealedValue, SyncMode};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    use super::*;
+
+    fn plugin(id: u128) -> Result<PluginRecord> {
+        Ok(PluginRecord {
+            id: PluginUuid::from_non_nil(Uuid::from_u128(id))?,
+            owner_user_id: UserId::from_non_nil(Uuid::from_u128(1))?,
+            name: PluginName::try_new("Mail")?,
+            kind: PluginKind::Imap,
+            settings: Settings {
+                saved: json!({}),
+                endpoint: String::new(),
+                sync_mode: SyncMode::Manual,
+                sync_every: Duration::ZERO,
+                parts: Vec::new(),
+                saves_files: false,
+                noted: serde_json::Map::new(),
+            },
+            login: SealedValue::try_new([&[2][..], &[0; 48]].concat())?,
+            enabled: true,
+            last_sync_at: None,
+            last_success_at: None,
+            next_sync_at: None,
+            last_sync_count: 0,
+            consecutive_errors: 0,
+            last_error: None,
+            created_at: Timestamp::UNIX_EPOCH,
+            updated_at: Timestamp::UNIX_EPOCH,
+        })
+    }
+
+    #[test]
+    fn a_page_goes_on_where_each_plugin_ended() -> Result<()> {
+        let mut request = EmailFeedRequest {
+            plugin_id: None,
+            kind: None,
+            folder: None,
+            query: None,
+            from: None,
+            since: None,
+            before: None,
+            status: None,
+            cursor: None,
+            limit: 2,
+            refresh: false,
+        };
+        let numbers = |request: &EmailFeedRequest, plugins: &[u128]| -> Result<_> {
+            let plugins: Result<Vec<_>> = plugins.iter().map(|id| plugin(*id)).collect();
+            let filters = FeedFilterParams::from_request(request)?;
+            let (shown, waiting) = filters.places(plugins?);
+            let shown: Vec<_> = shown
+                .into_iter()
+                .map(|(plugin, place)| (plugin.id.as_uuid().as_u128(), place))
+                .collect();
+            let waiting: Vec<_> = waiting
+                .into_iter()
+                .map(|(id, place)| (id.as_uuid().as_u128(), place))
+                .collect();
+            Ok((filters.inputs, shown, waiting))
+        };
+        // More plugins than the page has rows, so the last one waits.
+        let (inputs, shown, waiting) = numbers(&request, &[11, 12, 13])?;
+        assert_eq!(shown, [(11, None), (12, None)]);
+        assert_eq!(waiting, [(13, None)]);
+
+        // Number 11 came to its end. Number 12 was removed meanwhile, and 14 was added.
+        let place = |id| anyhow::Ok(PluginUuid::from_non_nil(Uuid::from_u128(id))?);
+        let places = vec![
+            (place(13)?, None),
+            (place(12)?, Some(json!(5))),
+            (place(15)?, Some(json!(7))),
+        ];
+        request.cursor = Some(to_text(&FeedCursor { inputs, places })?);
+        let (_, shown, waiting) = numbers(&request, &[11, 13, 14, 15])?;
+        assert_eq!(shown, [(13, None), (15, Some(json!(7)))]);
+        assert_eq!(waiting, []);
+
+        // A cursor of another search does not fit, or of pages with another size.
+        [
+            EmailFeedRequest {
+                query: Some("lease".into()),
+                ..request.clone()
+            },
+            EmailFeedRequest {
+                limit: 3,
+                ..request.clone()
+            },
+        ]
+        .iter()
+        .for_each(|other| assert!(FeedFilterParams::from_request(other).is_err()));
+
+        // The longest one fits, and a longer one is not even read.
+        let place = json!({ "uidvalidity": u32::MAX, "before_uid": u32::MAX });
+        let places = |count: u128| -> Result<String> {
+            let ids = (1..=count).map(|id| PluginUuid::from_non_nil(Uuid::from_u128(id)));
+            let places = ids
+                .map(|id| Ok((id?, Some(place.clone()))))
+                .collect::<Result<_>>()?;
+            Ok(to_text(&FeedCursor { inputs, places })?)
+        };
+        [(100, true), (200, false)]
+            .into_iter()
+            .try_for_each(|(count, fits)| -> Result<()> {
+                request.cursor = Some(places(count)?);
+                assert_eq!(FeedFilterParams::from_request(&request).is_ok(), fits);
+                Ok(())
+            })
     }
 }

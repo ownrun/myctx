@@ -12,7 +12,7 @@ DECLARE
   disabled uuid := context.resolve_user_id('src_disabled');
   client jsonb := '{"client_id":"app","issuer":"https://example.test","subject":"user"}';
   mail uuid; foreign_mail uuid; hidden uuid; aid text; n bigint; tbl text; key text; other_key text; doc uuid;
-  saved text; kept uuid; scan uuid; talk text; gone uuid; menu uuid; got text;
+  saved text; kept uuid; scan uuid; talk text; gone uuid; menu uuid; paper text; mails text; imports text[]; trashed text[]; got text;
 BEGIN
   INSERT INTO ingest.plugins(owner_user_id,name,kind,config,login)
     VALUES (disabled,'Mail','imap','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id INTO hidden;
@@ -91,6 +91,8 @@ BEGIN
     AND NOT has_table_privilege('ingest.audit_log','SELECT, UPDATE, DELETE'), 'log';
 
   -- A mail stays known in the trash, also after its last day, but only to who has it.
+  ASSERT context.mail_is_known(ARRAY[key]), 'the sync brings back what was dismissed';
+  DELETE FROM ingest.email_triage;
   ASSERT NOT context.mail_is_known(ARRAY[key]), 'known before the import';
   doc := context.add_record('document','src_owner','Trip',p_key => key);
   ASSERT context.mail_is_known(ARRAY[key]), 'not known after the import';
@@ -143,6 +145,32 @@ BEGIN
   ASSERT NOT EXISTS (SELECT FROM context.sensitive_conversations(mail)), 'conversations of someone else';
   PERFORM set_config('myctx.user_id',owner::text,true);
   menu := (SELECT id FROM context.records WHERE title = 'Menu');
+  -- An ordinary mail in the trash, a mail without its attachment, and a document from Paperless without its file.
+  PERFORM context.move_to_trash(context.add_record('document','src_owner','Bill',p_key => left(key,-1) || 'e'),1,30);
+  PERFORM context.move_to_trash(pg_temp.file(context.add_record('document','src_owner','Ticket',p_key => left(key,-1) || 'f'),
+    'ticket.pdf','application/pdf',pg_temp.blob('y')),1,30);
+  paper := replace(left(key,-24),'email:','paperless:') || '7';
+  PERFORM context.move_to_trash(pg_temp.file(context.add_record('document','src_owner','Lease',p_key => paper),
+    'lease.pdf','application/pdf',pg_temp.blob('z')),1,30);
+  imports := ARRAY[saved, key, left(key,-1) || 'b', left(key,-1) || 'd', left(key,-1) || 'e', left(key,-1) || 'f', talk, paper];
+  -- Again a conversation, with two mails. Its key alone does not say which mails it has.
+  mails := replace(left(key,-1) || '0','email:','thread:');
+  PERFORM context.move_to_trash(context.add_record('document','src_owner','Trip talk',
+    format(E'- **Message-Keys:** `%s`, `%s`, `%s`\n\n%s', left(key,-1) || '2', left(key,-1) || '3', other_key, left(key,-1) || '4'),
+    p_key => mails),1,30);
+  -- Imported again, so the new record counts. Of a conversation it may have other mails.
+  PERFORM context.move_to_trash(context.add_record('document','src_owner','Fee',p_key => left(key,-1) || '5'),1,30);
+  PERFORM context.add_record('document','src_owner','Fee',p_key => left(key,-1) || '5');
+  PERFORM context.add_record('document','src_owner','Trip talk', format('- **Message-Keys:** `%s`', left(key,-1) || '3'), p_key => mails);
+  imports := imports || ARRAY[mails, left(key,-1) || '3', left(key,-1) || '2', left(key,-1) || '4', left(key,-1) || '5', other_key];
+  trashed := ARRAY[key, left(key,-1) || 'b', left(key,-1) || 'd', left(key,-1) || 'e', left(key,-1) || '2', paper];
+  ASSERT (SELECT array_agg(k ORDER BY k) FROM context.deleted_imports(imports) k) = (SELECT array_agg(k ORDER BY k) FROM unnest(trashed) k), 'the trash for its person';
+  -- The sync brings back no mail of a deleted conversation, but a new reply.
+  ASSERT context.mail_is_known(ARRAY[left(key,-1) || '2', mails]), 'a mail of a deleted conversation';
+  ASSERT NOT context.mail_is_known(ARRAY[left(key,-1) || '4', mails]), 'a new reply to a deleted conversation';
+  ASSERT NOT context.mail_is_known(ARRAY[left(key,-1) || '6']), 'a mail that nobody knows';
+  ASSERT NOT context.mail_is_known(ARRAY[other_key]), 'a mail that somebody else dismissed';
+  INSERT INTO ingest.email_triage(owner_user_id,plugin_id,external_key) VALUES (owner,mail,key);
 
   -- An assistant that may edit takes the key from an ordinary import, but not from one with a sensitive file.
   PERFORM set_config('myctx.scopes','context:read,context:write,vault:read,vault:write',true);
@@ -165,9 +193,12 @@ BEGIN
   SELECT id INTO aid FROM context.observe_agent(client,extract(epoch FROM now())::bigint+600);
   PERFORM set_config('myctx.agent_id',aid,true);
   ASSERT NOT EXISTS (SELECT FROM ingest.plugins), 'read without sources:read';
+  ASSERT NOT EXISTS (SELECT FROM context.deleted_imports(imports)), 'told of the trash without sources:read';
   ASSERT NOT EXISTS (SELECT FROM ingest.email_triage), 'read dismissed mail without sources:read';
   PERFORM set_config('myctx.scopes','sources:read',true);
   ASSERT (SELECT count(*) FROM ingest.plugins) = 1, 'sources:read';
+  -- The server hides from it what the person deleted.
+  ASSERT (SELECT array_agg(k ORDER BY k) FROM context.deleted_imports(imports) k) = (SELECT array_agg(k ORDER BY k) FROM unnest(trashed) k), 'which imports are in the trash';
   -- It reads the mailbox but finds no records, and still has to ask.
   ASSERT NOT EXISTS (SELECT FROM context.records), 'found records without context:read';
   ASSERT (SELECT array_agg((record_id, deleted) ORDER BY record_id) FROM context.sensitive_imports(
@@ -178,6 +209,7 @@ BEGIN
   ASSERT (SELECT array_agg(record_id) FROM context.sensitive_imports(ARRAY[saved, talk], true, doc)) = ARRAY[kept], 'another record';
   PERFORM set_config('myctx.user_id',other::text,true);
   ASSERT NOT EXISTS (SELECT FROM context.sensitive_imports(ARRAY[saved], true)), 'told the assistant of someone else';
+  ASSERT NOT EXISTS (SELECT FROM context.deleted_imports(imports)), 'told the assistant of someone else of the trash';
   PERFORM set_config('myctx.user_id',owner::text,true);
   UPDATE ingest.plugins SET name = 'Again';
   GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 0, 'changed without sources:write';

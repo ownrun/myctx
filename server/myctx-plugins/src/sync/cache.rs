@@ -5,6 +5,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_plugin_api::ListedItem;
 use myctx_types::{ImapFolder, PluginKind, PluginName, PluginUuid, RecordUuid, SpaceName, UserId};
+use serde_json::Value;
 
 use super::types::EmailFeedPluginStatus;
 
@@ -21,10 +22,9 @@ pub struct FeedCacheKey {
     pub folder: Option<ImapFolder>,
     pub query: Option<String>,
     pub from: Option<String>,
-    pub subject: Option<String>,
     pub since: Option<Date>,
     pub before: Option<Date>,
-    pub unseen_only: bool,
+    pub cursor: Option<String>,
     pub limit: usize,
 }
 
@@ -46,12 +46,15 @@ pub struct FeedItem {
     pub item: ListedItem,
 }
 
+/// Where a page starts in one plugin. `None` is its newest item.
+pub type Place = (PluginUuid, Option<Value>);
+
 #[derive(Debug, Clone)]
 pub struct CachedFeedPayload {
     pub plugins: Vec<EmailFeedPluginStatus>,
     pub hits: Vec<FeedItem>,
-    pub any_plugin_has_more: bool,
-    pub truncated_by_limit: bool,
+    /// Where the next page of each plugin starts, except of those at their end.
+    pub next: Vec<Place>,
 }
 
 struct CachedFeedEntry {

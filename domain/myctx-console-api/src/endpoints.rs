@@ -6,7 +6,6 @@
 //! The list has every address below `/api/` whose types are in this crate, also the few that the console
 //! does not call today. Not in the list:
 //! - Sign-in pages, links to files, `/mcp` and OAuth, which are not part of the console.
-//! - `POST /api/plugins/{id}/emails/search`, whose answer has no type in this crate.
 //! - The old addresses `POST /api/logout` and `/api/auth/sessions/revoke-all`.
 
 use myctx_types::{
@@ -333,34 +332,19 @@ endpoints! {
     pub const TAKE_PLUGIN_DRAFT:
         Endpoint<String, (), NoBody, DraftEnvelope> =
         Endpoint::get("/api/plugins/draft/{tok}");
-    pub const BROWSE_EMAILS:
-        Endpoint<(), (), EmailFeedPayload, EmailFeedResponse> =
-        Endpoint::post("/api/plugins/feed");
-    pub const PREVIEW_EMAIL:
-        Endpoint<PluginUuid, (), EmailPreviewPayload, GetEmailOutcomeView> =
-        Endpoint::post("/api/plugins/{id}/emails/preview");
-    pub const IMPORT_EMAIL:
-        Endpoint<PluginUuid, (), EmailImportPayload, ImportEmailOutcomeView> =
-        Endpoint::post("/api/plugins/{id}/emails/import");
-    pub const IMPORT_EMAIL_THREAD:
-        Endpoint<PluginUuid, (), EmailThreadImportPayload, ImportEmailOutcomeView> =
-        Endpoint::post("/api/plugins/{id}/emails/import-thread");
-    pub const DISMISS_EMAIL:
-        Endpoint<PluginUuid, (), EmailTriagePayload, EmailTriageResponse> =
-        Endpoint::post("/api/plugins/{id}/emails/dismiss");
-    pub const UNDISMISS_EMAIL:
-        Endpoint<PluginUuid, (), EmailTriagePayload, EmailTriageResponse> =
-        Endpoint::post("/api/plugins/{id}/emails/undismiss");
-    pub const PREVIEW_PAPERLESS:
-        Endpoint<PluginUuid, (), PaperlessPreviewPayload, PaperlessPreviewOutcomeView> =
-        Endpoint::post("/api/plugins/{id}/paperless/preview");
-    pub const IMPORT_PAPERLESS:
-        Endpoint<PluginUuid, (), PaperlessImportPayload, ImportEmailOutcomeView> =
-        Endpoint::post("/api/plugins/{id}/paperless/import");
-    pub const DISMISS_PAPERLESS:
-        Endpoint<PluginUuid, (), PaperlessTriagePayload, PaperlessTriageResponse> =
-        Endpoint::post("/api/plugins/{id}/paperless/dismiss");
-    pub const UNDISMISS_PAPERLESS:
-        Endpoint<PluginUuid, (), PaperlessTriagePayload, PaperlessTriageResponse> =
-        Endpoint::post("/api/plugins/{id}/paperless/undismiss");
+    pub const SEARCH_PLUGIN_ITEMS:
+        Endpoint<(), (), ItemSearchPayload, EmailFeedResponse> =
+        Endpoint::post("/api/plugins/items/search");
+    pub const PREVIEW_PLUGIN_ITEM:
+        Endpoint<(), (), ItemPreviewPayload, ItemPreviewView> =
+        Endpoint::post("/api/plugins/items/preview");
+    pub const IMPORT_PLUGIN_ITEMS:
+        Endpoint<(), (), ItemImportPayload, ImportEmailOutcomeView> =
+        Endpoint::post("/api/plugins/items/import");
+    pub const DISMISS_PLUGIN_ITEMS:
+        Endpoint<(), (), ItemsPayload, ItemsStatusResponse> =
+        Endpoint::post("/api/plugins/items/dismiss");
+    pub const UNDISMISS_PLUGIN_ITEMS:
+        Endpoint<(), (), ItemsPayload, ItemsStatusResponse> =
+        Endpoint::post("/api/plugins/items/undismiss");
 }

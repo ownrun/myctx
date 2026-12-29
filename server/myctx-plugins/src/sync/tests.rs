@@ -7,7 +7,7 @@ use jiff::Timestamp;
 use jiff::civil::date;
 use myctx_plugin_api::{Conversation, DocumentDetails, ListedItem, Member};
 use myctx_types::{
-    ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUidValidity, PaperlessDocId, PluginKind,
+    ExternalKey, ImapFolder, ImapMessageFetchRef, PaperlessDocId, PaperlessDocumentRef, PluginKind,
     PluginName, PluginUuid, RecordUuid, SpaceName, SyncPart, UserId,
 };
 use uuid::Uuid;
@@ -16,11 +16,10 @@ use super::cache::{
     CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, FeedHeaderCache, FeedItem,
 };
 use super::feed::{
-    annotate_feed_payload, classify_email_status, compute_feed_pagination, listed_folder,
-    merge_feed_hits_with_fair_quota, truncate_preview_body,
+    annotate_feed_payload, classify_email_status, listed_folder, truncate_preview_body,
 };
+use super::item::open_item;
 use super::locks::{InFlightGuard, advisory_lock_key};
-use super::old_items::{mail_item, scan_item};
 use super::*;
 
 #[test]
@@ -134,12 +133,10 @@ fn dummy_cached_payload(tag: &str) -> Result<CachedFeedPayload> {
             PluginName::try_new(tag)?,
             PluginKind::Imap,
             Some(ImapFolder::try_new("INBOX")?),
-            Some(ImapUidValidity::try_new(1)?),
             0,
         )],
         hits: Vec::new(),
-        any_plugin_has_more: false,
-        truncated_by_limit: false,
+        next: Vec::new(),
     })
 }
 
@@ -158,10 +155,9 @@ fn feed_key(owner: UserId, query: Option<&str>, limit: usize) -> FeedCacheKey {
         folder: None,
         query: query.map(str::to_string),
         from: None,
-        subject: None,
         since: None,
         before: None,
-        unseen_only: false,
+        cursor: None,
         limit,
     }
 }
@@ -271,43 +267,6 @@ fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Re
 }
 
 #[test]
-fn compute_feed_pagination_advances_strictly_and_prevents_loops() -> Result<()> {
-    let d_dec12 = "2026-12-12T10:00:00Z".parse::<Timestamp>()?;
-    let d_dec10 = "2026-12-10T08:00:00Z".parse::<Timestamp>()?;
-
-    // No more available -> None, false
-    assert_eq!(
-        compute_feed_pagination([Some(d_dec12), Some(d_dec10)], None, false),
-        (None, false)
-    );
-
-    // First page with more available -> oldest date
-    assert_eq!(
-        compute_feed_pagination([Some(d_dec12), Some(d_dec10)], None, true),
-        (Some(date(2026, 12, 10)), true)
-    );
-
-    // Subsequent page strictly earlier than requested_before -> advances
-    assert_eq!(
-        compute_feed_pagination([Some(d_dec10)], Some(date(2026, 12, 12)), true,),
-        (Some(date(2026, 12, 10)), true)
-    );
-
-    // Guard against loop: oldest_date >= requested_before -> (None, false)
-    assert_eq!(
-        compute_feed_pagination([Some(d_dec10)], Some(date(2026, 12, 10)), true,),
-        (None, false)
-    );
-
-    // Undated messages -> (None, false)
-    assert_eq!(
-        compute_feed_pagination([None, None], None, true),
-        (None, false)
-    );
-    Ok(())
-}
-
-#[test]
 fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() -> Result<()> {
     let document_id = RecordUuid::now_v7();
     let mut existing = HashMap::new();
@@ -366,27 +325,25 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() -
 }
 
 #[test]
-fn email_feed_request_debug_redacts_query_from_and_subject() -> Result<()> {
+fn a_search_is_not_logged() -> Result<()> {
     let req = EmailFeedRequest {
         plugin_id: None,
         kind: None,
         folder: Some(ImapFolder::try_new("INBOX")?),
         query: Some("secret-passport-number".to_string()),
         from: Some("doctor@clinic.example".to_string()),
-        subject: Some("Confidential lab results".to_string()),
         since: Some(date(2026, 1, 1)),
         before: Some(date(2026, 12, 31)),
-        unseen_only: true,
+        status: None,
+        cursor: None,
         limit: 20,
         refresh: false,
     };
     let dbg = format!("{req:?}");
     assert!(!dbg.contains("secret-passport-number"));
     assert!(!dbg.contains("doctor@clinic.example"));
-    assert!(!dbg.contains("Confidential lab results"));
     assert!(dbg.contains("[REDACTED]"));
     assert!(dbg.contains("INBOX"));
-    assert!(dbg.contains("unseen_only: true"));
     Ok(())
 }
 
@@ -403,7 +360,7 @@ fn make_raw_hit(
         plugin_name: PluginName::try_new(plugin_name)?,
         kind: PluginKind::Imap,
         item: ListedItem {
-            item: mail_item(&ImapMessageFetchRef::try_new("INBOX", uid, 100)?)?,
+            item: ItemRef::of(&ImapMessageFetchRef::try_new("INBOX", uid, 100)?)?,
             key: Some(ExternalKey::try_new(ext_key)?),
             title: format!("{plugin_name} msg {uid}"),
             from: "sender@example.com".to_string(),
@@ -421,124 +378,40 @@ fn make_raw_hit(
 }
 
 #[test]
-fn fair_per_plugin_quota_preserves_quiet_mailbox_and_computes_accurate_new_counts() -> Result<()> {
-    let noisy_id = PluginUuid::now_v7();
-    let quiet_id = PluginUuid::now_v7();
-
-    // 20 newer hits in noisy plugin (Dec 11..Dec 30)
-    let noisy_hits: Vec<FeedItem> = (11u32..=30)
-        .map(|day| make_raw_hit(noisy_id, "Work", 100 + day, day, &format!("noisy-{day}")))
-        .collect::<Result<Vec<_>>>()?;
-
-    // 2 older hits in quiet plugin (Dec 1, Dec 2) - would be starved without fair quota!
-    let quiet_hits = vec![
-        make_raw_hit(quiet_id, "Family", 1, 1, "quiet-1")?,
-        make_raw_hit(quiet_id, "Family", 2, 2, "quiet-2")?,
+fn a_status_counts_only_its_own_plugin() -> Result<()> {
+    let [work, family] = [PluginUuid::now_v7(), PluginUuid::now_v7()];
+    let hits = vec![
+        make_raw_hit(work, "Work", 30, 30, "work-30")?,
+        make_raw_hit(work, "Work", 29, 29, "work-29")?,
+        make_raw_hit(work, "Work", 28, 28, "work-28")?,
+        make_raw_hit(family, "Family", 2, 2, "family-2")?,
     ];
-
-    let (selected, truncated) =
-        merge_feed_hits_with_fair_quota(vec![noisy_hits, quiet_hits], 10, true);
-    assert!(truncated);
-    assert_eq!(selected.len(), 10);
-
-    // Quiet plugin's 2 older hits MUST both be preserved; noisy gets 8 newest (Dec 23..30)
-    let quiet_selected: Vec<u64> = selected
-        .iter()
-        .filter(|h| h.plugin_id == quiet_id)
-        .map(|h| h.item.order)
-        .collect();
-    let noisy_selected: Vec<u64> = selected
-        .iter()
-        .filter(|h| h.plugin_id == noisy_id)
-        .map(|h| h.item.order)
-        .collect();
-    assert_eq!(quiet_selected, vec![2, 1]);
-    assert_eq!(noisy_selected, vec![130, 129, 128, 127, 126, 125, 124, 123]);
-
-    // Final order must be strictly newest-first `(date DESC NULLS LAST, uid DESC)`
-    selected.windows(2).for_each(|pair| {
-        assert!(
-            pair[0].item.date >= pair[1].item.date,
-            "selected hits must be sorted newest-first"
-        );
-    });
-
-    // Annotate against live statuses: 1 noisy imported, 1 noisy dismissed -> noisy has 6 new, quiet has 2 new
-    let mut existing = HashMap::new();
-    existing.insert(
-        "noisy-30".to_string(),
+    let existing = HashMap::from([(
+        "work-30".to_owned(),
         ExistingDocumentInfo {
             id: RecordUuid::now_v7(),
             space: SpaceName::try_new("alice")?,
             archived: false,
             covered_keys: None,
         },
-    );
-    let mut dismissed = HashSet::new();
-    dismissed.insert("noisy-29".to_string());
-
-    let initial_plugins = vec![
-        EmailFeedPluginStatus::ok(
-            noisy_id,
-            PluginName::try_new("Work")?,
+    )]);
+    let dismissed = HashSet::from(["work-29".to_owned()]);
+    let status = |id, name| {
+        let folder = Some(ImapFolder::try_new("INBOX")?);
+        anyhow::Ok(EmailFeedPluginStatus::ok(
+            id,
+            PluginName::try_new(name)?,
             PluginKind::Imap,
-            Some(ImapFolder::try_new("INBOX")?),
-            Some(ImapUidValidity::try_new(100)?),
-            20,
-        ),
-        EmailFeedPluginStatus::ok(
-            quiet_id,
-            PluginName::try_new("Family")?,
-            PluginKind::Imap,
-            Some(ImapFolder::try_new("INBOX")?),
-            Some(ImapUidValidity::try_new(100)?),
-            2,
-        ),
-    ];
-
-    let (plugins, counts, messages) =
-        annotate_feed_payload(initial_plugins, selected, &existing, &dismissed);
-    assert_eq!(messages.len(), 10);
-    assert_eq!(counts.total, 10);
-    assert_eq!(counts.new, 8);
-    assert_eq!(counts.imported, 1);
-    assert_eq!(counts.dismissed, 1);
-    assert_eq!(counts.archived, 0);
-
-    let noisy_status = plugins
-        .iter()
-        .find(|s| s.plugin_id == noisy_id)
-        .ok_or_else(|| anyhow::anyhow!("missing noisy plugin status"))?;
-    assert_eq!(noisy_status.hit_count, 8);
-    assert_eq!(noisy_status.new_count, 6);
-
-    let quiet_status = plugins
-        .iter()
-        .find(|s| s.plugin_id == quiet_id)
-        .ok_or_else(|| anyhow::anyhow!("missing quiet plugin status"))?;
-    assert_eq!(quiet_status.hit_count, 2);
-    assert_eq!(quiet_status.new_count, 2);
-
-    // Edge case: N = 4 plugins with limit = 10 (floor = 3, 4 * 3 = 12 > 10) must never exceed limit
-    let four_plugins: Vec<Vec<FeedItem>> = (0..4)
-        .map(|idx| {
-            let sid = PluginUuid::now_v7();
-            (1u32..=6)
-                .map(|d| {
-                    make_raw_hit(
-                        sid,
-                        &format!("S{idx}"),
-                        d,
-                        d + idx * 5,
-                        &format!("s{idx}-{d}"),
-                    )
-                })
-                .collect::<Result<Vec<_>>>()
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let (bounded, trunc4) = merge_feed_hits_with_fair_quota(four_plugins, 10, true);
-    assert!(trunc4);
-    assert_eq!(bounded.len(), 10);
+            folder,
+            0,
+        ))
+    };
+    let plugins = vec![status(work, "Work")?, status(family, "Family")?];
+    let (plugins, counts, messages) = annotate_feed_payload(plugins, hits, &existing, &dismissed)?;
+    assert_eq!((messages.len(), counts.total, counts.new), (4, 4, 2));
+    assert_eq!((counts.imported, counts.dismissed), (1, 1));
+    let shown: Vec<_> = plugins.iter().map(|s| (s.hit_count, s.new_count)).collect();
+    assert_eq!(shown, [(3, 1), (1, 1)]);
     Ok(())
 }
 
@@ -556,7 +429,7 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
         plugin_name: PluginName::try_new("Home Paperless")?,
         kind: PluginKind::Paperless,
         item: ListedItem {
-            item: scan_item(pl_doc_id)?,
+            item: ItemRef::of(&PaperlessDocumentRef { doc_id: pl_doc_id })?,
             key: Some(ExternalKey::try_new(&pl_key)?),
             title: "2025 Federal Tax Return".to_string(),
             from: "IRS".to_string(),
@@ -579,21 +452,20 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
         },
     };
 
-    let (merged, _) = merge_feed_hits_with_fair_quota(vec![vec![imap_hit], vec![pl_hit]], 10, true);
+    let scan = pl_hit.item.item.clone();
+    let merged = vec![pl_hit, imap_hit];
     let plugins = vec![
         EmailFeedPluginStatus::ok(
             imap_id,
             PluginName::try_new("Personal Gmail")?,
             PluginKind::Imap,
             Some(ImapFolder::try_new("INBOX")?),
-            Some(ImapUidValidity::try_new(100)?),
             1,
         ),
         EmailFeedPluginStatus::ok(
             pl_id,
             PluginName::try_new("Home Paperless")?,
             PluginKind::Paperless,
-            None,
             None,
             1,
         ),
@@ -602,14 +474,14 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
     let mut dismissed = HashSet::new();
     dismissed.insert(pl_key);
     let (out_plugins, counts, messages) =
-        annotate_feed_payload(plugins, merged, &HashMap::new(), &dismissed);
+        annotate_feed_payload(plugins, merged, &HashMap::new(), &dismissed)?;
 
     assert_eq!(out_plugins.len(), 2);
     assert_eq!(counts.total, 2);
     assert_eq!(counts.new, 1);
     assert_eq!(counts.dismissed, 1);
     assert_eq!(messages[0].kind, PluginKind::Paperless);
-    assert_eq!(messages[0].doc_id, Some(pl_doc_id));
+    assert_eq!(open_item(&messages[0].item)?, (pl_id, scan));
     assert_eq!(messages[0].correspondent.as_deref(), Some("IRS"));
     assert_eq!(
         messages[0].external_uri.as_deref(),
@@ -672,7 +544,7 @@ fn a_row_of_a_conversation_shows_what_the_plugin_listed() -> Result<()> {
         .iter_mut()
         .zip([false, true, false])
         .for_each(|(member, matched)| member.matched = matched);
-    let (_, _, rows) = annotate_feed_payload(vec![], listed, &HashMap::new(), &HashSet::new());
+    let (_, _, rows) = annotate_feed_payload(vec![], listed, &HashMap::new(), &HashSet::new())?;
     let matched: Vec<_> = rows[0].thread_messages.iter().map(|m| m.matched).collect();
     assert_eq!(matched, [false, true, false]);
     assert_eq!(rows[0].thread_participants, ["Alice", "CPA"]);
@@ -699,7 +571,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
         },
     );
     let (_, _, res1) =
-        annotate_feed_payload(vec![], grouped_two.clone(), &existing, &HashSet::new());
+        annotate_feed_payload(vec![], grouped_two.clone(), &existing, &HashSet::new())?;
     assert_eq!(res1[0].import_status, EmailImportStatus::New);
     assert_eq!(
         res1[0].thread_messages[0].import_status,
@@ -713,7 +585,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
     // 2. M1 imported, M2 dismissed (no New members) -> thread status is Imported!
     let mut dismissed = HashSet::new();
     dismissed.insert(k2.clone());
-    let (_, _, res2) = annotate_feed_payload(vec![], grouped_two.clone(), &existing, &dismissed);
+    let (_, _, res2) = annotate_feed_payload(vec![], grouped_two.clone(), &existing, &dismissed)?;
     assert_eq!(res2[0].import_status, EmailImportStatus::Imported);
     assert_eq!(res2[0].existing_document_id, Some(document_id));
 
@@ -734,7 +606,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
         grouped_two.clone(),
         &thread_existing,
         &HashSet::new(),
-    );
+    )?;
     assert_eq!(res3a[0].import_status, EmailImportStatus::Imported);
     assert_eq!(res3a[0].existing_document_id, Some(document_id));
     assert!(
@@ -747,7 +619,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
     //    b) New reply M3 arrives -> k3 not in covered_keys -> bubbles back to New!
     let grouped_three = conversation(src_id, &[&k1, &k2, &k3])?;
     let (_, _, res3b) =
-        annotate_feed_payload(vec![], grouped_three, &thread_existing, &HashSet::new());
+        annotate_feed_payload(vec![], grouped_three, &thread_existing, &HashSet::new())?;
     assert_eq!(res3b[0].import_status, EmailImportStatus::New);
     assert_eq!(
         res3b[0].thread_messages[0].import_status,
@@ -768,7 +640,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
         .values_mut()
         .for_each(|thread| thread.covered_keys = Some(HashSet::new()));
     let (_, _, res3c) =
-        annotate_feed_payload(vec![], grouped_two.clone(), &without_list, &HashSet::new());
+        annotate_feed_payload(vec![], grouped_two.clone(), &without_list, &HashSet::new())?;
     assert_eq!(res3c[0].import_status, EmailImportStatus::New);
 
     //    d) ... unless the thread is archived, which an import skips
@@ -776,13 +648,13 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
         .values_mut()
         .for_each(|thread| thread.archived = true);
     let (_, _, res3d) =
-        annotate_feed_payload(vec![], grouped_two.clone(), &without_list, &HashSet::new());
+        annotate_feed_payload(vec![], grouped_two.clone(), &without_list, &HashSet::new())?;
     assert_eq!(res3d[0].import_status, EmailImportStatus::Archived);
 
     // 4. All members dismissed -> Dismissed
     let all_dismissed: HashSet<String> = [k1.clone(), k2].into_iter().collect();
     let (_, _, res4) =
-        annotate_feed_payload(vec![], grouped_two.clone(), &HashMap::new(), &all_dismissed);
+        annotate_feed_payload(vec![], grouped_two.clone(), &HashMap::new(), &all_dismissed)?;
     assert_eq!(res4[0].import_status, EmailImportStatus::Dismissed);
 
     // 5. Archived thread (and no New/Imported members) -> Archived
@@ -796,7 +668,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
             covered_keys: None,
         },
     );
-    let (_, _, res5) = annotate_feed_payload(vec![], grouped_two, &archived_map, &dismissed);
+    let (_, _, res5) = annotate_feed_payload(vec![], grouped_two, &archived_map, &dismissed)?;
     assert_eq!(res5[0].import_status, EmailImportStatus::Archived);
     assert_eq!(res5[0].existing_document_id, Some(document_id));
     Ok(())

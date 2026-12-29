@@ -1,13 +1,22 @@
-use myctx_caller::{AuthUser, ServiceError};
-use myctx_db::from_sqlx;
-use myctx_plugin_api::{Named, Settings, Tested};
-use myctx_types::{ExternalKey, PluginKind, PluginUuid, SyncMode};
+use std::collections::HashSet;
 
+use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_db::from_sqlx;
+use myctx_plugin_api::{Settings, Tested};
+use myctx_types::{ExternalKey, PluginItem, PluginKind, PluginUuid, SyncMode};
+
+use super::feed::{classify_email_status, resolve_email_statuses};
+use super::item::open_item;
 use super::{EmailImportStatus, PluginSyncEngine};
 use crate::error::service_error;
 use crate::store::{
     self, AuditEvent, PluginAuditAction, PluginAuditMeta, PluginChange, PluginOwner, PluginRecord,
 };
+
+/// A whole page of a list.
+const MAX_DISMISSED_ITEMS: usize = 100;
+/// Each of them needs a connection to the other system.
+const MAX_LOOKED_UP_ITEMS: usize = 10;
 
 /// `error` can repeat an answer of the other system. A chat gets `short` instead.
 pub struct TestFailure {
@@ -168,29 +177,59 @@ impl PluginSyncEngine {
         result
     }
 
-    /// Hide an item, or show it again. A caller that works with one kind of plugin passes it as `expected`.
+    /// Hide items of one plugin, or show them again: all of them or none. Returns the status of each.
     pub async fn set_dismissed(
         &self,
         auth: &AuthUser,
-        plugin_id: PluginUuid,
-        expected: Option<PluginKind>,
-        named: &Named,
+        items: &[PluginItem],
         dismiss: bool,
         audit: PluginAuditMeta<'_>,
-    ) -> Result<(ExternalKey, EmailImportStatus), ServiceError> {
-        let external_key = store::set_triage_with_audit(
-            &self.connections,
-            auth,
-            plugin_id,
-            expected,
-            named,
-            dismiss,
-            audit,
-        )
-        .await?;
-        let status = self
-            .resolve_single_email_status(auth, external_key.as_str())
-            .await?;
-        Ok((external_key, status))
+    ) -> Result<Vec<EmailImportStatus>, ServiceError> {
+        let invalid = |text| ServiceError::tool(ErrorCode::InvalidInput, text);
+        if !(1..=MAX_DISMISSED_ITEMS).contains(&items.len()) {
+            return Err(invalid(format!(
+                "`items` takes 1 to {MAX_DISMISSED_ITEMS} items."
+            )));
+        }
+        let opened = items.iter().map(open_item).collect::<Result<Vec<_>, _>>()?;
+        let plugin_id = opened[0].0;
+        if opened.iter().any(|(id, _)| *id != plugin_id) {
+            return Err(invalid("All `items` must be from one plugin.".to_owned()));
+        }
+        // A paused plugin too, if the list knew the import keys.
+        let plugin = self.plugin_of_item(auth, plugin_id).await?;
+        let system = self.system(plugin.kind)?;
+        let mut keys = opened
+            .iter()
+            .map(|(_, reference)| system.key(plugin_id, reference).map_err(service_error))
+            .collect::<Result<Vec<_>, _>>()?;
+        let unknown: HashSet<&PluginItem> = keys
+            .iter()
+            .zip(items)
+            .filter_map(|(key, item)| key.is_none().then_some(item))
+            .collect();
+        if unknown.len() > MAX_LOOKED_UP_ITEMS {
+            return Err(invalid(format!(
+                "{} of these mails have no Message-ID, so the server has to open each of them. One call takes at most {MAX_LOOKED_UP_ITEMS} of those.",
+                unknown.len()
+            )));
+        }
+        for item in unknown {
+            let found = self.preview_item(auth, item, 0).await?.preview.key;
+            keys.iter_mut()
+                .zip(items)
+                .filter(|(_, asked)| *asked == item)
+                .for_each(|(key, _)| *key = Some(found.clone()));
+        }
+        let keys: Vec<ExternalKey> = keys.into_iter().flatten().collect();
+        store::set_triage_with_audit(&self.pools, auth, plugin_id, &keys, dismiss, audit).await?;
+        let lookup: Vec<String> = keys.iter().map(|key| key.as_str().to_owned()).collect();
+        let statuses = resolve_email_statuses(self, auth, &lookup, &[]).await?;
+        Ok(keys
+            .iter()
+            .map(|key| {
+                classify_email_status(Some(key.as_str()), &statuses.existing, &statuses.dismissed).0
+            })
+            .collect())
     }
 }

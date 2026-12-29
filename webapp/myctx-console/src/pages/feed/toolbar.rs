@@ -5,7 +5,7 @@ use myctx_console_api::plugins::{EmailFeedPluginStatusView, PluginKindWire, Sync
 use myctx_types::{PluginUuid, SpaceName};
 use strum::VariantArray;
 
-use super::model::{FeedItemKey, FeedRouteParams, MAX_BATCH_SELECT, hit_key, is_batch_selectable};
+use super::model::{FeedRouteParams, MAX_BATCH_SELECT, has_new, is_batch_selectable};
 use super::state::FeedState;
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
 use crate::routes::FeedStatusFilter;
@@ -755,16 +755,18 @@ pub(super) fn FeedBatchBar(state: FeedState) -> impl IntoView {
     view! {
         <Show when=move || state.select_mode.get()>
             {move || {
-                let eligible: Vec<FeedItemKey> = state
+                let eligible: Vec<_> = state
                     .visible_messages
                     .get()
                     .iter()
                     .filter(|m| is_batch_selectable(m))
                     .take(MAX_BATCH_SELECT)
-                    .map(hit_key)
+                    .map(|m| m.item.clone())
                     .collect();
                 let eligible_count = eligible.len();
-                let count = state.selected_visible_hits.get().len();
+                let selected = state.selected_visible_hits.get();
+                let count = selected.len();
+                let nothing_to_skip = !selected.iter().any(has_new);
                 let progress = state.batch_progress.get();
                 view! {
                     <div class="feed-batch-bar" role="region" aria-label="Batch email actions">
@@ -816,7 +818,7 @@ pub(super) fn FeedBatchBar(state: FeedState) -> impl IntoView {
                             <button
                                 type="button"
                                 class="btn btn-sm"
-                                disabled=move || count == 0 || state.batch_busy.get()
+                                disabled=move || nothing_to_skip || state.batch_busy.get()
                                 on:click=move |_| state.run_batch_action(false)
                             >
                                 "Skip"

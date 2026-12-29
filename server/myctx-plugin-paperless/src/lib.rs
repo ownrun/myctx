@@ -13,7 +13,8 @@ mod settings;
 
 pub use client::{
     LivePaperlessTransport, PaperlessDocumentDetail, PaperlessDocumentSummary,
-    PaperlessDownloadedPdf, PaperlessListResult, PaperlessTestResult, PaperlessTransport,
+    PaperlessDownloadedPdf, PaperlessListResult, PaperlessPlace, PaperlessTestResult,
+    PaperlessTransport,
 };
 pub use login::PaperlessCredentials;
 pub use plugin::PaperlessPlugin;

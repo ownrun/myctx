@@ -1626,25 +1626,21 @@ async fn verify_preview_disabled_plugins_and_triage_check(
             >= 2
     );
 
-    let dummy_plugin_id = Uuid::now_v7();
-    let mut disabled_post_paths = vec!["/api/plugins".to_string(), "/api/plugins/feed".to_string()];
-    ["search", "preview", "import", "dismiss", "undismiss"]
-        .into_iter()
-        .for_each(|sub| {
-            disabled_post_paths.push(format!("/api/plugins/{dummy_plugin_id}/emails/{sub}"));
-        });
-    ["preview", "import", "dismiss", "undismiss"]
-        .into_iter()
-        .for_each(|sub| {
-            disabled_post_paths.push(format!("/api/plugins/{dummy_plugin_id}/paperless/{sub}"));
-        });
+    let disabled_post_paths = [
+        "/api/plugins",
+        "/api/plugins/items/search",
+        "/api/plugins/items/preview",
+        "/api/plugins/items/import",
+        "/api/plugins/items/dismiss",
+        "/api/plugins/items/undismiss",
+    ];
     for uri in disabled_post_paths {
         let resp = disabled_app
             .clone()
             .oneshot(
                 axum::http::Request::builder()
                     .method(axum::http::Method::POST)
-                    .uri(&uri)
+                    .uri(uri)
                     .header(header::COOKIE, alice_cookie)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from("{}"))?,

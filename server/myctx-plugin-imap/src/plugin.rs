@@ -6,14 +6,15 @@ use myctx_email::{
     parse_rfc5322_with_selection, parse_rfc5322_with_summary,
 };
 use myctx_plugin_api::{
-    Accounts, Asked, Connection, Draft, Failure, FileInfo, FindsNew, Found, ItemRef, Login, Named,
+    Accounts, Asked, Connection, Draft, Failure, FileInfo, FindsNew, Found, ItemRef, Login,
     NewItem, News, Page, Plugin, PluginError, Preview, Query, Reason, Settings, Tested, Wish,
     Wording,
 };
 use myctx_types::{
-    BoxFuture, ExternalKey, ImapFolder, ImapMessageFetchRef, PluginKind, PluginUuid, SyncPart,
-    ValidationError,
+    BoxFuture, ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, PluginKind,
+    PluginUuid, SyncPart, ValidationError,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::client::{ImapSearchRequest, ImapTransport};
@@ -21,15 +22,13 @@ use crate::email::{
     EmailSource, compute_external_key, keys_of_message, prepare_email_document,
     prepare_email_document_for_import, prepare_email_thread_document_for_import,
 };
-use crate::group::{Listed, group_into_conversations};
+use crate::group::{Listed, MailItem, group_into_conversations};
 use crate::login::ImapCredentials;
 use crate::settings::{ImapCursor, ImapPluginConfig};
 
 const MAX_ATTACHMENT_INDICES: usize = 64;
 
 static WORDING: Wording = Wording {
-    not_found: "Email plugin not found.",
-    other_kind: "This plugin is not a mailbox.",
     paused: "The mailbox is paused. Turn it on in Settings before you open its mails.",
     login_locked: "Unable to unlock saved mailbox credentials.",
     login_lost: "Unable to decrypt existing credentials; please enter a new password.",
@@ -46,6 +45,13 @@ impl MailPlugin {
     pub fn new(transport: Arc<dyn ImapTransport>) -> Self {
         Self { transport }
     }
+}
+
+/// Where a page of a list ended.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct MailPlace {
+    uidvalidity: ImapUidValidity,
+    before_uid: ImapUid,
 }
 
 /// What nearly every call needs, in the types of this crate.
@@ -132,15 +138,21 @@ impl Plugin for MailPlugin {
     ) -> BoxFuture<'a, Result<Page, PluginError>> {
         Box::pin(async move {
             let (settings, login) = open(connection)?;
+            let after: Option<MailPlace> = query
+                .after
+                .as_ref()
+                .map(MailPlace::deserialize)
+                .transpose()
+                .map_err(|err| {
+                    PluginError::Invalid(format!("This is no place in a mailbox: {err}."))
+                })?;
             let request = ImapSearchRequest {
                 folder: query.folder.as_ref().or(settings.folders.first()).cloned(),
                 query: query.text.clone(),
                 from: query.from.clone(),
-                subject: query.subject.clone(),
                 since: query.since,
                 before: query.before,
-                before_uid: query.before_uid,
-                unseen_only: query.unseen_only,
+                before_uid: after.map(|place| place.before_uid),
                 limit: query.limit,
             };
             let hosts = &connection.limits.allowed_private_hosts;
@@ -149,14 +161,25 @@ impl Plugin for MailPlugin {
                 .search_messages(&settings, &login, &request, hosts)
                 .await?;
 
-            let has_more = found.total_matches > found.messages.len();
-            let next_before_uid = found
-                .messages
-                .iter()
-                .map(|message| message.uid)
-                .min()
-                .filter(|_| has_more);
-            let searched = [&query.text, &query.from, &query.subject]
+            // The numbers of the old mailbox say nothing about the new one.
+            if after.is_some_and(|place| Some(place.uidvalidity) != found.uidvalidity) {
+                return Err(PluginError::Changed(
+                    "The mailbox changed since the last page.".to_owned(),
+                ));
+            }
+            let oldest = found.messages.iter().map(|message| message.uid).min();
+            let next = oldest
+                .zip(found.uidvalidity)
+                .filter(|_| found.total_matches > found.messages.len())
+                .map(|(before_uid, uidvalidity)| {
+                    serde_json::to_value(MailPlace {
+                        uidvalidity,
+                        before_uid,
+                    })
+                })
+                .transpose()
+                .context("a place has no JSON")?;
+            let searched = [&query.text, &query.from]
                 .into_iter()
                 .flatten()
                 .any(|text| !text.trim().is_empty());
@@ -173,11 +196,8 @@ impl Plugin for MailPlugin {
                 .unwrap_or_default();
             Ok(Page {
                 items: group_into_conversations(connection.id, listed, searched),
-                total: found.total_matches,
-                has_more,
+                next,
                 folder: Some(found.folder),
-                uidvalidity: found.uidvalidity,
-                next_before_uid,
             })
         })
     }
@@ -207,11 +227,6 @@ impl Plugin for MailPlugin {
             })
             .await?;
             Ok(Preview {
-                item: ItemRef::of(&ImapMessageFetchRef {
-                    folder: fetched.folder,
-                    uid: fetched.uid,
-                    uidvalidity: fetched.uidvalidity,
-                })?,
                 key: ExternalKey::try_new(compute_external_key(connection.id, &parsed))
                     .context("the import key of a mail is wrong")?,
                 saved_keys: keys_of_message(connection.id, &parsed),
@@ -223,6 +238,7 @@ impl Plugin for MailPlugin {
                 reply_to: parsed.reply_to_display,
                 date: parsed.date,
                 message_id: parsed.message_id,
+                folder: Some(fetched.folder),
                 text: parsed.body_text,
                 text_of_file: false,
                 files: files
@@ -320,25 +336,24 @@ impl Plugin for MailPlugin {
         })
     }
 
-    fn key(&self, plugin: PluginUuid, named: &Named) -> Result<ExternalKey, PluginError> {
-        let wrong = || {
-            PluginError::Invalid(
-                "Invalid `external_key`: expected plugin-bound `email:<plugin32>:<hash24>` key."
-                    .to_owned(),
-            )
+    fn key(&self, plugin: PluginUuid, item: &ItemRef) -> Result<Option<ExternalKey>, PluginError> {
+        let Some(hash) = item.read::<MailItem>()?.hash else {
+            return Ok(None);
         };
-        let Named::Key(key) = named else {
-            return Err(wrong());
-        };
-        key.strip_prefix(&format!("email:{}:", plugin.as_uuid().simple()))
-            .filter(|hash| {
-                hash.len() == 24
-                    && hash
-                        .bytes()
-                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-            })
-            .and_then(|_| ExternalKey::try_new(key).ok())
-            .ok_or_else(wrong)
+        // It came back from outside.
+        let is_hash = hash.len() == 24
+            && hash
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+        if !is_hash {
+            return Err(PluginError::Invalid(
+                "This is not an item of this mailbox.".to_owned(),
+            ));
+        }
+        let key = format!("email:{}:{hash}", plugin.as_uuid().simple());
+        Ok(Some(
+            ExternalKey::try_new(key).context("the import key of a mail is wrong")?,
+        ))
     }
 
     fn explain(&self, err: &PluginError) -> &'static str {

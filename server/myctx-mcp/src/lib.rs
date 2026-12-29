@@ -447,7 +447,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "search_plugin_items",
-        description = "Live search in connected IMAP mailboxes (grouped by thread) and Paperless-ngx.",
+        description = "Mailbox and Paperless: search the connected IMAP mailboxes (grouped by thread) and Paperless-ngx servers live.",
         annotations(
             title = "Search Plugin Items",
             read_only_hint = true,
@@ -469,7 +469,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "get_plugin_item",
-        description = "Preview an IMAP email (`folder`+`uid`+`uidvalidity`) or Paperless document (`paperless_document_id`). Stores nothing.",
+        description = "Mailbox and Paperless: read one `item` of a search. Stores nothing.",
         annotations(
             title = "Get Plugin Item",
             read_only_hint = true,
@@ -491,7 +491,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "import_plugin_items",
-        description = "Import an IMAP email, `thread_messages` or a `paperless_document_id` with optional tags, attachments and document link. Repeating it adds attachments only from new thread messages.",
+        description = "Mailbox and Paperless: import a mail, the mails of one thread or a Paperless document, with optional tags, files and document link. Repeating it adds attachments only from new mails of the thread.",
         annotations(
             title = "Import Plugin Items",
             read_only_hint = false,
@@ -513,7 +513,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_plugin",
-        description = "Manage connected plugins: `setup_link` (15-min passkey link; never ask for passwords/tokens), `sync` (`auto` IMAP), `test` (lists all folders), `update` (name/sync_mode/enabled), or `dismiss`/`undismiss` feed items.",
+        description = "Mailbox and Paperless connections: `setup_link` (15-min passkey link; never ask for passwords/tokens), `sync` (`auto` IMAP), `test` (lists all folders), `update` (name/sync_mode/enabled), or `dismiss`/`undismiss` `items` of a search.",
         annotations(
             title = "Manage Plugin",
             read_only_hint = false,

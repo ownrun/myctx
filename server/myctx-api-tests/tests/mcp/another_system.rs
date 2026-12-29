@@ -1,15 +1,15 @@
 //! A system that is neither a mailbox nor Paperless works too, so nothing outside a plugin knows a single system.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use myctx_caller::{AuthUser, Caller};
 use myctx_plugin_api::{
     Asked, Connection, Content, Draft, DraftFile, DraftMessage, FindsNew, Found, ItemRef,
-    ListedItem, Login, Named, NewItem, News, Page, Plugin, PluginError, Preview, Query, Settings,
-    Tested, Wish, Wording,
+    ListedItem, Login, NewItem, News, Page, Plugin, PluginError, Preview, Query, Settings, Tested,
+    Wish, Wording,
 };
 use myctx_plugins::store::{
     LoginChange, PluginAuditActor, PluginAuditMeta, PluginChange, PluginRecord, get_user_plugin,
@@ -21,8 +21,9 @@ use myctx_plugins::{
 use myctx_server::options::sync_options;
 use myctx_test_support::fixtures::TestServer;
 use myctx_types::{
-    AuditReason, BoxFuture, EffectiveScopes, ExternalKey, ImportEmailStatus, PluginKind,
-    PluginName, PluginUuid, RecordPrefix, SyncMode, SyncPart, Username, ValidationError,
+    AuditReason, BoxFuture, EffectiveScopes, ExternalKey, ImportEmailStatus, PluginItem,
+    PluginKind, PluginName, PluginUuid, RecordPrefix, SyncMode, SyncPart, Username,
+    ValidationError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -33,6 +34,8 @@ struct Notebooks {
     written: AtomicU32,
     /// The number of a note that nobody can open at the moment.
     stuck: AtomicU32,
+    /// The notebooks at `SCHOOL` are not there at the moment.
+    school_is_closed: AtomicBool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -56,6 +59,7 @@ struct Note {
 /// The database knows only the kinds and import keys of mailboxes and Paperless until it gets a general list, so the
 /// notebooks borrow those of a mailbox.
 const KIND: PluginKind = PluginKind::Imap;
+const SCHOOL: &str = "school.example.com";
 
 fn note_key(plugin: PluginUuid, number: u32) -> Result<ExternalKey, PluginError> {
     let plugin = plugin.as_uuid().simple();
@@ -129,8 +133,6 @@ impl Plugin for Notebooks {
 
     fn wording(&self) -> &'static Wording {
         &Wording {
-            not_found: "Notebooks not found.",
-            other_kind: "These are no notebooks.",
             paused: "These notebooks are paused.",
             login_locked: "The PIN does not open.",
             login_lost: "Enter the PIN again.",
@@ -173,12 +175,20 @@ impl Plugin for Notebooks {
     fn list<'a>(
         &'a self,
         connection: &'a Connection<'a>,
-        _query: &'a Query,
+        query: &'a Query,
     ) -> BoxFuture<'a, Result<Page, PluginError>> {
         Box::pin(async move {
             let (settings, written) = self.open(connection)?;
+            if settings.address == SCHOOL && self.school_is_closed.load(Ordering::SeqCst) {
+                return Err(anyhow::anyhow!("the school is closed").into());
+            }
+            let written = match &query.after {
+                None => written,
+                Some(last) => serde_json::from_value::<u32>(last.clone()).context("no note")? - 1,
+            };
+            let rest = written.saturating_sub(u32::try_from(query.limit).context("a long page")?);
             let notebook = settings.notebooks.first().context("no notebook")?;
-            let items = (1..=written)
+            let items = (rest + 1..=written)
                 .rev()
                 .map(|number| {
                     Ok(ListedItem {
@@ -202,8 +212,8 @@ impl Plugin for Notebooks {
                 })
                 .collect::<Result<Vec<_>, PluginError>>()?;
             Ok(Page {
-                total: items.len(),
                 items,
+                next: (rest > 0).then(|| json!(rest + 1)),
                 ..Page::default()
             })
         })
@@ -218,7 +228,6 @@ impl Plugin for Notebooks {
             self.open(connection)?;
             let draft = draft(connection.id, &item.read()?)?;
             Ok(Preview {
-                item: item.clone(),
                 key: draft.external_key,
                 saved_keys: draft.saved_keys,
                 in_conversations: false,
@@ -232,6 +241,7 @@ impl Plugin for Notebooks {
                 text: draft.body,
                 text_of_file: false,
                 files: Vec::new(),
+                folder: None,
                 document: None,
             })
         })
@@ -252,13 +262,8 @@ impl Plugin for Notebooks {
         })
     }
 
-    fn key(&self, plugin: PluginUuid, named: &Named) -> Result<ExternalKey, PluginError> {
-        match named {
-            Named::Key(key) => {
-                Ok(ExternalKey::try_new(key.as_str()).map_err(ValidationError::from)?)
-            }
-            Named::Item(item) => note_key(plugin, item.read::<Note>()?.number),
-        }
+    fn key(&self, plugin: PluginUuid, item: &ItemRef) -> Result<Option<ExternalKey>, PluginError> {
+        note_key(plugin, item.read::<Note>()?.number).map(Some)
     }
 
     fn explain(&self, _err: &PluginError) -> &'static str {
@@ -330,8 +335,11 @@ const CHANGE: PluginAuditMeta<'static> = PluginAuditMeta {
     enc_key_id: None,
 };
 
-/// The status of each note, newest first.
-async fn listed(engine: &PluginSyncEngine, auth: &AuthUser) -> Result<Vec<EmailImportStatus>> {
+/// Each note and its status, newest first.
+async fn listed(
+    engine: &PluginSyncEngine,
+    auth: &AuthUser,
+) -> Result<(Vec<PluginItem>, Vec<EmailImportStatus>)> {
     let request = EmailFeedRequest {
         limit: 10,
         refresh: true,
@@ -339,19 +347,21 @@ async fn listed(engine: &PluginSyncEngine, auth: &AuthUser) -> Result<Vec<EmailI
     };
     let feed = engine.fetch_plugins_feed(auth, &request).await?;
     assert!(feed.plugins.iter().all(|plugin| plugin.ok), "{feed:?}");
-    Ok(feed.messages.iter().map(|hit| hit.import_status).collect())
+    let notes = feed.messages.into_iter();
+    Ok(notes.map(|hit| (hit.item, hit.import_status)).unzip())
 }
 
 async fn connect(
     engine: &PluginSyncEngine,
     connections: &Connections,
     auth: &AuthUser,
+    (name, address): (&str, &str),
 ) -> Result<PluginRecord> {
     let settings = json!({
-        "address": "notes.example.com", "notebooks": ["Kitchen"], "sync_mode": "auto"
+        "address": address, "notebooks": ["Kitchen"], "sync_mode": "auto"
     });
     let change = PluginChange {
-        name: PluginName::try_new("Notebooks")?,
+        name: PluginName::try_new(name)?,
         kind: KIND,
         settings: connections.check_settings(KIND, settings)?,
         login: LoginChange::New(
@@ -368,6 +378,7 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     let notebooks = Arc::new(Notebooks {
         written: AtomicU32::new(3),
         stuck: AtomicU32::new(0),
+        school_is_closed: AtomicBool::new(true),
     });
     let plugins = Plugins::new([notebooks.clone() as Arc<dyn Plugin>]);
     let connections = Connections::new(env.pools.clone(), plugins.clone());
@@ -378,7 +389,8 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
         plugins,
     );
     let auth = &alice(env)?;
-    let plugin = connect(&engine, &connections, auth).await?;
+    let home = ("Notebooks", "notes.example.com");
+    let plugin = connect(&engine, &connections, auth, home).await?;
     let tested = engine
         .test_plugin(auth, plugin.id, CHANGE)
         .await
@@ -386,19 +398,15 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     assert_eq!(tested.document_count, Some(3));
 
     use EmailImportStatus::{Dismissed, Imported, New};
-    assert_eq!(listed(&engine, auth).await?, [New, New, New]);
-    let second = ItemRef::of(&json!({ "notebook": "Kitchen", "number": 2 }))?;
-    let preview = engine
-        .preview_item(auth, plugin.id, KIND, &second, 100)
-        .await?;
+    let (notes, statuses) = listed(&engine, auth).await?;
+    assert_eq!(statuses, [New, New, New]);
+    let preview = engine.preview_item(auth, &notes[1], 100).await?;
     assert_eq!(preview.preview.text, "Written in Kitchen.");
     assert!(!preview.truncated);
 
     let import = async || {
         let request = ImportRequest {
-            plugin_id: plugin.id,
-            kind: KIND,
-            asked: Asked::One(second.clone()),
+            items: vec![notes[1].clone()],
             options: ImportOptions {
                 space: None,
                 prefix: RecordPrefix::default(),
@@ -420,20 +428,21 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     let again = import().await?;
     assert_eq!(again.outcome, ImportEmailStatus::Existing);
     assert_eq!(again.document_id, first.document_id);
-    assert_eq!(listed(&engine, auth).await?, [New, Imported, New]);
+    assert_eq!(listed(&engine, auth).await?.1, [New, Imported, New]);
 
-    // Hidden by its reference, shown again by its key.
-    let third = Named::Item(ItemRef::of(&json!({ "notebook": "Kitchen", "number": 3 }))?);
-    let (key, status) = engine
-        .set_dismissed(auth, plugin.id, Some(KIND), &third, true, CHANGE)
-        .await?;
-    assert_eq!((key.clone(), status), (note_key(plugin.id, 3)?, Dismissed));
-    assert_eq!(listed(&engine, auth).await?, [Dismissed, Imported, New]);
-    let third = Named::Key(key.as_str().to_owned());
-    let (_, status) = engine
-        .set_dismissed(auth, plugin.id, None, &third, false, CHANGE)
-        .await?;
-    assert_eq!(status, New);
+    // Two notes at once, and one of them again.
+    let hide = async |items: &[PluginItem], dismiss| {
+        engine.set_dismissed(auth, items, dismiss, CHANGE).await
+    };
+    assert_eq!(
+        hide(&[notes[0].clone(), notes[2].clone()], true).await?,
+        [Dismissed; 2]
+    );
+    assert_eq!(
+        listed(&engine, auth).await?.1,
+        [Dismissed, Imported, Dismissed]
+    );
+    assert_eq!(hide(&notes, false).await?, [New, Imported, New]);
 
     // The sync skips the note that is saved already, goes on where it stopped, and takes a note that is new.
     let sync = async || -> Result<(u32, u32, u32)> {
@@ -452,7 +461,7 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     notebooks.written.store(4, Ordering::SeqCst);
     assert_eq!(sync().await?, (1, 1, 1));
     assert_eq!(
-        listed(&engine, auth).await?,
+        listed(&engine, auth).await?.1,
         [Imported, Imported, Imported, Imported]
     );
 
@@ -476,5 +485,55 @@ pub async fn notebooks(env: &TestServer) -> Result<()> {
     .await?;
     let each_once: Vec<_> = (1..=7).map(|number| format!("Note {number}")).collect();
     assert_eq!(titles, each_once);
+
+    // A plugin that failed comes back on the next page. Alone it gives no next page, or a caller would never stop.
+    notebooks.written.store(3, Ordering::SeqCst);
+    let school = connect(&engine, &connections, auth, ("School", SCHOOL)).await?;
+    type NotesAndCursor = (Vec<(PluginUuid, String)>, Option<String>);
+    let page = async |plugin_id, cursor, limit| -> Result<NotesAndCursor> {
+        let request = EmailFeedRequest {
+            plugin_id,
+            cursor,
+            limit,
+            ..EmailFeedRequest::default()
+        };
+        let feed = engine.fetch_plugins_feed(auth, &request).await?;
+        let notes = feed.messages.into_iter();
+        let notes = notes.map(|hit| (hit.plugin_id, hit.subject)).collect();
+        Ok((notes, feed.next_cursor))
+    };
+    let notes = |plugin: &PluginRecord, numbers: &[u32]| -> Vec<(PluginUuid, String)> {
+        let numbers = numbers.iter();
+        numbers
+            .map(|number| (plugin.id, format!("Note {number}")))
+            .collect()
+    };
+    assert_eq!(page(Some(school.id), None, 4).await?, (Vec::new(), None));
+    let (first, next) = page(None, None, 4).await?;
+    assert_eq!(first, notes(&plugin, &[3, 2]));
+    notebooks.school_is_closed.store(false, Ordering::SeqCst);
+    let (second, next) = page(None, Some(next.context("no second page")?), 4).await?;
+    assert_eq!(second.len(), 3);
+    let expected = [notes(&plugin, &[1]), notes(&school, &[3, 2])].concat();
+    assert!(
+        expected.iter().all(|note| second.contains(note)),
+        "{second:?}"
+    );
+    let last = page(None, Some(next.context("no third page")?), 4).await?;
+    assert_eq!(last, (notes(&school, &[1]), None));
+
+    // Two that fail do not keep each other in the cursor when a page has room for only one.
+    connect(&engine, &connections, auth, ("Old school", SCHOOL)).await?;
+    notebooks.school_is_closed.store(true, Ordering::SeqCst);
+    let (mut found, mut next) = page(None, None, 1).await?;
+    let mut pages = 1;
+    while let Some(cursor) = next {
+        let (more, after) = page(None, Some(cursor), 1).await?;
+        found.extend(more);
+        next = after;
+        pages += 1;
+        anyhow::ensure!(pages < 10, "the pages do not end");
+    }
+    assert_eq!(found, notes(&plugin, &[3, 2, 1]));
     Ok(())
 }

@@ -31,14 +31,50 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     AND s.sensitive AND context._account_record_access(s.id, context._acting_enabled_user_id()) >= 1
 $$;
 
--- Whether a mail was imported before. The background sync asks this, also about the trash, so that it does not
--- bring back what a person deleted. An import that a person asks for may do that. The keys of the conversations
--- that the mail names count only for sensitive ones, so that no ordinary copy appears beside them.
+-- The keys that stand for what a document was imported from. A conversation has one for each of its mails, which its
+-- text lists. The text of a sensitive one is encrypted, so only its own key is known.
+CREATE FUNCTION context._import_keys(p_key text, p_body text) RETURNS SETOF text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT p_key
+  UNION
+  SELECT m[1] FROM regexp_matches(substring(p_body FROM '- \*\*Message-Keys:\*\*[^\n]*'),
+    'email:' || split_part(p_key, ':', 2) || ':[0-9a-f]{24}', 'g') m
+  WHERE p_key LIKE 'thread:%'
+$$;
+
+-- Which of these import keys belong to something in the trash, until the clean-up removes it. A person sees such a mail
+-- or document as dismissed. An assistant must not learn that it was there, so the server hides it. If the person
+-- imported it again, only a sensitive one still counts. A document from Paperless counts too while only its file is in
+-- the trash, because the file is what Paperless has.
+CREATE FUNCTION context.deleted_imports(p_keys text[]) RETURNS SETOF text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  WITH known AS (
+    SELECT r.id, r.sensitive, r.deleted_at IS NOT NULL AS deleted, i.key
+    FROM context.records r LEFT JOIN context.record_texts t ON t.record_id = r.id
+    CROSS JOIN LATERAL context._import_keys(r.external_key, t.body) i (key)
+    WHERE context.has_scope('sources:read') AND r.external_key = ANY(p_keys)
+      AND context._account_record_access(r.id, context._acting_enabled_user_id()) >= 1)
+  SELECT DISTINCT k.key FROM known k
+  WHERE k.key = ANY(p_keys) AND CASE
+    WHEN k.deleted THEN k.sensitive OR NOT EXISTS (SELECT FROM known other WHERE other.key = k.key AND NOT other.deleted)
+    ELSE k.key LIKE 'paperless:%' AND EXISTS (
+      SELECT FROM context.record_links l JOIN context.records f ON f.id = l.to_id
+      WHERE l.from_id = k.id AND l.relation = 'attachment' AND f.deleted_at IS NOT NULL)
+  END
+$$;
+GRANT EXECUTE ON FUNCTION context.deleted_imports(text[]) TO myctx_user;
+
+-- Whether a mail was imported or dismissed before. The background sync asks this, also about the trash, so that it does
+-- not bring back what a person deleted. An import that a person asks for may do that. The keys of the conversations
+-- that the mail names count only for deleted and for sensitive ones, so that no ordinary copy appears beside them.
 CREATE FUNCTION context.mail_is_known(p_keys text[]) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT NOT context.is_assistant() AND context.has_scope('sources:write') AND (EXISTS (
     SELECT FROM context.records r WHERE r.external_key = ANY(p_keys) AND r.external_key LIKE 'email:%'
       AND context._account_record_access(r.id, context._acting_enabled_user_id()) >= 1)
+    OR EXISTS (
+      SELECT FROM ingest.email_triage t WHERE t.external_key = ANY(p_keys) AND t.owner_user_id = context._acting_enabled_user_id())
+    OR EXISTS (SELECT FROM context.deleted_imports(p_keys) d (key) WHERE d.key LIKE 'email:%')
     OR EXISTS (SELECT FROM context._sensitive_with_keys(p_keys, true)))
 $$;
 GRANT EXECUTE ON FUNCTION context.mail_is_known(text[]) TO myctx_user;

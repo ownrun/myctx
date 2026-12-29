@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use myctx_console_api::plugins::{EmailImportStatusWire, PluginKindWire};
 use myctx_types::{MAX_THREAD_IMPORT_MESSAGES, SpaceName};
 
-use super::model::{hit_key, is_email_chain};
+use super::model::is_email_chain;
 use super::previews::{
     EmailThreadPreviewBody, FeedCustomizeForm, PaperlessPreviewBody, SingleEmailPreviewBody,
 };
@@ -55,7 +55,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                 );
                 let existing_doc = hit.existing_document_id;
                 let existing_space = hit.existing_space.clone();
-                let cur_k = hit_key(&hit);
+                let cur_k = hit.item.clone();
                 let hit_for_import = hit.clone();
                 let hit_for_dismiss = hit.clone();
                 let hit_for_restore = hit.clone();
@@ -73,7 +73,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                     let cur_k_nav = cur_k;
                     move || {
                         let rows_now = state.visible_messages.get();
-                        let pos = rows_now.iter().position(|m| hit_key(m) == cur_k_nav);
+                        let pos = rows_now.iter().position(|m| m.item == cur_k_nav);
                         let total_visible = rows_now.len();
                         let prev_hit = pos
                             .and_then(|i| i.checked_sub(1))
@@ -202,7 +202,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                                             class="btn btn-ghost btn-sm"
                                             disabled=move || state.mutating.get()
                                             title="Skip item (s)"
-                                            on:click=move |_| state.run_dismiss(hd.clone(), true)
+                                            on:click=move |_| state.run_dismiss(hd.clone(), true, true)
                                         >
                                             "Skip"
                                         </button>
@@ -213,7 +213,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                                             class="btn btn-sm"
                                             disabled=move || state.mutating.get()
                                             title="Restore to New (u)"
-                                            on:click=move |_| state.run_undismiss(hr.clone(), true)
+                                            on:click=move |_| state.run_dismiss(hr.clone(), false, true)
                                         >
                                             "Restore"
                                         </button>
@@ -423,7 +423,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                                                             type="button"
                                                             class="btn btn-sm"
                                                             disabled=move || state.mutating.get()
-                                                            on:click=move |_| state.run_dismiss(hd.clone(), true)
+                                                            on:click=move |_| state.run_dismiss(hd.clone(), true, true)
                                                         >
                                                             "Skip"
                                                         </button>
@@ -433,7 +433,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                                                             type="button"
                                                             class="btn btn-sm"
                                                             disabled=move || state.mutating.get()
-                                                            on:click=move |_| state.run_undismiss(hr.clone(), true)
+                                                            on:click=move |_| state.run_dismiss(hr.clone(), false, true)
                                                         >
                                                             "Restore"
                                                         </button>

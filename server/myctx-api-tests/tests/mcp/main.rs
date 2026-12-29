@@ -298,6 +298,11 @@ async fn sync_after_deleting() -> Result<()> {
 }
 
 #[tokio::test]
+async fn items_of_deleted_records() -> Result<()> {
+    with_server(async |env| imports::items_of_deleted_records(env).await).await
+}
+
+#[tokio::test]
 async fn an_upgrade_from_sources() -> Result<()> {
     with_server(async |env| imports::an_upgrade_from_sources(env).await).await
 }

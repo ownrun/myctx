@@ -1,28 +1,16 @@
 use std::time::Duration;
 
 use anyhow::Context as _;
-use axum::http::StatusCode;
-use jiff::civil::date;
-use myctx_plugins::sync::old_items::{mail_of, scan_of};
 use myctx_types::{
-    AuditReason, DocumentTitle, ImapFolder, ImapTlsMode, ImapUid, ImapUidValidity, LinkRelation,
-    PluginName, RecordUuid, ShortDescription, SpaceName, Tag,
+    AuditReason, EmailImportStatus, ImapFolder, ImapTlsMode, PluginName, RecordUuid, Tag,
 };
 
 use super::*;
-use crate::error::HttpError as _;
 use crate::test_support::test_connections;
 
 /// The settings as the checked JSON has them.
 fn saved<T: serde::de::DeserializeOwned>(change: &PluginChange) -> anyhow::Result<T> {
     Ok(serde_json::from_value(change.settings.saved.clone())?)
-}
-
-fn item(request: &ImportRequest) -> anyhow::Result<&ItemRef> {
-    let Asked::One(item) = &request.asked else {
-        anyhow::bail!("expected one item");
-    };
-    Ok(item)
 }
 
 fn new_login(change: PluginChange) -> anyhow::Result<serde_json::Value> {
@@ -190,590 +178,112 @@ async fn parse_plugin_payload_validates_fields_and_password_requirement() -> any
 }
 
 #[test]
-fn email_search_payload_debug_redacts_query_from_subject() -> anyhow::Result<()> {
-    let payload = EmailSearchPayload {
-        folder: Some(ImapFolder::try_new("INBOX")?),
-        query: Some("secret passport number".to_string()),
-        from: Some("private-bank@example.com".to_string()),
-        subject: Some("Confidential statement".to_string()),
-        since: Some(date(2026, 1, 1)),
-        before: Some(date(2026, 12, 31)),
-        unseen_only: true,
-        limit: Some(10),
+fn a_search_is_checked_and_kept_out_of_logs() -> anyhow::Result<()> {
+    let search = |payload: serde_json::Value| {
+        anyhow::Ok(parse_item_search(serde_json::from_value(payload)?)?)
     };
-    let dbg = format!("{payload:?}");
-    assert!(!dbg.contains("secret passport number"));
-    assert!(!dbg.contains("private-bank@example.com"));
-    assert!(!dbg.contains("Confidential statement"));
-    assert!(dbg.contains("[REDACTED]"));
-    assert!(dbg.contains("INBOX"));
+    let empty = search(serde_json::json!({}))?;
+    assert!(empty.plugin_id.is_none() && empty.folder.is_none() && empty.query.is_none());
+    assert_eq!((empty.limit, empty.refresh), (30, false));
+    let full = search(serde_json::json!({
+        "kind": "paperless", "query": "  lease ", "cursor": "WyJhIl0", "limit": 500,
+        "refresh": true, "from": " Lee ", "since": "2026-12-01", "before": "2026-12-20",
+        "status": "dismissed"
+    }))?;
+    assert_eq!(full.from.as_deref(), Some("Lee"));
+    assert_eq!(full.since, Some(jiff::civil::date(2026, 12, 1)));
+    assert_eq!(full.before, Some(jiff::civil::date(2026, 12, 20)));
+    assert_eq!(full.status, Some(EmailImportStatus::Dismissed));
+    assert_eq!(full.kind, Some(PluginKind::Paperless));
+    assert_eq!(full.query.as_deref(), Some("lease"));
+    assert_eq!(full.cursor.as_deref(), Some("WyJhIl0"));
+    assert_eq!((full.limit, full.refresh), (100, true));
+    assert_eq!(search(serde_json::json!({ "limit": 0 }))?.limit, 1);
+
+    [
+        serde_json::json!({ "query": "x".repeat(201) }),
+        serde_json::json!({ "query": "ok\r\nLOGOUT" }),
+        serde_json::json!({ "folder": "INBOX\r\nNOOP" }),
+        serde_json::json!({ "from": "ok\r\nLOGOUT" }),
+        serde_json::json!({ "since": "20.12.2026" }),
+        serde_json::json!({ "kind": "dropbox" }),
+        serde_json::json!({ "extra": 1 }),
+    ]
+    .into_iter()
+    .for_each(|bad| assert!(search(bad.clone()).is_err(), "{bad}"));
+
+    let secret = "super-secret-tax-id";
+    let payload: ItemSearchPayload =
+        serde_json::from_value(serde_json::json!({ "query": secret, "from": secret }))?;
+    let logged = format!("{payload:?}");
+    assert!(logged.contains("[REDACTED]") && !logged.contains("super-secret-tax-id"));
     Ok(())
 }
 
 #[test]
-fn parse_email_search_payload_validates_clamps_and_rejects_bad_inputs() -> anyhow::Result<()> {
-    // Defaults when empty JSON object is sent
-    let empty: EmailSearchPayload = serde_json::from_str("{}")?;
-    let req = parse_email_search_payload(&empty)?;
-    assert_eq!(req.folder, None);
-    assert!(req.text.is_none());
-    assert!(req.from.is_none());
-    assert!(req.subject.is_none());
-    assert!(req.since.is_none());
-    assert!(req.before.is_none());
-    assert!(!req.unseen_only);
-    assert_eq!(req.limit, 20);
+fn a_preview_has_a_limit() {
+    assert_eq!(preview_limit(None), 20_000);
+    assert_eq!(preview_limit(Some(10)), 100);
+    assert_eq!(preview_limit(Some(999_999)), 50_000);
+}
 
-    // Explicit valid values + limit clamping (0 -> 1, 999 -> 50)
-    let clamped_low: EmailSearchPayload = serde_json::from_str(
-        r#"{"folder":"  Receipts  ","query":"  airline ","from":"  ita@example.com ","subject":"  Flight ","since":"2026-05-01","before":"2026-06-01","unseen_only":true,"limit":0}"#,
-    )?;
-    let req_low = parse_email_search_payload(&clamped_low)?;
-    assert_eq!(req_low.folder, Some(ImapFolder::try_new("Receipts")?));
-    assert_eq!(req_low.text.as_deref(), Some("airline"));
-    assert_eq!(req_low.from.as_deref(), Some("ita@example.com"));
-    assert_eq!(req_low.subject.as_deref(), Some("Flight"));
-    assert_eq!(req_low.since, Some(date(2026, 5, 1)));
-    assert_eq!(req_low.before, Some(date(2026, 6, 1)));
-    assert!(req_low.unseen_only);
-    assert_eq!(req_low.limit, 1);
-
-    let clamped_high: EmailSearchPayload =
-        serde_json::from_str(r#"{"limit":999,"unseen_only":null}"#)?;
-    let req_high = parse_email_search_payload(&clamped_high)?;
-    assert_eq!(req_high.limit, 50);
-    assert!(!req_high.unseen_only);
-
-    // Overlong query / from / subject (> 200 chars) -> 400
-    let long_term = "a".repeat(201);
-    ["query", "from", "subject"]
-        .into_iter()
-        .try_for_each(|field| {
-            let mut p = EmailSearchPayload::default();
-            match field {
-                "query" => p.query = Some(long_term.clone()),
-                "from" => p.from = Some(long_term.clone()),
-                "subject" => p.subject = Some(long_term.clone()),
-                _ => anyhow::bail!("unsupported search field {field}"),
-            }
-            let Err(err) = parse_email_search_payload(&p) else {
-                anyhow::bail!("expected 400 for overlong {field}");
-            };
-            assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-            anyhow::Ok(())
-        })?;
-
-    // Control chars in query/folder -> 400
-    let crlf_query = EmailSearchPayload {
-        query: Some("ok\r\nLOGOUT".to_string()),
-        ..Default::default()
-    };
-    let Err(err) = parse_email_search_payload(&crlf_query) else {
-        anyhow::bail!("expected 400 for CRLF query");
-    };
-    assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-
-    assert!(serde_json::from_str::<EmailSearchPayload>(r#"{"folder":"INBOX\nEXAMINE"}"#).is_err());
-
-    // Invalid date strings rejected at JSON deserialization; inverted date range -> 400
-    ["2026/01/01", "not-a-date", "2026-02-30"]
-        .into_iter()
-        .try_for_each(|bad_date| {
-            let json = format!(r#"{{"since":"{bad_date}"}}"#);
-            if serde_json::from_str::<EmailSearchPayload>(&json).is_ok() {
-                anyhow::bail!("expected deserialization error for invalid date {bad_date}");
-            }
-            anyhow::Ok(())
-        })?;
-
-    let inverted = EmailSearchPayload {
-        since: Some(date(2026, 6, 1)),
-        before: Some(date(2026, 6, 1)),
-        ..Default::default()
-    };
-    let Err(err) = parse_email_search_payload(&inverted) else {
-        anyhow::bail!("expected 400 for inverted date range");
-    };
-    assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-
-    // Unknown JSON field rejected
-    assert!(serde_json::from_str::<EmailSearchPayload>(r#"{"bogus":1}"#).is_err());
-    Ok(())
+fn import(mut fields: serde_json::Value) -> anyhow::Result<ImportRequest> {
+    fields["items"] = serde_json::json!(["WyJhIl0"]);
+    Ok(parse_item_import(serde_json::from_value(fields)?)?)
 }
 
 #[test]
-fn email_feed_and_triage_payloads_validate_redact_and_reject_unknown_fields() -> anyhow::Result<()>
-{
-    // Custom Debug redacts `query`
-    let feed_dbg = format!(
-        "{:?}",
-        EmailFeedPayload {
-            plugin_id: None,
-            kind: None,
-            folder: Some(ImapFolder::try_new("INBOX")?),
-            query: Some("super-secret-tax-id".to_string()),
-            before: Some(date(2026, 12, 10)),
-            limit: Some(25),
-            refresh: true,
-        }
-    );
-    assert!(!feed_dbg.contains("super-secret-tax-id"));
-    assert!(feed_dbg.contains("[REDACTED]"));
-    assert!(feed_dbg.contains("INBOX"));
-
-    // Empty object defaults: limit = 30, refresh = false
-    let empty: EmailFeedPayload = serde_json::from_str("{}")?;
-    let parsed = parse_email_feed_payload(&empty)?;
-    assert!(parsed.plugin_id.is_none());
-    assert!(parsed.folder.is_none());
-    assert!(parsed.query.is_none());
-    assert!(parsed.before.is_none());
-    assert_eq!(parsed.limit, 30);
-    assert!(!parsed.refresh);
-
-    // Limit clamps to 1..=100; null refresh defaults to false
-    let low: EmailFeedPayload = serde_json::from_str(r#"{"limit":0,"refresh":null}"#)?;
-    assert_eq!(parse_email_feed_payload(&low)?.limit, 1);
-    let high: EmailFeedPayload = serde_json::from_str(r#"{"limit":500,"refresh":true}"#)?;
-    let parsed_high = parse_email_feed_payload(&high)?;
-    assert_eq!(parsed_high.limit, 100);
-    assert!(parsed_high.refresh);
-
-    // Reject > 200 char query, control chars, invalid before date, unknown fields
-    let overlong = EmailFeedPayload {
-        query: Some("x".repeat(201)),
-        ..Default::default()
-    };
-    assert!(matches!(
-        parse_email_feed_payload(&overlong),
-        Err(err) if err.status_code() == StatusCode::BAD_REQUEST
-    ));
-
-    assert!(serde_json::from_str::<EmailFeedPayload>(r#"{"before":"2026-13-40"}"#).is_err());
-
-    assert!(serde_json::from_str::<EmailFeedPayload>(r#"{"folder":"INBOX\r\nNOOP"}"#).is_err());
-
-    assert!(serde_json::from_str::<EmailFeedPayload>(r#"{"extra":1}"#).is_err());
-    assert!(
-        serde_json::from_str::<EmailTriagePayload>(r#"{"external_key":"k","extra":1}"#).is_err()
-    );
-    Ok(())
-}
-
-#[test]
-fn parse_email_preview_payload_validates_and_clamps() -> anyhow::Result<()> {
-    let p = EmailPreviewPayload {
-        folder: ImapFolder::try_new("  INBOX  ")?,
-        uid: ImapUid::try_new(42)?,
-        uidvalidity: ImapUidValidity::try_new(9001)?,
-        max_body_chars: None,
-    };
-    let (message, max_chars) = parse_email_preview_payload(&p)?;
-    let message = mail_of(&message)?;
-    assert_eq!(message.folder.as_str(), "INBOX");
-    assert_eq!(message.uid.get(), 42);
-    assert_eq!(message.uidvalidity.get(), 9001);
-    assert_eq!(max_chars, 20_000);
-
-    // Clamps below 100 and above 50_000
-    let low = EmailPreviewPayload {
-        folder: ImapFolder::try_new("INBOX")?,
-        uid: ImapUid::try_new(1)?,
-        uidvalidity: ImapUidValidity::try_new(1)?,
-        max_body_chars: Some(10),
-    };
-    assert_eq!(parse_email_preview_payload(&low)?.1, 100);
-
-    let high = EmailPreviewPayload {
-        folder: ImapFolder::try_new("INBOX")?,
-        uid: ImapUid::try_new(1)?,
-        uidvalidity: ImapUidValidity::try_new(1)?,
-        max_body_chars: Some(999_999),
-    };
-    assert_eq!(parse_email_preview_payload(&high)?.1, 50_000);
-
-    // Empty folder, uid == 0, and uidvalidity == 0 are rejected at JSON deserialization (HTTP 400)
-    assert!(
-        serde_json::from_str::<EmailPreviewPayload>(r#"{"folder":"   ","uid":1,"uidvalidity":1}"#)
-            .is_err()
-    );
-    assert!(
-        serde_json::from_str::<EmailPreviewPayload>(
-            r#"{"folder":"INBOX","uid":0,"uidvalidity":1}"#
-        )
-        .is_err()
-    );
-    assert!(
-        serde_json::from_str::<EmailPreviewPayload>(
-            r#"{"folder":"INBOX","uid":1,"uidvalidity":0}"#
-        )
-        .is_err()
-    );
-    Ok(())
-}
-
-#[test]
-fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Result<()> {
-    let plugin_id = PluginUuid::now_v7();
-    let target_id = RecordUuid::now_v7();
-
-    let minimal: EmailImportPayload =
-        serde_json::from_str(r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"tags":null}"#)?;
-    let req = parse_email_import_payload(plugin_id, &minimal)?;
-    assert_eq!(req.plugin_id, plugin_id);
-    let message = mail_of(item(&req)?)?;
-    assert_eq!(message.folder.as_str(), "INBOX");
-    assert_eq!(message.uid.get(), 7);
-    assert_eq!(message.uidvalidity.get(), 123);
-    assert!(req.options.space.is_none());
-    assert!(req.options.title.is_none());
-    assert!(req.options.tags.is_empty());
-    assert!(req.files.is_none());
-    assert!(req.only_files.is_none());
-    assert!(req.options.link.is_none());
-    let blank_title: EmailImportPayload =
-        serde_json::from_str(r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"title":" \t "}"#)?;
-    assert!(
-        parse_email_import_payload(plugin_id, &blank_title)?
-            .options
-            .title
-            .is_none()
-    );
-    assert!(
-        serde_json::from_str::<EmailImportPayload>(
-            r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"title":"a\nb"}"#
-        )
-        .is_err()
-    );
+fn an_import_is_checked() -> anyhow::Result<()> {
+    let minimal = import(serde_json::json!({ "tags": null, "title": " \t " }))?;
+    assert_eq!(minimal.items.len(), 1);
+    assert!(minimal.options.space.is_none() && minimal.options.title.is_none());
+    assert!(minimal.options.tags.is_empty() && minimal.options.link.is_none());
+    assert!(minimal.files.is_none() && minimal.only_files.is_none());
     assert_eq!(
-        req.options.reason.as_str(),
-        "Selective email import via web console"
+        minimal.options.reason.as_str(),
+        "Import from a plugin in the console"
     );
 
-    // Full payload with tag normalization, selective attachment_indices dedup, & link
-    let full = EmailImportPayload {
-        folder: ImapFolder::try_new("Receipts")?,
-        uid: ImapUid::try_new(8)?,
-        uidvalidity: ImapUidValidity::try_new(456)?,
-        space: Some(SpaceName::try_new("  Family ")?),
-        prefix: None,
-        title: Some(DocumentTitle::try_new("  Flight Confirmation ")?),
-        tags: vec![
-            " Travel ".to_string(),
-            "italy".to_string(),
-            "travel".to_string(),
-            "   ".to_string(),
-        ],
-        save_attachments: Some(false),
-        attachment_indices: Some(vec![2, 0, 2, 1]),
-        link_to_id: Some(target_id),
-        link_relation: Some(LinkRelation::try_new("Evidence_For")?),
-        link_note: Some(ShortDescription::try_new("  Ticket PDF ")?),
-        reason: Some(AuditReason::try_new("  Import flight ticket ")?),
-    };
-    let req_full = parse_email_import_payload(plugin_id, &full)?;
+    let target = RecordUuid::now_v7();
+    let full = import(serde_json::json!({
+        "space": "  Family ", "title": "  Flight Confirmation ",
+        "tags": [" Travel ", "italy", "travel", "   "],
+        "save_files": false, "attachment_indices": [2, 0, 2, 1],
+        "link_to_id": target, "link_relation": "Evidence_For", "link_note": "  Ticket PDF ",
+        "reason": "  Import flight ticket "
+    }))?;
+    let options = &full.options;
+    assert_eq!(options.space.as_ref().map(|s| s.as_str()), Some("family"));
     assert_eq!(
-        req_full.options.space.as_ref().map(|s| s.as_str()),
-        Some("family")
-    );
-    assert_eq!(
-        req_full.options.title.as_ref().map(|s| s.as_str()),
+        options.title.as_ref().map(|s| s.as_str()),
         Some("Flight Confirmation")
     );
-    assert_eq!(req_full.options.tags, vec!["italy", "travel"]);
-    assert_eq!(req_full.files, Some(false));
-    assert_eq!(req_full.only_files, Some(vec![0, 1, 2]));
-    let link = req_full
-        .options
-        .link
-        .as_ref()
-        .context("missing import link")?;
-    assert_eq!(link.to_id, target_id);
+    assert_eq!(options.tags, ["italy", "travel"]);
+    assert_eq!(options.reason.as_str(), "Import flight ticket");
+    assert_eq!(full.files, Some(false));
+    assert_eq!(full.only_files, Some(vec![0, 1, 2]));
+    let link = options.link.as_ref().context("missing import link")?;
+    assert_eq!(link.to_id, target);
     assert_eq!(link.relation.as_str(), "evidence_for");
     assert_eq!(link.note.as_str(), "Ticket PDF");
-    assert_eq!(req_full.options.reason.as_str(), "Import flight ticket");
 
-    // Reject link_relation/link_note when link_to_id is absent
-    let orphan_link = EmailImportPayload {
-        folder: ImapFolder::try_new("INBOX")?,
-        uid: ImapUid::try_new(1)?,
-        uidvalidity: ImapUidValidity::try_new(1)?,
-        space: None,
-        prefix: None,
-        title: None,
-        tags: vec![],
-        save_attachments: None,
-        attachment_indices: None,
-        link_to_id: None,
-        link_relation: Some(LinkRelation::try_new("evidence_for")?),
-        link_note: None,
-        reason: None,
+    let indices = |indices: Vec<usize>| {
+        import(serde_json::json!({ "attachment_indices": indices })).map(|req| req.only_files)
     };
-    let Err(err) = parse_email_import_payload(plugin_id, &orphan_link) else {
-        anyhow::bail!("expected 400 for orphan link_relation");
-    };
-    assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+    assert_eq!(indices(vec![])?, Some(vec![]));
+    assert_eq!(indices((0..64).collect())?.map(|all| all.len()), Some(64));
+    assert!(indices(vec![0; 65]).is_err());
 
-    // Invalid space, invalid link_relation, overlong reason, and zero uid/uidvalidity are rejected at JSON deserialization (HTTP 400)
-    assert!(
-        serde_json::from_str::<EmailImportPayload>(
-            r#"{"folder":"INBOX","uid":1,"uidvalidity":1,"space":"bad space!"}"#
-        )
-        .is_err()
-    );
-    assert!(
-        serde_json::from_value::<EmailImportPayload>(serde_json::json!({
-            "folder": "INBOX",
-            "uid": 1,
-            "uidvalidity": 1,
-            "link_to_id": target_id,
-            "link_relation": "bad-dash"
-        }))
-        .is_err()
-    );
-    assert!(
-        serde_json::from_str::<EmailImportPayload>(r#"{"folder":"INBOX","uid":0,"uidvalidity":1}"#)
-            .is_err()
-    );
-    assert!(
-        serde_json::from_value::<EmailImportPayload>(serde_json::json!({
-            "folder": "INBOX",
-            "uid": 1,
-            "uidvalidity": 1,
-            "reason": "r".repeat(AuditReason::MAX_CHARS + 1)
-        }))
-        .is_err()
-    );
-    Ok(())
-}
-
-#[test]
-fn parse_email_import_payload_validates_attachment_indices_and_limit() -> anyhow::Result<()> {
-    let plugin_id = PluginUuid::now_v7();
-
-    // Explicit null deserializes to None (preserves save_attachments behavior)
-    let null_indices: EmailImportPayload = serde_json::from_str(
-        r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"attachment_indices":null}"#,
-    )?;
-    let req_null = parse_email_import_payload(plugin_id, &null_indices)?;
-    assert!(req_null.only_files.is_none());
-
-    // Explicit empty array deserializes to Some(vec![])
-    let empty_indices: EmailImportPayload = serde_json::from_str(
-        r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"attachment_indices":[]}"#,
-    )?;
-    let req_empty = parse_email_import_payload(plugin_id, &empty_indices)?;
-    assert_eq!(req_empty.only_files, Some(vec![]));
-
-    // Deduplicates indices in deterministic ascending order
-    let dup_indices: EmailImportPayload = serde_json::from_str(
-        r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"attachment_indices":[3,1,3,0,1]}"#,
-    )?;
-    let req_dup = parse_email_import_payload(plugin_id, &dup_indices)?;
-    assert_eq!(req_dup.only_files, Some(vec![0, 1, 3]));
-
-    // Exactly 64 entries is accepted
-    let at_limit = EmailImportPayload {
-        folder: ImapFolder::try_new("INBOX")?,
-        uid: ImapUid::try_new(1)?,
-        uidvalidity: ImapUidValidity::try_new(1)?,
-        space: None,
-        prefix: None,
-        title: None,
-        tags: vec![],
-        save_attachments: None,
-        attachment_indices: Some((0..64).collect()),
-        link_to_id: None,
-        link_relation: None,
-        link_note: None,
-        reason: None,
-    };
-    let req_limit = parse_email_import_payload(plugin_id, &at_limit)?;
-    assert_eq!(req_limit.only_files.as_ref().map(Vec::len), Some(64));
-
-    // > 64 entries is rejected with 400 Bad Request even if entries are duplicates
-    let over_limit = EmailImportPayload {
-        folder: ImapFolder::try_new("INBOX")?,
-        uid: ImapUid::try_new(1)?,
-        uidvalidity: ImapUidValidity::try_new(1)?,
-        space: None,
-        prefix: None,
-        title: None,
-        tags: vec![],
-        save_attachments: None,
-        attachment_indices: Some(vec![0; 65]),
-        link_to_id: None,
-        link_relation: None,
-        link_note: None,
-        reason: None,
-    };
-    let Err(err) = parse_email_import_payload(plugin_id, &over_limit) else {
-        anyhow::bail!("expected 400 for > 64 attachment_indices");
-    };
-    assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-    Ok(())
-}
-
-#[test]
-fn paperless_feed_kind_and_import_payload_validation() -> anyhow::Result<()> {
-    let src_id = PluginUuid::now_v7();
-    let target_id = RecordUuid::now_v7();
-    // Feed payload accepts optional `kind` ("imap", "paperless", omitted) and rejects unknown kinds
-    let pl_feed: EmailFeedPayload = serde_json::from_str(r#"{"kind":"paperless","limit":15}"#)?;
-    let req = parse_email_feed_payload(&pl_feed)?;
-    assert_eq!(req.kind, Some(PluginKind::Paperless));
-    assert_eq!(req.limit, 15);
-
-    assert!(serde_json::from_str::<EmailFeedPayload>(r#"{"kind":"dropbox"}"#).is_err());
-
-    // Paperless import payload validation
-    let imp: PaperlessImportPayload = serde_json::from_value(serde_json::json!({
-        "doc_id": 418,
-        "space": "family",
-        "title": " 2025 Tax Return ",
-        "tags": ["Taxes", "2025"],
-        "save_pdf": true,
-        "link_to_id": target_id,
-        "link_relation": "evidence_for",
-        "link_note": "Primary return"
-    }))?;
-    let parsed = parse_paperless_import_payload(src_id, &imp)?;
-    assert_eq!(scan_of(item(&parsed)?)?.get(), 418);
-    assert_eq!(
-        parsed.options.space.as_ref().map(|s| s.as_str()),
-        Some("family")
-    );
-    assert_eq!(
-        parsed.options.title.as_ref().map(|s| s.as_str()),
-        Some("2025 Tax Return")
-    );
-    assert_eq!(parsed.options.tags, vec!["2025", "taxes"]);
-    assert_eq!(parsed.files, Some(true));
-    let link = parsed
-        .options
-        .link
-        .as_ref()
-        .context("missing import link")?;
-    assert_eq!(link.to_id, target_id);
-    assert_eq!(link.relation.as_str(), "evidence_for");
-
-    assert!(serde_json::from_str::<PaperlessImportPayload>(r#"{"doc_id":0}"#).is_err());
-
-    Ok(())
-}
-
-#[test]
-fn parse_email_thread_import_payload_validates_bounds_dedup_and_fields() -> anyhow::Result<()> {
-    let plugin_id = PluginUuid::now_v7();
-    let target_id = RecordUuid::now_v7();
-
-    // 0 messages rejected with 400
-    let empty: EmailThreadImportPayload = serde_json::from_str(r#"{"messages":[]}"#)?;
-    let Err(err) = parse_email_thread_import_payload(plugin_id, &empty) else {
-        anyhow::bail!("expected 400 for empty messages");
-    };
-    assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-
-    // > 25 messages rejected with 400
-    let inbox = ImapFolder::try_new("INBOX")?;
-    let over = EmailThreadImportPayload {
-        messages: (1..=26)
-            .map(|uid| {
-                Ok(ThreadMessageInput {
-                    folder: inbox.clone(),
-                    uid: ImapUid::try_new(uid)?,
-                    uidvalidity: ImapUidValidity::try_new(9001)?,
-                })
-            })
-            .collect::<anyhow::Result<Vec<_>>>()?,
-        space: None,
-        prefix: None,
-        title: None,
-        tags: vec![],
-        save_attachments: None,
-        link_to_id: None,
-        link_relation: None,
-        link_note: None,
-        reason: None,
-    };
-    let Err(err) = parse_email_thread_import_payload(plugin_id, &over) else {
-        anyhow::bail!("expected 400 for > 25 messages");
-    };
-    assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-
-    // Unknown fields rejected by deny_unknown_fields
-    assert!(
-        serde_json::from_str::<EmailThreadImportPayload>(
-            r#"{"messages":[{"folder":"INBOX","uid":1,"uidvalidity":9}],"extra":true}"#
-        )
-        .is_err()
-    );
-    assert!(
-        serde_json::from_str::<EmailThreadImportPayload>(
-            r#"{"messages":[{"folder":"INBOX","uid":1,"uidvalidity":9,"bad":1}]}"#
-        )
-        .is_err()
-    );
-
-    // Valid payload with deduplication, space/tag normalization, and link
-    let valid: EmailThreadImportPayload = serde_json::from_value(serde_json::json!({
-        "messages": [
-            {"folder": "inbox", "uid": 10, "uidvalidity": 9001},
-            {"folder": "INBOX", "uid": 10, "uidvalidity": 9001},
-            {"folder": "INBOX", "uid": 11, "uidvalidity": 9001}
-        ],
-        "space": " Family ",
-        "title": " Pediatric Well-Visit ",
-        "tags": ["Medical", "kids", "medical"],
-        "save_attachments": true,
-        "link_to_id": target_id,
-        "link_relation": "Evidence_For",
-        "link_note": "Clinic chain",
-        "reason": "Import doctor thread"
-    }))?;
-    let parsed = parse_email_thread_import_payload(plugin_id, &valid)?;
-    assert_eq!(parsed.plugin_id, plugin_id);
-    let Asked::Conversation(messages) = &parsed.asked else {
-        anyhow::bail!("expected a conversation");
-    };
-    let messages = messages
-        .iter()
-        .map(mail_of)
-        .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(messages.len(), 2);
-    assert_eq!(messages[0].folder.as_str(), "INBOX");
-    assert_eq!(messages[0].uid.get(), 10);
-    assert_eq!(messages[1].uid.get(), 11);
-    assert_eq!(
-        parsed.options.space.as_ref().map(|s| s.as_str()),
-        Some("family")
-    );
-    assert_eq!(
-        parsed.options.title.as_ref().map(|s| s.as_str()),
-        Some("Pediatric Well-Visit")
-    );
-    assert_eq!(parsed.options.tags, vec!["kids", "medical"]);
-    assert_eq!(parsed.files, Some(true));
-    let link = parsed
-        .options
-        .link
-        .as_ref()
-        .context("missing import link")?;
-    assert_eq!(link.to_id, target_id);
-    assert_eq!(link.relation.as_str(), "evidence_for");
-    assert_eq!(link.note.as_str(), "Clinic chain");
-    assert_eq!(parsed.options.reason.as_str(), "Import doctor thread");
-
-    // Conflicting uidvalidity for same (folder, uid) rejected with 400
-    let conflict: EmailThreadImportPayload = serde_json::from_value(serde_json::json!({
-        "messages": [
-            {"folder": "INBOX", "uid": 10, "uidvalidity": 9001},
-            {"folder": "INBOX", "uid": 10, "uidvalidity": 9002}
-        ]
-    }))?;
-    let Err(err) = parse_email_thread_import_payload(plugin_id, &conflict) else {
-        anyhow::bail!("expected 400 for conflicting uidvalidity");
-    };
-    assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+    [
+        // A note or relation needs something to link to.
+        serde_json::json!({ "link_relation": "evidence_for" }),
+        serde_json::json!({ "link_to_id": target, "link_relation": "bad-dash" }),
+        serde_json::json!({ "space": "bad space!" }),
+        serde_json::json!({ "title": "a\nb" }),
+        serde_json::json!({ "reason": "r".repeat(AuditReason::MAX_CHARS + 1) }),
+        serde_json::json!({ "uid": 7 }),
+    ]
+    .into_iter()
+    .for_each(|bad| assert!(import(bad.clone()).is_err(), "{bad}"));
     Ok(())
 }

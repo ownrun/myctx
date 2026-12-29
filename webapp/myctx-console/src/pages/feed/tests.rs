@@ -1,14 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use myctx_console_api::Timestamp;
 use myctx_console_api::plugins::{
-    EmailFeedHitView, EmailImportStatusWire, EmailThreadMemberView, GetEmailOutcomeView,
-    PaperlessPreviewOutcomeView, PluginKindWire,
+    EmailFeedHitView, EmailFeedPluginStatusView, EmailImportStatusWire, EmailThreadMemberView,
+    PluginKindWire,
 };
-use myctx_types::{
-    ExternalKey, ImapFolder, ImapUid, ImapUidValidity, MAX_THREAD_IMPORT_MESSAGES, PaperlessDocId,
-    PluginUuid, RecordUuid, SpaceName,
-};
+use myctx_types::{ExternalKey, PluginItem, PluginUuid, RecordUuid, SpaceName};
 use uuid::Uuid;
 
 use super::*;
@@ -17,19 +14,35 @@ fn sample_plugin_id() -> anyhow::Result<PluginUuid> {
     Ok(PluginUuid::from_non_nil(Uuid::from_u128(1))?)
 }
 
+fn item(id: u32) -> anyhow::Result<PluginItem> {
+    Ok(PluginItem::try_new(format!("item-{id}"))?)
+}
+
+fn mail(id: u32, status: EmailImportStatusWire) -> anyhow::Result<EmailThreadMemberView> {
+    Ok(EmailThreadMemberView {
+        item: item(id)?,
+        from: "Lee <lee@example.com>".to_string(),
+        subject: format!("Re: {id}"),
+        date: None,
+        has_attachments: false,
+        external_key: None,
+        import_status: status,
+        existing_document_id: None,
+        existing_space: None,
+        matched: true,
+    })
+}
+
 fn sample_hit(
     kind: PluginKindWire,
-    folder: &str,
-    uid: u32,
+    id: u32,
     status: EmailImportStatusWire,
 ) -> anyhow::Result<EmailFeedHitView> {
     Ok(EmailFeedHitView {
         plugin_id: sample_plugin_id()?,
         plugin_name: "Personal Gmail".to_string(),
         kind,
-        folder: ImapFolder::try_optional(Some(folder))?,
-        uidvalidity: Some(ImapUidValidity::try_new(7)?),
-        uid: Some(ImapUid::try_new(uid)?),
+        item: item(id)?,
         from: "\"Lee\" <lee@example.com>".to_string(),
         to: "alice@example.com".to_string(),
         subject: "Invoice".to_string(),
@@ -37,14 +50,11 @@ fn sample_hit(
         message_id: None,
         size_bytes: 1024,
         unseen: false,
-        has_attachments: uid == 2,
-        external_key: Some(ExternalKey::try_new(format!("email:{folder}:{uid}"))?),
+        has_attachments: id == 2,
+        external_key: Some(ExternalKey::try_new(format!("email:{id}"))?),
         import_status: status,
         existing_document_id: None,
         existing_space: None,
-        doc_id: (kind == PluginKindWire::Paperless)
-            .then(|| PaperlessDocId::try_new(u64::from(uid)))
-            .transpose()?,
         correspondent: (kind == PluginKindWire::Paperless).then(|| "City Clinic".to_string()),
         document_type: None,
         paperless_tags: None,
@@ -59,109 +69,30 @@ fn sample_hit(
 }
 
 #[test]
-fn imap_keys_distinguish_identical_uids_across_folders_and_prevent_wrong_external_key()
--> anyhow::Result<()> {
-    let inbox_hit = sample_hit(
-        PluginKindWire::Imap,
-        "INBOX",
-        42,
-        EmailImportStatusWire::New,
-    )?;
-    let mut archive_hit = sample_hit(
-        PluginKindWire::Imap,
-        "Archive",
-        42,
-        EmailImportStatusWire::New,
-    )?;
-    archive_hit.external_key = None;
-
-    // Identical `(plugin_id, uidvalidity, uid)` in different folders produce distinct keys.
-    assert_ne!(hit_key(&inbox_hit), hit_key(&archive_hit));
-
-    // Previewing INBOX UID 42 must NOT leak its external_key when resolving Archive UID 42.
-    let inbox_preview = GetEmailOutcomeView {
-        plugin_id: inbox_hit.plugin_id,
-        plugin_name: "Personal Gmail".to_string(),
-        folder: ImapFolder::try_new("INBOX")?,
-        uid: ImapUid::try_new(42)?,
-        uidvalidity: ImapUidValidity::try_new(7)?,
-        from: "Lee <lee@example.com>".to_string(),
-        to: None,
-        cc: None,
-        reply_to: None,
-        subject: "Inbox msg".to_string(),
-        date: None,
-        message_id: None,
-        external_key: ExternalKey::try_new("email:inbox-only")?,
-        import_status: EmailImportStatusWire::New,
-        existing_document_id: None,
-        existing_space: None,
-        body: "Hi".to_string(),
-        body_total_chars: 2,
-        body_truncated: false,
-        attachments: Vec::new(),
-    };
-    let mut cache = HashMap::new();
-    cache.insert(email_preview_key(&inbox_preview), inbox_preview.clone());
-
-    assert_eq!(
-        resolve_cached_external_key(&archive_hit, Some(&inbox_preview), &cache),
-        None
-    );
-    let mut inbox_no_key = inbox_hit;
-    inbox_no_key.external_key = None;
-    assert_eq!(
-        resolve_cached_external_key(&inbox_no_key, Some(&inbox_preview), &cache),
-        Some(ExternalKey::try_new("email:inbox-only")?)
-    );
-    Ok(())
-}
-
-#[test]
 fn bounded_thread_import_updates_only_submitted_members_and_preserves_existing_docs()
 -> anyhow::Result<()> {
     let existing_doc = RecordUuid::from_non_nil(Uuid::from_u128(500))?;
     let new_chain_doc = RecordUuid::from_non_nil(Uuid::from_u128(900))?;
-    let src_id = sample_plugin_id()?;
 
     // 26-member thread where member #1 was already independently imported.
     let members: Vec<_> = (1..=26u32)
         .map(|i| {
+            if i > 1 {
+                return mail(i, EmailImportStatusWire::New);
+            }
             Ok(EmailThreadMemberView {
-                uid: ImapUid::try_new(i)?,
-                uidvalidity: ImapUidValidity::try_new(7)?,
-                folder: ImapFolder::try_new("INBOX")?,
-                from: "Lee <lee@example.com>".to_string(),
-                subject: format!("Re: Thread {i}"),
-                date: None,
-                has_attachments: false,
-                external_key: Some(ExternalKey::try_new(format!("email:{i}"))?),
-                import_status: if i == 1 {
-                    EmailImportStatusWire::Imported
-                } else {
-                    EmailImportStatusWire::New
-                },
-                existing_document_id: (i == 1).then_some(existing_doc),
-                existing_space: (i == 1).then(|| SpaceName::try_new("family")).transpose()?,
-                matched: true,
+                existing_document_id: Some(existing_doc),
+                existing_space: Some(SpaceName::try_new("family")?),
+                ..mail(i, EmailImportStatusWire::Imported)?
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let mut hit = sample_hit(
-        PluginKindWire::Imap,
-        "INBOX",
-        26,
-        EmailImportStatusWire::New,
-    )?;
+    let mut hit = sample_hit(PluginKindWire::Imap, 26, EmailImportStatusWire::New)?;
     hit.thread_count = 26;
     hit.thread_messages = members;
 
-    let covered: HashSet<FeedItemKey> = hit
-        .thread_messages
-        .iter()
-        .take(MAX_THREAD_IMPORT_MESSAGES)
-        .map(|m| member_preview_key(src_id, m))
-        .collect();
+    let covered = items_to_import(&hit);
+    assert_eq!(covered.len(), 25);
 
     let alice_space = SpaceName::try_new("alice")?;
     apply_thread_import_result(
@@ -205,19 +136,13 @@ fn bounded_thread_import_updates_only_submitted_members_and_preserves_existing_d
 
 #[test]
 fn feed_helpers_handle_senders_thread_status_and_filters() -> anyhow::Result<()> {
-    let imap = sample_hit(PluginKindWire::Imap, "INBOX", 1, EmailImportStatusWire::New)?;
+    let imap = sample_hit(PluginKindWire::Imap, 1, EmailImportStatusWire::New)?;
     let pl = sample_hit(
         PluginKindWire::Paperless,
-        "",
         2,
         EmailImportStatusWire::Imported,
     )?;
-    let dismissed = sample_hit(
-        PluginKindWire::Imap,
-        "INBOX",
-        3,
-        EmailImportStatusWire::Dismissed,
-    )?;
+    let dismissed = sample_hit(PluginKindWire::Imap, 3, EmailImportStatusWire::Dismissed)?;
 
     assert_eq!(extract_sender_display("\"Lee\" <lee@example.com>"), "Lee");
     assert_eq!(hit_sender_label(&pl), "City Clinic");
@@ -351,27 +276,11 @@ fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() -
 {
     let today_ts: Timestamp = "2026-12-20T12:00:00Z".parse()?;
     let earlier_ts: Timestamp = "2026-01-01T00:00:00Z".parse()?;
-    let src = sample_plugin_id()?;
-    let mut first = sample_hit(
-        PluginKindWire::Imap,
-        "INBOX",
-        10,
-        EmailImportStatusWire::New,
-    )?;
+    let mut first = sample_hit(PluginKindWire::Imap, 10, EmailImportStatusWire::New)?;
     first.date = Some(today_ts);
-    let mut second = sample_hit(
-        PluginKindWire::Imap,
-        "INBOX",
-        11,
-        EmailImportStatusWire::Imported,
-    )?;
+    let mut second = sample_hit(PluginKindWire::Imap, 11, EmailImportStatusWire::Imported)?;
     second.date = Some(today_ts);
-    let mut third = sample_hit(
-        PluginKindWire::Imap,
-        "Receipts",
-        10,
-        EmailImportStatusWire::New,
-    )?;
+    let mut third = sample_hit(PluginKindWire::Imap, 12, EmailImportStatusWire::New)?;
     third.date = Some(earlier_ts);
 
     let entries = build_feed_list_entries_with(vec![first, second, third], |date| {
@@ -382,46 +291,28 @@ fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() -
         }
     });
     let keys: Vec<FeedListKey> = entries.iter().map(FeedListEntry::key).collect();
-    let uv7 = Some(ImapUidValidity::try_new(7)?);
-    let inbox = Some(ImapFolder::try_new("INBOX")?);
-    let receipts = Some(ImapFolder::try_new("Receipts")?);
     assert_eq!(
         keys,
         vec![
             FeedListKey::Group("Today", 0),
             FeedListKey::Hit {
-                key: FeedItemKey::Imap {
-                    plugin_id: src,
-                    folder: inbox.clone(),
-                    uidvalidity: uv7,
-                    uid: Some(ImapUid::try_new(10)?),
-                },
+                key: item(10)?,
                 status: EmailImportStatusWire::New,
+                mails: Vec::new(),
                 thread_count: 1,
-                thread_status_counts: (0, 0, 0),
             },
             FeedListKey::Hit {
-                key: FeedItemKey::Imap {
-                    plugin_id: src,
-                    folder: inbox,
-                    uidvalidity: uv7,
-                    uid: Some(ImapUid::try_new(11)?),
-                },
+                key: item(11)?,
                 status: EmailImportStatusWire::Imported,
+                mails: Vec::new(),
                 thread_count: 1,
-                thread_status_counts: (0, 0, 0),
             },
             FeedListKey::Group("Earlier", 0),
             FeedListKey::Hit {
-                key: FeedItemKey::Imap {
-                    plugin_id: src,
-                    folder: receipts,
-                    uidvalidity: uv7,
-                    uid: Some(ImapUid::try_new(10)?),
-                },
+                key: item(12)?,
                 status: EmailImportStatusWire::New,
+                mails: Vec::new(),
                 thread_count: 1,
-                thread_status_counts: (0, 0, 0),
             },
         ]
     );
@@ -433,26 +324,11 @@ fn build_feed_list_entries_disambiguates_non_monotonic_repeated_group_headers() 
 {
     let today_ts: Timestamp = "2026-12-20T12:00:00Z".parse()?;
     let earlier_ts: Timestamp = "2026-01-01T00:00:00Z".parse()?;
-    let mut first = sample_hit(
-        PluginKindWire::Imap,
-        "INBOX",
-        10,
-        EmailImportStatusWire::New,
-    )?;
+    let mut first = sample_hit(PluginKindWire::Imap, 10, EmailImportStatusWire::New)?;
     first.date = Some(today_ts);
-    let mut second = sample_hit(
-        PluginKindWire::Imap,
-        "INBOX",
-        11,
-        EmailImportStatusWire::New,
-    )?;
+    let mut second = sample_hit(PluginKindWire::Imap, 11, EmailImportStatusWire::New)?;
     second.date = Some(earlier_ts);
-    let mut third = sample_hit(
-        PluginKindWire::Imap,
-        "INBOX",
-        12,
-        EmailImportStatusWire::New,
-    )?;
+    let mut third = sample_hit(PluginKindWire::Imap, 12, EmailImportStatusWire::New)?;
     third.date = Some(today_ts);
 
     let entries = build_feed_list_entries_with(vec![first, second, third], |date| {
@@ -480,37 +356,15 @@ fn build_feed_list_entries_disambiguates_non_monotonic_repeated_group_headers() 
 
 #[test]
 fn feed_list_key_changes_when_partial_thread_member_is_imported() -> anyhow::Result<()> {
-    let imported_doc_id = RecordUuid::from_non_nil(Uuid::from_u128(99))?;
-    let make_member =
-        |uid: u32, status: EmailImportStatusWire| -> anyhow::Result<EmailThreadMemberView> {
-            Ok(EmailThreadMemberView {
-                uid: ImapUid::try_new(uid)?,
-                uidvalidity: ImapUidValidity::try_new(7)?,
-                folder: ImapFolder::try_new("INBOX")?,
-                from: "Lee <lee@example.com>".to_string(),
-                subject: format!("Re: Thread {uid}"),
-                date: None,
-                has_attachments: false,
-                external_key: Some(ExternalKey::try_new(format!("email:{uid}"))?),
-                import_status: status,
-                existing_document_id: (status == EmailImportStatusWire::Imported)
-                    .then_some(imported_doc_id),
-                existing_space: (status == EmailImportStatusWire::Imported)
-                    .then(|| SpaceName::try_new("alice"))
-                    .transpose()?,
-                matched: false,
-            })
-        };
-
-    let mut before = sample_hit(PluginKindWire::Imap, "INBOX", 2, EmailImportStatusWire::New)?;
+    let mut before = sample_hit(PluginKindWire::Imap, 2, EmailImportStatusWire::New)?;
     before.thread_count = 2;
     before.thread_messages = vec![
-        make_member(1, EmailImportStatusWire::New)?,
-        make_member(2, EmailImportStatusWire::New)?,
+        mail(1, EmailImportStatusWire::New)?,
+        mail(2, EmailImportStatusWire::New)?,
     ];
 
     let mut after = before.clone();
-    after.thread_messages[0] = make_member(1, EmailImportStatusWire::Imported)?;
+    after.thread_messages[0] = mail(1, EmailImportStatusWire::Imported)?;
     recompute_thread_aggregate(&mut after);
     assert_eq!(after.import_status, EmailImportStatusWire::New);
 
@@ -522,7 +376,6 @@ fn feed_list_key_changes_when_partial_thread_member_is_imported() -> anyhow::Res
         FeedListKey::Hit {
             status: EmailImportStatusWire::New,
             thread_count: 2,
-            thread_status_counts: (2, 0, 0),
             ..
         }
     ));
@@ -531,7 +384,6 @@ fn feed_list_key_changes_when_partial_thread_member_is_imported() -> anyhow::Res
         FeedListKey::Hit {
             status: EmailImportStatusWire::New,
             thread_count: 2,
-            thread_status_counts: (1, 1, 0),
             ..
         }
     ));
@@ -540,29 +392,21 @@ fn feed_list_key_changes_when_partial_thread_member_is_imported() -> anyhow::Res
 
 #[test]
 fn triage_candidate_group_labels_paperless_keys_chains_and_thread_status() -> anyhow::Result<()> {
-    let h1 = sample_hit(PluginKindWire::Imap, "INBOX", 1, EmailImportStatusWire::New)?;
-    let h2 = sample_hit(PluginKindWire::Imap, "INBOX", 2, EmailImportStatusWire::New)?;
-    let h3 = sample_hit(PluginKindWire::Imap, "INBOX", 3, EmailImportStatusWire::New)?;
+    let h1 = sample_hit(PluginKindWire::Imap, 1, EmailImportStatusWire::New)?;
+    let h2 = sample_hit(PluginKindWire::Imap, 2, EmailImportStatusWire::New)?;
+    let h3 = sample_hit(PluginKindWire::Imap, 3, EmailImportStatusWire::New)?;
     let visible = vec![h1.clone(), h2.clone(), h3.clone()];
 
     // Advances to next item, falls back to previous when at end, and returns None if missing/solo.
+    assert_eq!(next_triage_candidate(&visible, &h1.item), Some(h2.clone()));
+    assert_eq!(next_triage_candidate(&visible, &h3.item), Some(h2));
     assert_eq!(
-        next_triage_candidate(&visible, &hit_key(&h1)),
-        Some(h2.clone())
-    );
-    assert_eq!(next_triage_candidate(&visible, &hit_key(&h3)), Some(h2));
-    assert_eq!(
-        next_triage_candidate(std::slice::from_ref(&h1), &hit_key(&h1)),
+        next_triage_candidate(std::slice::from_ref(&h1), &h1.item),
         None
     );
-    assert_eq!(next_triage_candidate(&[], &hit_key(&h1)), None);
-    let missing = sample_hit(
-        PluginKindWire::Imap,
-        "INBOX",
-        99,
-        EmailImportStatusWire::New,
-    )?;
-    assert_eq!(next_triage_candidate(&visible, &hit_key(&missing)), None);
+    assert_eq!(next_triage_candidate(&[], &h1.item), None);
+    let missing = sample_hit(PluginKindWire::Imap, 99, EmailImportStatusWire::New)?;
+    assert_eq!(next_triage_candidate(&visible, &missing.item), None);
 
     // Table group labels and non-finite date fallbacks.
     assert_eq!(feed_table_group_label("TODAY"), "Today");
@@ -578,63 +422,8 @@ fn triage_candidate_group_labels_paperless_keys_chains_and_thread_status() -> an
         "EARLIER"
     );
 
-    // hit_doc_id prefers explicit doc_id and falls back to uid; paperless_preview_key matches hit_key.
-    let mut pl = sample_hit(
-        PluginKindWire::Paperless,
-        "",
-        42,
-        EmailImportStatusWire::New,
-    )?;
-    let doc_777 = PaperlessDocId::try_new(777)?;
-    let doc_42 = PaperlessDocId::try_new(42)?;
-    pl.doc_id = Some(doc_777);
-    assert_eq!(hit_doc_id(&pl), Some(doc_777));
-    let mut pl_no_doc_id = pl.clone();
-    pl_no_doc_id.doc_id = None;
-    assert_eq!(hit_doc_id(&pl_no_doc_id), Some(doc_42));
-
-    let pl_preview = PaperlessPreviewOutcomeView {
-        plugin_id: pl.plugin_id,
-        plugin_name: pl.plugin_name.clone(),
-        doc_id: doc_777,
-        title: "Clinic bill".to_string(),
-        correspondent: Some("City Clinic".to_string()),
-        document_type: None,
-        tags: Vec::new(),
-        created: None,
-        archive_serial_number: None,
-        original_file_name: None,
-        external_key: ExternalKey::try_new("paperless:777")?,
-        external_uri: "https://paperless.example.com/documents/777/".to_string(),
-        default_save_pdf: false,
-        import_status: EmailImportStatusWire::New,
-        existing_document_id: None,
-        existing_space: None,
-        content: "Body".to_string(),
-        content_total_chars: 4,
-        content_truncated: false,
-    };
-    assert_eq!(paperless_preview_key(&pl_preview), hit_key(&pl));
-
+    let mut pl = sample_hit(PluginKindWire::Paperless, 42, EmailImportStatusWire::New)?;
     // is_email_chain and chain_count across IMAP single, IMAP chain, and Paperless.
-    let make_member =
-        |uid: u32, status: EmailImportStatusWire| -> anyhow::Result<EmailThreadMemberView> {
-            Ok(EmailThreadMemberView {
-                uid: ImapUid::try_new(uid)?,
-                uidvalidity: ImapUidValidity::try_new(7)?,
-                folder: ImapFolder::try_new("INBOX")?,
-                from: "Lee <lee@example.com>".to_string(),
-                subject: format!("Re: {uid}"),
-                date: None,
-                has_attachments: false,
-                external_key: Some(ExternalKey::try_new(format!("email:{uid}"))?),
-                import_status: status,
-                existing_document_id: None,
-                existing_space: None,
-                matched: true,
-            })
-        };
-
     assert!(!is_email_chain(&h1));
     assert_eq!(chain_count(&h1), 1);
 
@@ -646,9 +435,9 @@ fn triage_candidate_group_labels_paperless_keys_chains_and_thread_status() -> an
     let mut by_members = h1;
     by_members.thread_count = 1;
     by_members.thread_messages = vec![
-        make_member(1, EmailImportStatusWire::New)?,
-        make_member(2, EmailImportStatusWire::Imported)?,
-        make_member(3, EmailImportStatusWire::Dismissed)?,
+        mail(1, EmailImportStatusWire::New)?,
+        mail(2, EmailImportStatusWire::Imported)?,
+        mail(3, EmailImportStatusWire::Dismissed)?,
     ];
     assert!(is_email_chain(&by_members));
     assert_eq!(chain_count(&by_members), 3);
@@ -661,32 +450,127 @@ fn triage_candidate_group_labels_paperless_keys_chains_and_thread_status() -> an
     assert_eq!(compute_thread_status(&[]), EmailImportStatusWire::Archived);
     assert_eq!(
         compute_thread_status(&[
-            make_member(1, EmailImportStatusWire::Imported)?,
-            make_member(2, EmailImportStatusWire::New)?,
+            mail(1, EmailImportStatusWire::Imported)?,
+            mail(2, EmailImportStatusWire::New)?,
         ]),
         EmailImportStatusWire::New
     );
     assert_eq!(
         compute_thread_status(&[
-            make_member(1, EmailImportStatusWire::Dismissed)?,
-            make_member(2, EmailImportStatusWire::Imported)?,
-            make_member(3, EmailImportStatusWire::Archived)?,
+            mail(1, EmailImportStatusWire::Dismissed)?,
+            mail(2, EmailImportStatusWire::Imported)?,
+            mail(3, EmailImportStatusWire::Archived)?,
         ]),
         EmailImportStatusWire::Imported
     );
     assert_eq!(
         compute_thread_status(&[
-            make_member(1, EmailImportStatusWire::Dismissed)?,
-            make_member(2, EmailImportStatusWire::Dismissed)?,
+            mail(1, EmailImportStatusWire::Dismissed)?,
+            mail(2, EmailImportStatusWire::Dismissed)?,
         ]),
         EmailImportStatusWire::Dismissed
     );
     assert_eq!(
         compute_thread_status(&[
-            make_member(1, EmailImportStatusWire::Dismissed)?,
-            make_member(2, EmailImportStatusWire::Archived)?,
+            mail(1, EmailImportStatusWire::Dismissed)?,
+            mail(2, EmailImportStatusWire::Archived)?,
         ]),
         EmailImportStatusWire::Archived
     );
+    Ok(())
+}
+
+#[test]
+fn a_conversation_with_other_mails_is_another_row() -> anyhow::Result<()> {
+    use EmailImportStatusWire::{Dismissed, New};
+
+    let row = |mails: [(u32, EmailImportStatusWire); 2]| -> anyhow::Result<_> {
+        let mut hit = sample_hit(PluginKindWire::Imap, 2, EmailImportStatusWire::New)?;
+        hit.thread_count = 2;
+        hit.thread_messages = mails
+            .into_iter()
+            .map(|(id, status)| mail(id, status))
+            .collect::<Result<_, _>>()?;
+        Ok(hit)
+    };
+    let key = |hit: &EmailFeedHitView| FeedListEntry::Hit(Box::new(hit.clone())).key();
+    let first = row([(1, New), (2, Dismissed)])?;
+    assert_eq!(key(&first), key(&row([(1, New), (2, Dismissed)])?));
+    // The same numbers of new and skipped mails, but other ones.
+    let swapped = row([(1, Dismissed), (2, New)])?;
+    assert_ne!(key(&first), key(&swapped));
+    assert!(same_mails(&first, &swapped));
+    let other = row([(3, New), (2, Dismissed)])?;
+    assert_ne!(key(&first), key(&other));
+    assert!(!same_mails(&first, &other));
+    Ok(())
+}
+
+#[test]
+fn an_archived_conversation_leaves_its_new_mails_new() -> anyhow::Result<()> {
+    use EmailImportStatusWire::{Archived, New};
+
+    let mut chain = sample_hit(PluginKindWire::Imap, 2, New)?;
+    chain.thread_count = 2;
+    chain.thread_messages = vec![mail(1, Archived)?, mail(2, New)?];
+    let before = chain.clone();
+    let document = RecordUuid::from_non_nil(Uuid::from_u128(900))?;
+    let items = items_to_import(&chain);
+    let space = SpaceName::try_new("alice")?;
+    apply_thread_import_result(&mut chain, &items, Archived, document, &space);
+    assert_eq!(chain, before);
+    Ok(())
+}
+
+#[test]
+fn a_later_page_keeps_the_warning_of_a_plugin_that_failed() -> anyhow::Result<()> {
+    let status = |id: u128, error: Option<&str>| {
+        anyhow::Ok(EmailFeedPluginStatusView {
+            plugin_id: PluginUuid::from_non_nil(Uuid::from_u128(id))?,
+            plugin_name: format!("Mail {id}"),
+            kind: PluginKindWire::Imap,
+            folder: None,
+            ok: error.is_none(),
+            error: error.map(str::to_owned),
+            hit_count: 0,
+            new_count: 0,
+        })
+    };
+    let mut known = vec![status(1, Some("offline"))?, status(2, None)?];
+    merge_plugin_statuses(&mut known, vec![status(2, Some("slow"))?]);
+    assert_eq!(
+        known,
+        [status(1, Some("offline"))?, status(2, Some("slow"))?]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_row_sends_the_items_of_its_mails_and_shows_their_new_statuses() -> anyhow::Result<()> {
+    use EmailImportStatusWire::{Dismissed, Imported, New};
+
+    let mut single = sample_hit(PluginKindWire::Imap, 1, New)?;
+    assert_eq!(items_to_import(&single), [item(1)?]);
+    assert_eq!(items_with_status(&single, New), [item(1)?]);
+    apply_statuses(&mut single, &[item(1)?], &[Dismissed]);
+    assert_eq!(single.import_status, Dismissed);
+    assert!(items_with_status(&single, New).is_empty());
+
+    let mut chain = sample_hit(PluginKindWire::Imap, 3, New)?;
+    chain.thread_count = 3;
+    chain.thread_messages = vec![mail(1, New)?, mail(2, Imported)?, mail(3, New)?];
+    assert_eq!(items_to_import(&chain), [item(1)?, item(2)?, item(3)?]);
+    // Hide only what is new, so that a saved mail stays as it is.
+    let new = items_with_status(&chain, New);
+    assert_eq!(new, [item(1)?, item(3)?]);
+    // Somebody else imported one of them meanwhile.
+    apply_statuses(&mut chain, &new, &[Dismissed, Imported]);
+    let statuses: Vec<_> = chain
+        .thread_messages
+        .iter()
+        .map(|mail| mail.import_status)
+        .collect();
+    assert_eq!(statuses, [Dismissed, Imported, Imported]);
+    assert_eq!(chain.import_status, Imported);
     Ok(())
 }

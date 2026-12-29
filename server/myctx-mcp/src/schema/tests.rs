@@ -1,7 +1,6 @@
 use myctx_records::documents::save::normalize_search_aliases;
 use myctx_types::{
-    AuditReason, ExternalKey, ImapFolder, LinkRelation, PluginUuid, RecordLevel, SpaceName, Tag,
-    UploadFilename,
+    AuditReason, ExternalKey, ImapFolder, LinkRelation, RecordLevel, SpaceName, Tag, UploadFilename,
 };
 use rstest::rstest;
 use schemars::schema_for;
@@ -465,54 +464,34 @@ fn unified_plugin_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
         .is_err()
     );
 
-    let get_imap: GetPluginItemInput = serde_json::from_value(serde_json::json!({
-        "plugin_id": "00000000-0000-0000-0000-000000000001",
-        "folder": "INBOX",
-        "uid": 42,
-        "uidvalidity": 1001,
-        "max_body_chars": 8000
+    let get: GetPluginItemInput = serde_json::from_value(serde_json::json!({
+        "item": "WyJhIl0",
+        "max_text_chars": 8000
     }))?;
-    assert_eq!(get_imap.uid, Some(42));
-    let get_pl: GetPluginItemInput = serde_json::from_value(serde_json::json!({
-        "plugin_id": "00000000-0000-0000-0000-000000000001",
-        "paperless_document_id": 77
-    }))?;
-    assert_eq!(get_pl.paperless_document_id, Some(77));
+    assert_eq!(get.item, "WyJhIl0");
     assert!(
         serde_json::from_value::<GetPluginItemInput>(serde_json::json!({
-            "plugin_id": "00000000-0000-0000-0000-000000000001",
-            "paperless_document_id": 77,
-            "unknown": 1
+            "item": "WyJhIl0",
+            "uid": 1
         }))
         .is_err()
     );
 
-    let imp_thread: ImportPluginItemsInput = serde_json::from_value(serde_json::json!({
-        "plugin_id": "00000000-0000-0000-0000-000000000001",
-        "thread_messages": [
-            { "folder": "INBOX", "uid": 10, "uidvalidity": 1001 },
-            { "folder": "INBOX", "uid": 11, "uidvalidity": 1001 }
-        ],
+    let thread: ImportPluginItemsInput = serde_json::from_value(serde_json::json!({
+        "items": ["WyJhIl0", "WyJiIl0"],
         "space": "home",
         "tags": ["tax", "2026"],
-        "save_attachments": true,
+        "save_files": true,
         "link_to_id": "00000000-0000-0000-0000-000000000002",
         "link_relation": "evidence_for",
         "link_note": "Exhibit B",
         "reason": "import tax receipt thread"
     }))?;
-    assert_eq!(imp_thread.thread_messages.as_ref().map(Vec::len), Some(2));
-    let invalid_thread = serde_json::json!({
-        "plugin_id": PluginUuid::now_v7(),
-        "thread_messages": [{"folder":"INBOX", "uid":1, "uidvalidity":1, "extra":true}],
-        "reason": "import"
-    });
-    assert!(serde_json::from_value::<ImportPluginItemsInput>(invalid_thread).is_err());
-    assert_eq!(imp_thread.link_relation.as_deref(), Some("evidence_for"));
+    assert_eq!(thread.items.len(), 2);
+    assert_eq!(thread.link_relation.as_deref(), Some("evidence_for"));
     assert!(
         serde_json::from_value::<ImportPluginItemsInput>(serde_json::json!({
-            "plugin_id": "00000000-0000-0000-0000-000000000001",
-            "paperless_document_id": 42,
+            "items": ["WyJhIl0"],
             "reason": "test",
             "bogus": "nope"
         }))
@@ -528,8 +507,7 @@ fn unified_plugin_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
     assert_eq!(ms_setup.action, ManagePluginAction::SetupLink);
     let ms_dismiss: ManagePluginInput = serde_json::from_value(serde_json::json!({
         "action": "dismiss",
-        "plugin_id": "00000000-0000-0000-0000-000000000001",
-        "external_key": "paperless:00000000000000000000000000000001:42"
+        "items": ["WyJhIl0"]
     }))?;
     assert_eq!(ms_dismiss.action, ManagePluginAction::Dismiss);
     assert!(
@@ -598,26 +576,18 @@ fn manage_record_input_accepts_all_actions_and_rejects_unknown_fields() -> anyho
 
 #[test]
 fn plugin_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow::Result<()> {
-    use myctx_types::{ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PluginName};
+    use myctx_types::{PluginItem, PluginName};
 
     let src_id = myctx_types::PluginUuid::now_v7();
-    let inbox = ImapFolder::try_new("INBOX")?;
-    let uv9001 = ImapUidValidity::try_new(9001)?;
     let standalone = PluginSearchHit {
         plugin_id: src_id,
         plugin_name: PluginName::try_new("Gmail")?,
         kind: myctx_types::PluginKind::Imap,
-        external_key: Some(ExternalKey::try_new(format!(
-            "email:{}:000000000000000000000001",
-            src_id.as_uuid().simple()
-        ))?),
+        item: PluginItem::try_new("WyJhIl0")?,
         import_status: myctx_plugins::EmailImportStatus::New,
         existing_document_id: None,
         existing_space: None,
         date: Some("2026-12-12T10:00:00Z".parse()?),
-        folder: Some(inbox.clone()),
-        uidvalidity: Some(uv9001),
-        uid: Some(ImapUid::try_new(10)?),
         from: Some("Alice <alice@example.com>".to_string()),
         subject: Some("Standalone".to_string()),
         message_id: Some("m1@example.com".to_string()),
@@ -628,7 +598,6 @@ fn plugin_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
         thread_count: Some(1),
         thread_participants: Vec::new(),
         thread_messages: Vec::new(),
-        paperless_document_id: None,
         title: None,
         correspondent: None,
         document_type: None,
@@ -652,34 +621,22 @@ fn plugin_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
         thread_participants: vec!["Dr. Elena Rossi".to_string(), "Lee".to_string()],
         thread_messages: vec![
             EmailSearchThreadMember {
-                uid: ImapUid::try_new(9)?,
-                uidvalidity: uv9001,
-                folder: inbox.clone(),
+                item: PluginItem::try_new("WyJhIl0")?,
                 from: "Dr. Elena Rossi <elena@clinic.example>".to_string(),
                 subject: "Well-Visit".to_string(),
                 date: Some("2026-12-10T09:00:00Z".parse()?),
                 has_attachments: true,
-                external_key: Some(ExternalKey::try_new(format!(
-                    "email:{}:000000000000000000000001",
-                    src_id.as_uuid().simple()
-                ))?),
                 import_status: myctx_plugins::EmailImportStatus::Imported,
                 existing_document_id: Some(myctx_types::RecordUuid::now_v7()),
                 existing_space: Some("family".to_string()),
                 matched: false,
             },
             EmailSearchThreadMember {
-                uid: ImapUid::try_new(10)?,
-                uidvalidity: uv9001,
-                folder: inbox,
+                item: PluginItem::try_new("WyJiIl0")?,
                 from: "Lee <lee@example.com>".to_string(),
                 subject: "Re: Well-Visit".to_string(),
                 date: Some("2026-12-12T10:00:00Z".parse()?),
                 has_attachments: false,
-                external_key: Some(ExternalKey::try_new(format!(
-                    "email:{}:000000000000000000000002",
-                    src_id.as_uuid().simple()
-                ))?),
                 import_status: myctx_plugins::EmailImportStatus::New,
                 existing_document_id: None,
                 existing_space: None,

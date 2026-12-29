@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use url::Url;
 use uuid::Uuid;
 
+use crate::imports::mail;
+
 fn imap_plugin_payload(name: &str, host: &str, password: &str) -> Value {
     json!({
         "name": name,
@@ -649,7 +651,7 @@ pub async fn plugins_ui_and_sync(
         ("search_plugin_items", json!({ "query": "school" })),
         (
             "get_plugin_item",
-            json!({ "plugin_id": plugin_id.to_string(), "folder": "INBOX", "uid": 1 }),
+            json!({ "item": mail(&plugin_id.to_string(), 1) }),
         ),
         (
             "manage_plugin",
@@ -679,7 +681,7 @@ pub async fn plugins_ui_and_sync(
             json!({ "query": "school" }),
         )
         .await?;
-    assert!(src_read_search["documents"].is_array());
+    assert!(src_read_search["items"].is_array());
     env.tool_err(
         &alice_src_read,
         "manage_plugin",
@@ -690,7 +692,7 @@ pub async fn plugins_ui_and_sync(
     env.tool_err(
         &alice_src_read,
         "import_plugin_items",
-        json!({ "plugin_id": plugin_id.to_string(), "folder": "INBOX", "uid": 1, "reason": "scope check" }),
+        json!({ "items": [mail(&plugin_id.to_string(), 1)], "reason": "scope check" }),
         "INSUFFICIENT_SCOPE",
     )
     .await?;
@@ -741,7 +743,7 @@ pub async fn plugins_ui_and_sync(
     env.tool_err(
         &alice_src_rw,
         "import_plugin_items",
-        json!({ "plugin_id": plugin_id.to_string(), "folder": "INBOX", "uid": 1, "reason": "scope check" }),
+        json!({ "items": [mail(&plugin_id.to_string(), 1)], "reason": "scope check" }),
         "INSUFFICIENT_SCOPE",
     )
     .await?;

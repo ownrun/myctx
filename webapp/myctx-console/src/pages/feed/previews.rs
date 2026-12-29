@@ -5,7 +5,7 @@ use myctx_console_api::plugins::{
 };
 use myctx_types::RecordKind;
 
-use super::model::{extract_sender_display, format_thread_member_date, member_preview_key};
+use super::model::{extract_sender_display, format_thread_member_date};
 use super::state::FeedState;
 use crate::components::{PickedRecord, PrefixField, RecordPicker, parse_prefix};
 use crate::routes::{ConsoleRoute, FlashMessage, LinkRelationPreset};
@@ -289,7 +289,6 @@ pub(super) fn EmailThreadPreviewBody(state: FeedState, hit: EmailFeedHitView) ->
     let hit_for_chain = hit.clone();
     let members = hit.thread_messages;
     let total_members = members.len();
-    let src_id = hit.plugin_id;
     let has_search = state
         .route_query
         .get()
@@ -301,14 +300,14 @@ pub(super) fn EmailThreadPreviewBody(state: FeedState, hit: EmailFeedHitView) ->
                 .into_iter()
                 .enumerate()
                 .map(|(m_idx, member)| {
-                    let m_key = member_preview_key(src_id, &member);
+                    let m_key = member.item.clone();
                     let m_key_exp = m_key.clone();
                     let m_key_open = m_key.clone();
                     let m_key_aria = m_key.clone();
                     let m_key_chev = m_key.clone();
                     let m_key_click = m_key.clone();
-                    let m_click = member.clone();
-                    let m_retry = member.clone();
+                    let m_click = member.item.clone();
+                    let m_retry = member.item.clone();
                     let m_imp = member.clone();
                     let h_imp = hit_for_chain.clone();
                     let m_status = member.import_status;
@@ -350,7 +349,7 @@ pub(super) fn EmailThreadPreviewBody(state: FeedState, hit: EmailFeedHitView) ->
                                         state.set_expanded_members.update(|s| {
                                             s.insert(m_key_click.clone());
                                         });
-                                        state.load_thread_member_preview(src_id, m_click.clone());
+                                        state.load_thread_member_preview(m_click.clone());
                                     }
                                 }
                             >
@@ -398,7 +397,7 @@ pub(super) fn EmailThreadPreviewBody(state: FeedState, hit: EmailFeedHitView) ->
                                                     message=err
                                                     extra_class="feed-thread-error"
                                                     on_retry=Callback::new(move |()| {
-                                                        state.load_thread_member_preview(src_id, m_retry_inner.clone());
+                                                        state.load_thread_member_preview(m_retry_inner.clone());
                                                     })
                                                 />
                                             }
@@ -561,10 +560,12 @@ pub(super) fn SingleEmailPreviewBody(
             <details class="feed-envelope-details">
                 <summary>"Details"</summary>
                 <div class="feed-envelope-extra">
-                    <div class="feed-kv-row">
-                        <span class="feed-kv-label">"Folder"</span>
-                        <span class="feed-kv-val feed-kv-muted">{prev.folder.into_inner()}</span>
-                    </div>
+                    {prev.folder.map(|folder| view! {
+                        <div class="feed-kv-row">
+                            <span class="feed-kv-label">"Folder"</span>
+                            <span class="feed-kv-val feed-kv-muted">{folder.into_inner()}</span>
+                        </div>
+                    })}
                     {prev.reply_to.map(|r| view! {
                         <div class="feed-kv-row">
                             <span class="feed-kv-label">"Reply-To"</span>

@@ -4,17 +4,15 @@ use std::fmt;
 
 use myctx_console_api::Timestamp;
 use myctx_console_api::plugins::{
-    EmailFeedCountsView, EmailFeedHitView, EmailImportStatusWire, EmailPreviewPayload,
-    EmailThreadMemberView, EmailTriagePayload, GetEmailOutcomeView, PaperlessPreviewOutcomeView,
-    PaperlessTriagePayload, PluginKindWire,
+    EmailFeedCountsView, EmailFeedHitView, EmailFeedPluginStatusView, EmailImportStatusWire,
+    EmailThreadMemberView, PluginKindWire,
 };
 use myctx_types::{
-    DocumentTitle, DocumentTitleError, ExternalKey, ImapFolder, ImapUid, ImapUidValidity,
-    LinkRelation, LinkRelationError, PaperlessDocId, PluginUuid, RecordPrefix, RecordPrefixError,
-    RecordUuid, ShortDescription, ShortDescriptionError, SpaceName,
+    DocumentTitle, DocumentTitleError, LinkRelation, LinkRelationError, MAX_THREAD_IMPORT_MESSAGES,
+    PluginItem, PluginUuid, RecordPrefix, RecordPrefixError, RecordUuid, ShortDescription,
+    ShortDescriptionError, SpaceName,
 };
 
-use crate::api::{ApiClientError, ConsoleApi};
 use crate::pages::settings::plugins::parse_csv_list;
 use crate::routes::{FeedStatusFilter, LinkRelationPreset};
 
@@ -34,9 +32,9 @@ pub(super) fn default_attachment_selection(
 
 pub(super) fn next_triage_candidate(
     visible: &[EmailFeedHitView],
-    current_key: &FeedItemKey,
+    current_key: &PluginItem,
 ) -> Option<EmailFeedHitView> {
-    let pos = visible.iter().position(|h| &hit_key(h) == current_key)?;
+    let pos = visible.iter().position(|h| &h.item == current_key)?;
     visible
         .get(pos + 1)
         .or_else(|| pos.checked_sub(1).and_then(|prev| visible.get(prev)))
@@ -108,10 +106,10 @@ pub(super) fn feed_table_group_label(split_label: &'static str) -> &'static str 
 pub(super) enum FeedListKey {
     Group(&'static str, usize),
     Hit {
-        key: FeedItemKey,
+        key: PluginItem,
         status: EmailImportStatusWire,
+        mails: Vec<(PluginItem, EmailImportStatusWire)>,
         thread_count: usize,
-        thread_status_counts: (usize, usize, usize),
     },
 }
 
@@ -126,20 +124,12 @@ impl FeedListEntry {
         match self {
             Self::Group(lbl, occ) => FeedListKey::Group(lbl, *occ),
             Self::Hit(hit) => {
-                let (mut new_n, mut imported_n, mut dismissed_n) = (0usize, 0usize, 0usize);
-                hit.thread_messages
-                    .iter()
-                    .for_each(|m| match m.import_status {
-                        EmailImportStatusWire::New => new_n += 1,
-                        EmailImportStatusWire::Imported => imported_n += 1,
-                        EmailImportStatusWire::Dismissed => dismissed_n += 1,
-                        EmailImportStatusWire::Archived => {}
-                    });
+                let mails = hit.thread_messages.iter();
                 FeedListKey::Hit {
-                    key: hit_key(hit),
+                    key: hit.item.clone(),
                     status: hit.import_status,
+                    mails: mails.map(|m| (m.item.clone(), m.import_status)).collect(),
                     thread_count: chain_count(hit),
-                    thread_status_counts: (new_n, imported_n, dismissed_n),
                 }
             }
         }
@@ -198,108 +188,12 @@ impl Error for FeedImportError {
     }
 }
 
-/// Complete, folder-scoped feed item identity matching server IMAP and Paperless keys.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum FeedItemKey {
-    Imap {
-        plugin_id: PluginUuid,
-        folder: Option<ImapFolder>,
-        uidvalidity: Option<ImapUidValidity>,
-        uid: Option<ImapUid>,
-    },
-    Paperless {
-        plugin_id: PluginUuid,
-        doc_id: Option<PaperlessDocId>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FeedUndoEntry {
-    Imap {
-        hit_key: FeedItemKey,
-        member_key: Option<FeedItemKey>,
-        plugin_id: PluginUuid,
-        external_key: ExternalKey,
-    },
-    Paperless {
-        hit_key: FeedItemKey,
-        plugin_id: PluginUuid,
-        doc_id: PaperlessDocId,
-    },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FeedToast {
     pub(super) text: String,
-    pub(super) undo_items: Vec<FeedUndoEntry>,
+    /// Rows of the list, each with what was hidden there.
+    pub(super) undo_items: Vec<(PluginItem, Vec<PluginItem>)>,
     pub(super) open_document_id: Option<RecordUuid>,
-}
-
-pub fn hit_doc_id(hit: &EmailFeedHitView) -> Option<PaperlessDocId> {
-    hit.doc_id.or_else(|| {
-        hit.uid
-            .and_then(|u| PaperlessDocId::try_new(u64::from(u.get())).ok())
-    })
-}
-
-pub fn hit_key(hit: &EmailFeedHitView) -> FeedItemKey {
-    if hit.kind == PluginKindWire::Paperless {
-        FeedItemKey::Paperless {
-            plugin_id: hit.plugin_id,
-            doc_id: hit_doc_id(hit),
-        }
-    } else {
-        FeedItemKey::Imap {
-            plugin_id: hit.plugin_id,
-            folder: hit.folder.clone(),
-            uidvalidity: hit.uidvalidity,
-            uid: hit.uid,
-        }
-    }
-}
-
-pub fn member_preview_key(plugin_id: PluginUuid, member: &EmailThreadMemberView) -> FeedItemKey {
-    FeedItemKey::Imap {
-        plugin_id,
-        folder: Some(member.folder.clone()),
-        uidvalidity: Some(member.uidvalidity),
-        uid: Some(member.uid),
-    }
-}
-
-pub fn email_preview_key(preview: &GetEmailOutcomeView) -> FeedItemKey {
-    FeedItemKey::Imap {
-        plugin_id: preview.plugin_id,
-        folder: Some(preview.folder.clone()),
-        uidvalidity: Some(preview.uidvalidity),
-        uid: Some(preview.uid),
-    }
-}
-
-pub fn paperless_preview_key(preview: &PaperlessPreviewOutcomeView) -> FeedItemKey {
-    FeedItemKey::Paperless {
-        plugin_id: preview.plugin_id,
-        doc_id: Some(preview.doc_id),
-    }
-}
-
-/// Look up an email's external key only from the hit itself or a preview/cache entry whose full
-/// `(plugin_id, folder, uidvalidity, uid)` identity matches the hit.
-pub fn resolve_cached_external_key(
-    hit: &EmailFeedHitView,
-    active_preview: Option<&GetEmailOutcomeView>,
-    cache: &HashMap<FeedItemKey, GetEmailOutcomeView>,
-) -> Option<ExternalKey> {
-    if let Some(ext) = hit.external_key.clone() {
-        return Some(ext);
-    }
-    let expected = hit_key(hit);
-    if let Some(prev) = active_preview
-        && email_preview_key(prev) == expected
-    {
-        return Some(prev.external_key.clone());
-    }
-    cache.get(&expected).map(|p| p.external_key.clone())
 }
 
 pub fn is_email_chain(hit: &EmailFeedHitView) -> bool {
@@ -416,19 +310,21 @@ pub(super) fn recompute_thread_aggregate(msg: &mut EmailFeedHitView) {
     }
 }
 
-/// Apply a bounded thread import result strictly to the submitted member keys while preserving
+/// Apply a bounded thread import result strictly to the submitted mails while preserving
 /// existing independently imported member associations and keeping uncovered members untouched.
+/// An archived conversation gets no new mails, so nothing changes.
 pub fn apply_thread_import_result(
     msg: &mut EmailFeedHitView,
-    covered_keys: &HashSet<FeedItemKey>,
+    covered_items: &[PluginItem],
     next_status: EmailImportStatusWire,
     doc_id: RecordUuid,
     space: &SpaceName,
 ) {
-    let src_id = msg.plugin_id;
+    if next_status == EmailImportStatusWire::Archived {
+        return;
+    }
     msg.thread_messages.iter_mut().for_each(|m| {
-        let mk = member_preview_key(src_id, m);
-        if !covered_keys.contains(&mk) {
+        if !covered_items.contains(&m.item) {
             return;
         }
         // Preserve already-imported member associations instead of overwriting them.
@@ -590,165 +486,77 @@ pub(super) fn left_out_note(names: &[String]) -> String {
     )
 }
 
-pub(super) struct DismissOutcome {
-    pub(super) undo_entries: Vec<FeedUndoEntry>,
-    pub(super) member_updates: Vec<(FeedItemKey, EmailImportStatusWire)>,
-    pub(super) whole_hit_status: Option<EmailImportStatusWire>,
-    pub(super) fetched_previews: Vec<(FeedItemKey, GetEmailOutcomeView)>,
-    pub(super) error: Option<ApiClientError>,
+/// The mails of a conversation that the list shows as one row.
+pub(super) fn mails(hit: &EmailFeedHitView) -> Option<&[EmailThreadMemberView]> {
+    (is_email_chain(hit) && hit.thread_messages.len() >= 2).then_some(&hit.thread_messages)
 }
 
-/// Shared thread-aware dismissal helper used by both single-item Skip and batch Skip.
-/// When an IMAP message lacks `external_key` in the feed list (e.g. missing `Message-ID`),
-/// fetches that exact message's preview first rather than falling back to an unrelated preview.
-pub(super) async fn dismiss_hit_on_server(
-    client: &ConsoleApi,
+/// What an import of this row saves as one document.
+pub(super) fn items_to_import(hit: &EmailFeedHitView) -> Vec<PluginItem> {
+    mails(hit).map_or_else(
+        || vec![hit.item.clone()],
+        |mails| {
+            let mails = mails.iter().take(MAX_THREAD_IMPORT_MESSAGES);
+            mails.map(|m| m.item.clone()).collect()
+        },
+    )
+}
+
+/// What of this row has this status: some mails of a conversation, or its only item.
+pub(super) fn items_with_status(
     hit: &EmailFeedHitView,
-    active_preview: Option<&GetEmailOutcomeView>,
-    cache: &HashMap<FeedItemKey, GetEmailOutcomeView>,
-) -> DismissOutcome {
-    let key = hit_key(hit);
-    let mut out = DismissOutcome {
-        undo_entries: Vec::new(),
-        member_updates: Vec::new(),
-        whole_hit_status: None,
-        fetched_previews: Vec::new(),
-        error: None,
+    status: EmailImportStatusWire,
+) -> Vec<PluginItem> {
+    mails(hit).map_or_else(
+        || {
+            let item = (hit.import_status == status).then(|| hit.item.clone());
+            item.into_iter().collect()
+        },
+        |mails| {
+            let mails = mails.iter().filter(|m| m.import_status == status);
+            mails.map(|m| m.item.clone()).collect()
+        },
+    )
+}
+
+/// Whether Skip has something to do here.
+pub(super) fn has_new(hit: &EmailFeedHitView) -> bool {
+    !items_with_status(hit, EmailImportStatusWire::New).is_empty()
+}
+
+/// Whether two rows with the same item show the same mails. A search can leave only one mail of a conversation.
+pub(super) fn same_mails(a: &EmailFeedHitView, b: &EmailFeedHitView) -> bool {
+    let items = |hit: &EmailFeedHitView| -> Vec<PluginItem> {
+        hit.thread_messages.iter().map(|m| m.item.clone()).collect()
     };
+    items(a) == items(b)
+}
 
-    if hit.kind == PluginKindWire::Paperless {
-        let Some(doc_id) = hit_doc_id(hit) else {
-            out.error = Some(ApiClientError::local(
-                "Missing Paperless document ID on feed item.",
-            ));
-            return out;
-        };
-        match client
-            .dismiss_paperless(hit.plugin_id, &PaperlessTriagePayload { doc_id })
-            .await
-        {
-            Ok(resp) => {
-                out.whole_hit_status = Some(resp.import_status);
-                out.undo_entries.push(FeedUndoEntry::Paperless {
-                    hit_key: key,
-                    plugin_id: hit.plugin_id,
-                    doc_id,
-                });
-            }
-            Err(err) => out.error = Some(err),
-        }
-        return out;
-    }
+/// A later page asks only the plugins that have more, so what the others said stays, such as an error.
+pub(super) fn merge_plugin_statuses(
+    known: &mut Vec<EmailFeedPluginStatusView>,
+    page: Vec<EmailFeedPluginStatusView>,
+) {
+    known.retain(|old| page.iter().all(|new| new.plugin_id != old.plugin_id));
+    known.extend(page);
+}
 
-    if is_email_chain(hit) && hit.thread_messages.len() >= 2 {
-        for m in &hit.thread_messages {
-            if m.import_status != EmailImportStatusWire::New {
-                continue;
-            }
-            let m_key = member_preview_key(hit.plugin_id, m);
-            let ext_key = match m.external_key.clone() {
-                Some(k) => k,
-                None => match cache.get(&m_key).map(|p| p.external_key.clone()) {
-                    Some(k) => k,
-                    None => {
-                        let prev_req = EmailPreviewPayload {
-                            folder: m.folder.clone(),
-                            uid: m.uid,
-                            uidvalidity: m.uidvalidity,
-                            max_body_chars: Some(256),
-                        };
-                        match client.preview_plugin_email(hit.plugin_id, &prev_req).await {
-                            Ok(prev) => {
-                                let k = prev.external_key.clone();
-                                out.fetched_previews.push((m_key.clone(), prev));
-                                k
-                            }
-                            Err(err) => {
-                                out.error = Some(err);
-                                break;
-                            }
-                        }
-                    }
-                },
-            };
-
-            match client
-                .dismiss_plugin_email(
-                    hit.plugin_id,
-                    &EmailTriagePayload {
-                        external_key: ext_key.clone(),
-                    },
-                )
-                .await
-            {
-                Ok(resp) => {
-                    out.member_updates.push((m_key.clone(), resp.import_status));
-                    out.undo_entries.push(FeedUndoEntry::Imap {
-                        hit_key: key.clone(),
-                        member_key: Some(m_key),
-                        plugin_id: hit.plugin_id,
-                        external_key: ext_key,
-                    });
-                }
-                Err(err) => {
-                    out.error = Some(err);
-                    break;
-                }
-            }
-        }
-        return out;
-    }
-
-    let ext_key = match resolve_cached_external_key(hit, active_preview, cache) {
-        Some(k) => k,
-        None => {
-            let (Some(folder), Some(uid), Some(uidvalidity)) =
-                (hit.folder.clone(), hit.uid, hit.uidvalidity)
-            else {
-                out.error = Some(ApiClientError::local(
-                    "Missing IMAP folder or message UID on feed item.",
-                ));
-                return out;
-            };
-            let prev_req = EmailPreviewPayload {
-                folder,
-                uid,
-                uidvalidity,
-                max_body_chars: Some(256),
-            };
-            match client.preview_plugin_email(hit.plugin_id, &prev_req).await {
-                Ok(prev) => {
-                    let k = prev.external_key.clone();
-                    out.fetched_previews.push((key.clone(), prev));
-                    k
-                }
-                Err(err) => {
-                    out.error = Some(err);
-                    return out;
-                }
-            }
-        }
+/// Show what the server answered about `items` of this row, in their order.
+pub(super) fn apply_statuses(
+    hit: &mut EmailFeedHitView,
+    items: &[PluginItem],
+    statuses: &[EmailImportStatusWire],
+) {
+    let status_of = |item: &PluginItem| {
+        let place = items.iter().position(|asked| asked == item)?;
+        statuses.get(place).copied()
     };
-
-    match client
-        .dismiss_plugin_email(
-            hit.plugin_id,
-            &EmailTriagePayload {
-                external_key: ext_key.clone(),
-            },
-        )
-        .await
-    {
-        Ok(resp) => {
-            out.whole_hit_status = Some(resp.import_status);
-            out.undo_entries.push(FeedUndoEntry::Imap {
-                hit_key: key,
-                member_key: None,
-                plugin_id: hit.plugin_id,
-                external_key: ext_key,
-            });
-        }
-        Err(err) => out.error = Some(err),
+    if mails(hit).is_some() {
+        hit.thread_messages.iter_mut().for_each(|mail| {
+            mail.import_status = status_of(&mail.item).unwrap_or(mail.import_status);
+        });
+        recompute_thread_aggregate(hit);
+    } else {
+        hit.import_status = status_of(&hit.item).unwrap_or(hit.import_status);
     }
-    out
 }

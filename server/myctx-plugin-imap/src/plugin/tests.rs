@@ -3,7 +3,9 @@ use myctx_plugin_api::Limits;
 use myctx_types::{ImapUid, ImapUidValidity, PluginName};
 
 use super::*;
-use crate::{FetchedMessage, FolderFetchResult, LiveImapTransport};
+use crate::{
+    FetchedMessage, FolderFetchResult, ImapSearchHit, ImapSearchResult, LiveImapTransport,
+};
 
 fn plugin() -> MailPlugin {
     MailPlugin::new(Arc::new(LiveImapTransport))
@@ -124,26 +126,33 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
 }
 
 #[test]
-fn a_key_belongs_to_one_connection_and_message() -> Result<()> {
+fn an_item_of_a_list_knows_its_import_key() -> Result<()> {
     let mailbox = PluginUuid::now_v7();
-    let src32 = mailbox.as_uuid().simple().to_string();
-    let valid = format!("email:{src32}:0123456789abcdef01234567");
-    let key = |mailbox, text: &str| plugin().key(mailbox, &Named::Key(text.to_owned()));
-    assert_eq!(key(mailbox, &valid)?.as_str(), valid);
-    assert!(key(PluginUuid::now_v7(), &valid).is_err());
+    let key = |hash: Option<&str>| {
+        let mut item = serde_json::json!({ "folder": "INBOX", "uid": 7, "uidvalidity": 9001 });
+        if let Some(hash) = hash {
+            item["hash"] = hash.into();
+        }
+        plugin().key(mailbox, &ItemRef::of(&item)?)
+    };
+    let hash = "0123456789abcdef01234567";
+    let expected = format!("email:{}:{hash}", mailbox.as_uuid().simple());
+    assert_eq!(
+        key(Some(hash))?.as_deref().map(String::as_str),
+        Some(expected.as_str())
+    );
+    assert!(key(None)?.is_none());
     [
-        format!("email:{src32}:0123456789ABCDEF01234567"),
-        format!("email:{src32}:0123456789abcdef0123456"),
-        format!("email:{src32}:0123456789abcdef012345678"),
-        format!(" email:{src32}:0123456789abcdef01234567"),
-        format!("email:{src32}:0123456789abcdef01234567\n"),
-        format!("email:{src32}:0123456789abcdef0123456g"),
-        format!("thread:{src32}:0123456789abcdef01234567"),
-        "Subject: Bank Statement".to_string(),
-        String::new(),
+        "0123456789ABCDEF01234567",
+        "0123456789abcdef0123456",
+        "0123456789abcdef012345678",
+        " 123456789abcdef01234567",
+        "0123456789abcdef0123456\n",
+        "0123456789abcdef0123456g",
+        "",
     ]
-    .iter()
-    .for_each(|bad| assert!(key(mailbox, bad).is_err(), "{bad:?}"));
+    .into_iter()
+    .for_each(|bad| assert!(key(Some(bad)).is_err(), "{bad:?}"));
     Ok(())
 }
 
@@ -207,10 +216,49 @@ impl ImapTransport for Folder {
             })
         })
     }
+
+    fn search_messages<'a>(
+        &'a self,
+        _cfg: &'a ImapPluginConfig,
+        _creds: &'a ImapCredentials,
+        req: &'a ImapSearchRequest,
+        _allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<ImapSearchResult, PluginError>> {
+        Box::pin(async {
+            let older: Vec<_> = [12, 11, 10]
+                .into_iter()
+                .filter_map(ImapUid::new)
+                .filter(|uid| req.before_uid.is_none_or(|before| *uid < before))
+                .collect();
+            Ok(ImapSearchResult {
+                folder: ImapFolder::parse_or_inbox("").map_err(anyhow::Error::from)?,
+                uidvalidity: ImapUidValidity::new(9001),
+                total_matches: older.len(),
+                messages: older
+                    .into_iter()
+                    .take(req.limit)
+                    .map(|uid| ImapSearchHit {
+                        uid,
+                        from: "Lee <lee@example.com>".to_owned(),
+                        to: "alice@example.com".to_owned(),
+                        subject: format!("Mail {uid}"),
+                        date: None,
+                        message_id: None,
+                        in_reply_to: None,
+                        references: Vec::new(),
+                        size_bytes: 100,
+                        unseen: false,
+                        has_attachments: false,
+                    })
+                    .collect(),
+            })
+        })
+    }
 }
 
-#[tokio::test]
-async fn the_place_after_each_mail_is_its_own_number() -> Result<()> {
+async fn with_folder(
+    test: impl AsyncFnOnce(&MailPlugin, &Connection<'_>) -> Result<()>,
+) -> Result<()> {
     let plugin = MailPlugin::new(Arc::new(Folder));
     let settings = plugin.check_settings(serde_json::json!({ "host": "imap.example.com" }))?;
     let login = serde_json::json!({ "username": "alice@example.com", "password": "horse-battery" });
@@ -225,14 +273,46 @@ async fn the_place_after_each_mail_is_its_own_number() -> Result<()> {
             max_file_bytes: 1024,
         },
     };
-    let place = |uid: u32| serde_json::json!({ "uidvalidity": 9001, "last_uid": uid });
-    let inbox = SyncPart::try_new("INBOX")?;
-    let news = plugin
-        .find_new(&connection, &inbox, Some(&place(9)))
-        .await?;
-    let places: Vec<_> = news.items.into_iter().map(|item| item.place).collect();
-    assert_eq!(places, [place(10), place(11)]);
-    assert_eq!(news.place, place(12));
-    assert_eq!(news.skipped_oversized, 1);
-    Ok(())
+    test(&plugin, &connection).await
+}
+
+#[tokio::test]
+async fn a_list_goes_on_below_the_oldest_mail_of_the_page() -> Result<()> {
+    with_folder(async |plugin, connection| {
+        let page = async |after| {
+            let query = Query {
+                after,
+                limit: 2,
+                ..Query::default()
+            };
+            plugin.list(connection, &query).await
+        };
+        let place =
+            |uidvalidity: u32| serde_json::json!({ "uidvalidity": uidvalidity, "before_uid": 11 });
+        let first = page(None).await?;
+        assert_eq!((first.items.len(), &first.next), (2, &Some(place(9001))));
+        let last = page(first.next).await?;
+        assert_eq!((last.items.len(), last.next), (1, None));
+        let other_mailbox = page(Some(place(9002))).await;
+        assert!(matches!(other_mailbox, Err(PluginError::Changed(_))));
+        let wrong = page(Some(serde_json::json!({ "page": 2 }))).await;
+        assert!(matches!(wrong, Err(PluginError::Invalid(_))));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_place_after_each_mail_is_its_own_number() -> Result<()> {
+    with_folder(async |plugin, connection| {
+        let place = |uid: u32| serde_json::json!({ "uidvalidity": 9001, "last_uid": uid });
+        let inbox = SyncPart::try_new("INBOX")?;
+        let news = plugin.find_new(connection, &inbox, Some(&place(9))).await?;
+        let places: Vec<_> = news.items.into_iter().map(|item| item.place).collect();
+        assert_eq!(places, [place(10), place(11)]);
+        assert_eq!(news.place, place(12));
+        assert_eq!(news.skipped_oversized, 1);
+        Ok(())
+    })
+    .await
 }
