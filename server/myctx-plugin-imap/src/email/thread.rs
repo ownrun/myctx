@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use jiff::Timestamp;
@@ -6,7 +7,7 @@ use myctx_email::{
     ParsedEmail, clean_single_line, normalize_message_id_token, normalize_thread_subject,
     short_sender_name, strip_subject_prefixes_preserve_case,
 };
-use myctx_plugin_api::{Draft, DraftMessage};
+use myctx_plugin_api::{Draft, DraftFile};
 use myctx_types::{DocumentTitle, ExternalKey, ImapFolder, ImapUid, PluginUuid, ValidationError};
 use serde_json::Map;
 use sha2::{Digest as _, Sha256};
@@ -97,7 +98,7 @@ pub fn compute_thread_id_for_sorted_members(
 }
 
 /// The import keys under which this message can be saved: its own, and the one of each conversation that its headers
-/// name. `with_conversations` finds those that they do not name.
+/// name.
 pub fn keys_of_message(plugin_id: PluginUuid, parsed: &ParsedEmail) -> Vec<String> {
     let own = compute_external_key(plugin_id, parsed);
     let ids = parsed
@@ -167,18 +168,30 @@ pub fn prepare_email_thread_document_for_import(
     }
     .into_inner();
 
-    // Deduplicate safe attachments across replies by SHA-256 checksum, capped at <= 20 total.
-    let mut seen_checksums = HashSet::new();
-    let deduped_attachments: Vec<_> = messages_oldest_first
+    // The same file can come with several messages. It is saved once, and at most 20 are.
+    let mut seen_checksums: HashMap<[u8; 32], usize> = HashMap::new();
+    let mut deduped_attachments: Vec<DraftFile<'static>> = Vec::new();
+    messages_oldest_first
         .iter()
         .enumerate()
         .flat_map(|(message, (_, _, parsed))| {
             parsed.attachments.iter().map(move |att| (message, att))
         })
-        .filter(|(_, att)| seen_checksums.insert(hex::encode(Sha256::digest(&att.bytes))))
-        .take(MAX_ATTACHMENTS_PER_THREAD)
-        .map(|(message, att)| draft_file(message, att.clone()))
-        .collect();
+        .for_each(
+            |(message, att)| match seen_checksums.entry(Sha256::digest(&att.bytes).into()) {
+                Entry::Occupied(seen) => {
+                    if let Some(file) = deduped_attachments.get_mut(*seen.get()) {
+                        file.messages.push(message);
+                    }
+                }
+                Entry::Vacant(new) => {
+                    if deduped_attachments.len() < MAX_ATTACHMENTS_PER_THREAD {
+                        new.insert(deduped_attachments.len());
+                        deduped_attachments.push(draft_file(vec![message], att.clone()));
+                    }
+                }
+            },
+        );
 
     let starts_on = messages_oldest_first
         .iter()
@@ -187,8 +200,6 @@ pub fn prepare_email_thread_document_for_import(
     let body = format_email_thread_markdown(
         source,
         &title,
-        &thread_external_key,
-        &messages,
         deduped_attachments.len(),
         &messages_oldest_first,
     );
@@ -202,7 +213,6 @@ pub fn prepare_email_thread_document_for_import(
             .iter()
             .flat_map(|(_, _, parsed)| keys_of_message(source.id, parsed))
             .collect(),
-        in_conversations: true,
         external_uri: None,
         title,
         body,
@@ -216,8 +226,6 @@ pub fn prepare_email_thread_document_for_import(
 fn format_email_thread_markdown(
     source: EmailSource<'_>,
     title: &str,
-    thread_external_key: &str,
-    messages: &[DraftMessage],
     file_count: usize,
     messages_oldest_first: &[(ImapFolder, ImapUid, ParsedEmail)],
 ) -> String {
@@ -277,17 +285,6 @@ fn format_email_thread_markdown(
         }
     }
     out.push_str(&format!("- **Participants:** {participants_line}\n"));
-    out.push_str(&format!("- **Thread-ID:** `{thread_external_key}`\n"));
-    if !messages.is_empty() {
-        let formatted_keys: Vec<String> = messages
-            .iter()
-            .map(|message| format!("`{}`", message.key))
-            .collect();
-        out.push_str(&format!(
-            "- **Message-Keys:** {}\n",
-            formatted_keys.join(", ")
-        ));
-    }
     append_attachments_line(&mut out, file_count);
 
     let mut used_chars = out.chars().count();

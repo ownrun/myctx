@@ -108,11 +108,12 @@ async fn sealed_key(db: impl PgExecutor<'_>) -> Result<Option<SealedKey>> {
     Ok(row.map(|(sealed, proof)| SealedKey { sealed, proof }))
 }
 
-/// Make a key for a database without one, if there are a server key and a recovery key.
-pub(super) async fn new_key(
+/// A new key for a database without one, if there are a server key and a recovery key. Otherwise the key that the
+/// database has, if the server key opens it.
+pub(super) async fn keys_for_upgrade(
     pool: &PgPool,
     recovery: &RecoveryRecipientArg,
-) -> Result<Option<(SealedKey, DatabaseKey)>> {
+) -> Result<(Option<(SealedKey, DatabaseKey)>, Option<DatabaseKey>)> {
     let may_have_one: bool =
         sqlx::query_scalar("SELECT to_regclass('mcp.database_key') IS NOT NULL")
             .fetch_one(pool)
@@ -120,16 +121,19 @@ pub(super) async fn new_key(
     let server = find_server_identities()?;
     if may_have_one && let Some(present) = sealed_key(pool).await? {
         // `reseal` needs a database of this version, so this must not stop the migration.
-        if server.is_some_and(|server| present.open(&server).is_err()) {
+        let opened = server.map(|server| present.open(&server));
+        if matches!(opened, Some(Err(_))) {
             println!(
                 "Warning: this server key does not open the key of the database, so the server will not start with it. Use the right one, or replace it with `myctx db key reseal`."
             );
         }
-        return Ok(None);
+        let key = opened.and_then(Result::ok).map(|(key, _)| key);
+        return Ok((None, key));
     }
     match (server, recovery.parse()?) {
         (Some(server), Some(recovery)) => {
-            SealedKey::generate(&recipients(&server, recovery)?, &server).map(Some)
+            let new_key = SealedKey::generate(&recipients(&server, recovery)?, &server)?;
+            Ok((Some(new_key), None))
         }
         (None, Some(_)) => {
             anyhow::bail!(
@@ -142,7 +146,7 @@ pub(super) async fn new_key(
                     "There is no recovery key, so sensitive records and connected services stay off. Set MYCTX_RECOVERY_RECIPIENT and run this again to turn them on."
                 );
             }
-            Ok(None)
+            Ok((None, None))
         }
     }
 }

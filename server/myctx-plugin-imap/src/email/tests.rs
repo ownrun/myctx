@@ -133,10 +133,6 @@ fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyh
     )?
     .context("expected import")?;
     assert_eq!(saved.title, parsed.subject);
-    assert_eq!(
-        saved.messages[0].own_id, None,
-        "this mail has no Message-ID"
-    );
     let thread = prepare_email_thread_document_for_import(
         EmailSource {
             id,
@@ -650,7 +646,6 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
     )?;
 
     assert_eq!(prepared.messages.len(), 3);
-    assert_eq!(prepared.messages.len(), 3);
     assert!(prepared.external_key.starts_with("thread:"));
     assert_eq!(prepared.title, "Annual Pediatric Well-Visit");
     assert!(prepared.tags.contains(&"email".to_string()));
@@ -660,24 +655,11 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
     // Deduplicated attachments: summary.pdf + immunizations.pdf (summary-copy.pdf deduped!)
     let att_names: Vec<&str> = prepared.files.iter().map(|a| a.filename.as_str()).collect();
     assert_eq!(att_names, vec!["summary.pdf", "immunizations.pdf"]);
-    let came_with: Vec<usize> = prepared.files.iter().map(|file| file.message).collect();
-    assert_eq!(came_with, [0, 2]);
-    let own_ids: Vec<_> = prepared
-        .messages
-        .iter()
-        .map(|message| message.own_id.as_deref())
-        .collect();
-    assert_eq!(
-        own_ids,
-        [
-            Some("root@clinic.example"),
-            Some("reply-1@example.com"),
-            Some("reply-2@clinic.example")
-        ]
-    );
+    let came_with: Vec<_> = prepared.files.iter().map(|file| &file.messages).collect();
+    assert_eq!(came_with, [&vec![0, 1], &vec![2]]);
     assert!(!prepared.body.contains(".pdf"));
 
-    // Chronological sections + crisp summary header + Message-Keys
+    // Chronological sections + crisp summary header
     assert!(prepared.body.starts_with(
         "Email thread (3 messages) between Dr. Elena Rossi, Lee - Annual Pediatric Well-Visit"
     ));
@@ -695,19 +677,11 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
         .context("missing m3 section")?;
     assert!(idx_m1 < idx_m2 && idx_m2 < idx_m3);
 
-    // The import reads this line again to find the messages that are saved.
-    let saved = prepared
-        .body
-        .lines()
-        .find_map(|line| line.strip_prefix("- **Message-Keys:** "))
-        .context("missing keys")?;
-    assert_eq!(prepared.messages.len(), 3);
-    let expected: Vec<_> = prepared
-        .messages
-        .iter()
-        .map(|message| format!("`{}`", message.key))
-        .collect();
-    assert_eq!(saved, expected.join(", "));
+    // The keys and the ID of the mailbox are in the database, and nobody needs to see them.
+    let mut internal = prepared.messages.iter().map(|m| m.key.as_str());
+    assert!(!internal.any(|key| prepared.body.contains(key)));
+    assert!(!prepared.body.contains(prepared.external_key.as_str()));
+    assert!(!prepared.body.contains(&src_id.to_string()));
 
     // Attachment cap across replies: > 20 distinct attachments cap cleanly at <= 20.
     let many_msgs: Vec<_> = (0u8..25)

@@ -230,7 +230,6 @@ impl Plugin for MailPlugin {
                 key: ExternalKey::try_new(compute_external_key(connection.id, &parsed))
                     .context("the import key of a mail is wrong")?,
                 saved_keys: keys_of_message(connection.id, &parsed),
-                in_conversations: true,
                 title: parsed.subject,
                 from: parsed.from_display,
                 to: (!parsed.to_display.is_empty()).then_some(parsed.to_display),

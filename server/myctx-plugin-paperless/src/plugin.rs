@@ -164,7 +164,6 @@ impl Plugin for PaperlessPlugin {
             let key = key(connection.id, document.doc_id)?;
             Ok(Preview {
                 saved_keys: vec![key.as_str().to_owned()],
-                in_conversations: false,
                 key,
                 title: document.title,
                 from: document.correspondent.clone().unwrap_or_default(),

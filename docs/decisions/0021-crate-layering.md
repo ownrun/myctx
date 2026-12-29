@@ -271,6 +271,13 @@ which record.
 - It covers single mails and Paperless documents too, and whole conversations, also if nobody follows them.
 - A file remembers the mail or scan that it came from, also when it is on no document any more.
 - The server can look it up without opening a text, because the texts of sensitive records are encrypted.
+- It remembers a mail by its import key, which belongs to one connection, and not by its Message-ID. Both can
+  be computed again from the mail, so a mailbox that is connected again can still be matched later without a
+  second ID in the database.
+
+The table is `context.record_imports`. Who may read the text of a record may read its rows. Anybody else only
+hears whether a mail that they name is in a record that they can find. The sender of a mail is a text of the
+record: if the record is sensitive, PostgreSQL has it only encrypted.
 
 Then the import key and the attached files are ordinary data, and
 [decision 0020](0020-console-and-assistant-actions.md) needs no special rule for changing them.

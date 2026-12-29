@@ -214,6 +214,29 @@ fn mock_message(message: &ImapMessageFetchRef) -> Result<FetchedSingleMessage, P
             "JVBERi0xLjQKJSBwbGFuCiUlRU9GCg==\r\n",
             "--TWOFILES--\r\n"
         ),
+        // A reply to 202 with a file of its own.
+        208 => concat!(
+            "From: Lee <lee@law.example>\r\n",
+            "To: Alice <alice@gmail.com>\r\n",
+            "Subject: Re: I-485 Receipt Notice\r\n",
+            "Date: Wed, 16 Dec 2026 09:00:00 +0000\r\n",
+            "Message-ID: <reply-208@law.example>\r\n",
+            "References: <uscis-receipt-202@uscis.dhs.gov>\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/mixed; boundary=\"REPLYFILE\"\r\n",
+            "\r\n",
+            "--REPLYFILE\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "\r\n",
+            "My answer is attached.\r\n",
+            "--REPLYFILE\r\n",
+            "Content-Type: application/pdf; name=\"answer.pdf\"\r\n",
+            "Content-Disposition: attachment; filename=\"answer.pdf\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "JVBERi0xLjQKJSBhbnN3ZXIKJSVFT0YK\r\n",
+            "--REPLYFILE--\r\n"
+        ),
         _ => {
             return Err(PluginError::NotFound);
         }

@@ -313,6 +313,11 @@ async fn known_conversations() -> Result<()> {
 }
 
 #[tokio::test]
+async fn replies_to_changed_conversations() -> Result<()> {
+    with_server(async |env| imports::replies_to_changed_conversations(env).await).await
+}
+
+#[tokio::test]
 async fn assistants_that_import() -> Result<()> {
     with_server(async |env| imports::assistants_that_import(env).await).await
 }

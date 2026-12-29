@@ -63,6 +63,16 @@ LANGUAGE sql AS $$
   FROM context.records r WHERE r.id = p_document
 $$;
 
+-- Remember the mails of a document, and that each of its files came with the first one.
+CREATE FUNCTION pg_temp.mails(p_document uuid, VARIADIC p_keys text[]) RETURNS void
+LANGUAGE sql AS $$
+  SELECT context.remember_import(p_document, p_keys, '{}', '{}', '{}',
+    ARRAY(SELECT v.checksum FROM context.record_links l JOIN context.record_versions v ON v.record_id = l.to_id
+      WHERE l.from_id = p_document AND l.relation = 'attachment'),
+    ARRAY(SELECT p_keys[1] FROM context.record_links l JOIN context.record_versions v ON v.record_id = l.to_id
+      WHERE l.from_id = p_document AND l.relation = 'attachment'))
+$$;
+
 CREATE FUNCTION pg_temp.replace_file(p_id uuid, p_mime text, p_checksum text) RETURNS integer
 LANGUAGE sql AS $$
   SELECT context.replace_file(r.id, r.revision, p_mime, p_checksum) FROM context.records r WHERE r.id = p_id

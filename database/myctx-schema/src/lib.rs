@@ -16,6 +16,8 @@ use sqlx::types::Uuid;
 use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection, PgExecutor, PgPool};
 use zeroize::Zeroizing;
 
+mod imports;
+
 /// Roles, extensions and owner of the database.
 pub const SETUP_SQL: &str = include_str!("../../sql/setup.sql");
 
@@ -36,6 +38,8 @@ const LAST_BEFORE_RECORDS: i64 = 20261231000006;
 const LONG_TEXTS: i64 = 20270102000001;
 /// Sensitive texts and logins are encrypted.
 const SEALED_TEXTS: i64 = 20270103000001;
+/// Sources are called plugins.
+const PLUGIN_NAMES: i64 = 20270108000001;
 /// What the records and their words need from the rules, which are not there during a migration.
 const FILL_RECORDS: &str = "
     SELECT context.search_set_languages(languages) FROM context.search_settings;
@@ -80,6 +84,8 @@ pub struct Secrets<'a> {
     pub seal_login: Option<&'a SealLogin<'a>>,
     /// The key that a database without one gets.
     pub new_key: Option<(SealedKey, DatabaseKey)>,
+    /// The key that the database has. Needed if there are sensitive mails from before `context.record_imports`.
+    pub database_key: Option<DatabaseKey>,
 }
 
 /// Forward migrations only.
@@ -229,6 +235,19 @@ pub async fn migrate(mut conn: PgConnection, secrets: &Secrets<'_>) -> Result<()
                 seal_logins(&mut tx, key, seal_login).await?;
             }
         }
+    }
+    // Not by its number, because a later one can be applied already.
+    let remembers_imports: bool =
+        sqlx::query_scalar("SELECT to_regclass('context.record_imports') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await?;
+    if newest.is_some() && !remembers_imports {
+        MIGRATOR
+            .run_to(PLUGIN_NAMES, &mut *tx)
+            .await
+            .context("failed to apply sqlx migrations")?;
+        let new_key = secrets.new_key.as_ref().map(|(_, key)| key);
+        imports::read_mails(&mut tx, new_key.or(secrets.database_key.as_ref())).await?;
     }
     MIGRATOR
         .run(&mut *tx)

@@ -137,7 +137,10 @@ INSERT INTO allowed VALUES
     'context.search_records(text,text,text,text,text[],boolean,integer,text,integer,boolean,boolean,text,text,integer)' -- noqa: LT05
   ),
   ('context.deleted_imports(text[])'),
-  ('context.sensitive_conversations(uuid)'),
+  ('context.imported(text[])'),
+  ('context.mails_to_update(uuid)'),
+  ('context.remember_import(uuid,text[],text[],bytea[],timestamp with time zone[],text[],text[])'),
+  ('context.trg_records_remember_key()'),
   ('context.sensitive_imports(text[],boolean,uuid)'),
   ('context.upload_readers(text,uuid)'),
   ('context.set_agent_access(text,bigint,boolean,text,uuid[],text[])'),

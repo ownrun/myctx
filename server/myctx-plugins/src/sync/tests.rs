@@ -276,7 +276,6 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() -
             id: document_id,
             space: SpaceName::try_new("alice")?,
             archived: false,
-            covered_keys: None,
         },
     );
     existing.insert(
@@ -285,7 +284,6 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() -
             id: document_id,
             space: SpaceName::try_new("family")?,
             archived: true,
-            covered_keys: None,
         },
     );
 
@@ -392,7 +390,6 @@ fn a_status_counts_only_its_own_plugin() -> Result<()> {
             id: RecordUuid::now_v7(),
             space: SpaceName::try_new("alice")?,
             archived: false,
-            covered_keys: None,
         },
     )]);
     let dismissed = HashSet::from(["work-29".to_owned()]);
@@ -567,7 +564,6 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
             id: document_id,
             space: SpaceName::try_new("family")?,
             archived: false,
-            covered_keys: None,
         },
     );
     let (_, _, res1) =
@@ -589,18 +585,17 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
     assert_eq!(res2[0].import_status, EmailImportStatus::Imported);
     assert_eq!(res2[0].existing_document_id, Some(document_id));
 
-    // 3. Thread imported as ONE doc (`thread:<src32>:<hash24>`) covering {k1, k2}:
+    // 3. Thread imported as ONE doc (`thread:<src32>:<hash24>`) from {k1, k2}:
     //    a) With [M1, M2] -> Imported!
-    let mut thread_existing = HashMap::new();
-    thread_existing.insert(
-        THREAD.to_owned(),
-        ExistingDocumentInfo {
-            id: document_id,
-            space: SpaceName::try_new("family")?,
-            archived: false,
-            covered_keys: Some([k1.clone(), k2.clone()].into_iter().collect()),
-        },
-    );
+    let conversation_document = ExistingDocumentInfo {
+        id: document_id,
+        space: SpaceName::try_new("family")?,
+        archived: false,
+    };
+    let thread_existing: HashMap<_, _> = [THREAD, &k1, &k2]
+        .into_iter()
+        .map(|key| (key.to_owned(), conversation_document.clone()))
+        .collect();
     let (_, _, res3a) = annotate_feed_payload(
         vec![],
         grouped_two.clone(),
@@ -616,7 +611,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
             .all(|m| m.import_status == EmailImportStatus::Imported)
     );
 
-    //    b) New reply M3 arrives -> k3 not in covered_keys -> bubbles back to New!
+    //    b) New reply M3 arrives -> k3 is not saved -> bubbles back to New!
     let grouped_three = conversation(src_id, &[&k1, &k2, &k3])?;
     let (_, _, res3b) =
         annotate_feed_payload(vec![], grouped_three, &thread_existing, &HashSet::new())?;
@@ -634,22 +629,15 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
         EmailImportStatus::New
     );
 
-    //    c) Someone removed the list from the text -> no reply may count as saved
-    let mut without_list = thread_existing.clone();
-    without_list
-        .values_mut()
-        .for_each(|thread| thread.covered_keys = Some(HashSet::new()));
-    let (_, _, res3c) =
-        annotate_feed_payload(vec![], grouped_two.clone(), &without_list, &HashSet::new())?;
+    //    c) Nobody knows which messages it has -> none may count as saved
+    let without_messages = HashMap::from([(THREAD.to_owned(), conversation_document)]);
+    let (_, _, res3c) = annotate_feed_payload(
+        vec![],
+        grouped_two.clone(),
+        &without_messages,
+        &HashSet::new(),
+    )?;
     assert_eq!(res3c[0].import_status, EmailImportStatus::New);
-
-    //    d) ... unless the thread is archived, which an import skips
-    without_list
-        .values_mut()
-        .for_each(|thread| thread.archived = true);
-    let (_, _, res3d) =
-        annotate_feed_payload(vec![], grouped_two.clone(), &without_list, &HashSet::new())?;
-    assert_eq!(res3d[0].import_status, EmailImportStatus::Archived);
 
     // 4. All members dismissed -> Dismissed
     let all_dismissed: HashSet<String> = [k1.clone(), k2].into_iter().collect();
@@ -665,7 +653,6 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
             id: document_id,
             space: SpaceName::try_new("family")?,
             archived: true,
-            covered_keys: None,
         },
     );
     let (_, _, res5) = annotate_feed_payload(vec![], grouped_two, &archived_map, &dismissed)?;

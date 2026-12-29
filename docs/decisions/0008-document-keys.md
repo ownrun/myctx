@@ -80,7 +80,8 @@ document before the first upgrade, or else to its creator.
 - Setting or clearing a key does not create a document version or an audit
   record. The audit log is readable by others who can read the document.
 - Clearing the key of an imported document also removes its import key, as
-  before. That is an edit of the document and the next import adds a copy.
+  before. That is an edit of the document. Since [decision 0021](0021-crate-layering.md#28-the-text-belongs-to-the-person)
+  the next import still finds the document and adds no copy.
 - When two accounts are merged and both use a key, the account that stays
   keeps its own. The other document stays without a key.
 - A document can show a key to one person and none to another.

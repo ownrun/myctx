@@ -71,6 +71,9 @@
   - `search_plugin_items` gives each mail and Paperless document an `item`, a text to copy. `get_plugin_item` takes it instead of folder, numbers or document ID. `import_plugin_items` and the actions `dismiss` and `undismiss` take `items`. The list pages with `cursor` instead of a date.
   - The log of plugins, `ingest.audit_log`, says `plugin.created` instead of `source.created` in new entries. Old ones stay as they are.
 - **What you delete stays away from mail and Paperless too.** While a document is in the trash, an assistant no longer finds the mail or scan it came from, and to you the feed shows it as skipped. After that it stays skipped. Before, it looked new again, and the sync could import it again if the mailbox was read from the start. You can still import it yourself.
+- **The server remembers which mails, scans and files a document was imported from.** Before, the text of a conversation listed its mails in the line `Message-Keys`. You can now edit the text, remove the import key or detach a file, and the next import still adds no copy. The sync no longer adds a mail that is saved as a part of a conversation. To import one mail of a saved conversation answers with that conversation. New documents no longer have the lines `Message-Keys`, `Thread-ID` and `Source-ID`. Documents from before keep their text.
+  - **`myctx db migrate` reads the old texts once. If there are sensitive mails or conversations, it needs the server key,** in `MYCTX_SERVER_KEY_FILE` or `MYCTX_SERVER_KEY` as the server has it. Without it, it says so and changes nothing. With Docker Compose, the `admin` service has the key since you [turned on encryption](docs/operations/secrets.md#turn-on-encryption).
+  - The version before cannot read this. `myctx db revert` refuses if a conversation has no list in its text, so make a backup before the upgrade.
 
 ### Upgrade from v0.2.0
 

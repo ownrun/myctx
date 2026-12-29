@@ -1,7 +1,6 @@
 //! Documents that come from another system, each under the key that it has there, with their files.
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_access::approvals::read_approved;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowValidated, from_sqlx};
@@ -23,18 +22,17 @@ pub struct SavedImport {
     pub may_write: bool,
     /// The caller may change it now. An assistant may need an approval first.
     pub may_edit: bool,
-    /// The whole text, if it was asked for and the caller may read it.
-    pub text: Option<String>,
+    /// The document has this import key. Otherwise it came from the item too, such as a conversation from a mail.
+    pub own_key: bool,
 }
 
-/// Find the document with this key, also if it is archived or was moved to another space. This is safe, because only
-/// the owner of a plugin can use its keys (`context.trg_records_plugin_key_guard`). `text_with` also opens the text.
+/// Find the document that this mail, scan or conversation was imported to, also if it is archived or was moved to
+/// another space. This is safe, because only the owner of a plugin can use its keys (`context.remember_import`).
 pub async fn find_import(
     tx: &mut UserTx,
     external_key: &ExternalKey,
-    text_with: Option<&Keys>,
 ) -> Result<Option<SavedImport>, ServiceError> {
-    let row = sqlx::query(
+    sqlx::query(
         "SELECT
            r.id,
            r.revision,
@@ -43,43 +41,123 @@ pub async fn find_import(
            r.archived_at IS NOT NULL AS archived,
            context.my_record_access(r.id) >= 2 AS may_write,
            context.may_edit(r.id) AS may_edit,
-           CASE WHEN $2 THEN t.body END AS body,
-           CASE WHEN $2 THEN t.sealed END AS sealed
-         FROM context.records r LEFT JOIN context.record_texts t ON t.record_id = r.id
-         WHERE r.external_key = $1
-         ORDER BY r.archived_at NULLS FIRST, r.updated_at DESC
+           r.external_key IS NOT DISTINCT FROM $1 AS own_key
+         FROM context.imported(ARRAY[$1]) i JOIN context.records r ON r.id = i.record_id
+         ORDER BY r.external_key IS DISTINCT FROM $1, r.archived_at NULLS FIRST, r.updated_at DESC
          LIMIT 1",
     )
     .bind(external_key.as_str())
-    .bind(text_with.is_some())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(from_sqlx)?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let id: RecordUuid = row.entity_uuid("id")?;
-    let mut text = None;
-    if let Some(keys) = text_with {
-        text = keys.text(id, &row)?;
-        if text.is_none() {
-            text = read_approved(tx, id.into(), None)
-                .await?
-                .map(|record| record.open(|id, sealed| keys.open_text(id, sealed)))
-                .transpose()?
-                .map(|record| record.body);
-        }
-    }
-    Ok(Some(SavedImport {
-        id,
-        revision: row.get("revision"),
-        space: row.validated("space")?,
-        title: row.get("title"),
-        archived: row.get("archived"),
-        may_write: row.get("may_write"),
-        may_edit: row.get("may_edit"),
-        text,
-    }))
+    .map_err(from_sqlx)?
+    .map(|row| {
+        Ok(SavedImport {
+            id: row.entity_uuid("id")?,
+            revision: row.get("revision"),
+            space: row.validated("space")?,
+            title: row.get("title"),
+            archived: row.get("archived"),
+            may_write: row.get("may_write"),
+            may_edit: row.get("may_edit"),
+            own_key: row.get("own_key"),
+        })
+    })
+    .transpose()
+}
+
+/// Whether one of these mails is not in this document.
+pub async fn has_new_messages(
+    tx: &mut UserTx,
+    document: RecordUuid,
+    keys: &[String],
+) -> Result<bool, ServiceError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT unnest($2::text[]) EXCEPT
+           SELECT external_key FROM context.imported($2) WHERE record_id = $1)",
+    )
+    .bind(document.as_uuid())
+    .bind(keys)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(from_sqlx)
+}
+
+/// All mails of a saved conversation that the caller may edit now.
+pub async fn saved_messages(
+    tx: &mut UserTx,
+    document: RecordUuid,
+) -> Result<Vec<String>, ServiceError> {
+    sqlx::query_scalar("SELECT context.mails_to_update($1)")
+        .bind(document.as_uuid())
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(from_sqlx)
+}
+
+/// One mail or scan of an import.
+pub struct ImportedMessage<'a> {
+    pub key: &'a ExternalKey,
+    pub sender: Option<&'a str>,
+    pub sent_at: Option<Timestamp>,
+}
+
+/// Remember what a document was made from, after this transaction has saved it and its files. `files` has the contents
+/// of each file and the message that it came with.
+pub async fn remember_import(
+    tx: &mut UserTx,
+    document: RecordUuid,
+    sensitive: bool,
+    messages: &[ImportedMessage<'_>],
+    files: &[(Option<&Sha256Hex>, &ExternalKey)],
+    keys: &Keys,
+) -> Result<(), ServiceError> {
+    let (senders, sealed): (Vec<Option<String>>, Vec<Option<Vec<u8>>>) = messages
+        .iter()
+        .map(|message| {
+            let sender = message.sender.map(short_sender).transpose()?;
+            let Some(sender) = sender.filter(|sender| !sender.as_str().is_empty()) else {
+                return Ok((None, None));
+            };
+            let (text, sealed) = keys.stored_text(document, sensitive, sender.as_str())?;
+            Ok(match sealed {
+                Some(sealed) => (None, Some(sealed.as_bytes().to_vec())),
+                None => (Some(text.to_owned()), None),
+            })
+        })
+        .collect::<Result<Vec<_>, ServiceError>>()?
+        .into_iter()
+        .unzip();
+    let sent: Vec<Option<jiff_sqlx::Timestamp>> = messages
+        .iter()
+        .map(|message| message.sent_at.map(ToSqlx::to_sqlx))
+        .collect();
+    let message_keys: Vec<&str> = messages.iter().map(|m| m.key.as_str()).collect();
+    let (contents, file_keys): (Vec<Option<&str>>, Vec<&str>) = files
+        .iter()
+        .map(|(contents, key)| (contents.map(Sha256Hex::as_str), key.as_str()))
+        .unzip();
+    sqlx::query("SELECT context.remember_import($1, $2, $3, $4, $5, $6, $7)")
+        .bind(document.as_uuid())
+        .bind(message_keys)
+        .bind(senders)
+        .bind(sealed)
+        .bind(sent)
+        .bind(contents)
+        .bind(file_keys)
+        .execute(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    Ok(())
+}
+
+/// Another system can send any characters here, and any length.
+fn short_sender(sender: &str) -> Result<ShortDescription, ServiceError> {
+    let printable = sender.chars().filter(|c| !c.is_control());
+    Ok(ShortDescription::try_new(
+        printable
+            .take(ShortDescription::MAX_CHARS)
+            .collect::<String>(),
+    )?)
 }
 
 /// Refuse now what [`add_import`] would refuse later.

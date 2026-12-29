@@ -17,7 +17,7 @@ use sqlx::Row;
 
 use super::PluginSyncEngine;
 use super::cache::{CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, FeedItem, Place};
-use super::import::{parse_thread_message_keys_from_header, require_original_in_tx};
+use super::import::require_original_in_tx;
 use super::item::{from_text, name_item, open_item, to_text};
 use super::types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedPluginStatus, EmailFeedRequest,
@@ -168,9 +168,6 @@ enum FeedPluginSelection {
     Plugins(Vec<PluginRecord>),
 }
 
-/// The list of the messages of a conversation is near the start of its text. A list has many rows, so it reads no more.
-const START_CHARS: i32 = 4096;
-
 /// What our database says about import keys.
 #[derive(Default)]
 pub struct Statuses {
@@ -180,14 +177,11 @@ pub struct Statuses {
     pub deleted: HashSet<String>,
 }
 
-/// Batch-lookup caller-visible `context.records` (1 transaction) and per-user
-/// `ingest.email_triage` (1 indexed query) for status annotation. `conversation_keys` are the ones of `unique_keys`
-/// that stand for a conversation. Their records list the messages that they have.
+/// What the caller has of these import keys: saved, dismissed or in the trash.
 pub async fn resolve_email_statuses(
     engine: &PluginSyncEngine,
     auth: &AuthUser,
     unique_keys: &[String],
-    conversation_keys: &[String],
 ) -> Result<Statuses, ServiceError> {
     if unique_keys.is_empty() {
         return Ok(Statuses::default());
@@ -195,56 +189,40 @@ pub async fn resolve_email_statuses(
 
     let mut existing = if auth.caller.scopes().has(AuthScope::ContextRead) {
         let keys_for_tx = unique_keys.to_vec();
-        let conversation_keys = conversation_keys.to_vec();
-        let keys = engine.pools.keys().clone();
-        engine.pools
+        let rows = engine
+            .pools
             .with_read_tx(&auth.caller, move |tx| {
                 Box::pin(async move {
-                    // Not scoped by space on purpose: only the plugin owner can set these keys
-                    // (context.trg_records_plugin_key_guard).
-                    let rows = sqlx::query(
-                        "SELECT
+                    // In the order of `find_import`.
+                    sqlx::query(
+                        "SELECT DISTINCT ON (i.external_key)
+                           i.external_key,
                            r.id,
                            r.space,
-                           r.external_key,
-                           (r.archived_at IS NOT NULL) AS archived,
-                           CASE WHEN r.external_key = ANY($2) THEN left(t.body, $3) END AS body,
-                           CASE WHEN r.external_key = ANY($2) THEN t.sealed END AS sealed
-                         FROM context.records r LEFT JOIN context.record_texts t ON t.record_id = r.id
-                         WHERE r.external_key = ANY($1)
-                         ORDER BY r.archived_at NULLS FIRST, r.updated_at DESC",
+                           r.archived_at IS NOT NULL AS archived
+                         FROM context.imported($1) i JOIN context.records r ON r.id = i.record_id
+                         ORDER BY i.external_key, r.external_key IS DISTINCT FROM i.external_key,
+                           r.archived_at NULLS FIRST, r.updated_at DESC",
                     )
                     .bind(&keys_for_tx)
-                    .bind(&conversation_keys)
-                    .bind(START_CHARS)
                     .fetch_all(&mut **tx)
                     .await
-                    .map_err(from_sqlx)?;
-
-                    let mut map: HashMap<String, ExistingDocumentInfo> = HashMap::new();
-                    rows.into_iter().try_for_each(|row| -> Result<(), ServiceError> {
-                        let ek: String = row.get("external_key");
-                        if let std::collections::hash_map::Entry::Vacant(e) = map.entry(ek) {
-                            let thread_header = keys.text(row.entity_uuid("id")?, &row)?;
-                            let covered_keys = thread_header
-                                .as_deref()
-                                .map(|text| {
-                                    let cut = text.chars().count() >= START_CHARS as usize;
-                                    parse_thread_message_keys_from_header(text, cut)
-                                });
-                            e.insert(ExistingDocumentInfo {
-                                id: row.entity_uuid("id")?,
-                                space: row.validated("space")?,
-                                archived: row.get::<bool, _>("archived"),
-                                covered_keys,
-                            });
-                        }
-                        Ok(())
-                    })?;
-                    Ok(map)
+                    .map_err(from_sqlx)
                 })
             })
-            .await?
+            .await?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    row.get("external_key"),
+                    ExistingDocumentInfo {
+                        id: row.entity_uuid("id")?,
+                        space: row.validated("space")?,
+                        archived: row.get("archived"),
+                    },
+                ))
+            })
+            .collect::<Result<HashMap<String, _>, ServiceError>>()?
     } else {
         HashMap::new()
     };
@@ -309,14 +287,12 @@ impl PluginSyncEngine {
         };
 
         // ALWAYS annotate fresh status from Postgres (1 transaction + 1 `ingest.email_triage`)
-        let (unique_keys, conversation_keys) =
-            lookup_keys(payload.hits.iter().map(|hit| &hit.item));
-        let statuses = resolve_email_statuses(self, auth, &unique_keys, &conversation_keys).await?;
+        let unique_keys = lookup_keys(payload.hits.iter().map(|hit| &hit.item));
+        let statuses = resolve_email_statuses(self, auth, &unique_keys).await?;
         let mut hits = payload.hits;
         // One deleted mail hides its whole conversation.
         hits.retain(|hit| {
             lookup_keys([&hit.item])
-                .0
                 .iter()
                 .all(|key| !statuses.deleted.contains(key))
         });
@@ -542,12 +518,8 @@ impl PluginSyncEngine {
         &self,
         auth: &AuthUser,
         saved_keys: Vec<String>,
-        conversations_of: Option<PluginUuid>,
         files: bool,
     ) -> Result<(), ServiceError> {
-        let saved_keys = self
-            .keys_to_ask_for(auth, saved_keys, conversations_of)
-            .await?;
         let is_assistant = !auth.caller.scopes().is_console_full();
         self.pools
             .with_write_tx(&auth.caller, move |tx| {
@@ -575,12 +547,11 @@ impl PluginSyncEngine {
             .await
             .map_err(service_error)?;
 
-        let conversations_of = preview.in_conversations.then_some(plugin.id);
         let saved_keys = std::mem::take(&mut preview.saved_keys);
-        self.require_original(auth, saved_keys, conversations_of, preview.text_of_file)
+        self.require_original(auth, saved_keys, preview.text_of_file)
             .await?;
         let keys = [preview.key.as_str().to_owned()];
-        let statuses = resolve_email_statuses(self, auth, &keys, &[]).await?;
+        let statuses = resolve_email_statuses(self, auth, &keys).await?;
         let (import_status, existing_document_id, existing_space) =
             classify_email_status(Some(&keys[0]), &statuses.existing, &statuses.dismissed);
 
@@ -614,28 +585,25 @@ pub fn trim_non_empty(raw: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The import keys of all rows and their messages, each once, and which of them stand for a conversation.
-fn lookup_keys<'a>(items: impl IntoIterator<Item = &'a ListedItem>) -> (Vec<String>, Vec<String>) {
+/// The import keys of all rows and their messages, each once.
+fn lookup_keys<'a>(items: impl IntoIterator<Item = &'a ListedItem>) -> Vec<String> {
     let mut seen = HashSet::new();
-    let mut keys = Vec::new();
-    let mut conversation_keys = Vec::new();
-    items.into_iter().for_each(|item| {
-        let conversation = item.conversation.as_ref();
-        conversation_keys.extend(conversation.map(|conversation| conversation.key.clone()));
-        let members = conversation
-            .into_iter()
-            .flat_map(|conversation| &conversation.members)
-            .filter_map(|member| member.key.as_ref());
-        keys.extend(
+    items
+        .into_iter()
+        .flat_map(|item| {
+            let conversation = item.conversation.as_ref();
+            let members = conversation
+                .into_iter()
+                .flat_map(|conversation| &conversation.members)
+                .filter_map(|member| member.key.as_ref());
             conversation
                 .map(|conversation| conversation.key.as_str())
                 .into_iter()
                 .chain(item.key.iter().chain(members).map(ExternalKey::as_str))
-                .filter(|key| seen.insert(*key))
-                .map(str::to_owned),
-        );
-    });
-    (keys, conversation_keys)
+        })
+        .filter(|key| seen.insert(*key))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The part of a plugin that a list shows. A plugin without parts has none.
@@ -698,34 +666,11 @@ fn annotate_thread_members(
     let mut annotated_members = Vec::with_capacity(conversation.members.len());
 
     conversation.members.iter().try_for_each(|m| {
-        let (mut m_status, mut m_document_id, mut m_space) = classify_email_status(
+        let (import_status, existing_document_id, existing_space) = classify_email_status(
             m.key.as_ref().map(ExternalKey::as_str),
             existing_map,
             dismissed_set,
         );
-
-        if matches!(
-            m_status,
-            EmailImportStatus::New | EmailImportStatus::Dismissed
-        ) && let Some(t_info) = thread_info
-        {
-            // Someone may have removed the list from the text. Then no message counts as saved, or a new reply
-            // would never show up.
-            let covered = t_info.covered_keys.as_ref().is_none_or(|keys| {
-                (t_info.archived && keys.is_empty())
-                    || m.key.as_ref().is_some_and(|k| keys.contains(k.as_str()))
-            });
-            if covered {
-                m_status = if t_info.archived {
-                    EmailImportStatus::Archived
-                } else {
-                    EmailImportStatus::Imported
-                };
-                m_document_id = Some(t_info.id);
-                m_space = Some(t_info.space.clone());
-            }
-        }
-
         annotated_members.push(EmailThreadMember {
             item: name_item(plugin_id, &m.item)?,
             from: m.from.clone(),
@@ -733,9 +678,9 @@ fn annotate_thread_members(
             date: m.date,
             has_attachments: m.has_files,
             external_key: m.key.clone(),
-            import_status: m_status,
-            existing_document_id: m_document_id,
-            existing_space: m_space,
+            import_status,
+            existing_document_id,
+            existing_space,
             matched: m.matched,
         });
         Ok::<_, ServiceError>(())

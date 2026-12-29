@@ -255,12 +255,12 @@ BEGIN
   -- What came from a mailbox or Paperless stays hidden there, as if the owner of the plugin had dismissed it. So neither
   -- the sync nor an assistant that looks for new mail brings it back.
   INSERT INTO ingest.email_triage (plugin_id, owner_user_id, external_key)
-  SELECT p.id, p.owner_user_id, i.key
-  FROM context.records r LEFT JOIN context.record_texts t ON t.record_id = r.id
-  JOIN ingest.plugins p ON replace(p.id::text, '-', '') = split_part(r.external_key, ':', 2)
-  CROSS JOIN LATERAL context._import_keys(r.external_key, t.body) i (key)
-  WHERE r.id = ANY(recs) AND i.key ~ '^(email:[0-9a-f]{32}:[0-9a-f]{24}|paperless:[0-9a-f]{32}:[0-9]{1,12})$'
-  ORDER BY p.id, i.key COLLATE "C" -- The order in which the server locks them too.
+  SELECT p.id, p.owner_user_id, i.external_key
+  FROM context.record_imports i JOIN context.records r ON r.id = i.record_id
+  JOIN ingest.plugins p ON p.id = split_part(i.external_key, ':', 2)::uuid
+  WHERE r.id = ANY(recs) AND r.kind = 'document'
+    AND i.external_key ~ '^(email:[0-9a-f]{32}:[0-9a-f]{24}|paperless:[0-9a-f]{32}:[0-9]{1,12})$'
+  ORDER BY p.id, i.external_key COLLATE "C" -- The order in which the server locks them too.
   FOR KEY SHARE OF p -- Skips a plugin that is being removed.
   ON CONFLICT DO NOTHING;
 

@@ -18,8 +18,6 @@ pub struct Draft<'a> {
     pub is_conversation: bool,
     /// All import keys under which a part of it can be saved already.
     pub saved_keys: Vec<String>,
-    /// Whether a saved conversation can hold a part of it, although no key above names that conversation.
-    pub in_conversations: bool,
     /// Names the item in its own system, if it stays there.
     pub external_uri: Option<String>,
     pub title: String,
@@ -33,8 +31,6 @@ pub struct Draft<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftMessage {
-    /// Its ID in the whole world and not only in this connection. `None` if a mail has none.
-    pub own_id: Option<String>,
     /// Its import key, which belongs to this connection.
     pub key: ExternalKey,
     pub sender: Option<String>,
@@ -45,8 +41,8 @@ pub struct DraftFile<'a> {
     pub filename: String,
     pub mime_type: &'static str,
     pub description: &'static str,
-    /// The place in [`Draft::messages`] of the message that it came with.
-    pub message: usize,
+    /// The places in [`Draft::messages`] of the messages that it came with.
+    pub messages: Vec<usize>,
     /// What the file says, if the other system knows it.
     pub text: String,
     pub content: Content<'a>,

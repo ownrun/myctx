@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
@@ -33,8 +33,6 @@ pub struct ExistingDocumentInfo {
     pub id: RecordUuid,
     pub space: SpaceName,
     pub archived: bool,
-    /// The messages that a saved thread lists in its text. `None` for other records, and if the caller may not read it.
-    pub covered_keys: Option<HashSet<String>>,
 }
 
 /// One row of a list, as its plugin gave it. It never has a text or whether the item is saved.

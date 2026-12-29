@@ -7,7 +7,10 @@ description = "The SQL files of myctx, and how to load them and run migrations"
 
 [dependencies]
 anyhow = { workspace = true }
+futures-util = { workspace = true }
 hex = { workspace = true }
+jiff = { workspace = true }
+jiff-sqlx = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-types = { workspace = true }
 rand = { workspace = true }

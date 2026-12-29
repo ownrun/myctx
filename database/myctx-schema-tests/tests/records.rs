@@ -173,6 +173,7 @@ async fn upgrade(db: &TestDatabase) -> Result<ParsedIdentities> {
         open_field: Some(&open),
         seal_login: Some(&seal_login),
         new_key: Some(new_key),
+        database_key: None,
     };
     myctx_schema::migrate(PgConnection::connect(&db.owner_url).await?, &secrets).await?;
     Ok(server_key)
@@ -239,6 +240,7 @@ async fn an_upgrade_without_the_values_of_the_fields_changes_nothing() -> Result
                 open_field,
                 seal_login: Some(&seal_login),
                 new_key: Some(new_key()?.0),
+                database_key: None,
             };
             let error = myctx_schema::migrate(conn, &secrets)
                 .await

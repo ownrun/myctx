@@ -7,25 +7,28 @@ use myctx_access::sharing::has_readers_outside;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
-use myctx_plugin_api::{Asked, Content, Draft, DraftFile, ItemRef, PluginError, Wish};
+use myctx_plugin_api::{
+    Asked, Content, Draft, DraftFile, DraftMessage, ItemRef, PluginError, Wish,
+};
 use myctx_records::imports::{
-    ImportLink, ImportUpdate, ImportedFile, NewImport, SavedImport, UpdatedImport, add_import,
-    attach_import, check_may_import, find_import, may_add_files, update_import,
+    ImportLink, ImportUpdate, ImportedFile, ImportedMessage, NewImport, SavedImport, UpdatedImport,
+    add_import, attach_import, check_may_import, find_import, has_new_messages, may_add_files,
+    remember_import, saved_messages, update_import,
 };
 use myctx_records::quotas::{UploadTarget, upload_budget};
 use myctx_transfers::upload::add_blob;
 use myctx_types::{
-    AuthScope, BlobPutResult, EffectiveScopes, ExternalKey, MAX_THREAD_IMPORT_MESSAGES, PluginItem,
-    PluginKind, PluginUuid, RecordLevel, RecordPrefix, RecordUuid, SpaceName, UserId,
+    AuthScope, BlobPutResult, ExternalKey, MAX_THREAD_IMPORT_MESSAGES, PluginItem, PluginKind,
+    PluginUuid, RecordLevel, RecordPrefix, RecordUuid, SpaceName,
 };
 use sqlx::Row;
 
+use super::PluginSyncEngine;
 use super::item::open_item;
 use super::types::{
     ImportEmailStatus, ImportOptions, ImportOutcome, ImportRequest, Original, PluginImportStats,
     PluginImportedEmailSummary, SyncAuditContext,
 };
-use super::{PluginSyncEngine, SYNC_ACTOR};
 use crate::Connections;
 use crate::error::service_error;
 use crate::store::{PluginAuditAction, refuse_deleted_in_tx};
@@ -94,7 +97,7 @@ impl PluginSyncEngine {
         let mut noted = draft.noted.clone();
 
         let preflight = self
-            .preflight_import(auth, plugin.id, &draft, &space, link.as_ref())
+            .preflight_import(auth, &draft, &space, link.as_ref())
             .await?;
         let updates = matches!(preflight, ImportPreflight::ReadyToUpdate { .. });
         let outcome = match preflight {
@@ -250,7 +253,8 @@ impl PluginSyncEngine {
             external_key: draft.external_key,
             external_uri: draft.external_uri,
             label: draft.label,
-            messages: draft.is_conversation.then_some(draft.messages.len()),
+            messages: draft.messages,
+            is_conversation: draft.is_conversation,
             files: staged,
             not_allowed,
         })
@@ -279,6 +283,7 @@ impl PluginSyncEngine {
             filename,
             mime_type: file.mime_type,
             description: file.description,
+            messages: file.messages,
             text: file.text,
             blob,
         })
@@ -346,94 +351,6 @@ fn import_outcome(
     }
 }
 
-/// The import keys of the messages in a saved conversation. Its text lists them in the line `- **Message-Keys:** ...`.
-/// If the text was cut in this line, the last key can be a part of one, so it does not count.
-pub(super) fn parse_thread_message_keys_from_header(text: &str, cut: bool) -> HashSet<String> {
-    const BETWEEN_KEYS: [char; 3] = [',', ' ', '\t'];
-    let mut seen = HashSet::new();
-    text.split_inclusive('\n')
-        .find_map(|line| {
-            let keys = line.trim().strip_prefix("- **Message-Keys:**")?;
-            if cut && !line.ends_with('\n') {
-                Some(keys.rsplit_once(BETWEEN_KEYS)?.0)
-            } else {
-                Some(keys)
-            }
-        })
-        .into_iter()
-        .flat_map(|keys| keys.split(BETWEEN_KEYS))
-        .map(|raw_token| raw_token.trim().trim_matches('`').trim())
-        .filter(|token| {
-            ExternalKey::try_new(*token).is_ok_and(|key| key.is_import()) && seen.insert(*token)
-        })
-        .take(64)
-        .map(str::to_string)
-        .collect()
-}
-
-impl PluginSyncEngine {
-    /// Only an assistant has to ask, so only then look for more keys.
-    pub(super) async fn keys_to_ask_for(
-        &self,
-        auth: &AuthUser,
-        saved_keys: Vec<String>,
-        conversations_of: Option<PluginUuid>,
-    ) -> Result<Vec<String>, ServiceError> {
-        match conversations_of {
-            Some(plugin) if !auth.caller.scopes().is_console_full() => {
-                self.with_conversations(auth.caller.user_id(), plugin, saved_keys)
-                    .await
-            }
-            _ => Ok(saved_keys),
-        }
-    }
-
-    /// Add the keys of the conversations of the person whose text lists one of these messages, if they or their files
-    /// are sensitive, also in the trash. The headers of a message do not always name its conversation. This reads as the
-    /// person, because an assistant must not read these texts, and only the keys leave this function.
-    pub(super) async fn with_conversations(
-        &self,
-        person: UserId,
-        plugin: PluginUuid,
-        mut saved_keys: Vec<String>,
-    ) -> Result<Vec<String>, ServiceError> {
-        let scopes = EffectiveScopes::from_scopes([AuthScope::ContextRead])
-            .map_err(|err| ServiceError::Internal(err.into()))?
-            .for_background();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "looks for the conversation in all records of the owner, also for an assistant"
-        )]
-        let caller = Caller::new(person, scopes, SYNC_ACTOR);
-        let rows = self
-            .pools
-            .with_read_tx(&caller, move |tx| {
-                Box::pin(async move {
-                    sqlx::query("SELECT * FROM context.sensitive_conversations($1)")
-                        .bind(plugin.as_uuid())
-                        .fetch_all(&mut **tx)
-                        .await
-                        .map_err(from_sqlx)
-                })
-            })
-            .await?;
-        let found = rows
-            .iter()
-            .map(|row| {
-                let text = self.pools.keys().text(row.entity_uuid("id")?, row)?;
-                let members =
-                    parse_thread_message_keys_from_header(&text.unwrap_or_default(), false);
-                Ok(saved_keys
-                    .iter()
-                    .any(|key| members.contains(key))
-                    .then(|| row.get("external_key")))
-            })
-            .collect::<Result<Vec<Option<String>>, ServiceError>>()?;
-        saved_keys.extend(found.into_iter().flatten());
-        Ok(saved_keys)
-    }
-}
-
 /// The original of a sensitive record needs the same approval as the record, and each approved read is logged.
 /// A person passes, and so does an assistant that asks for something else. `files` also asks for the sensitive files
 /// on the record, for a caller that gets their contents. `checked` is a record that the caller may read and that keeps
@@ -479,13 +396,11 @@ impl PluginSyncEngine {
     fn preflight_import<'a>(
         &'a self,
         auth: &'a AuthUser,
-        plugin: PluginUuid,
         draft: &Draft<'_>,
         space: &SpaceName,
         link: Option<&ImportLink>,
     ) -> impl Future<Output = Result<ImportPreflight, ServiceError>> + Send + use<'a> {
         let saved_keys = draft.saved_keys.clone();
-        let conversations_of = draft.in_conversations.then_some(plugin);
         let member_keys = draft.is_conversation.then(|| {
             let keys = draft.messages.iter().map(|m| m.key.as_str().to_owned());
             keys.collect::<Vec<String>>()
@@ -495,11 +410,7 @@ impl PluginSyncEngine {
         let external_key = draft.external_key.clone();
         let space = space.clone();
         let link = link.cloned();
-        let keys = self.pools.keys().clone();
         async move {
-            let saved_keys = self
-                .keys_to_ask_for(auth, saved_keys, conversations_of)
-                .await?;
             // An approved read of a sensitive record is logged.
             self.pools
         .with_write_tx(&auth.caller, move |tx| {
@@ -507,9 +418,12 @@ impl PluginSyncEngine {
                 if is_assistant {
                     refuse_deleted_in_tx(tx, &saved_keys).await?;
                 }
-                if let Some(existing) =
-                    find_import(tx, &external_key, member_keys.is_some().then_some(&keys)).await?
-                {
+                if let Some(existing) = find_import(tx, &external_key).await? {
+                    if !existing.own_key && member_keys.is_none() {
+                        // An assistant does not hear which mails a sensitive conversation has. The import of a
+                        // conversation goes on as if the document still had its key.
+                        require_original_in_tx(tx, &saved_keys, true, None).await?;
+                    }
                     if existing.archived {
                         return Ok(ImportPreflight::Archived(existing));
                     }
@@ -517,51 +431,43 @@ impl PluginSyncEngine {
                         check_edit(&existing, label)?;
                         link.check(tx, Some(existing.id)).await?;
                     }
-                    if let Some(member_keys) = member_keys {
-                        // Without the text nobody knows which messages are new.
-                        let Some(text) = existing.text.as_deref() else {
-                            return Err(ServiceError::approval_required(
-                                &[existing.id],
-                                RecordLevel::Edit,
-                            ));
-                        };
-                        let covered = parse_thread_message_keys_from_header(text, false);
-                        if covered.is_empty() {
+                    if let Some(member_keys) = member_keys
+                        && has_new_messages(tx, existing.id, &member_keys).await?
+                    {
+                        check_edit(&existing, label)?;
+                        // A sender can steer a new conversation onto an old thread key, so
+                        // only merge when every reader of the record can read the destination.
+                        if has_readers_outside(tx, existing.id, &space)
+                            .await?
+                        {
                             return Err(ServiceError::Conflict(format!(
-                                "This thread is already saved as \"{}\" in `{}`, but the line `Message-Keys` with the list of its messages is gone from the text. Without it nobody knows which replies are new, so nothing was changed. Restore an earlier version of the document that has the line, or import each new message alone.",
+                                "This thread is already saved as \"{}\" in `{}`, and people who cannot read `{space}` can read that record, so the new replies were not added. Confirm with the user, then import again with a destination all of them can read, or import each new message alone.",
                                 existing.title, existing.space
                             )));
                         }
-                        let has_new_members = member_keys.iter().any(|k| !covered.contains(k));
-                        if has_new_members {
-                            check_edit(&existing, label)?;
-                            // A sender can steer a new conversation onto an old thread key, so
-                            // only merge when every reader of the record can read the destination.
-                            if has_readers_outside(tx, existing.id, &space)
-                                .await?
-                            {
-                                return Err(ServiceError::Conflict(format!(
-                                    "This thread is already saved as \"{}\" in `{}`, and people who cannot read `{space}` can read that record, so the new replies were not added. Confirm with the user, then import again with a destination all of them can read, or import each new message alone.",
-                                    existing.title, existing.space
-                                )));
-                            }
-                            // The update rebuilds the record from this request alone.
-                            if covered.iter().any(|k| !member_keys.contains(k)) {
-                                return Err(ServiceError::Conflict(format!(
-                                    "This thread is already saved as \"{}\" in `{}`, and this request leaves out messages that record holds, so nothing was changed. Import the whole thread again, or import each new message alone.",
-                                    existing.title, existing.space
-                                )));
-                            }
-                            // Another record can have the same key, such as one in the trash.
-                            require_original_in_tx(tx, &saved_keys, true, Some(existing.id))
-                                .await?;
-                            let can_add_files = may_add_files(tx, &existing.space).await?;
-                            return Ok(ImportPreflight::ReadyToUpdate {
-                                id: existing.id,
-                                revision: existing.revision,
-                                can_add_files,
-                            });
+                        let saved = saved_messages(tx, existing.id).await?;
+                        if saved.is_empty() {
+                            return Err(ServiceError::Conflict(format!(
+                                "This thread is already saved as \"{}\" in `{}`, but an earlier version of myctx saved it, and the line `Message-Keys` with the list of its messages was gone from the text. Without it nobody knows which replies are new, so nothing was changed. Import each new message alone.",
+                                existing.title, existing.space
+                            )));
                         }
+                        // The update rebuilds the record from this request alone.
+                        if saved.iter().any(|k| !member_keys.contains(k)) {
+                            return Err(ServiceError::Conflict(format!(
+                                "This thread is already saved as \"{}\" in `{}`, and this request leaves out messages that record holds, so nothing was changed. Import the whole thread again, or import each new message alone.",
+                                existing.title, existing.space
+                            )));
+                        }
+                        // Another record can have the same key, such as one in the trash.
+                        require_original_in_tx(tx, &saved_keys, true, Some(existing.id))
+                            .await?;
+                        let can_add_files = may_add_files(tx, &existing.space).await?;
+                        return Ok(ImportPreflight::ReadyToUpdate {
+                            id: existing.id,
+                            revision: existing.revision,
+                            can_add_files,
+                        });
                     }
                     return Ok(ImportPreflight::Existing(existing));
                 }
@@ -590,8 +496,8 @@ pub(super) struct StagedDraft {
     pub external_key: ExternalKey,
     pub external_uri: Option<String>,
     pub label: &'static str,
-    /// How many messages a conversation has.
-    pub messages: Option<usize>,
+    pub messages: Vec<DraftMessage>,
+    pub is_conversation: bool,
     pub files: Vec<StagedFile>,
     pub not_allowed: Vec<String>,
 }
@@ -600,6 +506,8 @@ pub(super) struct StagedFile {
     filename: String,
     mime_type: &'static str,
     description: &'static str,
+    /// The places in [`StagedDraft::messages`].
+    messages: Vec<usize>,
     text: String,
     /// `None` if the file stays in the other system.
     blob: Option<BlobPutResult>,
@@ -768,7 +676,7 @@ async fn use_existing(
     link: Option<ImportLink>,
     imported_twice: &str,
 ) -> Result<ImportOutcome, ServiceError> {
-    if staged.messages.is_some() && !existing.archived {
+    if staged.is_conversation && !existing.archived {
         return Err(ServiceError::Conflict(imported_twice.to_owned()));
     }
     let outcome = if existing.archived {
@@ -793,7 +701,7 @@ async fn use_existing(
         file_ids: Vec::new(),
         attachments_not_allowed: Vec::new(),
         link_added,
-        messages_imported: staged.messages.map(|_| 0),
+        messages_imported: staged.is_conversation.then_some(0),
         original: staged.external_uri.map(|external_uri| Original {
             external_uri,
             file_saved: false,
@@ -815,12 +723,12 @@ async fn insert_document_in_tx(
     } = new;
     add_file_contents(tx, &staged.files).await?;
     // Look again in all spaces, because another import may have been faster.
-    if let Some(existing) = find_import(tx, &staged.external_key, None).await? {
+    if let Some(existing) = find_import(tx, &staged.external_key).await? {
         return use_existing(tx, existing, staged, link, imported_twice).await;
     }
     let Some(document_id) = add_import(tx, &staged.document(&space, &prefix)).await? else {
         // Another import or the sync was faster. Use its document.
-        return match find_import(tx, &staged.external_key, None).await? {
+        return match find_import(tx, &staged.external_key).await? {
             Some(existing) if !existing.archived => {
                 use_existing(tx, existing, staged, link, imported_twice).await
             }
@@ -903,7 +811,7 @@ async fn save_files_and_link(
         file_ids,
         attachments_not_allowed: staged.not_allowed,
         link_added,
-        messages_imported: staged.messages,
+        messages_imported: staged.is_conversation.then_some(staged.messages.len()),
         original: staged.external_uri.map(|external_uri| Original {
             external_uri,
             file_saved,
@@ -939,7 +847,7 @@ impl StagedDraft {
         }
     }
 
-    /// Attach the files whose contents [`add_file_contents`] has recorded.
+    /// Attach the files whose contents [`add_file_contents`] has recorded, and remember where all came from.
     pub async fn attach_files(
         &self,
         tx: &mut UserTx,
@@ -959,6 +867,26 @@ impl StagedDraft {
             };
             file_ids.extend(attach_import(tx, document_id, sensitive, &file, keys).await?);
         }
+        let messages: Vec<_> = self
+            .messages
+            .iter()
+            .map(|message| ImportedMessage {
+                key: &message.key,
+                sender: message.sender.as_deref(),
+                sent_at: message.date,
+            })
+            .collect();
+        let files: Vec<_> = self
+            .files
+            .iter()
+            .flat_map(|file| {
+                let contents = file.blob.as_ref().map(|blob| &blob.sha256_hex);
+                let messages = file.messages.iter();
+                let messages = messages.filter_map(|place| self.messages.get(*place));
+                messages.map(move |message| (contents, &message.key))
+            })
+            .collect();
+        remember_import(tx, document_id, sensitive, &messages, &files, keys).await?;
         Ok(file_ids)
     }
 }
@@ -970,7 +898,7 @@ mod tests {
     use anyhow::Context as _;
     use myctx_db::db::DbPools;
     use myctx_schema_tests::isolated;
-    use myctx_types::{BlobRef, Sha256Hex};
+    use myctx_types::{BlobRef, EffectiveScopes, Sha256Hex, UserId};
     use sqlx::types::Uuid;
 
     use super::super::item::name_item;
@@ -1011,36 +939,6 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn saved_messages_are_read_from_their_line_only() {
-        let key = |n: u8| format!("email:{}:{}", "a".repeat(32), format!("{n:x}").repeat(24));
-        let text = format!(
-            "# Lease\n- **Message-Keys:** `{}`, `{}`, `email:short`\n\n{}\n",
-            key(1),
-            key(2),
-            key(3)
-        );
-        let saved = parse_thread_message_keys_from_header(&text, true);
-        assert_eq!(saved, HashSet::from([key(1), key(2)]));
-        assert!(parse_thread_message_keys_from_header("# Lease", false).is_empty());
-    }
-
-    /// The feed reads only the start of a long text.
-    #[test]
-    fn a_key_at_the_end_of_a_cut_text_does_not_count() {
-        let key = |n: u8| format!("email:{}:{}", "a".repeat(32), format!("{n:x}").repeat(24));
-        let text = format!("- **Message-Keys:** `{}`, `{}`", key(1), key(2));
-        [1, 2, 20, 26].into_iter().for_each(|missing| {
-            let cut = &text[..text.len() - missing];
-            let saved = parse_thread_message_keys_from_header(cut, true);
-            assert_eq!(saved, HashSet::from([key(1)]), "{cut}");
-        });
-        let first = &text[..text.len() - key(2).len() - 10];
-        assert!(parse_thread_message_keys_from_header(first, true).is_empty());
-        let whole = parse_thread_message_keys_from_header(&text, false);
-        assert_eq!(whole, HashSet::from([key(1), key(2)]));
-    }
-
     /// Both record the contents first. The document of a mail holds the counters of the quota, which the upload
     /// needs next.
     #[tokio::test]
@@ -1064,7 +962,8 @@ mod tests {
                 size_bytes: 5,
                 stored_size_bytes: None,
             };
-            let mail = |messages| anyhow::Ok(NewDocument {
+            let key = ExternalKey::try_new(format!("email:{}:{}", plugin.simple(), "0".repeat(24)))?;
+            let mail = |is_conversation| anyhow::Ok(NewDocument {
                 space: SpaceName::try_new("dad")?,
                 prefix: RecordPrefix::default(),
                 staged: StagedDraft {
@@ -1073,18 +972,20 @@ mod tests {
                     body: "Paid".into(),
                     tags: Vec::new(),
                     starts_on: None,
-                    external_key: ExternalKey::try_new(format!(
-                        "email:{}:{}",
-                        plugin.simple(),
-                        "0".repeat(24)
-                    ))?,
+                    external_key: key.clone(),
                     external_uri: None,
                     label: "email",
-                    messages,
+                    messages: vec![DraftMessage {
+                        key: key.clone(),
+                        sender: Some("Lee <lee@example.com>".into()),
+                        date: None,
+                    }],
+                    is_conversation,
                     files: vec![StagedFile {
                         filename: "scan.pdf".into(),
                         mime_type: "application/pdf",
                         description: "Email attachment",
+                        messages: vec![0],
                         text: String::new(),
                         blob: Some(blob.clone()),
                     }],
@@ -1123,7 +1024,7 @@ mod tests {
                         anyhow::Ok(())
                     },
                     async {
-                        let done = insert_document_in_tx(&mut import, mail(None)?, Keys::default()).await?;
+                        let done = insert_document_in_tx(&mut import, mail(false)?, Keys::default()).await?;
                         import.commit().await?;
                         anyhow::Ok(done.file_ids.len())
                     }
@@ -1135,9 +1036,9 @@ mod tests {
             assert_eq!(imported?, 1);
 
             // Nobody compared the messages of a conversation with a document that is new since the first look.
-            let again = insert_document_in_tx(&mut begin(dad).await?, mail(None)?, Keys::default()).await?;
+            let again = insert_document_in_tx(&mut begin(dad).await?, mail(false)?, Keys::default()).await?;
             assert_eq!(again.outcome, ImportEmailStatus::Existing);
-            let replies = insert_document_in_tx(&mut begin(dad).await?, mail(Some(2))?, Keys::default()).await;
+            let replies = insert_document_in_tx(&mut begin(dad).await?, mail(true)?, Keys::default()).await;
             assert!(matches!(replies, Err(ServiceError::Conflict(text)) if text == "Try again."));
             Ok(())
         })

@@ -3499,7 +3499,10 @@ name = "myctx-schema"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "futures-util",
  "hex",
+ "jiff",
+ "jiff-sqlx",
  "myctx-sealing",
  "myctx-types",
  "rand 0.10.5",

@@ -33,10 +33,10 @@ BEGIN
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('i_home', dad, 'write');
   PERFORM set_config('myctx.user_id', dad::text, true);
   PERFORM context.add_record('document', 'i_home', 'Mail', p_key => mail);
-  PERFORM context.add_record('document', 'i_home', 'Talk', format(E'- **Message-Keys:** `%s`, `%s`, `%s`\n\n`%s`',
-    'email:' || box || '5', 'email:' || box || '6', lost, 'email:' || box || '7'), p_key => talk);
-  PERFORM pg_temp.sensitive(context.add_record('document', 'i_home', 'Secret', format('- **Message-Keys:** `%s`', 'email:' || box || '8'),
-    p_key => secret));
+  PERFORM pg_temp.mails(context.add_record('document', 'i_home', 'Talk', 'email:' || box || '7', p_key => talk),
+    'email:' || box || '5', 'email:' || box || '6', lost);
+  doc := context.add_record('document', 'i_home', 'Secret', p_key => secret);
+  PERFORM pg_temp.mails(doc, 'email:' || box || '8'), pg_temp.sensitive(doc);
   PERFORM context.add_record('document', 'i_home', 'Later', p_key => later);
   PERFORM context.add_record('document', 'i_home', 'Scan', p_key => scan);
   PERFORM context.add_record('document', 'i_home', 'Lost', p_key => lost);
@@ -55,9 +55,8 @@ BEGIN
   SELECT records INTO n FROM context.purge_trash();
   ASSERT n = 6, 'removed ' || n;
   RESET ROLE;
-  -- The mails of the sensitive conversation are missing, because PostgreSQL cannot read its text.
   got := ARRAY(SELECT t.external_key::text FROM ingest.email_triage t WHERE t.owner_user_id = dad ORDER BY t.external_key::text COLLATE "C");
-  ASSERT got = ARRAY[mail, 'email:' || box || '5', 'email:' || box || '6', scan], 'hidden: ' || got::text;
+  ASSERT got = ARRAY[mail, 'email:' || box || '5', 'email:' || box || '6', 'email:' || box || '8', scan], 'hidden: ' || got::text;
   ASSERT NOT EXISTS (SELECT FROM ingest.email_triage t WHERE t.owner_user_id <> dad), 'hidden for somebody else';
 
   -- The sync of Dad leaves them out. Mom learns nothing about them.
