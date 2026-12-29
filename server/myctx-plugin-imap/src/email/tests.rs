@@ -692,9 +692,12 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
         .find_map(|line| line.strip_prefix("- **Message-Keys:** "))
         .context("missing keys")?;
     assert_eq!(prepared.member_external_keys.len(), 3);
-    prepared.member_external_keys.iter().for_each(|key| {
-        assert!(saved.contains(key));
-    });
+    let expected: Vec<_> = prepared
+        .member_external_keys
+        .iter()
+        .map(|key| format!("`{key}`"))
+        .collect();
+    assert_eq!(saved, expected.join(", "));
 
     // Attachment cap across replies: > 20 distinct attachments cap cleanly at <= 20.
     let many_msgs: Vec<_> = (0u8..25)
