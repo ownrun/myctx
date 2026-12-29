@@ -1,7 +1,8 @@
 # Keep server instances stateless
 
-**Accepted.** Since [decision 0019](0019-standalone-files.md), a "secret" file is a sensitive one. An
-approval lasts for some time instead of one read, so a download does not use it up.
+**Accepted.** Since [decision 0019](0019-standalone-files.md), a "secret" file is a sensitive one. An approval
+lasts for some time instead of one read. A download uses up neither the approval nor the link, so it
+can be repeated until the link ends.
 
 ## 1. Context
 

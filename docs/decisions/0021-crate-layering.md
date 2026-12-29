@@ -260,13 +260,14 @@ topics. A test compares it with `cargo metadata` and with the SQL in the code.
 **myctx never keeps its own data in the text of a document.** The import of email does so
 today: the console reads sender and date from the text, and the import reads the line
 `Message-Keys`. Both become fields in the database
-([#399](https://github.com/ownrun/myctx/issues/399)). Documents from before are converted once, and
-their text and versions stay as they are.
+([#399](https://github.com/ownrun/myctx/issues/399)). Documents from before are converted once,
+as far as their import key, text and files still show it. Their text and versions stay as they are.
 
 **The server itself remembers what it imported:** which mails, Paperless documents and files belong to
 which record.
 
-- Only an import changes this. Editing the text, removing the import key or detaching a file does not.
+- Only an import changes this. Editing the text, removing the import key or detaching a file does not,
+  so the next import adds no copy, unlike in [decision 0008](0008-document-keys.md).
 - It covers single mails and Paperless documents too, and whole conversations, also if nobody follows them.
 - A file remembers the mail or scan that it came from, also when it is on no document any more.
 - The server can look it up without opening a text, because the texts of sensitive records are encrypted.
@@ -302,7 +303,8 @@ For example, a message with a PDF arrives in Mom's mailbox:
 **Names and rights:**
 
 - **The new name is used everywhere:** in the crates, the modules, the SQL files, the tables, the
-  settings, the console and the tools. All of it comes in one release.
+  settings, the console and the tools. The crates of step 3 have it from
+  the start. All the rest comes in one release, with step 6.
 - **Sending needs a permission of its own.** Today's plugins change nothing in the other system, and
   who turned on "Use plugins" for an assistant only agreed to search and import. The first plugin that
   sends decides how a person allows it, and when they have to confirm.
@@ -332,7 +334,7 @@ A small public API shows that a border is right. Everything else is private.
 | `myctx-admin` | One function for each command |
 | `myctx-auth` | Sign in, sign out, check a token, look up a person. Each check returns a `Caller` |
 | `myctx-access` | Share, stop sharing, move to another space, circles, limits of an assistant, ask for and answer an approval |
-| `myctx-records` | Open, save, attach, archive, restore and delete, always by ID |
+| `myctx-records` | Open, save, attach, archive, restore and delete by ID. Open and save also by `external_key` |
 | `myctx-transfers` | Start, continue and finish an upload, open a file, create a file link |
 | `myctx-search` | Find, list, and the job that keeps the index |
 | `myctx-plugins` | Connect, browse, import, and the job that syncs |
@@ -439,8 +441,9 @@ Each step ends with a working release. A crate gets its new name when its conten
 5. **`myctx-access`, `myctx-records` and `myctx-search`** from `myctx-store`. `myctx-requests` comes with
    them. Until then it stays one module.
 6. **`myctx-transfers` and `myctx-plugins`**, today `myctx-files` and `myctx-sources`, call the
-   owner of a topic instead of its tables. The new names
-   of the plugins come here, with a migration for the tables.
+   owner of a topic instead of its tables. Here "source" becomes "plugin"
+   everywhere else too: in the tables, the settings, the console and the tools. The server then also
+   remembers [what it imported](#28-the-text-belongs-to-the-person).
 7. **Surfaces:** transactions and keys leave `myctx-http` and `myctx-mcp`, `myctx-http` becomes
    `myctx-routes`, `myctx-web` becomes `myctx-console`, and `myctx-text` becomes `myctx-markdown`. Their modules and the pages of the
    console get the names of the topics. Endpoints are defined once in `myctx-console-api`.
