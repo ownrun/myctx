@@ -72,9 +72,10 @@ struct FoundCrate {
 /// Whoever holds one of these can use the database or its keys, also without a dependency on `myctx-db`. The file
 /// stores and their keys count too, because a store does not check who reads. All names that end with `BlobStore` belong
 /// to them.
-const DATABASE: [&str; 13] = [
+const DATABASE: [&str; 14] = [
     "DbPools",
     "EncryptedStore",
+    "Executor",
     "Keys",
     "PgConnection",
     "PgExecutor",

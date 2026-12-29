@@ -158,7 +158,7 @@ impl DbPools {
     }
 
     /// Runs single statements of the server without a person. The database allows them the same as a [`SystemTx`]. It
-    /// cannot start a transaction or keep a connection.
+    /// has no method that starts a transaction or takes a connection.
     ///
     /// ```compile_fail,E0599
     /// async fn clean_up(pools: &myctx_db::db::DbPools) {
