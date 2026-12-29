@@ -34,6 +34,8 @@ use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
+use crate::options::{http_options, mcp_options};
+
 const HEADER_REQUEST_ID: &str = "x-request-id";
 const HEADER_MCP_PROTOCOL_VERSION: HeaderName = HeaderName::from_static("mcp-protocol-version");
 const HEADER_MCP_SESSION_ID: HeaderName = HeaderName::from_static("mcp-session-id");
@@ -93,9 +95,11 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let mcp_timeout = config.server.mcp_request_timeout;
     let file_timeout = config.server.file_request_timeout;
 
+    let http = Arc::new(http_options(&config));
+
     // 1. External-AS RFC 9728 PRM, OIDC callback, and Back-Channel Logout routes.
     let sign_in = oauth::SignInState {
-        config: config.clone(),
+        options: http.clone(),
         oauth: oauth.clone(),
     };
     let oauth_routes = oauth::router(sign_in.clone())
@@ -120,7 +124,8 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
 
     // 2. /mcp Streamable HTTP service (Bearer auth -> concurrency/timeout -> security headers -> strict CORS).
     let mcp_service = myctx_mcp::streamable_http_service(
-        config.clone(),
+        Arc::new(mcp_options(&config)?),
+        files.transfers.options().clone(),
         search.clone(),
         pools.clone(),
         blobs.clone(),
@@ -161,7 +166,8 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         .server
         .file_request_timeout
         .max(Duration::from_secs(360));
-    let (file_standard, file_multipart_part) = file_links::split_routers(files);
+    let (file_standard, file_multipart_part) =
+        file_links::split_routers(files, config.server.public_base_url_trimmed());
     let file_router = file_standard
         .layer(ConcurrencyLimitLayer::new(16))
         .layer(TimeoutLayer::with_status_code(
@@ -179,7 +185,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
 
     // 4. Health & readiness endpoints.
     let health_state = HealthState {
-        config: config.clone(),
+        config,
         pools: pools.clone(),
         registry,
     };
@@ -196,7 +202,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
 
     // 5. Root Web Console (`/` + `/login` + `/api/*`), always mounted even when `[sources] enabled = false`.
     let console_state = Arc::new(ConsoleState {
-        config,
+        options: http,
         search,
         pools,
         oauth,
@@ -446,12 +452,13 @@ mod tests {
     use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_config::{Config, RuntimeSecrets};
     use myctx_core::db::DbPools;
-    use myctx_http::oauth::{oauth_options, www_authenticate_header};
+    use myctx_http::oauth::www_authenticate_header;
     use myctx_oauth::OAuthState;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt as _;
 
     use super::*;
+    use crate::options::{file_options, oauth_options};
 
     fn test_app() -> anyhow::Result<(Router, Arc<Config>, myctx_blobs::test_helpers::TestTempDir)> {
         test_app_with_provider("127.0.0.1:8085")
@@ -518,7 +525,7 @@ blob_dir = "{}"
         )?);
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let files = Arc::new(FilesState::new(
-            config.clone(),
+            Arc::new(file_options(&config)),
             pools.clone(),
             blobs.clone(),
         ));
@@ -762,7 +769,10 @@ blob_dir = "{}"
             .get(header::WWW_AUTHENTICATE)
             .context("WWW-Authenticate header")?
             .to_str()?;
-        assert_eq!(www, www_authenticate_header(&config).as_str());
+        assert_eq!(
+            www,
+            www_authenticate_header(&http_options(&config)).as_str()
+        );
         assert!(www.contains(
             r#"resource_metadata="https://ctx.example.com/.well-known/oauth-protected-resource/mcp""#
         ));
@@ -1272,7 +1282,7 @@ recipients = ["{pub_rec}"]
         );
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let files = Arc::new(FilesState::with_registry(
-            config.clone(),
+            Arc::new(file_options(&config)),
             pools.clone(),
             registry.clone(),
         ));

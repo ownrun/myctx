@@ -3,7 +3,6 @@ use myctx_blobs::test_helpers::{
     test_encryption_options, test_s3_connection, test_s3_store_options,
 };
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_config::FilesConfig;
 use myctx_types::{
     EffectiveScopes, GenerationCommitment, RecordLevel, RecordUuid, StoreId, UserId, Username,
 };
@@ -12,33 +11,34 @@ use uuid::Uuid;
 use super::types::{compute_multipart_framing, is_definite_business_rejection};
 use super::*;
 use crate::error::{UploadError, UploadErrorCode};
+use crate::options::FileOptions;
+use crate::test_support::test_options;
 
 #[test]
 fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
-    let files = FilesConfig {
+    let options = FileOptions {
         max_blob_bytes: 700 * 1024 * 1024 * 1024, // 700 GiB
-        multipart_chunks_per_part: 16,
         max_proxied_chunks_per_part: 64,
-        ..FilesConfig::try_default()?
+        ..test_options()
     };
 
-    // Cloudflare R2, with the 16 chunks from above.
+    // Cloudflare R2, with 16 chunks in a part.
     let commitment = GenerationCommitment::try_new("a".repeat(64))?;
     let mut s3_r2 = test_s3_store_options(
         test_s3_connection("https://s3.example.test", "test-bucket", "prod")?,
         test_encryption_options(StoreId::now_v7(), &[&commitment], &[]),
     );
-    s3_r2.chunks_per_part = files.multipart_chunks_per_part;
+    s3_r2.chunks_per_part = 16;
     assert_eq!(s3_r2.provider_max_chunks_per_part, 5114);
 
     // 0-byte rejected with 400
-    let err_empty = compute_multipart_framing(0, &files, &s3_r2)
+    let err_empty = compute_multipart_framing(0, &options, &s3_r2)
         .err()
         .context("0-byte must fail")?;
     assert!(matches!(err_empty, ServiceError::BadRequest(_)));
 
     // Exact 16 MiB (single-part MPU M=1) -> 16_778_016 B ciphertext
-    let f_16m = compute_multipart_framing(16 * 1_048_576, &files, &s3_r2)?;
+    let f_16m = compute_multipart_framing(16 * 1_048_576, &options, &s3_r2)?;
     assert_eq!(f_16m.chunks_per_part, 16);
     assert_eq!(f_16m.part_size_bytes, 16_777_216);
     assert_eq!(f_16m.total_parts, 1);
@@ -49,7 +49,7 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
 
     // 32 MiB + 1 byte (3 parts: P1=16 MiB, P2=16 MiB, P3=1 B)
     let size_32m1 = 32 * 1_048_576 + 1;
-    let f_32m1 = compute_multipart_framing(size_32m1, &files, &s3_r2)?;
+    let f_32m1 = compute_multipart_framing(size_32m1, &options, &s3_r2)?;
     assert_eq!(f_32m1.chunks_per_part, 16);
     assert_eq!(f_32m1.total_parts, 3);
     assert_eq!(f_32m1.expected_part_plaintext_bytes(1), Some(16_777_216));
@@ -69,24 +69,29 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
 
     // Dynamic K scaling above 156.25 GiB (10_000 * 16 MiB): 200 GiB -> K = 21 (<= 64)
     let size_200g = 200 * 1024 * 1024 * 1024u64;
-    let f_200g = compute_multipart_framing(size_200g, &files, &s3_r2)?;
+    let f_200g = compute_multipart_framing(size_200g, &options, &s3_r2)?;
     assert_eq!(f_200g.chunks_per_part, 21);
     assert!(f_200g.total_parts <= 10_000);
 
     // 625 GiB exact (10_000 * 64 MiB) -> K = 64 succeeds!
     let size_625g = 10_000u64 * 64 * 1_048_576;
-    let f_625g = compute_multipart_framing(size_625g, &files, &s3_r2)?;
+    let f_625g = compute_multipart_framing(size_625g, &options, &s3_r2)?;
     assert_eq!(f_625g.chunks_per_part, 64);
     assert_eq!(f_625g.total_parts, 10_000);
 
     // 625 GiB + 1 B requires K = 65 > max_proxied_chunks_per_part (64) -> 413!
-    let err_k = compute_multipart_framing(size_625g + 1, &files, &s3_r2)
+    let err_k = compute_multipart_framing(size_625g + 1, &options, &s3_r2)
         .err()
         .context("exceeding max_proxied_chunks_per_part must fail")?;
     assert!(matches!(err_k, ServiceError::PayloadTooLarge(_)));
 
-    // Exceeding files.max_blob_bytes -> 413
-    let err_max = compute_multipart_framing(files.max_blob_bytes + 1, &files, &s3_r2)
+    // Exceeding max_blob_bytes -> 413, far below the limit of the parts
+    let options = FileOptions {
+        max_blob_bytes: 100 * 1_048_576,
+        ..options
+    };
+    compute_multipart_framing(options.max_blob_bytes, &options, &s3_r2)?;
+    let err_max = compute_multipart_framing(options.max_blob_bytes + 1, &options, &s3_r2)
         .err()
         .context("exceeding max_blob_bytes must fail")?;
     assert!(matches!(err_max, ServiceError::PayloadTooLarge(_)));
@@ -94,7 +99,7 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
     // Exceeding provider_max_object_bytes -> 413
     let mut small_obj_s3 = s3_r2;
     small_obj_s3.provider_max_object_bytes = 1024 * 1024;
-    let err_obj = compute_multipart_framing(1024 * 1024, &files, &small_obj_s3)
+    let err_obj = compute_multipart_framing(1024 * 1024, &options, &small_obj_s3)
         .err()
         .context("ciphertext exceeding provider_max_object_bytes must fail")?;
     assert!(matches!(err_obj, ServiceError::PayloadTooLarge(_)));
@@ -133,6 +138,10 @@ async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Resul
     let fixture = crate::test_support::local_files()?;
     let svc = &fixture.state.transfers;
     assert!(!svc.is_s3_default_store());
+    assert_eq!(
+        svc.default_upload_cutoff_bytes(),
+        test_options().upload_cutoff_bytes
+    );
 
     let caller = MultipartCaller {
         caller: Caller::new(

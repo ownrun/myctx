@@ -145,12 +145,12 @@ pub async fn get_upload_page(
     };
 
     let script_nonce = generate_random_token();
-    let max_bytes = state.config.files.max_blob_bytes;
+    let max_bytes = state.transfers.options().max_blob_bytes;
     let max_label = format_bytes(max_bytes);
     let remaining = cap.expires_at.duration_since(Timestamp::now());
     let multipart_enabled = state.transfers.is_s3_default_store();
     let upload_cutoff_bytes = state.transfers.default_upload_cutoff_bytes();
-    let strict_mime = state.config.files.multipart_strict_mime_allowlist;
+    let strict_mime = state.transfers.options().multipart_strict_mime_allowlist;
 
     let escaped_tok = escape_html(&tok);
 

@@ -11,7 +11,6 @@ use myctx_types::{
 
 use super::*;
 use crate::error::HttpError as _;
-use crate::test_support::*;
 
 fn sample_payload() -> anyhow::Result<SourcePayload> {
     let mut payload = SourcePayload::new(SourceName::try_new("Alice Private Inbox")?);
@@ -46,11 +45,14 @@ fn source_payload_debug_redacts_password_and_api_token() -> anyhow::Result<()> {
 
 #[test]
 fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::Result<()> {
-    let cfg = test_config()?;
+    let defaults = SourceDefaults {
+        max_initial_messages: 40,
+        poll_interval: Duration::from_secs(420),
+    };
 
     // Valid create payload (omitted sync_mode uses supplied default, e.g. SyncMode::Manual)
     let payload = sample_payload()?;
-    let parsed = parse_source_payload(&payload, &cfg, true, SyncMode::Manual)?;
+    let parsed = parse_source_payload(&payload, &defaults, true, SyncMode::Manual)?;
     assert_eq!(parsed.name, "Alice Private Inbox");
     let parsed_cfg = parsed.config.as_imap().context("expected IMAP config")?;
     assert_eq!(parsed_cfg.host, "imap.gmail.com");
@@ -76,8 +78,22 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
     // Explicit sync_mode overrides default; invalid value is rejected at deserialization
     let mut auto_payload = sample_payload()?;
     auto_payload.sync_mode = Some(SyncMode::Auto);
-    let auto_parsed = parse_source_payload(&auto_payload, &cfg, true, SyncMode::Manual)?;
+    let auto_parsed = parse_source_payload(&auto_payload, &defaults, true, SyncMode::Manual)?;
     assert_eq!(auto_parsed.config.sync_mode(), SyncMode::Auto);
+
+    // What the person leaves out comes from the settings, which also limit the first sync.
+    let mut short = sample_payload()?;
+    short.max_initial_messages = None;
+    short.poll_interval = None;
+    let short = parse_source_payload(&short, &defaults, true, SyncMode::Manual)?;
+    let short = short.config.as_imap().context("expected IMAP config")?;
+    assert_eq!(short.max_initial_messages, 40);
+    assert_eq!(short.poll_interval, Duration::from_secs(420));
+    let mut greedy = sample_payload()?;
+    greedy.max_initial_messages = Some(41);
+    let greedy = parse_source_payload(&greedy, &defaults, true, SyncMode::Manual)?;
+    let greedy = greedy.config.as_imap().context("expected IMAP config")?;
+    assert_eq!(greedy.max_initial_messages, 40);
 
     assert!(
         serde_json::from_value::<SourcePayload>(serde_json::json!({
@@ -90,8 +106,8 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
     // Blank password rejected on create (require_secret = true), allowed on edit (require_secret = false)
     let mut blank_pw = sample_payload()?;
     blank_pw.password.clear();
-    assert!(parse_source_payload(&blank_pw, &cfg, true, SyncMode::Manual).is_err());
-    let edit_parsed = parse_source_payload(&blank_pw, &cfg, false, SyncMode::Manual)?;
+    assert!(parse_source_payload(&blank_pw, &defaults, true, SyncMode::Manual).is_err());
+    let edit_parsed = parse_source_payload(&blank_pw, &defaults, false, SyncMode::Manual)?;
     assert!(matches!(
         edit_parsed.credentials,
         CredentialUpdate::KeepExisting { .. }
@@ -100,7 +116,7 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
     // Port 0 rejected
     let mut bad_port = sample_payload()?;
     bad_port.port = 0;
-    assert!(parse_source_payload(&bad_port, &cfg, true, SyncMode::Manual).is_err());
+    assert!(parse_source_payload(&bad_port, &defaults, true, SyncMode::Manual).is_err());
 
     // Invalid TLS mode rejected at deserialization
     assert!(
@@ -122,7 +138,7 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
         "save_pdf": true
     });
     let pl_payload: SourcePayload = serde_json::from_value(pl_json)?;
-    let pl_parsed = parse_source_payload(&pl_payload, &cfg, true, SyncMode::Manual)?;
+    let pl_parsed = parse_source_payload(&pl_payload, &defaults, true, SyncMode::Manual)?;
     let pl_cfg = pl_parsed
         .config
         .as_paperless()
@@ -138,8 +154,8 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
 
     let mut pl_no_tok = pl_payload;
     pl_no_tok.api_token.clear();
-    assert!(parse_source_payload(&pl_no_tok, &cfg, true, SyncMode::Manual).is_err());
-    let pl_edit = parse_source_payload(&pl_no_tok, &cfg, false, SyncMode::Manual)?;
+    assert!(parse_source_payload(&pl_no_tok, &defaults, true, SyncMode::Manual).is_err());
+    let pl_edit = parse_source_payload(&pl_no_tok, &defaults, false, SyncMode::Manual)?;
     assert!(matches!(
         pl_edit.credentials,
         CredentialUpdate::KeepExistingPaperless

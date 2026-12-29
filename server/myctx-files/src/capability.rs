@@ -4,14 +4,13 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowValidated};
 use myctx_types::{
-    AgentId, AuditReason, AuthScope, EffectiveScopes, FileLinkKind, RecordUuid, SealedValue,
-    ShortDescription, TokenHash, UploadOutcome, UserId, VersionUuid,
+    AgentId, AuditReason, AuthScope, DbRole, EffectiveScopes, FileLinkKind, RecordUuid,
+    SealedValue, ShortDescription, TokenHash, UploadOutcome, UserId, VersionUuid,
 };
 use rand::Rng;
 use secrecy::ExposeSecret;
@@ -19,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row, postgres::PgRow, types::Json};
 use uuid::Uuid;
 
+use crate::options::FileOptions;
 use crate::upload::UploadPlace;
 
 fn generate_token_256() -> String {
@@ -162,7 +162,7 @@ struct Upload {
 /// A borrowed gateway to the shared database. No link state lives in the process.
 pub struct FileLinks<'a> {
     pool: &'a PgPool,
-    config: &'a FilesConfig,
+    options: &'a FileOptions,
     keys: &'a Keys,
 }
 
@@ -171,10 +171,10 @@ impl<'a> FileLinks<'a> {
         clippy::disallowed_methods,
         reason = "upload and download links live in mcp.*"
     )]
-    pub fn new(pools: &'a DbPools, config: &'a FilesConfig) -> Self {
+    pub fn new(pools: &'a DbPools, options: &'a FileOptions) -> Self {
         Self {
             pool: pools.main_pool(),
-            config,
+            options,
             keys: pools.keys(),
         }
     }
@@ -197,7 +197,7 @@ impl<'a> FileLinks<'a> {
                 .bind(target)
                 .bind(Json(payload))
                 .bind(lifetime_secs)
-                .bind(self.config.max_capabilities as i64)
+                .bind(self.options.max_capabilities as i64)
                 .fetch_one(self.pool)
                 .await
                 .map_err(from_sqlx)?;
@@ -224,7 +224,7 @@ impl<'a> FileLinks<'a> {
             FileLinkKind::Download,
             Some(file_id.into_uuid()),
             Identity::new(role, caller, &[AuthScope::VaultRead]),
-            self.config.download_ttl,
+            self.options.download_ttl,
         )
         .await
     }
@@ -269,7 +269,7 @@ impl<'a> FileLinks<'a> {
             FileLinkKind::Upload,
             target,
             payload,
-            self.config.upload_ttl,
+            self.options.upload_ttl,
         )
         .await
     }

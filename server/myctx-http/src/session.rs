@@ -54,7 +54,7 @@ async fn verify_console_session(
     state: &ConsoleState,
     headers: &HeaderMap,
 ) -> Result<WebSessionUser, Response> {
-    let Some(raw) = AuthCookie::WebSession.read(&state.config, headers) else {
+    let Some(raw) = AuthCookie::WebSession.read(&state.options, headers) else {
         return Err(api_error(StatusCode::UNAUTHORIZED, "Sign in required."));
     };
     match state.oauth.verify_web_session(raw).await {
@@ -90,7 +90,7 @@ fn check_api_guards(
     headers: &HeaderMap,
     session: &WebSessionUser,
 ) -> Result<(), Response> {
-    if !verify_same_origin(headers, state.config.server.public_base_url_trimmed()) {
+    if !verify_same_origin(headers, &state.options.public_base_url) {
         return Err(api_error(
             StatusCode::FORBIDDEN,
             "Cross-origin request rejected.",

@@ -43,7 +43,7 @@ pub async fn manage_assistant(
     )?;
     if input.action == ManageAssistantAction::SignOut {
         // This ends the session of the person too, and needs a new sign-in. So they do it there.
-        let base = deps.config.server.public_base_url_trimmed();
+        let base = &deps.options.public_base_url;
         return json_success(&SignOutOutput {
             console_url: format!("{base}/?tab=auth"),
             next_step: "Give the person this link. They can end single sessions there or sign out everywhere.",

@@ -7,7 +7,6 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{any, get, post};
 use myctx_caller::ServiceError;
-use myctx_config::Config;
 use myctx_oauth::audit::{AuthAuditRow, list_user_auth_audit_log};
 use myctx_oauth::db::{
     OidcIdentityRecord, WebSessionRecord, list_user_identities, list_user_web_sessions,
@@ -31,6 +30,7 @@ use crate::http::ApiResult;
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
 use crate::http::{api_error, api_json, api_reauth_error, redirect_found, redirect_with_err};
+use crate::options::HttpOptions;
 use crate::session::{Session, submitted_csrf_header, verify_csrf};
 
 pub fn router() -> ConsoleRouter {
@@ -55,10 +55,9 @@ pub fn public_routes() -> ConsoleRouter {
 fn web_session_view(
     rec: WebSessionRecord,
     current_session_id: SessionUuid,
-    config: &Config,
+    options: &HttpOptions,
 ) -> WebSessionView {
-    let provider_id = config
-        .auth
+    let provider_id = options
         .provider_by_issuer(&rec.identity_issuer)
         .map(|p| p.id.clone());
     WebSessionView {
@@ -74,10 +73,9 @@ fn web_session_view(
     }
 }
 
-fn user_identity_view(rec: OidcIdentityRecord, config: &Config) -> UserIdentityView {
+fn user_identity_view(rec: OidcIdentityRecord, options: &HttpOptions) -> UserIdentityView {
     let id = encode_identity_id(&rec.issuer, &rec.subject);
-    let provider_id = config
-        .auth
+    let provider_id = options
         .provider_by_issuer(&rec.issuer)
         .map(|p| p.id.clone());
     UserIdentityView {
@@ -161,28 +159,23 @@ async fn load_activity(
 }
 
 fn build_upload_capabilities(state: &ConsoleState) -> UploadCapabilitiesView {
-    let single_shot_enabled = state
-        .config
-        .files
-        .default_store_config()
-        .is_some_and(|s| s.is_writable());
     UploadCapabilitiesView {
         multipart_enabled: state.transfers.is_s3_default_store(),
-        single_shot_enabled,
+        single_shot_enabled: state.options.accepts_files,
         upload_cutoff_bytes: state.transfers.default_upload_cutoff_bytes(),
-        max_blob_bytes: state.config.files.max_blob_bytes,
+        max_blob_bytes: state.transfers.options().max_blob_bytes,
     }
 }
 
 fn require_fresh_auth(state: &ConsoleState, session: &WebSessionUser) -> Result<(), Response> {
-    if session.is_fresh(state.config.auth.sessions.fresh_auth_ttl) {
+    if session.is_fresh(state.options.fresh_auth_ttl) {
         return Ok(());
     }
     let provider_id = session
         .provider_id
         .as_ref()
         .map(myctx_types::OidcProviderId::as_str)
-        .unwrap_or_else(|| state.config.auth.default_provider().id_str());
+        .unwrap_or_else(|| state.options.default_provider().id.as_str());
     let reauth_url = format!("/login?provider={provider_id}&fresh=1");
     Err(api_reauth_error(
         StatusCode::FORBIDDEN,
@@ -200,7 +193,7 @@ fn parse_fresh_flag(raw: Option<&str>) -> bool {
 }
 
 fn attach_session_clear_headers(state: &ConsoleState, mut resp: Response) -> Response {
-    let clear_cookie = AuthCookie::WebSession.clear(&state.config);
+    let clear_cookie = AuthCookie::WebSession.clear(&state.options);
     if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
@@ -238,8 +231,11 @@ async fn get_console_login(
                 .await
         }
         None if state.oauth.has_multiple_providers() => {
-            let mut resp =
-                crate::oauth::render_web_provider_chooser_response(&state.config, return_to, fresh);
+            let mut resp = crate::oauth::render_web_provider_chooser_response(
+                &state.options,
+                return_to,
+                fresh,
+            );
             resp.headers_mut()
                 .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
             return resp;
@@ -250,7 +246,7 @@ async fn get_console_login(
     match login_res {
         Ok(start) => {
             let mut resp = redirect_found(&start.authorize_url);
-            let set_cookie = AuthCookie::AuthTx.set(&state.config, &start.tx_token);
+            let set_cookie = AuthCookie::AuthTx.set(&state.options, &start.tx_token);
             if let Ok(val) = HeaderValue::from_str(&set_cookie) {
                 resp.headers_mut().append(header::SET_COOKIE, val);
             }
@@ -265,9 +261,8 @@ async fn get_console_login(
 
 async fn get_api_auth_providers(State(state): State<Arc<ConsoleState>>) -> Response {
     let providers = state
-        .config
-        .auth
-        .providers()
+        .options
+        .providers
         .iter()
         .map(|p| AuthProviderView {
             id: p.id.clone(),
@@ -314,13 +309,13 @@ async fn get_api_auth(
 
     let sessions: Vec<WebSessionView> = raw_sessions
         .into_iter()
-        .map(|rec| web_session_view(rec, session.session_id, &state.config))
+        .map(|rec| web_session_view(rec, session.session_id, &state.options))
         .collect();
     let identities: Vec<UserIdentityView> = raw_identities
         .into_iter()
-        .map(|rec| user_identity_view(rec, &state.config))
+        .map(|rec| user_identity_view(rec, &state.options))
         .collect();
-    let fresh_auth_until = session.fresh_auth_until(state.config.auth.sessions.fresh_auth_ttl);
+    let fresh_auth_until = session.fresh_auth_until(state.options.fresh_auth_ttl);
     let target_space = SpaceName::try_new(session.db_role.as_str())
         .map_err(|err| ServiceError::Internal(err.into()))?;
 
@@ -330,8 +325,8 @@ async fn get_api_auth(
             user: session.db_role.clone(),
             user_id: session.user_id,
             target_space,
-            mcp_url: state.config.server.mcp_resource_uri(),
-            external_as_issuer: state.config.auth.external_as.issuer.clone(),
+            mcp_url: state.options.mcp_resource.clone(),
+            external_as_issuer: state.options.external_as.issuer.clone(),
             current_session_id: session.session_id,
             authenticated_at: session.authenticated_at,
             fresh_auth_until,
@@ -344,9 +339,9 @@ async fn get_api_auth(
 
 async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) -> Response {
     let sources_enabled = state.sources.is_some();
-    let oidc_display_name = state.config.auth.default_provider().display_name.clone();
+    let oidc_display_name = state.options.default_provider().display_name.clone();
 
-    let session = match AuthCookie::WebSession.read(&state.config, &headers) {
+    let session = match AuthCookie::WebSession.read(&state.options, &headers) {
         None => {
             return api_json(
                 StatusCode::OK,
@@ -400,8 +395,8 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
 
         (
             Some(SourceDefaultsView {
-                max_initial_messages: state.config.sources.max_initial_messages,
-                poll_interval: state.config.sources.default_poll_interval,
+                max_initial_messages: state.options.source_defaults.max_initial_messages,
+                poll_interval: state.options.source_defaults.poll_interval,
             }),
             views,
         )
@@ -428,12 +423,12 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
 }
 
 async fn post_api_logout(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) -> Response {
-    if !verify_same_origin(&headers, state.config.server.public_base_url_trimmed()) {
+    if !verify_same_origin(&headers, &state.options.public_base_url) {
         return api_error(StatusCode::FORBIDDEN, "Cross-origin request rejected.");
     }
 
     let mut logout_url: Option<String> = None;
-    if let Some(raw_token) = AuthCookie::WebSession.read(&state.config, &headers)
+    if let Some(raw_token) = AuthCookie::WebSession.read(&state.options, &headers)
         && let Ok(session) = state.oauth.verify_web_session(raw_token).await
     {
         if !verify_csrf(&session, submitted_csrf_header(&headers)) {

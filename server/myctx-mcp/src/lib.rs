@@ -2,6 +2,7 @@
 //!
 //! Never knows: SQL, keys and stored secrets.
 
+pub mod options;
 mod schema;
 mod tools;
 
@@ -11,8 +12,8 @@ use anyhow::Result;
 use http::request::Parts;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_config::Config;
 use myctx_core::db::DbPools;
+use myctx_files::options::FileOptions;
 use myctx_search::options::SearchOptions;
 use myctx_sources::SourcesHandle;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -30,6 +31,7 @@ use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, tool, tool_handler,
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::options::McpOptions;
 use crate::schema::approvals::CreateApprovalLinkInput;
 use crate::schema::assistants::ManageAssistantInput;
 use crate::schema::files::{GetFileInput, SearchFilesInput};
@@ -151,7 +153,8 @@ pub struct MyctxMcpServer {
 
 impl MyctxMcpServer {
     pub fn new(
-        config: Arc<Config>,
+        options: Arc<McpOptions>,
+        files: Arc<FileOptions>,
         search: Arc<SearchOptions>,
         pools: DbPools,
         blobs: Arc<dyn BlobStore>,
@@ -166,7 +169,8 @@ impl MyctxMcpServer {
         }
         Self {
             deps: ToolDeps {
-                config,
+                options,
+                files,
                 search,
                 pools,
                 blobs,
@@ -651,7 +655,7 @@ impl ServerHandler for MyctxMcpServer {
     }
 
     fn get_info(&self) -> ServerConfig {
-        let base = self.deps.config.server.public_base_url_trimmed();
+        let base = &self.deps.options.public_base_url;
         let icons = vec![
             Icon::new(format!("{base}/icon.png"))
                 .with_mime_type("image/png")
@@ -673,24 +677,21 @@ impl ServerHandler for MyctxMcpServer {
 
 /// Build the stateless JSON Streamable HTTP MCP service (`rmcp 3.13`) configured per RFC Sec 4.2.
 pub fn streamable_http_service(
-    config: Arc<Config>,
+    options: Arc<McpOptions>,
+    files: Arc<FileOptions>,
     search: Arc<SearchOptions>,
     pools: DbPools,
     blobs: Arc<dyn BlobStore>,
     sources: Option<SourcesHandle>,
 ) -> Result<StreamableHttpService<MyctxMcpServer, NeverSessionManager>> {
-    let public_host = config.server.public_host()?;
-    let rmcp_origins = config.server.rmcp_allowed_origins()?;
-    let max_body = config.server.mcp_max_request_body_bytes;
-
     let http_config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
-        .with_allowed_hosts([public_host])
-        .with_allowed_origins(rmcp_origins)
-        .with_max_request_body_bytes(max_body);
+        .with_allowed_hosts([options.allowed_host.clone()])
+        .with_allowed_origins(options.allowed_origins.clone())
+        .with_max_request_body_bytes(options.max_request_body_bytes);
 
-    let server = MyctxMcpServer::new(config, search, pools, blobs, sources);
+    let server = MyctxMcpServer::new(options, files, search, pools, blobs, sources);
 
     Ok(StreamableHttpService::new(
         move || Ok(server.clone()),
@@ -702,8 +703,13 @@ pub fn streamable_http_service(
 #[cfg(test)]
 mod tests {
     use anyhow::Context as _;
+    use http::{StatusCode, header};
+    use myctx_config::{Config, RuntimeSecrets};
+    use rstest::rstest;
+    use sqlx::postgres::PgPoolOptions;
 
     use super::*;
+    use crate::options::test_options;
 
     #[test]
     fn server_instructions_cover_core_rules_and_stay_concise() {
@@ -1047,27 +1053,7 @@ mod tests {
 
     #[tokio::test]
     async fn server_info_exposes_brand_title_and_png_svg_icons() -> anyhow::Result<()> {
-        use sqlx::postgres::PgPoolOptions;
-
-        let toml = r#"
-[server]
-public_base_url = "https://ctx.example.com/"
-
-[auth.provider]
-id = "rauthy"
-display_name = "Rauthy"
-issuer = "https://id.ts.example.com/auth/v1"
-client_id = "myctx-console"
-
-[auth.external_as]
-provider = "rauthy"
-scopes_supported = ["context:read", "context:write"]
-required_scopes = ["context:read"]
-"#;
-        let secrets = myctx_config::RuntimeSecrets::empty_for_db_url(
-            "postgres://myctx_mcp:pw@127.0.0.1/context",
-        );
-        let config = Arc::new(Config::from_toml_and_secrets(toml, secrets)?);
+        let options = Arc::new(test_options());
         let main_pool =
             PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
         let file_pool =
@@ -1082,8 +1068,10 @@ required_scopes = ["context:read"]
         let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
             blob_dir.path().to_path_buf(),
         )?);
+        let files = Arc::new(myctx_files::test_support::test_options());
         let server = MyctxMcpServer::new(
-            config.clone(),
+            options.clone(),
+            files.clone(),
             Arc::default(),
             pools.clone(),
             blobs.clone(),
@@ -1124,9 +1112,8 @@ enabled = true
 "#,
             blob_dir = blob_dir.path().display()
         );
-        let mut secrets_with_sources = myctx_config::RuntimeSecrets::empty_for_db_url(
-            "postgres://myctx_mcp:pw@127.0.0.1/context",
-        );
+        let mut secrets_with_sources =
+            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1/context");
         secrets_with_sources.server_key = Some(myctx_sealing::new_identity()?.0);
         let cfg_with_sources = Arc::new(Config::from_toml_and_secrets(
             &toml_with_sources,
@@ -1140,8 +1127,14 @@ enabled = true
         ));
         let sources_handle = SourcesHandle { sync };
 
-        let server_all =
-            MyctxMcpServer::new(config, Arc::default(), pools, blobs, Some(sources_handle));
+        let server_all = MyctxMcpServer::new(
+            options,
+            files,
+            Arc::default(),
+            pools,
+            blobs,
+            Some(sources_handle),
+        );
         assert_eq!(server_all.tool_router.list_all().len(), 18);
 
         let info = server.get_info();
@@ -1158,6 +1151,53 @@ enabled = true
         assert_eq!(icons[1].src, "https://ctx.example.com/icon.svg");
         assert_eq!(icons[1].mime_type.as_deref(), Some("image/svg+xml"));
 
+        Ok(())
+    }
+
+    /// The part of the settings of rmcp that comes from the options.
+    #[rstest]
+    #[case::allowed("ctx.example.com", "https://chat.example.com", 400, StatusCode::OK)]
+    #[case::other_host("localhost", "https://chat.example.com", 400, StatusCode::FORBIDDEN)]
+    #[case::other_origin("ctx.example.com", "https://claude.ai", 400, StatusCode::FORBIDDEN)]
+    #[case::too_large(
+        "ctx.example.com",
+        "https://chat.example.com",
+        401,
+        StatusCode::PAYLOAD_TOO_LARGE
+    )]
+    #[tokio::test]
+    async fn service_answers_only_allowed_requests(
+        #[case] host: &str,
+        #[case] origin: &str,
+        #[case] body_bytes: usize,
+        #[case] expected: StatusCode,
+    ) -> anyhow::Result<()> {
+        let blob_dir = tempfile::tempdir()?;
+        let pool =
+            PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
+        let service = streamable_http_service(
+            Arc::new(test_options()),
+            Arc::new(myctx_files::test_support::test_options()),
+            Arc::default(),
+            DbPools::from_pools(
+                pool.clone(),
+                pool,
+                std::time::Duration::from_secs(10),
+                std::time::Duration::from_secs(30),
+            ),
+            Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
+                blob_dir.path().to_path_buf(),
+            )?),
+            None,
+        )?;
+        let list_tools = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let request = http::Request::post("/mcp")
+            .header(header::HOST, host)
+            .header(header::ORIGIN, origin)
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(format!("{list_tools:body_bytes$}"))?;
+        assert_eq!(service.handle(request).await.status(), expected);
         Ok(())
     }
 }
