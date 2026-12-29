@@ -3,11 +3,11 @@ use std::fs;
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
-use clap::Args;
+use clap::{Args, Subcommand};
 use myctx_config::{load_old_secrets_key, load_old_sources_key, normalize_database_url};
 use myctx_schema::{
-    MIGRATOR, OldLogin, SecretField, Secrets, applied_migrations, check_access, check_version,
-    up_migrations,
+    MIGRATOR, OldLogin, SETUP_SQL, SecretField, Secrets, applied_migrations, check_access,
+    check_version, up_migrations,
 };
 use myctx_sealing::DatabaseKey;
 use myctx_sources::store::SourceConfig;
@@ -16,15 +16,75 @@ use myctx_types::{SealedValue, SourceKind, SourceUuid, UserId};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 
-use super::database_key::{RecoveryRecipientArg, new_key};
+use super::database_key::{KeyArgs, RecoveryRecipientArg, cmd_key, new_key};
+use super::provision::{BootstrapArgs, cmd_bootstrap};
 use super::secret_fields::SecretCipher;
 use crate::owner::assert_owner;
+
+#[derive(Subcommand)]
+pub enum DbCommand {
+    /// Prepare a dedicated PostgreSQL database, migrate it and verify it, then exit.
+    ///
+    /// Run as a one-shot job on a dedicated PostgreSQL 18 cluster with an existing
+    /// context database. If the login as its owner context works, only migrate
+    /// and check. If it is refused, first set up the database as postgres. That
+    /// needs an empty database owned by postgres.
+    ///
+    /// Supply CONTEXT_OWNER_PASSWORD, MYCTX_MCP_PASSWORD and, for the first
+    /// setup, POSTGRES_PASSWORD through the environment or matching _FILE variables.
+    /// Use distinct random URL-safe values (at least 24 characters each).
+    /// Never give the server the administrator or owner credentials.
+    Bootstrap(BootstrapArgs),
+    /// Apply all pending sqlx migrations (must run as DB owner `context`)
+    ///
+    /// Take a backup first. The upgrade from a version with secret fields adds them to the text of
+    /// their documents, makes these sensitive and needs the key. Without it, nothing changes.
+    Migrate(MigrateArgs),
+    /// Revert applied sqlx migrations (must run as DB owner `context`; requires --yes)
+    Revert(RevertArgs),
+    /// Print the SQL that an administrator runs to prepare an empty database
+    #[command(alias = "roles-sql")]
+    SetupSql,
+    /// Show applied and pending sqlx migrations
+    Status(DatabaseUrlArg),
+    /// Make, show, test or reseal the key for sensitive records and logins
+    Key(KeyArgs),
+    /// Check database setup and exit nonzero on missing roles, missing users table or identity issues
+    Check(DatabaseUrlArg),
+}
+
+impl DbCommand {
+    pub async fn run(self) -> Result<()> {
+        match self {
+            Self::Bootstrap(args) => cmd_bootstrap(args).await,
+            Self::SetupSql => {
+                print!("{SETUP_SQL}");
+                Ok(())
+            }
+            Self::Migrate(args) => {
+                with_owner_pool(args.database.database_url.as_deref(), async |pool| {
+                    cmd_migrate(pool, &args.keys).await
+                })
+                .await
+            }
+            Self::Key(args) => cmd_key(args).await,
+            Self::Status(arg) => with_owner_pool(arg.database_url.as_deref(), cmd_status).await,
+            Self::Check(arg) => with_owner_pool(arg.database_url.as_deref(), cmd_check).await,
+            Self::Revert(args) => {
+                with_owner_pool(args.database_url.as_deref(), async |pool| {
+                    cmd_revert(pool, &args).await
+                })
+                .await
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Args)]
 pub struct DatabaseUrlArg {
     /// PostgreSQL owner (`context`) connection URL (defaults to DATABASE_URL or DATABASE_URL_FILE)
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
-    pub database_url: Option<String>,
+    pub(crate) database_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Args)]
@@ -32,21 +92,21 @@ pub struct UpgradeKeyArgs {
     /// File with the key of the secret fields that older versions had. The upgrade adds them to
     /// the text of their documents and needs the key once (defaults to MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY)
     #[arg(long)]
-    pub secrets_key_file: Option<String>,
+    secrets_key_file: Option<String>,
     /// File with the key of the logins of connected services that older versions had. The upgrade encrypts them with the
     /// key of the database and needs the old key once (defaults to MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY)
     #[arg(long)]
-    pub sources_key_file: Option<String>,
+    sources_key_file: Option<String>,
     #[command(flatten)]
-    pub recovery: RecoveryRecipientArg,
+    recovery: RecoveryRecipientArg,
 }
 
 #[derive(Debug, Clone, Args)]
 pub struct MigrateArgs {
     #[command(flatten)]
-    pub database: DatabaseUrlArg,
+    database: DatabaseUrlArg,
     #[command(flatten)]
-    pub keys: UpgradeKeyArgs,
+    keys: UpgradeKeyArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -80,7 +140,7 @@ pub struct RevertArgs {
 }
 
 /// Resolve an owner database URL from an explicit CLI option, `DATABASE_URL`, or `DATABASE_URL_FILE`.
-pub fn resolve_owner_database_url(explicit: Option<&str>) -> Result<String> {
+pub(super) fn resolve_owner_database_url(explicit: Option<&str>) -> Result<String> {
     if let Some(raw) = explicit
         && !raw.trim().is_empty()
     {
@@ -117,10 +177,21 @@ pub async fn connect(database_url: &str) -> Result<PgPool> {
 
 /// Connect for work on the data. Refuses the database of another version, because that version may
 /// keep its data elsewhere. `gc-blobs` would then delete files that are in use.
-pub async fn connect_same_version(database_url: &str) -> Result<PgPool> {
+pub(super) async fn connect_same_version(database_url: &str) -> Result<PgPool> {
     let pool = connect(database_url).await?;
     check_version(&pool).await?;
     Ok(pool)
+}
+
+pub(super) async fn with_owner_pool(
+    database_url: Option<&str>,
+    run: impl AsyncFnOnce(&PgPool) -> Result<()>,
+) -> Result<()> {
+    let url = resolve_owner_database_url(database_url)?;
+    let pool = connect(&url).await?;
+    let result = run(&pool).await;
+    pool.close().await;
+    result
 }
 
 pub(super) fn owner_pool_options() -> PgPoolOptions {
@@ -202,6 +273,14 @@ fn reseal_login(key: &DatabaseKey, old_key: &[u8; 32], old: &OldLogin) -> Result
     Ok(key.seal_login(&binding.place(), &login)?)
 }
 
+pub async fn run_search_languages_cmd(args: SearchLanguagesArgs) -> Result<()> {
+    with_owner_pool(args.database_url.as_deref(), async |pool| {
+        check_version(pool).await?;
+        cmd_search_languages(pool, &args).await
+    })
+    .await
+}
+
 /// Show the deployment's search languages, or with `--set` replace them and reindex every document.
 pub async fn cmd_search_languages(pool: &PgPool, args: &SearchLanguagesArgs) -> Result<()> {
     if let Some(set) = &args.set {
@@ -259,7 +338,7 @@ pub async fn cmd_search_languages(pool: &PgPool, args: &SearchLanguagesArgs) -> 
     Ok(())
 }
 
-pub async fn cmd_status(pool: &PgPool) -> Result<()> {
+async fn cmd_status(pool: &PgPool) -> Result<()> {
     let applied: HashMap<i64, bool> = applied_migrations(pool)
         .await?
         .into_iter()
@@ -392,7 +471,7 @@ pub async fn cmd_revert(pool: &PgPool, args: &RevertArgs) -> Result<()> {
     cmd_status(pool).await
 }
 
-pub async fn cmd_check(pool: &PgPool) -> Result<()> {
+pub(super) async fn cmd_check(pool: &PgPool) -> Result<()> {
     let row = sqlx::query(
         "SELECT current_user::text AS usr, current_database()::text AS db, version() AS ver",
     )

@@ -1,6 +1,7 @@
 use std::io::Cursor;
 
 use anyhow::{Context as _, Result};
+use clap::Args;
 use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::blob_store::{BlobRangeStream, BlobStore as _, encode_hex_lower};
 use myctx_blobs::registry::StoreRegistry;
@@ -13,6 +14,7 @@ use sqlx::PgPool;
 use subtle::ConstantTimeEq as _;
 use tokio::io::AsyncReadExt as _;
 
+use crate::database::{DatabaseUrlArg, connect_same_version, resolve_owner_database_url};
 use crate::owner::{assert_owner, begin_owner_tx};
 
 /// Default bounded row concurrency for `migrate-blobs`.
@@ -562,6 +564,76 @@ async fn migrate_one_row_inner(
             bytes_copied: put.size_bytes,
         })
     }
+}
+
+#[derive(Args)]
+pub struct MigrateBlobsArgs {
+    /// Source configured store name (e.g. `local`, `local_enc`, `myb2`, `my_r2`), or `database` for small files that older versions kept in PostgreSQL
+    #[arg(long)]
+    from: String,
+    /// Destination configured store name (e.g. `local_enc`, `myb2`, `my_r2`, `local`)
+    #[arg(long)]
+    to: String,
+    /// Run preflight checks and count candidate rows without copying blobs or modifying PostgreSQL
+    #[arg(long)]
+    dry_run: bool,
+    /// Perform full destination readback verification (decryption and/or SHA-256 check) after each copy (defaults to true for plaintext -> encrypted and for LocalPlaintext destinations; disable with --no-verify)
+    #[arg(long, conflicts_with = "no_verify")]
+    verify: bool,
+    /// Skip destination readback verification after each copy (overrides default verification for plaintext -> encrypted and LocalPlaintext destinations)
+    #[arg(long, conflicts_with = "verify")]
+    no_verify: bool,
+    /// Bounded concurrent row migration workers (`1..=16`, default `4`)
+    #[arg(long, default_value_t = DEFAULT_MIGRATE_CONCURRENCY)]
+    concurrency: usize,
+    #[command(flatten)]
+    db: DatabaseUrlArg,
+}
+
+pub async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
+    let from_store = StoreName::parse_strict(&args.from)
+        .map_err(|e| anyhow::anyhow!("invalid --from {:?}: {e}", args.from))?;
+    let to_store = StoreName::parse_strict(&args.to)
+        .map_err(|e| anyhow::anyhow!("invalid --to {:?}: {e}", args.to))?;
+    let url = resolve_owner_database_url(args.db.database_url.as_deref())?;
+
+    let verify_opt = if args.verify {
+        Some(true)
+    } else if args.no_verify {
+        Some(false)
+    } else {
+        None
+    };
+
+    let opts = MigrateBlobsOptions {
+        from_store,
+        to_store,
+        dry_run: args.dry_run,
+        verify: verify_opt,
+        concurrency: args.concurrency,
+    };
+
+    let mut config = Config::load_for_blobs_cli(&url, true, None)?;
+    let registry = open_registry_for_migrate_blobs(&config, &opts).await?;
+    // Drop and zeroize all raw age private identities immediately after opening stores.
+    config.secrets.drop_private_keys();
+
+    let pool = connect_same_version(&url).await?;
+    let report = run_migrate_blobs(&registry, &config, &pool, opts).await;
+    pool.close().await;
+
+    let report = report?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    if report.failed > 0 {
+        anyhow::bail!(
+            "migrate-blobs failed for {} of {} candidate(s) ({} -> {})",
+            report.failed,
+            report.total_candidates,
+            report.from_store,
+            report.to_store
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

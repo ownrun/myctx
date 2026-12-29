@@ -256,16 +256,7 @@ sql_exceptions."context.circles" = "Only tries it without a person, to see that 
 layer = "program"
 question = "Which command runs, and what does it print?"
 never_knows = "Requests and SQL"
-uses = [
-  "myctx-admin",
-  "myctx-blobs",
-  "myctx-config",
-  "myctx-keyfiles",
-  "myctx-options",
-  "myctx-schema",
-  "myctx-server",
-  "myctx-types",
-]
+uses = ["myctx-admin", "myctx-server", "myctx-types"]
 
 [crates.myctx-markdown]
 layer = "browser"
