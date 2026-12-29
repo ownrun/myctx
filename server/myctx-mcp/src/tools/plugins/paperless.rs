@@ -1,6 +1,6 @@
-use jiff::Timestamp;
+use anyhow::Context as _;
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_plugin_host::{Connections, DocumentDetails};
+use myctx_plugin_host::{Connections, DocumentDetails, Preview};
 use myctx_types::{PluginKind, PluginName, SyncMode};
 use serde_json::json;
 
@@ -22,23 +22,22 @@ pub(super) fn hit(title: String, document: DocumentDetails) -> ScanHit {
     }
 }
 
-pub(super) fn item(
-    title: String,
-    created: Option<Timestamp>,
-    document: DocumentDetails,
-    default_save_files: bool,
-) -> ScanItem {
-    ScanItem {
-        title,
+pub(super) fn item(preview: Preview, default_save_files: bool) -> Result<ScanItem, ServiceError> {
+    let document = preview
+        .document
+        .context("a scan has no details of its document")
+        .map_err(ServiceError::Internal)?;
+    Ok(ScanItem {
+        title: preview.title,
         correspondent: document.correspondent,
         document_type: document.document_type,
         tags: document.tags,
-        created,
+        created: preview.date,
         archive_serial_number: document.archive_serial_number,
         original_file_name: document.original_file_name,
         external_uri: document.external_uri,
         default_save_files,
-    }
+    })
 }
 
 /// A mailbox has a host, and only a Paperless server has an address like this.

@@ -193,13 +193,11 @@ pub async fn get_plugin_item(
         import_status: outcome.import_status,
         existing_document_id: outcome.existing_document_id,
         existing_space: outcome.existing_space.map(SpaceName::into_inner),
-        details: match preview.document.take() {
-            Some(document) => {
-                let created = preview.date;
-                let saves = outcome.saves_files;
-                ItemDetails::Scan(paperless::item(preview.title, created, document, saves))
+        details: match outcome.kind {
+            PluginKind::Imap | PluginKind::Bitwarden => ItemDetails::Mail(mail::item(preview)),
+            PluginKind::Paperless => {
+                ItemDetails::Scan(paperless::item(preview, outcome.saves_files)?)
             }
-            None => ItemDetails::Mail(mail::item(preview)),
         },
     })
 }

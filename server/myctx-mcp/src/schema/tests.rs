@@ -658,18 +658,21 @@ fn plugin_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
     assert_eq!(chain_json["thread_messages"][1]["matched"], true);
 
     let scan = PluginSearchHit {
+        kind: myctx_types::PluginKind::Paperless,
         details: HitDetails::Scan(ScanHit {
             title: "Lease".to_string(),
             correspondent: None,
             document_type: None,
             paperless_tags: vec!["home".to_string()],
             original_file_name: None,
-            external_uri: "https://paperless.example.com/documents/418/".to_string(),
+            external_uri: "paperless:doc/418".to_string(),
             archive_serial_number: Some(7),
         }),
         ..chain
     };
     let scan_json = serde_json::to_value(&scan)?;
+    assert_eq!(scan_json["kind"], "paperless");
+    assert_eq!(scan_json["external_uri"], "paperless:doc/418");
     assert_eq!(scan_json["title"], "Lease");
     assert_eq!(scan_json["paperless_tags"], serde_json::json!(["home"]));
     assert!(scan_json.get("from").is_none() && scan_json.get("details").is_none());
