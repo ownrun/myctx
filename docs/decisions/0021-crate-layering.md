@@ -148,7 +148,8 @@ Each promise needs only the crates in the last column, not the whole code.
 | No crate sees the secrets of another one | Each gets only its own options | `myctx-config`, `myctx-options`, `myctx-server` |
 
 The compiler cannot stop a crate from using the network or files through the standard library.
-Clippy forbids that in the crates that promise it.
+Clippy refuses its direct use in the crates that promise to use neither: each links to
+[one list](../../no-network-or-files.clippy.toml).
 
 PostgreSQL stays the security boundary ([decision 0011](0011-database-boundary.md)). These
 borders make mistakes hard to write and easy to see.
