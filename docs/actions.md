@@ -87,20 +87,22 @@ What confirms an action depends on what can go wrong:
 | --- | --- | --- |
 | Console: lists of documents, and their search | Left out. The filter **Archived** adds them, with a badge | Never |
 | Console: list of files | Left out. The filter **Archived** shows only them | Never |
-| Console: **Shared with me**, and what a person or circle can see | Always there, with a badge | Never |
-| Console: linked records | There, with a badge | Never |
-| Console: attached files, and the documents of a file | A document in use leaves out its archived files. A file leaves out its archived documents | Never |
-| Console: the page of the record | Opens, and its owners can restore it | "Not found", also for its owners |
-| Console: the feed of a source | "Archived" | As if it was never imported |
-| Console: **Trash** | Never | The only place, and only for owners. A restored record is in use, also if it was archived before |
+| Console: **Shared with me**, and what is shared with a person or circle | Always there, with a badge | Never |
+| Console: linked records | There. The Links panel marks them | Never |
+| Console: attached files, and the documents of a file | A document in use leaves out its archived files, except in the dialog to delete it. A file leaves out its archived documents | Never |
+| Console: the page of the record | Opens, and its owners can restore it | The same as for a record that never existed, even for its owners |
+| Console: the feed of a source | "Archived". A conversation with a new reply is "New" | Does not count, so it looks new or skipped |
+| Console: **Trash** | Never | The only place, and only for owners. A restored record is in use, even if it was archived before |
 | `orient` | Only the names of archived circles | Never |
 | `search_records` | Left out. `include_archived` adds them. `shared_with` always has them | Never |
 | `search_files` | Left out. `archived` shows only them | Never |
 | `get_record`, `get_file` | Open by ID, with `archived_at`. By `external_key` only a document in use is found | `NOT_FOUND` |
-| `search_sources` | `archived` | As if it was never imported |
+| `search_sources` | `archived`, as in the feed. Without `context:read` it does not know what is saved | As in the feed |
+| `import_source_document` | Changes nothing and answers `archived_skip`. For something sensitive: `DOCUMENT_ARCHIVED` | Imports it again. For something sensitive: `DOCUMENT_ARCHIVED` |
 
-- An assistant cannot read an archived sensitive record, also with an approval. It has to be restored first.
-- For an archived file, only the link for the person works. The download link for programs does not.
+- An assistant cannot read an archived sensitive record, even with an approval. Its owner has to restore it first.
+- For an archived file, only the link for the person works. `get_file` still returns a download link for programs, but it answers "not found".
+- Search finds an archived file by its name, tags and description, but not by its pages or its meaning.
 - Someone who got access to a file after it was archived does not see it anywhere, unless they own it.
 - An earlier version that was deleted alone is not in the history any more, but in the trash.
 

@@ -393,7 +393,7 @@ Archiving does not take away access. Everyone with `read` can still open the rec
 | Reading or changing it with an approval | Function |
 | Moving it, sharing it with a new person or circle | Server |
 
-These still work: changing or removing existing shares, making it sensitive or ordinary, deleting it, and linking from it to another document as an assistant. The console offers only deleting. For the rest, restore the record first.
+These still work: changing or removing existing shares, making it sensitive or ordinary, deleting it, and linking from it to another document as an assistant. Of these, the console offers only deleting. For the rest, restore the record there first.
 
 [The list of actions](actions.md#archived-and-deleted) says where archived and deleted records appear.
 

@@ -90,7 +90,7 @@ For everybody who can read the record.
 | --- | --- |
 | F1 | `space?` |
 | F2 | `query?`, `kind?`, `space?`, `prefix?`, `tags?`, `archived?`, `expiring_within_days?`, `file_type?`, `document_id?`. Only web: `attached?`, `sensitive?`, `origin?`, `plugin_id?`, `sort?` |
-| F3 | `shared_with`: a person or a circle. Goes only with `limit` and `cursor`. Your own name shows what others share with you, and also takes `archived` |
+| F3 | `shared_with`: a person or a circle. Goes only with `limit`, `cursor` and `archived`. Your own name shows what others share with you. For any other name, `archived` is `include` without it |
 | F4 | `id`, `version?`, `text_of?`, `text_offset?`, `max_text_chars?`. For the contents of a file, web: `version?`, `inline?`, MCP: `file_as?` |
 | F5 | `id` |
 | F6 | `id`. MCP: `include_versions` |
@@ -148,7 +148,7 @@ If an assistant attaches a new file to a sensitive document, the file becomes se
 - For a file, `text` is its description. What is left out stays, but a new title or text removes the search aliases unless they are sent again.
 - The same `external_key` in the same `space` changes the document of the person that has it. That is W2, without `expected_revision`. If only another member of
   the circle uses this key, the call is refused.
-- If a sensitive document is archived or moved to another space, its key stays taken where it was: a save with it is refused and names that document. A save with
+- If a document is archived, or a sensitive one moved to another space, its key stays taken where it was: a save with it is refused and names that document. A save with
   `sensitive: true` that would change an ordinary document is refused too.
 - `search_aliases` and `sensitive` exclude each other. With `save_record`, only W1 takes `space` and `sensitive`. S7 and P1 change them later.
 - `relation` is `attachment`, `part_of`, `evidence_for`, `supersedes` or `related_to`.
@@ -206,15 +206,13 @@ For owners of the record.
 | P1 | Make sensitive | `/records/mark_sensitive` | asks | `manage_record: mark_sensitive` | yes | - |
 | P2 | Make ordinary | `/records/mark_ordinary` | asks | `manage_record: mark_ordinary` | - | **click** |
 | P3 | Archive | `/records/archive` | asks (1) | `manage_record: archive` | yes | yes |
-| P4 | Restore from the archive | `/records/restore` | asks (1) | `manage_record: restore` | yes. **click** if an approval starts again (2) | yes. **click** if an approval starts again (2), or somebody new can open it (3) |
+| P4 | Restore from the archive | `/records/restore` | asks (1) | `manage_record: restore` | yes | yes. **click** if somebody new can open it (2) |
 | P5 | Delete a record or an earlier version | `/records/delete` | asks | `manage_record: delete` | **click** | **click** |
-| P6 | See the trash, or restore from it | `/trash`, `/trash/restore` | yes. asks if somebody new can open something sensitive (3) | `create_console_link: trash` | **link** | **link** |
+| P6 | See the trash, or restore from it | `/trash`, `/trash/restore` | yes. asks if somebody new can open something sensitive (2) | `create_console_link: trash` | **link** | **link** |
 | P7 | Delete for good now | `/trash/delete_now` | asks | `create_console_link: trash` | **link** | **link** |
 
 1. Not for a file, except where a click is needed for P4.
-2. An approval that this person gave to one of their assistants. Approvals of other people start again too, but nobody is asked: each person decides for their own
-   assistants.
-3. For example people who got access after a file was archived: they cannot open it until it is restored. Comparing roles does not show that, so a function in
+2. For example people who got access after a file was archived: they cannot open it until it is restored. Comparing roles does not show that, so a function in
    PostgreSQL decides it with the record locked. For P6, new means somebody who could not open it before it was deleted.
 
 <details>
@@ -266,7 +264,7 @@ The rules for owners are those of [2.3](#23-share-and-move). C3 to C6 need a cir
 
 | | Inputs |
 | --- | --- |
-| C1 | None. The answer marks archived circles |
+| C1 | None. Archived circles are in the answer, marked. `orient` has their names |
 | C2, C3 | `circle`, `description?`, `joint_ownership?` |
 | C4, C5 | `circle`, `member`, `role`. `add_member` never lowers a role |
 | C6 | `circle`, `member` |
@@ -340,7 +338,7 @@ flowchart LR
   mails of one conversation, which become one document. Adding new replies to a saved conversation is an edit like W2.
 - `attachment_indices` works for one mail and uses the `index` from M3. `save_files` is about all attachments, or the PDF of Paperless.
 - `folder`, `from`, `since` and `before` work only for mailboxes. A plugin that cannot be reached is in the answer with its error.
-- `status` is `new`, `imported`, `archived`, `deleted` or `dismissed`. `deleted` means that the saved record is in the trash of the person.
+- `status` is `new`, `imported`, `archived` or `dismissed`. Deleting an imported record hides its item, as M10 does.
 - A page has a part of each plugin, and the cursor remembers the place in each of them.
 - The description of each tool starts with the words mailbox and Paperless, because many apps have plugins of their own. No action is called install or enable.
 
@@ -425,7 +423,7 @@ U4 and U7 take `id`, U6 takes `provider_id`. `GET /auth/providers` serves the si
 2. **What the person cannot take back alone, also for something ordinary:** a new owner of a circle or of a record that exists already, turning on joint
    ownership for a circle that exists, giving up ownership, leaving, and taking a record out of a place where the person cannot put it back.
 3. **More rights for the assistant itself.** The limits and approvals of another one are a **link**: the person sees them on its page, and the assistant does
-   not know them. Restoring a record counts too if an approval of the person starts to work again, and so does turning on a plugin or its automatic sync.
+   not know them. Turning on a plugin or its automatic sync counts too.
 4. **Deleting**, also into the trash. The owners can restore a record from there, but only until its days are over, and everybody else loses it at once.
 
 ### 3.2 What needs no click, although it matters
@@ -462,35 +460,39 @@ works for every assistant, because it only opens a page.
 
 ### 3.4 Where archived and deleted records appear
 
-**Archived** means "not in my way". Whoever could open the record still can, and finds it by asking for it. **Deleted** means "gone". Only its owners see it, and
-only in the trash. Both hold for the console and for assistants.
+**Archived** means "not in my way". It takes away nobody's access, and whoever could open the record still finds it by asking for it. **Deleted** means "gone".
+Only its owners see it, and only in the console.
 
 | | Place | Archived | Deleted |
 | --- | --- | --- | --- |
 | F1 | Overview, recent and expiring documents | Left out, but with the number of archived documents and files | Never |
-| F2 | Search and browse, and choosing a record in the console | Left out. The filter `archived` can add them or show only them | Never |
+| F2 | Search and browse | Left out. The filter `archived` can add them or show only them | Never |
 | F3 | What others share with you | The same as F2 | Never |
-| F3 | What somebody else can open | Always there, because they can open them | Never |
-| F4 | Open by address or ID | Opens. Its owners can restore it there | "Not found", for everybody |
-| F5 | Links, attached files, and the documents of a file | Always there | Never |
+| F3 | What another person or a circle can open | There without asking, because they can open them | Never |
+| F4 | Open by address or ID | Opens. Its owners can restore it there | An owner in the console sees until when it is in the trash, and can restore it. Everybody else, and every assistant: "Not found" |
+| F5 | Links, attached files, and the documents of a file | There | Never |
 | F6 | Versions | As before it was archived | A version that was deleted alone is left out |
-| M2 | Mail and Paperless documents that were imported | `archived`, with the record | `deleted`, without the record |
-| A3 | Approvals | There, marked that they rest | They have ended |
-| P6 | Trash | Never | Only here, and only for owners |
-| C1 | Circles | There for all members | A circle cannot be deleted |
+| M2 | Mail and Paperless documents that were imported | `archived`, with the record | `dismissed`, without the record |
+| A3 | Approvals, and the selection of an assistant | There | Approvals have ended. The selection has it again after a restore |
+| A11 | What assistants did | There | There, with a link to the trash |
+| P6 | Trash | Never | There, for owners |
+| C1 | Circles | There for all members, but the circle gives no access | A circle cannot be deleted |
 
 - **Archived is always marked:** with a badge in the console, and with `archived_at` over MCP.
-- **Changing an archived record:** its owners can still change or end existing shares, mark it as sensitive or ordinary, and delete it, and everybody can leave
-  it. Everything else, also its links, needs a restore first. The console offers the same as MCP.
-- **An archived sensitive record** answers an assistant with `needs_restore: true` instead of `needs_approval: true`, because an approval rests until the record is
-  restored. The assistant restores it first (P4), and then asks for the approval.
-- **An archived file** has no download link for programs. The link for the person works.
-- **"Not found" is always the same text:** the record does not exist, is not shared with you, or is in the trash. So it tells nobody that a record was
-  there. The console links to the trash, and an assistant can give the person that link (P6).
-- **A deleted mail is not `new`.** Otherwise an assistant would import again what the person has just deleted. It still can if the person asks for it.
-- **A restored record is in use,** also if it was archived before it was deleted. The trash says so.
-- **Saving with the `external_key` of an archived document** makes a new document, if the old one is not sensitive. The answer names the archived one.
-- **An archived file stays hidden from people who got access later,** in all of these places, unless they own it.
+- **Reading goes on as before.** This includes downloads, earlier versions and approvals. An assistant can also ask to read something sensitive that is
+  archived, and it stays archived.
+- **Changing it needs a restore first.** Without one, its owners can only change or end existing shares, mark it as sensitive or ordinary, and delete it. The
+  rules for leaving stay the same. The console offers the same as MCP.
+- **A link belongs to the record that it starts from.** A record in use can get a link to an archived one, or lose it, and an archived file can be detached.
+  To attach a file, both must be in use.
+- **"Not found" is the same text for a deleted record and one that never existed.** An assistant can still give the person a link to its place in the trash
+  (P6), without learning if it is there.
+- **Deleting an imported mail hides it,** also after its last day in the trash. So neither the sync nor an assistant that looks for new mail brings it back.
+  Whoever wants it again can import it.
+- **A restore from the trash brings a record back as it was.** If it was archived, it is archived again. Only its approvals have ended.
+- **New replies to an archived conversation** are not added until it is restored.
+- **An archived file stays hidden from people who got access after it was archived,** for example as new members of a circle, unless they own it. F3 leaves it out
+  for them too. Search finds an archived file by its name, tags and description, but not by its pages or its meaning.
 
 <a name="one-click"></a>
 
@@ -689,7 +691,7 @@ The schemas that the server sends with its tools are the reference for the input
 | `records` | Each record with its new `revision`. It has none if the person lost access |
 | `effects` | Sentences for the person: who can do more or less now, and what followed, such as a new space or records that left a circle. Only if access changed. The words can change at any time, so a program uses the other fields |
 | `kept` | For `share`: records where they already have a higher role |
-| `files_left_out` | Attached files that were not named, but that the same change would affect. After `share` those that they cannot open yet, after `unshare` those that they still can, and after `delete` those that stay. `cannot_change: true` if the person may not change it, or if the other one keeps access as an owner or through a circle. This and `effects` count only circles whose members the caller may see. For any other circle they always say that others may have access through it |
+| `files_left_out` | Attached files that were not named, but that the same change would affect. After `share` those that they cannot open yet, after `unshare` those that they still can, and after `delete` those that stay. `cannot_change: true` if the person may not change it, if it has to be restored first, or if the other one keeps access as an owner or through a circle. This and `effects` count only circles whose members the caller may see. For any other circle they always say that others may have access through it |
 
 </details>
 
@@ -704,7 +706,7 @@ change.
 | `APPROVAL_REQUIRED` | It asks with `create_approval_link`. `get_record` and searches do not fail, they answer with `needs_approval: true` |
 | `PERSON_REQUIRED`, new | It shows `approval_url`, and repeats the call with `request_id` after the person says that they answered. It does not poll. If the person did not answer before `ends_at`, it has to ask again |
 | `REQUEST_DENIED`, new | It stops and does not ask again before `ends_at`, unless the person says that they allowed it (A7). `details` has the link for that |
-| `RECORD_ARCHIVED`, before `DOCUMENT_ARCHIVED` | It restores the record first (P4), if the person wants that |
+| `RECORD_ARCHIVED`, before `DOCUMENT_ARCHIVED` | It asks the person if it should restore the record (P4). If they do not own it, only an owner can |
 | `PLUGINS_OFF`, new | "Use plugins" is off, and the assistant may ask for it with `manage_assistant: set_access` and `use_plugins: true`. The message says so |
 | `TOO_MANY_REQUESTS`, new | It asks the person to answer the open requests first. `details` has the link to them |
 | `WRITE_ACCESS_DENIED` | It stops. The level is too low, the person has no right to it, or its [selection](#limited) does not allow it |
@@ -761,7 +763,7 @@ tool also has the standard hints of MCP. A tool that can change, replace or remo
   and long texts to `/api/records/save`.
 
 - **Archived records:** **Shared with me** leaves them out like the other lists. The filter **Archived** has the same three choices for documents and files. An archived
-  file stays on its documents, with a badge.
+  file stays on its documents, with a badge. Approvals go on while a record is archived.
 
 <a name="plugins"></a>
 
@@ -911,9 +913,11 @@ These keep their names:
 **Archived records**
 
 - **Leave them out of what somebody else can open.** The page would then hide that this person can still open them.
-- **Let an approval count while the record is archived.** An approval could then outlive the moment when the person put the record away.
-- **Tell the owner that a record is in the trash when they open its address.** An assistant would need another answer than the console, and the same text for
-  everybody is enough to find it.
+- **Let approvals rest, or end, when a record is archived.** Then nobody could let an assistant read an old policy without putting it back into all lists, and
+  an approval that starts again needs a question of its own. An approval ends by itself after some time.
+- **Free the `external_key` when a document is archived.** An assistant that writes a journal would start a second one without a word.
+- **A status `deleted` for mail.** An assistant would learn what the person deleted, and after the last day in the trash the mail would look new again.
+- **Restore everything from the trash as in use.** Then a file that was archived before would open for people who got access later.
 
 **The API**
 
@@ -947,7 +951,9 @@ These keep their names:
 - The rules for contributors change: `expected_revision` is required over MCP only to save, to replace a file and to go back to a version.
 - It replaces these parts of [decision 0019](0019-standalone-files.md): only the console deletes, makes a record sensitive or ordinary, or restores an earlier
   version, and an assistant cannot archive, restore, share or move something sensitive, or invite to a circle that holds it, raise a role there or restore it.
-- Decision 0019 left open where archived records appear. [3.4](#archived-and-deleted) says it.
+- [3.4](#archived-and-deleted) says where archived records appear, which decision 0019 left open. It also replaces that approvals rest while a record is
+  archived, and that a restore from the trash always puts it in use. In [decision 0008](0008-document-keys.md) it replaces that a save with the key of an
+  archived document makes a new one.
 - [Decision 0012](0012-permission-changes.md) let an assistant confirm an invitation itself. Decision 0019 ended that. Now the person allows it with a click.
 
 <a name="words"></a>
