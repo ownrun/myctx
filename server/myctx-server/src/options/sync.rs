@@ -31,7 +31,7 @@ issuer = "https://first.example.com"
 client_id = "first-client"
 
 [files]
-blob_dir = "/tmp/myctx-options"
+blob_dir = "/tmp/myctx-files"
 max_blob_bytes = 9000001
 
 [plugins]

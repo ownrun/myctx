@@ -1,8 +1,9 @@
 //! Turns the settings of the database and the quotas into the options of `myctx-db`.
 
 use anyhow::Result;
-use myctx_config::{Config, QuotasConfig};
 use myctx_db::options::{PoolOptions, QuotaOptions};
+
+use crate::{Config, QuotasConfig};
 
 /// The options for [`DbPools::connect`](myctx_db::db::DbPools::connect).
 pub fn pool_options(config: &Config) -> Result<PoolOptions> {
@@ -32,13 +33,13 @@ fn quota_options(quotas: &QuotasConfig) -> Result<QuotaOptions> {
 mod tests {
     use std::time::Duration;
 
-    use myctx_config::RuntimeSecrets;
     use rstest::rstest;
     use secrecy::{ExposeSecret, SecretString};
     use serde_json::json;
 
     use super::*;
-    use crate::test_config;
+    use crate::RuntimeSecrets;
+    use crate::options::test_config;
 
     const URL: &str = "postgres://myctx_mcp:db-password@127.0.0.1:5432/context";
 

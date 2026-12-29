@@ -1,6 +1,6 @@
 //! Turns the settings into the options of the services that only the server uses.
 //!
-//! What the commands of the owner need too is in `myctx-options`.
+//! What the commands of the owner need too is in `myctx-config`.
 
 mod files;
 mod http;

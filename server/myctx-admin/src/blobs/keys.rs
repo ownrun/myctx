@@ -10,8 +10,8 @@ use myctx_blobs::maintenance::{
     run_keys_rewrap_encrypted, run_keys_rotate_gen_init_encrypted,
 };
 use myctx_config::Config;
+use myctx_config::options::stores;
 use myctx_keyfiles::ParsedIdentities;
-use myctx_options::stores;
 use myctx_types::StoreName;
 
 use super::drain::run_keys_drain_uploads;

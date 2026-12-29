@@ -30,7 +30,6 @@ myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
 myctx-keyfiles = { workspace = true }
-myctx-options = { workspace = true }
 myctx-plugins = { workspace = true }
 myctx-schema = { workspace = true }
 myctx-schema-tests = { workspace = true }

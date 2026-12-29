@@ -2862,7 +2862,6 @@ dependencies = [
  "myctx-caller",
  "myctx-config",
  "myctx-keyfiles",
- "myctx-options",
  "myctx-plugins",
  "myctx-schema",
  "myctx-schema-tests",
@@ -2917,7 +2916,6 @@ dependencies = [
  "myctx-config",
  "myctx-db",
  "myctx-keyfiles",
- "myctx-options",
  "myctx-plugins",
  "myctx-schema",
  "myctx-sealing",
@@ -2960,7 +2958,6 @@ dependencies = [
  "myctx-console-api",
  "myctx-db",
  "myctx-keyfiles",
- "myctx-options",
  "myctx-plugin-api",
  "myctx-plugins",
  "myctx-records",
@@ -3099,7 +3096,10 @@ dependencies = [
  "base16ct",
  "base64 0.23.1",
  "jiff",
+ "myctx-blobs",
+ "myctx-db",
  "myctx-keyfiles",
+ "myctx-search",
  "myctx-types",
  "rstest",
  "secrecy",
@@ -3275,22 +3275,6 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
-]
-
-[[package]]
-name = "myctx-options"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "myctx-blobs",
- "myctx-config",
- "myctx-db",
- "myctx-keyfiles",
- "myctx-search",
- "myctx-types",
- "rstest",
- "secrecy",
- "serde_json",
 ]
 
 [[package]]
@@ -3621,7 +3605,6 @@ dependencies = [
  "myctx-db",
  "myctx-keyfiles",
  "myctx-mcp",
- "myctx-options",
  "myctx-plugin-bitwarden",
  "myctx-plugin-imap",
  "myctx-plugin-paperless",
@@ -3667,7 +3650,6 @@ dependencies = [
  "myctx-db",
  "myctx-keyfiles",
  "myctx-mcp",
- "myctx-options",
  "myctx-plugin-api",
  "myctx-plugin-bitwarden",
  "myctx-plugin-imap",

@@ -1,6 +1,6 @@
-//! What is set, and is it valid?
+//! What is set, is it valid, and what does each part get?
 //!
-//! Never knows: What it is used for.
+//! Never knows: Requests, SQL and the rights of the owner of the database.
 
 mod auth;
 mod cli_loaders;
@@ -8,6 +8,7 @@ mod defaults;
 mod duration;
 mod embeddings;
 mod files;
+pub mod options;
 mod prereqs;
 mod quotas;
 mod secrets;

@@ -17,7 +17,6 @@ members = [
   "server/myctx-keyfiles",
   "server/myctx-mcp",
   "server/myctx-auth",
-  "server/myctx-options",
   "server/myctx-outbound",
   "server/myctx-plugin-api",
   "server/myctx-plugin-bitwarden",
@@ -99,7 +98,6 @@ myctx-email = { path = "server/myctx-email" }
 myctx-keyfiles = { path = "server/myctx-keyfiles" }
 myctx-markdown = { path = "webapp/myctx-markdown" }
 myctx-mcp = { path = "server/myctx-mcp" }
-myctx-options = { path = "server/myctx-options" }
 myctx-outbound = { path = "server/myctx-outbound" }
 myctx-plugin-api = { path = "server/myctx-plugin-api" }
 myctx-plugin-bitwarden = { path = "server/myctx-plugin-bitwarden" }

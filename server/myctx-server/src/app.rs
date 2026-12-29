@@ -17,9 +17,9 @@ use axum::{Json, Router};
 use myctx_access::Access;
 use myctx_auth::{OAuthState, SignIns};
 use myctx_config::Config;
+use myctx_config::options::search::search_options;
 use myctx_db::db::DbPools;
 use myctx_mcp::ToolDeps;
-use myctx_options::search::search_options;
 use myctx_plugins::{Connections, PluginsHandle};
 use myctx_records::Records;
 use myctx_requests::Requests;
@@ -1266,7 +1266,7 @@ recipients = ["{pub_rec}"]
             RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:1/context");
         secrets.store_secrets = store_secrets;
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
-        let registry = Arc::new(myctx_options::stores::open_registry(&config).await?);
+        let registry = Arc::new(myctx_config::options::stores::open_registry(&config).await?);
 
         // Lazy pool pointing to unreachable port 1 so DB is deterministically "error",
         // isolating `blob_store` health field in `/readyz` response JSON.

@@ -17,7 +17,7 @@ deny = [
     "myctx-server",
     "myctx-test-support",
   ] },
-  { crate = "sqlx", reason = "myctx-blobs and myctx-config do not know the database", wrappers = [
+  { crate = "sqlx", reason = "myctx-blobs does not know the database, and myctx-config runs no SQL", wrappers = [
     "jiff-sqlx",
     "myctx",
     "myctx-access",
@@ -42,8 +42,8 @@ deny = [
     "myctx-admin",
     "myctx-api-tests",
     "myctx-auth",
+    "myctx-config",
     "myctx-mcp",
-    "myctx-options",
     "myctx-plugins",
     "myctx-records",
     "myctx-requests",

@@ -86,7 +86,7 @@ eligibility_recheck_ttl = "3m"
 fresh_auth_ttl = "4m"
 
 [files]
-blob_dir = "/tmp/myctx-options"
+blob_dir = "/tmp/myctx-files"
 
 [plugins]
 default_poll_interval = "7m"
@@ -171,7 +171,7 @@ max_initial_messages = 44
         let mut config = config()?;
         let name = StoreName::try_new("old")?;
         let store = StoreConfig::LocalEncrypted(Box::new(LocalEncryptedConfig {
-            blob_dir: "/tmp/myctx-options-old".into(),
+            blob_dir: "/tmp/myctx-files-old".into(),
             encryption: StoreEncryptionConfig {
                 mode: EncryptionMode::Encrypted,
                 recipient_policy: RecipientPolicy::LegacyReadOnly,

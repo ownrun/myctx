@@ -11,12 +11,13 @@ use myctx_blobs::{
     LocalEncryptedOptions, MaintenanceOptions, PinnedGeneration, RecipientPolicy, S3Connection,
     S3Credentials, S3SseMode, S3StoreOptions, StoreOptions, StoreRegistry,
 };
-use myctx_config::{
+use myctx_types::StoreName;
+use secrecy::SecretString;
+
+use crate::{
     Config, EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget,
     FilesConfig, LocalEncryptedConfig, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
 };
-use myctx_types::StoreName;
-use secrecy::SecretString;
 
 /// Open all stores of the settings.
 pub async fn open_registry(config: &Config) -> Result<StoreRegistry> {
@@ -174,15 +175,15 @@ pub fn s3_connection(store: &S3StoreConfig) -> S3Connection {
         prefix: store.prefix.clone(),
         path_style: store.path_style,
         sse: match store.sse {
-            myctx_config::S3SseMode::None => S3SseMode::None,
-            myctx_config::S3SseMode::Aes256 => S3SseMode::Aes256,
+            crate::S3SseMode::None => S3SseMode::None,
+            crate::S3SseMode::Aes256 => S3SseMode::Aes256,
         },
         request_timeout: store.request_timeout,
         connect_timeout: store.connect_timeout,
     }
 }
 
-pub fn s3_credentials(credentials: &myctx_config::S3Credentials) -> S3Credentials {
+pub fn s3_credentials(credentials: &crate::S3Credentials) -> S3Credentials {
     S3Credentials {
         access_key_id: credentials.access_key_id.clone(),
         secret_access_key: credentials.secret_access_key.clone(),
@@ -209,10 +210,10 @@ pub fn encryption(encryption: &StoreEncryptionConfig) -> Result<EncryptionOption
     })
 }
 
-fn recipient_policy(policy: myctx_config::RecipientPolicy) -> RecipientPolicy {
+fn recipient_policy(policy: crate::RecipientPolicy) -> RecipientPolicy {
     match policy {
-        myctx_config::RecipientPolicy::PqRequired => RecipientPolicy::PqRequired,
-        myctx_config::RecipientPolicy::LegacyReadOnly => RecipientPolicy::LegacyReadOnly,
+        crate::RecipientPolicy::PqRequired => RecipientPolicy::PqRequired,
+        crate::RecipientPolicy::LegacyReadOnly => RecipientPolicy::LegacyReadOnly,
     }
 }
 
@@ -222,12 +223,12 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use myctx_config::{RuntimeSecrets, StoreSecrets};
     use myctx_keyfiles::{AgeRecipient, test_pq_age_recipient};
     use myctx_types::{GenerationCommitment, StoreId};
     use secrecy::ExposeSecret as _;
 
     use super::*;
+    use crate::{RuntimeSecrets, StoreSecrets};
 
     const LOCAL_ID: &str = "01950a1b-0000-7000-8000-000000000001";
     const S3_ID: &str = "01950a1b-0000-7000-8000-000000000002";
@@ -236,13 +237,13 @@ mod tests {
         let mut secrets =
             RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
         secrets.store_secrets = store_secrets;
-        crate::test_config("", files, secrets)
+        crate::options::test_config("", files, secrets)
     }
 
     /// The stores `local`, `local_enc` and `myb2` (S3), all with settings that are not the defaults.
     fn three_stores() -> Result<Config> {
         let recipient = test_pq_age_recipient(81)?;
-        let s3 = myctx_config::S3Credentials {
+        let s3 = crate::S3Credentials {
             access_key_id: SecretString::from("AKIA_TEST"),
             access_key_id_path: None,
             secret_access_key: SecretString::from("SECRET_TEST"),

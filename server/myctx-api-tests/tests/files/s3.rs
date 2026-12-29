@@ -17,9 +17,9 @@ use myctx_blobs::maintenance::{
 };
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, EncryptedStore, S3EncryptedBlobStore};
+use myctx_config::options::stores;
 use myctx_config::{Config, S3Credentials, StoreSecrets};
 use myctx_keyfiles::ParsedIdentities;
-use myctx_options::stores;
 use myctx_server::check_blob_stores;
 use myctx_server::options::{file_options, oauth_options};
 use myctx_server::{ServerComponents, build_app};
