@@ -27,7 +27,7 @@ impl OAuthState {
     pub fn backchannel(&self, id: &str) -> Option<Backchannel<'_>> {
         let provider = self
             .resolve_provider(id)
-            .filter(|p| p.config.backchannel_logout)?;
+            .filter(|p| p.options.backchannel_logout)?;
         Some(Backchannel {
             state: self,
             provider,
@@ -41,7 +41,7 @@ impl Backchannel<'_> {
         let discovery = match discover_oidc_provider(state, provider).await {
             Ok(doc) => doc,
             Err(err) => {
-                tracing::warn!(provider_id = %provider.config.id, error = %err, "BCL discovery failed");
+                tracing::warn!(provider_id = %provider.options.id, error = %err, "BCL discovery failed");
                 return Err(LogoutError::Invalid(
                     "Unable to verify logout token issuer.",
                 ));
@@ -58,12 +58,12 @@ impl Backchannel<'_> {
         {
             Ok(c) => c,
             Err(err) => {
-                tracing::warn!(provider_id = %provider.config.id, error = %err, "rejected BCL logout_token");
+                tracing::warn!(provider_id = %provider.options.id, error = %err, "rejected BCL logout_token");
                 return Err(LogoutError::Invalid("Invalid logout_token."));
             }
         };
 
-        let canonical_issuer = provider.config.issuer_trimmed();
+        let canonical_issuer = provider.options.issuer.as_str();
         let skew = SignedDuration::try_from(JWT_CLOCK_SKEW).unwrap_or(SignedDuration::ZERO);
         let jti_expires_at = claims
             .exp
@@ -101,7 +101,7 @@ impl Backchannel<'_> {
                 outcome.user_id,
                 AuthAuditAction::BackchannelLogout,
                 "backchannel-logout",
-                Some(provider.config.id_str()),
+                Some(provider.options.id.as_str()),
                 None,
                 serde_json::json!({
                     "revoked_sessions": outcome.revoked_sessions,

@@ -3318,7 +3318,6 @@ dependencies = [
  "jiff-sqlx",
  "jsonwebtoken",
  "myctx-caller",
- "myctx-config",
  "myctx-core",
  "myctx-outbound",
  "myctx-types",

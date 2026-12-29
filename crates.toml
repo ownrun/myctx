@@ -88,7 +88,6 @@ layer = "service"
 question = "Who is calling?"
 never_knows = "Records"
 uses = ["myctx-caller", "myctx-core", "myctx-outbound", "myctx-types"]
-exceptions.myctx-config = "Reads the settings of sign-in. It needs options of its own"
 owns = ["02_users"]
 sql_exceptions."context.observe_agent" = "Notes which assistant signed in. It should ask the crate of the assistants"
 

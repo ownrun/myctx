@@ -4,12 +4,10 @@ use jiff_sqlx::ToSqlx;
 #[cfg(any(test, feature = "test-util"))]
 use myctx_caller::ErrorCode;
 use myctx_caller::{Caller, ServiceError};
-#[cfg(any(test, feature = "test-util"))]
-use myctx_config::DbRole;
 use myctx_core::db::DbPools;
 use myctx_core::{RowTimestamp, from_sqlx};
 #[cfg(any(test, feature = "test-util"))]
-use myctx_types::{DisplayName, OidcSubject, StoredOidcIssuer};
+use myctx_types::{DbRole, DisplayName, OidcSubject, StoredOidcIssuer};
 use myctx_types::{EffectiveScopes, SessionUuid, TokenHash, UserId};
 use sqlx::Row as _;
 #[cfg(any(test, feature = "test-util"))]

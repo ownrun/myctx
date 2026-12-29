@@ -239,7 +239,7 @@ async fn get_console_login(
         }
         None if state.oauth.has_multiple_providers() => {
             let mut resp =
-                crate::oauth::render_web_provider_chooser_response(&state.oauth, return_to, fresh);
+                crate::oauth::render_web_provider_chooser_response(&state.config, return_to, fresh);
             resp.headers_mut()
                 .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
             return resp;

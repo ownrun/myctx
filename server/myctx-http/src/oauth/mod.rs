@@ -25,8 +25,11 @@ use crate::cookies::AuthCookie;
 use crate::error::HttpError as _;
 use crate::http_util::{add_no_store_headers, escape_html};
 
+mod options;
 #[cfg(test)]
 mod tests;
+
+pub use self::options::oauth_options;
 
 const MAX_INVITE_BODY_BYTES: usize = 4 * 1024;
 const MAX_BCL_BODY_BYTES: usize = 16 * 1024;
@@ -34,11 +37,18 @@ const MAX_PUBLIC_MCP_BODY_BYTES: usize = 16 * 1024;
 // Slow anonymous uploads must not hold the shared MCP concurrency slots.
 const PUBLIC_MCP_BODY_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// What the routes of sign-in and the check of tokens share.
+#[derive(Clone)]
+pub struct SignInState {
+    pub config: Arc<Config>,
+    pub oauth: Arc<OAuthState>,
+}
+
 /// Build the Axum router serving RFC 9728 Protected Resource Metadata, OIDC RP `/oauth/callback`,
 /// and OIDC Back-Channel Logout `POST /oauth/backchannel-logout/{provider_id}`.
 /// Built-in OAuth AS routes (`/.well-known/oauth-authorization-server`, `/oauth/authorize`,
 /// `/oauth/consent`, `/oauth/token`, `/oauth/revoke`, `/oauth/register`) are permanently absent.
-pub fn router(state: Arc<OAuthState>) -> Router {
+pub fn router(state: SignInState) -> Router {
     Router::new()
         .route(
             "/.well-known/oauth-protected-resource",
@@ -57,7 +67,7 @@ pub fn router(state: Arc<OAuthState>) -> Router {
 }
 
 /// Build the Axum router serving double-CSRF-protected `/invite/{token}` and `POST /invite/accept`.
-pub fn invite_router(state: Arc<OAuthState>) -> Router {
+pub fn invite_router(state: SignInState) -> Router {
     Router::new()
         .route("/invite/{token}", get(invite_get))
         .route(
@@ -69,7 +79,7 @@ pub fn invite_router(state: Arc<OAuthState>) -> Router {
 
 /// Axum middleware enforcing external-AS Bearer JWT auth on `/mcp` and injecting `AuthUser`.
 pub async fn bearer_auth_middleware(
-    State(state): State<Arc<OAuthState>>,
+    State(SignInState { config, oauth }): State<SignInState>,
     mut req: Request,
     next: Next,
 ) -> Response {
@@ -89,7 +99,7 @@ pub async fn bearer_auth_middleware(
         .map(str::to_owned);
 
     let Some(token) = token else {
-        if state.config().server.public_tool_list
+        if config.server.public_tool_list
             && req.method() == Method::POST
             && !req.headers().contains_key(header::AUTHORIZATION)
             && let Some(req) = public_mcp_request(req).await
@@ -97,10 +107,10 @@ pub async fn bearer_auth_middleware(
             // No AuthUser is attached, so a tool handler would still return an error.
             return next.run(req).await;
         }
-        return unauthorized_response(state.config());
+        return unauthorized_response(&config);
     };
 
-    match verify_access_token_detailed(&state, &token).await {
+    match verify_access_token_detailed(&oauth, &token).await {
         Ok(auth_user) => {
             req.extensions_mut().insert(auth_user);
             next.run(req).await
@@ -117,11 +127,11 @@ pub async fn bearer_auth_middleware(
             detail,
         }) => {
             tracing::debug!(error = %detail, "bearer token rejected due to insufficient_scope");
-            insufficient_scope_response(state.config(), &required_scopes)
+            insufficient_scope_response(&config, &required_scopes)
         }
         Err(AccessTokenVerifyError::InvalidToken(err)) => {
             tracing::debug!(error = %err, "bearer token rejected");
-            unauthorized_response(state.config())
+            unauthorized_response(&config)
         }
     }
 }
@@ -222,9 +232,11 @@ struct ProtectedResourceMetadata {
     resource_name: &'static str,
 }
 
-async fn protected_resource_metadata(State(state): State<Arc<OAuthState>>) -> Response {
-    let ext = &state.config().auth.external_as;
-    let issuer = match state.authorization_server_issuer().await {
+async fn protected_resource_metadata(
+    State(SignInState { config, oauth }): State<SignInState>,
+) -> Response {
+    let ext = &config.auth.external_as;
+    let issuer = match oauth.authorization_server_issuer().await {
         Ok(Some(issuer)) => issuer,
         Ok(None) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         Err(_) => {
@@ -234,7 +246,7 @@ async fn protected_resource_metadata(State(state): State<Arc<OAuthState>>) -> Re
         }
     };
     let body = ProtectedResourceMetadata {
-        resource: state.config().server.mcp_resource_uri(),
+        resource: config.server.mcp_resource_uri(),
         authorization_servers: vec![issuer],
         scopes_supported: ext.scopes_supported.clone(),
         bearer_methods_supported: vec!["header"],
@@ -250,20 +262,20 @@ async fn protected_resource_metadata(State(state): State<Arc<OAuthState>>) -> Re
 // ============================================================================
 
 async fn oauth_callback(
-    State(state): State<Arc<OAuthState>>,
+    State(SignInState { config, oauth }): State<SignInState>,
     headers: HeaderMap,
     Query(q): Query<CallbackQuery>,
 ) -> Response {
-    let cookie = AuthCookie::AuthTx.read(state.config(), &headers);
+    let cookie = AuthCookie::AuthTx.read(&config, &headers);
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
-    let mut resp = match complete_callback(&state, cookie, user_agent, &q).await {
+    let mut resp = match complete_callback(&oauth, cookie, user_agent, &q).await {
         Ok(sign_in) => {
             let mut resp = redirect_see_other(&sign_in.return_to);
             if let Some(token) = sign_in.session_token
                 && let Ok(value) =
-                    HeaderValue::from_str(&AuthCookie::WebSession.set(state.config(), &token))
+                    HeaderValue::from_str(&AuthCookie::WebSession.set(&config, &token))
             {
                 resp.headers_mut().append(header::SET_COOKIE, value);
             }
@@ -285,7 +297,7 @@ async fn oauth_callback(
             error_html_response(err.status_code(), title, &err.to_string())
         }
     };
-    let clear_tx_cookie = AuthCookie::AuthTx.clear(state.config());
+    let clear_tx_cookie = AuthCookie::AuthTx.clear(&config);
     if let Ok(val) = HeaderValue::from_str(&clear_tx_cookie) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
@@ -297,12 +309,12 @@ async fn oauth_callback(
 // ============================================================================
 
 async fn backchannel_logout(
-    State(state): State<Arc<OAuthState>>,
+    State(SignInState { oauth, .. }): State<SignInState>,
     Path(provider_id): Path<String>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let Some(provider) = state.backchannel(&provider_id) else {
+    let Some(provider) = oauth.backchannel(&provider_id) else {
         let mut resp = StatusCode::NOT_FOUND.into_response();
         add_no_store_headers(&mut resp);
         return resp;
@@ -360,7 +372,10 @@ async fn backchannel_logout(
 // Self-Service Invite Redemption (`/invite/{token}`, `POST /invite/accept`)
 // ============================================================================
 
-async fn invite_get(State(state): State<Arc<OAuthState>>, Path(token): Path<String>) -> Response {
+async fn invite_get(
+    State(SignInState { config, oauth }): State<SignInState>,
+    Path(token): Path<String>,
+) -> Response {
     let trimmed = token.trim();
     if trimmed.is_empty() || trimmed.len() > 256 {
         return error_html_response(
@@ -369,7 +384,7 @@ async fn invite_get(State(state): State<Arc<OAuthState>>, Path(token): Path<Stri
             "This invite link is malformed.",
         );
     }
-    let invite = match state.pending_invite(trimmed).await {
+    let invite = match oauth.pending_invite(trimmed).await {
         Ok(Some(s)) => s,
         Ok(None) => {
             return error_html_response(
@@ -431,8 +446,7 @@ async fn invite_get(State(state): State<Arc<OAuthState>>, Path(token): Path<Stri
             "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
         ),
     );
-    if let Ok(val) = HeaderValue::from_str(&AuthCookie::InviteCsrf.set(state.config(), &csrf_token))
-    {
+    if let Ok(val) = HeaderValue::from_str(&AuthCookie::InviteCsrf.set(&config, &csrf_token)) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
     add_no_store_headers(&mut resp);
@@ -447,11 +461,11 @@ struct InviteAcceptForm {
 }
 
 async fn invite_accept(
-    State(state): State<Arc<OAuthState>>,
+    State(SignInState { config, oauth }): State<SignInState>,
     headers: HeaderMap,
     Form(form): Form<InviteAcceptForm>,
 ) -> Response {
-    let clear_csrf = AuthCookie::InviteCsrf.clear(state.config());
+    let clear_csrf = AuthCookie::InviteCsrf.clear(&config);
     let attach_clear = |mut resp: Response| -> Response {
         if let Ok(val) = HeaderValue::from_str(&clear_csrf) {
             resp.headers_mut().append(header::SET_COOKIE, val);
@@ -483,7 +497,7 @@ async fn invite_accept(
             "Missing CSRF token.",
         ));
     };
-    let Some(cookie_csrf) = AuthCookie::InviteCsrf.read(state.config(), &headers) else {
+    let Some(cookie_csrf) = AuthCookie::InviteCsrf.read(&config, &headers) else {
         return attach_clear(error_html_response(
             StatusCode::BAD_REQUEST,
             "Invalid invite request",
@@ -500,7 +514,7 @@ async fn invite_accept(
         ));
     }
 
-    let invite = match state.pending_invite(token).await {
+    let invite = match oauth.pending_invite(token).await {
         Ok(Some(s)) => s,
         Ok(None) => {
             return attach_clear(error_html_response(
@@ -533,7 +547,7 @@ async fn invite_accept(
         )),
         Ok(start) => {
             let mut resp = redirect_found(&start.authorize_url);
-            let set_tx_cookie = AuthCookie::AuthTx.set(state.config(), &start.tx_token);
+            let set_tx_cookie = AuthCookie::AuthTx.set(&config, &start.tx_token);
             if let Ok(val) = HeaderValue::from_str(&set_tx_cookie) {
                 resp.headers_mut().append(header::SET_COOKIE, val);
             }
@@ -557,13 +571,12 @@ async fn invite_accept(
 /// Render the self-contained HTML provider-chooser page for `/login` when multiple
 /// OIDC providers are configured and `?provider=` was omitted.
 pub fn render_web_provider_chooser_response(
-    state: &OAuthState,
+    config: &Config,
     return_to: &str,
     fresh: bool,
 ) -> Response {
     let safe_return = sanitize_web_return_to(return_to);
-    let options: Vec<(String, String)> = state
-        .config()
+    let options: Vec<(String, String)> = config
         .auth
         .providers()
         .iter()
