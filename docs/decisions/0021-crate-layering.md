@@ -48,7 +48,8 @@ flowchart TB
         MCP["myctx-mcp"]
     end
     subgraph P3["3 Services"]
-        REQ["myctx-requests"] --> PLG["myctx-plugins"] --> TRA["myctx-transfers"] --> REC["myctx-records"] --> ACC["myctx-access"]
+        PLG["myctx-plugins"] --> TRA["myctx-transfers"] --> REC["myctx-records"] --> ACC["myctx-access"]
+        REQ["myctx-requests"] --> REC
         SEA["myctx-search"] --> TRA
         AUTH["myctx-auth"] --> ACC
     end
@@ -201,7 +202,7 @@ signature with whose rights it runs:
   stores an upload, and `myctx-records` adds the version in the same transaction.
 - **A click is one transaction too.** `myctx-requests` lets `myctx-access` mark the request as
   answered, and the service of the topic make the change. It cannot be part of `myctx-access`, because
-  the change can be about a record or a plugin, and `myctx-access` may use neither.
+  the change can be about a record, for example to delete it, and `myctx-access` may not use `myctx-records`.
 - **Nobody waits for a network while holding one**
   ([decision 0018](0018-locking.md#22-slow-work)).
 
@@ -416,7 +417,7 @@ compiled, and their unit tests passed.
 - **Owner commands in the crate of their topic.** Then each service has code that bypasses
   the access rules.
 - **Requests as a part of `myctx-access`**, which calls the other services through a trait. Then nobody
-  sees in `crates.toml` that access can change records and plugins.
+  sees in `crates.toml` that access can change records.
 - **The name connector for the crates**, such as `myctx-connector-imap`. Contributors would have two words for
   one topic.
 - **One crate for all protocols and one for all plugins.** Then each system has code in both, and
