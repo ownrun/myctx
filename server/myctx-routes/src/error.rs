@@ -75,7 +75,7 @@ impl HttpError for ServiceError {
             Self::WrongFileType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::Unusable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::LimitReached(_) => StatusCode::TOO_MANY_REQUESTS,
-            Self::OtherSystemFailed(_) => StatusCode::BAD_GATEWAY,
+            Self::PluginFailed(_) => StatusCode::BAD_GATEWAY,
             Self::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Database(_) | Self::Io(_) | Self::Internal(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR

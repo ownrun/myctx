@@ -8,7 +8,7 @@ pub fn service_error(err: PluginError) -> ServiceError {
             ServiceError::Invalid(message)
         }
         PluginError::Validation(err) => ServiceError::Validation(err),
-        PluginError::Unavailable(failure) => ServiceError::OtherSystemFailed(failure.to_string()),
+        PluginError::Unavailable(failure) => ServiceError::PluginFailed(failure.to_string()),
         PluginError::NotFound => ServiceError::NotFound(err.to_string()),
         PluginError::Changed(message) => ServiceError::Conflict(message),
         PluginError::TooLarge(message) => ServiceError::TooLarge(message),
@@ -37,7 +37,7 @@ mod tests {
             ),
             (
                 PluginError::unavailable(Reason::Other, text()),
-                ServiceError::OtherSystemFailed(text()),
+                ServiceError::PluginFailed(text()),
             ),
             (PluginError::Changed(text()), ServiceError::Conflict(text())),
             (

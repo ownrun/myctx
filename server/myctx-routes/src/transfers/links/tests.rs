@@ -83,14 +83,14 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
     let local_blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
     let store = FileStore::new(local_blobs.clone());
 
-    // 1. 0-byte body -> 400 BadRequest
+    // 1. 0-byte body -> 400 Bad Request
     let err_empty = stage_raw_body_stream(&store, Body::empty(), "empty", None, 1024)
         .await
         .err()
         .context("empty body must fail")?;
     assert!(matches!(err_empty, ServiceError::Invalid(_)));
 
-    // 2. Oversized body -> 413 PayloadTooLarge and zero blobs written
+    // 2. Oversized body -> 413 Payload Too Large and zero blobs written
     let err_big = stage_raw_body_stream(&store, Body::from(vec![b'A'; 2048]), "big", None, 1024)
         .await
         .err()

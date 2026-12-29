@@ -318,7 +318,7 @@ mod tests {
         .context("oversized upload must fail")?;
         assert!(matches!(err, ServiceError::TooLarge(_)));
 
-        // 3. Traversal-only / empty filename -> `Invalid`
+        // 3. Traversal-only / empty filename -> `Validation`
         let err = store_direct_upload(
             &transfers,
             &auth,

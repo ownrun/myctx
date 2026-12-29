@@ -741,7 +741,7 @@ async fn manage_plugin_test(
         // The answer of the other server does not belong in a chat.
         .map_err(|TestFailure { error, short }| {
             tracing::warn!(%plugin_id, error = %format!("{error:#}"), "testing a plugin failed");
-            ServiceError::OtherSystemFailed(short.to_owned())
+            ServiceError::PluginFailed(short.to_owned())
         })?;
     json_success(&ManagePluginTestOutput {
         action: input.action.as_str(),

@@ -85,7 +85,7 @@ pub enum ServiceError {
     #[error(transparent)]
     Validation(#[from] ValidationError),
 
-    /// What was sent is wrong.
+    /// The request cannot be accepted like this.
     #[error("{0}")]
     Invalid(String),
 
@@ -111,20 +111,21 @@ pub enum ServiceError {
     #[error("{0}")]
     WrongFileType(String),
 
-    /// What was sent can be read, but not used.
+    /// The request or its file cannot be processed.
     #[error("{0}")]
     Unusable(String),
 
+    /// Too much at once. Waiting helps, unlike with a quota.
     #[error("{0}")]
     LimitReached(String),
 
-    /// It does not work now, but it can later.
+    /// Something that the server itself needs does not work now, such as the database or a store.
     #[error("{0}")]
     Unavailable(String),
 
-    /// A connected system did not do its part.
+    /// The work with a connected system failed.
     #[error("{0}")]
-    OtherSystemFailed(String),
+    PluginFailed(String),
 
     #[error("database error")]
     Database(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -216,7 +217,7 @@ impl ServiceError {
             Self::NotFound(_) | Self::Ended(_) => ErrorCode::NotFound,
             Self::Conflict(_) => ErrorCode::ExternalKeyConflict,
             Self::LimitReached(_) => ErrorCode::LockTimeout,
-            Self::OtherSystemFailed(_) | Self::Unavailable(_) => ErrorCode::QueryTimeout,
+            Self::PluginFailed(_) | Self::Unavailable(_) => ErrorCode::QueryTimeout,
             Self::Database(_) | Self::Io(_) | Self::Internal(_) => ErrorCode::InternalError,
         }
     }
@@ -236,7 +237,7 @@ impl ServiceError {
             | Self::Unusable(message)
             | Self::LimitReached(message)
             | Self::Unavailable(message)
-            | Self::OtherSystemFailed(message) => Cow::Borrowed(message),
+            | Self::PluginFailed(message) => Cow::Borrowed(message),
             Self::Validation(err) => Cow::Owned(err.to_string()),
             Self::Database(_) | Self::Io(_) | Self::Internal(_) => {
                 Cow::Borrowed("An internal server error occurred.")
@@ -424,7 +425,7 @@ mod tests {
                 None,
             ),
             (
-                ServiceError::OtherSystemFailed("upstream timeout".into()),
+                ServiceError::PluginFailed("upstream timeout".into()),
                 ErrorCode::QueryTimeout,
                 "upstream timeout",
                 None,
@@ -464,7 +465,7 @@ mod tests {
             | ServiceError::Unusable(_)
             | ServiceError::LimitReached(_)
             | ServiceError::Unavailable(_)
-            | ServiceError::OtherSystemFailed(_)
+            | ServiceError::PluginFailed(_)
             | ServiceError::Database(_)
             | ServiceError::Io(_)
             | ServiceError::Internal(_) => {}
