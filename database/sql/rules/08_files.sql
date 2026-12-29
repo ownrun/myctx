@@ -102,8 +102,6 @@ BEGIN
   SELECT * INTO STRICT description FROM context.record_texts WHERE record_id = p_id;
   PERFORM context._add_version(r, p_version, context._end_version(p_id) + 1,
     description.body, description.sealed, p_mime, p_checksum, p_uri);
-  -- Text that came with an import (extractor 2) cannot be read again from the contents.
-  DELETE FROM context.record_pages WHERE record_id = p_id AND extractor <> 2;
   DELETE FROM context.record_chunks WHERE record_id = p_id;
   PERFORM context.log_change(p_id, 'UPDATE',
     array_remove(ARRAY['contents', CASE WHEN r.title <> old.title THEN 'title' END], NULL), p_version);
@@ -139,6 +137,9 @@ BEGIN
     RETURN context.save_record(p_id, p_revision, v.starts_on, v.ends_on, v.title, v.body, v.tags, p_sealed => v.sealed);
   END IF;
   revision := context.replace_file(p_id, p_revision, v.mime_type, v.checksum, v.external_uri, p_title, after);
+  -- Two steps, because retire_imported_ocr deletes imported text (extractor 2) that is there before.
+  INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
+  SELECT after, p_id, p.extractor, p.page_no, p.body FROM context.record_pages p WHERE p.version_id = v.id AND p.extractor <> 2;
   INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
   SELECT after, p_id, p.extractor, p.page_no, p.body FROM context.record_pages p WHERE p.version_id = v.id AND p.extractor = 2;
   RETURN revision;
@@ -179,8 +180,8 @@ USING (EXISTS (
 ));
 
 -- context.record_pages
--- Only the current version has pages. Imported text that stays with an earlier one is hidden. A sensitive file has
--- none, because its text would be readable in the database.
+-- Only the pages of the current version of a file in use are visible. The others stay, because the server cannot
+-- read every file again, such as a PDF. A sensitive file has none, because its text would be readable in the database.
 GRANT SELECT, INSERT ON context.record_pages TO myctx_user;
 CREATE POLICY read ON context.record_pages FOR SELECT
 USING (CASE
@@ -216,19 +217,6 @@ END;
 $$;
 CREATE TRIGGER lock_page_version BEFORE INSERT ON context.record_pages
 FOR EACH ROW EXECUTE FUNCTION context.lock_page_version();
-
--- The server reads a restored file again. It cannot recreate imported text (extractor 2).
-CREATE FUNCTION context.clear_archived_pages() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-BEGIN
-  DELETE FROM context.record_pages WHERE record_id = NEW.id AND extractor <> 2;
-  RETURN NULL;
-END;
-$$;
-CREATE TRIGGER clear_archived_pages AFTER UPDATE OF archived_at ON context.records
-FOR EACH ROW
-WHEN (new.kind = 'file' AND old.archived_at IS null AND new.archived_at IS NOT null)
-EXECUTE FUNCTION context.clear_archived_pages();
 
 -- Extractor 2 stores unpaginated Paperless OCR. Actual PDF extraction
 -- replaces the fallback atomically, including any cached OCR vectors.

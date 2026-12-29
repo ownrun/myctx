@@ -298,10 +298,10 @@ These are three different numbers. For example, `lease.pdf` was replaced once:
 ```mermaid
 flowchart LR
     accTitle: From a record to a chunk
-    accDescr: The file lease.pdf has two versions. Version 1 is replaced. It keeps its stored contents, but its pages and chunks are deleted. Version 2 is current and has page 1, which is cut into two chunks, and page 2, which is one chunk. Search uses only the chunks of version 2.
+    accDescr: The file lease.pdf has two versions. Version 1 is replaced. It keeps its stored contents and its pages, but its chunks are deleted. Version 2 is current and has page 1, which is cut into two chunks, and page 2, which is one chunk. Search uses only the chunks of version 2.
     I(["File:<br>lease.pdf"]) --> V1["Version 1<br>replaced"]
     I --> V2["Version 2<br>current"]
-    V1 --> O["Stored contents only,<br>no pages or chunks,<br>not searched"]
+    V1 --> O["Stored contents and<br>hidden pages, no chunks,<br>not searched"]
     V2 --> P1["Page 1"]
     V2 --> P2["Page 2"]
     P1 --> C1["Chunk 1"]
@@ -329,12 +329,14 @@ flowchart LR
   sets both sizes. For a document, the title goes to the model with each chunk. The row keeps only the positions
   and the vector, not the text.
 - Chunks are made from the text and can be made again at any time. Nobody edits them.
-- **Only the current version has pages and chunks**, as today. The save that makes a new version
+- **Only the current version is searched and has chunks.** The save that makes a new version
   deletes those of the old one, and the worker makes new ones shortly after. Until then the record is found by its words,
   but not by meaning.
+- **The pages of a file stay with their version,** hidden, also while the file is archived. The server cannot read every
+  file again, such as a PDF.
 - If only tags or dates changed, the chunks move to the new version, and nothing is sent to the
   model. A new tag `no-embed` deletes them. A new name or description of a file replaces only its page 0.
-- An earlier version that is restored is read and cut again.
+- An earlier version that is restored gets its pages back and is cut again.
 - **A chunk can have a vector from several models**, one row for each. That is how a new model is
   prepared while the old one still answers searches. One model is active at a time, because distances
   of different models cannot be compared.

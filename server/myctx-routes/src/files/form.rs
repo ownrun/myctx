@@ -333,7 +333,7 @@ pub async fn parse_and_stage_multipart_upload(
                         &mut description,
                         next_field,
                         "description",
-                        |text| Ok(ShortDescription::try_truncated(text)?.into_inner()),
+                        |text| Ok(ShortDescription::try_new(text)?.into_inner()),
                         max_bytes,
                     )
                     .await?;

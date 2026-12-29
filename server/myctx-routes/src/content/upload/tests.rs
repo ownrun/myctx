@@ -641,10 +641,12 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     assert_eq!(decrypted, pdf_bytes);
 
     // 2. Reject bad metadata after staging and delete the uncommitted encrypted blob.
+    let too_long = "x".repeat(myctx_types::ShortDescription::MAX_CHARS + 1);
     for (name, value) in [
         ("unexpected", "boom"),
         ("reason", "bad\nreason"),
         ("description", "bad\ndescription"),
+        ("description", &too_long),
     ] {
         let bad_trailing = build_multipart_body(
             boundary,

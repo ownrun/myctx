@@ -1,4 +1,5 @@
--- The server can read a file again, but it cannot recreate imported text (extractor 2).
+-- The text of a file stays when the file is archived or replaced, because the server may not be able to read it
+-- again. Extractor 2 is imported text.
 BEGIN;
 \ir ../../helpers/records.sql
 \ir ../../helpers/blob.sql
@@ -27,11 +28,11 @@ BEGIN
   UPDATE context.records SET archived_at = now() WHERE id = file;
   IF EXISTS (SELECT FROM context.record_pages) THEN RAISE EXCEPTION 'FAIL: the text of an archived file is visible'; END IF;
   UPDATE context.records SET archived_at = NULL WHERE id = file;
-  IF (SELECT string_agg(body, ',') FROM context.record_pages) IS DISTINCT FROM 'imported again' THEN
-    RAISE EXCEPTION 'FAIL: expected only the imported text after a restore';
+  IF (SELECT string_agg(body, ',' ORDER BY extractor) FROM context.record_pages) IS DISTINCT FROM 'extracted,imported again' THEN
+    RAISE EXCEPTION 'FAIL: archiving the file lost its text';
   END IF;
 
-  -- With new contents the imported text stays with the earlier version, hidden, and comes back with it.
+  -- With new contents the text stays with the earlier version, hidden, and comes back with it.
   PERFORM pg_temp.replace_file(file, 'application/pdf', pg_temp.blob('better scan'));
   FOREACH form IN ARRAY ARRAY['', 'on'] LOOP
     PERFORM set_config('myctx.keyword_search', form, true);
@@ -40,8 +41,8 @@ BEGIN
   PERFORM set_config('myctx.keyword_search', '', true);
   PERFORM pg_temp.page(file, 1, 'second');
   PERFORM context.restore_version(file, r.revision, first) FROM context.records r WHERE r.id = file;
-  IF (SELECT string_agg(body, ',') FROM context.record_pages) IS DISTINCT FROM 'imported again' THEN
-    RAISE EXCEPTION 'FAIL: the imported text did not come back';
+  IF (SELECT string_agg(body, ',' ORDER BY extractor) FROM context.record_pages) IS DISTINCT FROM 'extracted,imported again' THEN
+    RAISE EXCEPTION 'FAIL: the text did not come back with its version';
   END IF;
 
   -- Pages belong to the current version of a file with text, and name its record.

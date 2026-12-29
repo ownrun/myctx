@@ -299,7 +299,7 @@ impl UploadController {
         if choice.resumes.is_none() {
             let trimmed_desc = description.trim();
             if !trimmed_desc.is_empty()
-                && let Err(err) = ShortDescription::try_truncated(trimmed_desc)
+                && let Err(err) = ShortDescription::try_new(trimmed_desc)
             {
                 let _ = self.on_flash.try_run(FlashMessage::err(format!(
                     "Invalid file description: {err}"
@@ -849,7 +849,7 @@ impl UploadController {
                     let description = if desc.is_empty() {
                         None
                     } else {
-                        match ShortDescription::try_truncated(desc) {
+                        match ShortDescription::try_new(desc) {
                             Ok(d) => Some(d),
                             Err(err) => {
                                 set_upload_state.update(|s| {

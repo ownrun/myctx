@@ -256,7 +256,7 @@ impl LinkBody {
             let text = std::str::from_utf8(value.as_bytes()).map_err(|_not_text| {
                 ServiceError::BadRequest("X-Description header must be valid UTF-8.".into())
             })?;
-            Some(ShortDescription::try_truncated(text)?)
+            Some(ShortDescription::try_new(text)?)
         } else {
             None
         };

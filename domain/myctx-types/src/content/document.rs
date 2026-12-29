@@ -419,15 +419,6 @@ impl ShortDescription {
         Ok(())
     }
 
-    /// Trim and shorten to the character limit, then apply normal validation.
-    /// Invalid characters in the discarded suffix still cause an error.
-    pub fn try_truncated(raw: impl AsRef<str>) -> Result<Self, ShortDescriptionError> {
-        match truncate_single_line(raw.as_ref(), Self::MAX_CHARS) {
-            Some(slice) => Self::try_new(slice),
-            None => Err(ShortDescriptionError::ControlCharacters),
-        }
-    }
-
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
