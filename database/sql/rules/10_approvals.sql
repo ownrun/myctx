@@ -111,7 +111,7 @@ CREATE FUNCTION context._ask_status(p_record uuid, p_level text, p_agent text, p
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT CASE
     WHEN context.my_record_access(x.id) < 1 THEN 'not_found'
-    WHEN r.archived_at IS NOT NULL THEN 'archived'
+    WHEN p_level = 'edit' AND r.archived_at IS NOT NULL THEN 'archived'
     WHEN context.may_edit(x.id) OR p_level = 'read' AND (context.may_read(x.id) OR context.my_grant(x.id) IS NOT NULL)
       THEN 'approved'
     -- No approval can give more than the sign-in and the person have.
@@ -133,7 +133,8 @@ $$;
 --   pending: the person can answer the question question_id until ends_at.
 --   denied: it cannot ask again before ends_at.
 --   not_allowed: the sign-in or the person has too few rights for this level.
---   archived, or not_found, also if the record exists but the person or the assistant cannot see it.
+--   archived: nobody can edit it before a restore. It can ask to read it.
+--   not_found: also if the record exists but the person or the assistant cannot see it.
 --   rate_limited: it asked too often, or 5 of its links wait for an answer.
 CREATE FUNCTION context.ask_access(p_read uuid[], p_edit uuid[], p_why text DEFAULT null) RETURNS TABLE (
   record_id uuid, status text, level text, ends_at timestamp with time zone, question_id uuid
@@ -217,8 +218,8 @@ $$;
 -- The person answers a question once. The lists name each record to allow, its level read or edit, and for
 -- how long: ten_minutes, one_day or until_ended. Every other record of the question is denied for one day.
 -- Returns the records that were allowed, or NULL if there is no such open question. A record that the
--- person or the assistant lost in the meantime, that is archived now, or that one of the two can no longer
--- edit when the person allows that, is not among them.
+-- person or the assistant lost in the meantime, or that one of the two can no longer edit when the person allows
+-- that, is not among them.
 CREATE FUNCTION context.answer_question(
   p_question uuid, p_records uuid[] DEFAULT '{}', p_levels text[] DEFAULT '{}', p_times text[] DEFAULT '{}'
 ) RETURNS uuid[]
@@ -256,7 +257,7 @@ BEGIN
     WHERE l.record_id = ANY(ids)) ORDER BY c.name FOR SHARE;
   PERFORM FROM context.records r WHERE r.id = ANY(ids) ORDER BY r.id FOR SHARE;
   ids := ARRAY(SELECT r.id FROM unnest(p_records, p_levels) a (id, level) JOIN context.records r ON r.id = a.id
-    WHERE r.id = ANY(ids) AND r.archived_at IS NULL AND context.agent_allows_record(uid, aid, r.id)
+    WHERE r.id = ANY(ids) AND context.agent_allows_record(uid, aid, r.id)
       AND context.my_record_access(r.id) >= CASE a.level WHEN 'edit' THEN 2 ELSE 1 END
       -- Without a valid token nobody knows the rights of the next one.
       AND (a.level = 'read' OR coalesce((
@@ -329,7 +330,7 @@ BEGIN
         OR agent.selected_only AND (what NOT IN ('set_assistant_access', 'end_approvals')
           OR p_action ->> 'assistant' IS DISTINCT FROM agent.agent_id)
       ELSE context.agent_level() < 3
-        OR NOT context.has_scope('sharing:write') AND what NOT IN ('mark_ordinary', 'restore', 'restore_version') END)
+        OR NOT context.has_scope('sharing:write') AND what NOT IN ('mark_ordinary', 'restore_version') END)
      OR EXISTS (SELECT FROM unnest(p_records) x (id) LEFT JOIN context.records r ON r.id = x.id
        WHERE context.my_record_access(x.id) < 1 OR context.my_level(r.kind) < 3 AND what <> 'list_reads') THEN
     RAISE EXCEPTION 'This assistant cannot ask for this change' USING ERRCODE = '42501', DETAIL = 'assistant_cannot_ask';

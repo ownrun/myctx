@@ -417,7 +417,7 @@ mod tests {
             _creds: &'a PaperlessCredentials,
             _allowed_private_hosts: &'a [String],
         ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>> {
-            Box::pin(async { Err(PluginError::NotFound("not asked".to_owned())) })
+            Box::pin(async { Err(PluginError::NotFound) })
         }
 
         fn list_documents<'a>(
@@ -428,7 +428,7 @@ mod tests {
             _limit: usize,
             _allowed_private_hosts: &'a [String],
         ) -> BoxFuture<'a, Result<PaperlessListResult, PluginError>> {
-            Box::pin(async { Err(PluginError::NotFound("not asked".to_owned())) })
+            Box::pin(async { Err(PluginError::NotFound) })
         }
 
         fn get_document<'a>(
@@ -460,7 +460,7 @@ mod tests {
             _doc_id: PaperlessDocId,
             _allowed_private_hosts: &'a [String],
         ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, PluginError>> {
-            Box::pin(async { Err(PluginError::NotFound("not asked".to_owned())) })
+            Box::pin(async { Err(PluginError::NotFound) })
         }
     }
 

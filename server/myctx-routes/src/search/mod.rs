@@ -27,13 +27,12 @@ use self::parsing::{
 };
 use self::views::{overview_view, prefix_summary, relations_view, tag_summary};
 use crate::ConsoleState;
-use crate::access::views::record_ref;
 use crate::http::{
     ApiErr, ApiResult, api_error, api_json, bad_request, no_cache_json, parse_document_id,
     parse_query,
 };
 use crate::http::{ConsoleRouter, EndpointRouter as _};
-use crate::records::views::file_view;
+use crate::records::views::{attached_to_view, file_view};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
@@ -228,7 +227,7 @@ async fn get_api_content_files(
                     .attached_to
                     .iter()
                     .cloned()
-                    .map(record_ref)
+                    .map(attached_to_view)
                     .collect(),
                 file: file_view(hit.file)?,
             })

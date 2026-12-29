@@ -119,7 +119,7 @@ pub fn from_sqlx(err: sqlx::Error) -> ServiceError {
                     {
                         ServiceError::tool(
                             ErrorCode::ExternalKeyConflict,
-                            "You already use this external_key for another active document in this space. Update that document or choose another key.",
+                            "You already use this external_key for another document, which can be archived or moved. Update that document or choose another key.",
                         )
                     } else if constraint == "circles_pkey" {
                         ServiceError::tool(

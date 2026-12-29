@@ -113,7 +113,7 @@ pub async fn archive_records(
     Ok(out)
 }
 
-pub async fn archive_records_in_tx(
+async fn archive_records_in_tx(
     tx: &mut UserTx,
     records: &RecordsToChange,
     archive: bool,
@@ -122,8 +122,8 @@ pub async fn archive_records_in_tx(
     if owned.iter().any(|record| record.archived != archive) {
         check_seen(&owned)?;
     }
-    // Archiving only takes a record away, so an assistant may do it with a sensitive one too.
-    check_assistant_all(tx, &owned, false, |record| record.archived && !archive).await?;
+    // Neither changes who can open a record, so an assistant may do it with a sensitive one too.
+    check_assistant_all(tx, &owned, false, |_| false).await?;
     let mut changes = Vec::with_capacity(owned.len());
     // One after the other, because of two restored records with the same key only one can keep it.
     for record in &owned {
@@ -141,7 +141,7 @@ pub async fn archive_records_in_tx(
     }
     let ids: Vec<_> = records.keys().copied().collect();
     let mut files_left_out = own_attached_in_tx(tx, &ids).await?;
-    files_left_out.retain(|file| file.archived != archive);
+    files_left_out.retain(|file| file.archived_at.is_some() != archive);
     Ok(ChangedRecords {
         records: changes,
         files_left_out,

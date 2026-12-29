@@ -108,11 +108,11 @@ BEGIN
   -- Dad's approvals go on after these changes.
   PERFORM pg_temp.assistant(dad, 'helper');
   PERFORM pg_temp.same('after another title and version', pg_temp.read(bank), '4|Bank account|pin 4');
-  -- While the record is archived they rest.
+  -- They go on while the record is archived.
   PERFORM pg_temp.console(mom);
   UPDATE context.records SET archived_at = now() WHERE id = bank;
   PERFORM pg_temp.assistant(dad, 'helper');
-  PERFORM pg_temp.same('archived', pg_temp.read(bank), NULL);
+  PERFORM pg_temp.same('archived', pg_temp.read(bank), '4|Bank account|pin 4');
   PERFORM pg_temp.console(mom);
   UPDATE context.records SET archived_at = NULL WHERE id = bank;
   PERFORM pg_temp.assistant(dad, 'helper');
@@ -159,7 +159,7 @@ BEGIN
   PERFORM pg_temp.console(mom);
   PERFORM pg_temp.same('for the owner', (
     SELECT string_agg(concat_ws(' ', person, 'v' || version, actor_app, agent_name), ', ' ORDER BY read_at) FROM context.record_reads(bank)),
-    'r_dad v3 helper helper, r_dad v2 helper helper, r_mom v4 helper helper, r_dad v4 helper helper, r_dad v4 helper helper, r_dad v4 console');
+    'r_dad v3 helper helper, r_dad v2 helper helper, r_mom v4 helper helper, r_dad v4 helper helper, r_dad v4 helper helper, r_dad v4 helper helper, r_dad v4 console');
   PERFORM pg_temp.same('of a file', (
     SELECT string_agg(concat_ws(' ', person, 'v' || version, entries), ', ' ORDER BY person, version)
     FROM (SELECT person, version, count(*) AS entries FROM context.record_reads(scan) GROUP BY 1, 2) x),

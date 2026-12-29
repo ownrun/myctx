@@ -1,4 +1,3 @@
-use myctx_access::sharing::RecordName;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_records::files::{FileRow, load_file, open_approved_file};
 use myctx_types::{AuthScope, RecordKind, RecordOrVersionUuid};
@@ -24,7 +23,11 @@ fn not_found() -> ServiceError {
 pub(crate) fn attached_to(file: &mut FileRow) -> Vec<AttachedDocument> {
     std::mem::take(&mut file.attached_to)
         .into_iter()
-        .map(|RecordName { id, title, .. }| AttachedDocument { id, title })
+        .map(|document| AttachedDocument {
+            id: document.id,
+            title: document.title,
+            archived_at: document.archived_at,
+        })
         .collect()
 }
 

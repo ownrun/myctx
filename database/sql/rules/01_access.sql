@@ -402,19 +402,14 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
   )::SMALLINT;
 $$;
 
--- The same for the caller, with the limits of the assistant. Nobody reaches a record in the trash this
--- way. Someone who got access to a file after it was archived does not see it, but its owners do, because
--- otherwise nobody could restore it.
+-- The same for the caller, with the limits of the assistant. Nobody reaches a record in the trash this way.
 CREATE FUNCTION context._record_access_for_user(p_record_id uuid, p_user_id uuid) RETURNS smallint
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT coalesce((
-    SELECT a.level
+    SELECT context._account_record_access(r.id, p_user_id)
     FROM context.records r
-    CROSS JOIN LATERAL (SELECT context._account_record_access(r.id, p_user_id) AS level) a
     WHERE r.id = p_record_id AND r.deleted_at IS NULL
       AND context.agent_allows_record(p_user_id, nullif(current_setting('myctx.agent_id',true),''), r.id)
-      AND (r.kind = 'document' OR r.archived_at IS NULL OR a.level = 3
-        OR r.archived_at >= context._record_added_at_for_user(r.id, p_user_id))
   ), 0)::smallint
 $$;
 
@@ -490,8 +485,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     WHERE r.id = p_record_id AND context.my_level(r.kind) >= 3 AND NOT (r.sensitive AND context.is_assistant()))
 $$;
 
--- Whether the caller may archive a record, also a sensitive one. That only takes it away, and a person can restore it
--- in the console.
+-- Whether the caller may archive a record or restore it, also a sensitive one. That changes only the lists, not who can
+-- open it.
 CREATE FUNCTION context.may_archive(p_record_id uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.my_record_access(p_record_id) = 3 AND EXISTS (
@@ -518,7 +513,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     AND g.level IS NOT NULL AND (g.ends_at IS NULL OR g.ends_at > clock_timestamp())
     AND (a.client_id <> 'external-as' OR g.ends_at IS NOT NULL
       AND g.binding = nullif(current_setting('myctx.secret_client',true),'')::jsonb ->> 'binding')
-    AND r.archived_at IS NULL AND context.my_record_access(r.id) >= 1
+    AND context.my_record_access(r.id) >= 1
     AND context.has_scope(CASE r.kind WHEN 'file' THEN 'vault:read' ELSE 'context:read' END)
   ORDER BY g.level = 'edit' DESC LIMIT 1
 $$;
@@ -559,10 +554,10 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     FROM request r LEFT JOIN context.agents g ON g.user_id=r.uid AND g.agent_id=r.aid
     WHERE r.uid IS NOT NULL AND (r.aid IS NULL OR g.agent_id IS NOT NULL) AND greatest(r.documents,r.files)>=1
   ), grants AS NOT MATERIALIZED (
-    SELECT m.record_id,context.role_rank(m.role) AS level,m.added_at
+    SELECT m.record_id,context.role_rank(m.role) AS level
     FROM caller u JOIN context.record_members m ON m.user_id=u.uid
     UNION ALL
-    SELECT l.record_id,least(context.role_rank(m.role),context.role_rank(l.access)),greatest(l.added_at,m.joined_at)
+    SELECT l.record_id,least(context.role_rank(m.role),context.role_rank(l.access))
     FROM caller u JOIN context.circle_members m ON m.user_id=u.uid
     JOIN context.circles c ON c.name=m.circle AND c.archived_at IS NULL
     JOIN context.record_circles l ON l.circle=c.name
@@ -585,15 +580,15 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     -- Drive both indexed grant lookups from the distinct selected IDs.
     -- A selection only restricts access. All current grants still compete
     -- for the strongest level, including grants from other active circles.
-    SELECT s.record_id,max(p.level) AS level,min(p.added_at) AS added_at
+    SELECT s.record_id,max(p.level) AS level
     FROM (SELECT DISTINCT record_id FROM sample) s
     CROSS JOIN LATERAL (
-      SELECT g.level,g.added_at FROM grants g WHERE g.record_id=s.record_id OFFSET 0
+      SELECT g.level FROM grants g WHERE g.record_id=s.record_id OFFSET 0
     ) p
     WHERE (SELECT narrow FROM strategy)
     GROUP BY s.record_id
     UNION ALL
-    SELECT p.record_id,max(p.level),min(p.added_at) FROM grants p CROSS JOIN caller u
+    SELECT p.record_id,max(p.level) FROM grants p CROSS JOIN caller u
     WHERE NOT (SELECT narrow FROM strategy)
       AND (NOT u.limited OR p.record_id IN (SELECT record_id FROM selected))
     GROUP BY p.record_id
@@ -602,17 +597,16 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     CASE r.kind WHEN 'document' THEN u.documents ELSE u.files END>=2 AND NOT (r.sensitive AND u.assistant)
   FROM best b JOIN context.records r ON r.id=b.record_id CROSS JOIN caller u
   WHERE b.level>=1 AND r.deleted_at IS NULL AND CASE r.kind WHEN 'document' THEN u.documents ELSE u.files END>=1
-    AND (r.kind='document' OR r.archived_at IS NULL OR b.level=3 OR r.archived_at>=b.added_at)
 $$;
 GRANT EXECUTE ON FUNCTION context.my_records() TO myctx_user;
 
--- The versions that have pages and chunks and that the caller may read, for lists and search.
+-- The versions that can have pages and that the caller may read, for lists and search.
 CREATE FUNCTION context.my_current_versions() RETURNS SETOF uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT v.id
-  FROM context.my_records() m JOIN context.records r ON r.id = m.record_id
+  FROM context.my_records() m
   JOIN context.record_versions v ON v.record_id = m.record_id AND v.replaced_at IS NULL
-  WHERE m.can_read AND r.archived_at IS NULL
+  WHERE m.can_read
 $$;
 GRANT EXECUTE ON FUNCTION context.my_current_versions() TO myctx_user;
 

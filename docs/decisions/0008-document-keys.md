@@ -1,6 +1,7 @@
 # Give each person their own document keys
 
-**Accepted**
+**Accepted.** [Decision 0020](0020-console-and-assistant-actions.md#archived-and-deleted) changed what happens to the key of a document that is archived or
+moved. Sections 2 and 4 say how it is now.
 
 ## 1. Context
 
@@ -23,13 +24,18 @@ A key belongs to the person who set it. It is stored with that person, the
 document and the space the document was in.
 
 - **Save.** Look up only the caller's own key. Update that document if it
-  is active, still in that space and the caller can edit it. Otherwise
+  is in use, still in that space and the caller can edit it. If it is
+  archived or has left the space, refuse the save and name the document, as
+  long as the caller can find it and it is not in the trash. Otherwise
   create a document and point the key at it.
 - **Set.** Anyone who can edit a document can give it a key of their own.
   Nobody can see, set or change another person's key.
-- **Move.** A key ends when its document leaves the space, because the
-  document may come back shared with others. It also ends when a newer
-  document takes it over. Set it again by document ID if you still want it.
+- **Move.** No save uses the key any more when its document has left the
+  space, also not when it comes back, because it may then be shared with
+  others. Set it again by document ID if you still want it.
+- **Delete.** A key is free when its document is in the trash, or when the
+  person can no longer find it. If another document has the key by the time
+  of a restore, the restored one comes back without it.
 - **Imports.** Email and Paperless keys stay on the document. They say
   where it came from, and only the owner of the source can set them.
 

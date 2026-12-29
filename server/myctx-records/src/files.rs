@@ -17,6 +17,7 @@ use myctx_types::{
     AclRole, FileStorageKind, RecordOrVersionUuid, RecordPrefix, RecordUuid, Sha256Hex, SpaceName,
     VersionUuid,
 };
+use serde::Deserialize;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 use sqlx::types::Json;
@@ -24,6 +25,15 @@ use sqlx::types::Json;
 use crate::Records;
 use crate::approved::open_approved_in_tx;
 use crate::documents::archive::check_edit;
+
+/// A document that a file is on.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AttachedTo {
+    pub id: RecordUuid,
+    pub title: String,
+    pub archived_at: Option<Timestamp>,
+    pub my_access: AclRole,
+}
 
 /// A file as it was in one of its versions. One from the time when a version did not keep tags and dates has those of now.
 #[derive(Debug, Clone)]
@@ -41,7 +51,7 @@ pub struct FileRow {
     pub updated_at: Timestamp,
     pub archived_at: Option<Timestamp>,
     /// The documents it is attached to, as far as the caller can see them.
-    pub attached_to: Vec<RecordName>,
+    pub attached_to: Vec<AttachedTo>,
     /// Missing if the caller can only find the file.
     pub contents: Option<FileContents>,
 }
@@ -101,9 +111,10 @@ macro_rules! file_columns {
          CASE WHEN v.tags IS NULL THEN r.starts_on ELSE v.starts_on END AS starts_on,
          CASE WHEN v.tags IS NULL THEN r.ends_on ELSE v.ends_on END AS ends_on, r.sensitive, r.revision, r.updated_at, r.archived_at,
          context.my_record_access(r.id) AS my_access,
-         ARRAY(SELECT jsonb_build_object('id', d.id, 'title', d.title, 'sensitive', d.sensitive)
+         ARRAY(SELECT jsonb_build_object('id', d.id, 'title', d.title, 'archived_at', d.archived_at,
+                 'my_access', (ARRAY['read', 'write', 'owner'])[context.my_record_access(d.id)])
                FROM context.record_links l JOIN context.records d ON d.id = l.from_id
-               WHERE l.to_id = r.id AND l.relation = 'attachment' AND d.archived_at IS NULL
+               WHERE l.to_id = r.id AND l.relation = 'attachment'
                ORDER BY lower(d.title), d.id) AS attached_to,
          v.id AS version_id, v.version, v.replaced_at IS NULL AS is_current,
          v.body AS description,
@@ -130,7 +141,7 @@ pub fn map_file(row: &PgRow) -> Result<FileRow, ServiceError> {
         updated_at: row.timestamp("updated_at"),
         archived_at: row.opt_timestamp("archived_at"),
         attached_to: row
-            .get::<Vec<Json<RecordName>>, _>("attached_to")
+            .get::<Vec<Json<AttachedTo>>, _>("attached_to")
             .into_iter()
             .map(|Json(document)| document)
             .collect(),
@@ -268,8 +279,8 @@ async fn may_read(tx: &mut UserTx, id: RecordUuid) -> Result<bool, ServiceError>
         .map_err(from_sqlx)
 }
 
-/// Load the files attached to a document, those attached last first, and whether there are more. Archived ones only if
-/// the document is archived too, because then they went with it.
+/// Load the files attached to a document, those attached last first and archived ones at the end, and whether there are
+/// more.
 pub async fn load_document_files(
     tx: &mut UserTx,
     document_id: RecordUuid,
@@ -280,9 +291,8 @@ pub async fn load_document_files(
         file_columns!(),
         " FROM context.record_links a JOIN context.records r ON r.id = a.to_id
           LEFT JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
-          WHERE a.from_id = $1 AND a.relation = 'attachment' AND (r.archived_at IS NULL
-            OR EXISTS (SELECT FROM context.records d WHERE d.id = $1 AND d.archived_at IS NOT NULL))
-          ORDER BY a.created_at DESC, a.to_id DESC LIMIT $2"
+          WHERE a.from_id = $1 AND a.relation = 'attachment'
+          ORDER BY r.archived_at IS NOT NULL, a.created_at DESC, a.to_id DESC LIMIT $2"
     ))
     .bind(document_id.as_uuid())
     .bind(MAX_DETAIL_FILES as i64 + 1)
@@ -302,7 +312,7 @@ pub async fn load_document_files(
 pub struct AttachedRecord {
     pub record: RecordName,
     pub revision: i32,
-    pub archived: bool,
+    pub archived_at: Option<Timestamp>,
     /// The titles of the other documents it is attached to, as far as the caller can see them.
     pub also_on: Vec<String>,
     /// The other people and the circles that it is shared with.
@@ -324,7 +334,7 @@ pub(crate) async fn own_attached_in_tx(
     documents: &[RecordUuid],
 ) -> Result<Vec<AttachedRecord>, ServiceError> {
     sqlx::query(
-        "SELECT r.id, r.title, r.sensitive, r.revision, r.archived_at IS NOT NULL AS archived,
+        "SELECT r.id, r.title, r.sensitive, r.revision, r.archived_at,
                 ARRAY(SELECT d.title::text FROM context.record_links o JOIN context.records d ON d.id = o.from_id
                       WHERE o.to_id = r.id AND o.relation = 'attachment' AND d.id <> ALL($1)
                       ORDER BY lower(d.title), d.id) AS also_on,
@@ -352,7 +362,7 @@ pub(crate) async fn own_attached_in_tx(
                 sensitive: row.get("sensitive"),
             },
             revision: row.get("revision"),
-            archived: row.get("archived"),
+            archived_at: row.opt_timestamp("archived_at"),
             also_on: row.get("also_on"),
             shared_with: row.get("shared_with"),
         })

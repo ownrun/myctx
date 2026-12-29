@@ -17,7 +17,7 @@ pub fn explain(err: &PluginError) -> &'static str {
         PluginError::Invalid(_)
         | PluginError::Validation(_)
         | PluginError::Refused(_)
-        | PluginError::NotFound(_)
+        | PluginError::NotFound
         | PluginError::Changed(_)
         | PluginError::WrongFile(_)
         | PluginError::Other(_) => "Temporarily unable to read this Paperless-ngx server.",

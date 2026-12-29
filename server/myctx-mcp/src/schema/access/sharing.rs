@@ -164,6 +164,8 @@ pub struct AttachedFile {
     pub revision: i32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sensitive: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<Timestamp>,
     /// It is not theirs. A sensitive one can be shared if the person allows it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cannot_share: bool,
@@ -179,6 +181,7 @@ impl From<AttachedRecord> for AttachedFile {
             filename: file.record.title,
             revision: file.revision,
             sensitive: file.record.sensitive,
+            archived_at: file.archived_at,
             cannot_share: false,
             cannot_stop: false,
         }
@@ -192,6 +195,7 @@ impl From<FileToShare> for AttachedFile {
             filename: found.file.title,
             revision: found.revision,
             sensitive: found.file.sensitive,
+            archived_at: found.archived_at,
             cannot_share: !found.can_share && !(found.file.sensitive && found.owned),
             cannot_stop: found.shared && !found.can_stop,
         }

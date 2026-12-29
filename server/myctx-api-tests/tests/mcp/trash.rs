@@ -2,7 +2,7 @@
 use anyhow::Result;
 use http::{Method, StatusCode};
 use myctx_test_support::fixtures::{NewFile, TestServer, WebClient, json_arr, json_str, shown};
-use myctx_types::{RecordKind, RecordUuid};
+use myctx_types::{ApprovalTime, RecordKind, RecordUuid};
 use serde_json::{Value, json};
 
 pub async fn add(env: &TestServer, kind: RecordKind, title: &str) -> Result<RecordUuid> {
@@ -279,5 +279,152 @@ pub async fn delete_now_with_another_owner(env: &TestServer) -> Result<()> {
     )
     .await?;
     alice.get_json(&path).await?;
+    Ok(())
+}
+
+/// Whatever an assistant tries with the ID of a deleted record, it gets the answer for one that never existed.
+pub async fn an_assistant_cannot_tell(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let jwt = env.alice_jwt()?;
+    let other = add(env, RecordKind::Document, "House").await?;
+    // Each tool with the fields of one call. ID stands for the record.
+    let calls = [
+        ("get_record", json!({ "id": "ID" })),
+        ("get_file", json!({ "id": "ID" })),
+        ("search_files", json!({ "document_id": "ID" })),
+        (
+            "save_record",
+            json!({ "id": "ID", "expected_revision": 1, "title": "New", "reason": "test" }),
+        ),
+        (
+            "upload_file",
+            json!({ "document_id": "ID", "filename": "a.txt", "content_text": "a", "reason": "test" }),
+        ),
+        (
+            "upload_file",
+            json!({ "replace_file_id": "ID", "expected_revision": 1, "filename": "a.txt", "content_text": "a", "reason": "test" }),
+        ),
+        (
+            "create_upload_link",
+            json!({ "document_id": "ID", "reason": "test" }),
+        ),
+        (
+            "create_upload_link",
+            json!({ "replace_file_id": "ID", "expected_revision": 1, "reason": "test" }),
+        ),
+        (
+            "create_approval_link",
+            json!({ "read_ids": ["ID"], "reason": "test" }),
+        ),
+        (
+            "create_approval_link",
+            json!({ "edit_ids": ["ID"], "reason": "test" }),
+        ),
+        (
+            "manage_record",
+            json!({ "action": "archive", "ids": ["ID"], "reason": "test" }),
+        ),
+        (
+            "manage_record",
+            json!({ "action": "restore", "ids": ["ID"], "reason": "test" }),
+        ),
+        (
+            "manage_record",
+            json!({ "action": "mark_sensitive", "ids": ["ID"], "reason": "test" }),
+        ),
+        (
+            "manage_record",
+            json!({ "action": "mark_ordinary", "ids": ["ID"], "reason": "test" }),
+        ),
+        (
+            "manage_record",
+            json!({ "action": "move_space", "ids": ["ID"], "target_space": "family", "reason": "test" }),
+        ),
+        (
+            "manage_record",
+            json!({ "action": "restore_version", "id": "ID", "expected_revision": 1, "version": 1, "reason": "test" }),
+        ),
+        (
+            "manage_record_links",
+            json!({ "action": "link", "from_id": other, "to_id": "ID", "relation": "related", "reason": "test" }),
+        ),
+        (
+            "manage_record_links",
+            json!({ "action": "unlink", "from_id": "ID", "to_id": other, "relation": "related", "reason": "test" }),
+        ),
+        (
+            "manage_record_access",
+            json!({ "action": "add_member", "id": "ID", "member": env.bob_role, "role": "read", "reason": "test" }),
+        ),
+        (
+            "manage_record_access",
+            json!({ "action": "remove_member", "id": "ID", "member": env.bob_role, "reason": "test" }),
+        ),
+        (
+            "manage_record_access",
+            json!({ "action": "link_circle", "id": "ID", "circle": "family", "reason": "test" }),
+        ),
+        (
+            "manage_record_access",
+            json!({ "action": "unlink_circle", "id": "ID", "circle": "family", "reason": "test" }),
+        ),
+        (
+            "manage_record_access",
+            json!({ "action": "leave", "id": "ID", "reason": "test" }),
+        ),
+        (
+            "manage_assistant",
+            json!({ "action": "list_reads", "record_id": "ID", "reason": "test" }),
+        ),
+        (
+            "manage_assistant",
+            json!({ "action": "end_approvals", "record_id": "ID", "reason": "test" }),
+        ),
+    ];
+    let answer = async |tool: &str, args: &Value, id: RecordUuid| -> Result<(bool, String)> {
+        let id = id.to_string();
+        let args = serde_json::from_str(&args.to_string().replace("ID", &id))?;
+        let (refused, answer, _) = env.call_tool(&jwt, tool, args).await?;
+        Ok((refused, answer.to_string().replace(&id, "ID")))
+    };
+    for (kind, sensitive) in [
+        (RecordKind::Document, false),
+        (RecordKind::Document, true),
+        (RecordKind::File, false),
+        (RecordKind::File, true),
+    ] {
+        let id = add(env, kind, "Boiler").await?;
+        if sensitive {
+            alice.set_sensitive(&id.to_string(), true).await?;
+            // Its approval ends with the deletion.
+            let ask = json!({ "edit_ids": [id], "reason": "test" });
+            let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
+            alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+        }
+        let path = format!("/api/content/records/{id}");
+        let revision = alice.get_json(&path).await?["revision"].clone();
+        let seen = shown([(id, revision)], json!({}));
+        alice
+            .post_json("/api/content/records/delete", seen, StatusCode::OK)
+            .await?;
+        let never = RecordUuid::now_v7();
+        for (tool, args) in &calls {
+            assert_eq!(
+                answer(tool, args, id).await?,
+                answer(tool, args, never).await?,
+                "{kind:?}, sensitive: {sensitive}, {tool} {args}"
+            );
+        }
+        // The links differ, and only 5 can be open.
+        if matches!((kind, sensitive), (RecordKind::Document, true)) {
+            for id in [id, never] {
+                let limits = json!({ "action": "set_access", "selected_only": true, "record_ids": [id], "reason": "test" });
+                env.tool_err(&jwt, "manage_assistant", limits, "PERSON_REQUIRED")
+                    .await?;
+            }
+        }
+        let start = env.tool_ok(&jwt, "orient", json!({})).await?;
+        assert!(!start.to_string().contains(&id.to_string()), "{start}");
+    }
     Ok(())
 }

@@ -401,6 +401,7 @@ mod tests {
             preview_kind: Some(PreviewKind::Pdf),
             created_at: myctx_console_api::Timestamp::from_second(1_797_724_800)
                 .unwrap_or_default(),
+            archived_at: None,
         }))
     }
 

@@ -1542,6 +1542,45 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
     )
     .await?;
 
+    // The key also stays taken for Bob while the document is archived, and after it left the circle, because he can
+    // still find it.
+    let manage = |action: &str, target: Option<&str>| {
+        let call = json!({
+            "ids": [dossier_id], "action": action, "target_space": target, "reason": "test"
+        });
+        env.tool_ok(alice_jwt, "manage_record", call)
+    };
+    manage("archive", None).await?;
+    let refused = env
+        .tool_err(
+            bob_jwt,
+            "save_record",
+            save.clone(),
+            "EXTERNAL_KEY_CONFLICT",
+        )
+        .await?;
+    let details = &refused["error"]["details"];
+    assert_eq!(details["document_id"], dossier_id);
+    assert_eq!(details["archived"], true);
+    manage("restore", None).await?;
+    let share = json!({
+        "id": dossier_id, "action": "add_member", "member": env.bob_role, "role": "read", "reason": "test"
+    });
+    env.tool_ok(alice_jwt, "manage_record_access", share)
+        .await?;
+    manage("move_space", Some(&env.alice_role)).await?;
+    let refused = env
+        .tool_err(
+            bob_jwt,
+            "save_record",
+            save.clone(),
+            "EXTERNAL_KEY_CONFLICT",
+        )
+        .await?;
+    let details = &refused["error"]["details"];
+    assert_eq!(details["document_id"], dossier_id);
+    assert_eq!(details["space"], env.alice_role);
+
     // Two first saves under one key end up in one document.
     save["external_key"] = json!("bob-first-save");
     save["space"] = json!(env.bob_role);
@@ -1808,17 +1847,15 @@ pub async fn document_links(env: &TestServer, alice_jwt: &str, bob_jwt: &str) ->
     assert!(ex_out.iter().any(|l| l["id"] == dossier_id
         && l["relation"] == "evidence_for"
         && l["note"] == "Exhibit A (certified copy)"
-        && l["archived"] == false));
+        && l.get("archived_at").is_none()));
     assert!(
         ex_out
             .iter()
             .any(|l| l["id"] == dossier_id && l["relation"] == "part_of")
     );
-    assert!(
-        ex_out.iter().any(|l| l["id"] == old_doc_id
-            && l["relation"] == "supersedes"
-            && l["archived"] == true)
-    );
+    assert!(ex_out.iter().any(|l| l["id"] == old_doc_id
+        && l["relation"] == "supersedes"
+        && l["archived_at"].is_string()));
     assert_eq!(ex_in.len(), 1);
     assert_eq!(ex_in[0]["id"], dossier_id);
     assert_eq!(ex_in[0]["relation"], "related_to");

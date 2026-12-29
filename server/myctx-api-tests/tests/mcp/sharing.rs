@@ -101,6 +101,31 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
             }
             env.tool_ok(&alice_jwt, tool, args).await?;
         }
+        // While it is archived, shares that are there can change. It does not move and gets no new ones.
+        for (action, who, level) in [
+            ("set_member_role", "member", "role"),
+            ("set_circle_access", "circle", "access"),
+        ] {
+            let mut args = json!({ "id": id, "action": action, "reason": "test" });
+            args[who] = json!(if who == "member" {
+                &*env.kid_role
+            } else {
+                "family"
+            });
+            for to in ["write", "read"] {
+                args[level] = json!(to);
+                env.tool_ok(&alice_jwt, "manage_record_access", args.clone())
+                    .await?;
+            }
+        }
+        let away = json!({
+            "ids": [id], "action": "move_space", "target_space": env.alice_space, "reason": "test"
+        });
+        env.tool_err(&alice_jwt, "manage_record", away, "DOCUMENT_ARCHIVED")
+            .await?;
+        for sensitive in [true, false] {
+            alice.set_sensitive(&id.to_string(), sensitive).await?;
+        }
         let args = json!({
             "ids": [id], "action": "restore", "reason": "test"
         });
@@ -137,7 +162,8 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
         calls[0].1["action"] = json!("remove_member");
         calls[0].1.as_object_mut().map(|args| args.remove("role"));
         calls[1].1["action"] = json!("set_circle_access");
-        calls[1].1["access"] = json!("read");
+        // It has `read` already.
+        calls[1].1["access"] = json!("write");
         calls[2].1["target_space"] = json!(env.alice_space);
         let archive = calls.pop();
         for (tool, args) in calls {
@@ -153,14 +179,11 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
         let shown = record(&alice, id).await?;
         assert_eq!(shown["space"], json!(env.alice_space), "{shown}");
 
-        // Archiving takes access away, so the assistant may do it. Bringing it back needs the person.
+        // Neither archiving nor restoring changes who can open it, so the assistant may do both.
         let (tool, mut args) = archive.context("archive")?;
         env.tool_ok(&alice_jwt, tool, args.clone()).await?;
         args["action"] = json!("restore");
-        let refused = env
-            .tool_err(&alice_jwt, tool, args, "PERSON_REQUIRED")
-            .await?;
-        alice.answer_change(&refused, true).await?;
+        env.tool_ok(&alice_jwt, tool, args).await?;
         assert!(record(&alice, id).await?["archived_at"].is_null());
 
         let args = json!({
@@ -174,6 +197,27 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
         // The answer is used up, so making it ordinary once more needs a new one.
         alice.set_sensitive(&id.to_string(), true).await?;
         env.tool_err(&alice_jwt, tool, args, "PERSON_REQUIRED")
+            .await?;
+
+        // Ending a share works without a restore too. Then nobody can share it with him again before one.
+        let args = json!({ "ids": [id], "action": "archive", "reason": "test" });
+        env.tool_ok(&alice_jwt, tool, args).await?;
+        let members = format!("{}/members", path(id));
+        let member = format!("{members}/{}", env.bob_role);
+        let opened = format!("{}?include_archived=true", path(id));
+        bob.get_status(&opened, StatusCode::OK).await?;
+        alice.delete_json(&member, None, StatusCode::OK).await?;
+        bob.get_status(&opened, StatusCode::NOT_FOUND).await?;
+        let again =
+            json!({ "member": env.bob_role, "role": "read", "confirm_share_sensitive": true });
+        alice
+            .expect_err(
+                Method::POST,
+                &members,
+                Some(again),
+                StatusCode::CONFLICT,
+                "document_archived",
+            )
             .await?;
     }
     Ok(())
@@ -842,6 +886,20 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     assert_eq!(shared_with(&bob).await?, 4);
     assert_eq!(shared_with(&alice).await?, 0);
     assert_eq!(shared_with(&kid).await?, 0);
+    // An archived one leaves the everyday list, but not the answer to what somebody can open.
+    let revision = record(&alice, policy).await?["revision"].clone();
+    let archived =
+        json!({ "ids": [policy], "expected_revisions": { policy.to_string(): revision } });
+    alice
+        .post_status("/api/content/records/archive", archived, StatusCode::OK)
+        .await?;
+    assert_eq!(shared_with(&bob).await?, 3);
+    for (web, with) in [(&alice, &list), (&bob, &of_alice)] {
+        let seen = web.get_json(with).await?;
+        let seen = json_arr(&seen, "records")?;
+        let found = seen.iter().find(|row| row["id"] == json!(policy));
+        assert!(found.context("policy")?["archived_at"].is_string());
+    }
 
     // An assistant that stops sharing the document learns which files stay visible. It can ask for the sensitive one too.
     let jwt = env.alice_jwt()?;
@@ -861,6 +919,12 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
         files
             .iter()
             .any(|file| file["id"] == json!(codes) && file["sensitive"] == true),
+        "{stopped}"
+    );
+    assert!(
+        files
+            .iter()
+            .all(|file| (file["id"] == json!(policy)) == file["archived_at"].is_string()),
         "{stopped}"
     );
     access["action"] = json!("add_member");
@@ -892,9 +956,13 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     alice
         .delete_json(ACCESS, Some(stop), StatusCode::OK)
         .await?;
+    // One of them is archived, and without this it would not be found anyway.
     for id in everything {
-        bob.get_status(&path(id), StatusCode::NOT_FOUND).await?;
+        let path = format!("{}?include_archived=true", path(id));
+        bob.get_status(&path, StatusCode::NOT_FOUND).await?;
     }
+    let restore = json!({ "action": "restore", "ids": [policy], "reason": "test" });
+    env.tool_ok(&jwt, "manage_record", restore).await?;
     alice
         .post_json(
             ACCESS,
@@ -1098,7 +1166,7 @@ pub async fn changing_several(env: &TestServer) -> Result<()> {
         .collect();
     assert_eq!(changed, [json!(photo)]);
 
-    // An archived document still shows its archived files. If they stay behind, the assistant hears it.
+    // The files of a document stay on it, archived or not. If they stay behind, the assistant hears it.
     assert_eq!(json_arr(&get(document).await?, "files")?.len(), 2);
     let jwt = env.alice_jwt()?;
     let open = json!({ "id": document });
@@ -1109,7 +1177,14 @@ pub async fn changing_several(env: &TestServer) -> Result<()> {
         .tool_ok(&jwt, "manage_record", restore(&[document]))
         .await?;
     assert_eq!(restored["files_archived"]["count"], 2, "{restored}");
-    assert_eq!(get(document).await?["files"], json!([]));
+    assert!(
+        restored["files_archived"]["files"][0]["archived_at"].is_string(),
+        "{restored}"
+    );
+    let left = get(document).await?;
+    let left = json_arr(&left, "files")?;
+    assert_eq!(left.len(), 2);
+    assert!(left.iter().all(|file| file["archived_at"].is_string()));
     let files = shown(now(&[title, photo, loose]).await?, json!({}));
     alice
         .post_json(&format!("{RECORDS}/restore"), files, StatusCode::OK)
@@ -1240,13 +1315,27 @@ pub async fn attaching(env: &TestServer) -> Result<()> {
     let seen = shown([(document, revision.clone())], json!({}));
     let archive = "/api/content/records/archive";
     alice.post_json(archive, seen, StatusCode::OK).await?;
-    env.tool_err(
-        &alice_jwt,
-        LINKS,
-        call("unlink", hidden),
-        "DOCUMENT_ARCHIVED",
-    )
-    .await?;
+    env.tool_err(&alice_jwt, LINKS, call("unlink", old), "DOCUMENT_ARCHIVED")
+        .await?;
+    // Nor for an ordinary one. Other records can still link to it, and end that.
+    alice.set_sensitive(&document.to_string(), false).await?;
+    for (action, from, to, allowed) in [
+        ("link", document, bill, false),
+        ("link", bill, document, true),
+        ("unlink", bill, document, true),
+    ] {
+        let args = json!({
+            "action": action, "from_id": from, "to_id": to, "relation": "related", "reason": "test"
+        });
+        if allowed {
+            env.tool_ok(&alice_jwt, LINKS, args).await?;
+        } else {
+            env.tool_err(&alice_jwt, LINKS, args, "DOCUMENT_ARCHIVED")
+                .await?;
+        }
+    }
+    env.tool_err(&alice_jwt, LINKS, call("unlink", old), "DOCUMENT_ARCHIVED")
+        .await?;
     Ok(())
 }
 
@@ -1942,17 +2031,15 @@ pub async fn who_gets_a_result(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
-/// Alice restores something while she shares it in another tab. The page did not show the new person.
-pub async fn sharing_during_a_restore(env: &TestServer) -> Result<()> {
+/// Alice makes something ordinary while she shares it in another tab. The page did not show the new person.
+pub async fn sharing_during_an_answer(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let id = add(env, RecordKind::Document, "Alarm").await?;
     alice.set_sensitive(&id.to_string(), true).await?;
-    let archive = json!({ "ids": [id], "action": "archive", "reason": "test" });
-    env.tool_ok(&jwt, "manage_record", archive).await?;
-    let archived = record(&alice, id).await?;
-    let restore = json!({ "ids": [id], "action": "restore", "reason": "test" });
+    let before = record(&alice, id).await?;
+    let ordinary = json!({ "ids": [id], "action": "mark_ordinary", "reason": "test" });
     let refused = env
-        .tool_err(&jwt, "manage_record", restore, "PERSON_REQUIRED")
+        .tool_err(&jwt, "manage_record", ordinary, "PERSON_REQUIRED")
         .await?;
     let page = question(&refused)?;
     let seen = json!({ "seen": alice.get_json(&page).await?["change"]["seen"] });
@@ -1975,8 +2062,8 @@ pub async fn sharing_during_a_restore(env: &TestServer) -> Result<()> {
     })
     .await??;
     let now = record(&alice, id).await?;
-    assert!(now["archived_at"].is_string(), "{now}");
-    assert_eq!(now["revision"], archived["revision"]);
+    assert_eq!(now["sensitive"], true, "{now}");
+    assert_eq!(now["revision"], before["revision"]);
     Ok(())
 }
 

@@ -9,7 +9,7 @@ pub fn service_error(err: PluginError) -> ServiceError {
         }
         PluginError::Validation(err) => ServiceError::Validation(err),
         PluginError::Unavailable(failure) => ServiceError::BadGateway(failure.to_string()),
-        PluginError::NotFound(message) => ServiceError::NotFound(message),
+        PluginError::NotFound => ServiceError::NotFound(err.to_string()),
         PluginError::Changed(message) => ServiceError::Conflict(message),
         PluginError::TooLarge(message) => ServiceError::PayloadTooLarge(message),
         PluginError::WrongFile(message) => ServiceError::UnprocessableEntity(message),
@@ -38,8 +38,8 @@ mod tests {
                 ServiceError::BadRequest(text()),
             ),
             (
-                PluginError::NotFound(text()),
-                ServiceError::NotFound(text()),
+                PluginError::NotFound,
+                ServiceError::NotFound(PluginError::NotFound.to_string()),
             ),
             (
                 PluginError::unavailable(Reason::Other, text()),

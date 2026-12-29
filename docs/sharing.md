@@ -173,7 +173,7 @@ Ask your assistant to use the record. It returns a link with a question, such as
 
 Untick a record to deny it. After a denial the assistant cannot ask about that record again for one day, also not to share or change it, unless you choose **Let it ask again** on its page. That ends everything you did not allow it. Then tell the assistant to go on. An approval covers the whole record, also after it changes. It never lets the assistant share, move or delete it.
 
-An approval ends when its time is over, when you end it, when you lose access to the record or limit the assistant to others, and when the record is deleted. While a record is archived, the approval rests. The [permissions reference](permissions.md#approvals) has every rule.
+An approval ends when its time is over, when you end it, when you lose access to the record or limit the assistant to others, and when the record is deleted. It goes on while a record is archived. The [permissions reference](permissions.md#approvals) has every rule.
 
 An assistant also asks this way for ordinary records if its [level](#agent-access) is too low.
 
@@ -191,7 +191,7 @@ The console asks before you share a sensitive record, move it to a circle, invit
 
 You can also tell your assistant to do it. It cannot do any of these alone, and gives you a link instead. The page says what would change, such as **Share "Passport" with Dad (dad)**, and who can then read or change the record. If an assistant changed the record in the last days, you see an earlier title too, and what you cannot take back has a box of its own. **Allow** makes exactly this change. **Deny** stops the assistant from asking about that record again for one day, also from asking to open it. Tell the assistant when you have answered, and it looks up the result.
 
-It asks in the same way before it raises a role in such a circle, makes a record ordinary, restores a sensitive one from the archive or goes back to an earlier version of it. It also asks before it removes somebody from any circle or leaves one for you, and the page lists the documents and files that leave the circle too. It can archive a sensitive record of yours without asking, because that shows it to nobody. It can never delete anything, and cannot ask for that.
+It asks in the same way before it raises a role in such a circle, makes a record ordinary or goes back to an earlier version of a sensitive one. It also asks before it removes somebody from any circle or leaves one for you, and the page lists the documents and files that leave the circle too. It can archive a sensitive record of yours and restore it from the archive without asking, because that shows it to nobody new. It can never delete anything, and cannot ask for that.
 
 Your assistant can also ask to change what an assistant may do, to end approvals, or to see your assistants, who opened a sensitive record or your latest sign-ins. For example: "Let Pi only read." You allow each of these on the same page. If it names a circle or record that does not exist, only you see that there, and the assistant does not.
 
@@ -204,7 +204,7 @@ Links such as `supersedes`, `part_of`, `evidence_for` and `attachment` never wid
 
 - **Seeing** a link needs `read` on both records. Its note is as visible as the link, also if a record is sensitive.
 - **Changing** a link needs `write` on the document it starts from and `read` on the other record.
-- Changing a link does not create a new version. It is recorded in the audit log, but no screen shows it. Archiving keeps links.
+- Changing a link does not create a new version. It is recorded in the audit log, but no screen shows it. Archiving keeps links. The links that start from an archived record change only after a restore.
 
 <a name="8-what-new-members-can-see"></a>
 <a name="what-new-members-can-see"></a>
@@ -217,7 +217,6 @@ How far back a reader can see depends on how they got access.
 - **Circle share:** history starts when both conditions hold. The document or file is linked and the person is a member. Someone who joins later sees the current content and future changes.
 - **Multiple grants:** the earliest remaining access date wins.
 - **What was current when access began stays available**, also after it is replaced. For example, Bob gets access to a note on Monday and the door code in it changes on Tuesday. Bob can still see Monday's code in the history, but not the codes before it. To keep the current value from someone, change it before you share the note.
-- **Archived files:** someone who gets access after a file was archived does not see it.
 
 An owner can [delete an earlier version](using.md#delete-and-restore) that nobody should see any more.
 

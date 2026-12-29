@@ -14,7 +14,6 @@ use tokio::io::{AsyncRead, AsyncReadExt as _};
 pub struct StoredFile {
     pub filename: String,
     pub mime_type: String,
-    pub archived: bool,
     pub store: Arc<dyn BlobStore>,
     pub blob: BlobRef,
     pub size_bytes: Option<i64>,
@@ -55,7 +54,6 @@ struct FoundContents {
     uri: Option<String>,
     filename: String,
     mime_type: String,
-    archived: bool,
 }
 
 /// Find the contents of a version of a file that the caller can read, an assistant also with an approval, which is
@@ -69,7 +67,7 @@ pub async fn find_contents(
     let mut approved = false;
     let mut tx = pools.begin_read_tx(caller).await?;
     let mut found: Option<FoundContents> = sqlx::query_as(
-        "SELECT b.sha256, b.size_bytes, b.uri, v.mime_type, r.archived_at IS NOT NULL AS archived,
+        "SELECT b.sha256, b.size_bytes, b.uri, v.mime_type,
                 CASE WHEN v.replaced_at IS NULL THEN r.title ELSE v.title END AS filename
          FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
          JOIN context.blobs b ON b.sha256 = v.checksum
@@ -92,8 +90,6 @@ pub async fn find_contents(
                 uri: contents.uri,
                 filename: contents.filename,
                 mime_type: contents.mime_type,
-                // An approval rests while the record is archived.
-                archived: false,
             });
         tx.commit().await.map_err(from_sqlx)?;
     }
@@ -103,7 +99,6 @@ pub async fn find_contents(
         uri,
         filename,
         mime_type,
-        archived,
     }) = found
     else {
         return Ok(None);
@@ -132,7 +127,6 @@ pub async fn find_contents(
     Ok(Some(StoredFile {
         filename,
         mime_type,
-        archived,
         store,
         blob,
         size_bytes,

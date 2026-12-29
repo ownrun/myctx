@@ -39,8 +39,7 @@ BEGIN
   END IF;
 
   IF p_version IS NULL THEN
-    -- A restored record is in use, also if it was archived before.
-    UPDATE context.records SET deleted_at = clock_timestamp(), purge_at = gone_on, archived_at = NULL WHERE id = p_id;
+    UPDATE context.records SET deleted_at = clock_timestamp(), purge_at = gone_on WHERE id = p_id;
   ELSE
     -- Never the current version, one that the owner cannot see, or one that is in the trash already.
     UPDATE context.record_versions SET purge_at = gone_on
@@ -72,7 +71,8 @@ BEGIN
 END;
 $$;
 
--- Take a record or one of its earlier versions out of the trash. Returns the revision of the record.
+-- Take a record or one of its earlier versions out of the trash, as it was. If it was archived, it is again.
+-- Returns the revision of the record.
 CREATE FUNCTION context.restore_from_trash(p_id uuid, p_version uuid DEFAULT null) RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -81,11 +81,11 @@ BEGIN
   PERFORM context._lock_in_trash(p_id, p_version);
   IF p_version IS NULL THEN
     BEGIN
-      -- Another active record can have the import key now, also in another space. An import would take the one
-      -- that changed last, which is this one.
+      -- Another record can have the import key now, also in another space or archived. An import would take the one that
+      -- changed last, which is this one.
       UPDATE context.records r SET deleted_at = NULL, purge_at = NULL, external_key = CASE WHEN NOT EXISTS (
         SELECT FROM context.records o
-        WHERE o.external_key = r.external_key AND o.id <> r.id AND o.archived_at IS NULL AND o.deleted_at IS NULL
+        WHERE o.external_key = r.external_key AND o.id <> r.id AND o.deleted_at IS NULL
       ) THEN r.external_key END
       WHERE r.id = p_id;
     EXCEPTION WHEN unique_violation THEN

@@ -15,6 +15,7 @@ DECLARE
   hers uuid;
   attached uuid;
   attempt record;
+  way text;
   got text;
   before uuid;
   problems text := '';
@@ -164,12 +165,23 @@ BEGIN
     problems := problems || E'\nan import key was used twice, or not at all';
   END IF;
   UPDATE context.records SET archived_at = now() WHERE id = before;
-  -- The time decides who sees an archived file, so nobody can change it.
+  -- Nobody can change the time.
   UPDATE context.records SET archived_at = 'infinity' WHERE id = before;
   IF (SELECT (archived_at BETWEEN now() AND clock_timestamp()) AND revision = 2 FROM context.records WHERE id = before) IS NOT TRUE THEN
     problems := problems || E'\nthe time of archiving was changed';
   END IF;
-  IF context.add_record('document', 'w_dad', 'Mail', p_key => got) IS NULL THEN problems := problems || E'\nan archived record keeps its import key'; END IF;
+  -- It keeps its key, for a new record in any space and for another one of the same person.
+  FOREACH way IN ARRAY ARRAY[
+    format('SELECT context.add_record(''document'', ''w_dad'', ''Mail'', p_key => %L)', got),
+    format('SELECT context.add_record(''document'', ''w_home'', ''Mail'', p_key => %L)', got),
+    format('UPDATE context.records SET external_key = %L WHERE title = ''P'' AND space = ''w_dad''', got)
+  ] LOOP
+    BEGIN
+      EXECUTE way;
+      problems := problems || E'\ntook the import key of an archived record: ' || way;
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+  END LOOP;
   IF problems <> '' THEN RAISE EXCEPTION 'FAIL:%', problems; END IF;
 END $$;
 ROLLBACK;

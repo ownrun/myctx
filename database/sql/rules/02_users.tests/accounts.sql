@@ -509,7 +509,11 @@ BEGIN
   -- Unlink by a circle owner who is not the source owner, while the fallback space already holds
   -- the same key: the ':detached:' rename is a nested trigger write and must not be refused.
   PERFORM pg_catalog.set_config('myctx.user_id', v_rename_uid::text, true);
-  PERFORM context.add_record('document', 'u7_rename_dst', 'Personal twin', p_key => v_key_thread);
+  PERFORM context.add_record('document', 'u7_rename_dst', 'Personal twin');
+  -- Before, one person could have an import twice.
+  RESET ROLE;
+  UPDATE context.records SET external_key = v_key_thread WHERE space = 'u7_rename_dst' AND title = 'Personal twin';
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
   DELETE FROM context.record_circles WHERE record_id = v_key_record AND circle = 'u7_key_circle';
   IF NOT FOUND THEN RAISE EXCEPTION 'FAIL: circle owner could not unlink a keyed record'; END IF;

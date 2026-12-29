@@ -709,9 +709,7 @@ pub async fn download_links_stop(env: &TestServer) -> Result<()> {
             .await
     };
     change("archive").await?;
-    closed(&token, "it was archived").await?;
-    change("restore").await?;
-    assert_eq!(open(&token, None).await?.status(), StatusCode::OK);
+    assert_eq!(open(&token, None).await?.text().await?, "two");
     change("delete").await?;
     closed(&token, "it is in the trash").await
 }

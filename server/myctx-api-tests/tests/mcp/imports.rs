@@ -438,8 +438,11 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     assert!(refused.to_string().contains(receipt), "{refused}");
     // Also while the file is in the trash.
     delete(&alice, &record(&alice, &json!(receipt)).await?).await?;
-    env.tool_err(&jwt, save, import(email(206)), "DOCUMENT_ARCHIVED")
+    let missing = env.tool_err(&jwt, preview, email(299), "NOT_FOUND").await?;
+    let deleted = env
+        .tool_err(&jwt, save, import(email(206)), "NOT_FOUND")
         .await?;
+    assert_eq!(deleted, missing);
     alice
         .post_json(
             &format!("/api/trash/{receipt}/restore"),
@@ -480,6 +483,28 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
         let refused = env.tool_err(&jwt, tool, item, "APPROVAL_REQUIRED").await?;
         assert!(refused.to_string().contains(record), "{refused}");
     }
+
+    // An import reads nothing if the record itself is archived, so nobody has to ask. The original still needs an approval.
+    let manage = async |action: &str| {
+        let call = json!({ "ids": [thread, scan], "action": action, "reason": "test" });
+        env.tool_ok(&jwt, "manage_record", call).await
+    };
+    manage("archive").await?;
+    let conversation = json!({ "source_id": mail, "thread_messages": messages(&[202, 203, 206]), "reason": "test" });
+    for (item, record) in [(conversation, thread), (import(lease.clone()), scan)] {
+        let skipped = env.tool_ok(&jwt, save, item).await?;
+        assert_eq!(skipped["outcome"], "archived_skip", "{skipped}");
+        assert_eq!(skipped["id"], record);
+    }
+    // One message of the conversation would become a record of its own.
+    for (tool, item) in [
+        (save, import(email(202))),
+        (preview, email(202)),
+        (preview, lease.clone()),
+    ] {
+        env.tool_err(&jwt, tool, item, "APPROVAL_REQUIRED").await?;
+    }
+    manage("restore").await?;
 
     // The person can let the assistant move the records. Their originals stay closed.
     for (id, original) in [(thread, email(202)), (scan, lease.clone())] {
@@ -583,14 +608,27 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
                 .await?;
         }
     }
-    // Nobody can approve what is archived.
+    // An archived file protects the original too, and the person can let the assistant read both.
     let revision = record(&alice, &json!(file)).await?["revision"].clone();
     let seen = shown([(file, revision)], json!({}));
     alice
         .post_json("/api/content/records/archive", seen, StatusCode::OK)
         .await?;
-    env.tool_err(&jwt, preview, lease, "DOCUMENT_ARCHIVED")
+    env.tool_err(&jwt, preview, lease.clone(), "APPROVAL_REQUIRED")
         .await?;
+    let ask = json!({ "read_ids": [file], "reason": "test" });
+    let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
+    alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+    env.tool_ok(&jwt, preview, lease.clone()).await?;
+    env.tool_ok(&jwt, "get_file", json!({ "id": file })).await?;
+    // While it is in the trash, the assistant hears the same as for a scan that is not there.
+    let archived = format!("/api/content/records/{file}?include_archived=true");
+    delete(&alice, &alice.get_json(&archived).await?).await?;
+    let mut other = lease.clone();
+    other["paperless_document_id"] = json!(999);
+    let missing = env.tool_err(&jwt, preview, other, "NOT_FOUND").await?;
+    let deleted = env.tool_err(&jwt, preview, lease, "NOT_FOUND").await?;
+    assert_eq!(deleted, missing);
 
     // A sync runs for the person, also if an assistant starts it. It leaves the conversation alone.
     let trip = json!({ "messages": messages(&[101]) });
@@ -606,14 +644,20 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
 
     // In the trash it is still closed, until the person deletes it for good.
     delete(&alice, &record(&alice, &json!(thread)).await?).await?;
-    for (tool, item) in [(preview, email(202)), (save, import(email(203)))] {
-        env.tool_err(&jwt, tool, item, "DOCUMENT_ARCHIVED").await?;
+    // A later reply names only another message of the conversation.
+    for (tool, item) in [
+        (preview, email(202)),
+        (save, import(email(203))),
+        (preview, email(206)),
+        (save, import(email(206))),
+    ] {
+        env.tool_err(&jwt, tool, item, "NOT_FOUND").await?;
     }
     // Also if the person imported a reply meanwhile, which got the same key.
     let reply = json!({ "messages": messages(&[204]) });
     let reply = alice.post_json(&console, reply, StatusCode::OK).await?;
     let whole = json!({ "source_id": mail, "thread_messages": messages(&[202, 203, 204]), "reason": "test" });
-    env.tool_err(&jwt, save, whole, "DOCUMENT_ARCHIVED").await?;
+    env.tool_err(&jwt, save, whole, "NOT_FOUND").await?;
     let reply = record(&alice, &reply["document_id"]).await?;
     delete(&alice, &reply).await?;
     let trash = alice.get_json("/api/trash").await?;

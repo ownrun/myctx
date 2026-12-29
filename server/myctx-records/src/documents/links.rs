@@ -131,33 +131,6 @@ pub async fn load_document_links_by_dir(
     Ok((outgoing, incoming))
 }
 
-/// Lock a document row `FOR SHARE` (after write access is confirmed) to serialize against concurrent
-/// archive or space move. Fails closed with `DocumentArchived` if archived or `WriteAccessDenied` if vanished.
-async fn lock_active_document_for_share(
-    tx: &mut UserTx,
-    document_id: RecordUuid,
-    archived_msg: &'static str,
-) -> Result<(), ServiceError> {
-    let locked_active: Option<bool> = sqlx::query_scalar(
-        "SELECT archived_at IS NULL FROM context.records WHERE id = $1::uuid FOR SHARE",
-    )
-    .bind(document_id.as_uuid())
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(from_sqlx)?;
-    match locked_active {
-        Some(true) => Ok(()),
-        Some(false) => Err(ServiceError::tool(
-            ErrorCode::DocumentArchived,
-            archived_msg,
-        )),
-        None => Err(ServiceError::tool(
-            ErrorCode::WriteAccessDenied,
-            "Write access to this document is no longer available.",
-        )),
-    }
-}
-
 async fn require_document_visible(
     tx: &mut UserTx,
     id: RecordUuid,
@@ -196,11 +169,11 @@ async fn check_link_rights(
         return Err(ServiceError::insufficient_scope(&[AuthScope::VaultWrite]));
     }
     if !row.get::<bool, _>("may_edit") {
-        // An approval does not work for it, so do not send the assistant to ask.
+        // An approval would not help, so do not send the assistant to ask.
         if row.get("is_archived") {
             return Err(ServiceError::tool(
                 ErrorCode::DocumentArchived,
-                "It is archived, so its links cannot be changed with an approval.",
+                "It is archived. Restore it before you change its links.",
             ));
         }
         return Err(ServiceError::approval_required(
@@ -219,15 +192,12 @@ pub async fn upsert_document_link(
     to_id: RecordUuid,
     relation: String,
     note: String,
-    reject_archived_source: bool,
 ) -> Result<DocumentLinkMutationResult, ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let from_row = sqlx::query(
-                    "SELECT archived_at IS NOT NULL AS is_archived,
-                            context.my_record_access(id) AS my_access
-                     FROM context.records WHERE id = $1::uuid",
+                    "SELECT context.my_record_access(id) AS my_access FROM context.records WHERE id = $1::uuid",
                 )
                 .bind(from_id.as_uuid())
                 .fetch_optional(&mut **tx)
@@ -245,21 +215,6 @@ pub async fn upsert_document_link(
                 }
 
                 check_link_rights(tx, from_id, &relation).await?;
-
-                if reject_archived_source {
-                    if from_row.get::<bool, _>("is_archived") {
-                        return Err(ServiceError::tool(
-                            ErrorCode::DocumentArchived,
-                            "Cannot add links on an archived document.",
-                        ));
-                    }
-                    lock_active_document_for_share(
-                        tx,
-                        from_id,
-                        "Cannot add links on an archived document.",
-                    )
-                    .await?;
-                }
 
                 require_document_visible(tx, to_id, "Target document `to_id` not found.").await?;
 

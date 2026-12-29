@@ -36,7 +36,7 @@ pub struct WebClient<'a> {
 impl<'a> WebClient<'a> {
     /// Mark a record as sensitive, or no longer, like the switch in the console.
     pub async fn set_sensitive(&self, record: &str, sensitive: bool) -> Result<()> {
-        let path = format!("/api/content/records/{record}");
+        let path = format!("/api/content/records/{record}?include_archived=true");
         let revision = &self.get_json(&path).await?["revision"];
         let body = shown(
             [(record, revision.clone())],

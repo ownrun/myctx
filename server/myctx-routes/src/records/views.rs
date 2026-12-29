@@ -1,9 +1,9 @@
 use myctx_console_api::records::{
-    ContentDocumentVersionsResponse, ContentFileView, ContentVersionSummary, OverdueTrashView,
-    TrashEntryView, TrashResponse, VersionContentsView,
+    AttachedToView, ContentDocumentVersionsResponse, ContentFileView, ContentVersionSummary,
+    OverdueTrashView, TrashEntryView, TrashResponse, VersionContentsView,
 };
 use myctx_records::documents::history;
-use myctx_records::files::FileRow;
+use myctx_records::files::{AttachedTo, FileRow};
 use myctx_records::trash;
 use myctx_types::FileStorageKind;
 
@@ -96,5 +96,15 @@ pub(crate) fn file_view(f: FileRow) -> Option<ContentFileView> {
         mime_type: contents.mime_type,
         external_uri: contents.external_uri,
         created_at: contents.created_at,
+        archived_at: f.archived_at,
     })
+}
+
+pub(crate) fn attached_to_view(document: AttachedTo) -> AttachedToView {
+    AttachedToView {
+        id: document.id,
+        title: document.title,
+        archived_at: document.archived_at,
+        my_access: document.my_access,
+    }
 }

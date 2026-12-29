@@ -215,10 +215,7 @@ fn mock_message(message: &ImapMessageFetchRef) -> Result<FetchedSingleMessage, P
             "--TWOFILES--\r\n"
         ),
         _ => {
-            return Err(PluginError::NotFound(format!(
-                "Message UID {} not found.",
-                message.uid
-            )));
+            return Err(PluginError::NotFound);
         }
     };
     let raw_bytes = raw.as_bytes().to_vec();
@@ -408,9 +405,7 @@ fn check_paperless_token(creds: &PaperlessCredentials) -> Result<(), PluginError
 
 fn check_paperless_doc_id(doc_id: PaperlessDocId) -> Result<(), PluginError> {
     if doc_id.get() != 418 {
-        return Err(PluginError::NotFound(format!(
-            "Paperless document {doc_id} not found."
-        )));
+        return Err(PluginError::NotFound);
     }
     Ok(())
 }

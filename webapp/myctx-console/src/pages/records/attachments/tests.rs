@@ -34,6 +34,7 @@ fn sample_file(
         downloadable: true,
         preview_kind,
         created_at: Timestamp::UNIX_EPOCH,
+        archived_at: None,
     })
 }
 

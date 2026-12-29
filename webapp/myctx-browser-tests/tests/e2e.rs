@@ -511,7 +511,7 @@ async fn places_and_trash(env: &TestServer) -> Result<()> {
     link(&alice, "Access").wait_for().await?;
     exact_button(&alice, "Trash").click().await?;
     exact_button(&alice, "Restore Clinic visit").click().await?;
-    alice.get_by_text("Restored.").wait_for().await?;
+    alice.get_by_text("Restored as it was.").wait_for().await?;
     alice.get_by_text("The trash is empty").wait_for().await?;
     let revision = alice_web.get_json(&clinic_path).await?["revision"].clone();
 

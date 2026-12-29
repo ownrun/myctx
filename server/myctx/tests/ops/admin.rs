@@ -247,19 +247,20 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         .bind(key)
     };
     let mut src_keyed = Vec::new();
-    for key in ["plan", "taxes", "lease"] {
+    for key in ["plan", "taxes", "lease", "boat"] {
         let id = add(&mut tx, src_uid, "document", "dave_old", key, None).await?;
         seed_keys(id, src_uid, "dave_old", key)
             .execute(&mut *tx)
             .await?;
         src_keyed.push(id);
     }
-    // A document of `dave` that is archived or in the trash must not cost `dave_old` the active one.
+    // `dave` keeps a key of an archived document, but not of one in the trash.
     let mut dst_keyed = Vec::new();
     for (key, end) in [
         ("plan", None),
         ("taxes", Some(ARCHIVE)),
         ("lease", Some("SELECT context.move_to_trash($1, 1, 30)")),
+        ("boat", Some("SELECT context.move_to_trash($1, 1, 30)")),
     ] {
         let id = add(&mut tx, dst_uid, "document", "dave", key, None).await?;
         seed_keys(id, dst_uid, "dave", key)
@@ -270,6 +271,11 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         }
         dst_keyed.push(id);
     }
+    // This one had left the space before.
+    sqlx::query("UPDATE context.record_keys SET current = false WHERE record_id = $1")
+        .bind(dst_keyed[3])
+        .execute(&mut *tx)
+        .await?;
     // `dave_old` also used `trip` on a document of `dave` that is now archived, and both keyed one
     // document of `dave_old`.
     let mut also_keyed = Vec::new();
@@ -753,7 +759,13 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         .fetch_all(&mut *tx)
         .await?;
     trash.sort();
-    let mut expected = vec![src_deleted_id, deleted_circle_id, dst_dup_id, dst_keyed[2]];
+    let mut expected = vec![
+        src_deleted_id,
+        deleted_circle_id,
+        dst_dup_id,
+        dst_keyed[2],
+        dst_keyed[3],
+    ];
     expected.sort();
     assert_eq!(trash, expected);
     sqlx::query("SELECT context.restore_from_trash($1)")
@@ -785,14 +797,21 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     assert_eq!(
         keys,
         [
+            ("dave boat".to_string(), src_keyed[3], dst_uid.as_uuid()),
             ("dave both".to_string(), also_keyed[2], dst_uid.as_uuid()),
             ("dave lease".to_string(), src_keyed[2], dst_uid.as_uuid()),
             ("dave plan".to_string(), dst_keyed[0], dst_uid.as_uuid()),
-            ("dave taxes".to_string(), src_keyed[1], dst_uid.as_uuid()),
+            ("dave taxes".to_string(), dst_keyed[1], dst_uid.as_uuid()),
             ("dave trip".to_string(), also_keyed[1], dst_uid.as_uuid()),
         ],
-        "`dave` keeps `plan` and gets the keys of `dave_old` on active documents"
+        "`dave` keeps `plan` and `taxes`, and gets the other keys of `dave_old`"
     );
+    let given_up: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM context.record_keys WHERE record_id = ANY($1)")
+            .bind(&dst_keyed[2..])
+            .fetch_one(&ctx_pool)
+            .await?;
+    assert_eq!(given_up, 0, "what is in the trash keeps no key");
 
     let circle_still_linked: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM context.record_circles WHERE record_id = $1 AND circle = 'shared_circle')",

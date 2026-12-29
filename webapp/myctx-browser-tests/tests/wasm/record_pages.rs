@@ -2,14 +2,15 @@
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     AGENT_1, ALICE_USER_UUID, DEFAULT_TIMESTAMP, agent_view, api_error, approval_view,
-    approvals_response, content_file_view, document_detail, document_summary,
+    approvals_response, attached_to, content_file_view, document_detail, document_summary,
     empty_documents_response, empty_overview, file_detail, open_question, question_view,
-    record_ref, sensitive_document, signed_in_me, trash_entry, trash_response,
+    sensitive_document, signed_in_me, trash_entry, trash_response,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::access::{AgentRecordsView, InactiveAgentView, NewAgentDefaults};
+use myctx_console_api::records::{AttachedToView, DeleteDocumentLinkResponse};
 use myctx_console_api::search::SharedRecordsResponse;
-use myctx_types::{QuestionUuid, RecordKind, RecordLevel, RecordUuid, Username};
+use myctx_types::{AclRole, QuestionUuid, RecordKind, RecordLevel, RecordUuid, Username};
 use serde_json::json;
 
 async fn sign_in(page: &Page) -> Result<()> {
@@ -51,8 +52,11 @@ async fn the_page_of_a_file_names_its_documents() -> Result<()> {
             content_file_view(attached, "policy.pdf", "application/pdf"),
             "alice",
             vec![
-                record_ref(document, "Home insurance"),
-                record_ref(RecordUuid::now_v7(), "Claims"),
+                attached_to(document, "Home insurance"),
+                AttachedToView {
+                    archived_at: Some(DEFAULT_TIMESTAMP),
+                    ..attached_to(RecordUuid::now_v7(), "Claims")
+                },
             ],
         )?,
     )
@@ -73,6 +77,18 @@ async fn the_page_of_a_file_names_its_documents() -> Result<()> {
     page.get_by_role("link", Some(NameMatch::contains("Claims")))
         .wait_for()
         .await?;
+    // An archived document is marked, and keeps its files until it is restored.
+    page.get_by_text(NameMatch::exact("Archived"))
+        .wait_for()
+        .await?;
+    let detach = |name: &str| {
+        page.get_by_role(
+            "button",
+            Some(NameMatch::exact(format!("Detach from {name}"))),
+        )
+    };
+    detach("Home insurance").wait_for().await?;
+    assert_eq!(detach("Claims").count().await?, 0);
 
     page.route_json(
         format!("**/api/content/records/{document}*"),
@@ -84,6 +100,50 @@ async fn the_page_of_a_file_names_its_documents() -> Result<()> {
         .await?;
     page.get_by_text("Covers the house.").wait_for().await?;
     address(&page, &format!("/?document={document}")).await?;
+    page.close().await
+}
+
+/// An archived file can be detached, but not attached. The link belongs to the document, so a reader of that cannot.
+#[tokio::test]
+async fn an_archived_file_leaves_a_document_that_the_person_can_change() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let [file, own, read] = [(); 3].map(|()| RecordUuid::now_v7());
+    sign_in(&page).await?;
+    let mut policy = content_file_view(file, "policy.pdf", "application/pdf");
+    policy.archived_at = Some(DEFAULT_TIMESTAMP);
+    let documents = vec![
+        AttachedToView {
+            my_access: AclRole::Write,
+            ..attached_to(own, "Home insurance")
+        },
+        AttachedToView {
+            my_access: AclRole::Read,
+            ..attached_to(read, "Claims")
+        },
+    ];
+    let mut detail = file_detail(policy, "alice", documents)?;
+    detail.archived_at = Some(DEFAULT_TIMESTAMP);
+    page.route_json(format!("**/api/content/records/{file}*"), detail)
+        .await?;
+    let detached = page
+        .record_json(
+            format!("**/api/content/records/{own}/links"),
+            "DELETE",
+            DeleteDocumentLinkResponse { deleted: true },
+        )
+        .await?;
+
+    page.goto(&env.url(&format!("/?file={file}"))).await?;
+    let button = |name: &str| page.get_by_role("button", Some(NameMatch::exact(name)));
+    button("Detach from Home insurance").wait_for().await?;
+    assert_eq!(button("Detach from Claims").count().await?, 0);
+    assert_eq!(button("Attach to a document").count().await?, 0);
+    button("Detach from Home insurance").click().await?;
+    page.get_by_text("Detached. The file itself is still here.")
+        .wait_for()
+        .await?;
+    assert_eq!(detached.lock().await[0]["to_id"], json!(file));
     page.close().await
 }
 

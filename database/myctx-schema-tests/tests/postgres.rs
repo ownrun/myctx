@@ -286,6 +286,55 @@ async fn a_rename_waits_for_an_open_key() -> Result<()> {
     .await
 }
 
+// Two documents get one key at the same time. The first save keeps it, and the second one is refused.
+#[tokio::test]
+async fn a_key_set_twice_at_once_stays_with_the_first_document() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        // Both saves also take the key away from the deleted document.
+        let docs: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT context.add_record('document', 'ana', title) FROM unnest('{Deleted,First,Second}'::text[]) title",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        sqlx::query("SELECT context.set_record_key($1, 'plan'), context.move_to_trash($1, 1, 30)")
+            .bind(docs[0])
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+
+        let set = "SELECT context.set_record_key($1, 'plan')";
+        let mut first = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        sqlx::query(set).bind(docs[1]).execute(&mut *first).await?;
+        let mut second = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (kept, refused) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                commit_once_blocked(&db.admin, first),
+                sqlx::query(set).bind(docs[2]).execute(&mut *second)
+            )
+        })
+        .await
+        .context("the second save never waited for the first one")?;
+        kept?;
+        let refused = refused.err().context("the second save got the key too")?;
+        let refused = refused
+            .as_database_error()
+            .and_then(|err| err.try_downcast_ref::<sqlx::postgres::PgDatabaseError>())
+            .context("not refused by PostgreSQL")?;
+        // The unique index alone would refuse it without this detail.
+        assert_eq!((refused.code(), refused.detail()), ("23505", Some("document_key_in_use")));
+        second.rollback().await?;
+        let with_key: Vec<Uuid> = sqlx::query_scalar("SELECT record_id FROM context.record_keys")
+            .fetch_all(&db.admin)
+            .await?;
+        assert_eq!(with_key, [docs[1]]);
+        Ok(())
+    })
+    .await
+}
+
 // A move ends the keys it can see. A key set meanwhile must not stay on the old space.
 #[tokio::test]
 async fn a_key_waits_for_an_open_move() -> Result<()> {

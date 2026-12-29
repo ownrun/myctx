@@ -148,6 +148,7 @@ pub(super) fn FilesTable(
                                                         >
                                                             <Icon name=IconName::FileText size=IconSize::Sm />
                                                             <span>{doc.title}</span>
+                                                            {doc.archived_at.map(|_| view! { <span class="archived-badge">"Archived"</span> })}
                                                         </RouteLink>
                                                     }).collect_view()}
                                                 </div>

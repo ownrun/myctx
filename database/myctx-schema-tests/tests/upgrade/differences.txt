@@ -18,7 +18,7 @@ gained: find front-sharp.pdf (bob-home, dad-home, dad-unknown, mom-circle, mom-f
 gained: find gas.pdf (mom-files, mom-nofiles, mom-notes)
 gained: find insurance.pdf (mom-files, mom-nofiles, mom-notes)
 gained: find lease.pdf (mom-files, mom-nofiles, mom-notes)
-gained: find plan.pdf (mom-files, mom-nofiles, mom-notes)
+gained: find plan.pdf (harvey, mom-files, mom-nofiles, mom-notes)
 gained: find registration.pdf (mom-files, mom-nofiles, mom-notes)
 gained: link Car code-card.pdf attachment (dad-home, dad-unknown, mom-home, mom-nofiles, mom-notes)
 gained: link Car registration.pdf attachment (mom-nofiles, mom-notes)
@@ -26,7 +26,7 @@ gained: link Diary diary.pdf attachment (mom-nofiles, mom-notes)
 gained: link House gas.pdf attachment (mom-nofiles, mom-notes)
 gained: link House insurance.pdf attachment (mom-nofiles, mom-notes)
 gained: link House lease.pdf attachment (mom-nofiles, mom-notes)
-gained: link House plan.pdf attachment (mom-nofiles, mom-notes)
+gained: link House plan.pdf attachment (harvey, mom-nofiles, mom-notes)
 gained: link Passport back.pdf attachment (mom-nofiles, mom-notes)
 gained: link Passport front-sharp.pdf attachment (bob-home, dad-home, dad-unknown, mom-circle, mom-home, mom-nofiles, mom-notes, mom-selected)
 gained: search lease.pdf lease (mom-files, mom-nofiles, mom-notes)
@@ -37,6 +37,10 @@ lost: link House insurance.pdf attachment (mom-files)
 lost: link House lease.pdf attachment (mom-files)
 lost: link House plan.pdf attachment (mom-files)
 lost: link Passport back.pdf attachment (mom-files)
+
+# Who gets access after a file was archived can open it too, as with documents.
+gained: contents 0f1f217eedc9fb1c71373e0463ef854ef568ab0867ea83a418c06fe6946add86 (harvey)
+gained: version plan.pdf 1 (harvey)
 
 # The files of an archived document are archived too. They stay in a search that includes the archive.
 gained: search registration.pdf registration (dad, dad-home, dad-unknown, lee, mom, mom-files, mom-home, mom-nofiles, mom-notes)

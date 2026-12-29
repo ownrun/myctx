@@ -215,7 +215,6 @@ async fn post_api_content_document_link(
         validated.to_id,
         validated.relation,
         validated.note,
-        true,
     )
     .await?;
     Ok(api_json(

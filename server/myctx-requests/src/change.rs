@@ -183,10 +183,6 @@ async fn is_due(tx: &mut UserTx, action: &AssistantAction) -> Result<bool, Servi
             "SELECT EXISTS (SELECT FROM context.records WHERE id = ANY($1) AND sensitive)",
             None,
         ),
-        AssistantAction::Restore { .. } => (
-            "SELECT EXISTS (SELECT FROM context.records WHERE id = ANY($1) AND archived_at IS NOT NULL)",
-            None,
-        ),
         AssistantAction::Move { space, .. } => (
             "SELECT EXISTS (SELECT FROM context.records WHERE id = ANY($1) AND space <> $2)",
             Some(space.as_str()),
@@ -254,19 +250,6 @@ pub(crate) async fn run(
             effects.push("The search can use its text.".into());
             lasting.push("What assistants have read or shared by then stays so, also if you make it sensitive again.".into());
             format!("Make {what} ordinary, so no longer sensitive")
-        }
-        AssistantAction::Restore { ids } => {
-            let approved: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT FROM context.record_grants WHERE record_id = ANY($1) AND level IS NOT NULL)",
-            )
-            .bind(to_raw_uuids(ids))
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(from_sqlx)?;
-            if approved {
-                effects.push("What you allowed an assistant for it counts again.".into());
-            }
-            format!("Restore {what} from the archive")
         }
         AssistantAction::RestoreVersion { ids: [id], version } => {
             let from: Option<String> = sqlx::query_scalar(
@@ -460,7 +443,7 @@ pub(crate) async fn run(
     let after = states(tx, action.records()).await?;
     match action {
         // Nobody new gets it, but it matters who has it.
-        AssistantAction::MarkOrdinary { .. } | AssistantAction::Restore { .. } => {
+        AssistantAction::MarkOrdinary { .. } => {
             effects.extend(who_can_open(&after));
         }
         AssistantAction::RestoreVersion { .. }

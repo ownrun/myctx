@@ -327,7 +327,11 @@ pub fn FilesView(
     });
 
     let show_file_filters = Signal::derive(move || {
-        !no_files.get() || has_any_filter.get() || !filter_input.get().is_empty()
+        !no_files.get()
+            || has_any_filter.get()
+            || !filter_input.get().is_empty()
+            // The list leaves these out, and the filter shows them.
+            || overview.with(|o| o.as_ref().is_some_and(|o| o.archived_file_count > 0))
     });
     let show_space_picker = Signal::derive(move || {
         filter.with(|now| now.space.is_some())

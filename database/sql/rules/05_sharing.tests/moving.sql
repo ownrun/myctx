@@ -68,9 +68,9 @@ BEGIN
 
   -- A document in the trash does not hold its import key, so the one that comes home keeps it.
   PERFORM set_config('myctx.user_id', mom::text, true);
-  twin := context.add_record('document', 'mv_mom', 'Old Wi-Fi', p_key => import_key);
+  twin := context.add_record('document', 'mv_mom', 'Old Wi-Fi');
   RESET ROLE;
-  UPDATE context.records SET deleted_at = now(), purge_at = now() + interval '1 day' WHERE id = twin;
+  UPDATE context.records SET external_key = import_key, deleted_at = now(), purge_at = now() + interval '1 day' WHERE id = twin;
   SET LOCAL ROLE myctx_user;
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('mv_home', dad, 'owner')
     ON CONFLICT (circle, user_id) DO UPDATE SET role = 'owner';

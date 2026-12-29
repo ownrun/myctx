@@ -62,12 +62,17 @@ async fn tables_with(env: &TestServer, word: &str) -> Result<Vec<String>> {
 
 /// What an assistant may do without asking.
 pub async fn set_level(alice: &WebClient<'_>, level: &str) -> Result<()> {
+    set_limits(alice, level, &[]).await
+}
+
+/// With `records`, the assistant finds only these.
+async fn set_limits(alice: &WebClient<'_>, level: &str, records: &[&str]) -> Result<()> {
     let agent = alice.get_json("/api/agents").await?;
     let path = format!("/api/agents/{}", json_str(&agent[0], "id")?);
     let revision = &alice.get_json(&path).await?["revision"];
     let limits = json!({
-        "revision": revision, "selected": false, "level": level,
-        "records": [], "circles": []
+        "revision": revision, "selected": !records.is_empty(), "level": level,
+        "records": records, "circles": []
     });
     alice.put_status(&path, limits, StatusCode::OK).await?;
     Ok(())
@@ -662,7 +667,7 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
         )
         .await?;
     assert_eq!(owner_keyed["outcome"], "created");
-    // Import keys stay on the document, so an archived one cannot come back beside its replacement.
+    // The key stays on the document while it is archived, so there is no second one.
     env.tool_ok(
         &alice_jwt,
         "manage_record",
@@ -674,28 +679,56 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
         "external_key": thread_key,
         "reason": "same importer key"
     });
-    let replacement = env
-        .tool_ok(&alice_jwt, "save_record", again.clone())
+    let refused = env
+        .tool_err(
+            &alice_jwt,
+            "save_record",
+            again.clone(),
+            "EXTERNAL_KEY_CONFLICT",
+        )
         .await?;
-    assert_eq!(replacement["outcome"], "created");
-    env.tool_err(
+    let details = &refused["error"]["details"];
+    assert_eq!(details["document_id"], owner_keyed["id"]);
+    assert_eq!(details["archived"], true);
+    // Another document does not get it either. An assistant that cannot find the archived one learns no more than that.
+    let other = json!({ "title": "Other", "body": "plain", "reason": "test" });
+    let other = env.tool_ok(&alice_jwt, "save_record", other).await?;
+    let by_id = json!({
+        "id": other["id"], "expected_revision": 1, "external_key": thread_key, "reason": "test"
+    });
+    let save_by_id = || {
+        env.tool_err(
+            &alice_jwt,
+            "save_record",
+            by_id.clone(),
+            "EXTERNAL_KEY_CONFLICT",
+        )
+    };
+    save_by_id().await?;
+    set_limits(&alice, "edit", &[json_str(&other, "id")?]).await?;
+    let refused = save_by_id().await?;
+    assert!(
+        !refused.to_string().contains(json_str(&owner_keyed, "id")?),
+        "{refused}"
+    );
+    set_level(&alice, "edit").await?;
+    env.tool_ok(
         &alice_jwt,
         "manage_record",
-        json!({
-            "action": "restore",
-            "ids": [owner_keyed["id"]],
-            "reason": "importer key is taken"
-        }),
-        "EXTERNAL_KEY_CONFLICT",
+        json!({ "action": "restore", "ids": [owner_keyed["id"]], "reason": "use it again" }),
     )
     .await?;
+    // The answer does not tell it whether that document is archived.
+    set_limits(&alice, "edit", &[json_str(&other, "id")?]).await?;
+    assert_eq!(save_by_id().await?, refused);
+    set_level(&alice, "edit").await?;
     again["body"] = json!("upserted");
     let upserted = env.tool_ok(&alice_jwt, "save_record", again).await?;
-    assert_eq!(upserted["id"], replacement["id"]);
+    assert_eq!(upserted["id"], owner_keyed["id"]);
     assert_eq!(upserted["outcome"], "updated");
 
     // More rights for the assistant would help with an ordinary document.
-    let id = json_str(&replacement, "id")?;
+    let id = json_str(&owner_keyed, "id")?;
     let detach = json!({
         "id": id, "expected_revision": upserted["revision"], "clear_fields": ["external_key"],
         "reason": "test"

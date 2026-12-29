@@ -99,8 +99,9 @@ BEGIN
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
   UPDATE context.records SET archived_at=now() WHERE id=own_file;
-  IF EXISTS (SELECT FROM pg_temp.hits('needle')) OR EXISTS (SELECT FROM context.search_records('needle',p_archived=>true)) THEN
-    RAISE EXCEPTION 'archived file retained searchable pages';
+  IF EXISTS (SELECT FROM pg_temp.hits('needle')) THEN RAISE EXCEPTION 'found an archived file without the filter'; END IF;
+  IF (SELECT h.page FROM context.search_records('needle',p_archived=>true) h WHERE h.record_id=own_file) IS DISTINCT FROM 7 THEN
+    RAISE EXCEPTION 'archived file lost its pages';
   END IF;
   IF NOT EXISTS (SELECT FROM context.search_records('"notes 1 pdf"',p_archived=>true) WHERE record_id=own_file) THEN
     RAISE EXCEPTION 'archived file lost its name';

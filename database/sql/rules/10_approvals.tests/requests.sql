@@ -38,8 +38,8 @@ BEGIN
   FOR item IN SELECT * FROM (VALUES
       ('share', bank, 'home', 'context:read,context:write,sharing:write', 'allowed'),
       ('share', bank, 'home', 'context:read,context:write', '42501'),
-      ('restore', bank, 'home', 'context:read,context:write', 'allowed'),
-      ('restore', bank, 'home', 'context:read,sharing:write', '42501'),
+      ('restore_version', bank, 'home', 'context:read,context:write', 'allowed'),
+      ('restore_version', bank, 'home', 'context:read,sharing:write', '42501'),
       ('share', dads, 'home', 'context:read,context:write,sharing:write', '42501'),
       ('mark_ordinary', bank, 'home', 'context:read,context:write', 'allowed')
     ) c (what, record, app, scopes, expected) LOOP
@@ -108,8 +108,7 @@ BEGIN
     PERFORM pg_temp.same('locked by ' || item.person, (SELECT (xmax <> 0)::text FROM context.record_grants WHERE record_id = bank), item.expected);
   END LOOP;
   DELETE FROM context.record_grants WHERE record_id = bank;
-  -- The owner of a circle can also lock what others have in it, but not a file that was archived before they joined,
-  -- because they cannot find it.
+  -- The owner of a circle can also lock what others have in it, archived or not.
   SET LOCAL ROLE myctx_user;
   PERFORM pg_temp.console(mom);
   INSERT INTO context.circles (name) VALUES ('attic');
@@ -125,17 +124,17 @@ BEGIN
       (SELECT agent_id FROM context.agents WHERE user_id = mom LIMIT 1) g;
   PERFORM pg_temp.console(dad);
   SET LOCAL ROLE myctx_user;
-  PERFORM pg_temp.same('he finds', context.my_record_access(attic[1]) || ' ' || context.my_record_access(attic[2]), '2 0');
+  PERFORM pg_temp.same('he finds', context.my_record_access(attic[1]) || ' ' || context.my_record_access(attic[2]), '2 2');
   PERFORM context.lock_approvals(attic, 'attic');
   RESET ROLE;
   PERFORM pg_temp.same('he locks', (SELECT string_agg((xmax <> 0)::text, ' ' ORDER BY array_position(attic, record_id))
-    FROM context.record_grants WHERE record_id = ANY(attic)), 'true false');
+    FROM context.record_grants WHERE record_id = ANY(attic)), 'true true');
   DELETE FROM context.record_grants WHERE record_id = ANY(attic);
   SET LOCAL ROLE myctx_user;
 
   -- A denial covers everything about the same record or circle, for this assistant.
   PERFORM pg_temp.console(mom);
-  PERFORM context.answer_request(pg_temp.request('restore'), false);
+  PERFORM context.answer_request(pg_temp.request('restore_version'), false);
   PERFORM pg_temp.assistant(mom, 'home');
   PERFORM pg_temp.same('denied', pg_temp.want('move', ARRAY[visa, bank]), 'denied');
   PERFORM pg_temp.same('another record after a denial', pg_temp.want('move', ARRAY[visa]), 'pending');

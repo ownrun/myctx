@@ -7,7 +7,6 @@ use myctx_access::sharing::{files_left_out, share, unshare};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
-use myctx_records::documents::archive::archive_records_in_tx;
 use myctx_records::files::restore_version_in_tx;
 use myctx_types::{AssistantAction, RecordUuid, ShareWith, UnshareWith, UserId};
 
@@ -69,10 +68,6 @@ pub(crate) async fn perform(
                 .filter(|record| !record.sensitive)
                 .map(|record| record.id)
                 .collect();
-        }
-        AssistantAction::Restore { .. } => {
-            let restored = archive_records_in_tx(tx, &records, false).await?;
-            outcome = Outcome::of(restored, |file| file.record.id);
         }
         AssistantAction::RestoreVersion { ids: [id], version } => {
             let revision = before.first().ok_or_else(no_record)?.record.revision;

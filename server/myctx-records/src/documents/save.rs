@@ -400,12 +400,12 @@ async fn document_to_update(
     .await
     .map_err(from_sqlx)?;
     let found = sqlx::query(
-        "SELECT f.record_id, f.usable, d.title, d.revision,
+        "SELECT f.record_id, f.usable, d.title, d.revision, d.space, d.archived_at IS NOT NULL AS archived,
                 context.my_record_access(d.id) >= 2 AS can_write,
-                d.external_key IS NOT DISTINCT FROM $2 AS import_key,
-                EXISTS (SELECT FROM context.record_keys k
-                        WHERE k.record_id = d.id AND k.space = $1 AND k.key = $2 AND k.current) AS own_key
-         FROM context.find_record_by_key($1, $2) f JOIN context.records d ON d.id = f.record_id",
+                d.external_key IS NOT DISTINCT FROM $2 AS import_key, k.record_id IS NOT NULL AS own_key,
+                d.archived_at IS NULL AND CASE WHEN k.record_id IS NULL THEN d.space = $1 ELSE k.current END AS in_use
+         FROM context.find_record_by_key($1, $2) f JOIN context.records d ON d.id = f.record_id
+         LEFT JOIN context.record_keys k ON k.record_id = d.id AND k.space = $1 AND k.key = $2",
     )
     .bind(space.as_str())
     .bind(key.as_str())
@@ -420,11 +420,12 @@ async fn document_to_update(
         return Ok(Some(id));
     }
     let own_key: bool = found.get("own_key");
-    if found.get("can_write") && (own_key || found.get("import_key")) {
+    let in_use: bool = found.get("in_use");
+    if in_use && found.get("can_write") && (own_key || found.get("import_key")) {
         return Err(ServiceError::approval_required(&[id], RecordLevel::Edit));
     }
     // The caller's own key on a document they can no longer edit goes to a new document.
-    if own_key {
+    if in_use && own_key {
         return Ok(None);
     }
     let title: String = found.get("title");
@@ -432,15 +433,24 @@ async fn document_to_update(
     let (members, circles) = load_document_acl_rows(tx, id, MemberOrder::UsernameAsc).await?;
     let members: Vec<String> = members.into_iter().map(|m| m.member.into_inner()).collect();
     let circles: Vec<String> = circles.into_iter().map(|c| c.circle.into_inner()).collect();
-    Err(ServiceError::tool_with_details(
-        ErrorCode::ExternalKeyConflict,
+    let message = if in_use {
         format!(
             "Nothing was saved. In `{space}`, this external_key already names document {id}, which others can read. If you can edit it and want to write there, update it by `id` and pass `external_key` to use the key yourself. Otherwise choose another key."
-        ),
+        )
+    } else {
+        format!(
+            "Nothing was saved. In `{space}`, this external_key still belongs to document {id}, which is archived or has left the space. If you want to write there, restore it if it is archived, update it by `id` and pass `external_key` to use the key again. Otherwise choose another key."
+        )
+    };
+    Err(ServiceError::tool_with_details(
+        ErrorCode::ExternalKeyConflict,
+        message,
         json!({
             "document_id": id,
             "title": title,
             "revision": revision,
+            "space": found.get::<String, _>("space"),
+            "archived": found.get::<bool, _>("archived"),
             "readable_by": { "members": members, "circles": circles },
         }),
     ))

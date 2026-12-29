@@ -35,14 +35,8 @@ GRANT EXECUTE ON FUNCTION context.my_circles() TO myctx_user;
 CREATE FUNCTION context.circle_has_sensitive(p_circle text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('sharing:write') AND context.my_circle_access_any(p_circle) = 3 AND EXISTS (
-    SELECT FROM context.circles c JOIN context.record_circles dc ON dc.circle = c.name
-    JOIN context.records r ON r.id = dc.record_id
-    -- Who joins cannot open a file that is archived already. Restoring the circle opens it again for the members
-    -- who had it before that.
-    WHERE c.name = p_circle AND r.sensitive AND r.deleted_at IS NULL
-      AND (r.archived_at IS NULL OR r.kind = 'document' OR c.archived_at IS NOT NULL AND EXISTS (
-        SELECT FROM context.circle_members m
-        WHERE m.circle = c.name AND r.archived_at >= greatest(dc.added_at, m.joined_at))));
+    SELECT FROM context.record_circles l JOIN context.records r ON r.id = l.record_id
+    WHERE l.circle = p_circle AND r.sensitive AND r.deleted_at IS NULL)
 $$;
 GRANT EXECUTE ON FUNCTION context.circle_has_sensitive(text) TO myctx_user;
 

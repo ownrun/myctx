@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use myctx_console_api::access::RecordRef;
 use myctx_console_api::records::{CreateDocumentLinkRequest, DeleteDocumentLinkRequest};
-use myctx_types::{LinkRelation, RecordKind, RecordUuid};
+use myctx_types::{AclRole, LinkRelation, RecordKind, RecordUuid};
 
 use super::FilePage;
 use crate::components::{RecordPicker, RouteLink};
@@ -105,6 +105,9 @@ pub(super) fn DocumentsSection(file: FilePage) -> impl IntoView {
                     all.into_iter()
                         .map(|document| {
                             let label = format!("Detach from {}", document.title);
+                            let archived = document.archived_at.is_some();
+                            // The link belongs to the document.
+                            let can_detach = !archived && document.my_access >= AclRole::Write;
                             view! {
                             <div class="flush-row record-row">
                                 <div class="row-main">
@@ -115,8 +118,9 @@ pub(super) fn DocumentsSection(file: FilePage) -> impl IntoView {
                                     >
                                         {document.title}
                                     </RouteLink>
+                                    {archived.then(|| view! { <span class="archived-badge">"Archived"</span> })}
                                 </div>
-                                <Show when=move || in_use.get()>
+                                <Show when=move || can_detach>
                                     <button
                                         type="button"
                                         class="btn btn-sm"

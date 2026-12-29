@@ -28,13 +28,12 @@ BEGIN
   UPDATE context.records SET archived_at = now() WHERE id = file;
   FOREACH form IN ARRAY ARRAY['', 'on'] LOOP
     PERFORM set_config('myctx.keyword_search', form, true);
-    IF EXISTS (SELECT FROM context.record_pages) THEN RAISE EXCEPTION 'FAIL: the text of an archived file is visible'; END IF;
+    IF (SELECT string_agg(body, ',' ORDER BY extractor) FROM context.record_pages) IS DISTINCT FROM 'extracted,imported again' THEN
+      RAISE EXCEPTION 'FAIL: archiving the file lost its text';
+    END IF;
   END LOOP;
   PERFORM set_config('myctx.keyword_search', '', true);
   UPDATE context.records SET archived_at = NULL WHERE id = file;
-  IF (SELECT string_agg(body, ',' ORDER BY extractor) FROM context.record_pages) IS DISTINCT FROM 'extracted,imported again' THEN
-    RAISE EXCEPTION 'FAIL: archiving the file lost its text';
-  END IF;
 
   -- With new contents the text stays with the earlier one, hidden, and comes back with it.
   PERFORM pg_temp.replace_file(file, 'application/pdf', pg_temp.blob('better scan'));

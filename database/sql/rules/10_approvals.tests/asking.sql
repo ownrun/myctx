@@ -178,9 +178,9 @@ BEGIN
   PERFORM pg_temp.console(dad);
   UPDATE context.record_members SET role = 'read' WHERE record_id = shared AND user_id = mom;
   PERFORM pg_temp.console(mom);
-  UPDATE context.records SET archived_at = now() WHERE id = scan;
+  UPDATE context.records SET archived_at = now() WHERE id = passport;
   PERFORM pg_temp.same('an answer after the rights changed', context.answer_question(question, ARRAY[scan, passport, shared],
-    '{read,edit,edit}', '{one_day,one_day,one_day}')::text, ARRAY[passport]::text);
+    '{read,edit,edit}', '{one_day,one_day,one_day}')::text, (SELECT array_agg(x ORDER BY x) FROM unnest(ARRAY[scan, passport]) x)::text);
   -- The sign-in counts too, but only while a token is valid. The next one can have other rights.
   FOR item IN SELECT * FROM (VALUES
     ('notes', 'context:read', 'edit', false, false), ('notes', 'context:read', 'read', false, true),
@@ -195,6 +195,15 @@ BEGIN
     PERFORM pg_temp.same(format('%s to an app with %s, expired %s', item.level, item.scopes, item.expired),
       (visa = ANY(context.answer_question(question, ARRAY[visa], ARRAY[item.level], '{one_day}')))::text, item.works::text);
   END LOOP;
+
+  -- It can ask to read an archived record, and the person can allow it.
+  PERFORM pg_temp.assistant(mom, 'attic');
+  SELECT DISTINCT a.question_id INTO STRICT later FROM context.ask_access(ARRAY[old], NULL) a WHERE a.status = 'pending';
+  PERFORM pg_temp.console(mom);
+  PERFORM pg_temp.same('an archived record', context.answer_question(later, ARRAY[old], '{read}', '{one_day}')::text, ARRAY[old]::text);
+  PERFORM pg_temp.assistant(mom, 'attic');
+  PERFORM pg_temp.same('read, but not edit', pg_temp.ask(ARRAY[old]) || ', ' || pg_temp.ask(NULL, ARRAY[old]), 'Old approved, Old archived');
+  PERFORM pg_temp.same('read', (SELECT title FROM context.read_approved(old)), 'Old');
 
   -- The log says what happened, and holds no titles, words of the assistant or tokens.
   RESET ROLE;

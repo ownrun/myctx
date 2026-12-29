@@ -66,6 +66,25 @@ $$;
 CREATE TRIGGER trg_record_links_before_write BEFORE INSERT OR UPDATE ON context.record_links
 FOR EACH ROW EXECUTE FUNCTION context.trg_record_links_before_write();
 
+-- The links of an archived record stay as they are until it is restored. It runs after the trigger above, which first
+-- checks the rights and locks the records of a new link. It takes no lock itself, because a change has the lock of the
+-- link already. Deleting a record for good deletes its links too, at a deeper level.
+CREATE FUNCTION context.trg_record_links_from_archived() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  l context.record_links := CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+BEGIN
+  IF pg_trigger_depth() = 1 AND NOT context.is_operator() AND (
+    SELECT archived_at IS NOT NULL FROM context.records WHERE id = l.from_id
+  ) THEN
+    RAISE EXCEPTION 'The record is archived' USING ERRCODE = '23514', DETAIL = 'record_archived';
+  END IF;
+  RETURN l;
+END;
+$$;
+CREATE TRIGGER trg_record_links_from_archived BEFORE INSERT OR UPDATE OR DELETE ON context.record_links
+FOR EACH ROW EXECUTE FUNCTION context.trg_record_links_from_archived();
+
 -- By its document the server knows that a file in Paperless or a mailbox is sensitive here. See
 -- context._sensitive_with_keys.
 CREATE FUNCTION context.trg_keep_sensitive_attached() RETURNS trigger

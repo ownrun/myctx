@@ -41,7 +41,8 @@ pub async fn shared_with_person(
 }
 
 /// The records of a person or circle that the caller can see too, also archived ones, newest first, and how many
-/// files are on each. Without a name, the records that others share with the caller from spaces that are not theirs.
+/// files are on each. Without a name, the records in use that others share with the caller from spaces that are not
+/// theirs.
 pub async fn shared_with(
     Search { pools, .. }: &Search,
     caller: &Caller,
@@ -72,7 +73,7 @@ pub async fn shared_with_in_tx(
                 i.archived_at, context.my_record_access(i.id) AS my_access_level, context.may_read(i.id) AS can_read
          FROM context.records i
          WHERE CASE WHEN $1::text IS NULL
-           THEN NOT EXISTS (SELECT FROM context.whoami() w WHERE i.space = ANY(w.allowed_spaces))
+           THEN i.archived_at IS NULL AND NOT EXISTS (SELECT FROM context.whoami() w WHERE i.space = ANY(w.allowed_spaces))
            ELSE i.id IN (
            SELECT m.record_id FROM context.record_members m JOIN context.user_directory u ON u.id = m.user_id
            WHERE u.username = $1

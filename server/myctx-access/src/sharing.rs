@@ -1,9 +1,10 @@
 //! Share records or stop it, several at once, all or none, and find the files that somebody cannot see.
 use std::collections::BTreeSet;
 
+use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
-use myctx_db::{RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
+use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     CircleAccess, CircleName, RecordUuid, ShareWith, SpaceName, UnshareWith, UserId, Username,
 };
@@ -71,6 +72,7 @@ pub struct RecordName {
 pub struct FileToShare {
     pub file: RecordName,
     pub revision: i32,
+    pub archived_at: Option<Timestamp>,
     /// The person or circle has it already.
     pub shared: bool,
     /// It would be hidden from them without their own share. Not from an owner, or if a circle shows it too.
@@ -88,7 +90,7 @@ pub(crate) async fn files_to_share(
     circle: Option<&CircleName>,
 ) -> Result<Vec<FileToShare>, ServiceError> {
     sqlx::query(
-        "SELECT r.id, r.title, r.sensitive, r.revision, f.shared, f.can_stop, f.can_share,
+        "SELECT r.id, r.title, r.sensitive, r.revision, r.archived_at, f.shared, f.can_stop, f.can_share,
            context.my_record_access(r.id) = 3 AS owned
          FROM context.files_to_share($1, (SELECT id FROM context.user_directory WHERE username = $2), $3) f
          JOIN context.records r ON r.id = f.record_id
@@ -109,6 +111,7 @@ pub(crate) async fn files_to_share(
                 sensitive: row.get("sensitive"),
             },
             revision: row.get("revision"),
+            archived_at: row.opt_timestamp("archived_at"),
             shared: row.get("shared"),
             can_stop: row.get("can_stop"),
             can_share: row.get("can_share"),

@@ -124,9 +124,9 @@ pub(crate) fn SensitiveDialog(
                             document_id=record.id
                             legend="Also its files"
                             keep=if was_sensitive {
-                                |found| !found.archived && found.record.sensitive
+                                |found| found.record.sensitive
                             } else {
-                                |found| !found.archived && !found.record.sensitive
+                                |found| !found.record.sensitive
                             }
                             also=also
                             busy=busy

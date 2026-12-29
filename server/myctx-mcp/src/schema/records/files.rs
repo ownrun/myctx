@@ -23,6 +23,8 @@ pub struct GetFileInput {
 pub struct AttachedDocument {
     pub id: RecordUuid,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<Timestamp>,
 }
 
 /// What a version of a file holds. Withheld from an assistant that must ask first.

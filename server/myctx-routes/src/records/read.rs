@@ -122,7 +122,7 @@ async fn get_attached(
             .map(|found| AttachedRecordView {
                 record: record_ref(found.record),
                 revision: found.revision,
-                archived: found.archived,
+                archived: found.archived_at.is_some(),
                 also_on: found.also_on,
                 shared_with: found.shared_with,
             })
