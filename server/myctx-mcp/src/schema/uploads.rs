@@ -2,8 +2,8 @@ use std::fmt;
 
 use base64::Engine as _;
 use jiff::Timestamp;
+use myctx_access::sharing::CannotSee;
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_store::files::CannotSee;
 use myctx_types::{
     CircleName, FileStorageKind, RecordPrefix, RecordUuid, Sha256Hex, Username, VersionUuid,
 };

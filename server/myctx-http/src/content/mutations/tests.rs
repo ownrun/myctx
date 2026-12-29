@@ -1,4 +1,4 @@
-use myctx_store::access_role;
+use myctx_access::access_role;
 use myctx_types::AclRole;
 use rstest::rstest;
 

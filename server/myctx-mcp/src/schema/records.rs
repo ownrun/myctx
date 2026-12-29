@@ -1,7 +1,7 @@
 use jiff::Timestamp;
+use myctx_access::{DocumentCircleRow, DocumentMemberRow};
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_store::documents::RecordChange;
-use myctx_store::{DocumentCircleRow, DocumentMemberRow};
+use myctx_records::documents::RecordChange;
 use myctx_types::{
     AclRole, CircleName, ImapFolder, PageNumber, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
     SourceKind, SourceUuid, SyncMode, Username,

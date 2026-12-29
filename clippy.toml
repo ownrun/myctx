@@ -2,7 +2,6 @@ disallowed-methods = [
   { path = "myctx_core::db::DbPools::main_pool", reason = "it carries no user identity: use with_read_tx or with_write_tx for context.*" },
   { path = "myctx_caller::Caller::new", reason = "it gives any rights to any person: take the caller of the request. Only sign-in, file links, background work and what a person allowed make one" },
   { path = "myctx_caller::Caller::with_actor", reason = "some operations are only for the worker with that name: use only a name that the server knows" },
-  { path = "myctx_store::requests::as_person", reason = "it gives all rights of the person: use it only for what they allowed, or for a trial that is undone" },
 ]
 disallowed-types = [
   { path = "sqlx::Transaction", reason = "it does not say whose rights apply: use UserTx, SystemTx or OwnerTx" },

@@ -1,11 +1,11 @@
 //! What people share with each other.
 use std::collections::HashMap;
 
+use myctx_access::check_access_once;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
-use myctx_store::check_access_once;
 use myctx_types::{RecordUuid, SpaceName, Username};
 
 use crate::documents::{DocumentListRow, load_file_counts, map_document_list_row};

@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
-use myctx_core::{from_sqlx, to_raw_uuids};
+use myctx_core::{RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     AclRole, AgentId, AuthScope, CircleName, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
     SpaceName, StoredOidcIssuer,
@@ -87,7 +87,7 @@ pub async fn save(
         .await
 }
 
-pub(crate) async fn set_access(
+pub async fn set_access(
     tx: &mut UserTx,
     id: &AgentId,
     limits: AgentLimits,
@@ -122,7 +122,7 @@ pub async fn directory(
 }
 
 /// The assistants of the person that connected at least once, the last seen first.
-pub(crate) async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, ServiceError> {
+pub async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, ServiceError> {
     crate::check_access_once(tx).await?;
     let rows: Vec<Json<AgentDirectoryEntry>> = sqlx::query_scalar(
             "SELECT jsonb_build_object(
@@ -143,6 +143,24 @@ pub(crate) async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, Ser
              FROM context.agents g WHERE g.last_seen IS NOT NULL ORDER BY g.last_seen DESC,g.agent_id"
         ).fetch_all(&mut **tx).await.map_err(from_sqlx)?;
     Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
+/// The ID of the assistant that calls, and whether the person limited it to a selection.
+pub async fn calling_assistant(
+    pools: &DbPools,
+    caller: &Caller,
+) -> Result<(AgentId, bool), ServiceError> {
+    pools
+        .with_read_tx(caller, |tx| {
+            Box::pin(async move {
+                let row = sqlx::query("SELECT current_setting('myctx.agent_id') AS id")
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(from_sqlx)?;
+                Ok((row.validated("id")?, crate::only_selected_in_tx(tx).await?))
+            })
+        })
+        .await
 }
 
 pub async fn new_agents_limited(pools: &DbPools, caller: &Caller) -> Result<bool, ServiceError> {

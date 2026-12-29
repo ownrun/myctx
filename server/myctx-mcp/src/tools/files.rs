@@ -1,6 +1,7 @@
+use myctx_access::sharing::RecordName;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_records::files::{FileRow, load_file, open_approved_file};
 use myctx_search::files::{FileFilter, FileSearch, browse_files};
-use myctx_store::files::{FileRow, RecordName, load_file, open_approved_file};
 use myctx_types::{AuthScope, RecordKind, RecordOrVersionUuid, RecordPrefix, SpaceName};
 use rmcp::model::{CallToolResult, ContentBlock};
 

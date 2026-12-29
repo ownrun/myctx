@@ -1,11 +1,12 @@
-use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
-use myctx_store::MemberOrder;
-use myctx_store::circles::{
-    self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
-    InviteCircleMemberParams, LinkDocumentCircleParams, RecordCounts,
+use myctx_access::MemberOrder;
+use myctx_access::circles as circles_domain;
+use myctx_access::circles::{
+    AddDocumentMemberParams, CircleDetail, CircleDetailOptions, InviteCircleMemberParams,
+    LinkDocumentCircleParams, RecordCounts,
 };
-use myctx_store::documents::links::{delete_document_link, upsert_document_link};
-use myctx_store::sharing::{share_records, unshare_records};
+use myctx_access::sharing::{share_records, unshare_records};
+use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
+use myctx_records::documents::links::{delete_document_link, upsert_document_link};
 use myctx_types::{
     AssistantAction, AuditReason, AuthScope, CircleName, LinkRelation, RecordUuid, ShareWith,
     ShortDescription, UnshareWith,

@@ -2,8 +2,10 @@
 //!
 //! Never knows: The database, HTTP or MCP.
 
+mod conflict;
 mod error;
 
+pub use conflict::VersionConflictDetails;
 pub use error::{ErrorCode, ServiceError};
 use myctx_types::{DbRole, EffectiveScopes, UserId, Username};
 use secrecy::SecretString;

@@ -4,13 +4,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use myctx_access::check_access_once;
 use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
-use myctx_store::check_access_once;
-use myctx_store::files::FileContents;
+use myctx_records::files::FileContents;
 use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, Sha256Hex, UserId, VersionUuid};
 use tokio::sync::watch;
 use uuid::Uuid;

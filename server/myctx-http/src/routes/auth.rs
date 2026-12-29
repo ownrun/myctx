@@ -6,13 +6,13 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{any, get, post};
+use myctx_access::approvals::activity_names;
 use myctx_caller::ServiceError;
 use myctx_oauth::audit::{AuthAuditRow, list_user_auth_audit_log};
 use myctx_oauth::db::{
     OidcIdentityRecord, WebSessionRecord, list_user_identities, list_user_web_sessions,
 };
 use myctx_oauth::{ConsoleSessionError, WebSessionUser, encode_identity_id};
-use myctx_store::approvals::activity_names;
 use myctx_types::{AgentId, RecordUuid, SessionUuid, SpaceName};
 use myctx_wire::auth::{
     AuthActivityResponse, AuthAuditEntryView, AuthIdentitiesResponse, AuthInfoResponse,

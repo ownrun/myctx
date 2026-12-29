@@ -1,9 +1,8 @@
+use myctx_access::{DocumentCircleRow, DocumentMemberRow, MyCircleRow, agents, approvals};
 use myctx_caller::ServiceError;
+use myctx_records::documents::history;
+use myctx_records::trash;
 use myctx_search::documents::{catalog, relations};
-use myctx_store::documents::history;
-use myctx_store::{
-    DocumentCircleRow, DocumentMemberRow, MyCircleRow, agents, approvals, requests, trash,
-};
 use myctx_types::AUDIT_ACTOR_UI;
 use myctx_wire::agents::{
     AgentApprovalView, AgentApprovalsResponse, AgentRecordView, AgentRecordsView, AgentTokenView,
@@ -276,13 +275,13 @@ pub fn question_view(row: approvals::Question) -> QuestionView {
     }
 }
 
-pub fn request_view(row: requests::Request) -> Result<QuestionView, ServiceError> {
+pub fn request_view(row: myctx_requests::Request) -> Result<QuestionView, ServiceError> {
     let seen = row
         .change
         .as_ref()
-        .map(requests::Change::digest)
+        .map(myctx_requests::Change::digest)
         .transpose()?;
-    let change = row.change.unwrap_or_else(|| requests::Change {
+    let change = row.change.unwrap_or_else(|| myctx_requests::Change {
         title: "This cannot be done any more".into(),
         records: Vec::new(),
         effects: vec![

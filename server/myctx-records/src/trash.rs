@@ -1,6 +1,8 @@
 //! Deleted records and versions, which only their owners reach in the console.
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
+use myctx_access::circles::require_document_owner;
+use myctx_access::rights::{RecordsToChange, check_seen, read_owned};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
@@ -8,9 +10,6 @@ use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uu
 use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
 use sqlx::Row;
 use uuid::Uuid;
-
-use crate::circles::require_document_owner;
-use crate::sharing::{RecordsToChange, check_seen, read_owned};
 
 #[derive(Debug, Clone)]
 pub struct TrashEntry {

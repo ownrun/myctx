@@ -2,13 +2,15 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use http::{StatusCode, header};
+use myctx_access::sharing::share_new;
+use myctx_caller::ErrorCode;
 use myctx_database_tests::begin_role_tx;
 use myctx_test_support::fixtures::{
     TestServer, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str, json_uuid,
     shown,
 };
 use myctx_test_support::mocks::TINY_PNG;
-use myctx_types::{ShortDescription, UserId};
+use myctx_types::{CircleAccess, CircleName, RecordUuid, ShortDescription, UserId, Username};
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -340,6 +342,73 @@ pub async fn circles_and_acls(
     assert_eq!(json_arr(&co_document_got, "circles")?.len(), 1);
     assert_eq!(co_document_got["circles"][0]["circle"], "family");
     assert_eq!(co_document_got["circles"][0]["access"], "read");
+
+    // One refused share takes back the document and the shares before it.
+    env.tool_ok(
+        bob_jwt,
+        "manage_circle",
+        json!({ "action": "create", "circle": "bobs_club", "reason": "a circle without alice" }),
+    )
+    .await?;
+    for (co_owners, circle, code) in [
+        (
+            vec![env.bob_role.as_str(), "missinguser"],
+            "parents",
+            "INVALID_INPUT",
+        ),
+        (
+            vec![env.bob_role.as_str()],
+            "bobs_club",
+            "SPACE_ACCESS_DENIED",
+        ),
+    ] {
+        env.tool_err(
+            alice_jwt,
+            "save_record",
+            json!({
+                "title": "Refused itinerary",
+                "co_owners": co_owners,
+                "circles": [{ "circle": "family" }, { "circle": circle }],
+                "reason": "one share is refused"
+            }),
+            code,
+        )
+        .await?;
+        let saved: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM context.records WHERE title = $1")
+                .bind("Refused itinerary")
+                .fetch_one(&env.ephemeral_admin_pool)
+                .await?;
+        assert_eq!(saved, 0, "{code}");
+    }
+
+    // The tool refuses this earlier. The function also does, because nobody confirmed it.
+    let sensitive = env
+        .tool_ok(
+            alice_jwt,
+            "save_record",
+            json!({ "title": "Safe code", "body": "PIN 4826", "sensitive": true, "reason": "test" }),
+        )
+        .await?;
+    let sensitive = RecordUuid::from_non_nil(json_uuid(&sensitive, "id")?)?;
+    let bob = Username::try_new(env.bob_role.as_str())?;
+    let family = (CircleName::try_new("family")?, CircleAccess::Read);
+    for (co_owners, circles) in [(vec![bob], vec![]), (vec![], vec![family])] {
+        let mut tx = env.begin_user_tx(env.alice_id).await?;
+        let refused = share_new(&mut tx, sensitive, &co_owners, &circles).await;
+        assert_eq!(
+            refused.err().map(|err| err.code()),
+            Some(ErrorCode::SensitiveShareConfirmationRequired)
+        );
+        let (members, circles): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM context.record_members WHERE record_id = $1),
+                    (SELECT count(*) FROM context.record_circles WHERE record_id = $1)",
+        )
+        .bind(sensitive.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!((members, circles), (1, 0));
+    }
 
     env.tool_err(
         alice_jwt,
