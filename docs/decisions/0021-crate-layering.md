@@ -1,6 +1,8 @@
 # Give each crate one question and one promise
 
-**Proposed.**
+**Accepted, and built in steps.** [`crates.toml`](../../crates.toml) shows what is there now, and
+[#390](https://github.com/ownrun/myctx/issues/390) what is left. "Today" in this text means the code
+before the first step.
 
 ## 1. Goal
 
@@ -27,7 +29,7 @@ changes from layer to layer.
 ```mermaid
 flowchart TB
     accTitle: Layers of the crates
-    accDescr: Seven layers. The myctx program starts either the server or the owner commands. The server and the owner commands are separate. Both use one crate that turns settings into options. The server uses the routes and MCP, which use the six services. The services use the database layer. Engines know neither the database nor the settings. Shared values are at the bottom. The web app runs in the browser. It calls the routes over HTTP and shares only the types of layer 0 with the server.
+    accDescr: Seven layers. The myctx program starts either the server or the owner commands. The server and the owner commands are separate. Both use one crate that turns settings into options. The server uses the routes and MCP, which use the seven services. The services use the database layer. Engines know neither the database nor the settings. Shared values are at the bottom. The web app runs in the browser. It calls the routes over HTTP and shares only the types of layer 0 with the server.
 
     subgraph BR["In the browser: the web app"]
         WEB["myctx-console"] --> MD["myctx-markdown"]
@@ -46,7 +48,7 @@ flowchart TB
         MCP["myctx-mcp"]
     end
     subgraph P3["3 Services"]
-        PLG["myctx-plugins"] --> TRA["myctx-transfers"] --> REC["myctx-records"] --> ACC["myctx-access"]
+        REQ["myctx-requests"] --> PLG["myctx-plugins"] --> TRA["myctx-transfers"] --> REC["myctx-records"] --> ACC["myctx-access"]
         SEA["myctx-search"] --> TRA
         AUTH["myctx-auth"] --> ACC
     end
@@ -93,7 +95,7 @@ flowchart TB
     class SRV,OPT,CFG assembly
     class ADM danger
     class ROU,MCP,WEB,MD surface
-    class PLG,TRA,REC,ACC,SEA,AUTH service
+    class REQ,PLG,TRA,REC,ACC,SEA,AUTH service
     class DB,SCH database
     class PIM,PPA,PBW,PAPI,EML,BLOBS,KF,SEAL,OUT,CALLER engine
     class API,TYPES shared
@@ -114,6 +116,7 @@ and talks to it over HTTP. The server contains its finished files and sends them
 | `myctx-transfers` | How do the bytes of a file get in and out? | Encryption and S3. Where a file may go: it asks `myctx-records` | Uploads, downloads and file links in `myctx-files` |
 | `myctx-search` | How do I find it? This includes the lists of documents and files | How it is changed | Search, lists and embeddings in `myctx-store` |
 | `myctx-plugins` | Which systems is a person connected to, and what goes in and out? | Any single system | What all systems have in common in `myctx-sources` |
+| `myctx-requests` | How is a change made that the person allowed with one click? | How the change itself works: it asks the service | `requests.rs` in `myctx-store` |
 | `myctx-routes` | What does the server do for each web address, except `/mcp`? | SQL, keys, secrets | `myctx-http` |
 | `myctx-mcp` | What can an assistant do? | SQL, keys, secrets | `myctx-mcp` |
 | `myctx-server` | What runs, and with which settings? | Owner rights | `build_app`, the jobs, the worker and commands that act for a person, in `myctx` |
@@ -158,7 +161,9 @@ Each promise needs only the crates in the last column, not the whole code.
 | Promise | Why it holds | Read |
 | --- | --- | --- |
 | The server never works as the owner of the database | Only `myctx-admin` can, and `myctx-server` cannot use that crate | `myctx-admin`, `myctx-db` |
-| All that changes which people can see an existing record is in one place | Only one service shares a record or moves it to another space. PostgreSQL decides what that allows | `myctx-access`, `database/sql/rules/` |
+| All that shares a record or moves it to another space is in one place | Only one service does it. PostgreSQL decides what that allows | `myctx-access`, `database/sql/rules/` |
+| All that takes a record out of sight or brings it back is in one place | Only one service archives, deletes and restores. PostgreSQL decides who sees it then | `myctx-records`, `database/sql/rules/` |
+| The server makes a change for an assistant with the rights of the person only if the person allowed that change | Only one service can, and it answers the request in the same transaction | `myctx-requests` |
 | Routes and tools cannot open a transaction | They cannot use `myctx-db`. They only know `myctx-caller` and the services | `crates.toml` |
 | An address that a person enters cannot reach our own network | Plugins open every connection through one crate | `myctx-outbound` |
 | All tools for assistants are in one place | One crate, without SQL | `myctx-mcp` |
@@ -188,12 +193,15 @@ signature with whose rights it runs:
 | `OwnerTx` | The owner. The access rules do not apply | Only `myctx-admin` |
 
 - **Few places create a `Caller`:** `myctx-auth` after a sign-in, `myctx-transfers` for a file link,
-  the service that carries out what a person allowed, and the jobs of the server, marked as background
+  `myctx-requests` for what a person allowed, and the jobs of the server, marked as background
   work. Clippy refuses it anywhere else.
 - **A surface opens no transaction.** What must happen together is one function of one
   service. A request may call several services one after the other.
 - **Another service takes part with a borrowed `UserTx`.** For example, `myctx-transfers`
   stores an upload, and `myctx-records` adds the version in the same transaction.
+- **A click is one transaction too.** `myctx-requests` lets `myctx-access` mark the request as
+  answered, and the service of the topic make the change. It cannot be part of `myctx-access`, because
+  the change can be about a record or a plugin, and `myctx-access` may use neither.
 - **Nobody waits for a network while holding one**
   ([decision 0018](0018-locking.md#22-slow-work)).
 
@@ -214,7 +222,8 @@ and nobody has to search:
 **Each topic has one owner.** Only that service changes its tables or calls its functions
 that change something. Everyone may read. Only `myctx-admin` may change all of them, because
 its commands work across topics. It also owns `17_keys`. There is one exception: `myctx-access`
-changes the space of a record, because this changes who can see it.
+changes the space of a record, because this changes who can see it. `myctx-requests` owns no topic:
+questions, requests and answers belong to `access`.
 
 Two files mix topics. Versions and pages of a file move from `08_files` to `records`, and drafts
 for a new connection from `15_transfers` to `plugins`.
@@ -249,15 +258,26 @@ topics. A test compares it with `cargo metadata` and with the SQL in the code.
 
 **myctx never keeps its own data in the text of a document.** The import of email does so
 today: the console reads sender and date from the text, and the import reads the line
-`Message-Keys`. Both become fields in the database. Phase 2 of the plan in
-[#356](https://github.com/ownrun/myctx/pull/356) is the place for this. The database then
-has to know the saved messages of every imported thread, also if nobody follows it.
-Documents from before are converted once.
+`Message-Keys`. Both become fields in the database
+([#399](https://github.com/ownrun/myctx/issues/399)). Documents from before are converted once, and
+their text and versions stay as they are.
+
+**The server itself remembers what it imported:** which mails, Paperless documents and files belong to
+which record.
+
+- Only an import changes this. Editing the text, removing the import key or detaching a file does not.
+- It covers single mails and Paperless documents too, and whole conversations, also if nobody follows them.
+- A file remembers the mail or scan that it came from, also when it is on no document any more.
+- The server can look it up without opening a text, because the texts of sensitive records are encrypted.
+
+Then the import key and the attached files are ordinary data, and
+[decision 0020](0020-console-and-assistant-actions.md) needs no special rule for changing them.
 
 ### 2.9 Plugins
 
 **Sources are now called plugins.** A source only gives. A plugin can also send something to the
-other system, or show a password from it without saving it.
+other system, or show a password from it without saving it. [Decision 0020](0020-console-and-assistant-actions.md#plugins)
+has the new names and what assistants may do with plugins.
 
 - **Each system is one crate**, such as `myctx-plugin-imap`. It holds all that is special to it:
   the protocol, its settings, and how a message becomes a document.
@@ -281,19 +301,10 @@ For example, a message with a PDF arrives in Mom's mailbox:
 **Names and rights:**
 
 - **The new name is used everywhere:** in the crates, the modules, the SQL files, the tables, the
-  settings, the console, the scopes and the tools. `[sources]` in the settings keeps working for
-  a while.
-- **`sources:read` and `sources:write` become `plugins:read` and `plugins:write`.** They mean the
-  same as before. The old names stop working at once, so there are never two names for one right.
-  A token with an old name still opens documents and files, but no plugins.
-- **The tools follow:** `search_plugins`, `get_plugin_document`, `import_plugin_document` and
-  `manage_plugin`.
-- **All of this comes in one release.** Its upgrade notes say what to do: add the new scopes at
-  the sign-in provider and in the settings, then connect the assistants that use plugins again.
-- **Sending needs a scope of its own.** Today's plugins change nothing in the other system, and
-  who allowed `sources:write` only agreed to import and to manage connections. So `plugins:write`
-  does not include sending. The first plugin that sends also decides when a person has to
-  confirm.
+  settings, the console and the tools. All of it comes in one release.
+- **Sending needs a permission of its own.** Today's plugins change nothing in the other system, and
+  who turned on "Use plugins" for an assistant only agreed to search and import. The first plugin that
+  sends decides how a person allows it, and when they have to confirm.
 - **Records never call a plugin.** If a change of a record has to go out, `myctx-plugins` looks for
   it, as search does for its index. So the arrows stay as they are, although data goes both ways.
 
@@ -324,6 +335,7 @@ A small public API shows that a border is right. Everything else is private.
 | `myctx-transfers` | Start, continue and finish an upload, open a file, create a file link |
 | `myctx-search` | Find, list, and the job that keeps the index |
 | `myctx-plugins` | Connect, browse, import, and the job that syncs |
+| `myctx-requests` | Try a change and ask the person for it. Make it once they allowed it, and return the result |
 | `myctx-caller` | Two types: `Caller` and `ServiceError` |
 | `myctx-db` | The connection, `UserTx`, `SystemTx`, and reading typed rows |
 | `myctx-schema` | Check, migrate, revert |
@@ -348,6 +360,7 @@ call them.
 | Read the text of a PDF for search | `myctx-search` reads it, `myctx-records` keeps it |
 | Connect a calendar | A new crate `myctx-plugin-calendar`, one line in `myctx-server`, its kind in `myctx-types` and SQL, and its form in the console |
 | Show one password from Bitwarden | The protocol in `myctx-plugin-bitwarden`, the steps in `myctx-plugins`, the approval in `myctx-access` |
+| Let an assistant ask for one more change with a click | `myctx-requests` tries it and makes it, `myctx-access` keeps the question and the answer, the service of its topic has the change |
 | Merge two people, clean up old files | `myctx-admin` |
 | Give assistants a new tool | `myctx-mcp`, and one function of a service |
 | Change a limit in the settings | `myctx-config`, and the options of one crate |
@@ -402,6 +415,10 @@ compiled, and their unit tests passed.
   sign-in. Then a change of a document could break any of that.
 - **Owner commands in the crate of their topic.** Then each service has code that bypasses
   the access rules.
+- **Requests as a part of `myctx-access`**, which calls the other services through a trait. Then nobody
+  sees in `crates.toml` that access can change records and plugins.
+- **The name connector for the crates**, such as `myctx-connector-imap`. Contributors would have two words for
+  one topic.
 - **One crate for all protocols and one for all plugins.** Then each system has code in both, and
   every plugin can reach the others.
 - **The widgets of the console as a crate.** We had this and removed it in
@@ -413,13 +430,13 @@ compiled, and their unit tests passed.
 Each step ends with a working release. A crate gets its new name when its content changes.
 
 1. **`crates.toml` and its test**, with today's exceptions. Each later step removes some.
-2. **`myctx-admin`**, after [#248](https://github.com/ownrun/myctx/pull/248). It gives the most
-   important promise, and nothing stands in the way.
+2. **`myctx-admin`**. It gives the most important promise, and nothing stands in the way.
 3. **Engines:** `myctx-keyfiles`, `myctx-sealing`, `myctx-outbound`, `myctx-email` and
    `myctx-blobs` with the store keys and uploads in parts. Then the plugins, after
    [#356](https://github.com/ownrun/myctx/pull/356), so that the clients move once.
 4. **`myctx-caller`, `myctx-db` and `myctx-schema`** with the three transaction types, and the test crates.
-5. **`myctx-access`, `myctx-records` and `myctx-search`** from `myctx-store`.
+5. **`myctx-access`, `myctx-records` and `myctx-search`** from `myctx-store`. `myctx-requests` comes with
+   them. Until then it stays one module.
 6. **`myctx-transfers` and `myctx-plugins`**, today `myctx-files` and `myctx-sources`, call the
    owner of a topic instead of its tables. The new names
    of the plugins come here, with a migration for the tables.

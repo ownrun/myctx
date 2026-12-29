@@ -1,7 +1,7 @@
 # Let assistants do what the console does, and ask the person for what matters
 
-**Proposed.** This page says what to build. Once it is built, who confirms what moves to [permissions](../permissions.md), and the renames to the changelog. The
-rules and reasons stay here.
+**Proposed.** This page says what to build. What works today is in [the list of actions](../actions.md). Each part moves there once it is built, and the renames
+to the changelog. The rules and reasons stay here.
 
 [Decision](#decision) | [Side by side](#all-actions) | [How a click works](#one-click) | [API](#api) | [What changes](#changes) | [Limits](#limitations) |
 [Alternatives](#alternatives) | [Words](#words)
@@ -124,10 +124,14 @@ For everybody who can `write` the record, or in the space for something new.
 | W4 | Replace a file | `/files` | asks | `upload_file`, `create_upload_link` | yes | **approval** |
 | W5 | Link two records, or attach a file (2) | `/records/link` | yes | `manage_record_links: link` | yes | **approval** |
 | W6 | Remove a link, or detach a file (2) | `/records/unlink` | asks | `manage_record_links: unlink` | yes | **approval** |
-| W7 | Go back to an earlier version | `/records/restore_version` | asks | `manage_record: restore_version` | yes | **approval**. **click** if somebody got access after that version |
+| W7 | Go back to an earlier version | `/records/restore_version` | asks | `manage_record: restore_version` | yes | **approval**. **click** instead if it shows that version to somebody who cannot read it now |
 
 1. On a document, the person needs `write` there too.
 2. The person needs `read` on the other record. Only the first record counts as ordinary or sensitive.
+
+**Refused for assistants until something else is built:** detaching a sensitive file, and removing the import key of something sensitive or of a document with a
+sensitive file. The server uses both to find the original mail or scan. Once
+[it remembers by itself what it imported](0021-crate-layering.md#28-the-text-belongs-to-the-person), these are edits like the others.
 
 If an assistant attaches a new file to a sensitive document, the file becomes sensitive too. In the console the person chooses.
 
@@ -148,8 +152,9 @@ If an assistant attaches a new file to a sensitive document, the file becomes se
 - For a file, `text` is its description. What is left out stays, but a new title or text removes the search aliases unless they are sent again.
 - The same `external_key` in the same `space` changes the document of the person that has it. That is W2, without `expected_revision`. If only another member of
   the circle uses this key, the call is refused.
-- If a document is archived, or a sensitive one moved to another space, its key stays taken where it was: a save with it is refused and names that document. A save with
-  `sensitive: true` that would change an ordinary document is refused too.
+- If a document is archived, or a sensitive one moved to another space, its key stays taken where it was: a save with it is refused, and names that document if the
+  person can still find it. Deleting the document frees the key. If another document has the key by the time of a restore, the restored one comes back without it.
+- A save with `sensitive: true` that would change an ordinary document is refused too.
 - `search_aliases` and `sensitive` exclude each other. With `save_record`, only W1 takes `space` and `sensitive`. S7 and P1 change them later.
 - `relation` is `attachment`, `part_of`, `evidence_for`, `supersedes` or `related_to`.
 - `upload_file` is for a small file, `create_upload_link` for a large one or one that the person has. `upload_file` takes `filename`, `mime_type?` and
@@ -168,18 +173,20 @@ For owners of the record. S2 also needs `write` in the circle, and S7 in the tar
 | --- | --- | --- | --- | --- | --- | --- |
 | S1 | Share with a person | `/records/share` | asks (1) | `manage_record_access: share` | yes. **click** for a new owner | **click** |
 | S2 | Share with a circle | `/records/share` | asks (1) | `manage_record_access: share` | yes. **click** if it adds owners | **click** |
-| S3 | Change a role | `/records/set_role` | asks (1) | `manage_record_access: set_role` | yes. **click** for a new owner, or to step down | yes. **click** to raise it, or to step down |
+| S3 | Change a role | `/records/set_role` | asks (1) | `manage_record_access: set_role` | yes. **click** for a new owner, or to step down | yes. **click** for a higher role, or to step down |
 | S4 | Stop sharing with a person | `/records/unshare` | asks | `manage_record_access: unshare` | yes | yes |
 | S5 | Stop sharing with a circle | `/records/unshare` | asks | `manage_record_access: unshare` | yes. **click** if final (2) | yes. **click** if final (2) |
 | S6 | Give up your own access | `/records/leave` | asks | `manage_record_access: leave` | **click** | **click** |
 | S7 | Move to another space | `/records/move` | asks (1) | `manage_record_access: move` | yes. **click** if final (2) or if it adds owners | **click** (3) |
+
+In these tables, "role" means the role on this record, and in [2.5](#25-circles) the role in the circle.
 
 1. Only where an assistant needs a click. Before a document with files moves, the console also shows the list of files.
 2. **Final:** the person could not put it back. They do not own it, it leaves a circle where they cannot write, or it leaves the own space of somebody else.
 3. yes if it goes to the person's own space or to a circle that it is shared with already, is not final and adds no owners.
 
 - **Owners:** nobody can remove another owner or lower their role. They can only step down (S3) or leave (S6) themselves, if another owner stays.
-- **Joint ownership:** the owners of such a circle become owners of what is newly shared with it for writing. Raising an existing share to `write` does not do that.
+- **Joint ownership:** the owners of such a circle become owners of what is newly shared with it for writing. Changing an existing share from `read` to `write` does not do that.
 
 <details>
 <summary><b>Inputs</b></summary>
@@ -230,6 +237,7 @@ For owners of the record.
 - If the server is set to keep deleted records for 0 days, P5 is final. Then it is a **link** to the record.
 - P5 with `version` takes one ID, and only that earlier version goes to the trash. The answer has `purge_at`: until then an owner can restore it.
 - For P7, `purge_at` is the date that the trash showed. The call fails if somebody restored the record and deleted it again since.
+- P7 is refused while another owner can still restore the record or that version. They have these days for it.
 
 </details>
 
@@ -237,8 +245,7 @@ For owners of the record.
 
 For owners of the circle. Members can do C1 and C7, and everybody C2.
 
-"Sensitive" means here that the circle holds something sensitive that the change could open for somebody. An archived document counts, because new members can
-open it too. An archived file counts only for C9, if a member could open it before the circle was archived.
+"Sensitive" means here that something sensitive is shared with the circle, in use or archived. What is in the trash does not count.
 
 | | Action | Web call | Console | MCP tool | Assistant: ordinary | Assistant: sensitive |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -246,7 +253,7 @@ open it too. An archived file counts only for C9, if a member could open it befo
 | C2 | Create a circle | `/circles/create` | yes | `manage_circle: create` | yes | - |
 | C3 | Change the description or joint ownership | `/circles/update` | asks (1) | `manage_circle: update` | yes. **click** to turn joint ownership on | yes. **click** to turn joint ownership on |
 | C4 | Invite a person | `/circles/add_member` | asks (1) | `manage_circle: add_member` | yes. **click** for a new owner | **click** |
-| C5 | Change a role | `/circles/set_role` | asks (1) | `manage_circle: set_role` | yes. **click** for a new owner, or to step down | yes. **click** to raise it, or to step down |
+| C5 | Change a role | `/circles/set_role` | asks (1) | `manage_circle: set_role` | yes. **click** for a new owner, or to step down | yes. **click** for a higher role, or to step down |
 | C6 | Remove a member | `/circles/remove_member` | asks | `manage_circle: remove_member` | yes. **click** if records leave with them (2) | yes. **click** if records leave with them (2) |
 | C7 | Leave | `/circles/leave` | asks | `manage_circle: leave` | **click** | **click** |
 | C8 | Archive | `/circles/archive` | asks | `manage_circle: archive` | yes | yes |
@@ -300,18 +307,23 @@ flowchart LR
 | --- | --- | --- | --- | --- | --- |
 | M1 | See the plugins | `/plugins` | yes | `orient` | yes |
 | M2 | Search and browse | `POST /plugins/search` | yes | `search_plugin_items` | yes |
-| M3 | Look at one item without saving it | `POST /plugins/preview` | yes | `get_plugin_item` | yes |
-| M4 | Import | `/plugins/import` | yes | `import_plugin_items` | yes |
+| M3 | Look at one item without saving it | `POST /plugins/preview` | yes | `get_plugin_item` | yes. **approval** if it is saved as sensitive (1) |
+| M4 | Import | `/plugins/import` | yes | `import_plugin_items` | yes. **approval** if it is saved as sensitive (1) |
 | M5 | Connect a plugin, or change its login | `/plugins/open_draft`, `/plugins/save` | yes | `manage_plugin: setup_link` | **link**. The person enters the password there. It works once. The page says what the assistant filled in, above all the server and automatic sync |
 | M6 | Change the name, or turn it or its automatic sync on or off | `/plugins/update` | yes | `manage_plugin: update` | yes. **click** to turn something on |
 | M7 | Change the server, folders or rules | `/plugins/save` | yes, with the password again for another server | `manage_plugin: setup_link` | **link** of M5. The assistant cannot fill in another server |
 | M8 | Test the connection | `/plugins/test` | yes | `manage_plugin: test` | yes |
-| M9 | Sync now | `/plugins/sync` | yes | `manage_plugin: sync` | yes, if it syncs by itself |
+| M9 | Sync now (2) | `/plugins/sync` | yes | `manage_plugin: sync` | yes |
 | M10 | Hide items, or show them again | `/plugins/dismiss`, `/plugins/undismiss` | yes | `manage_plugin: dismiss`, `undismiss` | yes |
 | M11 | Delete a plugin | `/plugins/delete` | asks | `create_console_link: plugins` | **link** |
 
+1. The approval to read the saved record also covers its original. If only an attached file is sensitive, the approval is for that file. While the record is
+   archived, this works as for the record itself. While it is in the trash, an assistant cannot open the original, also not after M10, and hears "not found".
+2. Only a mailbox with automatic sync, in the console too. From the others and from Paperless, only what somebody picks is imported (M4).
+
 - **"Use plugins" is off at first for each assistant**, because mail holds login codes, and anybody can send one. The assistant asks with A4, and one click
-  turns it on for all plugins of the person, also later ones. It is always off for an assistant with a [selection](#limited) and for an app that cannot be
+  turns it on for all mailboxes and Paperless servers of the person, also later ones. Another kind of plugin, such as a password manager, is not included and
+  needs a permission of its own. It is always off for an assistant with a [selection](#limited) and for an app that cannot be
   identified. The levels do not limit plugins, but M4, M9 and turning on automatic sync need `edit` for what they save. Nothing has to be set up at the sign-in
   provider.
 - **Automatic sync** runs for the person, not for an assistant, and goes on when an assistant loses its rights. Every assistant that can read documents can read what
@@ -389,6 +401,7 @@ first one. Adding one needs a click, also if it can reach it already. Otherwise 
   `record`. `id` is a record or a plugin, and the page then opens at it. The server does not check the ID, so the answer does not say if it exists. The call
   changes nothing and makes no request.
 - A level is `find`, `read` or `edit`. In A2, `allow` is a list of `id`, `level` and `time`, which is `ten_minutes`, `one_day` or `until_ended`.
+  An app that [cannot be identified](#limited) gets only `ten_minutes`, so the page shows no choice.
 - **A4:** what is left out stays. `circles` or `record_ids` limits the assistant to a selection and replaces the old list. An empty list means none, not all. Only
   `selected_only: false` ends the limit.
 - `GET /assistants` also returns the setting of A10, and which assistants can be forgotten.
@@ -419,7 +432,7 @@ U4 and U7 take `id`, U6 takes `provider_id`. `GET /auth/providers` serves the si
 ### 3.1 What needs a click
 
 1. **Showing something sensitive to more people, or letting them do more with it.** Moving it to a new circle counts, because the owners of the circle can add people
-   later. So does going back to an earlier version if somebody got access after it, because they could then read it.
+   later. So does going back to an earlier version if somebody cannot read that version now, because they then could.
 2. **What the person cannot take back alone, also for something ordinary:** a new owner of a circle or of a record that exists already, turning on joint
    ownership for a circle that exists, giving up ownership, leaving, and taking a record out of a place where the person cannot put it back.
 3. **More rights for the assistant itself.** The limits and approvals of another one are a **link**: the person sees them on its page, and the assistant does
@@ -452,6 +465,7 @@ This holds except where 3.1 asks for a click. The person sees all of it afterwar
   documents, share, move, change circles or use plugins. It can ask for a click only for P2, P4, P5 and W7 with its records, and for more rights for itself.
 
 - **An app that cannot be identified** cannot use plugins. For P2, A4 and A5 it always gets a **link** to the page, because all such apps count as one assistant.
+  For the same reason an approval lasts 10 minutes at most, and works only for the connection that asked.
 
 The level and the selection are a choice of the person, so a call beyond them is refused. The assistant can ask for more rights with A4. `create_console_link`
 works for every assistant, because it only opens a page.
@@ -532,6 +546,8 @@ sequenceDiagram
 - **The server makes the change itself**, with the rights of the person. The assistant does not get the right, except with A4. If the change would not do
   exactly what the page showed, nothing happens, and the page has to be loaded again. P2, P5 and W7 cannot be allowed any more if the record changed since the
   assistant asked.
+- **A request remembers the account, not the name.** If a person is renamed before the answer, the page shows the new name. Nobody else can get the access by
+  taking the old one ([decision 0014](0014-ids-not-names.md)).
 - **What cannot work is refused at once**, and the person gets no question. Only for A4 the answer is always `PERSON_REQUIRED`, also for a circle or record that
   does not exist. Otherwise a limited assistant could find out what it may not see. The page tells the person.
 - **A call with `request_id` only returns the result.** It never changes anything, so it can be repeated safely.
@@ -663,7 +679,7 @@ record, circle or person, why in its own words, what followed, and if the person
 | Rule | In detail |
 | --- | --- |
 | **One word for one thing** | record, assistant, request, `role`, `query`, `text`, `document_id` |
-| **One or many is the same call** | `ids`, in any order. A document and its attached files are named together. If one cannot be changed, nothing changes, and the error names all that failed. The schema gives the most that one call can name, and a larger call is refused before any work. If a document has more files than that, the console sends several calls |
+| **One or many is the same call** | `ids`, in any order. A document and its attached files are named together. If one cannot be changed, nothing changes, and the error names all that failed. The schema gives the most that one call can name, and a larger call is refused before any work. One confirmation is one call: if somebody selects more, the console says so before it asks, and changes nothing |
 | **Repeating a change is safe** | Most changes that are already so succeed, and the answer says what changed. But a call with `expected_revision` fails the second time with `VERSION_CONFLICT`, and leaving with `NOT_FOUND`. An import finds what it imported before. Only a new document without `external_key` and a new file are there twice |
 | **One way to load more** | `limit` and `cursor`, answer `next_cursor`. It is missing at the end. The caller copies `cursor` and `seen` and does not take them apart. The cursor works only with the same inputs, otherwise the call fails with `INVALID_INPUT` |
 | **A change says what it is based on** | `expected_revision` is required to save (except by `external_key`), to replace a file and to go back to a version, and in the console to change the limits of an assistant. In the web API every call with `ids` also takes `expected_revisions?`, which maps an ID to the revision that the page showed. The console sends it. If one does not match, nothing changes |
@@ -777,8 +793,8 @@ tool also has the standard hints of MCP. A tool that can change, replace or remo
 <a name="plugins"></a>
 
 **"Source" becomes "plugin" on all levels.** The same thing was called source in the code and connector in the console. In the code, the part that talks to one
-kind of server is now a **connector**, and a plugin is always what a person connected. The rename needs no extra steps: the administrator installs the new
-version and runs `myctx db migrate`, as always.
+kind of system is a **plugin crate**, such as `myctx-plugin-imap`. Everywhere else, a plugin is what a person connected. The rename needs no extra steps: the
+administrator installs the new version and runs `myctx db migrate`, as always.
 
 - **Configuration and commands:** `[sources]`, `max_sources_per_user`, `sync-sources` and `upsert-source` still work and mean the new names. The changelog says
   what can be renamed or removed.
@@ -793,28 +809,28 @@ version and runs `myctx db migrate`, as always.
 <details>
 <summary><b>All new names</b></summary>
 
+"Before" is what `main` has. The [changelog](../../CHANGELOG.md) has the names that changed there since v0.2.0.
+
 | MCP before | After |
 | --- | --- |
-| `search_documents`, `search_files` | `search_records` |
-| `get_document`, `get_file` | `get_record` |
-| `save_document` | `save_record` |
-| `manage_document` | `manage_record`. `move_space` is `manage_record_access: move` |
-| `manage_document_access`: `add_member`, `link_circle` | `manage_record_access: share` |
-| `set_member_role`, `set_circle_access` | `set_role` |
-| `remove_member`, `unlink_circle` | `unshare` |
-| `manage_document_links` | `manage_record_links` |
+| `search_files` | `search_records` |
+| `get_file` | `get_record` |
+| `manage_record: move_space` | `manage_record_access: move` |
+| `manage_record_access`: `add_member`, `link_circle` | `share` |
+| `manage_record_access`: `set_member_role`, `set_circle_access` | `set_role` |
+| `manage_record_access`: `remove_member`, `unlink_circle` | `unshare` |
+| `manage_circle: set_member_role` | `set_role` |
+| `manage_assistant`: `list`, `list_reads`, `list_sign_ins`, `sign_out` | `create_console_link` |
 | `search_sources` | `search_plugin_items` |
 | `get_source_document` | `get_plugin_item` |
 | `import_source_document` | `import_plugin_items` |
 | `manage_source` | `manage_plugin` |
-| `manage_circle`: `invite`, `remove`, `list` | `add_member`, `remove_member`, and `orient` |
 
-New are `manage_assistant`, `create_console_link`, `test` in `manage_plugin`, and `mark_sensitive`, `mark_ordinary`, `restore_version` and `delete` in
-`manage_record`.
+New are `create_console_link`, and `delete` in `manage_record`.
 
 | MCP input before | After |
 | --- | --- |
-| `id`, `file_id`, `target_space`, `access` | `ids`, `id`, `space`, `role` |
+| `file_ids`, `target_space`, `access` | `ids`, `space`, `role` |
 | `body`, `body_offset`, `max_body_chars` | `text`, `text_offset`, `max_text_chars` |
 | `include_archived` | `archived` in a search. Gone in `get_record`, which also opens what is archived |
 | `archived: true` of `search_files` | `archived: only` |
@@ -824,8 +840,8 @@ New are `manage_assistant`, `create_console_link`, `test` in `manage_plugin`, an
 | `source_id` where the plugin itself is meant | `plugin_id` |
 | `save_attachments` | `save_files` |
 | `auto_co_own` | `joint_ownership` |
-| `co_owners` and `circles` of `save_document` | Gone. Use `share` |
-| `include_overdue`, `recent_limit`, `catalog_limit`, `expiring_days` | Gone |
+| `co_owners` and `circles` of `save_record` | Gone. Use `share` |
+| `include_overdue`, `recent_limit`, `expiring_days` | Gone |
 | `expected_revision` to archive, restore or move | Gone |
 | `role` for a circle was optional and meant `write` | Required |
 
@@ -848,13 +864,13 @@ New are `manage_assistant`, `create_console_link`, `test` in `manage_plugin`, an
 | Commands: `sync-sources`, `upsert-source` | `sync-plugins`, `upsert-plugin` |
 | Database: `ingest.sources`, `source_id`, `context.source_name`, `context.source_kind` | `ingest.plugins`, `plugin_id`, `context.plugin_name`, `context.plugin_kind` |
 | Code: `myctx-sources`, `SourceKind` and the like | `myctx-plugins`, `PluginKind` and the like |
-| New imported documents: the lines "Source" and "Source-ID" | "Plugin" and "Plugin-ID" |
 
 These keep their names:
 
 - The labels in the encryption of old logins, and the name of the old key for them. With other labels, logins in old backups could not be opened any more.
 - Import keys such as `email:<ID>:...`, applied migrations, and old entries in the logs and the changelog.
-- Documents that are imported already. The console reads the old and the new lines.
+- The lines "Source" and "Source-ID" in imported documents. They get no new name, because
+  [decision 0021](0021-crate-layering.md#28-the-text-belongs-to-the-person) moves such data out of the text.
 
 </details>
 
@@ -923,9 +939,11 @@ These keep their names:
 
 - **Leave them out of what somebody else can open.** The page would then hide that this person can still open them.
 - **Let approvals rest, or end, when a record is archived.** Then nobody could let an assistant read an old policy without putting it back into all lists, and
-  an approval that starts again needs a question of its own. An approval ends by itself after some time.
+  an approval that starts again needs a question of its own. The person can end an approval at any time (A5).
 - **Free the `external_key` when a document is archived.** An assistant that writes a journal would start a second one without a word.
 - **A status `deleted` for mail.** An assistant would learn what the person deleted, and after the last day in the trash the mail would look new again.
+- **Ask only if a change to a circle would really open an archived file for somebody.** Then the server has to compare dates and all other ways to the file, and
+  nobody could predict the question.
 - **Restore everything from the trash as in use.** Then a file that was archived before would open for people who got access later.
 
 **The API**
@@ -946,6 +964,8 @@ These keep their names:
 - **`search_plugins` as the name of the tool.** It sounds like a search for plugins to install.
 - **Own scopes, such as `plugins:read`.** Each administrator would have to add them at the sign-in provider and in the configuration, and each person would have
   to connect the assistants again. A switch does the same with one click.
+- **A click to sync a mailbox without automatic sync.** The person chose that not everything is imported. An assistant that needs more can import single items, or
+  ask to turn automatic sync on (M6).
 - **"Use plugins" on from the start, or a question when a mailbox is connected.** Every new assistant could read login codes without a question. A question
   while connecting does not cover assistants that come later.
 
@@ -954,12 +974,16 @@ These keep their names:
 - The access rules stay in PostgreSQL, and no assistant gets a new right to sensitive contents.
 - **One type describes a change.** MCP, the web API and a stored request read the same one, and one function makes the change, decides if somebody has to
   confirm it, and returns the description.
-- **[Permissions](../permissions.md) is the list of all actions once this is built:** the role, the scopes and who confirms. The code owns the routes and
-  inputs. A new tool action needs a row there, and a test fails if one is missing. It cannot check if the row is right. This decision does not change for later
-  actions.
-- The rules for contributors change: `expected_revision` is required over MCP only to save, to replace a file and to go back to a version.
-- It replaces these parts of [decision 0019](0019-standalone-files.md): only the console deletes, makes a record sensitive or ordinary, or restores an earlier
-  version, and an assistant cannot archive, restore, share or move something sensitive, or invite to a circle that holds it, raise a role there or restore it.
+- **[The list of actions](../actions.md) stays the list of what works and who confirms it**, and [permissions](../permissions.md) has the roles and scopes. The
+  code owns the routes and inputs. A new tool action needs a row in the list, and a test fails if one is missing. It cannot check if the row is right. This
+  decision does not change for later actions.
+- The [rules for contributors](../../AGENTS.md#mcp-tools) change when this is built. `expected_revision` is required over MCP only to save, to replace a file and
+  to go back to a version. `seen` replaces `confirm_share_sensitive`. An assistant can ask to delete.
+- It replaces these parts of [decision 0019](0019-standalone-files.md):
+  - Only the console deletes.
+  - An assistant needs a click for every change of who can open something sensitive, also to take access away or to give a lower role.
+  - Going back to an earlier version of something sensitive always needs a click.
+  - Nobody is asked when somebody who can open something sensitive already gets a higher role.
 - [3.4](#archived-and-deleted) says where archived records appear, which decision 0019 left open. It also replaces that approvals rest while a record is
   archived, and that a restore from the trash always puts it in use. In [decision 0008](0008-document-keys.md) it replaces that a save with the key of an
   archived document makes a new one.
