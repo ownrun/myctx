@@ -518,6 +518,8 @@ DECLARE
   new_contents boolean;
   changed text[];
 BEGIN
+  -- The new version needs its contents. An upload of the same ones locks them before the counters of the quota too.
+  PERFORM FROM context.blobs WHERE sha256 = v.checksum FOR KEY SHARE;
   SELECT * INTO STRICT before FROM context.record_versions WHERE record_id = old.id AND replaced_at IS NULL;
   SELECT * INTO STRICT old_text FROM context.record_texts WHERE record_id = old.id;
   new_text := v.body <> old_text.body OR v.sealed IS DISTINCT FROM old_text.sealed;
