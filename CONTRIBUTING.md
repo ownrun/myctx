@@ -24,7 +24,7 @@ cargo build --locked -p myctx
 ./target/debug/myctx --help
 ```
 
-Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI](.github/workflows/ci.yml) jobs that match your change. The Rust steps are single commands you can copy. A pull request that changes only Markdown runs only Lint. Every other one runs all jobs except Package, which starts only for the files listed there.
+Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI](.github/workflows/ci.yml) jobs that match your change. The Rust steps are single commands you can copy. If you change only Markdown, a pull request runs only Lint, except for [`docs/actions.md`](docs/actions.md), which a server test reads. For everything else it runs all jobs but Package, which starts only for packaging files and migrations.
 
 | You changed | CI jobs | You need |
 | --- | --- | --- |
@@ -124,6 +124,6 @@ AI tools and agents are welcome. They may write code and guides, and open issues
 
 Submit the workspace version bump, lockfile and a nonempty `## vX.Y.Z` section in [the changelog](CHANGELOG.md) together. CI checks the release notes and validates the versioned MCP Registry metadata before merge. After merging, wait for [CI](.github/workflows/ci.yml) on `main`, then run [Release](.github/workflows/release.yml) on that commit from GitHub Actions. Release creates the tag. Public stable releases also run [Release to the MCP registry](.github/workflows/release-mcp-registry.yml). Prereleases skip the registry and leave `latest` unchanged.
 
-[Package](.github/workflows/package.yml) builds the production Dockerfile natively and copies the Linux downloads out of the images. The last release is upgraded with each download. [Tests](e2e/tests/) use the amd64 image over MCP. It runs for every commit on `main`, and for pull requests that change packaging files. The final CI summary identifies release bundles. If the current commit has no bundle or it expired, manually run CI on `main` first. Release uses the successful run's artifacts without rebuilding them.
+[Package](.github/workflows/package.yml) builds the production Dockerfile natively and copies the Linux downloads out of the images. The last release is upgraded with each download. [Tests](e2e/tests/) use the amd64 image over MCP. It runs for pull requests that change packaging files or migrations, and on `main`. If several commits wait there, only the newest runs. The final CI summary identifies release bundles. If the current commit has no bundle or it expired, manually run CI on `main` first. Release uses the successful run's artifacts without rebuilding them.
 
 Restrict the GitHub `release` environment to `main`. To retry, rerun the failed jobs. A retry replaces an unfinished draft, but never a published version.

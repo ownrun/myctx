@@ -6,10 +6,14 @@ on:
       - ".github/workflows/search-benchmarks.yml"
       - "database/sql/rules/01_access.sql"
       - "database/sql/rules/04_records.sql"
+      - "database/sql/rules/06_links.sql"
+      - "database/sql/rules/08_files.sql"
       - "database/sql/rules/11_search.sql"
       - "database/sql/rules/12_embeddings.sql"
       - "domain/myctx-types/src/content/search.rs"
       - "server/myctx-search/**"
+      - "server/myctx-records/src/documents.rs"
+      - "server/myctx-records/src/documents/**"
       - "server/myctx-api-tests/benches/**"
   # Pull requests can read caches from main but not from each other. This saves one with the dependencies.
   push:

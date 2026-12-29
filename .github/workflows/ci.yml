@@ -39,7 +39,8 @@ jobs:
           persist-credentials: false
 
       # Lint always runs. The other jobs run unless only Markdown changed. The package is slow to build, so a
-      # pull request builds it only for changes of the packaging itself. Main builds it for all other changes.
+      # pull request builds it only for changes of the packaging, and for migrations: the package upgrades the
+      # last release, and a migration cannot be edited after the merge. Main always builds it.
       - name: Check what the pull request changes
         id: changes
         if: github.event_name == 'pull_request'
@@ -56,6 +57,7 @@ jobs:
               - .github/workflows/package.yml
               - .github/workflows/release.yml
               - .github/release/**
+              - database/sql/migrations/**
               - e2e/**
               - demo/**
               - self-hosting/**
