@@ -1543,8 +1543,6 @@ mod tests {
 
     use super::*;
 
-    /// Both record the contents first. The document of a mail holds the counters of the quota, which the upload
-    /// needs next.
     #[test]
     fn saved_messages_are_read_from_their_line_only() {
         let key = |n: u8| format!("email:{}", format!("{n:x}").repeat(57));
@@ -1559,6 +1557,8 @@ mod tests {
         assert!(parse_thread_message_keys_from_header("# Lease").is_empty());
     }
 
+    /// Both record the contents first. The document of a mail holds the counters of the quota, which the upload
+    /// needs next.
     #[tokio::test]
     #[ignore = "requires disposable PostgreSQL 18"]
     async fn an_import_and_an_upload_of_the_same_contents_do_not_deadlock() -> anyhow::Result<()> {
