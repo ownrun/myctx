@@ -24,7 +24,6 @@ http = { workspace = true }
 http-range-header = { workspace = true, optional = true }
 httpdate = { workspace = true }
 jiff = { workspace = true }
-myctx-config = { workspace = true }
 myctx-keyfiles = { workspace = true }
 myctx-types = { workspace = true }
 md-5 = { workspace = true }

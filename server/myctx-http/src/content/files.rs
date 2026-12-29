@@ -5,12 +5,11 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use myctx_core::error::AppError;
+use myctx_caller::ServiceError;
 use myctx_files::download::find_contents;
 use myctx_files::security::{is_inline_preview_allowed, sniff_mime};
 use myctx_oauth::{ConsoleSessionError, WebSessionUser};
-use myctx_store::approvals::log_opened;
-use myctx_store::files::{FileContents, FileRow, load_file};
+use myctx_store::files::{FileContents, FileRow, load_file, open_file_contents};
 use myctx_types::{RecordOrVersionUuid, Sha256Hex};
 use myctx_wire::auth::ConsoleFlashError;
 use myctx_wire::endpoints;
@@ -188,13 +187,7 @@ pub(super) async fn open_file(
             return redirect_found(&format!("{reauth_url}&return_to=/f/{file_id}"));
         }
     };
-    let keys = state.pools.keys().clone();
-    let found = state
-        .pools
-        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(async move { load_file(tx, file_id, None, &keys).await })
-        })
-        .await;
+    let found = load_file(&state.pools, &session.caller(), file_id, None).await;
     match found {
         Ok(Some(_)) => {
             let query = FileDownloadQuery {
@@ -203,7 +196,7 @@ pub(super) async fn open_file(
             };
             redirect_found(&endpoints::DOWNLOAD_FILE.url(&file_id, &query))
         }
-        Ok(None) | Err(AppError::Tool { .. }) => unavailable(),
+        Ok(None) | Err(ServiceError::Tool { .. }) => unavailable(),
         Err(err) => ApiErr::from(err).into_response(),
     }
 }
@@ -249,31 +242,14 @@ async fn open_contents(
     session: &WebSessionUser,
     id: RecordOrVersionUuid,
     version: Option<i32>,
-    shown: impl FnOnce(&FileContents) -> bool + Send + 'static,
+    shown: impl FnOnce(&FileContents) -> bool + Send,
 ) -> Result<(FileRow, FileContents), ApiErr> {
-    let ctx = state.write_tx(session.user_id, "Opened file in web console".to_string());
-    let keys = state.pools.keys().clone();
-    let found = state
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move {
-                let Some(mut file) = load_file(tx, id, version, &keys).await? else {
-                    return Ok(None);
-                };
-                let Some(contents) = file.contents.take() else {
-                    return Ok(None);
-                };
-                if file.sensitive && shown(&contents) {
-                    log_opened(tx, contents.version_id).await?;
-                }
-                Ok(Some((file, contents)))
-            })
-        })
-        .await;
+    let caller = session.caller().with_reason("Opened file in web console");
+    let found = open_file_contents(&state.pools, &caller, id, version, shown).await;
     match found {
         Ok(Some(found)) => Ok(found),
         // Uniform 404 across nonexistent files, tokens without file access, and other users' spaces.
-        Ok(None) | Err(AppError::Tool { .. }) => Err(ApiErr::from(api_error(
+        Ok(None) | Err(ServiceError::Tool { .. }) => Err(ApiErr::from(api_error(
             StatusCode::NOT_FOUND,
             "File not found.",
         ))),
@@ -298,7 +274,7 @@ async fn get_api_content_file(
     let query = parse_query(query)?;
     let inline_requested = query.inline.unwrap_or(false);
 
-    let tx_ctx = state.read_tx(session.user_id);
+    let caller = session.caller();
     let (file, contents) =
         open_contents(&state, &session, file_id, query.version, move |_| !is_head).await?;
     // Without a tag the browser stores nothing, and a sensitive file must not stay on a computer after signing out.
@@ -326,7 +302,7 @@ async fn get_api_content_file(
     }
 
     // A link to another system has no contents to send.
-    let stored = find_contents(&state.pools, &state.blobs, &tx_ctx, contents.version_id)
+    let stored = find_contents(&state.pools, &state.blobs, &caller, contents.version_id)
         .await?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
     let blob = ManagedBlob::of(&stored);
@@ -387,8 +363,8 @@ async fn get_api_content_file_text(
         is_text_preview_allowed(&contents.mime_type)
     })
     .await?;
-    let tx_ctx = state.read_tx(session.user_id);
-    let stored = find_contents(&state.pools, &state.blobs, &tx_ctx, contents.version_id)
+    let caller = session.caller();
+    let stored = find_contents(&state.pools, &state.blobs, &caller, contents.version_id)
         .await?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
     if !is_text_preview_allowed(&contents.mime_type) {

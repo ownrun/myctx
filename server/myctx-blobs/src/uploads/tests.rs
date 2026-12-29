@@ -12,11 +12,11 @@ use crate::mock_s3::MockS3Server;
 use crate::test_helpers::TestS3Fixture;
 
 const PART: usize = 5 * 1024 * 1024;
+const MAX_PROXIED_CHUNKS: u32 = 64;
 
 struct Uploads {
     mock: MockS3Server,
     store: Arc<S3EncryptedBlobStore>,
-    files: FilesConfig,
 }
 
 impl Uploads {
@@ -26,13 +26,12 @@ impl Uploads {
         Ok(Self {
             mock: fixture.mock,
             store: Arc::new(fixture.store),
-            files: FilesConfig::try_default()?,
         })
     }
 
     async fn start(&self, size: usize) -> Result<SavedUpload> {
         let framing =
-            MultipartFraming::compute(size as u64, &self.files, self.store.store_config())?;
+            MultipartFraming::compute(size as u64, MAX_PROXIED_CHUNKS, self.store.options())?;
         let mut saved = self.store.new_upload(&framing)?;
         saved.s3_upload_id = Some(self.store.start_upload(&saved).await?);
         Ok(saved)
@@ -161,7 +160,7 @@ async fn sizes_of_all_parts_add_up_to_the_object() -> Result<()> {
     let uploads = Uploads::open().await?;
     let size = 2 * PART + 1;
     let framing =
-        MultipartFraming::compute(size as u64, &uploads.files, uploads.store.store_config())?;
+        MultipartFraming::compute(size as u64, MAX_PROXIED_CHUNKS, uploads.store.options())?;
     let saved = uploads.start(size).await?;
     let upload = uploads.store.resume_upload(&saved)?;
 
@@ -224,8 +223,8 @@ async fn read_only_store_refuses_new_uploads_and_parts() -> Result<()> {
     store.set_recipient_policy(RecipientPolicy::LegacyReadOnly);
     let framing = MultipartFraming::compute(
         contents.len() as u64,
-        &uploads.files,
-        uploads.store.store_config(),
+        MAX_PROXIED_CHUNKS,
+        uploads.store.options(),
     )?;
     assert!(!uploads.store.accepts_uploads());
     assert!(matches!(

@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
-use myctx_config::{FilesConfig, RecipientPolicy, S3StoreConfig};
 use myctx_types::blob::{
     BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
     LCB2_MAX_PLAINTEXT_BYTES, LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
@@ -27,6 +26,7 @@ use crate::crypto::{
     serialize_sha256_checkpoint, unwrap_session_dek, verify_gen_kek_commitment, wrap_session_dek,
 };
 use crate::encrypted_store::resolve_write_gen_kek;
+use crate::options::{RecipientPolicy, S3StoreOptions};
 use crate::s3::{CompletedPart, S3Error};
 use crate::s3_store::S3EncryptedBlobStore;
 
@@ -56,8 +56,8 @@ impl MultipartFraming {
     /// and `lcb2_ciphertext_len(total_size_bytes) <= provider_max_object_bytes`.
     pub fn compute(
         total_size_bytes: u64,
-        files_config: &FilesConfig,
-        s3_config: &S3StoreConfig,
+        max_proxied_chunks_per_part: u32,
+        store: &S3StoreOptions,
     ) -> Result<Self, BlobError> {
         if total_size_bytes == 0 {
             return Err(BlobError::BadRequest("Uploaded file is empty.".to_string()));
@@ -70,7 +70,7 @@ impl MultipartFraming {
         let total_ciphertext_bytes = lcb2_ciphertext_len(total_size_bytes).ok_or_else(|| {
             BlobError::PayloadTooLarge("File exceeds LCB2 maximum plaintext size.".to_string())
         })?;
-        if total_ciphertext_bytes > s3_config.provider_max_object_bytes {
+        if total_ciphertext_bytes > store.provider_max_object_bytes {
             return Err(BlobError::PayloadTooLarge(
                 "Encrypted file exceeds S3 provider maximum object size.".to_string(),
             ));
@@ -78,9 +78,9 @@ impl MultipartFraming {
 
         let expected_chunks = ((total_size_bytes - 1) / LCB2_CHUNK_BYTES) + 1;
         let min_k_for_10k = expected_chunks.div_ceil(MAX_S3_MULTIPART_PARTS);
-        let configured_k = u64::from(s3_config.effective_chunks_per_part(files_config));
-        let k_provider_max = u64::from(s3_config.provider_max_chunks_per_part());
-        let max_proxied_k = u64::from(files_config.max_proxied_chunks_per_part);
+        let configured_k = u64::from(store.chunks_per_part);
+        let k_provider_max = u64::from(store.provider_max_chunks_per_part);
+        let max_proxied_k = u64::from(max_proxied_chunks_per_part);
 
         let k = configured_k.max(min_k_for_10k).max(MIN_CHUNKS_PER_PART);
         if k > max_proxied_k {
@@ -223,7 +223,7 @@ pub enum ResumeUploadError {
 impl S3EncryptedBlobStore {
     /// Whether new files can be written. A store kept only for reading old files cannot.
     pub fn accepts_uploads(&self) -> bool {
-        self.store_config().encryption.recipient_policy != RecipientPolicy::LegacyReadOnly
+        self.options().encryption.recipient_policy != RecipientPolicy::LegacyReadOnly
     }
 
     /// Choose the blob and make its key. Save the result before [`Self::start_upload`].
@@ -231,7 +231,7 @@ impl S3EncryptedBlobStore {
         let store_id = self.key_runtime().store_id();
         let (gen_id, gen_kek) = resolve_write_gen_kek(
             self.store_name(),
-            self.store_config().encryption.recipient_policy,
+            self.options().encryption.recipient_policy,
             self.key_runtime(),
             None,
         )?;
@@ -254,7 +254,7 @@ impl S3EncryptedBlobStore {
         Ok(SavedUpload {
             store_id,
             blob_id,
-            s3_key: self.store_config().blob_object_key(blob_id),
+            s3_key: self.options().connection.blob_object_key(blob_id),
             s3_upload_id: None,
             chunks_per_part: i32::try_from(framing.chunks_per_part).map_err(|_out_of_range| {
                 BlobError::PayloadTooLarge("chunks_per_part exceeds INTEGER maximum.".to_string())

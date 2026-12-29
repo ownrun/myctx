@@ -5,7 +5,7 @@ use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use myctx_core::error::AppError;
+use myctx_caller::ServiceError;
 use myctx_files::{LinkMultipartInput, MultipartCaller};
 use myctx_types::UploadUuid;
 
@@ -38,7 +38,7 @@ async fn authenticate_cap_multipart_request(
     upload_id: UploadUuid,
 ) -> Result<MultipartCaller, Response> {
     if !verify_capability_multipart_origin(headers, state.config.server.public_base_url_trimmed()) {
-        return Err(AppError::Forbidden(
+        return Err(ServiceError::Forbidden(
             "Cross-origin requests are not allowed on upload endpoints.".to_string(),
         )
         .into_response());
@@ -65,7 +65,7 @@ pub async fn post_cap_multipart_init(
 ) -> Response {
     if !verify_capability_multipart_origin(&headers, state.config.server.public_base_url_trimmed())
     {
-        return AppError::Forbidden(
+        return ServiceError::Forbidden(
             "Cross-origin requests are not allowed on upload endpoints.".to_string(),
         )
         .into_response();

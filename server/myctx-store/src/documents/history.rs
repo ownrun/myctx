@@ -1,10 +1,11 @@
 //! Version list metadata. Historical bodies are read separately.
 use jiff::Timestamp;
-use myctx_core::error::AppError;
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_caller::{Caller, ServiceError};
+use myctx_core::db::DbPools;
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{RecordKind, RecordUuid, Sha256Hex, VersionUuid};
+use sqlx::Row;
 use sqlx::postgres::PgRow;
-use sqlx::{Postgres, Row, Transaction};
 
 #[derive(Debug)]
 pub struct DocumentHistory {
@@ -47,7 +48,7 @@ pub struct VersionContents {
 }
 
 impl VersionContents {
-    pub(super) fn from_row(row: &PgRow) -> Result<Option<Self>, AppError> {
+    pub(super) fn from_row(row: &PgRow) -> Result<Option<Self>, ServiceError> {
         let kind: RecordKind = row.validated("kind")?;
         if kind == RecordKind::Document {
             return Ok(None);
@@ -64,9 +65,11 @@ impl VersionContents {
 const MAX_VERSIONS_LIST_LIMIT: usize = 100;
 
 pub async fn list(
-    tx: &mut Transaction<'_, Postgres>,
+    pools: &DbPools,
+    caller: &Caller,
     document_id: RecordUuid,
-) -> Result<Option<DocumentHistory>, AppError> {
+) -> Result<Option<DocumentHistory>, ServiceError> {
+    let tx = &mut pools.begin_read_tx(caller).await?;
     let current = sqlx::query(
         "SELECT r.revision, r.title, v.version, context.my_record_added_at(r.id) AS added_at FROM context.records r
          JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
@@ -75,7 +78,7 @@ pub async fn list(
     .bind(document_id.as_uuid())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let Some(current) = current else {
         return Ok(None);
     };
@@ -111,7 +114,7 @@ pub async fn list(
     .bind(MAX_VERSIONS_LIST_LIMIT as i64 + 1)
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let has_more = rows.len() > MAX_VERSIONS_LIST_LIMIT;
     let versions: Vec<VersionSummary> = rows
@@ -139,7 +142,7 @@ pub async fn list(
                 body_chars: r.get("body_chars"),
             })
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .collect::<Result<Vec<_>, ServiceError>>()?;
 
     // A number above 1 is not enough. Numbers can have gaps, and the list has an end.
     let added_at = current.opt_timestamp("added_at");

@@ -3,18 +3,20 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
+use myctx_caller::{Caller, ServiceError};
 use myctx_config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
-use myctx_core::error::AppError;
+use myctx_core::from_sqlx;
+use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowValidated};
 use myctx_types::{
     AgentId, AuditReason, AuthScope, EffectiveScopes, FileLinkKind, RecordUuid, SealedValue,
     ShortDescription, TokenHash, UploadOutcome, UserId, VersionUuid,
 };
 use rand::Rng;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow, types::Json};
+use sqlx::{PgPool, Row, postgres::PgRow, types::Json};
 use uuid::Uuid;
 
 use crate::upload::UploadPlace;
@@ -29,12 +31,8 @@ fn generate_token_256() -> String {
 #[derive(Debug, Clone)]
 pub struct DownloadCap {
     pub file_id: VersionUuid,
-    pub user_id: UserId,
+    pub caller: Caller,
     pub db_role: DbRole,
-    pub actor: String,
-    pub scopes: EffectiveScopes,
-    /// The app that asked. An approval can hold for this sign-in only.
-    pub client: Option<SecretString>,
     pub issued_at: Timestamp,
     pub expires_at: Timestamp,
 }
@@ -53,11 +51,8 @@ pub enum UploadState {
 #[derive(Debug, Clone)]
 pub struct MintUploadRequest {
     pub place: UploadPlace,
-    pub user_id: UserId,
+    pub caller: Caller,
     pub db_role: DbRole,
-    pub actor: String,
-    pub scopes: EffectiveScopes,
-    pub client: Option<SecretString>,
     pub description: ShortDescription,
     pub reason: Option<AuditReason>,
 }
@@ -66,11 +61,8 @@ pub struct MintUploadRequest {
 #[derive(Debug, Clone)]
 pub struct UploadCap {
     pub place: UploadPlace,
-    pub user_id: UserId,
+    pub caller: Caller,
     pub db_role: DbRole,
-    pub actor: String,
-    pub scopes: EffectiveScopes,
-    pub client: Option<SecretString>,
     pub issued_at: Timestamp,
     pub description: ShortDescription,
     pub reason: Option<AuditReason>,
@@ -109,13 +101,8 @@ struct Identity {
 impl Identity {
     // Persist only permissions the link can use. In particular, never put
     // the internal console scope in an externally redeemable link.
-    fn new(
-        role: DbRole,
-        actor: String,
-        scopes: &EffectiveScopes,
-        client: Option<&SecretString>,
-        allowed: &[AuthScope],
-    ) -> Self {
+    fn new(role: DbRole, caller: &Caller, allowed: &[AuthScope]) -> Self {
+        let scopes = caller.scopes();
         let granted = allowed
             .iter()
             .copied()
@@ -125,15 +112,18 @@ impl Identity {
             .join(" ");
         Self {
             role,
-            actor,
+            actor: caller.actor().to_owned(),
             scopes: granted,
             agent: scopes.agent_id().cloned(),
-            client: client.map(|c| c.expose_secret().to_owned()),
+            client: caller.secret_client().map(|c| c.expose_secret().to_owned()),
         }
     }
 
-    fn scopes(&self) -> Result<EffectiveScopes, AppError> {
-        Ok(EffectiveScopes::from_external_scope_str(&self.scopes)?.with_agent(self.agent.clone()))
+    /// The link acts for the person who made it, or for their assistant.
+    #[expect(clippy::disallowed_methods, reason = "the link holds who asks")]
+    fn into_caller(self, owner: UserId) -> Result<Caller, ServiceError> {
+        let scopes = EffectiveScopes::from_external_scope_str(&self.scopes)?.with_agent(self.agent);
+        Ok(Caller::new(owner, scopes, self.actor).with_secret_client(self.client.map(Into::into)))
     }
 }
 
@@ -145,11 +135,12 @@ struct SealedDescription {
 }
 
 impl SealedDescription {
-    fn open(&self, keys: &Keys) -> Result<ShortDescription, AppError> {
+    fn open(&self, keys: &Keys) -> Result<ShortDescription, ServiceError> {
         let bytes = URL_SAFE_NO_PAD
             .decode(&self.value)
-            .map_err(|err| AppError::Internal(err.into()))?;
-        let sealed = SealedValue::try_new(bytes).map_err(|err| AppError::Internal(err.into()))?;
+            .map_err(|err| ServiceError::Internal(err.into()))?;
+        let sealed =
+            SealedValue::try_new(bytes).map_err(|err| ServiceError::Internal(err.into()))?;
         Ok(ShortDescription::try_new(
             keys.open_upload(self.id, &sealed)?,
         )?)
@@ -195,7 +186,7 @@ impl<'a> FileLinks<'a> {
         target: Option<Uuid>,
         payload: T,
         lifetime: Duration,
-    ) -> Result<(String, Timestamp), AppError> {
+    ) -> Result<(String, Timestamp), ServiceError> {
         let token = generate_token_256();
         let lifetime_secs = i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX);
         let expiry: Option<jiff_sqlx::Timestamp> =
@@ -208,12 +199,13 @@ impl<'a> FileLinks<'a> {
                 .bind(lifetime_secs)
                 .bind(self.config.max_capabilities as i64)
                 .fetch_one(self.pool)
-                .await?;
+                .await
+                .map_err(from_sqlx)?;
         Ok((
             token,
             expiry
                 .ok_or_else(|| {
-                    AppError::TooManyRequests(
+                    ServiceError::TooManyRequests(
                         "File link limit reached. Please retry shortly.".into(),
                     )
                 })?
@@ -224,17 +216,14 @@ impl<'a> FileLinks<'a> {
     pub async fn mint_download(
         &self,
         file_id: VersionUuid,
-        user_id: UserId,
         role: DbRole,
-        actor: String,
-        scopes: EffectiveScopes,
-        client: Option<&SecretString>,
-    ) -> Result<(String, Timestamp), AppError> {
+        caller: &Caller,
+    ) -> Result<(String, Timestamp), ServiceError> {
         self.issue(
-            user_id,
+            caller.user_id(),
             FileLinkKind::Download,
             Some(file_id.into_uuid()),
-            Identity::new(role, actor, &scopes, client, &[AuthScope::VaultRead]),
+            Identity::new(role, caller, &[AuthScope::VaultRead]),
             self.config.download_ttl,
         )
         .await
@@ -243,7 +232,7 @@ impl<'a> FileLinks<'a> {
     pub async fn mint_upload(
         &self,
         req: MintUploadRequest,
-    ) -> Result<(String, Timestamp), AppError> {
+    ) -> Result<(String, Timestamp), ServiceError> {
         // Attaching also changes the document.
         let allowed: &[AuthScope] = if req.place.attach_to().is_some() {
             &[
@@ -266,13 +255,7 @@ impl<'a> FileLinks<'a> {
             .place
             .store_description(req.description, id, self.keys)?;
         let payload = Upload {
-            identity: Identity::new(
-                req.db_role,
-                req.actor,
-                &req.scopes,
-                req.client.as_ref(),
-                allowed,
-            ),
+            identity: Identity::new(req.db_role, &req.caller, allowed),
             place: req.place,
             description,
             sealed: sealed.map(|sealed| SealedDescription {
@@ -282,7 +265,7 @@ impl<'a> FileLinks<'a> {
             reason: req.reason,
         };
         self.issue(
-            req.user_id,
+            req.caller.user_id(),
             FileLinkKind::Upload,
             target,
             payload,
@@ -291,7 +274,7 @@ impl<'a> FileLinks<'a> {
         .await
     }
 
-    async fn lookup(&self, token: &str, kind: FileLinkKind) -> Result<Option<PgRow>, AppError> {
+    async fn lookup(&self, token: &str, kind: FileLinkKind) -> Result<Option<PgRow>, ServiceError> {
         if token.len() != 43
             || !token
                 .bytes()
@@ -299,64 +282,65 @@ impl<'a> FileLinks<'a> {
         {
             return Ok(None);
         }
-        Ok(sqlx::query("SELECT * FROM mcp.file_link($1,$2)")
+        sqlx::query("SELECT * FROM mcp.file_link($1,$2)")
             .bind(TokenHash::of(token).to_bytes())
             .bind(<&str>::from(kind))
             .fetch_optional(self.pool)
-            .await?)
+            .await
+            .map_err(from_sqlx)
     }
 
-    pub async fn get_download(&self, token: &str) -> Result<Option<DownloadCap>, AppError> {
+    pub async fn get_download(&self, token: &str) -> Result<Option<DownloadCap>, ServiceError> {
         let Some(row) = self.lookup(token, FileLinkKind::Download).await? else {
             return Ok(None);
         };
-        let Json(identity): Json<Identity> = row.try_get("payload")?;
+        let Json(identity): Json<Identity> = row.try_get("payload").map_err(from_sqlx)?;
         Ok(Some(DownloadCap {
-            scopes: identity.scopes()?,
-            db_role: identity.role,
-            actor: identity.actor,
-            user_id: row.entity_uuid("owner_id")?,
+            db_role: identity.role.clone(),
+            caller: identity.into_caller(row.entity_uuid("owner_id")?)?,
             file_id: row.entity_uuid("target_id")?,
             issued_at: row
-                .try_get::<jiff_sqlx::Timestamp, _>("issued_at")?
+                .try_get::<jiff_sqlx::Timestamp, _>("issued_at")
+                .map_err(from_sqlx)?
                 .to_jiff(),
             expires_at: row
-                .try_get::<jiff_sqlx::Timestamp, _>("expires_at")?
+                .try_get::<jiff_sqlx::Timestamp, _>("expires_at")
+                .map_err(from_sqlx)?
                 .to_jiff(),
-            client: identity.client.map(Into::into),
         }))
     }
 
-    pub async fn get_upload(&self, token: &str) -> Result<Option<UploadCap>, AppError> {
+    pub async fn get_upload(&self, token: &str) -> Result<Option<UploadCap>, ServiceError> {
         let Some(row) = self.lookup(token, FileLinkKind::Upload).await? else {
             return Ok(None);
         };
-        let Json(payload): Json<Upload> = row.try_get("payload")?;
+        let Json(payload): Json<Upload> = row.try_get("payload").map_err(from_sqlx)?;
         let description = match payload.sealed {
             Some(sealed) => sealed.open(self.keys)?,
             None => payload.description,
         };
-        let failed_attempts = row.try_get::<i16, _>("failures")? as u8;
+        let failed_attempts = row.try_get::<i16, _>("failures").map_err(from_sqlx)? as u8;
         Ok(Some(UploadCap {
-            scopes: payload.identity.scopes()?,
-            db_role: payload.identity.role,
-            actor: payload.identity.actor,
-            user_id: row.entity_uuid("owner_id")?,
-            client: payload.identity.client.map(Into::into),
+            db_role: payload.identity.role.clone(),
+            caller: payload.identity.into_caller(row.entity_uuid("owner_id")?)?,
             place: payload.place,
             description,
             reason: payload.reason,
             issued_at: row
-                .try_get::<jiff_sqlx::Timestamp, _>("issued_at")?
+                .try_get::<jiff_sqlx::Timestamp, _>("issued_at")
+                .map_err(from_sqlx)?
                 .to_jiff(),
             expires_at: row
-                .try_get::<jiff_sqlx::Timestamp, _>("expires_at")?
+                .try_get::<jiff_sqlx::Timestamp, _>("expires_at")
+                .map_err(from_sqlx)?
                 .to_jiff(),
             state: match row.opt_validated("outcome")? {
                 Some(UploadOutcome::Published) => UploadState::Consumed,
                 Some(UploadOutcome::Multipart) => UploadState::Multipart,
                 Some(UploadOutcome::Exhausted) => UploadState::Exhausted,
-                None if row.try_get("busy")? => UploadState::InFlight { failed_attempts },
+                None if row.try_get("busy").map_err(from_sqlx)? => {
+                    UploadState::InFlight { failed_attempts }
+                }
                 None => UploadState::Idle { failed_attempts },
             },
         }))
@@ -365,17 +349,18 @@ impl<'a> FileLinks<'a> {
 
 /// Use up an upload link, in the transaction that saves the file.
 pub(crate) async fn spend(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     target: Option<Uuid>,
     attempt: Uuid,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let spent: Option<bool> = sqlx::query_scalar("SELECT context.spend_file_link($1, $2)")
         .bind(target)
         .bind(attempt)
         .fetch_one(&mut **tx)
-        .await?;
+        .await
+        .map_err(from_sqlx)?;
     if spent != Some(true) {
-        return Err(AppError::NotFound("File link unavailable.".into()));
+        return Err(ServiceError::NotFound("File link unavailable.".into()));
     }
     Ok(())
 }

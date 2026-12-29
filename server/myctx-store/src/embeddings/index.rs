@@ -3,14 +3,15 @@ use std::ops::ControlFlow;
 use std::time::Duration;
 
 use anyhow::Result;
+use myctx_caller::{Caller, ServiceError};
 use myctx_config::EmbeddingBackend;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
-use myctx_core::{RowEntityUuid, collect_entity_uuids};
+use myctx_core::db::DbPools;
+use myctx_core::tx::UserTx;
+use myctx_core::{RowEntityUuid, collect_entity_uuids, from_sqlx};
 use myctx_types::{
     EffectiveScopes, EmbeddingModelKey, EmbeddingProfile, RecordUuid, UserId, VersionUuid,
 };
-use sqlx::{PgConnection, Row};
+use sqlx::Row;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -31,27 +32,27 @@ struct Worker {
 
 impl Worker {
     #[expect(clippy::disallowed_methods, reason = "the worker queue lives in mcp.*")]
-    async fn enabled(&self, pools: &DbPools) -> Result<bool, AppError> {
+    async fn enabled(&self, pools: &DbPools) -> Result<bool, ServiceError> {
         sqlx::query_scalar("SELECT mcp.embedding_worker_enabled($1,$2,$3)")
             .bind(self.name.as_str())
             .bind(self.model.as_str())
             .bind(self.provider.accepts_protected_inputs())
             .fetch_one(pools.main_pool())
             .await
-            .map_err(AppError::from_sqlx)
+            .map_err(from_sqlx)
     }
 }
 
 /// Whether the claim still holds and the model may still have the text.
-async fn may_send(pools: &DbPools, ctx: &TxContext, ticket: Uuid) -> Result<bool, AppError> {
+async fn may_send(pools: &DbPools, caller: &Caller, ticket: Uuid) -> Result<bool, ServiceError> {
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_read_tx(caller, move |tx| {
             Box::pin(async move {
                 sqlx::query_scalar("SELECT context.embedding_work_record($1) IS NOT NULL")
                     .bind(ticket)
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)
+                    .map_err(from_sqlx)
             })
         })
         .await
@@ -96,13 +97,16 @@ enum Progress {
 async fn encode_parts(
     worker: &Worker,
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     ticket: Uuid,
     id: RecordUuid,
     parts: &[Chunk],
 ) -> Result<ControlFlow<Progress, Vec<Embedding>>> {
     let bytes = parts.iter().map(|part| part.input.len()).sum();
-    if !pools.reserve_embedding_bytes(ctx, Some(id), bytes).await? {
+    if !pools
+        .reserve_embedding_bytes(caller, Some(id), bytes)
+        .await?
+    {
         // Reservations are billed to the account of the record, regardless of writer.
         return Ok(ControlFlow::Break(Progress::Deferred));
     }
@@ -114,7 +118,7 @@ async fn encode_parts(
             return Ok(ControlFlow::Break(Progress::Deferred));
         }
         // The text can become sensitive or change between two requests. Then the rest must not go out.
-        if !may_send(pools, ctx, ticket).await? {
+        if !may_send(pools, caller, ticket).await? {
             return Ok(ControlFlow::Break(Progress::Indexed));
         }
         let texts: Vec<_> = batch.iter().map(|p| p.input.as_str()).collect();
@@ -156,16 +160,18 @@ async fn index_one(
     user: UserId,
     ticket: Uuid,
 ) -> Result<Progress> {
-    let ctx = TxContext::read_write(
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a worker reads and indexes for each person"
+    )]
+    let caller = Caller::new(
         user,
         EffectiveScopes::console_full().for_background(),
-        "embedding-worker".into(),
-        None,
-        pools.default_statement_timeout(),
+        "embedding-worker",
     );
     let model = worker.model.clone();
     let target = pools
-        .with_user_tx(&ctx, move |tx| {
+        .with_write_tx(&caller, move |tx| {
             Box::pin(async move {
                 sqlx::query(include_str!("next_target.sql"))
                     .bind(ticket)
@@ -174,7 +180,7 @@ async fn index_one(
                     .bind(myctx_types::IMPORTED_OCR_VERSION)
                     .fetch_optional(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?
+                    .map_err(from_sqlx)?
                     .map(|r| {
                         Ok(Target {
                             record: r.entity_uuid("id")?,
@@ -199,13 +205,13 @@ async fn index_one(
         &target.body,
         usize::try_from(target.indexed_to)?,
     );
-    let vectors = match encode_parts(worker, pools, &ctx, ticket, target.record, &parts).await? {
+    let vectors = match encode_parts(worker, pools, &caller, ticket, target.record, &parts).await? {
         ControlFlow::Continue(vectors) => vectors,
         ControlFlow::Break(progress) => return Ok(progress),
     };
     let model = worker.model.clone();
     pools
-        .with_user_tx(&ctx, move |tx| {
+        .with_write_tx(&caller, move |tx| {
             Box::pin(async move { publish(tx, ticket, &model, target, parts, vectors).await })
         })
         .await?;
@@ -214,13 +220,13 @@ async fn index_one(
 
 /// Save the chunks if nobody changed their source while the model worked.
 async fn publish(
-    tx: &mut PgConnection,
+    tx: &mut UserTx,
     ticket: Uuid,
     model: &EmbeddingModelKey,
     target: Target,
     parts: Vec<Chunk>,
     vectors: Vec<Embedding>,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let current: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM context.records r
          JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
@@ -232,9 +238,9 @@ async fn publish(
     .bind(target.page)
     .bind(&target.title)
     .bind(&target.body)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     if current.is_none() {
         return Ok(());
     }
@@ -244,9 +250,9 @@ async fn publish(
             .bind(target.version.as_uuid())
             .bind(target.extractor)
             .bind(target.page)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
         if !live {
             return Ok(());
         }
@@ -256,9 +262,9 @@ async fn publish(
         .bind(ticket)
         .bind(target.record.as_uuid())
         .bind(model.as_str())
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     if !claimed {
         return Ok(());
     }
@@ -277,9 +283,9 @@ async fn publish(
         .bind(part.start)
         .bind(part.end)
         .bind(vector.as_slice())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     }
     Ok(())
 }

@@ -2,18 +2,18 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use myctx_blobs::BlobStore;
+use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_config::FilesConfig;
-use myctx_core::db::{DbPools, TxContext, add_blob};
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AuthUser;
-use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
-use myctx_store::files::{CannotSee, cannot_see};
+use myctx_core::db::{DbPools, add_blob};
+use myctx_core::tx::UserTx;
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
+use myctx_store::files::{CannotSee, cannot_see, cannot_see_new};
 use myctx_types::{
     AuditReason, BlobPutResult, DocumentBody, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
     SealedValue, Sha256Hex, ShortDescription, SpaceName, UploadFilename, Username, VersionUuid,
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::error::{UploadError, UploadErrorCode};
@@ -52,16 +52,47 @@ impl PlaceRequest {
     /// the prefix of its document if both are in the same space.
     pub async fn resolve(
         self,
-        tx: &mut Transaction<'_, Postgres>,
-    ) -> Result<UploadPlace, AppError> {
+        pools: &DbPools,
+        caller: &Caller,
+    ) -> Result<UploadPlace, ServiceError> {
+        self.resolve_in_tx(&mut pools.begin_read_tx(caller).await?)
+            .await
+    }
+
+    /// The place for an upload link, and who of its document will not see the file. Without a space, the file goes to
+    /// `own_space`.
+    pub async fn resolve_for_link(
+        self,
+        pools: &DbPools,
+        caller: &Caller,
+        own_space: &str,
+    ) -> Result<(UploadPlace, CannotSee), ServiceError> {
+        let tx = &mut pools.begin_read_tx(caller).await?;
+        let place = self.resolve_in_tx(tx).await?;
+        let cannot_see = match &place {
+            UploadPlace::New {
+                attach_to: Some(document),
+                space,
+                sensitive: false,
+                ..
+            } => {
+                let space = space.as_ref().map_or(own_space, SpaceName::as_str);
+                cannot_see_new(tx, *document, space).await?
+            }
+            _ => CannotSee::default(),
+        };
+        Ok((place, cannot_see))
+    }
+
+    pub async fn resolve_in_tx(self, tx: &mut UserTx) -> Result<UploadPlace, ServiceError> {
         let new_file = self
             .replace_file_id
             .is_none()
             .then_some((self.space.as_ref(), self.attach_to.is_some()));
-        let caller = require_uploader(tx, new_file).await?;
+        let uploader = require_uploader(tx, new_file).await?;
         if let Some(file) = self.replace_file_id {
             if self.attach_to.is_some() || self.space.is_some() || self.prefix.is_some() {
-                return Err(AppError::BadRequest(
+                return Err(ServiceError::BadRequest(
                     "A new version stays where the file is. Leave out the document, space and prefix."
                         .into(),
                 ));
@@ -84,10 +115,10 @@ impl PlaceRequest {
         };
         let space = self
             .space
-            .filter(|space| space.as_str() != caller.personal_space);
+            .filter(|space| space.as_str() != uploader.personal_space);
         let place = space
             .as_ref()
-            .map_or(caller.personal_space.as_str(), SpaceName::as_str);
+            .map_or(uploader.personal_space.as_str(), SpaceName::as_str);
         let beside = document
             .as_ref()
             .filter(|document| document.space.as_str() == place)
@@ -96,7 +127,7 @@ impl PlaceRequest {
             prefix: self.prefix.or(beside).unwrap_or_default(),
             // Nobody asks an assistant whether a file is sensitive, so it is if its document is.
             sensitive: self.sensitive
-                || caller.is_assistant && document.is_some_and(|d| d.sensitive),
+                || uploader.is_assistant && document.is_some_and(|d| d.sensitive),
             attach_to: self.attach_to,
             space,
         })
@@ -111,7 +142,7 @@ impl UploadPlace {
         description: ShortDescription,
         file: VersionUuid,
         keys: &Keys,
-    ) -> Result<(ShortDescription, Option<SealedValue>), AppError> {
+    ) -> Result<(ShortDescription, Option<SealedValue>), ServiceError> {
         match self {
             Self::New {
                 sensitive: true, ..
@@ -142,8 +173,8 @@ impl UploadPlace {
     pub async fn readers(
         &self,
         pools: &DbPools,
-        ctx: &TxContext,
-    ) -> Result<UploadReaders, AppError> {
+        caller: &Caller,
+    ) -> Result<UploadReaders, ServiceError> {
         let (space, sensitive) = match self {
             Self::New {
                 space, sensitive, ..
@@ -152,7 +183,7 @@ impl UploadPlace {
         };
         let version = self.replaced_version();
         pools
-            .with_user_tx(ctx, move |tx| {
+            .with_read_tx(caller, move |tx| {
                 Box::pin(async move {
                     let row = sqlx::query(
                         "SELECT * FROM context.upload_readers(coalesce($1, context.acting_user()), $2)",
@@ -161,7 +192,7 @@ impl UploadPlace {
                     .bind(version.map(VersionUuid::into_uuid))
                     .fetch_optional(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?
+                    .map_err(from_sqlx)?
                     .ok_or_else(unavailable)?;
                     Ok(UploadReaders {
                         space: row.validated("space")?,
@@ -175,10 +206,10 @@ impl UploadPlace {
     }
 
     /// Check again that the caller may still upload there. Publishing it checks too, but then all bytes are stored.
-    pub async fn preflight(&self, pools: &DbPools, ctx: &TxContext) -> Result<(), AppError> {
+    pub async fn preflight(&self, pools: &DbPools, caller: &Caller) -> Result<(), ServiceError> {
         let place = self.clone();
         pools
-            .with_user_tx(ctx, move |tx| {
+            .with_read_tx(caller, move |tx| {
                 Box::pin(async move {
                     let new_file = match &place {
                         Self::New {
@@ -213,12 +244,12 @@ pub struct UploadReaders {
     pub others: i64,
 }
 
-fn unavailable() -> AppError {
-    AppError::NotFound("The document or file is not available.".into())
+fn unavailable() -> ServiceError {
+    ServiceError::NotFound("The document or file is not available.".into())
 }
 
-fn file_replaced() -> AppError {
-    AppError::tool(
+fn file_replaced() -> ServiceError {
+    ServiceError::tool(
         ErrorCode::VersionConflict,
         "Someone else changed the file first. Load it again.",
     )
@@ -233,9 +264,9 @@ struct Uploader {
 
 /// Checked before any bytes are stored. `new_file` is the space of a new file and whether it goes to a document.
 async fn require_uploader(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     new_file: Option<(Option<&SpaceName>, bool)>,
-) -> Result<Uploader, AppError> {
+) -> Result<Uploader, ServiceError> {
     let (space, attached) = new_file.unwrap_or_default();
     let caller: Uploader = sqlx::query_as(
         "SELECT s.may_upload, coalesce(context.acting_user(), '') AS personal_space, context.is_assistant() AS is_assistant,
@@ -248,9 +279,9 @@ async fn require_uploader(
     .bind(new_file.is_some())
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     if !caller.may_upload {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::VaultAccessDenied,
             "This sign-in does not allow adding or changing files.",
         ));
@@ -266,9 +297,9 @@ struct CurrentFile {
 
 /// The file that still has this version, if the caller may replace it.
 async fn file_to_replace(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     version: VersionUuid,
-) -> Result<CurrentFile, AppError> {
+) -> Result<CurrentFile, ServiceError> {
     let file = current_file(tx, version.into_uuid()).await?;
     require_edit(tx, file.id, RecordKind::File).await?;
     if file.version != version {
@@ -278,16 +309,13 @@ async fn file_to_replace(
 }
 
 /// The file with this ID, or with this ID of a version.
-async fn current_file(
-    tx: &mut Transaction<'_, Postgres>,
-    id: Uuid,
-) -> Result<CurrentFile, AppError> {
+async fn current_file(tx: &mut UserTx, id: Uuid) -> Result<CurrentFile, ServiceError> {
     let row =
         sqlx::query("SELECT record_id, version_id, revision FROM context.file_to_replace($1)")
             .bind(id)
             .fetch_optional(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?
+            .map_err(from_sqlx)?
             .ok_or_else(unavailable)?;
     Ok(CurrentFile {
         id: row.entity_uuid("record_id")?,
@@ -304,10 +332,10 @@ struct EditTarget {
 
 /// Explain early why the caller cannot change a document or file. The change itself checks again.
 async fn require_edit(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     id: RecordUuid,
     kind: RecordKind,
-) -> Result<EditTarget, AppError> {
+) -> Result<EditTarget, ServiceError> {
     let row = sqlx::query(
         "SELECT r.space, r.prefix, r.sensitive, r.archived_at IS NOT NULL AS archived,
                 context.my_record_access(r.id) >= 2 AS can_write, context.may_edit(r.id) AS may_edit
@@ -317,22 +345,22 @@ async fn require_edit(
     .bind(kind.as_str())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .ok_or_else(unavailable)?;
     if !row.get::<bool, _>("can_write") {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::WriteAccessDenied,
             "You only have read access and cannot change it.",
         ));
     }
     if row.get("archived") {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::DocumentArchived,
             "It is archived and cannot be changed.",
         ));
     }
     if !row.get::<bool, _>("may_edit") {
-        return Err(AppError::approval_required(&[id], RecordLevel::Edit));
+        return Err(ServiceError::approval_required(&[id], RecordLevel::Edit));
     }
     Ok(EditTarget {
         space: row.validated("space")?,
@@ -393,23 +421,25 @@ pub struct CommitUploadParams {
 /// contents while they are published.
 pub async fn commit_direct_upload(
     pools: &DbPools,
-    write_ctx: &TxContext,
+    caller: &Caller,
     params: CommitUploadParams,
     staged: BlobPutResult,
-) -> Result<UploadedFileResult, AppError> {
-    commit_upload(pools, write_ctx, params, staged, UploadOrigin::Direct).await
+) -> Result<UploadedFileResult, ServiceError> {
+    commit_upload(pools, caller, params, staged, UploadOrigin::Direct).await
 }
 
 pub async fn commit_multipart_upload(
     pools: &DbPools,
-    write_ctx: &TxContext,
+    caller: &Caller,
     params: CommitUploadParams,
     staged: BlobPutResult,
     version: VersionUuid,
 ) -> Result<UploadedFileResult, UploadError> {
     let keys = pools.keys().clone();
+    // The contents of old files are in the database, so this can take longer.
     let published = pools
-        .with_user_tx_err(write_ctx, move |tx| {
+        .with_file_timeout()
+        .with_write_tx_err(caller, move |tx| {
             Box::pin(
                 async move { publish_multipart_upload(tx, params, staged, version, &keys).await },
             )
@@ -426,14 +456,16 @@ pub(crate) enum UploadOrigin {
 
 pub(crate) async fn commit_upload(
     pools: &DbPools,
-    write_ctx: &TxContext,
+    caller: &Caller,
     params: CommitUploadParams,
     staged: BlobPutResult,
     origin: UploadOrigin,
-) -> Result<UploadedFileResult, AppError> {
+) -> Result<UploadedFileResult, ServiceError> {
     let keys = pools.keys().clone();
+    // The contents of old files are in the database, so this can take longer.
     let published = pools
-        .with_user_tx(write_ctx, move |tx| {
+        .with_file_timeout()
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move { publish_upload(tx, params, staged, origin, &keys).await })
         })
         .await?;
@@ -442,7 +474,7 @@ pub(crate) async fn commit_upload(
 }
 
 async fn publish_multipart_upload(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     params: CommitUploadParams,
     staged: BlobPutResult,
     version: VersionUuid,
@@ -466,12 +498,12 @@ async fn publish_multipart_upload(
 }
 
 async fn publish_upload(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     params: CommitUploadParams,
     staged: BlobPutResult,
     origin: UploadOrigin,
     keys: &Keys,
-) -> Result<UploadedFileResult, AppError> {
+) -> Result<UploadedFileResult, ServiceError> {
     let version = match origin {
         UploadOrigin::Direct => VersionUuid::now_v7(),
         UploadOrigin::Link { attempt, target } => {
@@ -483,12 +515,12 @@ async fn publish_upload(
 }
 
 async fn publish_version(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     params: CommitUploadParams,
     staged: BlobPutResult,
     version: VersionUuid,
     keys: &Keys,
-) -> Result<UploadedFileResult, AppError> {
+) -> Result<UploadedFileResult, ServiceError> {
     let CommitUploadParams {
         place,
         filename,
@@ -525,7 +557,7 @@ async fn publish_version(
             .bind(sealed.as_ref().map(SealedValue::as_bytes))
             .execute(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
         }
         UploadPlace::Replace { version: replaced } => {
             let current = file_to_replace(tx, replaced).await?;
@@ -534,7 +566,7 @@ async fn publish_version(
                     .bind(current.id.as_uuid())
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(from_sqlx)?;
             let name = UploadFilename::for_contents(&name, &mime_type)?;
             sqlx::query(
                 "SELECT context.replace_file($1, $2, $3, $4, p_title => $5, p_version => $6)",
@@ -547,7 +579,7 @@ async fn publish_version(
             .bind(version.as_uuid())
             .execute(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
         }
     }
     uploaded_file(
@@ -565,14 +597,14 @@ async fn publish_version(
 /// The file of an upload that has published this version. An assistant with an approval, or one that adds a
 /// sensitive file, may not read all of it.
 pub(crate) async fn uploaded_file(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     version: VersionUuid,
     document_id: Option<RecordUuid>,
     mime_type: String,
     size_bytes: u64,
     checksum: Sha256Hex,
     keys: &Keys,
-) -> Result<UploadedFileResult, AppError> {
+) -> Result<UploadedFileResult, ServiceError> {
     let file = current_file(tx, version.into_uuid()).await?;
     let row = sqlx::query(
         "SELECT r.space, r.prefix, r.sensitive, r.title, r.revision, v.version, t.body, t.sealed,
@@ -586,7 +618,7 @@ pub(crate) async fn uploaded_file(
     .bind(version.as_uuid())
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let cannot_see = match document_id {
         Some(document) => cannot_see(tx, document, file.id).await?,
         None => CannotSee::default(),
@@ -618,15 +650,17 @@ pub async fn store_direct_upload(
     files_config: &FilesConfig,
     auth: &AuthUser,
     req: DirectUploadRequest,
-) -> Result<UploadedFileResult, AppError> {
+) -> Result<UploadedFileResult, ServiceError> {
     let effective_max =
         (files_config.max_direct_upload_bytes as u64).min(files_config.max_blob_bytes);
     if req.bytes.is_empty() {
-        return Err(AppError::BadRequest("Uploaded file is empty.".to_string()));
+        return Err(ServiceError::BadRequest(
+            "Uploaded file is empty.".to_string(),
+        ));
     }
     let size_bytes = req.bytes.len() as u64;
     if size_bytes > effective_max {
-        return Err(AppError::PayloadTooLarge(format!(
+        return Err(ServiceError::PayloadTooLarge(format!(
             "File exceeds maximum allowed direct upload size of {}.",
             format_bytes(effective_max)
         )));
@@ -639,36 +673,16 @@ pub async fn store_direct_upload(
     let reason = AuditReason::parse_or_default(Some(&req.reason), "MCP file upload")?;
 
     // Pre-flight RLS & privilege check BEFORE writing to BlobStore (zero orphan blobs)
-    let mut preflight_ctx = TxContext::read_only(
-        auth.user_id,
-        auth.scopes.clone(),
-        auth.actor.clone(),
-        pools.default_statement_timeout(),
-    )
-    .with_credential_id(auth.credential_id.clone());
-    preflight_ctx.secret_client.clone_from(&auth.secret_client);
-    let place = req.place;
-    let place = pools
-        .with_user_tx(&preflight_ctx, move |tx| Box::pin(place.resolve(tx)))
-        .await?;
+    let place = req.place.resolve(pools, &auth.caller).await?;
 
-    pools.check_file_size(&preflight_ctx, size_bytes).await?;
+    pools.check_file_size(&auth.caller, size_bytes).await?;
     let staged = blobs
         .put(Box::pin(std::io::Cursor::new(req.bytes)), effective_max)
         .await?;
 
-    let mut write_ctx = TxContext::read_write(
-        auth.user_id,
-        auth.scopes.clone(),
-        auth.actor.clone(),
-        Some(reason.into_inner()),
-        pools.file_statement_timeout(),
-    )
-    .with_credential_id(auth.credential_id.clone());
-    write_ctx.secret_client.clone_from(&auth.secret_client);
     let result = commit_direct_upload(
         pools,
-        &write_ctx,
+        &auth.caller.with_reason(reason.into_inner()),
         CommitUploadParams {
             place,
             filename,
@@ -693,12 +707,9 @@ pub async fn store_direct_upload(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use anyhow::Context as _;
     use myctx_blobs::LocalPlaintextBlobStore;
-    use myctx_blobs::test_helpers::test_runtime_secrets;
-    use myctx_config::{Config, DbRole};
+    use myctx_config::{Config, DbRole, RuntimeSecrets};
     use myctx_types::{AuthScope, EffectiveScopes};
     use sqlx::postgres::PgPoolOptions;
 
@@ -712,6 +723,7 @@ mod tests {
         myctx_blobs::test_helpers::TestTempDir,
     );
 
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
     fn dummy_env() -> anyhow::Result<DummyUploadEnv> {
         let main_pool =
             PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1:5432/context")?;
@@ -749,18 +761,16 @@ max_direct_upload_bytes = 1024
 "#,
             root.path().display()
         );
-        let secrets = test_runtime_secrets(HashMap::new());
+        let secrets =
+            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
         let files_config = Config::from_toml_and_secrets(&toml, secrets)?.files;
         let auth = AuthUser {
-            user_id: myctx_types::UserId::from_non_nil(Uuid::now_v7())?,
-            subject: myctx_types::OidcSubject::try_new("sub-alice")?,
-            issuer: myctx_types::StoredOidcIssuer::try_new("https://id.ts.example.com/auth/v1")?,
+            caller: Caller::new(
+                myctx_types::UserId::from_non_nil(Uuid::now_v7())?,
+                EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite])?,
+                "claude-mcp",
+            ),
             db_role: DbRole::parse("alice")?,
-            client_id: "claude-myctx".to_string(),
-            secret_client: None,
-            actor: "claude-mcp".to_string(),
-            scopes: EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite])?,
-            credential_id: None,
         };
         Ok((pools, blobs, files_config, auth, root))
     }
@@ -790,7 +800,7 @@ max_direct_upload_bytes = 1024
         .await
         .err()
         .context("empty upload must fail")?;
-        assert!(matches!(err, AppError::BadRequest(_)));
+        assert!(matches!(err, ServiceError::BadRequest(_)));
 
         // 2. Oversized bytes (> max_direct_upload_bytes) -> 413 PayloadTooLarge
         let err = store_direct_upload(
@@ -811,7 +821,7 @@ max_direct_upload_bytes = 1024
         .await
         .err()
         .context("oversized upload must fail")?;
-        assert!(matches!(err, AppError::PayloadTooLarge(_)));
+        assert!(matches!(err, ServiceError::PayloadTooLarge(_)));
 
         // 3. Traversal-only / empty filename -> 400 BadRequest
         let err = store_direct_upload(
@@ -832,7 +842,7 @@ max_direct_upload_bytes = 1024
         .await
         .err()
         .context("traversal filename must fail")?;
-        assert!(matches!(err, AppError::Validation(_)));
+        assert!(matches!(err, ServiceError::Validation(_)));
 
         // 4. Invalid explicit MIME type -> 400 BadRequest
         let err = store_direct_upload(
@@ -853,7 +863,7 @@ max_direct_upload_bytes = 1024
         .await
         .err()
         .context("invalid mime_type must fail")?;
-        assert!(matches!(err, AppError::BadRequest(_)));
+        assert!(matches!(err, ServiceError::BadRequest(_)));
 
         let result = store_direct_upload(
             &pools,
@@ -871,7 +881,7 @@ max_direct_upload_bytes = 1024
             },
         )
         .await;
-        assert!(matches!(result, Err(AppError::Validation(_))));
+        assert!(matches!(result, Err(ServiceError::Validation(_))));
 
         // Confirm zero blobs were written to disk
         assert!(local_blobs.list_all_local().await?.is_empty());

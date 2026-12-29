@@ -4,14 +4,15 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use myctx_config::{Config, RecipientPolicy, StoreConfig, StoreEncryptionConfig};
 use myctx_types::StoreName;
 use myctx_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
+use secrecy::SecretString;
 use tokio::io::AsyncRead;
 
 use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc, LocalPlaintextBlobStore};
 use crate::encrypted_store::EncryptedStore;
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
+use crate::options::{EncryptedStoreOptions, EncryptionOptions, RecipientPolicy, StoreOptions};
 use crate::s3_store::S3EncryptedBlobStore;
 use crate::safe_fs::validate_local_store_dirfd_overlaps;
 
@@ -48,13 +49,36 @@ impl ManagedStore {
         }
     }
 
-    fn encryption(&self) -> Option<&StoreEncryptionConfig> {
+    fn encryption(&self) -> Option<&EncryptionOptions> {
         match self {
             Self::LocalPlaintext(_) => None,
-            Self::LocalEncrypted(s) => Some(&s.store_config().encryption),
-            Self::S3Encrypted(s) => Some(&s.store_config().encryption),
+            Self::LocalEncrypted(s) => Some(&s.options().encryption),
+            Self::S3Encrypted(s) => Some(&s.options().encryption),
         }
     }
+}
+
+impl From<EncryptedStore> for ManagedStore {
+    fn from(store: EncryptedStore) -> Self {
+        match store {
+            EncryptedStore::Local(s) => Self::LocalEncrypted(s),
+            EncryptedStore::S3(s) => Self::S3Encrypted(s),
+        }
+    }
+}
+
+async fn open_encrypted(
+    name: &StoreName,
+    store: EncryptedStoreOptions,
+    identities: &SecretString,
+) -> Result<EncryptedStore> {
+    let kind = match store {
+        EncryptedStoreOptions::Local(_) => "local encrypted",
+        EncryptedStoreOptions::S3 { .. } => "S3",
+    };
+    EncryptedStore::open(name.clone(), store, identities)
+        .await
+        .with_context(|| format!("failed initializing {kind} store {name:?}"))
 }
 
 /// URI-routed multi-backend blob store registry supporting permanent coexistence of at most one
@@ -68,83 +92,47 @@ pub struct StoreRegistry {
 }
 
 impl StoreRegistry {
-    /// Open every configured store in `config.files.stores`.
+    /// Open all `stores`. The caller has checked that their settings do not overlap.
     ///
-    /// - Validates Stage 1 & Stage 2 (dirfd `(st_dev, st_ino)` + ancestor chain) namespace
-    ///   non-overlap across all configured local stores.
-    /// - Opens `LocalPlaintextBlobStore` ONLY if a `LocalPlaintext` store is configured.
-    /// - Opens every `LocalEncrypted` store (never auto-initializing; fails closed on missing
-    ///   `.myctx-store` or `store_id` mismatch) and every `S3Encrypted` store, eagerly
-    ///   decrypting & commitment-verifying every generation in each store's allowlist and
-    ///   dropping private `age` identities immediately afterward.
-    pub async fn open_from_config(config: &Config) -> Result<Self> {
-        Self::open_from_config_inner(config, |_| false).await
+    /// - Checks again on the opened folders (`(st_dev, st_ino)` and all parents) that no local store
+    ///   is inside another one.
+    /// - Never initializes an encrypted store. It fails on a missing `.myctx-store` or another `store_id`.
+    /// - Decrypts every generation of each encrypted store at once and checks it against its
+    ///   commitment. The private `age` keys are dropped after that.
+    pub async fn open(
+        default_store: StoreName,
+        stores: BTreeMap<StoreName, StoreOptions>,
+    ) -> Result<Self> {
+        Self::open_inner(default_store, stores, |_| false).await
     }
 
-    /// Open every configured store in `config.files.stores` for `migrate-blobs`: uses
-    /// [`LocalPlaintextBlobStore::open_readonly`] for any `LocalPlaintext` store when `dry_run` is
-    /// `true` or when that store is not the migration destination (`to_store`), ensuring
-    /// `--dry-run` and read-only source migrations never mutate a `LocalPlaintext` directory.
-    pub async fn open_from_config_for_migration(
-        config: &Config,
+    /// Like [`Self::open`] for `migrate-blobs`. A plaintext store is opened read-only on a `dry_run`,
+    /// or when it is not the destination (`to_store`), so its folder is never changed.
+    pub async fn open_for_migration(
+        default_store: StoreName,
+        stores: BTreeMap<StoreName, StoreOptions>,
         to_store: &StoreName,
         dry_run: bool,
     ) -> Result<Self> {
-        Self::open_from_config_inner(config, |name| dry_run || name != to_store).await
+        Self::open_inner(default_store, stores, |name| dry_run || name != to_store).await
     }
 
-    /// Open every configured encrypted store (`LocalEncrypted` and `S3Encrypted`) in `config`
-    /// without opening or mutating any `LocalPlaintext` store (used by `verify-blobs --all-stores`).
-    pub async fn open_encrypted_stores_from_config(
-        config: &Config,
+    /// Open only the encrypted stores, for `verify-blobs --all-stores`. A plaintext store is neither
+    /// opened nor changed.
+    pub async fn open_encrypted_stores(
+        stores: BTreeMap<StoreName, StoreOptions>,
     ) -> Result<Vec<(StoreName, EncryptedStore)>> {
-        config
-            .files
-            .validate_store_namespaces()
-            .context("refused to open encrypted stores due to overlapping store namespaces")?;
         let mut out = Vec::new();
         let mut local_roots: Vec<(StoreName, PathBuf)> = Vec::new();
-        for (name, store_cfg) in &config.files.stores {
-            match store_cfg {
-                StoreConfig::LocalPlaintext(local_cfg) => {
-                    local_roots.push((name.clone(), local_cfg.blob_dir.clone()));
-                }
-                StoreConfig::LocalEncrypted(enc_cfg) => {
-                    let identities = config.secrets.store_identities(name).with_context(|| {
-                        format!(
-                            "missing age private identities for configured local encrypted store {name:?}"
-                        )
-                    })?;
-                    let local_enc = LocalEncryptedBlobStore::open(
-                        name.clone(),
-                        (**enc_cfg).clone(),
-                        &config.files,
-                        identities,
-                    )
-                    .await
-                    .with_context(|| {
-                        format!("failed initializing local encrypted store {name:?}")
-                    })?;
-                    local_roots.push((name.clone(), local_enc.root().to_path_buf()));
-                    out.push((name.clone(), EncryptedStore::Local(Arc::new(local_enc))));
-                }
-                StoreConfig::S3Encrypted(s3_cfg) => {
-                    let creds = config.secrets.s3_credentials(name).with_context(|| {
-                        format!("missing S3 credentials for configured store {name:?}")
-                    })?;
-                    let identities = config.secrets.store_identities(name).with_context(|| {
-                        format!("missing age private identities for configured store {name:?}")
-                    })?;
-                    let s3 = S3EncryptedBlobStore::open(
-                        name.clone(),
-                        (**s3_cfg).clone(),
-                        &config.files,
-                        creds,
-                        identities,
-                    )
-                    .await
-                    .with_context(|| format!("failed initializing S3 store {name:?}"))?;
-                    out.push((name.clone(), EncryptedStore::S3(Arc::new(s3))));
+        for (name, options) in stores {
+            match options {
+                StoreOptions::LocalPlaintext { blob_dir } => local_roots.push((name, blob_dir)),
+                StoreOptions::Encrypted { store, identities } => {
+                    let opened = open_encrypted(&name, store, &identities).await?;
+                    if let EncryptedStore::Local(ref local) = opened {
+                        local_roots.push((name.clone(), local.root().to_path_buf()));
+                    }
+                    out.push((name, opened));
                 }
             }
         }
@@ -153,80 +141,42 @@ impl StoreRegistry {
         Ok(out)
     }
 
-    async fn open_from_config_inner(
-        config: &Config,
+    async fn open_inner(
+        default_store: StoreName,
+        options: BTreeMap<StoreName, StoreOptions>,
         cas_readonly_for: impl Fn(&StoreName) -> bool,
     ) -> Result<Self> {
-        config
-            .files
-            .validate_store_namespaces()
-            .context("StoreRegistry refused to open due to overlapping store namespaces")?;
-
         let mut stores = BTreeMap::new();
         let mut legacy_cas_store_name = None;
         let mut local_roots: Vec<(StoreName, PathBuf)> = Vec::new();
 
-        for (name, store_cfg) in &config.files.stores {
-            match store_cfg {
-                StoreConfig::LocalPlaintext(local_cfg) => {
+        for (name, options) in options {
+            match options {
+                StoreOptions::LocalPlaintext { blob_dir } => {
                     if legacy_cas_store_name.is_some() {
                         anyhow::bail!("multiple LocalPlaintext stores are not supported");
                     }
-                    let local = if cas_readonly_for(name) {
-                        LocalPlaintextBlobStore::open_readonly(local_cfg.blob_dir.clone())
+                    let local = if cas_readonly_for(&name) {
+                        LocalPlaintextBlobStore::open_readonly(blob_dir.clone())
                     } else {
-                        LocalPlaintextBlobStore::open(local_cfg.blob_dir.clone())
+                        LocalPlaintextBlobStore::open(blob_dir.clone())
                     }
                     .with_context(|| {
                         format!(
-                            "failed opening local CAS blob store {:?} at {}",
-                            name,
-                            local_cfg.blob_dir.display()
+                            "failed opening local CAS blob store {name:?} at {}",
+                            blob_dir.display()
                         )
                     })?;
                     legacy_cas_store_name = Some(name.clone());
                     local_roots.push((name.clone(), local.root().to_path_buf()));
-                    stores.insert(name.clone(), ManagedStore::LocalPlaintext(Arc::new(local)));
+                    stores.insert(name, ManagedStore::LocalPlaintext(Arc::new(local)));
                 }
-                StoreConfig::LocalEncrypted(enc_cfg) => {
-                    let identities = config.secrets.store_identities(name).with_context(|| {
-                        format!(
-                            "missing age private identities for configured local encrypted store {name:?}"
-                        )
-                    })?;
-                    let local_enc = LocalEncryptedBlobStore::open(
-                        name.clone(),
-                        (**enc_cfg).clone(),
-                        &config.files,
-                        identities,
-                    )
-                    .await
-                    .with_context(|| {
-                        format!("failed initializing local encrypted store {name:?}")
-                    })?;
-                    local_roots.push((name.clone(), local_enc.root().to_path_buf()));
-                    stores.insert(
-                        name.clone(),
-                        ManagedStore::LocalEncrypted(Arc::new(local_enc)),
-                    );
-                }
-                StoreConfig::S3Encrypted(s3_cfg) => {
-                    let creds = config.secrets.s3_credentials(name).with_context(|| {
-                        format!("missing S3 credentials for configured store {name:?}")
-                    })?;
-                    let identities = config.secrets.store_identities(name).with_context(|| {
-                        format!("missing age private identities for configured store {name:?}")
-                    })?;
-                    let s3 = S3EncryptedBlobStore::open(
-                        name.clone(),
-                        (**s3_cfg).clone(),
-                        &config.files,
-                        creds,
-                        identities,
-                    )
-                    .await
-                    .with_context(|| format!("failed initializing S3 store {name:?}"))?;
-                    stores.insert(name.clone(), ManagedStore::S3Encrypted(Arc::new(s3)));
+                StoreOptions::Encrypted { store, identities } => {
+                    let opened = open_encrypted(&name, store, &identities).await?;
+                    if let EncryptedStore::Local(ref local) = opened {
+                        local_roots.push((name.clone(), local.root().to_path_buf()));
+                    }
+                    stores.insert(name, opened.into());
                 }
             }
         }
@@ -235,15 +185,12 @@ impl StoreRegistry {
         #[cfg(unix)]
         validate_local_store_dirfd_overlaps(&local_roots)?;
 
-        if !stores.contains_key(&config.files.default_store) {
-            anyhow::bail!(
-                "files.default_store {:?} is not present in opened stores",
-                config.files.default_store
-            );
+        if !stores.contains_key(&default_store) {
+            anyhow::bail!("files.default_store {default_store:?} is not present in opened stores");
         }
 
         Ok(Self {
-            default_store: config.files.default_store.clone(),
+            default_store,
             legacy_cas_store_name,
             stores,
         })
@@ -577,15 +524,12 @@ impl BlobStore for StoreRegistry {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::io::Cursor;
 
     use tokio::io::AsyncReadExt as _;
 
     use super::*;
-    use crate::test_helpers::{
-        TestLocalEncFixture, TestS3Fixture, TestTempDir, test_config_toml, test_runtime_secrets,
-    };
+    use crate::test_helpers::{TestLocalEncFixture, TestS3Fixture, TestTempDir};
 
     #[tokio::test]
     async fn registry_routes_writes_to_default_s3_and_reads_coexisting_local_and_s3() -> Result<()>
@@ -601,17 +545,16 @@ mod tests {
         .await?;
         let local_dir = TestTempDir::uncreated("registry-local");
 
-        let toml = test_config_toml(&format!(
-            "[files]\ndefault_store = \"my_r2\"\n\n\
-             [files.stores.local]\ntype = \"local\"\nblob_dir = \"{}\"\n\n{}",
-            local_dir.path().display(),
-            s3_fx.toml_block(),
-        ));
-
-        let mut store_secrets = HashMap::new();
-        store_secrets.insert(s3_fx.store_name.clone(), s3_fx.store_secrets());
-        let config = Config::from_toml_and_secrets(&toml, test_runtime_secrets(store_secrets))?;
-        let registry = StoreRegistry::open_from_config(&config).await?;
+        let stores = BTreeMap::from([
+            (
+                StoreName::try_new("local")?,
+                StoreOptions::LocalPlaintext {
+                    blob_dir: local_dir.path().to_path_buf(),
+                },
+            ),
+            (s3_fx.store_name.clone(), s3_fx.store_options()),
+        ]);
+        let registry = StoreRegistry::open(s3_fx.store_name.clone(), stores).await?;
         assert_eq!(registry.default_store_name(), &s3_fx.store_name);
         assert!(registry.s3_store(&s3_fx.store_name).is_some());
 
@@ -663,14 +606,8 @@ mod tests {
     #[tokio::test]
     async fn registry_remote_only_never_opens_or_creates_local_blob_dir() -> Result<()> {
         let s3_fx = TestS3Fixture::open_default("remote-only", "myb2").await?;
-        let toml = test_config_toml(&format!(
-            "[files]\ndefault_store = \"myb2\"\n\n{}",
-            s3_fx.toml_block(),
-        ));
-        let mut store_secrets = HashMap::new();
-        store_secrets.insert(s3_fx.store_name.clone(), s3_fx.store_secrets());
-        let config = Config::from_toml_and_secrets(&toml, test_runtime_secrets(store_secrets))?;
-        let registry = StoreRegistry::open_from_config(&config).await?;
+        let stores = BTreeMap::from([(s3_fx.store_name.clone(), s3_fx.store_options())]);
+        let registry = StoreRegistry::open(s3_fx.store_name.clone(), stores).await?;
         assert!(registry.local_store().is_none());
         assert!(registry.s3_store(&s3_fx.store_name).is_some());
         Ok(())
@@ -685,19 +622,17 @@ mod tests {
         let local_plaintext_dir = TestTempDir::uncreated("reg3-cas");
         let local_plaintext_name = StoreName::try_new("local")?;
 
-        let toml = test_config_toml(&format!(
-            "[files]\ndefault_store = \"local_enc\"\n\n\
-             [files.stores.local]\ntype = \"local\"\nblob_dir = \"{}\"\n\n{}\n{}",
-            local_plaintext_dir.path().display(),
-            enc_fx.toml_block(),
-            s3_fx.toml_block(),
-        ));
-
-        let mut store_secrets = HashMap::new();
-        store_secrets.insert(enc_fx.store_name.clone(), enc_fx.store_secrets());
-        store_secrets.insert(s3_fx.store_name.clone(), s3_fx.store_secrets());
-        let config = Config::from_toml_and_secrets(&toml, test_runtime_secrets(store_secrets))?;
-        let registry = StoreRegistry::open_from_config(&config).await?;
+        let stores = BTreeMap::from([
+            (
+                local_plaintext_name.clone(),
+                StoreOptions::LocalPlaintext {
+                    blob_dir: local_plaintext_dir.path().to_path_buf(),
+                },
+            ),
+            (enc_fx.store_name.clone(), enc_fx.store_options()),
+            (s3_fx.store_name.clone(), s3_fx.store_options()),
+        ]);
+        let registry = StoreRegistry::open(enc_fx.store_name.clone(), stores).await?;
 
         assert_eq!(registry.default_store_name(), &enc_fx.store_name);
         assert!(registry.uses_legacy_cas(&local_plaintext_name));

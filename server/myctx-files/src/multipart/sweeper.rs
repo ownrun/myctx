@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_blobs::uploads::FinishedUpload;
-use myctx_core::error::AppError;
-use myctx_core::{RowEntityUuid, RowValidated};
+use myctx_caller::ServiceError;
+use myctx_core::{RowEntityUuid, RowValidated, from_sqlx};
 use myctx_types::{MultipartUploadStatus, UploadUuid};
 use sqlx::Row as _;
 
@@ -32,7 +32,7 @@ fn rows_or_warn(
 impl FileTransfers {
     /// 6. Run one complete pass of the 6-state multipart upload sweeper / reconciler
     ///    (RFC 0006 Section 4.1 Step 4).
-    pub async fn run_sweeper_once(&self) -> Result<MultipartSweepStats, AppError> {
+    pub async fn run_sweeper_once(&self) -> Result<MultipartSweepStats, ServiceError> {
         let mut stats = MultipartSweepStats::default();
 
         // 1. Stale `initializing` (> 15m): no s3_upload_id stored -> `aborted`, clear encrypted_dek.
@@ -46,7 +46,7 @@ impl FileTransfers {
         )
         .execute(self.pools.main_pool())
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
         stats.initializing_aborted = init_res.rows_affected();
 
         // 2. Expired `open` (`expires_at < now()`): `open -> abort_requested`, clearing nullable lease columns.
@@ -62,7 +62,7 @@ impl FileTransfers {
         )
         .execute(self.pools.main_pool())
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
         stats.open_expired = open_res.rows_affected();
 
         // 3. Stalled `completing` (> 15m): reconcile via CompleteMultipartUpload + authenticated 160B footer.
@@ -84,7 +84,7 @@ impl FileTransfers {
         )
         .execute(self.pools.main_pool())
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
         stats.terminal_pruned = prune_res.rows_affected();
 
         Ok(stats)
@@ -93,7 +93,7 @@ impl FileTransfers {
     async fn sweep_stale_completing_sessions(
         &self,
         stats: &mut MultipartSweepStats,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), ServiceError> {
         let completing_rows = sqlx::query(session_select_sql!(
             "WHERE status = 'completing'
                AND updated_at < now() - interval '15 minutes'
@@ -103,7 +103,7 @@ impl FileTransfers {
         .bind(SWEEPER_BATCH_LIMIT)
         .fetch_all(self.pools.main_pool())
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
         for row in &completing_rows {
             let session = parse_session_row(row)?;
@@ -249,7 +249,7 @@ impl FileTransfers {
     async fn sweep_object_committed_sessions(
         &self,
         stats: &mut MultipartSweepStats,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), ServiceError> {
         let committed_rows = sqlx::query(session_select_sql!(
             "WHERE status = 'object_committed'
                AND (expires_at < now() OR updated_at < now() - interval '15 minutes')
@@ -259,12 +259,12 @@ impl FileTransfers {
         .bind(SWEEPER_BATCH_LIMIT)
         .fetch_all(self.pools.main_pool())
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
         for row in &committed_rows {
             let session = parse_session_row(row)?;
-            let reconcile_res: Result<(), AppError> = async {
-                let mut tx = self.pools.main_pool().begin().await?;
+            let reconcile_res: Result<(), ServiceError> = async {
+                let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
                 sqlx::query(
                     "SELECT pg_advisory_xact_lock(
                        hashtextextended('myctx:blob_upload:' || $1::text, 0)
@@ -272,7 +272,8 @@ impl FileTransfers {
                 )
                 .bind(session.file_id.to_string())
                 .execute(&mut *tx)
-                .await?;
+                .await
+                .map_err(from_sqlx)?;
 
                 let locked = sqlx::query(
                     "SELECT status, (expires_at < now()) AS is_expired
@@ -282,22 +283,24 @@ impl FileTransfers {
                 )
                 .bind(session.id.as_uuid())
                 .fetch_optional(&mut *tx)
-                .await?;
+                .await
+                .map_err(from_sqlx)?;
                 let Some(locked) = locked else {
-                    tx.commit().await?;
+                    tx.commit().await.map_err(from_sqlx)?;
                     return Ok(());
                 };
                 let cur_status: MultipartUploadStatus = locked.validated("status")?;
                 let cur_expired: bool = locked.get("is_expired");
                 if cur_status != MultipartUploadStatus::ObjectCommitted {
-                    tx.commit().await?;
+                    tx.commit().await.map_err(from_sqlx)?;
                     return Ok(());
                 }
 
                 let is_published: bool = sqlx::query_scalar("SELECT mcp.check_file_published($1)")
                     .bind(session.file_id.as_uuid())
                     .fetch_one(&mut *tx)
-                    .await?;
+                    .await
+                    .map_err(from_sqlx)?;
 
                 if is_published {
                     let r = sqlx::query(
@@ -309,8 +312,9 @@ impl FileTransfers {
                     )
                     .bind(session.id.as_uuid())
                     .execute(&mut *tx)
-                    .await?;
-                    tx.commit().await?;
+                    .await
+                    .map_err(from_sqlx)?;
+                    tx.commit().await.map_err(from_sqlx)?;
                     stats.object_committed_published += r.rows_affected();
                 } else if cur_expired {
                     // Durably commit `abort_requested` under the advisory lock BEFORE any
@@ -323,8 +327,9 @@ impl FileTransfers {
                     )
                     .bind(session.id.as_uuid())
                     .execute(&mut *tx)
-                    .await?;
-                    tx.commit().await?;
+                    .await
+                    .map_err(from_sqlx)?;
+                    tx.commit().await.map_err(from_sqlx)?;
                     stats.object_committed_expired_to_abort += r.rows_affected();
                 } else {
                     // Active within TTL and not yet published: leave `object_committed` for client retry. The
@@ -332,8 +337,9 @@ impl FileTransfers {
                     sqlx::query("UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = $1")
                         .bind(session.id.as_uuid())
                         .execute(&mut *tx)
-                        .await?;
-                    tx.commit().await?;
+                        .await
+                        .map_err(from_sqlx)?;
+                    tx.commit().await.map_err(from_sqlx)?;
                 }
                 Ok(())
             }
@@ -354,7 +360,7 @@ impl FileTransfers {
     async fn sweep_abort_requested_sessions(
         &self,
         stats: &mut MultipartSweepStats,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), ServiceError> {
         let abort_rows = sqlx::query(session_select_sql!(
             "WHERE status = 'abort_requested'
              ORDER BY updated_at ASC
@@ -363,7 +369,7 @@ impl FileTransfers {
         .bind(SWEEPER_BATCH_LIMIT)
         .fetch_all(self.pools.main_pool())
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
         for row in &abort_rows {
             let session = parse_session_row(row)?;
@@ -374,7 +380,7 @@ impl FileTransfers {
             .bind(session.id.as_uuid())
             .execute(self.pools.main_pool())
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
             self.cleanup_single_abort_requested_session(&session, stats)
                 .await;
         }
@@ -421,8 +427,8 @@ impl FileTransfers {
         let may_have_assembled =
             session.s3_etag.is_some() || session.next_part_number > session.upload.total_parts;
         if may_have_assembled {
-            let check_res: Result<Option<bool>, AppError> = async {
-                let mut tx = self.pools.main_pool().begin().await?;
+            let check_res: Result<Option<bool>, ServiceError> = async {
+                let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
                 sqlx::query(
                     "SELECT pg_advisory_xact_lock(
                        hashtextextended('myctx:blob_upload:' || $1::text, 0)
@@ -430,24 +436,27 @@ impl FileTransfers {
                 )
                 .bind(session.file_id.to_string())
                 .execute(&mut *tx)
-                .await?;
+                .await
+                .map_err(from_sqlx)?;
 
                 let cur_status =
                     sqlx::query("SELECT status FROM mcp.blob_uploads WHERE id = $1 FOR UPDATE")
                         .bind(session.id.as_uuid())
                         .fetch_optional(&mut *tx)
-                        .await?
+                        .await
+                        .map_err(from_sqlx)?
                         .map(|row| row.validated::<MultipartUploadStatus>("status"))
                         .transpose()?;
                 if cur_status != Some(MultipartUploadStatus::AbortRequested) {
-                    tx.commit().await?;
+                    tx.commit().await.map_err(from_sqlx)?;
                     return Ok(None);
                 }
 
                 let is_published: bool = sqlx::query_scalar("SELECT mcp.check_file_published($1)")
                     .bind(session.file_id.as_uuid())
                     .fetch_one(&mut *tx)
-                    .await?;
+                    .await
+                    .map_err(from_sqlx)?;
                 if is_published {
                     sqlx::query(
                         "UPDATE mcp.blob_uploads
@@ -458,11 +467,12 @@ impl FileTransfers {
                     )
                     .bind(session.id.as_uuid())
                     .execute(&mut *tx)
-                    .await?;
-                    tx.commit().await?;
+                    .await
+                    .map_err(from_sqlx)?;
+                    tx.commit().await.map_err(from_sqlx)?;
                     return Ok(Some(true));
                 }
-                tx.commit().await?;
+                tx.commit().await.map_err(from_sqlx)?;
                 Ok(Some(false))
             }
             .await;

@@ -11,14 +11,16 @@ use myctx_admin::blobs::{VerifyBlobsOptions, run_keys_drain_uploads, run_verify_
 use myctx_blobs::MockS3Server;
 use myctx_blobs::maintenance::run_keys_init_encrypted;
 use myctx_blobs::{BlobStore, StoreRegistry};
+use myctx_caller::Caller;
 use myctx_config::{Config, S3Credentials, S3StoreCliConfig, StoreSecrets};
-use myctx_core::db::{DbPools, TxContext};
+use myctx_core::db::DbPools;
 use myctx_files::{
     CommitUploadParams, FileTransfers, FilesState, MultipartCaller, UploadError, UploadErrorCode,
     commit_multipart_upload,
 };
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
+use myctx_options::stores;
 use myctx_test_support::fixtures::with_fixture;
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets, mint_web_cookie,
@@ -183,7 +185,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 
     let mut cfg_mut = Config::from_toml_and_secrets(&toml, secrets)?;
     cfg_mut.verify_runtime_prereqs()?;
-    let registry = Arc::new(StoreRegistry::open_from_config(&cfg_mut).await?);
+    let registry = Arc::new(stores::open_registry(&cfg_mut).await?);
     cfg_mut.secrets.drop_private_keys();
     let config = Arc::new(cfg_mut);
 
@@ -348,7 +350,12 @@ recipients = ["{pub1}", "{pub_recovery}"]
         |_p| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
     let parsed_id1 = ParsedIdentities::parse(id1.to_string().expose_secret(), false)?;
-    let init_outcome = run_keys_init_encrypted(&bootstrap_bundle, Some(&parsed_id1), false).await?;
+    let init_outcome = run_keys_init_encrypted(
+        &stores::key_setup(&bootstrap_bundle),
+        Some(&parsed_id1),
+        false,
+    )
+    .await?;
 
     let server_opts = S3ServerOpts {
         store_name,
@@ -1771,16 +1778,12 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
 
     // Late publisher tries to commit `context.record_versions` with `preallocated_file_id = Some(file_5b_id)` ->
     // `context.assert_upload_publishable` returns false -> `409 UPLOAD_ABORTED` & INSERT rolled back!
-    let write_ctx = TxContext::read_write(
-        env.bob_id,
-        EffectiveScopes::console_full(),
-        "console".to_string(),
-        Some("late publisher race test".to_string()),
-        env.pools.default_statement_timeout(),
-    );
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+    let caller = Caller::new(env.bob_id, EffectiveScopes::console_full(), "console")
+        .with_reason("late publisher race test");
     let late_res = commit_multipart_upload(
         &env.pools,
-        &write_ctx,
+        &caller,
         CommitUploadParams {
             place: myctx_files::UploadPlace::New {
                 space: None,
@@ -2567,12 +2570,10 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
         .json()
         .await?;
     let up_r2 = Uuid::parse_str(init_r2["upload_id"].as_str().context("up_r2")?)?;
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
     let alice_caller = MultipartCaller {
-        user_id: env.alice_id,
+        caller: Caller::new(env.alice_id, EffectiveScopes::console_full(), "console"),
         username: myctx_types::Username::parse(&env.alice_role)?,
-        actor: "console".to_string(),
-        scopes: EffectiveScopes::console_full(),
-        client: None,
         capability_token_hash: None,
     };
     let up_r2_typed = myctx_types::UploadUuid::from_non_nil(up_r2)?;
@@ -3014,12 +3015,10 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
     let pools =
         DbPools::from_pools(one.clone(), one, timeout, timeout).with_keys(env.pools.keys().clone());
     let files = FilesState::with_registry(srv.config.clone(), pools, srv.registry.clone());
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
     let caller = MultipartCaller {
-        user_id: env.alice_id,
+        caller: Caller::new(env.alice_id, EffectiveScopes::console_full(), "claude-mcp"),
         username: myctx_types::Username::parse(&env.alice_role)?,
-        actor: "claude-mcp".into(),
-        scopes: EffectiveScopes::console_full(),
-        client: None,
         capability_token_hash: None,
     };
     files

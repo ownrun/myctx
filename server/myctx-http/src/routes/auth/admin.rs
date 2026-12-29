@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
-use myctx_core::error::AppError;
+use myctx_caller::ServiceError;
 use myctx_oauth::db::{list_user_identities, list_user_web_sessions};
 use myctx_wire::OkResponse;
 use myctx_wire::auth::{LinkIdentityResponse, LogoutAllResponse};
@@ -71,7 +71,7 @@ async fn delete_api_auth_session(
         .oauth
         .revoke_single_session(&session, target_id)
         .await
-        .map_err(AppError::Internal)?;
+        .map_err(ServiceError::Internal)?;
     if !revoked {
         return Err(api_error(StatusCode::NOT_FOUND, "Session not found.").into());
     }
@@ -93,7 +93,7 @@ async fn post_api_auth_logout_all(
         .oauth
         .logout_all_sessions(&session)
         .await
-        .map_err(AppError::Internal)?;
+        .map_err(ServiceError::Internal)?;
     invalidate_feed_cache(&state, session.user_id);
 
     let resp = api_json(

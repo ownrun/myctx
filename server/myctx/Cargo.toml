@@ -12,6 +12,7 @@ clap = { workspace = true }
 http = { workspace = true }
 myctx-admin = { workspace = true }
 myctx-blobs = { workspace = true }
+myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
 myctx-core = { workspace = true }
 myctx-database = { workspace = true }
@@ -20,6 +21,7 @@ myctx-http = { workspace = true }
 myctx-keyfiles = { workspace = true }
 myctx-mcp = { workspace = true }
 myctx-oauth = { workspace = true }
+myctx-options = { workspace = true }
 myctx-sources = { workspace = true }
 myctx-store = { workspace = true }
 myctx-types = { workspace = true }

@@ -1,7 +1,8 @@
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
+use myctx_caller::{Caller, ServiceError};
+use myctx_core::db::DbPools;
+use myctx_core::from_sqlx;
+use myctx_core::tx::UserTx;
 use myctx_types::{AUDIT_ACTOR_UI, SourceUuid, UserId};
-use sqlx::{Postgres, Transaction};
 
 pub const AUDIT_ACTOR_SCHEDULER: &str = "sync-scheduler";
 pub const AUDIT_ACTOR_CLI: &str = "sync-cli";
@@ -117,10 +118,10 @@ fn log_audit_event(event: &AuditEvent<'_>, details: &serde_json::Value) {
 }
 
 async fn insert_audit_row(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     event: &AuditEvent<'_>,
     details: serde_json::Value,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     sqlx::query(
         "INSERT INTO ingest.audit_log (
            owner_user_id, owner_role, source_id, action, actor, auth_key_id, session_jti,
@@ -139,16 +140,16 @@ async fn insert_audit_row(
     .bind(details)
     .execute(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(())
 }
 
 /// Append a row to `ingest.audit_log` inside an existing PostgreSQL transaction so state
 /// mutations and security audit records commit or roll back atomically.
 pub async fn insert_audit_event_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     event: &AuditEvent<'_>,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let details = normalized_audit_details(&event.details);
     log_audit_event(event, &details);
     insert_audit_row(tx, event, details).await
@@ -156,14 +157,14 @@ pub async fn insert_audit_event_in_tx(
 
 /// Emit a structured `tracing::info!(audit = true, ...)` log and append a row to `ingest.audit_log`.
 /// Never breaks auth or sync on DB write failures (logs a warning instead).
-pub async fn insert_audit_event(pools: &DbPools, ctx: &TxContext, event: &AuditEvent<'_>) {
+pub async fn insert_audit_event(pools: &DbPools, caller: &Caller, event: &AuditEvent<'_>) {
     let details = normalized_audit_details(&event.details);
     log_audit_event(event, &details);
 
     let written = async {
-        let mut tx = pools.begin_user_tx(ctx).await?;
+        let mut tx = pools.begin_write_tx(caller).await?;
         insert_audit_row(&mut tx, event, details).await?;
-        tx.commit().await.map_err(AppError::from_sqlx)
+        tx.commit().await.map_err(from_sqlx)
     }
     .await;
     if let Err(err) = written {

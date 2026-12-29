@@ -1,52 +1,51 @@
 //! Entity UUID decoding and binding helpers for PostgreSQL rows and queries.
+use myctx_caller::ServiceError;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
-use crate::error::AppError;
-
 /// Read `uuid` columns from PostgreSQL rows into validated non-nil entity UUID newtypes.
 pub trait RowEntityUuid {
-    fn entity_uuid<T>(&self, column: &str) -> Result<T, AppError>
+    fn entity_uuid<T>(&self, column: &str) -> Result<T, ServiceError>
     where
         T: TryFrom<Uuid>,
         T::Error: std::error::Error + Send + Sync + 'static;
 
-    fn opt_entity_uuid<T>(&self, column: &str) -> Result<Option<T>, AppError>
+    fn opt_entity_uuid<T>(&self, column: &str) -> Result<Option<T>, ServiceError>
     where
         T: TryFrom<Uuid>,
         T::Error: std::error::Error + Send + Sync + 'static;
 }
 
 impl RowEntityUuid for PgRow {
-    fn entity_uuid<T>(&self, column: &str) -> Result<T, AppError>
+    fn entity_uuid<T>(&self, column: &str) -> Result<T, ServiceError>
     where
         T: TryFrom<Uuid>,
         T::Error: std::error::Error + Send + Sync + 'static,
     {
         let raw: Uuid = self.get(column);
-        T::try_from(raw).map_err(|err| AppError::Internal(err.into()))
+        T::try_from(raw).map_err(|err| ServiceError::Internal(err.into()))
     }
 
-    fn opt_entity_uuid<T>(&self, column: &str) -> Result<Option<T>, AppError>
+    fn opt_entity_uuid<T>(&self, column: &str) -> Result<Option<T>, ServiceError>
     where
         T: TryFrom<Uuid>,
         T::Error: std::error::Error + Send + Sync + 'static,
     {
         let raw: Option<Uuid> = self.get(column);
-        raw.map(|id| T::try_from(id).map_err(|err| AppError::Internal(err.into())))
+        raw.map(|id| T::try_from(id).map_err(|err| ServiceError::Internal(err.into())))
             .transpose()
     }
 }
 
 /// Convert a `Vec<Uuid>` returned by PostgreSQL into validated non-nil entity UUIDs.
-pub fn collect_entity_uuids<T>(raw: Vec<Uuid>) -> Result<Vec<T>, AppError>
+pub fn collect_entity_uuids<T>(raw: Vec<Uuid>) -> Result<Vec<T>, ServiceError>
 where
     T: TryFrom<Uuid>,
     T::Error: std::error::Error + Send + Sync + 'static,
 {
     raw.into_iter()
-        .map(|id| T::try_from(id).map_err(|err| AppError::Internal(err.into())))
+        .map(|id| T::try_from(id).map_err(|err| ServiceError::Internal(err.into())))
         .collect()
 }
 

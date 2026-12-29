@@ -2,9 +2,10 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use myctx_core::tx::UserTx;
 use myctx_database_tests::enroll_embeddings;
 use myctx_types::FILE_EXTRACTOR_VERSION;
-use sqlx::{Executor as _, PgPool, Postgres, Transaction};
+use sqlx::{Executor as _, PgPool};
 use uuid::Uuid;
 
 use super::StoreFixture;
@@ -16,7 +17,7 @@ const REPLACE: &str =
 
 /// Run one statement about a file that the caller saw at this revision.
 async fn act(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     statement: &'static str,
     file: Uuid,
     revision: i32,
@@ -29,7 +30,7 @@ async fn act(
     Ok(())
 }
 
-async fn commit_once_blocked(db: &PgPool, tx: Transaction<'_, Postgres>) -> Result<()> {
+async fn commit_once_blocked(db: &PgPool, tx: UserTx) -> Result<()> {
     while !sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT FROM pg_stat_activity
          WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
@@ -85,19 +86,28 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
     let mut saving = env.begin_vault_tx().await?;
     act(&mut saving, REPLACE, file, 1).await?;
     let mut reading = env.begin_vault_tx().await?;
-    let (committed, _) = tokio::join!(
-        commit_once_blocked(db, saving),
-        sqlx::query(
-            "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
-             VALUES ($1, $2, $3, 1, 'old text')",
+    let (committed, inserted) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            commit_once_blocked(db, saving),
+            sqlx::query(
+                "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
+                 VALUES ($1, $2, $3, 1, 'old text')",
+            )
+            .bind(old)
+            .bind(file)
+            .bind(FILE_EXTRACTOR_VERSION)
+            .execute(&mut *reading)
         )
-        .bind(old)
-        .bind(file)
-        .bind(FILE_EXTRACTOR_VERSION)
-        .execute(&mut *reading)
-    );
+    })
+    .await
+    .context("the save and the late text did not finish")?;
     committed?;
-    reading.commit().await?;
+    let error = inserted
+        .err()
+        .context("the text of replaced contents was accepted")?;
+    let code = error.as_database_error().and_then(|error| error.code());
+    assert_eq!(code.as_deref(), Some("23514"), "{error}");
+    reading.rollback().await?;
     let pages: i64 =
         sqlx::query_scalar("SELECT count(*) FROM context.record_pages WHERE record_id = $1")
             .bind(file)

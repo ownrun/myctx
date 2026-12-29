@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
 use axum::http::{StatusCode, header};
+use myctx_caller::{ErrorCode, ServiceError};
 use myctx_config::Config;
-use myctx_core::error::AppError;
-use myctx_core::error::ErrorCode;
 use myctx_sources::sync::SourceSyncEngine;
 use uuid::Uuid;
 
@@ -212,7 +211,7 @@ async fn write_routes_require_auth_and_error_details_serialize() -> anyhow::Resu
     }
 
     // Verify `app_error_response` preserves `details` (e.g. `sensitive: true`) on 409 confirmation errors.
-    let confirm_resp = app_error_response(AppError::tool_with_details(
+    let confirm_resp = app_error_response(ServiceError::tool_with_details(
         ErrorCode::SensitiveShareConfirmationRequired,
         "Confirm sharing.",
         serde_json::json!({
@@ -239,7 +238,7 @@ async fn write_routes_require_auth_and_error_details_serialize() -> anyhow::Resu
     assert_eq!(json["error"]["details"]["sensitive"], true);
 
     // Verify `VersionConflict` maps to 409 `version_conflict` without stray `details`.
-    let conflict_resp = app_error_response(AppError::tool(
+    let conflict_resp = app_error_response(ServiceError::tool(
         ErrorCode::VersionConflict,
         "The document was modified concurrently; refresh and try again.",
     ));

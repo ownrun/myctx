@@ -2,10 +2,9 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use myctx_blobs::BlobStore;
+use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::DbPools;
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AuthUser;
 use myctx_types::{AuthScope, EffectiveScopes, UserId};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
@@ -74,21 +73,20 @@ blob_dir = "{}"
     ))
 }
 
+#[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
 fn auth_with_scopes(scopes: &[AuthScope]) -> anyhow::Result<AuthUser> {
     Ok(AuthUser {
-        user_id: UserId::from_non_nil(Uuid::now_v7())?,
-        subject: myctx_types::OidcSubject::try_new("sub-alice")?,
-        issuer: myctx_types::StoredOidcIssuer::try_new("https://id.ts.example.com/auth/v1")?,
+        caller: Caller::new(
+            UserId::from_non_nil(Uuid::now_v7())?,
+            EffectiveScopes::from_scopes(scopes.iter().copied())?,
+            "claude-mcp",
+        )
+        .with_credential_id(Some("jti-123".to_string())),
         db_role: DbRole::parse("alice")?,
-        client_id: "claude-client".to_string(),
-        secret_client: None,
-        actor: "claude-mcp".to_string(),
-        scopes: EffectiveScopes::from_scopes(scopes.iter().copied())?,
-        credential_id: Some("jti-123".to_string()),
     })
 }
 
-fn assert_insufficient_scope(err: AppError, expected: &[&str]) -> anyhow::Result<()> {
+fn assert_insufficient_scope(err: ServiceError, expected: &[&str]) -> anyhow::Result<()> {
     let payload = crate::mcp_error_payload(&err);
     assert_eq!(payload.error.code, ErrorCode::InsufficientScope);
     let details = payload

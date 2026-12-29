@@ -10,22 +10,24 @@ use std::ops::Range;
 use std::time::Instant;
 
 use jiff::Timestamp;
+use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_config::{Config, EmbeddingMode};
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
+use myctx_core::db::DbPools;
+use myctx_core::tx::UserTx;
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 pub use myctx_types::DocumentSortOrder;
 use myctx_types::{
     AclRole, OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid, SnippetSegment,
     SourcePrefix, SpaceName, VersionUuid,
 };
 use serde::Serialize;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::Row;
 
 use self::history::VersionContents;
 use self::links::{DocumentLinkDetailRow, load_document_links_by_dir};
+use self::save::{RecordPatch, patch_record_in_tx};
 use crate::approvals::{ApprovedRecord, log_opened};
-use crate::files::{FileRow, load_document_files, load_file};
+use crate::files::{FileRow, load_document_files, load_file_in_tx};
 use crate::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, access_role, check_access_once,
     load_document_acl_rows,
@@ -305,7 +307,7 @@ impl DocumentDetailRecord {
 pub(crate) fn map_document_list_row(
     r: sqlx::postgres::PgRow,
     with_search_meta: bool,
-) -> Result<DocumentListRow, AppError> {
+) -> Result<DocumentListRow, ServiceError> {
     Ok(DocumentListRow {
         id: r.entity_uuid("id")?,
         kind: r.validated("kind")?,
@@ -352,11 +354,11 @@ pub(crate) fn map_document_list_row(
 /// waiting for the encoder, even when the pool has only one connection.
 pub async fn query_search_documents(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     cfg: &Config,
     mut q: SearchDocumentsQuery,
     preview_range: Range<usize>,
-) -> Result<Vec<DocumentListRow>, AppError> {
+) -> Result<Vec<DocumentListRow>, ServiceError> {
     let plain = q
         .query
         .as_deref()
@@ -384,16 +386,16 @@ pub async fn query_search_documents(
     let lexical = async {
         let started = Instant::now();
         let result = pools
-            .with_user_tx(ctx, move |tx| {
+            .with_read_tx(caller, move |tx| {
                 Box::pin(async move { lexical_with_timing(tx, &keywords).await })
             })
             .await;
         keyword_us = Some(started.elapsed().as_micros() as u64);
         let (rows, access) = result?;
         access_us = access;
-        Ok::<_, AppError>(rows)
+        Ok::<_, ServiceError>(rows)
     };
-    let semantic = crate::embeddings::search(cfg, pools, ctx, q, &mut semantic_times);
+    let semantic = crate::embeddings::search(cfg, pools, caller, q, &mut semantic_times);
     let mut preview_us = None;
     let result = async {
         let mut rows = match mode {
@@ -421,7 +423,7 @@ pub async fn query_search_documents(
         if page.iter().any(|row| row.preview.is_some()) {
             let started = Instant::now();
             let page = pools
-                .with_user_tx(ctx, move |tx| {
+                .with_read_tx(caller, move |tx| {
                     Box::pin(async move {
                         load_search_previews(
                             tx,
@@ -480,10 +482,10 @@ fn split_matches(marked: &str) -> Vec<SnippetSegment> {
 
 /// Fetch the snippets of the final page together. Access revoked or a change since ranking leaves the snippet absent.
 pub async fn load_search_previews(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     rows: &mut [DocumentListRow],
     query: Option<&str>,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     #[derive(Serialize)]
     struct Request {
         id: RecordUuid,
@@ -510,10 +512,10 @@ pub async fn load_search_previews(
         .bind(query)
         .fetch_all(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?
+        .map_err(from_sqlx)?
         .into_iter()
         .map(|r| Ok((r.entity_uuid("id")?, r)))
-        .collect::<Result<HashMap<_, _>, AppError>>()?;
+        .collect::<Result<HashMap<_, _>, ServiceError>>()?;
     rows.iter_mut().for_each(|row| {
         if let Some(preview) = previews.remove(&row.id) {
             row.snippet = preview.get::<Option<&str>, _>("snippet").map(split_matches);
@@ -527,26 +529,26 @@ pub async fn load_search_previews(
 pub(crate) fn shown_page(
     page: Option<i32>,
     extractor: Option<i32>,
-) -> Result<Option<PageNumber>, AppError> {
+) -> Result<Option<PageNumber>, ServiceError> {
     page.filter(|_| extractor == Some(myctx_types::FILE_EXTRACTOR_VERSION))
         .map(PageNumber::try_new)
         .transpose()
-        .map_err(|err| AppError::Internal(err.into()))
+        .map_err(|err| ServiceError::Internal(err.into()))
 }
 
 /// Execute the keyword branch in the caller's transaction. The grant
 /// lookup is shared only within this statement.
 pub async fn query_lexical_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     q: &SearchDocumentsQuery,
-) -> Result<Vec<DocumentListRow>, AppError> {
+) -> Result<Vec<DocumentListRow>, ServiceError> {
     lexical_with_timing(tx, q).await.map(|(rows, _)| rows)
 }
 
 async fn lexical_with_timing(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     q: &SearchDocumentsQuery,
-) -> Result<(Vec<DocumentListRow>, Option<i64>), AppError> {
+) -> Result<(Vec<DocumentListRow>, Option<i64>), ServiceError> {
     let (expiring_days, include_overdue, console_window) = match q.expiring {
         None => (None, false, false),
         Some(ExpiringSearchFilter::ConsoleWindow { days }) => (Some(days), true, true),
@@ -577,12 +579,12 @@ async fn lexical_with_timing(
         .bind(myctx_types::FILE_EXTRACTOR_VERSION)
         .fetch_all(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
     let access_us = rows.first().map(|r| r.get("access_us"));
     let hits = rows
         .into_iter()
-        .map(|r| -> Result<DocumentListRow, AppError> {
+        .map(|r| -> Result<DocumentListRow, ServiceError> {
             let terms: Option<String> = r.get("terms");
             let page: Option<i32> = r.get("page");
             let extractor: Option<i32> = r.get("extractor");
@@ -599,15 +601,23 @@ async fn lexical_with_timing(
             };
             Ok(row)
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .collect::<Result<Vec<_>, ServiceError>>()?;
     Ok((hits, access_us))
 }
 
 /// Records that expire soon, from `context.expiring_soon`.
 pub async fn query_expiring_documents(
-    tx: &mut Transaction<'_, Postgres>,
+    pools: &DbPools,
+    caller: &Caller,
     q: &ExpiringDocumentsQuery<'_>,
-) -> Result<Vec<DocumentListRow>, AppError> {
+) -> Result<Vec<DocumentListRow>, ServiceError> {
+    query_expiring_documents_in_tx(&mut pools.begin_read_tx(caller).await?, q).await
+}
+
+pub(crate) async fn query_expiring_documents_in_tx(
+    tx: &mut UserTx,
+    q: &ExpiringDocumentsQuery<'_>,
+) -> Result<Vec<DocumentListRow>, ServiceError> {
     check_access_once(tx).await?;
     macro_rules! expiring_sql {
         ($snippet:literal, $order:literal) => {
@@ -688,7 +698,7 @@ pub async fn query_expiring_documents(
         .bind(q.kind.map(RecordKind::as_str))
         .fetch_all(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
     rows.into_iter()
         .map(|r| map_document_list_row(r, false))
@@ -697,9 +707,9 @@ pub async fn query_expiring_documents(
 
 /// Execute browse query on `context.records` with space/circle, tag, origin, and sort filters.
 pub async fn query_browse_documents(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     q: &BrowseDocumentsQuery<'_>,
-) -> Result<Vec<DocumentListRow>, AppError> {
+) -> Result<Vec<DocumentListRow>, ServiceError> {
     check_access_once(tx).await?;
     macro_rules! browse_sql {
         ($order:literal) => {
@@ -762,7 +772,7 @@ pub async fn query_browse_documents(
         .bind(q.prefix.map(RecordPrefix::as_str))
         .fetch_all(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
     rows.into_iter()
         .map(|r| map_document_list_row(r, false))
@@ -773,15 +783,41 @@ pub async fn query_browse_documents(
 // Document Detail, Versions & File Counts
 // ============================================================================
 
+/// Load one version of a document or file for a person in the console. If it is sensitive, write down who opened it.
+pub async fn open_document_version(
+    pools: &DbPools,
+    caller: &Caller,
+    document_id: RecordUuid,
+    version: i32,
+    body_offset: i32,
+    max_body_chars: i32,
+) -> Result<Option<DocumentVersionDetailRow>, ServiceError> {
+    let mut tx = pools.begin_write_tx(caller).await?;
+    let found = load_document_version_detail(
+        &mut tx,
+        document_id,
+        version,
+        body_offset,
+        max_body_chars,
+        pools.keys(),
+    )
+    .await?;
+    if let Some(found) = &found {
+        log_opened(&mut tx, found.version_id).await?;
+    }
+    tx.commit().await.map_err(from_sqlx)?;
+    Ok(found)
+}
+
 /// Load one version of a document or file.
-pub async fn load_document_version_detail(
-    tx: &mut Transaction<'_, Postgres>,
+async fn load_document_version_detail(
+    tx: &mut UserTx,
     document_id: RecordUuid,
     version: i32,
     body_offset: i32,
     max_body_chars: i32,
     keys: &Keys,
-) -> Result<Option<DocumentVersionDetailRow>, AppError> {
+) -> Result<Option<DocumentVersionDetailRow>, ServiceError> {
     let row = sqlx::query(
         "SELECT
            version_id, kind, version, changed_at, changed_by, actor_app, change_reason,
@@ -804,7 +840,7 @@ pub async fn load_document_version_detail(
     .bind(max_body_chars)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     row.map(|r| {
         let (body, body_total_chars) =
@@ -832,9 +868,9 @@ pub async fn load_document_version_detail(
 
 /// How many attached files of each document the caller can see.
 pub async fn load_file_counts(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     ids: &[RecordUuid],
-) -> Result<HashMap<RecordUuid, i64>, AppError> {
+) -> Result<HashMap<RecordUuid, i64>, ServiceError> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
@@ -848,7 +884,7 @@ pub async fn load_file_counts(
     .bind(to_raw_uuids(ids))
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
+    .map_err(from_sqlx)?
     .into_iter()
     .map(|r| Ok((r.entity_uuid("from_id")?, r.get("files"))))
     .collect()
@@ -857,12 +893,12 @@ pub async fn load_file_counts(
 /// Load a full document record (current or historical version) with ACLs, optional links and attached files.
 pub async fn get_document_detail(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     params: GetDocumentParams,
-) -> Result<DocumentDetailRecord, AppError> {
+) -> Result<DocumentDetailRecord, ServiceError> {
     let keys = pools.keys().clone();
     pools
-        .with_user_tx(ctx, move |tx| {
+        .with_read_tx(caller, move |tx| {
             Box::pin(async move { get_document_detail_in_tx(tx, params, &keys).await })
         })
         .await
@@ -870,10 +906,10 @@ pub async fn get_document_detail(
 
 /// Load the document while a caller still holds its write lock.
 pub async fn get_document_detail_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut UserTx,
     params: GetDocumentParams,
     keys: &Keys,
-) -> Result<DocumentDetailRecord, AppError> {
+) -> Result<DocumentDetailRecord, ServiceError> {
     macro_rules! document_select {
         ($offset_param:literal, $len_param:literal, $where:literal) => {
             concat!(
@@ -919,7 +955,7 @@ pub async fn get_document_detail_in_tx(
         .bind(include_archived)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?,
+        .map_err(from_sqlx)?,
         DocumentLookup::ByExternalKey {
             space,
             external_key,
@@ -934,9 +970,9 @@ pub async fn get_document_detail_in_tx(
         .bind(params.max_body_chars)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?,
+        .map_err(from_sqlx)?,
     }
-    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
+    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Document not found."))?;
 
     let document_id: RecordUuid = row.entity_uuid("id")?;
     let text = row
@@ -944,7 +980,7 @@ pub async fn get_document_detail_in_tx(
         .map(|version_id| {
             let (body, body_total_chars) =
                 keys.text_part(document_id, &row, params.body_offset, params.max_body_chars)?;
-            Ok::<_, AppError>(RecordText {
+            Ok::<_, ServiceError>(RecordText {
                 version_id,
                 version: row.get("version"),
                 latest_version: row.get("version"),
@@ -969,7 +1005,7 @@ pub async fn get_document_detail_in_tx(
         RecordKind::Document => (load_document_files(tx, document_id).await?, None),
         RecordKind::File => (
             (Vec::new(), false),
-            load_file(tx, document_id.into(), params.requested_version, keys).await?,
+            load_file_in_tx(tx, document_id.into(), params.requested_version, keys).await?,
         ),
     };
 
@@ -1013,7 +1049,7 @@ pub async fn get_document_detail_in_tx(
         )
         .await?
         .ok_or_else(|| {
-            AppError::tool(ErrorCode::NotFound, "Requested document version not found.")
+            ServiceError::tool(ErrorCode::NotFound, "Requested document version not found.")
         })?;
         *text = RecordText {
             version_id: ver.version_id,
@@ -1047,15 +1083,43 @@ pub async fn get_document_detail_in_tx(
 
 /// Load a record with its text for a person in the console. If it is sensitive, write down who opened it.
 pub async fn open_document(
-    tx: &mut Transaction<'_, Postgres>,
+    pools: &DbPools,
+    caller: &Caller,
+    params: GetDocumentParams,
+) -> Result<(DocumentDetailRecord, RecordText), ServiceError> {
+    let mut tx = pools.begin_write_tx(caller).await?;
+    let opened = open_document_in_tx(&mut tx, params, pools.keys()).await?;
+    tx.commit().await.map_err(from_sqlx)?;
+    Ok(opened)
+}
+
+/// Change a document or file at the revision that the person has seen, and open it.
+pub async fn patch_document(
+    pools: &DbPools,
+    caller: &Caller,
+    id: RecordUuid,
+    expected_revision: i32,
+    patch: RecordPatch,
+    params: GetDocumentParams,
+) -> Result<(DocumentDetailRecord, RecordText), ServiceError> {
+    let mut tx = pools.begin_write_tx(caller).await?;
+    patch_record_in_tx(&mut tx, id, expected_revision, patch, pools.keys()).await?;
+    // Return the exact version saved. A later writer may commit as soon as we release the row.
+    let opened = open_document_in_tx(&mut tx, params, pools.keys()).await?;
+    tx.commit().await.map_err(from_sqlx)?;
+    Ok(opened)
+}
+
+async fn open_document_in_tx(
+    tx: &mut UserTx,
     params: GetDocumentParams,
     keys: &Keys,
-) -> Result<(DocumentDetailRecord, RecordText), AppError> {
+) -> Result<(DocumentDetailRecord, RecordText), ServiceError> {
     let mut record = get_document_detail_in_tx(tx, params, keys).await?;
     let text = record
         .text
         .take()
-        .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
+        .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Document not found."))?;
     if record.sensitive {
         log_opened(tx, text.version_id).await?;
     }

@@ -1,16 +1,14 @@
-use myctx_core::error::AppError;
-use myctx_core::types::AuthUser;
+use myctx_caller::{AuthUser, ServiceError};
 use myctx_files::{
     DirectUploadRequest, MintUploadRequest, PlaceRequest, UploadPlace, store_direct_upload,
 };
-use myctx_store::files::{CannotSee, cannot_see_new};
 use myctx_types::{
     AuditReason, AuthScope, FileStorageKind, RecordPrefix, ShortDescription, SpaceName,
     UploadFilename,
 };
 use rmcp::model::CallToolResult;
 
-use super::{ToolDeps, json_success, reject_if, require_scopes, ro_ctx};
+use super::{ToolDeps, json_success, reject_if, require_scopes};
 use crate::schema::parse_opt_uuid;
 use crate::schema::uploads::{
     CannotSeeOutput, CreateUploadLinkInput, CreateUploadLinkOutput, UploadFileInput,
@@ -28,7 +26,7 @@ struct Place<'a> {
     has_description: bool,
 }
 
-fn upload_place(auth: &AuthUser, place: Place<'_>) -> Result<PlaceRequest, AppError> {
+fn upload_place(auth: &AuthUser, place: Place<'_>) -> Result<PlaceRequest, ServiceError> {
     require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
     let replaces = place.replace_file_id.is_some();
     reject_if(
@@ -66,7 +64,7 @@ pub async fn create_upload_link(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: CreateUploadLinkInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let request = upload_place(
         auth,
         Place {
@@ -83,27 +81,8 @@ pub async fn create_upload_link(
     let reason = AuditReason::try_new(&input.reason)?;
     let replace_file_id = request.replace_file_id;
 
-    let own_space = auth.db_role.as_str().to_owned();
-    let (place, cannot_see) = deps
-        .pools
-        .with_user_tx(&ro_ctx(deps, auth), move |tx| {
-            Box::pin(async move {
-                let place = request.resolve(tx).await?;
-                let cannot_see = match &place {
-                    UploadPlace::New {
-                        attach_to: Some(document),
-                        space,
-                        sensitive: false,
-                        ..
-                    } => {
-                        let space = space.as_ref().map_or(own_space.as_str(), SpaceName::as_str);
-                        cannot_see_new(tx, *document, space).await?
-                    }
-                    _ => CannotSee::default(),
-                };
-                Ok((place, cannot_see))
-            })
-        })
+    let (place, cannot_see) = request
+        .resolve_for_link(&deps.pools, &auth.caller, auth.db_role.as_str())
         .await?;
     let document_id = place.attach_to();
     let (space, prefix) = match &place {
@@ -122,11 +101,8 @@ pub async fn create_upload_link(
     let (token, expires_at) = myctx_files::FileLinks::new(&deps.pools, &deps.config.files)
         .mint_upload(MintUploadRequest {
             place,
-            user_id: auth.user_id,
+            caller: auth.caller.clone(),
             db_role: auth.db_role.clone(),
-            actor: auth.actor.clone(),
-            scopes: auth.scopes.clone(),
-            client: auth.secret_client.clone(),
             description,
             reason: Some(reason),
         })
@@ -151,7 +127,7 @@ pub async fn upload_file(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: UploadFileInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let place = upload_place(
         auth,
         Place {

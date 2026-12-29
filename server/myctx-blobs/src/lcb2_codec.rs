@@ -7,7 +7,6 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use futures_util::stream;
-use myctx_config::{RecipientPolicy, StoreEncryptionConfig};
 use myctx_keyfiles::ParsedIdentities;
 use myctx_types::blob::{
     BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, is_valid_sha256_hex,
@@ -29,6 +28,7 @@ use crate::crypto::{
     encrypt_lcb2_record, open_lcb2_footer, plan_lcb2_range, seal_lcb2_footer,
 };
 use crate::encrypted_store::KeyEnvelopeBackend;
+use crate::options::{EncryptionOptions, RecipientPolicy};
 
 /// Read buffer size for streaming `LCB2` encryption (`64 KiB` keeps RAM O(1)).
 const STREAM_READ_CHUNK_BYTES: usize = 64 * 1024;
@@ -61,12 +61,11 @@ pub struct Lcb2EncryptedStreamSummary {
 /// Returns `(runtime, loaded_identity_count)`.
 pub async fn open_runtime_from_envelope_backend(
     store_name: &StoreName,
-    encryption: &StoreEncryptionConfig,
+    encryption: &EncryptionOptions,
     backend: &dyn KeyEnvelopeBackend,
     identities_raw: &SecretString,
 ) -> Result<(Arc<StoreKeyRuntime>, usize)> {
-    let store_id = encryption.require_store_id()?;
-    let active_gen = encryption.require_active_gen()?;
+    let store_id = encryption.store_id;
     if encryption.generations.is_empty() {
         anyhow::bail!("encrypted store {store_name:?} must configure at least one generation");
     }
@@ -107,7 +106,11 @@ pub async fn open_runtime_from_envelope_backend(
     // Drop and zeroize private age identities immediately after eager boot validation.
     drop(identities);
 
-    let runtime = Arc::new(StoreKeyRuntime::new(store_id, active_gen, gen_keks)?);
+    let runtime = Arc::new(StoreKeyRuntime::new(
+        store_id,
+        encryption.active_gen,
+        gen_keks,
+    )?);
     Ok((runtime, loaded_identity_count))
 }
 

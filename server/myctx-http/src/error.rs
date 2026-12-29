@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{ErrorCode, ServiceError};
 use myctx_files::{UploadError, UploadErrorKind};
 use serde::Serialize;
 use serde_json::Value;
@@ -28,7 +28,7 @@ pub trait HttpError {
     fn into_response(self) -> Response;
 }
 
-impl HttpError for AppError {
+impl HttpError for ServiceError {
     fn status_code(&self) -> StatusCode {
         match self {
             Self::Tool { code, .. } => match code {
@@ -154,8 +154,8 @@ mod tests {
         // With a single subscriber, a parallel test that logs first can disable the log line.
         let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
         for respond in [
-            HttpError::into_response as fn(AppError) -> Response,
-            |err: AppError| UploadError::App(err).into_response(),
+            HttpError::into_response as fn(ServiceError) -> Response,
+            |err: ServiceError| UploadError::App(err).into_response(),
             crate::http::app_error_response,
         ] {
             let (mut logs, writer) = std::io::pipe()?;
@@ -163,7 +163,8 @@ mod tests {
                 .with_ansi(false)
                 .with_writer(std::sync::Arc::new(writer))
                 .finish();
-            let err = AppError::Internal(anyhow::anyhow!("disk 7 offline").context("blob write"));
+            let err =
+                ServiceError::Internal(anyhow::anyhow!("disk 7 offline").context("blob write"));
             let resp = tracing::subscriber::with_default(subscriber, || respond(err));
             assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
             let mut logged = String::new();
@@ -252,7 +253,7 @@ mod tests {
 
     #[tokio::test]
     async fn upload_and_gone_errors_serialize_status_headers_and_fields() -> anyhow::Result<()> {
-        let gone = AppError::Gone("Upload session has expired.".to_string());
+        let gone = ServiceError::Gone("Upload session has expired.".to_string());
         assert_eq!(gone.status_code(), StatusCode::GONE);
         let gone_resp = gone.into_response();
         assert_eq!(gone_resp.status(), StatusCode::GONE);
@@ -379,7 +380,7 @@ mod tests {
         ];
 
         for (code, wire_name, expected_status) in cases {
-            let err = AppError::tool(code, "test");
+            let err = ServiceError::tool(code, "test");
             assert_eq!(err.status_code(), expected_status);
             let resp = err.into_response();
             assert_eq!(resp.status(), expected_status);
@@ -392,7 +393,7 @@ mod tests {
 
     #[test]
     fn validation_errors_map_to_bad_request_and_invalid_input() -> anyhow::Result<()> {
-        let err: AppError = UsernameError::InvalidCharacters.into();
+        let err: ServiceError = UsernameError::InvalidCharacters.into();
         assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
         assert_eq!(err.code(), ErrorCode::InvalidInput);
         assert!(err.public_message().contains("username"));
@@ -401,42 +402,44 @@ mod tests {
 
     #[test]
     fn blob_errors_convert_to_expected_app_error_status_and_error_code() -> anyhow::Result<()> {
-        let bad_req: AppError = BlobError::BadRequest("bad blob uri".to_string()).into();
-        assert!(matches!(bad_req, AppError::BadRequest(ref m) if m == "bad blob uri"));
+        let bad_req: ServiceError = BlobError::BadRequest("bad blob uri".to_string()).into();
+        assert!(matches!(bad_req, ServiceError::BadRequest(ref m) if m == "bad blob uri"));
         assert_eq!(bad_req.status_code(), StatusCode::BAD_REQUEST);
         assert_eq!(bad_req.code(), ErrorCode::InvalidInput);
 
-        let forbidden: AppError = BlobError::Forbidden("store read-only".to_string()).into();
-        assert!(matches!(forbidden, AppError::Forbidden(ref m) if m == "store read-only"));
+        let forbidden: ServiceError = BlobError::Forbidden("store read-only".to_string()).into();
+        assert!(matches!(forbidden, ServiceError::Forbidden(ref m) if m == "store read-only"));
         assert_eq!(forbidden.status_code(), StatusCode::FORBIDDEN);
         assert_eq!(forbidden.code(), ErrorCode::SpaceAccessDenied);
 
-        let not_found: AppError = BlobError::NotFound("blob missing".to_string()).into();
-        assert!(matches!(not_found, AppError::NotFound(ref m) if m == "blob missing"));
+        let not_found: ServiceError = BlobError::NotFound("blob missing".to_string()).into();
+        assert!(matches!(not_found, ServiceError::NotFound(ref m) if m == "blob missing"));
         assert_eq!(not_found.status_code(), StatusCode::NOT_FOUND);
         assert_eq!(not_found.code(), ErrorCode::NotFound);
 
-        let too_large: AppError = BlobError::PayloadTooLarge("exceeds limit".to_string()).into();
-        assert!(matches!(too_large, AppError::PayloadTooLarge(ref m) if m == "exceeds limit"));
+        let too_large: ServiceError =
+            BlobError::PayloadTooLarge("exceeds limit".to_string()).into();
+        assert!(matches!(too_large, ServiceError::PayloadTooLarge(ref m) if m == "exceeds limit"));
         assert_eq!(too_large.status_code(), StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(too_large.code(), ErrorCode::InvalidInput);
 
-        let io_err: AppError = BlobError::Io(std::io::Error::other("disk error")).into();
-        assert!(matches!(io_err, AppError::Io(_)));
+        let io_err: ServiceError = BlobError::Io(std::io::Error::other("disk error")).into();
+        assert!(matches!(io_err, ServiceError::Io(_)));
         assert_eq!(io_err.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(io_err.code(), ErrorCode::InternalError);
 
-        let internal: AppError = BlobError::Internal(anyhow::anyhow!("lcb2 auth failed")).into();
-        assert!(matches!(internal, AppError::Internal(_)));
+        let internal: ServiceError =
+            BlobError::Internal(anyhow::anyhow!("lcb2 auth failed")).into();
+        assert!(matches!(internal, ServiceError::Internal(_)));
         assert_eq!(internal.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(internal.code(), ErrorCode::InternalError);
 
-        let parse_err: AppError = "paperless:doc/42"
+        let parse_err: ServiceError = "paperless:doc/42"
             .parse::<myctx_types::BlobRef>()
             .err()
             .ok_or_else(|| anyhow::anyhow!("invalid blob URI must error"))?
             .into();
-        assert!(matches!(parse_err, AppError::BadRequest(_)));
+        assert!(matches!(parse_err, ServiceError::BadRequest(_)));
         assert_eq!(parse_err.status_code(), StatusCode::BAD_REQUEST);
         Ok(())
     }

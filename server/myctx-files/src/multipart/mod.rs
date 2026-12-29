@@ -84,9 +84,7 @@ impl FileTransfers {
     /// Effective single-shot upload cutoff in bytes for the current `default_store`.
     pub fn default_upload_cutoff_bytes(&self) -> u64 {
         match self.default_s3_store() {
-            Some(s3) => s3
-                .store_config()
-                .effective_upload_cutoff_bytes(&self.config.files),
+            Some(s3) => s3.options().upload_cutoff_bytes,
             None => self.config.files.upload_cutoff_bytes,
         }
     }

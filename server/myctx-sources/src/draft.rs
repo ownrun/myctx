@@ -5,8 +5,9 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
+use myctx_caller::ServiceError;
 use myctx_core::db::DbPools;
-use myctx_core::error::AppError;
+use myctx_core::from_sqlx;
 use myctx_types::{SourceUuid, TokenHash, UserId};
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
@@ -74,7 +75,7 @@ impl SourceDraft {
         self,
         pools: &DbPools,
         owner: UserId,
-    ) -> Result<(String, Timestamp), AppError> {
+    ) -> Result<(String, Timestamp), ServiceError> {
         let token = generate_token_256();
         let expiry = sqlx::query_scalar::<_, Option<jiff_sqlx::Timestamp>>(
             "SELECT mcp.issue_setup_draft($1,$2,$3)",
@@ -83,9 +84,10 @@ impl SourceDraft {
         .bind(owner.as_uuid())
         .bind(Json(self))
         .fetch_one(pools.main_pool())
-        .await?
+        .await
+        .map_err(from_sqlx)?
         .ok_or_else(|| {
-            AppError::TooManyRequests("Too many setup links. Try again later.".into())
+            ServiceError::TooManyRequests("Too many setup links. Try again later.".into())
         })?;
         Ok((token, expiry.to_jiff()))
     }
@@ -94,7 +96,7 @@ impl SourceDraft {
         pools: &DbPools,
         owner: UserId,
         token: &str,
-    ) -> Result<Option<Self>, AppError> {
+    ) -> Result<Option<Self>, ServiceError> {
         let token = token.trim();
         if token.len() != 43 {
             return Ok(None);
@@ -103,7 +105,8 @@ impl SourceDraft {
             .bind(hash_draft_token(token).to_bytes())
             .bind(owner.as_uuid())
             .fetch_one(pools.main_pool())
-            .await?;
+            .await
+            .map_err(from_sqlx)?;
         Ok(draft.map(|v| v.0))
     }
 }

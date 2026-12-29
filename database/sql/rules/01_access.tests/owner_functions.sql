@@ -141,7 +141,7 @@ INSERT INTO allowed VALUES
   ('context.update_record_titles()'),
   ('context.upload_budget(boolean,uuid)'),
   ('ingest.sources_to_sync()'),
-  ('mcp.advance_identity_tokens_valid_after(text,text)'),
+  ('mcp.advance_identity_tokens_valid_after(text,text,timestamp with time zone)'),
   ('mcp.check_file_published(uuid)'),
   ('mcp.claim_embedding_work(text,text,boolean,boolean,integer[])'),
   ('mcp.claim_upload(bytea)'),

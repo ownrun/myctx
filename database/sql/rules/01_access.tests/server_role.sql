@@ -391,7 +391,7 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
   PERFORM pg_catalog.set_config('myctx.scopes', '', true);
 
-  -- 3. Atomic 1-RTT user role switch via mcp.users_ro (identical to DbPools::with_user_tx)
+  -- 3. Atomic 1-RTT user role switch via mcp.users_ro (identical to DbPools::with_read_tx)
   PERFORM
     pg_catalog.set_config('role', 'myctx_user', true),
     pg_catalog.set_config('myctx.user_id', u.user_id::text, true),

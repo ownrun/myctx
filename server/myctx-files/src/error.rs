@@ -1,4 +1,5 @@
-use myctx_core::error::AppError;
+use myctx_caller::ServiceError;
+use myctx_core::from_sqlx;
 use myctx_types::blob::BlobError;
 use myctx_types::{
     AuditReasonError, MimeTypeError, Sha256HexError, ShortDescriptionError, UploadFilenameError,
@@ -71,7 +72,7 @@ pub enum UploadError {
     },
 
     #[error(transparent)]
-    App(#[from] AppError),
+    App(#[from] ServiceError),
 }
 
 impl UploadError {
@@ -98,31 +99,31 @@ impl UploadError {
 
 impl From<sqlx::Error> for UploadError {
     fn from(err: sqlx::Error) -> Self {
-        Self::App(AppError::from_sqlx(err))
+        Self::App(from_sqlx(err))
     }
 }
 
 impl From<anyhow::Error> for UploadError {
     fn from(err: anyhow::Error) -> Self {
-        Self::App(AppError::Internal(err))
+        Self::App(ServiceError::Internal(err))
     }
 }
 
 impl From<BlobError> for UploadError {
     fn from(err: BlobError) -> Self {
-        Self::App(AppError::from(err))
+        Self::App(ServiceError::from(err))
     }
 }
 
 impl From<std::io::Error> for UploadError {
     fn from(err: std::io::Error) -> Self {
-        Self::App(AppError::Io(err))
+        Self::App(ServiceError::Io(err))
     }
 }
 
 impl From<ValidationError> for UploadError {
     fn from(err: ValidationError) -> Self {
-        Self::App(AppError::Validation(err))
+        Self::App(ServiceError::Validation(err))
     }
 }
 
@@ -131,7 +132,7 @@ macro_rules! impl_from_validation_error {
         $(
             impl From<$err> for UploadError {
                 fn from(err: $err) -> Self {
-                    Self::App(AppError::from(err))
+                    Self::App(ServiceError::from(err))
                 }
             }
         )*
@@ -148,7 +149,7 @@ impl_from_validation_error!(
 
 #[cfg(test)]
 mod tests {
-    use myctx_core::error::AppError;
+    use myctx_caller::ServiceError;
 
     use super::{UploadError, UploadErrorCode, UploadErrorKind};
 
@@ -272,8 +273,11 @@ mod tests {
             }
         ));
 
-        let wrapped = UploadError::from(AppError::NotFound("Missing upload.".into()));
+        let wrapped = UploadError::from(ServiceError::NotFound("Missing upload.".into()));
         assert_eq!(wrapped.to_string(), "Missing upload.");
-        assert!(matches!(wrapped, UploadError::App(AppError::NotFound(_))));
+        assert!(matches!(
+            wrapped,
+            UploadError::App(ServiceError::NotFound(_))
+        ));
     }
 }

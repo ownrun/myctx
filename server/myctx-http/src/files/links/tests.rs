@@ -6,7 +6,7 @@ use axum::extract::{FromRequest, Multipart};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use bytes::Bytes;
 use myctx_blobs::BlobStore;
-use myctx_core::error::AppError;
+use myctx_caller::ServiceError;
 use myctx_files::test_support::local_files;
 use myctx_types::{SpaceName, UploadFilename, Username, VersionUuid};
 
@@ -22,7 +22,7 @@ use crate::files::form::{MAX_DESCRIPTION_BYTES, read_bounded_multipart_text_fiel
 async fn extract_first_field_text(
     body_value: &str,
     max_bytes: usize,
-) -> anyhow::Result<Result<String, AppError>> {
+) -> anyhow::Result<Result<String, ServiceError>> {
     let boundary = "BOUNDARY123";
     let payload = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"description\"\r\n\r\n{body_value}\r\n--{boundary}--\r\n"
@@ -55,13 +55,13 @@ async fn bounded_description_reads_empty_and_rejects_oversized() -> anyhow::Resu
         .await?
         .err()
         .context("oversized description must fail")?;
-    assert!(matches!(err, AppError::PayloadTooLarge(_)));
+    assert!(matches!(err, ServiceError::PayloadTooLarge(_)));
     Ok(())
 }
 
 #[tokio::test]
 async fn upload_error_response_maps_read_only_forbidden_to_403_html() -> anyhow::Result<()> {
-    let resp = upload_error_response(AppError::Forbidden(
+    let resp = upload_error_response(ServiceError::Forbidden(
         "You have read-only access to this document and cannot attach files.".to_string(),
     ));
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
@@ -87,7 +87,7 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
         .await
         .err()
         .context("empty body must fail")?;
-    assert!(matches!(err_empty, AppError::BadRequest(_)));
+    assert!(matches!(err_empty, ServiceError::BadRequest(_)));
 
     // 2. Oversized body -> 413 PayloadTooLarge and zero blobs written
     let err_big = stage_raw_body_stream(
@@ -100,7 +100,7 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
     .await
     .err()
     .context("oversized body must fail")?;
-    assert!(matches!(err_big, AppError::PayloadTooLarge(_)));
+    assert!(matches!(err_big, ServiceError::PayloadTooLarge(_)));
     assert!(local_blobs.list_all_local().await?.is_empty());
 
     // 3. Valid PDF with curl default Content-Type -> upgrades MIME to application/pdf & stores blob
@@ -115,7 +115,7 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
             4096
         )
         .await,
-        Err(AppError::Validation(_))
+        Err(ServiceError::Validation(_))
     ));
     assert!(local_blobs.list_all_local().await?.is_empty());
     let (filename, mime, staged) = stage_raw_body_stream(
@@ -230,17 +230,15 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
 async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byte_suffix()
 -> anyhow::Result<()> {
     use age::secrecy::ExposeSecret as _;
+    use myctx_blobs::RecipientPolicy;
     use myctx_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
     use myctx_blobs::mock_s3::MockS3Server;
     use myctx_blobs::s3_store::S3EncryptedBlobStore;
-    use myctx_config::{
-        DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-        DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
-        FilesConfig, GenerationConfig, RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig,
-        StoreEncryptionConfig,
+    use myctx_blobs::test_helpers::{
+        test_encryption_options, test_s3_connection, test_s3_credentials, test_s3_store_options,
     };
     use myctx_keyfiles::AgeRecipient;
-    use myctx_types::{S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
+    use myctx_types::{StoreId, StoreName};
     use secrecy::SecretString;
 
     let mock = MockS3Server::start("head-test").await?;
@@ -255,44 +253,15 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
     )?;
     mock.put_raw_object("keys/gen-1.age", env_ct);
 
-    let store_cfg = S3StoreConfig {
-        endpoint: mock.endpoint().parse()?,
-        region: S3Region::try_new("auto")?,
-        bucket: S3Bucket::try_new("head-test")?,
-        prefix: S3Prefix::try_new("")?,
-        path_style: true,
-        allow_insecure_http: true,
-        upload_cutoff_bytes: None,
-        chunks_per_part: None,
-        provider_max_part_bytes: DEFAULT_S3_PROVIDER_MAX_PART_BYTES,
-        provider_max_object_bytes: DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
-        sse: S3SseMode::None,
-        request_timeout: DEFAULT_S3_REQUEST_TIMEOUT,
-        connect_timeout: DEFAULT_S3_CONNECT_TIMEOUT,
-        encryption: StoreEncryptionConfig {
-            mode: EncryptionMode::Encrypted,
-            store_id: Some(store_id),
-            recipient_policy: RecipientPolicy::PqRequired,
-            active_gen: Some(1),
-            min_next_gen: Some(2),
-            generations: vec![GenerationConfig { id: 1, commitment }],
-            recipients: vec![recipient],
-        },
-    };
-    let creds = S3Credentials {
-        access_key_id: SecretString::from("AKIA_HEAD".to_string()),
-        access_key_id_path: None,
-        secret_access_key: SecretString::from("SECRET_HEAD".to_string()),
-        secret_access_key_path: None,
-        session_token: None,
-        session_token_path: None,
-    };
+    let options = test_s3_store_options(
+        test_s3_connection(&mock.endpoint(), "head-test", "")?,
+        test_encryption_options(store_id, &[&commitment], &[&recipient]),
+    );
     let s3 = Arc::new(
         S3EncryptedBlobStore::open(
             StoreName::try_new("myb2")?,
-            store_cfg,
-            &FilesConfig::try_default()?,
-            &creds,
+            options,
+            &test_s3_credentials("AKIA_HEAD", "SECRET_HEAD"),
             &SecretString::from(pq_id.to_string().expose_secret().to_string()),
         )
         .await?,

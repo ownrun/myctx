@@ -83,6 +83,9 @@ pub const LCB2_MAX_CHUNKS: u64 = u32::MAX as u64;
 /// Maximum plaintext byte length representable in `LCB2` (`(2^32 - 1) * 1 MiB`).
 pub const LCB2_MAX_PLAINTEXT_BYTES: u64 = LCB2_MAX_CHUNKS * LCB2_CHUNK_BYTES;
 
+/// Maximum number of `age` public recipients of one encrypted store (RFC 0006 Section 2.1).
+pub const MAX_STORE_RECIPIENTS: usize = 16;
+
 /// Compute exact total `LCB2` ciphertext object length `L_c` for a plaintext byte length `L_p`.
 /// Returns `None` if `plaintext_len` exceeds `LCB2_MAX_PLAINTEXT_BYTES` or overflows `u64`.
 pub fn lcb2_ciphertext_len(plaintext_len: u64) -> Option<u64> {

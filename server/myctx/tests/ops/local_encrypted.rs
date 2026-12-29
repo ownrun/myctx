@@ -17,17 +17,18 @@ use myctx_admin::blobs::{
 };
 use myctx_blobs::MockS3Server;
 use myctx_blobs::maintenance::{
-    KeysInitOutcome, RecoverBlobFromStoreOptions, open_encrypted_store_from_cli_bundle,
-    run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store,
+    KeysInitOutcome, RecoverBlobFromStoreOptions, run_keys_init_encrypted,
+    run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store,
 };
-use myctx_blobs::test_helpers::{TestTempDir, test_s3_credentials};
-use myctx_blobs::{BlobStore, EncryptedStore, LocalEncryptedBlobStore, StoreRegistry};
-use myctx_config::{Config, StoreSecrets};
+use myctx_blobs::test_helpers::TestTempDir;
+use myctx_blobs::{BlobStore, EncryptedStore, StoreRegistry};
+use myctx_config::{Config, EncryptedStoreCliConfig, EncryptedStoreCliTarget, StoreSecrets};
 use myctx_database_tests::replace_db_and_creds;
 use myctx_keyfiles::ParsedIdentities;
+use myctx_options::stores;
 use myctx_test_support::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, default_test_runtime_secrets,
-    encryption_toml_block, sha256_hex,
+    encryption_toml_block, sha256_hex, test_s3_credentials,
 };
 use myctx_types::{BlobRef, StoreId, StoreName};
 use secrecy::SecretString;
@@ -198,7 +199,12 @@ recipients = ["{pub1}"]
         |_| None,
         |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
-    let enc_g1 = Box::pin(run_keys_init_encrypted(&enc_boot, Some(parsed_id1), false)).await?;
+    let enc_g1 = Box::pin(run_keys_init_encrypted(
+        &stores::key_setup(&enc_boot),
+        Some(parsed_id1),
+        false,
+    ))
+    .await?;
 
     let s3_boot_toml = format!(
         r#"
@@ -232,7 +238,12 @@ recipients = ["{pub1}"]
         },
         |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
-    let s3_g1 = Box::pin(run_keys_init_encrypted(&s3_boot, Some(parsed_id1), false)).await?;
+    let s3_g1 = Box::pin(run_keys_init_encrypted(
+        &stores::key_setup(&s3_boot),
+        Some(parsed_id1),
+        false,
+    ))
+    .await?;
 
     // Mint generation 2 on `local_enc` via `rotate-gen --init-only`
     let enc_g1_toml = build_local_enc_toml(
@@ -252,7 +263,7 @@ recipients = ["{pub1}"]
         |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
     let enc_g2 = Box::pin(run_keys_rotate_gen_init_encrypted(
-        &enc_g1_cli,
+        &stores::maintenance(&enc_g1_cli)?,
         Some(parsed_id1),
     ))
     .await?;
@@ -332,7 +343,7 @@ async fn setup_local_encrypted_e2e(env: &TestServer) -> Result<Box<LocalEncrypte
         },
     );
     let full_cfg = build_full_config(env, "local_enc", &stores_toml, store_secrets)?;
-    let registry = Arc::new(Box::pin(StoreRegistry::open_from_config(&full_cfg)).await?);
+    let registry = Arc::new(Box::pin(stores::open_registry(&full_cfg)).await?);
 
     // Create a parent document in `alice` space
     let mut tx = env.begin_user_tx(env.alice_id).await?;
@@ -582,7 +593,7 @@ async fn phase_migrate_local_to_enc_and_recover(
         |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
     let rec_info = Box::pin(run_recover_blob_from_store(
-        &enc_g2_cli,
+        &stores::maintenance(&enc_g2_cli)?,
         &RecoverBlobFromStoreOptions {
             blob_id: migrated_blob_id,
             output_path: rec_out.clone(),
@@ -641,9 +652,14 @@ async fn restore_snapshot(
                 .secrets
                 .store_identities(name)
                 .context("missing recovery identity")?;
-            let reopened =
-                LocalEncryptedBlobStore::open(name.clone(), local, &files, identities).await?;
-            let store = EncryptedStore::Local(Arc::new(reopened));
+            let bundle = EncryptedStoreCliConfig {
+                store_name: name.clone(),
+                files,
+                target: EncryptedStoreCliTarget::Local(Box::new(local)),
+                identities: None,
+                identities_path: None,
+            };
+            let store = stores::open_encrypted_store(&bundle, identities).await?;
             let pool = myctx_admin::database::connect(&db.owner_url).await?;
             let report = Box::pin(run_verify_blobs_encrypted(
                 &store,
@@ -1094,7 +1110,12 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                     |_| None,
                     |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
                 )?;
-                let g1 = Box::pin(run_keys_init_encrypted(&boot, Some(&parsed_id1), false)).await?;
+                let g1 = Box::pin(run_keys_init_encrypted(
+                    &stores::key_setup(&boot),
+                    Some(&parsed_id1),
+                    false,
+                ))
+                .await?;
                 let g1_toml = build_local_enc_toml(
                     "local_enc",
                     &root,
@@ -1115,7 +1136,7 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                     |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
                 )?;
                 let g2 = Box::pin(run_keys_rotate_gen_init_encrypted(
-                    &g1_cli,
+                    &stores::maintenance(&g1_cli)?,
                     Some(&parsed_id1),
                 ))
                 .await?;
@@ -1138,7 +1159,7 @@ fn local_encrypted_e2e_futures_stay_under_stack_budget() -> Result<()> {
                     },
                     |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
                 )?;
-                let store = open_encrypted_store_from_cli_bundle(&g2_cli, &id1_secret).await?;
+                let store = stores::open_encrypted_store(&g2_cli, &id1_secret).await?;
                 let put = store
                     .put(Box::pin(Cursor::new(b"stack probe payload".to_vec())), 4096)
                     .await?;

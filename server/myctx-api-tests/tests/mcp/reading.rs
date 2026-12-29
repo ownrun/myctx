@@ -4,7 +4,7 @@ use http::StatusCode;
 use myctx_store::documents::{
     BrowseDocumentsQuery, DocumentSortOrder, catalog, query_browse_documents,
 };
-use myctx_store::files::{FileFilter, FileSearch, browse_files, load_file};
+use myctx_store::files::{FileFilter, FileSearch, browse_files_in_tx, load_file_in_tx};
 use myctx_test_support::fixtures::{NewFile, TestServer, json_arr, json_str, protect};
 use myctx_types::{FILE_EXTRACTOR_VERSION, RecordKind, RecordUuid, UserId};
 use serde_json::{Value, json};
@@ -513,7 +513,7 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
     // The server asks for `context:read` at sign-in unless it is configured otherwise.
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     tx.execute("SET LOCAL myctx.scopes = 'vault:read'").await?;
-    let opened = load_file(&mut tx, file.into(), None, env.pools.keys())
+    let opened = load_file_in_tx(&mut tx, file.into(), None, env.pools.keys())
         .await?
         .context("the file")?;
     assert_eq!(
@@ -523,7 +523,7 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
     assert!(opened.attached_to.is_empty());
     for (query, expected) in [("bilby", 1), ("Tax return", 0), ("Numbat", 0)] {
         let search = FileSearch::new(Some(query.into()), FileFilter::default(), None, 10)?;
-        let found = browse_files(&mut tx, search).await?.files;
+        let found = browse_files_in_tx(&mut tx, search).await?.files;
         assert_eq!(found.len(), expected, "{query}");
         assert!(found.iter().all(|hit| hit.file.attached_to.is_empty()));
     }
@@ -672,14 +672,7 @@ pub async fn many_files(env: &TestServer) -> Result<()> {
 
 /// A list checks the access once and reads the texts of one page, however many records there are.
 pub async fn lists_read_one_page(env: &TestServer) -> Result<()> {
-    let mut tx = env.ephemeral_admin_pool.begin().await?;
-    sqlx::query(
-        "SELECT set_config('myctx.user_id', $1, true), set_config('myctx.scopes', 'console:full', true)",
-    )
-    .bind(env.alice_id.as_uuid().to_string())
-    .execute(&mut *tx)
-    .await?;
-    tx.execute("SET LOCAL ROLE myctx_user").await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
     sqlx::query(
         "SELECT context.add_record('document', $1, 'Note ' || n) FROM generate_series(1, 300) n",
     )

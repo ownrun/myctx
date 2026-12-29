@@ -17,11 +17,10 @@ pub use feed::{sanitize_feed_source_error, sanitize_paperless_feed_error};
 pub use import::query_source_import_stats;
 pub use management::ConnectionTest;
 use myctx_blobs::BlobStore;
+use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_config::Config;
-use myctx_core::db::{DbPools, TxContext, TxMode};
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AuthUser;
-use myctx_types::{BoxFuture, EffectiveScopes, RecordUuid, SourceUuid, UserId};
+use myctx_core::db::DbPools;
+use myctx_types::{RecordUuid, SourceUuid, UserId};
 use tokio::sync::Notify;
 pub use types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
@@ -44,6 +43,9 @@ use crate::store::{
     insert_audit_event, undismiss_triage_key,
 };
 
+/// The app that the history shows for a sync.
+const SYNC_ACTOR: &str = "email-sync";
+
 /// Coordinates per-user connector syncing and on-demand feeds/imports (IMAP & Paperless-ngx).
 pub struct SourceSyncEngine {
     config: Arc<Config>,
@@ -54,14 +56,6 @@ pub struct SourceSyncEngine {
     in_flight: Mutex<HashSet<SourceUuid>>,
     feed_cache: Mutex<FeedHeaderCache>,
     wake: Notify,
-}
-
-enum SyncActor<'a> {
-    User(&'a AuthUser),
-    Scheduler {
-        owner: UserId,
-        scopes: EffectiveScopes,
-    },
 }
 
 impl SourceSyncEngine {
@@ -151,29 +145,9 @@ impl SourceSyncEngine {
             .min(self.config.sources.max_message_bytes as u64)
     }
 
-    fn read_ctx(&self, auth: &AuthUser) -> TxContext {
-        TxContext {
-            secret_client: auth.secret_client.clone(),
-            ..TxContext::read_only(
-                auth.user_id,
-                auth.scopes.clone(),
-                auth.actor.clone(),
-                self.pools.default_statement_timeout(),
-            )
-        }
-        .with_credential_id(auth.credential_id.clone())
-    }
-
-    fn write_ctx(&self, auth: &AuthUser) -> TxContext {
-        TxContext {
-            mode: TxMode::ReadWrite,
-            ..self.read_ctx(auth)
-        }
-    }
-
     async fn record_audit(
         &self,
-        ctx: &TxContext,
+        caller: &Caller,
         owner_role: &str,
         source_id: SourceUuid,
         action: SourceAuditAction,
@@ -182,9 +156,9 @@ impl SourceSyncEngine {
     ) {
         insert_audit_event(
             &self.pools,
-            ctx,
+            caller,
             &AuditEvent {
-                owner_user_id: Some(ctx.user_id),
+                owner_user_id: Some(caller.user_id()),
                 owner_role,
                 source_id: Some(source_id),
                 action,
@@ -198,62 +172,37 @@ impl SourceSyncEngine {
         .await;
     }
 
-    async fn run_write_tx<T, F>(
-        &self,
-        actor: SyncActor<'_>,
-        reason: String,
-        f: F,
-    ) -> Result<T, AppError>
-    where
-        F: for<'c> FnOnce(
-            &'c mut sqlx::Transaction<'_, sqlx::Postgres>,
-        ) -> BoxFuture<'c, Result<T, AppError>>,
-    {
-        let ctx = match actor {
-            SyncActor::User(auth) => TxContext {
-                reason: Some(reason),
-                ..self.write_ctx(auth)
-            },
-            SyncActor::Scheduler { owner, scopes } => TxContext::read_write(
-                owner,
-                scopes,
-                "email-sync".into(),
-                Some(reason),
-                self.pools.default_statement_timeout(),
-            ),
-        };
-        self.pools.with_user_tx(&ctx, f).await
-    }
-
     async fn upsert_document_link_if_requested(
         &self,
         auth: &AuthUser,
         document_id: RecordUuid,
         link: Option<ImportLink>,
         reason: String,
-    ) -> Result<bool, AppError> {
+    ) -> Result<bool, ServiceError> {
         let Some(link) = link else {
             return Ok(false);
         };
-        self.run_write_tx(SyncActor::User(auth), reason, move |tx| {
-            Box::pin(async move { upsert_document_link_in_tx(tx, document_id, &link).await })
-        })
-        .await
+        self.pools
+            .with_write_tx(&auth.caller.with_reason(reason), move |tx| {
+                Box::pin(async move { upsert_document_link_in_tx(tx, document_id, &link).await })
+            })
+            .await
     }
 
     async fn clear_dismissed_triage_keys<S: AsRef<str>>(
         &self,
-        ctx: &TxContext,
+        caller: &Caller,
         source_id: SourceUuid,
         keys: &[S],
         warn_context: &'static str,
     ) {
         for key in keys {
-            if let Err(err) = undismiss_triage_key(&self.pools, ctx, source_id, key.as_ref()).await
+            if let Err(err) =
+                undismiss_triage_key(&self.pools, caller, source_id, key.as_ref()).await
             {
                 tracing::warn!(
                     source_id = %source_id,
-                    owner_user_id = %ctx.user_id,
+                    owner_user_id = %caller.user_id(),
                     error = %err,
                     "{warn_context}"
                 );
@@ -269,18 +218,17 @@ impl SourceSyncEngine {
         not_found_msg: &'static str,
         wrong_kind_msg: &'static str,
         disabled_msg: Option<&'static str>,
-    ) -> Result<SourceRecord, AppError> {
-        let Some(source) = get_user_source(&self.pools, &self.read_ctx(auth), source_id).await?
-        else {
-            return Err(AppError::tool(ErrorCode::NotFound, not_found_msg));
+    ) -> Result<SourceRecord, ServiceError> {
+        let Some(source) = get_user_source(&self.pools, &auth.caller, source_id).await? else {
+            return Err(ServiceError::tool(ErrorCode::NotFound, not_found_msg));
         };
         if source.kind != expected_kind {
-            return Err(AppError::tool(ErrorCode::InvalidInput, wrong_kind_msg));
+            return Err(ServiceError::tool(ErrorCode::InvalidInput, wrong_kind_msg));
         }
         if let Some(msg) = disabled_msg
             && !source.enabled
         {
-            return Err(AppError::tool(ErrorCode::InvalidInput, msg));
+            return Err(ServiceError::tool(ErrorCode::InvalidInput, msg));
         }
         Ok(source)
     }
@@ -289,7 +237,7 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         source_id: SourceUuid,
-    ) -> Result<(SourceRecord, store::ImapSourceConfig, ImapCredentials), AppError> {
+    ) -> Result<(SourceRecord, store::ImapSourceConfig, ImapCredentials), ServiceError> {
         let source = self
             .load_user_source_of_kind(
                 auth,
@@ -301,7 +249,7 @@ impl SourceSyncEngine {
             )
             .await?;
         let Some(imap_cfg) = source.imap_config().cloned() else {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
                 "Source is not an IMAP email connector.",
             ));

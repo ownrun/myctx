@@ -1,11 +1,9 @@
 //! `manage_assistant`: what the person can also do under Assistants and Account in the console. Changes and data need
 //! their click. Another assistant is named only by its ID, so nobody can guess which ones there are.
-use myctx_core::db::TxContext;
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AuthUser;
+use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_oauth::audit::list_user_sign_ins;
 use myctx_store::agents::directory;
-use myctx_store::approvals::{Approval, RecordRead, approvals, record_reads};
+use myctx_store::approvals::{Approval, RecordRead, approvals_by_agent, record_reads};
 use myctx_store::requests::{as_person, calling_assistant};
 use myctx_types::{
     AUDIT_ACTOR_UI, AgentId, AssistantAction, AuthScope, CircleName, NewLimits, RecordUuid,
@@ -14,7 +12,7 @@ use rmcp::model::CallToolResult;
 
 use super::{
     ToolDeps, already_done, ask_person, invalid_input, json_success, reject_if, require_scopes,
-    ro_ctx, taken,
+    taken,
 };
 use crate::schema::assistants::{
     ApprovalOutput, AssistantOutput, AssistantsOutput, ManageAssistantAction, ManageAssistantInput,
@@ -30,8 +28,8 @@ pub async fn manage_assistant(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageAssistantInput,
-) -> Result<CallToolResult, AppError> {
-    if !auth.scopes.has(AuthScope::VaultRead) {
+) -> Result<CallToolResult, ServiceError> {
+    if !auth.caller.scopes().has(AuthScope::VaultRead) {
         require_scopes(auth, &[AuthScope::ContextRead])?;
     }
     let sets = input.document_level.is_some()
@@ -67,8 +65,7 @@ pub async fn manage_assistant(
             ),
         "Only `set_access` and `end_approvals` take `assistant`.",
     )?;
-    let (own, selected_only) = calling_assistant(&deps.pools, &ro_ctx(deps, auth)).await?;
-    let person = as_person(&deps.pools, &ro_ctx(deps, auth));
+    let (own, selected_only) = calling_assistant(&deps.pools, &auth.caller).await?;
     let record = input
         .record_id
         .as_deref()
@@ -81,7 +78,7 @@ pub async fn manage_assistant(
         Some(_) if selected_only => Err(invalid_input(
             "The person limited you to a selection, so you can only ask for yourself. Leave out `assistant`.",
         )),
-        Some(id) => AgentId::try_new(id).map_err(AppError::from),
+        Some(id) => AgentId::try_new(id).map_err(ServiceError::from),
     };
     let action = match input.action {
         ManageAssistantAction::SetAccess => AssistantAction::SetAssistantAccess {
@@ -113,6 +110,8 @@ pub async fn manage_assistant(
         }
     };
     ask_person(deps, auth, &input.reason, None, &action).await?;
+    #[expect(clippy::disallowed_methods, reason = "the person allowed this")]
+    let person = as_person(&auth.caller);
     // The data first, so that a failed read does not use up the answer.
     let data = match &action {
         AssistantAction::ListReads { ids: [id] } => reads(deps, &person, *id).await?,
@@ -121,7 +120,7 @@ pub async fn manage_assistant(
         _ => already_done()?,
     };
     if !taken(deps, auth, &input.reason, &action).await? {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::PersonRequired,
             "You got the answer to this already. Repeat the call to ask the person again.",
         ));
@@ -131,24 +130,14 @@ pub async fn manage_assistant(
 
 async fn list(
     deps: &ToolDeps,
-    person: &TxContext,
+    person: &Caller,
     own: &AgentId,
     only_own: bool,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let mut agents = directory(&deps.pools, person).await?;
     agents.retain(|agent| !only_own || agent.id == *own);
     let ids: Vec<AgentId> = agents.iter().map(|agent| agent.id.clone()).collect();
-    let mut allowed = deps
-        .pools
-        .with_user_tx(person, move |tx| {
-            Box::pin(async move {
-                let mut allowed = Vec::with_capacity(ids.len());
-                for id in &ids {
-                    allowed.push(approvals(tx, id, Some(SHOWN_APPROVALS)).await?);
-                }
-                Ok(allowed)
-            })
-        })
+    let mut allowed = approvals_by_agent(&deps.pools, person, &ids, Some(SHOWN_APPROVALS))
         .await?
         .into_iter();
     let assistants = agents
@@ -186,12 +175,10 @@ impl From<Approval> for ApprovalOutput {
 
 async fn reads(
     deps: &ToolDeps,
-    person: &TxContext,
+    person: &Caller,
     id: RecordUuid,
-) -> Result<CallToolResult, AppError> {
-    let reads = deps
-        .pools
-        .with_user_tx(person, move |tx| Box::pin(record_reads(tx, id)))
+) -> Result<CallToolResult, ServiceError> {
+    let reads = record_reads(&deps.pools, person, id)
         .await?
         .into_iter()
         .map(|read| ReadOutput {
@@ -214,8 +201,8 @@ fn reader(read: RecordRead) -> Option<String> {
     }
 }
 
-async fn sign_ins(deps: &ToolDeps, auth: &AuthUser) -> Result<CallToolResult, AppError> {
-    let sign_ins = list_user_sign_ins(&deps.pools, auth.user_id, SHOWN_SIGN_INS)
+async fn sign_ins(deps: &ToolDeps, auth: &AuthUser) -> Result<CallToolResult, ServiceError> {
+    let sign_ins = list_user_sign_ins(&deps.pools, auth.caller.user_id(), SHOWN_SIGN_INS)
         .await?
         .into_iter()
         .map(|entry| SignInOutput {

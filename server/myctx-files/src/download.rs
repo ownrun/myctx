@@ -3,8 +3,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use myctx_blobs::{BlobRangeStream, BlobStore};
-use myctx_core::db::{DbPools, TxContext, TxMode};
-use myctx_core::error::AppError;
+use myctx_caller::{Caller, ServiceError};
+use myctx_core::db::DbPools;
+use myctx_core::from_sqlx;
+use myctx_core::tx::UserTx;
 use myctx_types::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture, Sha256Hex, VersionUuid};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
@@ -21,7 +23,7 @@ pub struct StoredFile {
 
 impl StoredFile {
     /// Read all of it, or `None` if it is larger than `max_bytes`.
-    pub async fn read_all(&self, max_bytes: u64) -> Result<Option<Vec<u8>>, AppError> {
+    pub async fn read_all(&self, max_bytes: u64) -> Result<Option<Vec<u8>>, ServiceError> {
         let size = self.size_bytes.and_then(|size| u64::try_from(size).ok());
         if size.is_some_and(|size| size > max_bytes) {
             return Ok(None);
@@ -40,7 +42,7 @@ impl StoredFile {
             .read_to_end(&mut bytes)
             .await?;
         if bytes.len() as u64 != source.total_size {
-            return Err(AppError::Internal(anyhow::anyhow!("incomplete file")));
+            return Err(ServiceError::Internal(anyhow::anyhow!("incomplete file")));
         }
         Ok(Some(bytes))
     }
@@ -61,14 +63,12 @@ struct FoundContents {
 pub async fn find_contents(
     pools: &DbPools,
     blobs: &Arc<dyn BlobStore>,
-    ctx: &TxContext,
+    caller: &Caller,
     file_id: VersionUuid,
-) -> Result<Option<StoredFile>, AppError> {
-    let mut ctx = ctx.clone();
+) -> Result<Option<StoredFile>, ServiceError> {
     let mut approved = false;
     let mut found = query_contents(
-        pools,
-        &ctx,
+        pools.begin_read_tx(caller).await?,
         "SELECT b.sha256, b.size_bytes, b.uri, v.mime_type, r.archived_at IS NOT NULL AS archived,
                 CASE WHEN v.replaced_at IS NULL THEN r.title ELSE v.title END AS filename
          FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
@@ -77,13 +77,11 @@ pub async fn find_contents(
         file_id,
     )
     .await?;
-    if found.is_none() && ctx.scopes.agent_id().is_some() {
+    if found.is_none() && caller.scopes().agent_id().is_some() {
         approved = true;
-        // The read is logged.
-        ctx.mode = TxMode::ReadWrite;
         found = query_contents(
-            pools,
-            &ctx,
+            // The read is logged.
+            pools.begin_write_tx(caller).await?,
             // An approval rests while the record is archived.
             "SELECT checksum AS sha256, size_bytes, uri, mime_type, false AS archived, title AS filename
              FROM context.read_approved($1) WHERE checksum IS NOT NULL",
@@ -106,16 +104,16 @@ pub async fn find_contents(
         Some(uri) => (
             Arc::clone(blobs),
             BlobRef::parse(&uri).ok_or_else(|| {
-                AppError::Internal(anyhow::anyhow!("invalid address of contents {checksum}"))
+                ServiceError::Internal(anyhow::anyhow!("invalid address of contents {checksum}"))
             })?,
         ),
         None => {
-            ctx.statement_timeout = pools.file_statement_timeout();
-            let sha256 = Sha256Hex::try_new(&checksum).map_err(|e| AppError::Internal(e.into()))?;
+            let sha256 =
+                Sha256Hex::try_new(&checksum).map_err(|e| ServiceError::Internal(e.into()))?;
             (
                 Arc::new(DatabaseContents {
-                    pools: pools.clone(),
-                    ctx,
+                    pools: pools.with_file_timeout(),
+                    caller: caller.clone(),
                     file_id,
                     approved,
                 }),
@@ -135,29 +133,24 @@ pub async fn find_contents(
 }
 
 async fn query_contents(
-    pools: &DbPools,
-    ctx: &TxContext,
+    mut tx: UserTx,
     sql: &'static str,
     file_id: VersionUuid,
-) -> Result<Option<FoundContents>, AppError> {
-    pools
-        .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                sqlx::query_as(sql)
-                    .bind(file_id.as_uuid())
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)
-            })
-        })
+) -> Result<Option<FoundContents>, ServiceError> {
+    let found = sqlx::query_as(sql)
+        .bind(file_id.as_uuid())
+        .fetch_optional(&mut *tx)
         .await
+        .map_err(from_sqlx)?;
+    tx.commit().await.map_err(from_sqlx)?;
+    Ok(found)
 }
 
 /// Older versions kept small files in the database. Read them like any other store, under the
 /// access rules of the caller. `migrate-blobs --from database` moves them out.
 struct DatabaseContents {
     pools: DbPools,
-    ctx: TxContext,
+    caller: Caller,
     file_id: VersionUuid,
     /// Only an approval lets the caller read it.
     approved: bool,
@@ -203,20 +196,25 @@ impl BlobStore for DatabaseContents {
             let length = end_inclusive
                 .and_then(|end| i32::try_from(end.saturating_sub(start) + 1).ok())
                 .unwrap_or(i32::MAX - 1 - first);
-            let (total, bytes): (i64, Vec<u8>) = self
-                .pools
-                .with_file_user_tx(&self.ctx, move |tx| {
-                    Box::pin(async move {
-                        sqlx::query_as(sql)
-                            .bind(file_id.as_uuid())
-                            .bind(first)
-                            .bind(length)
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)
-                    })
-                })
-                .await
+            let found: Result<Option<(i64, Vec<u8>)>, ServiceError> = async {
+                let mut tx = if self.approved {
+                    // The read is logged.
+                    self.pools.begin_file_write_tx(&self.caller).await?
+                } else {
+                    self.pools.begin_file_read_tx(&self.caller).await?
+                };
+                let found = sqlx::query_as(sql)
+                    .bind(file_id.as_uuid())
+                    .bind(first)
+                    .bind(length)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(from_sqlx)?;
+                tx.commit().await.map_err(from_sqlx)?;
+                Ok(found)
+            }
+            .await;
+            let (total, bytes) = found
                 .map_err(|err| BlobError::Internal(err.into()))?
                 .ok_or_else(|| BlobError::NotFound("File contents moved. Try again.".into()))?;
             let content_length = bytes.len() as u64;

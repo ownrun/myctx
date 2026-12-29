@@ -10,6 +10,7 @@ description = "HTTP and MCP contract tests for myctx"
 anyhow = { workspace = true }
 axum = { workspace = true }
 myctx = { workspace = true }
+myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
 myctx-core = { workspace = true }
 myctx-sources = { workspace = true }
@@ -31,6 +32,7 @@ myctx-files = { workspace = true }
 myctx-http = { workspace = true }
 myctx-keyfiles = { workspace = true }
 myctx-oauth = { workspace = true }
+myctx-options = { workspace = true }
 myctx-store = { workspace = true }
 myctx-wire = { workspace = true }
 reqwest = { workspace = true }
