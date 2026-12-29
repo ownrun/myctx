@@ -2,15 +2,15 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ipnet::{Ipv4Net, Ipv6Net};
 
-/// Whether `ip` is outside the public internet: private, loopback, link-local, Tailscale/CGNAT,
+/// Whether `ip` is on the public internet: not private, loopback, link-local, Tailscale/CGNAT,
 /// multicast, or otherwise special-purpose in the IANA registries. Ranges that embed or tunnel to
 /// an IPv4 address are refused whole.
-pub fn is_non_public_ip(ip: IpAddr) -> bool {
+pub fn is_public_ip(ip: IpAddr) -> bool {
     match ip.to_canonical() {
-        IpAddr::V4(ip) => NON_PUBLIC_IPV4_NETS.iter().any(|net| net.contains(&ip)),
+        IpAddr::V4(ip) => !NON_PUBLIC_IPV4_NETS.iter().any(|net| net.contains(&ip)),
         IpAddr::V6(ip) => {
-            !GLOBAL_UNICAST_IPV6_NET.contains(&ip)
-                || NON_PUBLIC_IPV6_NETS.iter().any(|net| net.contains(&ip))
+            GLOBAL_UNICAST_IPV6_NET.contains(&ip)
+                && !NON_PUBLIC_IPV6_NETS.iter().any(|net| net.contains(&ip))
         }
     }
 }
@@ -73,58 +73,58 @@ mod tests {
 
     #[rstest]
     // Private / loopback / link-local IPv4
-    #[case::v4_loopback("127.0.0.1", true)]
-    #[case::v4_rfc1918_10("10.0.0.5", true)]
-    #[case::v4_rfc1918_172("172.16.0.1", true)]
-    #[case::v4_rfc1918_192("192.168.1.10", true)]
-    #[case::v4_link_local("169.254.169.254", true)]
+    #[case::v4_loopback("127.0.0.1", false)]
+    #[case::v4_rfc1918_10("10.0.0.5", false)]
+    #[case::v4_rfc1918_172("172.16.0.1", false)]
+    #[case::v4_rfc1918_192("192.168.1.10", false)]
+    #[case::v4_link_local("169.254.169.254", false)]
     // 100.64.0.0/10 boundaries (CGNAT / Tailscale)
-    #[case::v4_below_cgnat("100.63.255.255", false)]
-    #[case::v4_cgnat_start("100.64.0.0", true)]
-    #[case::v4_cgnat_mid("100.64.0.10", true)]
-    #[case::v4_cgnat_end("100.127.255.255", true)]
-    #[case::v4_above_cgnat("100.128.0.0", false)]
+    #[case::v4_below_cgnat("100.63.255.255", true)]
+    #[case::v4_cgnat_start("100.64.0.0", false)]
+    #[case::v4_cgnat_mid("100.64.0.10", false)]
+    #[case::v4_cgnat_end("100.127.255.255", false)]
+    #[case::v4_above_cgnat("100.128.0.0", true)]
     // Special-purpose IPv4 special-purpose prefixes
-    #[case::v4_ietf_protocol("192.0.0.1", true)]
-    #[case::v4_6to4_relay("192.88.99.1", true)]
-    #[case::v4_benchmark("198.18.0.1", true)]
-    #[case::v4_multicast("224.0.0.1", true)]
-    #[case::v4_reserved("240.0.0.1", true)]
+    #[case::v4_ietf_protocol("192.0.0.1", false)]
+    #[case::v4_6to4_relay("192.88.99.1", false)]
+    #[case::v4_benchmark("198.18.0.1", false)]
+    #[case::v4_multicast("224.0.0.1", false)]
+    #[case::v4_reserved("240.0.0.1", false)]
     // Special-purpose IPv6 special-purpose prefixes
-    #[case::v6_unspecified("::", true)]
-    #[case::v6_loopback("::1", true)]
-    #[case::v6_ula("fc00::1", true)]
-    #[case::v6_link_local("fe80::1", true)]
-    #[case::v6_site_local("fec0::1", true)]
-    #[case::v6_mapped_loopback("::ffff:127.0.0.1", true)]
-    #[case::v6_v4compat_private("::10.0.0.1", true)]
-    #[case::v6_nat64_well_known("64:ff9b::127.0.0.1", true)]
-    #[case::v6_nat64_local("64:ff9b:1::1", true)]
-    #[case::v6_discard("100::1", true)]
-    #[case::v6_teredo("2001::1", true)]
-    #[case::v6_dummy("100:0:0:1::1", true)]
-    #[case::v6_benchmark("2001:2::1", true)]
-    #[case::v6_orchid("2001:10::1", true)]
-    #[case::v6_ietf_protocol_end("2001:1ff:ffff::1", true)]
-    #[case::v6_above_ietf_protocol("2001:200::1", false)]
-    #[case::v6_documentation_2024("3fff:fff::1", true)]
-    #[case::v6_above_documentation_2024("3fff:1000::1", false)]
-    #[case::v6_segment_routing("5f00::1", true)]
-    #[case::v6_below_global_unicast("1fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", true)]
-    #[case::v6_global_unicast_start("2000::", false)]
-    #[case::v6_global_unicast_end("3fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", false)]
-    #[case::v6_above_global_unicast("4000::", true)]
-    #[case::v6_multicast("ff02::1", true)]
-    #[case::v6_mapped_public("::ffff:8.8.8.8", false)]
-    #[case::v6_documentation("2001:db8::1", true)]
-    #[case::v6_6to4("2002:7f00:1::1", true)]
+    #[case::v6_unspecified("::", false)]
+    #[case::v6_loopback("::1", false)]
+    #[case::v6_ula("fc00::1", false)]
+    #[case::v6_link_local("fe80::1", false)]
+    #[case::v6_site_local("fec0::1", false)]
+    #[case::v6_mapped_loopback("::ffff:127.0.0.1", false)]
+    #[case::v6_v4compat_private("::10.0.0.1", false)]
+    #[case::v6_nat64_well_known("64:ff9b::127.0.0.1", false)]
+    #[case::v6_nat64_local("64:ff9b:1::1", false)]
+    #[case::v6_discard("100::1", false)]
+    #[case::v6_teredo("2001::1", false)]
+    #[case::v6_dummy("100:0:0:1::1", false)]
+    #[case::v6_benchmark("2001:2::1", false)]
+    #[case::v6_orchid("2001:10::1", false)]
+    #[case::v6_ietf_protocol_end("2001:1ff:ffff::1", false)]
+    #[case::v6_above_ietf_protocol("2001:200::1", true)]
+    #[case::v6_documentation_2024("3fff:fff::1", false)]
+    #[case::v6_above_documentation_2024("3fff:1000::1", true)]
+    #[case::v6_segment_routing("5f00::1", false)]
+    #[case::v6_below_global_unicast("1fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", false)]
+    #[case::v6_global_unicast_start("2000::", true)]
+    #[case::v6_global_unicast_end("3fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", true)]
+    #[case::v6_above_global_unicast("4000::", false)]
+    #[case::v6_multicast("ff02::1", false)]
+    #[case::v6_mapped_public("::ffff:8.8.8.8", true)]
+    #[case::v6_documentation("2001:db8::1", false)]
+    #[case::v6_6to4("2002:7f00:1::1", false)]
     // Public IPs (e.g. Gmail / Fastmail / Google IPv6)
-    #[case::v4_public_gmail("142.250.185.109", false)]
-    #[case::v4_public_fastmail("66.111.4.130", false)]
-    #[case::v6_public_gmail("2607:f8b0:4005:80b::2005", false)]
-    #[case::v6_public_google_dns("2001:4860:4860::8888", false)]
-    fn non_public_ip_cases(#[case] ip: IpAddr, #[case] expected: bool) {
-        assert_eq!(is_non_public_ip(ip), expected);
+    #[case::v4_public_gmail("142.250.185.109", true)]
+    #[case::v4_public_fastmail("66.111.4.130", true)]
+    #[case::v6_public_gmail("2607:f8b0:4005:80b::2005", true)]
+    #[case::v6_public_google_dns("2001:4860:4860::8888", true)]
+    fn public_ip_cases(#[case] ip: IpAddr, #[case] expected: bool) {
+        assert_eq!(is_public_ip(ip), expected);
     }
 
     /// The neighbours below and above a range are public, except where there is none or another refused range.
@@ -224,9 +224,9 @@ mod tests {
         #[case] last: IpAddr,
         #[case] above: Option<&str>,
     ) -> Result<(), std::net::AddrParseError> {
-        assert!(is_non_public_ip(first) && is_non_public_ip(last));
+        assert!(!is_public_ip(first) && !is_public_ip(last));
         [below, above].into_iter().flatten().try_for_each(|ip| {
-            assert!(!is_non_public_ip(ip.parse()?), "{ip}");
+            assert!(is_public_ip(ip.parse()?), "{ip}");
             Ok(())
         })
     }

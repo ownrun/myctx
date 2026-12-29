@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use tokio::time::timeout;
 
-use crate::{Host, HostName, Port, is_non_public_ip};
+use crate::{Host, HostName, Port, is_public_ip};
 
 /// Messages reach the user, so they never contain the resolved address.
 #[derive(Debug, thiserror::Error)]
@@ -67,7 +67,7 @@ fn check_addresses(
     }
 
     if !allowed_private_hosts.contains(host)
-        && let Some(addr) = addrs.iter().find(|addr| is_non_public_ip(addr.ip()))
+        && let Some(addr) = addrs.iter().find(|addr| !is_public_ip(addr.ip()))
     {
         tracing::warn!(%host, resolved_ip = %addr.ip(), "refusing connection to non-public IP");
         return Err(ResolveError::NonPublic(host.clone()));
