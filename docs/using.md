@@ -68,6 +68,18 @@ Earlier versions that v0.2.0 or an older release saved do not know their tags an
 
 **From email or Paperless-ngx**, first [check that plugins are on](operations.md#enable-imap-or-paperless-ngx). Open **Settings > Plugins > Add plugin** or ask your assistant for a single-use setup link. Keep credentials out of chat. An assistant can search and import there only after you turned on [**Use plugins**](sharing.md#agent-access) for it. Check the destination space. Paperless can supply searchable text even when you keep the PDF in Paperless. New replies are added to an already imported thread only when everyone who can read that document can also read the destination you chose. The import must also include every message the document already holds. Otherwise nothing changes and you can import the new messages one at a time.
 
+<a name="password-manager"></a>
+
+**The list of a password manager.** With Bitwarden or Vaultwarden, the server can know which logins, cards, notes and personal details you have. For each item it keeps, encrypted, what kind it is, its name, username, folder and collections, the names of your own fields, which secrets it has, and whether Bitwarden asks for the master password again before it shows them. It also keeps the web addresses and apps of a login, but of an address only the server and not the rest. It does not keep passwords, codes, the text of notes or any other secret, and assistants do not see the list.
+
+1. In the web vault, open the security settings of your account and show the personal API key. It signs in, but it cannot open the vault. Never enter your master password in myctx.
+2. In myctx, open **Settings > Plugins > Add plugin**. Enter the address of the server, the email of the account and the two parts of the key.
+3. Choose **Update the list**. Bitwarden on your phone shows a login request with five words. Approve only if the console shows the same words, and only if you asked just now. Whoever is approved can open the whole vault.
+
+The server reads the list once and then forgets the key of the vault. It never updates the list on its own, so ask again after you changed something. A new server or account removes the list. To end the access, delete the plugin and make a new API key in the web vault.
+
+**Nobody has tried this with a real server and phone yet.** Only tests against a copy of the protocol exist.
+
 <a name="find-a-source"></a>
 <a name="4-make-a-note-easier-to-find"></a>
 

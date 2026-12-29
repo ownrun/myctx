@@ -43,6 +43,10 @@ pub(super) fn format_plugin_subtitle(src: &PluginView) -> String {
         return format!("{host} \u{00B7} {mode}");
     }
     let user = src.username.as_str();
+    if !src.has_items() {
+        let paused = if src.enabled { "" } else { " \u{00B7} Paused" };
+        return format!("{user}{paused}");
+    }
     let folder_part = if src.folders.is_empty() {
         None
     } else if src.folders.len() <= 2 {

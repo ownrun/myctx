@@ -1,16 +1,18 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
-    api_error, empty_overview, imap_plugin_view, paperless_plugin_view, signed_in_me_builder,
-    space_summary,
+    api_error, bitwarden_plugin_view, empty_overview, imap_plugin_view, paperless_plugin_view,
+    signed_in_me_builder, space_summary,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::DeletedResponse;
 use myctx_console_api::plugins::{
-    DraftEnvelope, PaperlessTestResponse, PluginDefaultsView, PluginDraftView, PluginEnvelope,
+    DraftEnvelope, PaperlessTestResponse, PasswordAnswerView, PasswordListResponse,
+    PasswordListView, PasswordRequestView, PluginDefaultsView, PluginDraftView, PluginEnvelope,
     PluginKindWire, PluginPayload, PluginToggleResponse, PluginView,
 };
 use myctx_types::PluginUuid;
@@ -314,6 +316,242 @@ async fn settings_plugins_fix_button_opens_edit_focuses_password_and_warns_on_se
         .await?;
     page.locator("#src-host").fill("imap.fastmail.com").await?;
     page.get_by_text("Re-enter password because host, port, or TLS mode changed.")
+        .wait_for()
+        .await?;
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_password_manager_is_read_after_a_click_on_the_phone() -> Result<()> {
+    const CLIENT_ID: &str = "user.00000000-0000-4000-8000-000000000001";
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let id = PluginUuid::parse("01950000-0000-7000-8000-00000000c002")?;
+    let now = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0);
+    let read = |items, minutes| PasswordListView {
+        items,
+        unreadable: 1,
+        read_at: now + jiff::SignedDuration::from_mins(minutes),
+    };
+    setup_plugins_base_routes(&page, Vec::new()).await?;
+
+    let entered: Arc<Mutex<Option<PluginPayload>>> = Arc::new(Mutex::new(None));
+    let entered_route = Arc::clone(&entered);
+    page.route("**/api/plugins", move |req| {
+        let entered_route = Arc::clone(&entered_route);
+        async move {
+            let Ok(payload) = req.post_data_as::<PluginPayload>() else {
+                return RouteAction::json_status(400, api_error("Invalid PluginPayload"));
+            };
+            let plugin = bitwarden_plugin_view(id, payload.name.as_str());
+            *entered_route.lock().await = Some(payload);
+            RouteAction::json_status(201, PluginEnvelope { plugin })
+        }
+    })
+    .await?;
+    page.route_json(
+        format!("**/api/plugins/{id}/test"),
+        PaperlessTestResponse {
+            ok: true,
+            document_count: 0,
+            tags: Vec::new(),
+        },
+    )
+    .await?;
+    // The list on the server. While somebody holds it, the page waits for the answer.
+    let saved = Arc::new(Mutex::new(None));
+    let on_server = Arc::clone(&saved);
+    page.route(format!("**/api/plugins/{id}/passwords"), move |_| {
+        let on_server = Arc::clone(&on_server);
+        async move {
+            let list = on_server.lock().await.clone();
+            RouteAction::json(PasswordListResponse { list })
+        }
+    })
+    .await?;
+    // Each request has other words. In the second one the clock of the device is 20 minutes ahead of the server.
+    let words = [
+        "alpha-bravo-charlie-delta-echo",
+        "foxtrot-golf-hotel-india-juliett",
+        "kilo-lima-mike-november-oscar",
+        "papa-quebec-romeo-sierra-tango",
+    ];
+    let requests = Arc::new(Mutex::new(words.into_iter().zip([15, -5, 15, 15])));
+    page.route(
+        format!("**/api/plugins/{id}/passwords/request"),
+        move |_| {
+            let requests = Arc::clone(&requests);
+            async move {
+                let next = requests.lock().await.next();
+                match next {
+                    Some((words, minutes)) => RouteAction::json(PasswordRequestView {
+                        words: words.to_string(),
+                        ends_at: now + jiff::SignedDuration::from_mins(minutes),
+                    }),
+                    None => RouteAction::json_status(500, api_error("Asked too often")),
+                }
+            }
+        },
+    )
+    .await?;
+    // `None` is a lost connection: a phone cuts it while Bitwarden is in front of the browser.
+    let answers = Arc::new(Mutex::new(VecDeque::from([
+        Some(PasswordAnswerView::Waiting),
+        None,
+        Some(PasswordAnswerView::Denied),
+        None,
+        Some(PasswordAnswerView::Waiting),
+        Some(PasswordAnswerView::Updated { list: read(3, 0) }),
+        Some(PasswordAnswerView::Gone),
+        Some(PasswordAnswerView::Gone),
+    ])));
+    let left = Arc::clone(&answers);
+    page.route(format!("**/api/plugins/{id}/passwords/check"), move |_| {
+        let answers = Arc::clone(&answers);
+        async move {
+            let next = answers.lock().await.pop_front();
+            match next {
+                Some(Some(answer)) => RouteAction::json(answer),
+                Some(None) => RouteAction::Abort,
+                None => RouteAction::json_status(500, api_error("Nobody asked")),
+            }
+        }
+    })
+    .await?;
+
+    page.clock()
+        .install(Some(now.as_millisecond() as f64))
+        .await?;
+    page.goto(&env.url("/?tab=plugins&plugin=new")).await?;
+    page.locator(".plugin-catalog-row")
+        .filter_has_text("Bitwarden")
+        .click()
+        .await?;
+    page.locator("#bw-url")
+        .fill("https://vault.example.com")
+        .await?;
+    page.locator("#bw-email").fill("alice@example.com").await?;
+    page.locator("#bw-client-id").fill(CLIENT_ID).await?;
+    page.locator("#bw-client-secret").fill("API-SECRET").await?;
+    page.get_by_role("button", Some(NameMatch::exact("Connect Bitwarden")))
+        .click()
+        .await?;
+    page.get_by_text("Connected to \"Bitwarden\".")
+        .wait_for()
+        .await?;
+    let payload = entered.lock().await.clone().context("payload")?;
+    assert_eq!(payload.kind, Some(PluginKindWire::Bitwarden));
+    assert_eq!(payload.username, "alice@example.com");
+    assert_eq!(payload.base_url, "https://vault.example.com");
+    assert_eq!(payload.client_id, CLIENT_ID);
+    assert_eq!(payload.client_secret, "API-SECRET");
+    assert_eq!(
+        page.locator("#bw-client-secret").input_value().await?,
+        "",
+        "the key stays in the page"
+    );
+
+    page.get_by_text("Nothing read yet").wait_for().await?;
+    // The clock may move before the page waits again, so move it until the answer is used.
+    let until = async |answers_left: usize| -> Result<()> {
+        while left.lock().await.len() > answers_left {
+            page.clock().run_for(5_000).await?;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
+    };
+    let ask = page.get_by_role("button", Some(NameMatch::exact("Update the list")));
+    ask.click().await?;
+    let [first, second, third, fourth] = words.map(|words| page.get_by_text(words));
+    first.wait_for().await?;
+    page.screenshots("bitwarden-asked").await?;
+    // Neither "not yet" nor a lost connection ends it.
+    until(6).await?;
+    assert!(first.is_visible().await?);
+    until(5).await?;
+    page.get_by_text("You refused the request on your phone.")
+        .wait_for()
+        .await?;
+    first.wait_for_detached().await?;
+    // Nobody asks again on their own.
+    page.clock().run_for(60_000).await?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(left.lock().await.len(), 5);
+
+    ask.click().await?;
+    second.wait_for().await?;
+    assert_eq!(first.count().await?, 0);
+    until(3).await?;
+    assert!(second.is_visible().await?);
+    *saved.lock().await = Some(read(3, 0));
+    until(2).await?;
+    page.get_by_text("The list was updated.").wait_for().await?;
+    page.get_by_text("3 items, read").wait_for().await?;
+    page.get_by_text("1 could not be read").wait_for().await?;
+    second.wait_for_detached().await?;
+    page.screenshots("bitwarden-read").await?;
+
+    // No answer, and the server still has the same list. The words are gone before the page knows that.
+    ask.click().await?;
+    third.wait_for().await?;
+    let held = saved.lock().await;
+    until(1).await?;
+    third.wait_for_detached().await?;
+    assert!(ask.is_disabled().await?);
+    drop(held);
+    page.get_by_text("The request ended without an answer.")
+        .wait_for()
+        .await?;
+
+    // The answer got lost, but its list is there.
+    ask.click().await?;
+    fourth.wait_for().await?;
+    *saved.lock().await = Some(read(4, 1));
+    until(0).await?;
+    page.get_by_text("The list was updated.").wait_for().await?;
+    page.get_by_text("4 items, read").wait_for().await?;
+    fourth.wait_for_detached().await?;
+
+    // A new key does not stay in the page either, and it ends the old list.
+    let changed = Arc::clone(&entered);
+    let on_server = Arc::clone(&saved);
+    page.route(format!("**/api/plugins/{id}"), move |req| {
+        let changed = Arc::clone(&changed);
+        let on_server = Arc::clone(&on_server);
+        async move {
+            *changed.lock().await = req.post_data_as::<PluginPayload>().ok();
+            *on_server.lock().await = None;
+            RouteAction::json(PluginEnvelope {
+                plugin: bitwarden_plugin_view(id, "Bitwarden"),
+            })
+        }
+    })
+    .await?;
+    let key = ["#bw-client-id", "#bw-client-secret"].map(|field| page.locator(field));
+    key[0].fill(CLIENT_ID).await?;
+    key[1].fill("NEW-SECRET").await?;
+    page.get_by_role("button", Some(NameMatch::exact("Save changes")))
+        .click()
+        .await?;
+    page.get_by_text("Saved changes to \"Bitwarden\".")
+        .wait_for()
+        .await?;
+    let payload = entered.lock().await.clone().context("payload")?;
+    assert_eq!(payload.client_id, CLIENT_ID);
+    assert_eq!(payload.client_secret, "NEW-SECRET");
+    page.locator(".plugin-row-trigger").click().await?;
+    page.get_by_text("Nothing read yet").wait_for().await?;
+    for field in key {
+        assert_eq!(field.input_value().await?, "");
+    }
+
+    // The question before it is deleted is not about documents.
+    page.get_by_role("button", Some(NameMatch::exact("Delete")))
+        .click()
+        .await?;
+    page.get_by_role("dialog", None)
+        .get_by_text("Removes the API key and the list.")
         .wait_for()
         .await?;
 

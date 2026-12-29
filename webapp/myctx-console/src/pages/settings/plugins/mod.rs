@@ -1,6 +1,9 @@
+mod actions;
+mod bitwarden_form;
 mod imap_form;
 mod model;
 mod paperless_form;
+mod password_list;
 #[cfg(test)]
 mod tests;
 
@@ -14,6 +17,7 @@ use myctx_console_api::plugins::{
 };
 use myctx_types::{PluginUuid, SpaceName};
 
+use self::bitwarden_form::BitwardenPluginEditor;
 use self::imap_form::ImapPluginEditor;
 pub use self::model::*;
 use self::paperless_form::PaperlessPluginEditor;
@@ -125,7 +129,7 @@ pub fn PluginsSettingsView(
             return;
         };
         let name = src.name.clone();
-        let is_paperless = src.is_paperless();
+        let (is_paperless, has_items) = (src.is_paperless(), src.has_items());
         set_busy(id, Some(BusyAction::Test));
         spawn_local(async move {
             let res = client.test_plugin(id).await;
@@ -135,7 +139,10 @@ pub fn PluginsSettingsView(
             set_busy(id, None);
             match res {
                 Ok(test_res) => {
-                    if is_paperless {
+                    if !has_items {
+                        let _ =
+                            on_flash.try_run(FlashMessage::ok(format!("Connected to \"{name}\".")));
+                    } else if is_paperless {
                         let (count, tags) = match test_res.paperless() {
                             Some(p) => (p.document_count, p.tags.clone()),
                             None => (0, Vec::new()),
@@ -424,7 +431,7 @@ pub fn PluginsSettingsView(
                                 let _ = on_unsaved.try_run(false);
                                 let _ = on_select_route.try_run(SettingsRoute::plugins(None));
                             }
-                            if saved.is_paperless() {
+                            if saved.is_paperless() || !saved.has_items() {
                                 let _ = on_flash.try_run(FlashMessage::ok(format!(
                                     "Saved changes to \"{}\".",
                                     saved.name
@@ -526,7 +533,10 @@ pub fn PluginsSettingsView(
                                         let is_paperless = src.is_paperless();
                                         let is_auto = !is_paperless && src.sync_mode == SyncModeWire::Auto;
                                         let subtitle = format_plugin_subtitle(&src);
-                                        let kind_badge = if is_paperless {
+                                        let has_items = src.has_items();
+                                        let kind_badge = if !has_items {
+                                            "Bitwarden"
+                                        } else if is_paperless {
                                             "Paperless-ngx"
                                         } else if is_auto {
                                             "Auto-import"
@@ -551,7 +561,16 @@ pub fn PluginsSettingsView(
                                                     }
                                                 >
                                                     <span class="plugin-row-icon" aria-hidden="true">
-                                                        <Icon name=if is_paperless { IconName::FileText } else { IconName::Mail } size=IconSize::Sm />
+                                                        <Icon
+                                                            name=if !has_items {
+                                                                IconName::Key
+                                                            } else if is_paperless {
+                                                                IconName::FileText
+                                                            } else {
+                                                                IconName::Mail
+                                                            }
+                                                            size=IconSize::Sm
+                                                        />
                                                     </span>
                                                     {if !enabled {
                                                         view! { <span class="status-dot status-dot-paused" aria-label="Paused"></span> }.into_any()
@@ -723,6 +742,25 @@ pub fn PluginsSettingsView(
                                         <Icon name=IconName::Chevron size=IconSize::Sm />
                                     </span>
                                 </button>
+
+                                <button
+                                    type="button"
+                                    class="flush-row plugin-catalog-row"
+                                    on:click=move |_| set_add_kind.set(Some(PluginKindWire::Bitwarden))
+                                >
+                                    <span class="plugin-catalog-left">
+                                        <span class="plugin-row-icon" aria-hidden="true">
+                                            <Icon name=IconName::Key size=IconSize::Sm />
+                                        </span>
+                                        <span class="row-main">
+                                            <span class="row-title">"Bitwarden or Vaultwarden"</span>
+                                            <span class="row-sub">"List which logins you have, after a click on your phone"</span>
+                                        </span>
+                                    </span>
+                                    <span class="row-cue" aria-hidden="true">
+                                        <Icon name=IconName::Chevron size=IconSize::Sm />
+                                    </span>
+                                </button>
                             </div>
                         </section>
                     </>
@@ -759,8 +797,25 @@ pub fn PluginsSettingsView(
                                 on_unsaved=on_unsaved
                             />
                         }.into_any(),
-                        // Its page is not built yet.
-                        PluginKindWire::Bitwarden => ().into_any(),
+                        PluginKindWire::Bitwarden => api_store.try_get_value().map(|client| view! {
+                            <BitwardenPluginEditor
+                                api=client
+                                initial_plugin=None
+                                live_plugin=Signal::derive(|| None)
+                                clear_secret_nonce=clear_secret_nonce
+                                focus_secret=false
+                                saving=saving
+                                server_error=editor_error
+                                busy=Signal::derive(|| None)
+                                on_back=back_to_list
+                                on_submit=submit_payload
+                                on_test=run_test
+                                on_toggle=run_toggle
+                                on_delete=request_delete
+                                on_unsaved=on_unsaved
+                                on_auth_err=Callback::new(on_auth_err)
+                            />
+                        }).into_any(),
                         PluginKindWire::Imap => view! {
                             <ImapPluginEditor
                                 initial_plugin=None
@@ -833,8 +888,25 @@ pub fn PluginsSettingsView(
                                 />
                             }.into_any()
                         }
-                        // Its page is not built yet.
-                        PluginKindWire::Bitwarden => ().into_any(),
+                        PluginKindWire::Bitwarden => api_store.try_get_value().map(|client| view! {
+                            <BitwardenPluginEditor
+                                api=client
+                                initial_plugin=initial_plugin
+                                live_plugin=live_plugin
+                                clear_secret_nonce=clear_secret_nonce
+                                focus_secret=should_focus_secret
+                                saving=saving
+                                server_error=editor_error
+                                busy=busy_sig
+                                on_back=back_to_list
+                                on_submit=submit_payload
+                                on_test=run_test
+                                on_toggle=run_toggle
+                                on_delete=request_delete
+                                on_unsaved=on_unsaved
+                                on_auth_err=Callback::new(on_auth_err)
+                            />
+                        }).into_any(),
                         PluginKindWire::Imap => {
                             let folders_sig = Signal::derive(move || {
                                 discovered_folders.get().get(&edit_id).cloned()
@@ -887,7 +959,12 @@ pub fn PluginsSettingsView(
                 let del_id = src.id;
                 let spec = ConfirmDialogSpec {
                     title: format!("Delete \"{}\"?", src.name),
-                    body: "Removes credentials. Imported documents are kept.".to_string(),
+                    body: if src.has_items() {
+                        "Removes credentials. Imported documents are kept."
+                    } else {
+                        bitwarden_form::DELETE_HINT
+                    }
+                    .to_string(),
                     confirm_label: "Delete plugin".to_string(),
                     danger: true,
                 };

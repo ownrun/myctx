@@ -458,7 +458,7 @@ pub(super) fn PrimaryRail(
                             <Show when=move || state.feed_expanded.get()>
                                 <div class="rail-space-children" role="group" aria-label="Connected plugins">
                                     <For
-                                        each=move || state.plugins.get()
+                                        each=move || state.feed_plugins()
                                         key=|src| {
                                             (
                                                 src.id,

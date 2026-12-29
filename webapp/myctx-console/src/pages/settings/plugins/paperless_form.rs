@@ -3,6 +3,7 @@ use leptos::prelude::*;
 use myctx_console_api::plugins::{PluginDraftView, PluginPayload, PluginView};
 use myctx_types::PluginUuid;
 
+use super::actions::PluginActions;
 use super::model::*;
 use crate::app::ShellContext;
 use crate::ui::{FlashError, FlushRadioRow, Icon, IconName, IconSize, SectionHead};
@@ -384,76 +385,16 @@ pub(super) fn PaperlessPluginEditor(
                     </div>
                 </form>
 
-                {move || live_plugin.get().map(|src| {
-                    let src_test = src.clone();
-                    let src_toggle = src.clone();
-                    let src_delete = src.clone();
-                    let is_enabled = src.enabled;
-                    view! {
-                        <section class="section-block" aria-label="Plugin actions">
-                            <SectionHead title="Manage plugin" />
-                            <div class="flush-list">
-                                <div class="flush-row">
-                                    <div class="row-main">
-                                        <span class="row-title">"Test connection"</span>
-                                    </div>
-                                    <button
-                                        type="button"
-                                        class="btn btn-sm"
-                                        disabled=is_busy
-                                        on:click=move |_| {
-                                            let _ = on_test.try_run(src_test.clone());
-                                        }
-                                    >
-                                        {move || if busy.get() == Some(BusyAction::Test) { "Testing..." } else { "Test connection" }}
-                                    </button>
-                                </div>
-
-                                <div class="flush-row">
-                                    <div class="row-main">
-                                        <span class="row-title">{if is_enabled { "Pause plugin" } else { "Resume plugin" }}</span>
-                                        {is_enabled.then(|| view! {
-                                            <span class="row-sub">"Hide from Feed."</span>
-                                        })}
-                                    </div>
-                                    <button
-                                        type="button"
-                                        class="btn btn-sm"
-                                        disabled=is_busy
-                                        on:click=move |_| {
-                                            let _ = on_toggle.try_run(src_toggle.clone());
-                                        }
-                                    >
-                                        {move || if busy.get() == Some(BusyAction::Toggle) {
-                                            "Updating..."
-                                        } else if is_enabled {
-                                            "Pause"
-                                        } else {
-                                            "Resume"
-                                        }}
-                                    </button>
-                                </div>
-
-                                <div class="flush-row">
-                                    <div class="row-main">
-                                        <span class="row-title">"Delete plugin"</span>
-                                        <span class="row-sub">"Removes credentials; imported documents stay."</span>
-                                    </div>
-                                    <button
-                                        type="button"
-                                        class="btn btn-sm btn-danger"
-                                        disabled=is_busy
-                                        on:click=move |_| {
-                                            let _ = on_delete.try_run(src_delete.clone());
-                                        }
-                                    >
-                                        "Delete"
-                                    </button>
-                                </div>
-                            </div>
-                        </section>
-                    }
-                })}
+                <PluginActions
+                    live_plugin=live_plugin
+                    busy=busy
+                    saving=saving
+                    pause_hint="Hide from Feed."
+                    delete_hint="Removes credentials; imported documents stay."
+                    on_test=on_test
+                    on_toggle=on_toggle
+                    on_delete=on_delete
+                />
             </div>
         </>
     }

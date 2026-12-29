@@ -29,7 +29,7 @@ pub(super) struct FeedState {
     pub feed_gen: GenCounter,
     pub feed_mutation_rev: GenCounter,
     pub preview_gen: GenCounter,
-    pub plugins: ReadSignal<Vec<PluginView>>,
+    pub plugins: Signal<Vec<PluginView>>,
     pub selected_plugin_id: Signal<Option<PluginUuid>>,
     pub status_filter: Signal<FeedStatusFilter>,
     pub route_query: Signal<Option<String>>,
@@ -142,7 +142,7 @@ pub(super) struct FeedState {
 
 pub(super) struct FeedInputs {
     pub api: ConsoleApi,
-    pub plugins: ReadSignal<Vec<PluginView>>,
+    pub plugins: Signal<Vec<PluginView>>,
     pub selected_plugin_id: Signal<Option<PluginUuid>>,
     pub status_filter: Signal<FeedStatusFilter>,
     pub route_query: Signal<Option<String>>,

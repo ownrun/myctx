@@ -1,4 +1,5 @@
 use leptos::prelude::*;
+use myctx_console_api::plugins::PluginView;
 use myctx_console_api::search::ContentOverviewResponse;
 use myctx_types::{PluginUuid, RecordUuid, SpaceName};
 
@@ -68,7 +69,11 @@ pub(super) fn SignedInRouteView(
     .into();
 
     let feed_plugin_id: Signal<Option<PluginUuid>> = Memo::new(move |_| match state.route.get() {
-        ConsoleRoute::Feed { plugin, .. } => plugin,
+        // The feed has nothing of a password manager, so its ID in the address shows everything.
+        ConsoleRoute::Feed { plugin, .. } => plugin.filter(|id| {
+            let in_feed = |plugin: &PluginView| plugin.id != *id || plugin.has_items();
+            state.plugins.with(|plugins| plugins.iter().all(in_feed))
+        }),
         _ => None,
     })
     .into();
@@ -309,7 +314,7 @@ pub(super) fn SignedInRouteView(
                     view! {
                         <FeedView
                             api=api
-                            plugins=state.plugins
+                            plugins=Signal::derive(move || state.feed_plugins())
                             selected_plugin_id=feed_plugin_id
                             status_filter=feed_status
                             route_query=feed_query
