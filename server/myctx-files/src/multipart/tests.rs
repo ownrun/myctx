@@ -85,7 +85,12 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
         .context("exceeding max_proxied_chunks_per_part must fail")?;
     assert!(matches!(err_k, ServiceError::PayloadTooLarge(_)));
 
-    // Exceeding max_blob_bytes -> 413
+    // Exceeding max_blob_bytes -> 413, far below the limit of the parts
+    let options = FileOptions {
+        max_blob_bytes: 100 * 1_048_576,
+        ..options
+    };
+    compute_multipart_framing(options.max_blob_bytes, &options, &s3_r2)?;
     let err_max = compute_multipart_framing(options.max_blob_bytes + 1, &options, &s3_r2)
         .err()
         .context("exceeding max_blob_bytes must fail")?;

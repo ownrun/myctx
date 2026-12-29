@@ -11,7 +11,7 @@ use myctx_admin::blobs::{VerifyBlobsOptions, run_keys_drain_uploads, run_verify_
 use myctx_blobs::MockS3Server;
 use myctx_blobs::maintenance::run_keys_init_encrypted;
 use myctx_blobs::{BlobStore, StoreRegistry};
-use myctx_caller::Caller;
+use myctx_caller::{Caller, ServiceError};
 use myctx_config::{Config, S3Credentials, S3StoreCliConfig, StoreSecrets};
 use myctx_core::db::DbPools;
 use myctx_files::{
@@ -164,6 +164,7 @@ bucket = "{bucket}"
 prefix = "prod"
 path_style = true
 allow_insecure_http = true
+upload_cutoff_bytes = 3145728
 
 [files.stores.myb2.encryption]
 mode = "encrypted"
@@ -374,7 +375,8 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let (alice_cookie, alice_csrf, alice_me) =
         console_session(env, &srv, env.alice_id, "rauthy-sub-alice").await?;
     assert_eq!(alice_me["uploads"]["multipart_enabled"], true);
-    assert_eq!(alice_me["uploads"]["upload_cutoff_bytes"], 2_097_152);
+    // The store has a cutoff of its own.
+    assert_eq!(alice_me["uploads"]["upload_cutoff_bytes"], 3_145_728);
     assert_eq!(alice_me["uploads"]["max_blob_bytes"], 33_554_432);
 
     let alice_jwt = env.rauthy.sign_access_token(
@@ -3037,6 +3039,7 @@ async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<
     let mut options = (**srv.transfers.options()).clone();
     options.multipart_session_ttl = Duration::from_hours(3);
     options.max_open_uploads_per_user = 2;
+    options.multipart_strict_mime_allowlist = true;
     let files =
         FilesState::with_registry(Arc::new(options), env.pools.clone(), srv.registry.clone());
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
@@ -3075,5 +3078,19 @@ async fn limits_of_a_person(env: &TestServer, fixture: UploadFixture) -> Result<
             ..
         })
     ));
+
+    let text = futures_util::stream::iter([Ok(b"not a type of the list".as_slice().into())]);
+    assert!(matches!(
+        files
+            .transfers
+            .upload_part_stream(&caller, first.upload_id, 1, text)
+            .await,
+        Err(UploadError::App(ServiceError::UnsupportedMediaType(_)))
+    ));
+    let status: String = sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id=$1")
+        .bind(first.upload_id.as_uuid())
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(status, "abort_requested");
     Ok(())
 }

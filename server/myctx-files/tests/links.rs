@@ -19,7 +19,7 @@ const fn options() -> FileOptions {
     FileOptions {
         max_blob_bytes: 1_048_576,
         max_direct_upload_bytes: 524_288,
-        download_ttl: Duration::from_mins(5),
+        download_ttl: Duration::from_mins(7),
         upload_ttl: Duration::from_mins(20),
         max_capabilities: 100,
         max_concurrent_transfers: 4,
@@ -119,7 +119,7 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
                 &request.caller,
             )
             .await?;
-        assert_eq!(minutes_left(download_expires), 5);
+        assert_eq!(minutes_left(download_expires), 7);
         let (console_token, upload_expires) = caps.mint_upload(console).await?;
         assert_eq!(minutes_left(upload_expires), 20);
         let stored = caps

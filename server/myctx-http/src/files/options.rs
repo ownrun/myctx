@@ -51,7 +51,7 @@ max_capabilities = 21
 max_concurrent_transfers = 22
 max_open_uploads_per_user = 23
 multipart_chunks_per_part = 24
-max_proxied_chunks_per_part = 25
+max_proxied_chunks_per_part = 5119
 multipart_strict_mime_allowlist = true
 "#;
 
@@ -62,7 +62,11 @@ multipart_strict_mime_allowlist = true
             RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:db-password@127.0.0.1/context"),
         )?;
         let options = file_options(&config);
-        assert_eq!(options.max_proxied_plaintext_part_bytes(), 25 * 1024 * 1024);
+        // The largest part that the settings allow. It does not fit into 32 bits.
+        assert_eq!(
+            options.max_proxied_plaintext_part_bytes(),
+            5119 * 1024 * 1024
+        );
         let FileOptions {
             max_blob_bytes,
             max_direct_upload_bytes,
@@ -85,7 +89,7 @@ multipart_strict_mime_allowlist = true
         assert_eq!(max_capabilities, 21);
         assert_eq!(max_concurrent_transfers, 22);
         assert_eq!(max_open_uploads_per_user, 23);
-        assert_eq!(max_proxied_chunks_per_part, 25);
+        assert_eq!(max_proxied_chunks_per_part, 5119);
         assert!(multipart_strict_mime_allowlist);
         Ok(())
     }
