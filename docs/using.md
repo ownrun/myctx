@@ -42,7 +42,7 @@ Ask the question again. The answer should now be yes. If two agents edit the sam
 
 On your own server, try the fictional [home-policy.pdf](../demo/home-policy.pdf). In the web console, open **Files** and choose **Upload file**. Leave **On its own** selected, keep the filename and upload it. Open the file and check under **Access and sharing** that only you have access.
 
-A file can stand on its own or be **attached** to documents, one or several. To attach one, open a document's **Attached files** and choose **Upload file** or **Attach existing file**, or open the file and choose **Attach to a document**. **Detach** only removes it from the document. A file has its own name, description, prefix, tags, dates and [readers](sharing.md#files). A new one is private until you share it.
+A file can stand on its own or be **attached** to documents, one or several. To attach one, open a document's **Attached files** and choose **Upload file** or **Attach existing file**, or open the file and choose **Attach to a document**. **Detach** only removes it from the document. A file has its own name, description, prefix, tags, dates and [readers](sharing.md#files). You can give it these while you upload it. A new one is private until you share it.
 
 Search for `policy` in the main search box or [ask an agent to find the file](agent-setup.md#read-only-search). An assistant can find a file by its name without more rights. Opening it requires [file access](sharing.md#two-locks). Search also finds words inside text files, unless they are encrypted or sensitive and your server is not set up to read those. PDFs are found by their name and description. See [searching inside files](operations/search.md#index-pdf-text-and-scans).
 
@@ -52,9 +52,11 @@ Search for `policy` in the main search box or [ask an agent to find the file](ag
 
 ### 3.1 Replace or restore a file
 
-Open the file, or the document's **Attached files**, and choose **Replace**. Choose the new contents and select **Replace file**. The file keeps its name, description, readers and links, also if the new contents had another name. To rename it, choose **Edit details**. **Upload file** adds a separate file, even when the name or the contents match.
+Open the file, or the document's **Attached files**, and choose **Replace**. Choose the new contents and select **Replace file**. The file keeps its name, description, tags, dates, readers and links, also if the new contents had another name. Only the ending of the name follows another type of file. To rename it, choose **Edit details**. **Upload file** adds a separate file, even when the name or the contents match.
 
-Under **Versions** you can open the earlier versions you can see. Writers can choose **Restore** to make a new current version. For example, restoring v1 while v2 is current creates v3 and keeps v2. A restore uses [file storage quota](operations/quotas.md#what-counts). A sensitive file stays sensitive, and approvals stay in force.
+Every saved change of a file makes a version, like that of a document: other contents, or another name, description, tag or date. Under **Versions** you see what each one changed, and can open the earlier versions you can see. Writers can choose **Restore** to make a new current version. It brings back all that the earlier one holds. For example, restoring v1 while v2 is current creates v3 and keeps v2. A restore uses no more [file storage quota](operations/quotas.md#what-counts). A sensitive file stays sensitive, and approvals stay in force.
+
+Earlier versions that v0.2.0 or an older release saved do not know their tags and dates. If you restore one, the file keeps the tags and dates that it has.
 
 <a name="6-bring-a-document-from-a-cloud-drive"></a>
 <a name="move-one-document-from-a-drive"></a>
@@ -124,4 +126,4 @@ If a password was in an ordinary note before, assistants may have read it. Chang
 
 ![Anatomy of a Home insurance 2026 record showing its text, two attached files with their own access, Household access, and a supersedes link to Home insurance 2025](assets/record-anatomy.svg)
 
-A **document** is a versioned note with a title, text, tags, dates and a prefix. A **file** is a PDF, picture or any other file, with a name, a description and versions. It can be on several documents or on none. Both have an ID that never changes and that the console and MCP share. Their **space** is your personal space or a shared group called a **circle**. A document or file is **sensitive** if an assistant has to ask before it opens it.
+A **document** is a versioned note with a title, text, tags, dates and a prefix. A **file** is a PDF, picture or any other file, with a name, a description, tags, dates and versions. It can be on several documents or on none. Both have an ID that never changes and that the console and MCP share. Their **space** is your personal space or a shared group called a **circle**. A document or file is **sensitive** if an assistant has to ask before it opens it.

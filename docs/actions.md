@@ -52,7 +52,7 @@ What confirms an action depends on what can go wrong:
 | Upload or replace a file | No | No | Approval to replace one, or to add one to a sensitive document | `POST /api/content/files`, `POST /api/content/files/multipart/init`, `PUT /api/content/files/multipart/{upload_id}/parts/{part_number}`, `GET /api/content/files/multipart/{upload_id}/status`, `POST /api/content/files/multipart/{upload_id}/complete`, `DELETE /api/content/files/multipart/{upload_id}` | `upload_file`, `create_upload_link` |
 | Link two documents, or attach a file | No | No | Approval | `POST /api/content/records/{id}/links` | `manage_record_links: link` |
 | Remove a link, or detach a file | Dialog, but not on the page of a file | No, but only the person detaches a sensitive file | Approval, but only the person detaches a sensitive file | `DELETE /api/content/records/{id}/links` | `manage_record_links: unlink` |
-| Go back to an earlier version | Dialog, but not for a file | No | One click | `POST /api/content/records/{id}/versions/{version}/restore` | `manage_record: restore_version` |
+| Go back to an earlier version | Dialog | No | One click | `POST /api/content/records/{id}/versions/{version}/restore` | `manage_record: restore_version` |
 
 ### 2.3 Share and move
 

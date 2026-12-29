@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A file now has the same versions as a document.** Every saved change of its name, description, tags, dates or contents makes a version. Going back to a version brings all of them back, and the console shows what each version changed. The contents are not stored, read or embedded again. See [replace or restore a file](docs/using.md#replace-or-restore-a-file).
+- **A new file takes a title, description, tags, dates and search aliases right away**, in the console, in `upload_file` and in `create_upload_link`. The description can be long and have several lines, as it could when you edited it.
+- **Files count in the limits like documents.** `documents` in `[quotas]` counts both, and `content_bytes` also counts the names and descriptions of files. The same contents in several versions of a file count only once in `file_bytes`, so going back to an earlier version is free. [Check your limits](#upgrade-from-v020) before you upgrade.
+- Replacing a file with the same contents and the same type changes nothing, and makes no version.
 - **An assistant can mark a document or file as sensitive** if it may edit it and you own it, and save a new one as sensitive right away. See [sensitive records](docs/sharing.md#sensitive).
 - **You no longer have to repeat in the console what you asked your assistant for.** When it wants to share or move something sensitive, make it ordinary, restore it or go back to an earlier version, it gives you a link. The page says who gets access, and one click makes the change. The same counts for inviting to a circle that holds something sensitive. See [allow a change](docs/sharing.md#allow-a-change). It can now archive something sensitive on its own, and can never delete anything.
 - **Tell an assistant to manage your assistants**, such as "let Pi only read". With the new tool `manage_assistant` it asks to change limits, end approvals, or see who opened a sensitive record and your latest sign-ins. You allow each of these with a click. Signing out stays in the console, and it gives you the link.
@@ -38,6 +42,37 @@
 - **Delete now** in the trash is only for what no other owner can restore. The rest stays until its days are over.
 - **New replies to an imported email thread no longer get lost.** If someone removed the `Message-Keys` line from the text of the document, the feed showed new replies as imported, and an import did nothing without saying so. Now the feed shows them as new, and the import explains what to do.
 - **Log filters:** no message has a target in `myctx_store`, `myctx_files`, `myctx_http`, `myctx_oauth` or `myctx_core` any more. Search, the embeddings worker and the worker that reads the text of files now log as `myctx_search`, for example `myctx_search::embeddings`, uploads, downloads and file links as `myctx_transfers`, changes that an assistant asks you for as `myctx_requests`, the web addresses of the server as `myctx_routes`, sign-ins as `myctx_auth`, and the database as `myctx_db`. The start of the server and the worker, their background jobs and the readiness check now log as `myctx_server`, for example `myctx_server::run`, instead of `myctx` and `myctx::server`. The commands of the owner, such as `myctx gc --daily`, log as `myctx_admin`. A filter for `myctx` still includes all of these. Change it if you filter by an old name, for example in `RUST_LOG`.
+
+### Upgrade from v0.2.0
+
+Follow the [upgrade guide](docs/operations.md#upgrade). The migration saves the present name, description, tags and dates of each file in its newest version. If the name or description changed after the last upload, it adds a version with them. It does not copy contents. Earlier versions of files stay as they are, without tags and dates.
+
+**If you set `documents` or `content_bytes` in `[quotas]`:** files count there after the upgrade. Whoever is then over a limit keeps everything, but cannot add more. To see who that is, run this as the database owner before the upgrade, and compare it with the limits in your `config.toml`:
+
+```sql
+WITH files AS (
+  SELECT coalesce((
+           SELECT q.user_id FROM context.quota_objects q JOIN context.record_versions v ON v.id = q.object_id
+           WHERE q.kind = 'file_bytes' AND v.record_id = r.id ORDER BY v.id LIMIT 1), r.created_by) AS user_id,
+         octet_length(r.title) + octet_length(t.body) + coalesce(octet_length(t.sealed) - 49, 0) AS bytes
+  FROM context.records r JOIN context.record_texts t ON t.record_id = r.id
+  WHERE r.kind = 'file'
+), counted AS (
+  SELECT user_id, resource::text, used FROM context.quota_usage WHERE resource IN ('documents', 'content_bytes')
+  UNION ALL SELECT user_id, 'documents', 1 FROM files WHERE user_id IS NOT NULL
+  UNION ALL SELECT user_id, 'content_bytes', bytes FROM files WHERE user_id IS NOT NULL
+  UNION ALL SELECT NULL, 'documents', 1 FROM files
+  UNION ALL SELECT NULL, 'content_bytes', bytes FROM files
+)
+SELECT CASE WHEN c.user_id IS NULL THEN '[server]' ELSE u.username END AS account,
+       c.resource, sum(c.used) AS used_after_the_upgrade
+FROM counted c LEFT JOIN context.users u ON u.id = c.user_id
+GROUP BY 1, 2 ORDER BY 2, 1;
+```
+
+Raise the limits that are too low before you start the new server. `file_bytes` can only go down.
+
+You can [go back](docs/operations.md#upgrade) with `myctx db revert` as long as no earlier version of a file has tags or dates, and no upload with such details is open. After that it refuses, and you need the backup.
 
 ## v0.2.0
 
