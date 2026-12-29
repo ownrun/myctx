@@ -1,6 +1,7 @@
-use myctx_console_api::records::{DocumentDetailQuery, VersionDetailQuery};
+use myctx_console_api::records::DocumentDetailQuery;
 use myctx_console_api::search::{OverviewQuery, RecordsQuery, SnippetSegment};
 use myctx_console_api::transfers::FileDownloadQuery;
+use myctx_types::TextOf;
 use rstest::rstest;
 
 use super::*;
@@ -156,19 +157,15 @@ fn axum_query_extractors_preserve_empty_string_and_truthy_bool_semantics() -> an
         anyhow::Ok(())
     })?;
 
-    // DocumentDetailQuery, VersionDetailQuery, FileDownloadQuery, CirclesListQuery.
+    // DocumentDetailQuery, FileDownloadQuery, CirclesListQuery.
     let Query(det) = Query::<DocumentDetailQuery>::try_from_uri(&uri(
-        "/api/content/records/x?body_offset=-50&max_body_chars=500&include_archived=yes",
+        "/api/content/records/x?version=2&text_of=contents&text_offset=&max_text_chars=500",
     )?)?;
-    assert_eq!(det.body_offset, Some(-50));
-    assert_eq!(det.max_body_chars, Some(500));
-    assert_eq!(det.include_archived, Some(true));
-
-    let Query(ver) = Query::<VersionDetailQuery>::try_from_uri(&uri(
-        "/api/content/records/x/versions/1?body_offset=&max_body_chars=2000",
-    )?)?;
-    assert_eq!(ver.body_offset, None);
-    assert_eq!(ver.max_body_chars, Some(2000));
+    assert_eq!(
+        (det.version, det.text_of),
+        (Some(2), Some(TextOf::Contents))
+    );
+    assert_eq!((det.text_offset, det.max_text_chars), (None, Some(500)));
 
     let Query(dl) =
         Query::<FileDownloadQuery>::try_from_uri(&uri("/api/content/files/x?version=&inline=1")?)?;

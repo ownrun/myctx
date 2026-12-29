@@ -66,7 +66,7 @@ pub async fn one_copy_serves_everyone(env: &TestServer) -> Result<()> {
     check_opens(env, &alice, first).await?;
     check_opens(env, &alice, second).await?;
     check_opens(env, &bob, bobs).await?;
-    env.tool_err(&bob, "get_file", json!({"id": first}), "NOT_FOUND")
+    env.tool_err(&bob, "get_record", json!({"id": first}), "NOT_FOUND")
         .await?;
 
     // The copy is lost. Bob's next upload brings it back for Alice too.

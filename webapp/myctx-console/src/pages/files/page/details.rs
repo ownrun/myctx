@@ -22,7 +22,7 @@ impl Details {
     fn of(record: &ContentDocumentDetailResponse) -> Self {
         Self {
             name: record.title.clone(),
-            description: record.body.clone(),
+            description: record.text.clone(),
             tags: record.tags.join(", "),
             prefix: record.prefix.to_string(),
             starts_on: date_text(record.starts_on),

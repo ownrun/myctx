@@ -1317,7 +1317,7 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     use crate::access::{CirclesListQuery, OptionalReasonRequest};
     use crate::auth::{LoginQuery, WebSessionView};
     use crate::plugins::{EmailFeedPluginStatusView, ItemImportPayload, ItemSearchPayload};
-    use crate::records::{DocumentDetailQuery, VersionDetailQuery};
+    use crate::records::DocumentDetailQuery;
     use crate::search::{OverviewQuery, RecordsQuery};
     use crate::transfers::FileDownloadQuery;
 
@@ -1535,20 +1535,15 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     assert_eq!(overview_q.space, None);
 
     let detail_q: DocumentDetailQuery = serde_json::from_value(serde_json::json!({
-        "body_offset": "-5",
-        "max_body_chars": 50000,
-        "include_archived": "yes"
+        "version": "3",
+        "text_of": "description",
+        "text_offset": "-5",
+        "max_text_chars": ""
     }))?;
-    assert_eq!(detail_q.body_offset, Some(-5));
-    assert_eq!(detail_q.max_body_chars, Some(50000));
-    assert_eq!(detail_q.include_archived, Some(true));
-
-    let ver_q: VersionDetailQuery = serde_json::from_value(serde_json::json!({
-        "body_offset": "",
-        "max_body_chars": "2000"
-    }))?;
-    assert_eq!(ver_q.body_offset, None);
-    assert_eq!(ver_q.max_body_chars, Some(2000));
+    assert_eq!(detail_q.version, Some(3));
+    assert_eq!(detail_q.text_of, Some(myctx_types::TextOf::Description));
+    assert_eq!(detail_q.text_offset, Some(-5));
+    assert_eq!(detail_q.max_text_chars, None);
 
     let dl_q: FileDownloadQuery = serde_json::from_value(serde_json::json!({
         "version": "3",

@@ -15,7 +15,7 @@ async fn a_connected_agent_goes_on_after_a_restart() -> Result<()> {
 
     stack.restart().await?;
     let read = agent.call("get_record", json!({"id": saved["id"]}));
-    assert_eq!(read.await?["body"], body);
+    assert_eq!(read.await?["text"], body);
     Agent::connect(ALICE, &[]).await?;
     Ok(())
 }

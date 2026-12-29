@@ -113,10 +113,7 @@ async fn previews_read_the_file_prefix_and_return_exact_requested_bytes() -> any
         .await?;
     // A legacy row without a persisted size must fall back to the blob store.
     let blob = ManagedBlob::new(&store, &put.blob_ref, None, &put.sha256_hex);
-    assert_eq!(
-        blob.preview(4).await?,
-        Some((b"%PDF".to_vec(), payload.len() as u64))
-    );
+    assert_eq!(blob.preview(4).await?, Some(b"%PDF".to_vec()));
     let fixture = myctx_transfers::test_support::local_files()?;
     for (range, expected) in [
         (None, &payload[..]),

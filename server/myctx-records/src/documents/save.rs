@@ -624,12 +624,8 @@ mod tests {
         );
 
         let mcp_err = VersionedMutationError::VersionConflict(details)
-            .into_app_error("Call `get_record(include_archived=true)` to reload before retrying.");
-        assert!(
-            mcp_err
-                .public_message()
-                .contains("get_record(include_archived=true)")
-        );
+            .into_app_error("Call `get_record` to reload before retrying.");
+        assert!(mcp_err.public_message().contains("get_record"));
         Ok(())
     }
 }

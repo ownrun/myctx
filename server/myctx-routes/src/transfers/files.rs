@@ -6,33 +6,32 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use myctx_auth::{ConsoleSessionError, WebSessionUser};
-use myctx_caller::ServiceError;
+use myctx_caller::{Caller, ServiceError};
 use myctx_console_api::auth::ConsoleFlashError;
 use myctx_console_api::endpoints;
-use myctx_console_api::transfers::{ContentFileTextResponse, FileDownloadQuery};
+use myctx_console_api::transfers::FileDownloadQuery;
 use myctx_records::files::{FileContents, FileRow, load_file, open_file_contents};
+use myctx_search::text::{NoText, read_text};
 use myctx_transfers::security::{is_inline_preview_allowed, sniff_mime};
 use myctx_types::{RecordOrVersionUuid, Sha256Hex};
 
 use super::download::ManagedBlob;
 use super::links::html_error_page;
-use super::preview::is_text_preview_allowed;
 use crate::ConsoleState;
 use crate::cookies::AuthCookie;
 use crate::headers::build_content_disposition;
 use crate::http::{
-    ApiErr, ApiResult, ConsoleRouter, EndpointRouter as _, api_error, api_json, bad_request,
-    parse_query, redirect_found, redirect_with_err,
+    ApiErr, ApiResult, ConsoleRouter, EndpointRouter as _, api_error, bad_request, parse_query,
+    redirect_found, redirect_with_err,
 };
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
-    let downloads = crate::http::browser_headers(
+    crate::http::browser_headers(
         ConsoleRouter::new()
             .on(endpoints::DOWNLOAD_FILE, get_api_content_file)
             .route_layer(crate::http::same_origin()),
-    );
-    downloads.on(endpoints::GET_FILE_TEXT, get_api_content_file_text)
+    )
 }
 
 const MAX_TEXT_PREVIEW_BYTES: usize = 64 * 1024;
@@ -146,7 +145,7 @@ fn apply_file_cache_headers(headers: &mut HeaderMap, etag: Option<&str>) {
     }
 }
 
-/// `GET /f/{id}`: the link an assistant gives a person. It holds no token, so it opens only for
+/// `GET /f/{id}?version=`: the link an assistant gives a person. It holds no token, so it opens only for
 /// someone who is signed in and can read the file themselves.
 pub(super) async fn open_file(
     State(state): State<Arc<ConsoleState>>,
@@ -164,6 +163,13 @@ pub(super) async fn open_file(
     let Ok(file_id) = raw_id.parse::<RecordOrVersionUuid>() else {
         return unavailable();
     };
+    let Ok(version) = query.get("version").map(|v| v.parse::<i32>()).transpose() else {
+        return unavailable();
+    };
+    let page = match version {
+        Some(version) => format!("/f/{file_id}?version={version}"),
+        None => format!("/f/{file_id}"),
+    };
     let session = match AuthCookie::WebSession.read(&state.options, &headers) {
         Some(raw) => state.oauth.verify_web_session(raw).await,
         None => Err(ConsoleSessionError::Unauthorized),
@@ -179,17 +185,17 @@ pub(super) async fn open_file(
             return redirect_with_err(code);
         }
         Err(ConsoleSessionError::Unauthorized) => {
-            return redirect_found(&format!("/login?return_to=/f/{file_id}"));
+            return redirect_found(&format!("/login?return_to={page}"));
         }
         Err(ConsoleSessionError::EligibilityRecheckRequired { reauth_url, .. }) => {
-            return redirect_found(&format!("{reauth_url}&return_to=/f/{file_id}"));
+            return redirect_found(&format!("{reauth_url}&return_to={page}"));
         }
     };
-    let found = load_file(&state.records, &session.caller(), file_id, None).await;
+    let found = load_file(&state.records, &session.caller(), file_id, version).await;
     match found {
         Ok(Some(_)) => {
             let query = FileDownloadQuery {
-                version: None,
+                version,
                 inline: Some(true),
             };
             redirect_found(&endpoints::DOWNLOAD_FILE.url(&file_id, &query))
@@ -240,7 +246,7 @@ async fn open_contents(
     session: &WebSessionUser,
     id: RecordOrVersionUuid,
     version: Option<i32>,
-    shown: impl FnOnce(&FileContents) -> bool + Send,
+    shown: bool,
 ) -> Result<(FileRow, FileContents), ApiErr> {
     let caller = session.caller().with_reason("Opened file in web console");
     let found = open_file_contents(&state.records, &caller, id, version, shown).await;
@@ -274,7 +280,7 @@ async fn get_api_content_file(
 
     let caller = session.caller();
     let (file, contents) =
-        open_contents(&state, &session, file_id, query.version, move |_| !is_head).await?;
+        open_contents(&state, &session, file_id, query.version, !is_head).await?;
     // Without a tag the browser stores nothing, and a sensitive file must not stay on a computer after signing out.
     let etag = contents
         .checksum
@@ -347,66 +353,51 @@ async fn get_api_content_file(
     Ok(resp)
 }
 
-// ============================================================================
-// 5. GET /api/content/files/{id}/text
-// ============================================================================
+/// The text of a version of a file.
+pub struct ContentsText {
+    pub text: String,
+    /// The file is too large to read all of it.
+    pub only_the_start: bool,
+}
 
-async fn get_api_content_file_text(
-    State(state): State<Arc<ConsoleState>>,
-    Path(raw_id): Path<String>,
-    query: Result<Query<FileDownloadQuery>, QueryRejection>,
-    Session(session): Session,
-) -> ApiResult {
-    let file_id = parse_file_id(&raw_id)?;
-    let version = parse_query(query)?.version;
-    let (file, contents) = open_contents(&state, &session, file_id, version, |contents| {
-        is_text_preview_allowed(&contents.mime_type)
-    })
-    .await?;
-    let caller = session.caller();
+/// `None` if the version has no text.
+pub async fn text_of_contents(
+    state: &ConsoleState,
+    caller: &Caller,
+    file: &FileContents,
+) -> Result<Option<ContentsText>, ServiceError> {
+    let _permit = state.transfers.acquire().await?;
+    match read_text(&state.search, &state.blobs, caller, file).await? {
+        Ok(text) => {
+            return Ok(Some(ContentsText {
+                text,
+                only_the_start: false,
+            }));
+        }
+        Err(NoText::NoText) => return Ok(None),
+        Err(NoText::Unreadable) => {
+            return Err(ServiceError::ServiceUnavailable(
+                "The contents of this file cannot be read now.".into(),
+            ));
+        }
+        Err(NoText::TooLarge) => {}
+    }
     let stored = state
         .transfers
-        .find_contents(&state.blobs, &caller, contents.version_id)
-        .await?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
-    if !is_text_preview_allowed(&contents.mime_type) {
-        return Err(ApiErr::from(api_error(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "Text preview is not supported for this file type.",
-        )));
-    }
-
-    let permit = state.transfers.acquire().await?;
-
-    let (raw_bytes, total_bytes) = ManagedBlob::of(&stored)
+        .find_contents(&state.blobs, caller, file.version_id)
+        .await?;
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    let start = ManagedBlob::of(&stored)
         .preview(MAX_TEXT_PREVIEW_BYTES)
-        .await?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
-
-    drop(permit);
-
-    if raw_bytes.contains(&0) {
-        return Err(ApiErr::from(api_error(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "Binary file cannot be previewed as text.",
-        )));
-    }
-
-    let truncated = total_bytes > (raw_bytes.len() as u64);
-    let text = String::from_utf8_lossy(&raw_bytes).into_owned();
-
-    Ok(api_json(
-        StatusCode::OK,
-        &ContentFileTextResponse {
-            id: file.id,
-            version: contents.version,
-            filename: file.filename,
-            mime_type: contents.mime_type,
-            text,
-            truncated,
-            total_bytes,
-        },
-    ))
+        .await?;
+    Ok(start
+        .filter(|bytes| !bytes.contains(&0))
+        .map(|bytes| ContentsText {
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+            only_the_start: true,
+        }))
 }
 
 /// The ID of a file, or of one of its versions, as in links from before files had an ID of their own.

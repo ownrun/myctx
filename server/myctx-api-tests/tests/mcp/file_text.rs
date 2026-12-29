@@ -1,7 +1,9 @@
 //! Assistants read the text of files, page by page.
 use anyhow::{Context, Result};
-use http::StatusCode;
-use myctx_test_support::fixtures::{NewFile, TestServer, json_arr, json_str};
+use http::{StatusCode, header};
+use myctx_test_support::fixtures::{
+    NewFile, StoredBlob, TestServer, header_str, json_arr, json_str,
+};
 use myctx_types::{ApprovalTime, RecordUuid};
 use serde_json::{Value, json};
 
@@ -20,7 +22,7 @@ pub async fn text_of_files(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let read = async |id: RecordUuid, offset: usize| {
         let args = json!({ "id": id, "text_offset": offset });
-        env.tool_ok(&jwt, "get_file", args).await
+        env.tool_ok(&jwt, "get_record", args).await
     };
 
     // Positions count characters, not bytes.
@@ -45,8 +47,26 @@ pub async fn text_of_files(env: &TestServer) -> Result<()> {
     let end = read(file, long.chars().count() + 5).await?;
     assert_eq!(end["text"], "");
     assert!(end.get("next_text_offset").is_none(), "{end}");
-    let plain = env.tool_ok(&jwt, "get_file", json!({ "id": file })).await?;
-    assert!(plain.get("text").is_none(), "{plain}");
+    // It takes the start without a question, and makes a link for programs only if somebody asks for it.
+    let plain = env
+        .tool_ok(&jwt, "get_record", json!({ "id": file }))
+        .await?;
+    assert_eq!(plain["text_of"], "contents");
+    assert_eq!(plain["next_text_offset"], 12_000);
+    ["download_url", "raw_download_header"]
+        .into_iter()
+        .for_each(|key| assert!(plain.get(key).is_none(), "{key} in {plain}"));
+    let links: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp.file_links")
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(links, 0);
+    // A page that stops exactly at the end is the last one.
+    let last = json!({
+        "id": file, "text_offset": long.chars().count() - 200, "max_text_chars": 200
+    });
+    let last = env.tool_ok(&jwt, "get_record", last).await?;
+    assert_eq!(json_str(&last, "text")?.chars().count(), 200);
+    assert!(last.get("next_text_offset").is_none(), "{last}");
     let console = env.url(&format!("/?file={file}"));
     assert_eq!(plain["console_url"], console);
 
@@ -58,7 +78,7 @@ pub async fn text_of_files(env: &TestServer) -> Result<()> {
     env.tool_ok(&jwt, "upload_file", newer).await?;
     assert_eq!(read(file, 0).await?["text"], "One lantern");
     let old = json!({ "id": file, "version": 1, "text_offset": 0 });
-    let old = env.tool_ok(&jwt, "get_file", old).await?;
+    let old = env.tool_ok(&jwt, "get_record", old).await?;
     assert_eq!(old["text_total_chars"], long.chars().count());
 
     let scan = add(env, "scan.pdf", "application/pdf", b"%PDF-1.4").await?;
@@ -68,8 +88,35 @@ pub async fn text_of_files(env: &TestServer) -> Result<()> {
         let read = read(file, 0).await?;
         assert_eq!(read["text_skipped_reason"], reason, "{read}");
         assert_eq!(read["next_step"].is_string(), reason == "no_text", "{read}");
-        assert!(read.get("text").is_none(), "{read}");
+        assert_eq!(read["text_of"], "description", "{read}");
+        // The description does not come in place of the contents that somebody asked for.
+        let contents = json!({ "id": file, "text_of": "contents" });
+        let contents = env.tool_ok(&jwt, "get_record", contents).await?;
+        assert_eq!(contents["text_skipped_reason"], reason, "{contents}");
+        assert!(contents.get("text").is_none(), "{contents}");
+        assert_eq!(contents["contents"]["description"], "", "{contents}");
     }
+    // The rest of the record still opens if the store lost the contents.
+    let lost = add(env, "lost.txt", "text/plain", b"Lost note").await?;
+    let picture = add(env, "lost.png", "image/png", b"Lost picture").await?;
+    for bytes in [&b"Lost note"[..], b"Lost picture"] {
+        let stored = env.blobs.put(Box::pin(bytes), 100).await?;
+        assert!(env.blobs.delete(&stored.blob_ref).await?);
+    }
+    let shown = read(lost, 0).await?;
+    assert_eq!(shown["title"], "lost.txt", "{shown}");
+    assert_eq!(shown["text_skipped_reason"], "unreadable", "{shown}");
+    assert_eq!(shown["text_of"], "description", "{shown}");
+    assert!(shown.get("next_step").is_none(), "{shown}");
+    let shown = json!({ "id": picture, "file_as": "image" });
+    let (_, shown, raw) = env.call_tool(&jwt, "get_record", shown).await?;
+    assert_eq!(json_arr(&raw, "content")?.len(), 1, "{raw}");
+    assert_eq!(shown["title"], "lost.png", "{shown}");
+    assert_eq!(shown["image_skipped_reason"], "unreadable", "{shown}");
+    let text = format!("/api/content/records/{lost}?text_of=contents");
+    let text = alice.get(&text).await?;
+    assert_eq!(text.status(), StatusCode::SERVICE_UNAVAILABLE);
+
     // The assistant can save what the scan says, of any length. Lists show only the start of it.
     let says = "Lease of the flat.\n".repeat(40);
     let describe = json!({ "id": scan, "expected_revision": 1, "body": says, "reason": "test" });
@@ -84,8 +131,33 @@ pub async fn text_of_files(env: &TestServer) -> Result<()> {
         shown.contains("**Lease**") && shown.len() < says.len(),
         "{hit}"
     );
-    let whole = env.tool_ok(&jwt, "get_file", json!({ "id": scan })).await?;
-    assert_eq!(whole["description"], says);
+    let whole = read(scan, 0).await?;
+    assert_eq!(whole["text"], says);
+    assert_eq!(whole["text_of"], "description");
+    assert!(whole.get("next_step").is_none(), "{whole}");
+    // `file_as` cannot open what is only in another system.
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
+    let elsewhere: uuid::Uuid = sqlx::query_scalar(
+        "SELECT context.add_record('file', $1, 'archive.pdf', p_mime => 'application/pdf', p_uri => 'paperless:doc/7')",
+    )
+    .bind(&env.alice_space)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let elsewhere = json!({ "id": elsewhere });
+    let elsewhere = env.tool_ok(&jwt, "get_record", elsewhere).await?;
+    assert_eq!(elsewhere["text_skipped_reason"], "no_text", "{elsewhere}");
+    assert!(elsewhere.get("next_step").is_none(), "{elsewhere}");
+    // It would save over the description if it did that for the version without one.
+    let first = json!({ "id": scan, "version": 1 });
+    let first = env.tool_ok(&jwt, "get_record", first).await?;
+    assert_eq!(first["text"], "");
+    assert_eq!(first["text_skipped_reason"], "no_text");
+    assert!(first.get("next_step").is_none(), "{first}");
+    let contents = json!({ "id": scan, "text_of": "contents" });
+    let contents = env.tool_ok(&jwt, "get_record", contents).await?;
+    assert_eq!(contents["text_skipped_reason"], "no_text", "{contents}");
+    assert!(contents.get("text").is_none(), "{contents}");
     let upload = json!({
         "filename": "ticket.pdf", "content_base64": "JVBERi0xLjQ=", "description": says, "reason": "test"
     });
@@ -103,7 +175,16 @@ pub async fn text_of_files(env: &TestServer) -> Result<()> {
         .execute(&env.ephemeral_admin_pool)
         .await?;
     }
-    assert_eq!(read(scan, 0).await?["text"], "First page\n\nSecond page");
+    let both = read(scan, 0).await?;
+    assert_eq!(both["text"], "First page\n\nSecond page");
+    assert_eq!(both["text_of"], "contents");
+    assert_eq!(both["contents"]["description_truncated"], true, "{both}");
+    let described = json!({ "id": scan, "text_of": "description", "text_offset": 9 });
+    let described = env.tool_ok(&jwt, "get_record", described).await?;
+    assert_eq!(described["text"], says[9..]);
+    assert_eq!(described["text_of"], "description");
+    assert_eq!(described["text_total_chars"], says.chars().count());
+    assert!(described.get("text_skipped_reason").is_none());
 
     // A sensitive file gives nothing until the person approves, and one read is recorded.
     alice.set_sensitive(&file.to_string(), true).await?;
@@ -122,8 +203,8 @@ pub async fn text_of_files(env: &TestServer) -> Result<()> {
     // An assistant that may only find files reads no text, and neither does Bob.
     env.tool_err(
         &env.bob_jwt()?,
-        "get_file",
-        json!({ "id": scan, "text_offset": 0 }),
+        "get_record",
+        json!({ "id": scan }),
         "NOT_FOUND",
     )
     .await?;
@@ -136,14 +217,96 @@ pub async fn text_of_files(env: &TestServer) -> Result<()> {
     let withheld = read(scan, 0).await?;
     assert_eq!(withheld["needs_approval"], true);
     assert!(!withheld.to_string().contains("First page"), "{withheld}");
-    let withheld = env
-        .tool_ok(&jwt, "get_record", json!({ "id": scan }))
-        .await?;
     assert!(withheld.get("contents").is_none(), "{withheld}");
     let ask = json!({ "read_ids": [scan], "reason": "test" });
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
     assert_eq!(read(scan, 0).await?["text"], "First page\n\nSecond page");
+    Ok(())
+}
+
+/// A file from before files had an ID of their own has the ID of its first version. That version opens with its own name,
+/// type and texts, also with a link and with an approval.
+pub async fn first_version_of_an_old_file(env: &TestServer) -> Result<()> {
+    old_file(env, "Old plan", false).await?;
+    old_file(env, "Old plan in the database", true).await
+}
+
+async fn old_file(env: &TestServer, text: &'static str, in_database: bool) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let id = RecordUuid::now_v7();
+    let stored = env.blobs.put(Box::pin(text.as_bytes()), 100).await?;
+    let blob = StoredBlob::from(&stored);
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
+    if in_database {
+        myctx_schema_tests::store_blob(&env.ephemeral_admin_pool, text).await?;
+    } else {
+        sqlx::query("SELECT context.add_blob($1, $2, $3)")
+            .bind(blob.checksum)
+            .bind(i64::try_from(blob.size_bytes)?)
+            .bind(blob.uri)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query(
+        "SELECT context.add_record('file', $1, 'old.txt', 'Old note', p_mime => 'text/plain',
+                                   p_checksum => $2, p_id => $3, p_version => $3)",
+    )
+    .bind(&env.alice_space)
+    .bind(blob.checksum)
+    .bind(id.as_uuid())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    // The link has the version that the assistant named, also while it is the current one.
+    let page = format!("/f/{id}?version=1");
+    let named = json!({ "id": id, "version": 1, "file_as": "download" });
+    let named = env.tool_ok(&jwt, "get_record", named).await?;
+    assert_eq!(named["download_url"], env.url(&page));
+    let newer = json!({
+        "replace_file_id": id, "expected_revision": 1, "filename": "plan.json",
+        "content_text": "{\"plan\": \"new\"}", "reason": "test"
+    });
+    let newer = env.tool_ok(&jwt, "upload_file", newer).await?;
+    let rename = json!({
+        "id": id, "expected_revision": newer["revision"], "title": "plan.json", "body": "New note",
+        "reason": "test"
+    });
+    env.tool_ok(&jwt, "save_record", rename).await?;
+
+    for sensitive in [false, true] {
+        if sensitive {
+            alice.set_sensitive(&id.to_string(), true).await?;
+            let ask = json!({ "read_ids": [id], "reason": "test" });
+            let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
+            alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+        }
+        let old = json!({ "id": id, "version": 1, "file_as": "download" });
+        let old = env.tool_ok(&jwt, "get_record", old).await?;
+        assert_eq!(old["title"], "old.txt", "{old}");
+        assert_eq!(old["version"], 1);
+        assert_eq!(old["text"], text, "{old}");
+        assert_eq!(old["contents"]["mime_type"], "text/plain");
+        assert_eq!(old["contents"]["size_bytes"], text.len());
+        assert_eq!(old["contents"]["description"], "Old note");
+        assert_eq!(old["download_url"], env.url(&page));
+        let program = env.download_version(&jwt, id.into_uuid(), Some(1)).await?;
+        assert_eq!(program.text().await?, text);
+        let old = json!({ "id": id, "version": 1, "text_of": "description" });
+        let old = env.tool_ok(&jwt, "get_record", old).await?;
+        assert_eq!(old["text"], "Old note", "{old}");
+        let old = format!("/api/content/records/{id}?version=1&text_of=contents");
+        assert_eq!(alice.get_json(&old).await?["text"], text);
+        let opened = alice.get_status(&page, StatusCode::FOUND).await?;
+        let opened = header_str(&opened, &header::LOCATION)?.to_string();
+        let opened = alice.get_status(&opened, StatusCode::OK).await?;
+        assert_eq!(opened.text().await?, text);
+    }
+    let signed_out = env.get(&page).await?;
+    assert_eq!(
+        header_str(&signed_out, &header::LOCATION)?,
+        format!("/login?return_to={page}")
+    );
     Ok(())
 }
 
@@ -208,7 +371,7 @@ pub async fn details_of_files(env: &TestServer) -> Result<()> {
     let get = json!({ "id": loose, "include_versions": true });
     let shown = env.tool_ok(&jwt, "get_record", get).await?;
     assert_eq!(shown["contents"]["size_bytes"], 8, "{shown}");
-    assert!(shown["contents"].get("description").is_none(), "{shown}");
+    assert_eq!(shown["text"], "# Badger", "{shown}");
     assert_eq!(shown["versions_has_more"], false);
     assert_eq!(shown["hidden_earlier_versions"], false);
     let sizes: Vec<_> = json_arr(&shown, "versions")?
@@ -234,10 +397,12 @@ pub async fn details_of_files(env: &TestServer) -> Result<()> {
     let old = json!({ "id": loose, "version": 1 });
     let old = env.tool_ok(&jwt, "get_record", old).await?;
     assert_eq!(old["contents"]["size_bytes"], 5, "{old}");
-    let shown = env
-        .tool_ok(&jwt, "get_record", json!({ "id": document }))
-        .await?;
+    // A document has only one text, so `text_of` changes nothing.
+    let shown = json!({ "id": document, "text_of": "contents" });
+    let shown = env.tool_ok(&jwt, "get_record", shown).await?;
+    assert_eq!(shown["text"], "Badger folder", "{shown}");
     assert!(shown.get("contents").is_none(), "{shown}");
+    assert!(shown.get("text_of").is_none(), "{shown}");
     assert_eq!(shown["files"][0]["id"], attached["id"]);
     Ok(())
 }

@@ -89,6 +89,15 @@ where
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
+pub(crate) fn deserialize_opt_query_i32<'de, D>(deserializer: D) -> Result<Option<i32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    deserialize_opt_query_i64(deserializer)?
+        .map(|number| i32::try_from(number).map_err(serde::de::Error::custom))
+        .transpose()
+}
+
 pub(crate) fn deserialize_opt_query_i64<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
 where
     D: Deserializer<'de>,

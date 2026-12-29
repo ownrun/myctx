@@ -14,7 +14,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::records::{ContentDocumentDetailResponse, DocumentDetailQuery};
-use myctx_types::{RecordKind, RecordUuid, SpaceName, UserId, Username};
+use myctx_types::{RecordKind, RecordUuid, SpaceName, TextOf, UserId, Username};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
@@ -208,15 +208,12 @@ pub fn DocumentReaderView(
             return;
         };
         spawn_local(async move {
-            let res = client
-                .document(
-                    id,
-                    &DocumentDetailQuery {
-                        include_archived: Some(true),
-                        ..DocumentDetailQuery::default()
-                    },
-                )
-                .await;
+            // The page of a file loads its contents.
+            let query = DocumentDetailQuery {
+                text_of: Some(TextOf::Description),
+                ..DocumentDetailQuery::default()
+            };
+            let res = client.document(id, &query).await;
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
@@ -266,8 +263,8 @@ pub fn DocumentReaderView(
         let Some(Ok(doc)) = doc_state.get_untracked() else {
             return;
         };
-        if !doc.body_truncated {
-            body_copy.copy(&doc.body, move || {
+        if !doc.text_truncated {
+            body_copy.copy(&doc.text, move || {
                 let _ = on_flash_cb.try_run(FlashMessage::err("Unable to copy to clipboard."));
             });
             return;
@@ -281,15 +278,14 @@ pub fn DocumentReaderView(
         let Some((req_gen, gen_arc)) = load_gen.next_token() else {
             return;
         };
-        let include_arch = doc.archived_at.is_some();
         spawn_local(async move {
-            let res = client.document_full(id, Some(doc), include_arch).await;
+            let res = client.document_full(id, None, Some(doc)).await;
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
             match res {
                 Ok(full) => {
-                    let body = full.body.clone();
+                    let body = full.text.clone();
                     if gen_arc.load(Ordering::Acquire) == req_gen
                         && !edit.is_editing.try_get_untracked().unwrap_or(false)
                     {
@@ -481,7 +477,7 @@ pub fn DocumentReaderView(
         doc_state
             .get()
             .and_then(Result::ok)
-            .map(|d| extract_email_envelope(&d.body, d.mail.is_some()))
+            .map(|d| extract_email_envelope(&d.text, d.mail.is_some()))
     });
     let display_body =
         Signal::derive(move || parsed_email.get().map(|p| p.body).unwrap_or_default());

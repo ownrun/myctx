@@ -96,8 +96,7 @@ async fn clean_up(env: &TestServer) -> Result<i32> {
 
 async fn record(web: &WebClient<'_>, id: &Value) -> Result<Value> {
     let id = id.as_str().context("id")?;
-    web.get_json(&format!("/api/content/records/{id}?include_archived=true"))
-        .await
+    web.get_json(&format!("/api/content/records/{id}")).await
 }
 
 /// The only file on a document.
@@ -367,7 +366,7 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     assert_eq!(second["id"], *id);
     assert_eq!(second["messages_imported"], 3);
     let document = record(&alice, id).await?;
-    assert!(json_str(&document, "body")?.contains("receipt notice is attached"));
+    assert!(json_str(&document, "text")?.contains("receipt notice is attached"));
     assert_eq!(document["space"], "family");
     assert_eq!(document["prefix"], "Visa/2026");
     assert_eq!(document["sensitive"], true);
@@ -377,7 +376,7 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     // The assistant may edit the conversation, not read its attachment.
     let open = json!({ "id": file["id"] });
     assert_eq!(
-        env.tool_ok(&jwt, "get_file", open).await?["needs_approval"],
+        env.tool_ok(&jwt, "get_record", open).await?["needs_approval"],
         true
     );
 
@@ -1052,9 +1051,10 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
     env.tool_ok(&jwt, preview, lease.clone()).await?;
-    env.tool_ok(&jwt, "get_file", json!({ "id": file })).await?;
+    env.tool_ok(&jwt, "get_record", json!({ "id": file }))
+        .await?;
     // While it is in the trash, the assistant hears the same as for a scan that is not there.
-    let archived = format!("/api/content/records/{file}?include_archived=true");
+    let archived = format!("/api/content/records/{file}");
     delete(&alice, &alice.get_json(&archived).await?).await?;
     let other = json!({ "item": item(paperless, &json!({ "doc_id": 999 })) });
     let missing = env.tool_err(&jwt, preview, other, "NOT_FOUND").await?;

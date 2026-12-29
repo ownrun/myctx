@@ -4,33 +4,38 @@ use myctx_records::approved::open_approved;
 use myctx_records::documents as documents_domain;
 use myctx_records::documents::links::DocumentLinkDetailRow;
 use myctx_records::documents::{DocumentLookup, GetDocumentParams, history};
-use myctx_types::{AuthScope, ExternalKey, RecordOrVersionUuid, SpaceName};
+use myctx_search::text::{NoText, read_text};
+use myctx_types::{AuthScope, ExternalKey, FileStorageKind, RecordKind, SpaceName, TextOf};
 use rmcp::model::CallToolResult;
 
 use crate::schema::parse_opt_uuid;
-use crate::schema::records::files::{FileContentsInfo, FileDetails, FileLinkInfo};
+use crate::schema::records::files::{FileContentsInfo, FileLinkInfo};
 use crate::schema::records::read::{
-    DEFAULT_GET_BODY_CHARS, DocumentText, GetRecordInput, GetRecordOutput, MAX_GET_BODY_CHARS,
-    MIN_GET_BODY_CHARS, RecordLinkEntry, RecordLinks, VersionEntry, Versions, validate_body_offset,
+    DEFAULT_GET_TEXT_CHARS, FileAs, GetRecordInput, GetRecordOutput, MAX_GET_TEXT_CHARS,
+    MIN_GET_TEXT_CHARS, RecordLinkEntry, RecordLinks, ShownVersion, TextPage, VersionEntry,
+    Versions, validate_text_offset,
 };
-use crate::tools::{ToolDeps, console_url, json_success, require_scopes};
+use crate::tools::transfers::downloads::{download_links, image};
+use crate::tools::{ToolDeps, console_url, json_success, require_read, require_scopes};
 
 pub async fn get_record(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: GetRecordInput,
 ) -> Result<CallToolResult, ServiceError> {
-    require_scopes(auth, &[AuthScope::ContextRead])?;
+    require_read(auth)?;
+    // Without it only files are visible.
+    let sees_context = auth.caller.scopes().has(AuthScope::ContextRead);
+    if input.external_key.is_some() {
+        require_scopes(auth, &[AuthScope::ContextRead])?;
+    }
     let parsed_id = parse_opt_uuid(input.id.as_deref(), "id")?;
     let lookup = match (
         parsed_id,
         input.space.as_deref(),
         input.external_key.as_deref(),
     ) {
-        (Some(id), None, None) => DocumentLookup::ById {
-            id,
-            include_archived: true,
-        },
+        (Some(id), None, None) => DocumentLookup::ById(id),
         (None, Some(sp), Some(ext)) => DocumentLookup::ByExternalKey {
             space: SpaceName::try_new(sp)?.into_inner(),
             external_key: ExternalKey::try_new(ext)?.into_inner(),
@@ -43,14 +48,15 @@ pub async fn get_record(
         }
     };
 
-    let body_offset = input.body_offset.unwrap_or(0);
-    let body_offset_i32 = validate_body_offset(body_offset)?;
-    let max_body_chars = input.max_body_chars.unwrap_or(DEFAULT_GET_BODY_CHARS);
-    if !(MIN_GET_BODY_CHARS..=MAX_GET_BODY_CHARS).contains(&max_body_chars) {
+    let text_offset = input.text_offset.unwrap_or(0);
+    let body_offset = validate_text_offset(text_offset)?;
+    let max_text_chars = input.max_text_chars.unwrap_or(DEFAULT_GET_TEXT_CHARS);
+    let page = text_offset as usize..text_offset as usize + max_text_chars as usize;
+    if !(MIN_GET_TEXT_CHARS..=MAX_GET_TEXT_CHARS).contains(&max_text_chars) {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             format!(
-                "`max_body_chars` must be between {MIN_GET_BODY_CHARS} and {MAX_GET_BODY_CHARS}."
+                "`max_text_chars` must be between {MIN_GET_TEXT_CHARS} and {MAX_GET_TEXT_CHARS}."
             ),
         ));
     }
@@ -71,24 +77,67 @@ pub async fn get_record(
         caller,
         GetDocumentParams {
             lookup,
-            body_offset: body_offset_i32,
-            max_body_chars: max_body_chars as i32,
+            body_offset,
+            max_body_chars: max_text_chars as i32,
             requested_version,
             member_order: MemberOrder::UsernameAsc,
-            include_links: true,
+            include_links: sees_context,
         },
     )
     .await?;
+    if input.file_as.is_some() && rec.kind == RecordKind::Document {
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
+            "`file_as` is only for a file, and this is a document. Omit it.",
+        ));
+    }
     if rec.text.is_none() {
-        let id = RecordOrVersionUuid::from(rec.id);
         let caller = auth.caller.with_reason("Read an approved record");
-        let approved = open_approved(&deps.records, &caller, id, requested_version).await?;
+        let approved = open_approved(&deps.records, &caller, rec.id, requested_version).await?;
         if let Some(approved) = approved {
-            let start = body_offset as usize;
-            let page = start..start + max_body_chars as usize;
-            rec.show_approved(approved, page, requested_version.is_some());
+            rec.show_approved(approved, page.clone(), requested_version.is_some());
         }
     }
+
+    // Without an approval, both the contents and the text are missing.
+    let file = rec.file.take().and_then(|file| file.contents);
+    let mut text_of = None;
+    let mut text_skipped_reason = None;
+    let mut next_step = None;
+    let (mut download, mut picture) = (None, None);
+    if let (Some(file), Some(text)) = (&file, &mut rec.text) {
+        text_of = Some(TextOf::Description);
+        if input.text_of != text_of {
+            match read_text(&deps.search, &deps.blobs, caller, file).await? {
+                Ok(contents) => {
+                    text.show(&contents, page);
+                    text_of = Some(TextOf::Contents);
+                }
+                Err(reason) => {
+                    text_skipped_reason = Some(reason);
+                    // A description that somebody wrote must not be replaced, also not by one of an earlier version.
+                    let undescribed = file.is_current
+                        && file.description.is_empty()
+                        && file.storage() == FileStorageKind::Blob;
+                    next_step = (reason == NoText::NoText && undescribed).then_some(
+                        "Read the file yourself, with `file_as`. Then save what it says as its `body` with `save_record`, so that a search finds it, or ask the person if they want that. If you cannot open it, tell them.",
+                    );
+                }
+            }
+        }
+        match input.file_as {
+            Some(FileAs::Download) => {
+                download = download_links(deps, auth, rec.id, requested_version, file).await?
+            }
+            Some(FileAs::Image) => picture = Some(image(deps, auth, file).await?),
+            None => {}
+        }
+    }
+    let (picture, image_skipped_reason) = match picture {
+        Some(Ok(picture)) => (Some(picture), None),
+        Some(Err(reason)) => (None, Some(reason)),
+        None => (None, None),
+    };
 
     let versions = if input.include_versions.unwrap_or(false) {
         history::list(&deps.records, caller, rec.id)
@@ -126,27 +175,34 @@ pub async fn get_record(
         .into_iter()
         .map(|file| FileLinkInfo {
             id: file.id,
-            file: FileDetails::from(file).shortened(),
+            file: file.into(),
         })
         .collect();
 
-    let text = rec.text.map(|text| {
-        let returned_chars = text.body.chars().count() as u32;
-        let end_pos = body_offset.saturating_add(returned_chars);
-        let body_truncated = i64::from(end_pos) < i64::from(text.body_total_chars);
-        DocumentText {
-            body: text.body,
-            body_offset,
-            body_total_chars: text.body_total_chars,
-            body_truncated,
-            next_body_offset: body_truncated.then_some(end_pos),
-            version: text.version,
-            latest_version: text.latest_version,
-            is_historical: text.change.is_some(),
-            search_aliases: text.search_aliases,
-            change: text.change,
-        }
-    });
+    let (version, text) = rec
+        .text
+        .map(|text| {
+            // The description must not look like the contents that somebody asked for.
+            let missing = input.text_of == Some(TextOf::Contents) && text_skipped_reason.is_some();
+            let next_text_offset = text.next_offset(body_offset);
+            let page = (!missing).then_some(TextPage {
+                next_text_offset,
+                text: text.body,
+                text_of,
+                text_offset,
+                text_total_chars: text.body_total_chars,
+            });
+            let version = ShownVersion {
+                version: text.version,
+                latest_version: text.latest_version,
+                is_historical: text.change.is_some(),
+                search_aliases: text.search_aliases,
+                change: text.change,
+            };
+            (version, page)
+        })
+        .unzip();
+    let text: Option<TextPage> = text.flatten();
 
     let map_link = |l: DocumentLinkDetailRow| RecordLinkEntry {
         id: l.document_id,
@@ -160,7 +216,7 @@ pub async fn get_record(
     };
     let outgoing: Vec<RecordLinkEntry> = rec.outgoing_links.into_iter().map(map_link).collect();
     let incoming: Vec<RecordLinkEntry> = rec.incoming_links.into_iter().map(map_link).collect();
-    let links = if outgoing.is_empty() && incoming.is_empty() {
+    let links = if !sees_context || outgoing.is_empty() && incoming.is_empty() {
         None
     } else {
         Some(RecordLinks { outgoing, incoming })
@@ -178,15 +234,21 @@ pub async fn get_record(
         my_access: rec.my_access,
         title: rec.title,
         sensitive: rec.sensitive,
-        needs_approval: text.is_none(),
+        needs_approval: version.is_none(),
+        contents: file.map(|contents| {
+            let mut contents = FileContentsInfo::from(contents);
+            if text.is_some() && text_of == Some(TextOf::Description) {
+                contents.description = None;
+                contents.description_truncated = false;
+            }
+            contents
+        }),
+        version,
         text,
-        contents: rec
-            .file
-            .and_then(|file| file.contents)
-            .map(|contents| FileContentsInfo {
-                description: None,
-                ..contents.into()
-            }),
+        text_skipped_reason,
+        next_step,
+        download,
+        image_skipped_reason,
         tags: rec.tags,
         external_key: rec.external_key,
         starts_on: rec.starts_on,
@@ -200,10 +262,12 @@ pub async fn get_record(
         files,
         files_has_more: rec.files_has_more,
         versions,
-        members: rec.members,
-        circles: rec.circles,
+        members: sees_context.then_some(rec.members),
+        circles: sees_context.then_some(rec.circles),
         links,
     };
 
-    json_success(&document)
+    let mut answer = json_success(&document)?;
+    answer.content.extend(picture);
+    Ok(answer)
 }

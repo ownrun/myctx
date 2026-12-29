@@ -248,7 +248,7 @@ pub async fn on_demand_email(
     assert_eq!(reply["id"], thread_id);
     assert_eq!(json_arr(&reply, "file_ids")?.len(), 0);
     let detail = alice_web.get_json(&thread_url).await?;
-    assert!(json_str(&detail, "body")?.contains("REPLY-204"));
+    assert!(json_str(&detail, "text")?.contains("REPLY-204"));
     let files = json_arr(&detail, "files")?;
     assert_eq!(files.len(), 1);
     assert_eq!(files[0]["id"], receipt);
@@ -321,6 +321,17 @@ pub async fn on_demand_email(
         assert_eq!(alice_web.get_json(&url).await?["mail"], sent);
     }
     assert_eq!(alice_web.get_json(&thread_url).await?["mail"], Value::Null);
+    // An earlier version says it too. The file that came with the mail does not.
+    let first = alice_web.get_json(&format!("{url}?version=1")).await?;
+    assert_eq!((&first["version"], &first["mail"]), (&json!(1), &sent));
+    let file = json_str(&imp_got2["files"][0], "id")?;
+    let file = alice_web
+        .get_json(&format!("/api/content/records/{file}"))
+        .await?;
+    assert_eq!(
+        (&file["kind"], &file["mail"]),
+        (&json!("file"), &Value::Null)
+    );
 
     // 13.5 Archived skip
     env.tool_ok(
@@ -1043,7 +1054,7 @@ pub async fn on_demand_email(
         let id = thread_id.clone();
         async move {
             let got = env.tool_ok(&jwt, "get_record", json!({ "id": id })).await?;
-            Ok::<_, anyhow::Error>((json_str(&got, "body")?.to_string(), got["revision"].clone()))
+            Ok::<_, anyhow::Error>((json_str(&got, "text")?.to_string(), got["revision"].clone()))
         }
     };
 

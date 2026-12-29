@@ -14,8 +14,7 @@ use myctx_console_api::records::{
     ContentDocumentDetailResponse, ContentFileView, SetSensitiveRequest,
 };
 use myctx_console_api::transfers::{
-    ContentFileTextResponse, MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse,
-    MultipartUploadStatus,
+    MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse, MultipartUploadStatus,
 };
 use myctx_types::{RecordUuid, StoreName, UploadUuid, VersionUuid};
 use tokio::sync::{Mutex, Notify, watch};
@@ -567,32 +566,16 @@ async fn attachments_preview_gallery_steps_between_files_with_arrow_keys() -> Re
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json(
-        format!("**/api/content/files/{file1}/text*"),
-        ContentFileTextResponse {
-            id: file1,
-            version: 1,
-            filename: "one.txt".to_string(),
-            mime_type: "text/plain".to_string(),
-            text: "First file text content".to_string(),
-            truncated: false,
-            total_bytes: 23,
-        },
-    )
-    .await?;
-    page.route_json(
-        format!("**/api/content/files/{file2}/text*"),
-        ContentFileTextResponse {
-            id: file2,
-            version: 1,
-            filename: "two.txt".to_string(),
-            mime_type: "text/plain".to_string(),
-            text: "Second file text content".to_string(),
-            truncated: false,
-            total_bytes: 24,
-        },
-    )
-    .await?;
+    for (id, name, text) in [
+        (file1, "one.txt", "First file text content"),
+        (file2, "two.txt", "Second file text content"),
+    ] {
+        page.route_json(
+            format!("**/api/content/records/{id}?version=1&text_of=contents*"),
+            document_detail(id, "alice", name, text)?,
+        )
+        .await?;
+    }
     page.route_json(format!("**/api/content/records/{doc_id}*"), doc)
         .await?;
 

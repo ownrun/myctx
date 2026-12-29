@@ -23,7 +23,7 @@ pub async fn find_approved_contents(
 ) -> Result<Option<ApprovedContents>, ServiceError> {
     sqlx::query_as(
         "SELECT title AS filename, mime_type, checksum AS sha256, size_bytes, uri
-         FROM context.read_approved($1) WHERE checksum IS NOT NULL",
+         FROM context.read_approved($1, p_is_version => true) WHERE checksum IS NOT NULL",
     )
     .bind(version.as_uuid())
     .fetch_optional(&mut **tx)
@@ -40,7 +40,7 @@ pub async fn read_approved_range(
 ) -> Result<Option<(i64, Vec<u8>)>, ServiceError> {
     sqlx::query_as(
         "SELECT octet_length(data)::bigint, substring(data FROM $2 + 1 FOR $3)
-         FROM context.read_approved($1) WHERE data IS NOT NULL",
+         FROM context.read_approved($1, p_is_version => true) WHERE data IS NOT NULL",
     )
     .bind(version.as_uuid())
     .bind(skip)

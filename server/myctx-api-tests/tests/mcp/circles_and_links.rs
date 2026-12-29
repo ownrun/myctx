@@ -580,7 +580,7 @@ pub async fn circles_and_acls(
     assert_eq!(json_arr(&bob_read_document, "files")?.len(), 0);
     env.tool_err(
         bob_jwt,
-        "get_file",
+        "get_record",
         json!({ "id": acl_file_id }),
         "NOT_FOUND",
     )
@@ -1181,12 +1181,10 @@ pub async fn mcp_uploads(
     assert!(active_names.contains(&"scan-v1.pdf"));
 
     // The file opens with its current contents, and the earlier version stays.
-    let v1_version = json_uuid(&up_pdf1, "version_id")?;
-    for (id, bytes) in [
-        (pdf_v1_uuid, pdf_v2_bytes.as_slice()),
-        (v1_version, pdf_v1_bytes),
-    ] {
-        let dl = env.download_raw(alice_jwt, id).await?;
+    for (version, bytes) in [(None, pdf_v2_bytes.as_slice()), (Some(1), pdf_v1_bytes)] {
+        let dl = env
+            .download_version(alice_jwt, pdf_v1_uuid, version)
+            .await?;
         assert_eq!(dl.status(), StatusCode::OK);
         assert_eq!(dl.bytes().await?.as_ref(), bytes);
     }

@@ -14,10 +14,8 @@ fn path(id: RecordUuid) -> String {
     format!("/api/content/records/{id}")
 }
 
-/// Also if it is archived.
 async fn record(web: &WebClient<'_>, id: RecordUuid) -> Result<Value> {
-    web.get_json(&format!("{}?include_archived=true", path(id)))
-        .await
+    web.get_json(&path(id)).await
 }
 
 /// The calls for one record that need its owner.
@@ -215,7 +213,7 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
         env.tool_ok(&alice_jwt, tool, args).await?;
         let members = format!("{}/members", path(id));
         let member = format!("{members}/{}", env.bob_role);
-        let opened = format!("{}?include_archived=true", path(id));
+        let opened = path(id);
         bob.get_status(&opened, StatusCode::OK).await?;
         alice.delete_json(&member, None, StatusCode::OK).await?;
         bob.get_status(&opened, StatusCode::NOT_FOUND).await?;
@@ -882,10 +880,8 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     alice
         .delete_json(ACCESS, Some(stop), StatusCode::OK)
         .await?;
-    // One of them is archived, and without this it would not be found anyway.
     for id in everything {
-        let path = format!("{}?include_archived=true", path(id));
-        bob.get_status(&path, StatusCode::NOT_FOUND).await?;
+        bob.get_status(&path(id), StatusCode::NOT_FOUND).await?;
     }
     let restore = json!({ "action": "restore", "ids": [policy], "reason": "test" });
     env.tool_ok(&jwt, "manage_record", restore).await?;
@@ -1178,7 +1174,7 @@ pub async fn attaching(env: &TestServer) -> Result<()> {
     // Attaching gives nobody access, and the answer to an owner says who misses the file.
     let attached = env.tool_ok(&alice_jwt, LINKS, call("link", hidden)).await?;
     assert_eq!(attached["cannot_see"]["members"], json!([env.bob_role]));
-    env.tool_err(&bob_jwt, "get_file", json!({ "id": hidden }), "NOT_FOUND")
+    env.tool_err(&bob_jwt, "get_record", json!({ "id": hidden }), "NOT_FOUND")
         .await?;
     // Somebody who may not share it gets no names.
     let no_sharing = env.mint_jwt_with_scopes(

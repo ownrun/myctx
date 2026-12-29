@@ -14,6 +14,7 @@ use myctx_caller::ServiceError;
 use myctx_records::quotas::UploadBudget;
 use myctx_types::QuotaResource;
 
+pub(crate) use self::files::text_of_contents;
 use crate::ConsoleState;
 use crate::http::{ConsoleRouter, limited};
 use crate::session::protected;

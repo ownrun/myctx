@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     DEFAULT_TIMESTAMP, api_error, api_error_with_code, changed, empty_records_response,
-    file_list_entry, signed_in_me_builder, uploaded_file, utc_ts,
+    file_list_entry, in_version, signed_in_me_builder, uploaded_file, utc_ts,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::OkResponse;
@@ -13,8 +13,8 @@ use myctx_console_api::access::CannotSee;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::records::{
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
-    ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionDetailResponse,
-    ContentVersionSummary, DeleteDocumentLinkResponse, DeleteRecordResponse,
+    ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionSummary,
+    DeleteDocumentLinkResponse, DeleteRecordResponse,
 };
 use myctx_console_api::search::RecordsResponse;
 use myctx_types::{
@@ -302,43 +302,20 @@ async fn a_document_that_is_gone_leaves_no_text_in_the_tab() -> Result<()> {
     page.close().await
 }
 
-fn version(number: i32) -> Result<ContentVersionDetailResponse> {
-    let text = VERSION_TEXTS[usize::try_from(number - 1)?];
-    Ok(serde_json::from_value(json!({
-        "record_id": DOC,
-        "version_id": VersionUuid::now_v7(),
-        "version": number,
-        "changed_at": DEFAULT_TIMESTAMP,
-        "changed_by": "alice",
-        "actor_app": null,
-        "change_reason": null,
-        "changed_fields": ["body"],
-        "title": "Home insurance",
-        "body": text,
-        "body_total_chars": text.len(),
-        "body_offset": 0,
-        "body_truncated": false,
-        "next_body_offset": null,
-        "tags": [],
-        "starts_on": null,
-        "ends_on": null,
-        "contents": null
-    }))?)
-}
-
 async fn serve_versions(page: &Page, numbers: &[i32]) -> Result<()> {
+    let doc = insurance()?;
     let mut versions = Vec::new();
     for number in numbers {
-        let detail = version(*number)?;
+        let text = VERSION_TEXTS[usize::try_from(number - 1)?];
         versions.push(ContentVersionSummary {
-            version_id: detail.version_id,
-            version: detail.version,
-            changed_at: detail.changed_at,
-            changed_by: detail.changed_by.clone(),
+            version_id: VersionUuid::now_v7(),
+            version: *number,
+            changed_at: DEFAULT_TIMESTAMP,
+            changed_by: "alice".to_string(),
             actor_app: None,
             change_reason: None,
-            changed_fields: detail.changed_fields.clone(),
-            title: detail.title.clone(),
+            changed_fields: vec!["body".to_string()],
+            title: doc.title.clone(),
             tags: Some(Vec::new()),
             starts_on: None,
             ends_on: None,
@@ -346,8 +323,8 @@ async fn serve_versions(page: &Page, numbers: &[i32]) -> Result<()> {
             contents: None,
         });
         page.route_json(
-            format!("**/api/content/records/{DOC}/versions/{number}*"),
-            detail,
+            format!("**/api/content/records/{DOC}?version={number}&*"),
+            in_version(&doc, *number, text),
         )
         .await?;
     }
@@ -419,14 +396,11 @@ async fn earlier_versions_can_be_restored_and_deleted() -> Result<()> {
         .await?;
     rail.get_by_text("v2").first().click().await?;
     button(&page, "Restore version 2").click().await?;
-    doc.body = VERSION_TEXTS[1].to_string();
+    doc.text = VERSION_TEXTS[1].to_string();
     doc.version = 4;
     doc.revision = 8;
-    page.route_json(
-        format!("**/api/content/records/{DOC}?include_archived=*"),
-        &doc,
-    )
-    .await?;
+    page.route_json(format!("**/api/content/records/{DOC}?text_of=*"), &doc)
+        .await?;
     page.get_by_role("dialog", None)
         .get_by_role("button", Some(NameMatch::exact("Restore")))
         .click()
@@ -617,7 +591,7 @@ async fn a_refused_change_loads_the_document_again() -> Result<()> {
     let mut doc = insurance()?;
     open_document(&env, &page, &doc, "reader").await?;
     doc.revision += 1;
-    doc.body = "Somebody else changed this.".to_string();
+    doc.text = "Somebody else changed this.".to_string();
     serve_document(&page, &doc).await?;
     page.route("**/api/content/records/delete", |_| async {
         let message = "It was changed or removed in the meantime. Reload it and try again.";
@@ -646,17 +620,14 @@ async fn refuse_saves(
     message: &'static str,
     now: ContentDocumentDetailResponse,
 ) -> Result<()> {
-    page.route(
-        format!("**/api/content/records/{DOC}{{,?include_archived=*}}"),
-        move |req| {
-            let action = if req.method == "PATCH" {
-                RouteAction::json_status(status, api_error_with_code(message, code))
-            } else {
-                RouteAction::json(&now)
-            };
-            async move { action }
-        },
-    )
+    page.route(format!("**/api/content/records/{DOC}"), move |req| {
+        let action = if req.method == "PATCH" {
+            RouteAction::json_status(status, api_error_with_code(message, code))
+        } else {
+            RouteAction::json(&now)
+        };
+        async move { action }
+    })
     .await
 }
 

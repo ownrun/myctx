@@ -797,8 +797,22 @@ max_initial_messages = 25
     }
 
     pub async fn download_raw(&self, jwt: &str, file_id: Uuid) -> Result<Response> {
+        self.download_version(jwt, file_id, None).await
+    }
+
+    /// Without `version`, the current one.
+    pub async fn download_version(
+        &self,
+        jwt: &str,
+        file_id: Uuid,
+        version: Option<i32>,
+    ) -> Result<Response> {
         let gf = self
-            .tool_ok(jwt, "get_file", json!({ "id": file_id.to_string() }))
+            .tool_ok(
+                jwt,
+                "get_record",
+                json!({ "id": file_id, "version": version, "file_as": "download" }),
+            )
             .await?;
         let (name, value) = json_str(&gf, "raw_download_header")?
             .split_once(": ")

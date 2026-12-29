@@ -542,7 +542,7 @@ Some changes matter so much that an assistant only starts them, and no approval 
 
 It does the opposite at once: it can stop sharing something sensitive, and let somebody edit it who can read it already. An assistant that tries one of the changes above gets a link. The person sees there what would change and who gets or loses access, and allows it or not. Then the server makes the change as the person.
 
-In the same way an assistant can ask for another level or other limits of its own, at every level. For everything else about assistants, logs, sign-ins, the trash and the settings of plugins that only the person can change, it has only the addresses of the pages, and the person sees or does it there. `orient` gives them to every assistant, and `get_record`, which needs `context:read`, gives the one of the log of a sensitive record that the person owns. They say nothing about what is there.
+In the same way an assistant can ask for another level or other limits of its own, at every level. For everything else about assistants, logs, sign-ins, the trash and the settings of plugins that only the person can change, it has only the addresses of the pages, and the person sees or does it there. `orient` gives them to every assistant, and `get_record` gives the one of the log of a sensitive record that the person owns. They say nothing about what is there.
 
 | Rule | Enforced by |
 | --- | --- |
@@ -639,9 +639,8 @@ Every tool also needs the person's role from the tables above. A record that is 
 | Tool | Scopes |
 | --- | --- |
 | `orient` | `context:read` or `vault:read`. Without `context:read` it returns only the level of the assistant and the addresses of the pages, and does not say whether there is a selection. The list of plugins also needs **Use plugins** |
-| `get_record` | `context:read` |
+| `get_record` | `context:read` or `vault:read`. With only `vault:read` it opens only files, by ID, and leaves out who has access, links and circles. With only `context:read` it withholds what a file says and which type it has, even after an approval |
 | `search_records` | `context:read` or `vault:read`. With only `vault:read` it finds only files, and `kind: document`, `document_id`, `attached` and `shared_with` are refused. With only `context:read` it finds files, but neither by their text nor by their type |
-| `get_file` | `vault:read` |
 | `create_approval_link` | `context:read` or `vault:read`, and for each record what reading or editing it needs. Otherwise it names the missing scopes and asks nothing |
 | `save_record` | `context:write`. For a file, `vault:write` is enough. Adding co-owners or other circles also needs `sharing:write` |
 | `manage_record`: everything but moving | `context:write` for documents, `vault:write` for files |

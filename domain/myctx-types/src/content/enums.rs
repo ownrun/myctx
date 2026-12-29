@@ -268,6 +268,39 @@ impl CallAction {
     }
 }
 
+/// Which text of a file somebody reads. A document has only one.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    AsRefStr,
+    IntoStaticStr,
+    Display,
+    EnumString,
+    VariantArray,
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema), schemars(inline))]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum TextOf {
+    // What is in a text file, or what an import read from a scan. A doc comment would nest the schema for assistants.
+    Contents,
+    Description,
+}
+
+impl TextOf {
+    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
+
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+}
+
 /// What an assistant may do with a record. Each level includes the one before it.
 #[derive(
     Debug,

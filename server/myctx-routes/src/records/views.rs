@@ -19,7 +19,7 @@ pub fn history_view(row: history::DocumentHistory) -> ContentDocumentVersionsRes
     }
 }
 
-pub fn version_contents(row: history::VersionContents) -> VersionContentsView {
+fn version_contents(row: history::VersionContents) -> VersionContentsView {
     let mime_type = row.mime_type.unwrap_or_default();
     let downloadable = row.checksum.is_some();
     VersionContentsView {

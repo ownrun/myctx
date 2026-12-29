@@ -17,7 +17,6 @@ use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordUuid, SpaceName, Vers
 use serde::Serialize;
 use sqlx::Row;
 
-use self::history::VersionContents;
 use self::links::{DocumentLinkDetailRow, load_document_links_by_dir};
 use self::save::{RecordPatch, patch_record_in_tx};
 use crate::Records;
@@ -27,14 +26,8 @@ use crate::imports::{SavedMail, saved_mail};
 /// Lookup key for fetching a document.
 #[derive(Debug, Clone)]
 pub enum DocumentLookup {
-    ById {
-        id: RecordUuid,
-        include_archived: bool,
-    },
-    ByExternalKey {
-        space: String,
-        external_key: String,
-    },
+    ById(RecordUuid),
+    ByExternalKey { space: String, external_key: String },
 }
 
 /// Parameters for `get_document_detail`.
@@ -66,11 +59,9 @@ pub struct DocumentVersionDetailRow {
     pub starts_on: Option<Timestamp>,
     pub ends_on: Option<Timestamp>,
     pub days_left: Option<i32>,
-    /// Only for a version of a file.
-    pub contents: Option<VersionContents>,
 }
 
-/// One page of the text of a version.
+/// One page of a text of a version.
 #[derive(Debug, Clone)]
 pub struct RecordText {
     pub version_id: VersionUuid,
@@ -83,6 +74,20 @@ pub struct RecordText {
     pub search_aliases: Option<Vec<String>>,
     /// Only for a version that was asked for by its number.
     pub change: Option<RecordChange>,
+}
+
+impl RecordText {
+    /// Show this page of `text`.
+    pub fn show(&mut self, text: &str, page: Range<usize>) {
+        self.body_total_chars = text.chars().count() as i32;
+        self.body = text.chars().skip(page.start).take(page.len()).collect();
+    }
+
+    /// Where the next page starts, after this one that starts at `offset`.
+    pub fn next_offset(&self, offset: i32) -> Option<i32> {
+        let end = offset.saturating_add(self.body.chars().count() as i32);
+        (end < self.body_total_chars).then_some(end)
+    }
 }
 
 /// Who made a version, and why.
@@ -154,17 +159,12 @@ impl DocumentDetailRecord {
             self.updated_by.clone_from(&approved.changed_by);
             self.updated_at = approved.changed_at;
         }
-        self.text = Some(RecordText {
+        let mut text = RecordText {
             version_id: approved.version_id,
             version: approved.version,
             latest_version: is_current.then_some(approved.version),
-            body_total_chars: approved.body.chars().count() as i32,
-            body: approved
-                .body
-                .chars()
-                .skip(page.start)
-                .take(page.len())
-                .collect(),
+            body: String::new(),
+            body_total_chars: 0,
             search_aliases: None,
             change: by_number.then_some(RecordChange {
                 changed_at: approved.changed_at,
@@ -173,34 +173,10 @@ impl DocumentDetailRecord {
                 change_reason: approved.change_reason,
                 changed_fields: None,
             }),
-        });
+        };
+        text.show(&approved.body, page);
+        self.text = Some(text);
     }
-}
-
-/// Load one version of a document or file for a person in the console. If it is sensitive, write down who opened it.
-pub async fn open_document_version(
-    Records { pools }: &Records,
-    caller: &Caller,
-    document_id: RecordUuid,
-    version: i32,
-    body_offset: i32,
-    max_body_chars: i32,
-) -> Result<Option<DocumentVersionDetailRow>, ServiceError> {
-    let mut tx = pools.begin_write_tx(caller).await?;
-    let found = load_document_version_detail(
-        &mut tx,
-        document_id,
-        version,
-        body_offset,
-        max_body_chars,
-        pools.keys(),
-    )
-    .await?;
-    if let Some(found) = &found {
-        log_opened(&mut tx, found.version_id).await?;
-    }
-    tx.commit().await.map_err(from_sqlx)?;
-    Ok(found)
 }
 
 /// Load one version of a document or file.
@@ -214,13 +190,12 @@ async fn load_document_version_detail(
 ) -> Result<Option<DocumentVersionDetailRow>, ServiceError> {
     let row = sqlx::query(
         "SELECT
-           version_id, kind, version, changed_at, changed_by, actor_app, change_reason,
+           version_id, version, changed_at, changed_by, actor_app, change_reason,
            COALESCE(changed_fields, '{}') AS changed_fields,
            title,
            substring(body FROM ($3::integer + 1) FOR $4::integer) AS body,
            char_length(body)::integer AS body_total_chars, sealed,
-           tags, mime_type, external_uri, size_bytes, checksum,
-           starts_on, ends_on,
+           tags, starts_on, ends_on,
            CASE WHEN ends_on IS NOT NULL
              THEN FLOOR(EXTRACT(EPOCH FROM (ends_on - now())) / 86400)::integer
              ELSE NULL
@@ -241,7 +216,6 @@ async fn load_document_version_detail(
             keys.text_part(document_id, &r, body_offset, max_body_chars)?;
         Ok(DocumentVersionDetailRow {
             version_id: r.entity_uuid("version_id")?,
-            contents: VersionContents::from_row(&r)?,
             version: r.get("version"),
             changed_at: r.timestamp("changed_at"),
             changed_by: r.get("changed_by"),
@@ -311,21 +285,13 @@ async fn get_document_detail_in_tx(
     }
 
     let row = match params.lookup {
-        DocumentLookup::ById {
-            id,
-            include_archived,
-        } => sqlx::query(document_select!(
-            "2",
-            "3",
-            "r.id = $1::uuid AND ($4::boolean OR r.archived_at IS NULL)"
-        ))
-        .bind(id.as_uuid())
-        .bind(params.body_offset)
-        .bind(params.max_body_chars)
-        .bind(include_archived)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(from_sqlx)?,
+        DocumentLookup::ById(id) => sqlx::query(document_select!("2", "3", "r.id = $1::uuid"))
+            .bind(id.as_uuid())
+            .bind(params.body_offset)
+            .bind(params.max_body_chars)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(from_sqlx)?,
         DocumentLookup::ByExternalKey {
             space,
             external_key,
@@ -342,7 +308,7 @@ async fn get_document_detail_in_tx(
         .await
         .map_err(from_sqlx)?,
     }
-    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Document not found."))?;
+    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Document or file not found."))?;
 
     let document_id: RecordUuid = row.entity_uuid("id")?;
     let text = row
@@ -371,13 +337,25 @@ async fn get_document_detail_in_tx(
     };
 
     let kind: RecordKind = row.validated("kind")?;
+    // Another version may come between the two queries.
+    let version = params
+        .requested_version
+        .or(text.as_ref().map(|text| text.version));
     let ((files, files_has_more), file) = match kind {
         RecordKind::Document => (load_document_files(tx, document_id).await?, None),
         RecordKind::File => (
             (Vec::new(), false),
-            load_file_in_tx(tx, document_id.into(), params.requested_version, keys).await?,
+            load_file_in_tx(tx, document_id.into(), version, keys).await?,
         ),
     };
+    // If it was deleted between the two queries, its description must not pass for its contents.
+    let gone = file.as_ref().is_none_or(|file| file.contents.is_none());
+    if kind == RecordKind::File && text.is_some() && gone {
+        return Err(ServiceError::tool(
+            ErrorCode::NotFound,
+            "Version not found.",
+        ));
+    }
 
     let mut rec = DocumentDetailRecord {
         id: document_id,
@@ -418,9 +396,7 @@ async fn get_document_detail_in_tx(
             keys,
         )
         .await?
-        .ok_or_else(|| {
-            ServiceError::tool(ErrorCode::NotFound, "Requested document version not found.")
-        })?;
+        .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Version not found."))?;
         *text = RecordText {
             version_id: ver.version_id,
             version: ver.version,
@@ -506,16 +482,4 @@ async fn open_document_in_tx(
         RecordKind::File => None,
     };
     Ok(OpenedRecord { record, text, mail })
-}
-
-pub fn compute_body_pagination(
-    body_offset: i32,
-    body_total_chars: i32,
-    returned_chars: usize,
-) -> (i64, i64, bool, Option<i64>) {
-    let total = i64::from(body_total_chars.max(0));
-    let offset = i64::from(body_offset.max(0));
-    let next_pos = offset.saturating_add(i64::try_from(returned_chars).unwrap_or(i64::MAX));
-    let truncated = next_pos < total;
-    (total, offset, truncated, truncated.then_some(next_pos))
 }

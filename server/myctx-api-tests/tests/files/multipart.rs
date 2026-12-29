@@ -839,11 +839,11 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         &env.http,
         &srv.base_url,
         &alice_jwt,
-        "get_file",
-        json!({ "id": file_5m_id.to_string() }),
+        "get_record",
+        json!({ "id": file_5m_id, "file_as": "download" }),
     )
     .await?;
-    assert!(!is_err, "get_file failed: {gf_5m}");
+    assert!(!is_err, "get_record failed: {gf_5m}");
     let raw_url_5m = format!("{}/f/raw", srv.base_url);
     let auth_5m = gf_5m["raw_download_header"]
         .as_str()

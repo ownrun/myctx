@@ -192,7 +192,7 @@ async fn load_file(
     api: ConsoleApi,
     id: RecordUuid,
 ) -> Result<ContentDocumentDetailResponse, ApiClientError> {
-    api.document_full(id, None, true).await
+    api.document_full(id, None, None).await
 }
 
 #[component]
@@ -486,7 +486,7 @@ fn Properties(file: FilePage) -> impl IntoView {
     move || {
         file.record.with(|record| {
             let rows: Vec<_> = [
-                ("Description", record.body.clone()),
+                ("Description", record.text.clone()),
                 ("Tags", record.tags.join(", ")),
                 ("Starts on", date_text(record.starts_on)),
                 ("Ends on", date_text(record.ends_on)),

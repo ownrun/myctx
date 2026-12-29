@@ -312,9 +312,9 @@ async fn ask_for_two_and_allow_one(env: &TestServer) -> Result<()> {
         .wait_for()
         .await?;
     let open = |id| env.tool_ok(&jwt, "get_record", json!({"id": id}));
-    assert_eq!(open(passport).await?["body"], "Passport");
+    assert_eq!(open(passport).await?["text"], "Passport");
     assert_eq!(open(login).await?["needs_approval"], true);
-    assert!(open(login).await?.get("body").is_none());
+    assert!(open(login).await?.get("text").is_none());
 
     // Alice ends it on the page of the assistant, and the record is closed again.
     alice.goto(&env.url("/?tab=agents")).await?;

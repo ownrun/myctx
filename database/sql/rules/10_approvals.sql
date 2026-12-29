@@ -535,11 +535,14 @@ END;
 $$;
 
 -- An assistant reads one version of a record with an approval: the text of a document, or the contents and
--- description of a file. p_id is the record or one of its versions. Without p_version a record gives its current
--- version. Nothing comes back without an approval in force, and each read is logged. A program loads one file in
--- many requests, so the same version of a file is one entry in 10 minutes.
+-- description of a file. p_id is the record, and without p_version it gives the current one. With p_is_version, p_id
+-- is the version, because an old file and its first version can have the same ID. Nothing comes back without an
+-- approval in force, and each read is logged. A program loads one file in many requests, so the same version of a
+-- file is one entry in 10 minutes.
 -- Call it after a save in the same transaction, not before, because it locks the approval.
-CREATE FUNCTION context.read_approved(p_id uuid, p_version integer DEFAULT null) RETURNS TABLE (
+CREATE FUNCTION context.read_approved(
+  p_id uuid, p_version integer DEFAULT null, p_is_version boolean DEFAULT false
+) RETURNS TABLE (
   record_id uuid,
   version_id uuid,
   version integer,
@@ -564,16 +567,14 @@ CREATE FUNCTION context.read_approved(p_id uuid, p_version integer DEFAULT null)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
 DECLARE
-  -- An old file and its first version can have the same ID. Then it means the record.
-  rec uuid := coalesce(
-    (SELECT r.id FROM context.records r WHERE r.id = p_id), (SELECT v.record_id FROM context.record_versions v WHERE v.id = p_id));
+  rec uuid := CASE WHEN p_is_version THEN (SELECT v.record_id FROM context.record_versions v WHERE v.id = p_id) ELSE p_id END;
   aid text := nullif(current_setting('myctx.agent_id', true), '');
   found_id uuid;
 BEGIN
   SELECT v.id INTO found_id FROM context.record_versions v
     WHERE v.record_id = rec AND v.purge_at IS NULL
       AND (v.replaced_at IS NULL OR v.replaced_at > context.my_record_added_at(rec))
-      AND CASE WHEN p_version IS NOT NULL THEN v.version = p_version WHEN p_id <> rec THEN v.id = p_id ELSE v.replaced_at IS NULL END;
+      AND CASE WHEN p_is_version THEN v.id = p_id WHEN p_version IS NOT NULL THEN v.version = p_version ELSE v.replaced_at IS NULL END;
   IF NOT FOUND THEN RETURN; END IF;
   -- If the approval ends at this moment, this waits and then finds nothing.
   UPDATE context.record_grants g SET last_read_at = clock_timestamp()
@@ -650,8 +651,8 @@ $$;
 CREATE FUNCTION context.read_approved_pages(p_version uuid) RETURNS text
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT string_agg(p.body, E'\n\n' ORDER BY p.page_no)
-  FROM context.read_approved(p_version) a JOIN context.record_pages p ON p.version_id = a.version_id
-  WHERE a.version_id = p_version AND a.replaced_at IS NULL
+  FROM context.read_approved(p_version, p_is_version => true) a JOIN context.record_pages p ON p.version_id = a.version_id
+  WHERE a.replaced_at IS NULL
 $$;
 GRANT EXECUTE ON FUNCTION context.ask_access(uuid[], uuid[], text),
 context.answer_question(uuid, uuid[], text[], text[]),
@@ -661,7 +662,7 @@ context.agent_paused_until(context.agents),
 context.answer_request(uuid, boolean),
 context.finish_request(uuid, uuid[], uuid[], timestamptz), context.request_result(uuid),
 context.end_approvals(uuid[]), context.end_denials(text), context.lock_approvals(uuid[], text),
-context.read_approved(uuid, integer), context.read_approved_pages(uuid),
+context.read_approved(uuid, integer, boolean), context.read_approved_pages(uuid),
 context.log_opened(uuid), context.record_reads(uuid) TO myctx_user;
 
 -- context.record_grants

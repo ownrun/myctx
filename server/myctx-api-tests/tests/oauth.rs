@@ -587,7 +587,11 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     assert_eq!(visible["payload"]["records"][0]["id"], file_id);
 
     let dl_link = srv
-        .call_tool(&jit_vault, "get_file", json!({ "id": file_id }))
+        .call_tool(
+            &jit_vault,
+            "get_record",
+            json!({ "id": file_id, "file_as": "download" }),
+        )
         .await?;
     let program_auth = dl_link["payload"]["raw_download_header"]
         .as_str()

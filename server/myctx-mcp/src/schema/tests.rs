@@ -18,7 +18,7 @@ use super::plugins::{
 };
 use super::records::links::{ManageRecordLinksAction, ManageRecordLinksInput};
 use super::records::manage::{ManageRecordAction, ManageRecordInput};
-use super::records::read::validate_body_offset;
+use super::records::read::validate_text_offset;
 use super::search::SearchRecordsInput;
 use super::transfers::{UploadFileInput, decode_upload_content};
 use super::*;
@@ -111,14 +111,14 @@ fn reason_and_external_key_validation() -> anyhow::Result<()> {
 #[case::one_past_max(i32::MAX as u32, Err(ErrorCode::InvalidInput))]
 #[case::i32_overflow(i32::MAX as u32 + 1, Err(ErrorCode::InvalidInput))]
 #[case::u32_max(u32::MAX, Err(ErrorCode::InvalidInput))]
-fn validate_body_offset_cases(
+fn validate_text_offset_cases(
     #[case] offset: u32,
     #[case] expected: Result<i32, ErrorCode>,
 ) -> anyhow::Result<()> {
     match expected {
-        Ok(v) => assert_eq!(validate_body_offset(offset)?, v),
+        Ok(v) => assert_eq!(validate_text_offset(offset)?, v),
         Err(code) => {
-            let Err(err) = validate_body_offset(offset) else {
+            let Err(err) = validate_text_offset(offset) else {
                 anyhow::bail!("expected error for offset {offset}");
             };
             assert_eq!(err.code(), code);
