@@ -361,10 +361,13 @@ async fn file_on_its_own(env: &TestServer) -> Result<()> {
     page.get_by_label(NameMatch::exact("Prefix"))
         .fill("House")
         .await?;
+    page.get_by_label("Tags").fill("draft").await?;
+    page.get_by_label("Starts on").fill("2026-02-01").await?;
     exact_button(&page, "Upload file").click().await?;
     page.get_by_role("link", Some(NameMatch::exact("lease.txt")))
         .click()
         .await?;
+    page.get_by_text("2026-02-01").wait_for().await?;
 
     exact_button(&page, "Edit details").click().await?;
     page.get_by_label(NameMatch::exact("Tags"))
@@ -387,34 +390,44 @@ async fn file_on_its_own(env: &TestServer) -> Result<()> {
     page.get_by_role("heading", Some(NameMatch::exact("lease.txt")))
         .wait_for()
         .await?;
-    page.get_by_text(NameMatch::exact("Version 2"))
+    // The new tags and date made version 2.
+    page.get_by_text(NameMatch::exact("Version 3"))
         .wait_for()
         .await?;
     page.get_by_role("link", Some(NameMatch::exact("Versions")))
         .click()
         .await?;
+    let confirm = async |label: &str| {
+        page.get_by_role("dialog", None)
+            .get_by_role("button", Some(NameMatch::exact(label)))
+            .click()
+            .await
+    };
     exact_button(&page, "Restore version 1").click().await?;
-    page.get_by_text(NameMatch::exact("Version 3"))
+    confirm("Restore").await?;
+    page.get_by_text(NameMatch::exact("Version 4"))
         .wait_for()
         .await?;
     exact_button(&page, "Delete version 2").click().await?;
-    exact_button(&page, "Delete version").click().await?;
+    confirm("Delete").await?;
     exact_button(&page, "Delete version 2")
         .wait_for_detached()
         .await?;
 
     let web = env.alice_web().await?;
     let files = web.get_json("/api/content/files").await?["files"].clone();
+    // Version 1 brought back its tags and dates. Moving a file makes no version, so it stays where it is.
     assert_eq!(files[0]["prefix"], "House/Lease");
     let id = json_str(&files[0], "id")?;
+    let restored = web.get_json(&format!("/api/content/records/{id}")).await?;
+    assert_eq!(restored["tags"], json!(["draft"]));
+    assert_eq!(restored["starts_on"], "2026-02-01T00:00:00Z");
+    assert!(restored["ends_on"].is_null(), "{restored}");
     let stored = web.get(&format!("/api/content/files/{id}")).await?;
     assert_eq!(stored.text().await?, "unsigned");
 
     exact_button(&page, "Delete").click().await?;
-    page.get_by_role("dialog", None)
-        .get_by_role("button", Some(NameMatch::exact("Delete")))
-        .click()
-        .await?;
+    confirm("Delete").await?;
     page.get_by_text("You can restore it until")
         .wait_for()
         .await?;

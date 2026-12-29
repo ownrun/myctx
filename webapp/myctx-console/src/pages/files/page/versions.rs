@@ -1,4 +1,7 @@
+use std::sync::atomic::Ordering;
+
 use leptos::prelude::*;
+use leptos::task::spawn_local;
 use myctx_console_api::Timestamp;
 use myctx_console_api::records::{ContentDocumentVersionsResponse, ContentVersionSummary};
 
@@ -6,9 +9,10 @@ use super::FilePage;
 use crate::api::transfers::build_file_download_url;
 use crate::components::Loaded;
 use crate::pages::records::history::{VersionChange, VersionChangeDialog};
+use crate::routes::FlashMessage;
 use crate::ui::{
-    PreviewTarget, SectionHead, date_text, format_bytes, format_person, format_relative_past_ts,
-    format_ts_iso,
+    AliveGuard, PreviewTarget, SectionHead, date_text, format_bytes, format_person,
+    format_relative_past_ts, format_ts_iso,
 };
 
 /// All versions that the person can see, the current one first.
@@ -22,9 +26,11 @@ pub(super) fn VersionsSection(
     let deleted = RwSignal::new(0u32);
     let current = Memo::new(move |_| file.record.with(|record| (record.id, record.revision)));
     let ask = Callback::new(move |(version, delete)| {
+        let (record_id, revision) = current.get_untracked();
         change.set(Some(VersionChange {
+            record_id,
             version,
-            revision: current.get_untracked().1,
+            revision,
             delete,
         }));
     });
@@ -59,7 +65,6 @@ pub(super) fn VersionsSection(
         </section>
         <VersionChangeDialog
             api_store=file.api
-            record_id=current.get_untracked().0
             change=change
             on_done=Callback::new(move |done: VersionChange| {
                 if done.delete {
@@ -147,6 +152,32 @@ fn VersionRow(
                 })
         });
     let shown = StoredValue::new(shown);
+    let alive = AliveGuard::new();
+    let open = move |_| {
+        let (Some(mut target), Some(alive_tok)) = (shown.get_value(), alive.token()) else {
+            return;
+        };
+        if !earlier {
+            preview.set(Some(target));
+            return;
+        }
+        // The list has no descriptions, and the one of today can say something else.
+        let client = file.api.get_value();
+        spawn_local(async move {
+            let then = client.document_version_full(id, number).await;
+            if !alive_tok.load(Ordering::Acquire) {
+                return;
+            }
+            match then {
+                Ok(then) => {
+                    target.file.description = then.body;
+                    preview.set(Some(target));
+                }
+                Err(err) if err.requires_auth_redirect() => file.on_auth_err.run(err),
+                Err(err) => file.on_flash.run(FlashMessage::err(err.message)),
+            }
+        });
+    };
     let details = version_details(
         &version.changed_fields,
         version.tags.as_deref().unwrap_or_default(),
@@ -179,7 +210,7 @@ fn VersionRow(
                         type="button"
                         class="btn btn-sm"
                         aria-label=format!("Preview version {number}")
-                        on:click=move |_| preview.set(shown.get_value())
+                        on:click=open
                     >
                         "Preview"
                     </button>

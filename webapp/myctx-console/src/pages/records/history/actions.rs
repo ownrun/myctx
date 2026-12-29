@@ -12,6 +12,7 @@ use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, format_short_date_t
 /// An earlier version that becomes the current one again, or that goes to the trash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct VersionChange {
+    pub record_id: RecordUuid,
     pub version: i32,
     /// Of the record.
     pub revision: i32,
@@ -21,7 +22,6 @@ pub(crate) struct VersionChange {
 #[component]
 pub(crate) fn VersionChangeDialog(
     api_store: StoredValue<ConsoleApi>,
-    record_id: RecordUuid,
     change: RwSignal<Option<VersionChange>>,
     /// Gets the change that was made.
     on_done: Callback<VersionChange>,
@@ -32,65 +32,75 @@ pub(crate) fn VersionChangeDialog(
 ) -> impl IntoView {
     let alive = AliveGuard::new();
     let busy = RwSignal::new(false);
-    let confirm =
-        Callback::new(move |()| {
-            let (Some(asked), Some(client), Some(alive_tok)) = (
-                change.get_untracked(),
-                api_store.try_get_value(),
-                alive.token(),
-            ) else {
-                return;
-            };
-            let VersionChange {
-                version,
-                revision,
-                delete,
-            } = asked;
-            let req = VersionMutationRequest {
-                expected_revision: revision,
-                reason: None,
-            };
-            busy.set(true);
-            spawn_local(async move {
-                let res =
-                    if delete {
-                        client.delete_version(record_id, version, &req).await.map(|deleted| {
-                    format!(
-                        "Version {version} is in the trash. You can restore it until {}.",
-                        format_short_date_ts(deleted.purge_at, None)
-                    )
-                })
-                    } else {
-                        client
-                            .restore_version(record_id, version, &req)
-                            .await
-                            .map(|_| format!("Restored version {version} as a new version."))
-                    };
-                let on_page = alive_tok.load(Ordering::Acquire);
-                if on_page {
-                    busy.set(false);
-                    change.set(None);
-                }
-                match res {
-                    Ok(message) => {
-                        let _ = on_flash.try_run(FlashMessage::ok(message));
-                        if on_page {
-                            let _ = on_done.try_run(asked);
+    let confirm = Callback::new(move |()| {
+        let (Some(asked), Some(client), Some(alive_tok)) = (
+            change.get_untracked(),
+            api_store.try_get_value(),
+            alive.token(),
+        ) else {
+            return;
+        };
+        let VersionChange {
+            record_id,
+            version,
+            revision,
+            delete,
+        } = asked;
+        let req = VersionMutationRequest {
+            expected_revision: revision,
+            reason: None,
+        };
+        busy.set(true);
+        spawn_local(async move {
+            let res = if delete {
+                client
+                    .delete_version(record_id, version, &req)
+                    .await
+                    .map(|deleted| {
+                        format!(
+                            "Version {version} is in the trash. You can restore it until {}.",
+                            format_short_date_ts(deleted.purge_at, None)
+                        )
+                    })
+            } else {
+                client
+                    .restore_version(record_id, version, &req)
+                    .await
+                    .map(|restored| {
+                        if restored.changed {
+                            format!("Restored version {version} as a new version.")
+                        } else {
+                            format!(
+                                "Nothing changed. The current version is like version {version}."
+                            )
                         }
-                    }
-                    Err(err) if err.requires_auth_redirect() => {
-                        let _ = on_auth_err.try_run(err);
-                    }
-                    Err(err) => {
-                        let out_of_date = err.is_out_of_date();
-                        let _ = on_flash.try_run(FlashMessage::err(err.message));
-                        if out_of_date {
-                            let _ = on_reload.try_run(());
-                        }
+                    })
+            };
+            let on_page = alive_tok.load(Ordering::Acquire);
+            if on_page {
+                busy.set(false);
+                change.set(None);
+            }
+            match res {
+                Ok(message) => {
+                    let _ = on_flash.try_run(FlashMessage::ok(message));
+                    if on_page {
+                        let _ = on_done.try_run(asked);
                     }
                 }
-            });
+                Err(err) if err.requires_auth_redirect() => {
+                    let _ = on_auth_err.try_run(err);
+                }
+                Err(err) => {
+                    let out_of_date = err.is_out_of_date();
+                    let _ = on_flash.try_run(FlashMessage::err(err.message));
+                    if out_of_date {
+                        let _ = on_reload.try_run(());
+                    }
+                }
+            }
         });
+    });
     move || {
         change.get().map(|asked| {
             let spec = if asked.delete {

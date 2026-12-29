@@ -14,8 +14,9 @@ use myctx_console_api::access::CannotSee;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::records::{
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
-    ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionSummary,
-    DeleteDocumentLinkResponse, DeleteRecordResponse, PreviewKind, VersionContentsView,
+    ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionDetailResponse,
+    ContentVersionSummary, DeleteDocumentLinkResponse, DeleteRecordResponse, PreviewKind,
+    VersionContentsView,
 };
 use myctx_types::{
     AclRole, CircleName, LinkRelation, RecordPrefix, RecordUuid, Username, VersionUuid,
@@ -31,6 +32,8 @@ struct Server {
     changed_by_bob: Option<String>,
     /// The version that is in the trash.
     deleted: Option<i32>,
+    /// The file is like the version that comes back.
+    same: bool,
 }
 
 type Shared = Arc<Mutex<Server>>;
@@ -101,6 +104,29 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
                     .map(|number| version(number, "lease.pdf"))
                     .collect(),
             }),
+            "/versions/1" => {
+                let version = version(1, "lease.pdf");
+                RouteAction::json(ContentVersionDetailResponse {
+                    record_id: id,
+                    version_id: version.version_id,
+                    version: 1,
+                    changed_at: version.changed_at,
+                    changed_by: version.changed_by,
+                    actor_app: None,
+                    change_reason: None,
+                    changed_fields: version.changed_fields,
+                    title: version.title,
+                    body: "The unsigned lease".to_string(),
+                    body_total_chars: 18,
+                    body_offset: 0,
+                    body_truncated: false,
+                    next_body_offset: None,
+                    tags: version.tags,
+                    starts_on: None,
+                    ends_on: None,
+                    contents: version.contents,
+                })
+            }
             // Which assistants can open it, and who did.
             _ => RouteAction::json(json!([])),
         });
@@ -129,6 +155,11 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
         // This changes nothing about the file.
         server.deleted = Some(2);
         return Ok(RouteAction::json(gone_later()));
+    }
+    if action == "/versions/1/restore" && server.same {
+        let mut same = mutation(&server.file);
+        same.changed = false;
+        return Ok(RouteAction::json(same));
     }
     server.file.revision += 1;
     if req.method == "PATCH" {
@@ -192,6 +223,7 @@ async fn open(page: &Page, file: ContentDocumentDetailResponse) -> Result<Shared
         sent: Vec::new(),
         changed_by_bob: None,
         deleted: None,
+        same: false,
     }));
     let me = signed_in_me_builder()
         .with_uploads(UploadCapabilitiesView {
@@ -433,6 +465,19 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
         download.get_attribute("href").await?,
         Some(format!("/api/content/files/{id}?version=1"))
     );
+    // Each version has its own description, also if the contents are the same.
+    for (number, description) in [(1, "The unsigned lease"), (3, "The signed lease")] {
+        page.get_by_role("button", button(&format!("Preview version {number}")))
+            .click()
+            .await?;
+        page.get_by_role("dialog", None)
+            .get_by_text(description)
+            .wait_for()
+            .await?;
+        page.get_by_role("button", button("Close preview"))
+            .click()
+            .await?;
+    }
     page.get_by_role("button", button("Restore version 1"))
         .click()
         .await?;
@@ -464,6 +509,18 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
         .await?;
     earlier.wait_for_detached().await?;
 
+    server.lock().await.same = true;
+    page.get_by_role("button", button("Restore version 1"))
+        .click()
+        .await?;
+    page.get_by_role("dialog", None)
+        .get_by_role("button", button("Restore"))
+        .click()
+        .await?;
+    page.get_by_text("Nothing changed. The current version is like version 1.")
+        .wait_for()
+        .await?;
+
     let sent = server.lock().await.sent.clone();
     let named = |revision: i32| json!({"expected_revision": revision, "reason": null});
     assert_eq!(
@@ -471,6 +528,7 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
         [
             ("POST /versions/1/restore".to_string(), named(8)),
             ("POST /versions/2/delete".to_string(), named(9)),
+            ("POST /versions/1/restore".to_string(), named(9)),
         ]
     );
     page.close().await

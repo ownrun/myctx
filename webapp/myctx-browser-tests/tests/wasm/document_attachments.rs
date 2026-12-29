@@ -700,15 +700,23 @@ async fn an_unfinished_upload_keeps_no_description_of_a_sensitive_file_in_the_br
 
     page.goto(&env.url(&format!("/?document={doc_id}&view=files")))
         .await?;
+    // The person chooses the same file twice, so it must look the same.
+    const SAME_TIME: &str =
+        "Object.defineProperty(File.prototype, 'lastModified', { get: () => 0 }) && true";
+    page.eval_json(SAME_TIME).await?;
+    let safe = [FilePayload::new(
+        "safe.txt",
+        "text/plain",
+        b"0123456789".to_vec(),
+    )];
     page.get_by_label("Choose file to attach")
-        .set_input_files(&[FilePayload::new(
-            "safe.txt",
-            "text/plain",
-            b"0123456789".to_vec(),
-        )])
+        .set_input_files(&safe)
         .await?;
     page.get_by_label("File description (optional)")
         .fill("PIN of the safe is 4711")
+        .await?;
+    page.get_by_label("Other words to find it by")
+        .fill("vault")
         .await?;
     page.get_by_role("checkbox", Some(NameMatch::exact("Sensitive")))
         .check()
@@ -724,6 +732,9 @@ async fn an_unfinished_upload_keeps_no_description_of_a_sensitive_file_in_the_br
         started.lock().await[0]["description"],
         "PIN of the safe is 4711"
     );
+    // Everybody who finds the file could read these words.
+    let sent = started.lock().await[0].to_string();
+    assert!(!sent.contains("vault"), "{sent}");
     let stored = page
         .eval_json("JSON.stringify({...sessionStorage})")
         .await?
@@ -743,5 +754,19 @@ async fn an_unfinished_upload_keeps_no_description_of_a_sensitive_file_in_the_br
     page.get_by_text("Unfinished upload:").wait_for().await?;
     assert_eq!(page.get_by_text("4711").count().await?, 0);
     assert_eq!(started.lock().await.len(), 1);
+
+    // Without a description now. The upload from before has one, so this is another upload.
+    page.eval_json(SAME_TIME).await?;
+    page.get_by_label("Choose file to attach")
+        .set_input_files(&safe)
+        .await?;
+    page.get_by_role("checkbox", Some(NameMatch::exact("Sensitive")))
+        .check()
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Upload sensitive file")))
+        .click()
+        .await?;
+    page.get_by_text("Part 1 / 1").wait_for().await?;
+    assert_eq!(started.lock().await.len(), 2);
     page.close().await
 }

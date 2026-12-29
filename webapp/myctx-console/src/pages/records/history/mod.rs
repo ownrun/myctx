@@ -804,6 +804,7 @@ pub fn HistoryPanel(
                                                                     class="history-rev-diff-link"
                                                                     aria-label=format!("Restore version {vnum}")
                                                                     on:click=move |_| change.set(Some(VersionChange {
+                                                                        record_id: document_id,
                                                                         version: vnum,
                                                                         revision,
                                                                         delete: false,
@@ -818,6 +819,7 @@ pub fn HistoryPanel(
                                                                     class="history-rev-diff-link"
                                                                     aria-label=format!("Delete version {vnum}")
                                                                     on:click=move |_| change.set(Some(VersionChange {
+                                                                        record_id: document_id,
                                                                         version: vnum,
                                                                         revision,
                                                                         delete: true,
@@ -842,7 +844,6 @@ pub fn HistoryPanel(
 
             <VersionChangeDialog
                 api_store=api_store
-                record_id=document_id
                 change=change
                 on_done=Callback::new(move |done: VersionChange| {
                     if !done.delete {

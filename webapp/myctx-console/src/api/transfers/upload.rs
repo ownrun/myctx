@@ -357,6 +357,10 @@ pub fn resolve_resumable_session(
     {
         return Some(candidate);
     }
+    // The browser does not store the description of a sensitive file, so it cannot see that this one is another.
+    if identity.target.sensitive() {
+        return None;
+    }
     find_matching_session(stored_sessions, identity)
 }
 
