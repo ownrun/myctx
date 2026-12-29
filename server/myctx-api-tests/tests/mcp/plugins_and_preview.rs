@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use url::Url;
 use uuid::Uuid;
 
-use crate::imports::mail;
+use crate::imports::{mail, sync_by_itself};
 
 fn imap_plugin_payload(name: &str, host: &str, password: &str) -> Value {
     json!({
@@ -568,7 +568,7 @@ pub async fn plugins_ui_and_sync(
         )
         .await?;
 
-    // Verify `orient` folded plugins + `manage_plugin(sync/update)` (per-user isolated)
+    // Verify `orient` folded plugins + `manage_plugin(sync)` (per-user isolated)
     let alice_orient_src = env.tool_ok(&alice_jwt, "orient", json!({})).await?;
     assert_eq!(json_arr(&alice_orient_src, "plugins")?.len(), 1);
     assert_eq!(alice_orient_src["plugins"][0]["kind"], "imap");
@@ -616,24 +616,8 @@ pub async fn plugins_ui_and_sync(
         "expected clear manual-mode refusal message, got: {refused_msg}"
     );
 
-    // Switch plugin to `auto` mode directly via MCP `manage_plugin(action: "update")`!
-    let upd_auto = env
-        .tool_ok(
-            &alice_jwt,
-            "manage_plugin",
-            json!({
-                "action": "update",
-                "plugin_id": plugin_id.to_string(),
-                "name": "Alice Private Inbox Updated",
-                "sync_mode": "auto",
-                "enabled": true
-            }),
-        )
-        .await?;
-    assert_eq!(upd_auto["action"], "update");
-    assert_eq!(upd_auto["name"], "Alice Private Inbox Updated");
-    assert_eq!(upd_auto["sync_mode"], "auto");
-    assert_eq!(upd_auto["enabled"], true);
+    // Only the person turns on automatic sync.
+    sync_by_itself(&alice_web, &plugin_id.to_string()).await?;
 
     let alice_sync_mcp = env
         .tool_ok(
@@ -682,27 +666,15 @@ pub async fn plugins_ui_and_sync(
     let no_files = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read context:write")?;
     // A sync saves attachments, so it needs the scope for files too.
     let sync = json!({ "action": "sync", "plugin_id": plugin_id.to_string() });
-    let update = |mut args: Value| {
-        args["action"] = json!("update");
-        args["plugin_id"] = json!(plugin_id.to_string());
-        args
-    };
-    for args in [
-        sync.clone(),
-        update(json!({ "sync_mode": "auto" })),
-        update(json!({ "enabled": true })),
-    ] {
-        let missing = env
-            .tool_err(&no_files, "manage_plugin", args, "INSUFFICIENT_SCOPE")
-            .await?;
-        assert!(missing.to_string().contains("vault:write"), "{missing}");
-    }
-    env.tool_ok(
-        &no_files,
-        "manage_plugin",
-        update(json!({ "name": "Alice Private Inbox Updated" })),
-    )
-    .await?;
+    let missing = env
+        .tool_err(
+            &no_files,
+            "manage_plugin",
+            sync.clone(),
+            "INSUFFICIENT_SCOPE",
+        )
+        .await?;
+    assert!(missing.to_string().contains("vault:write"), "{missing}");
     let can_sync = env.mint_jwt_with_scopes(
         "rauthy-sub-alice",
         "context:read context:write vault:read vault:write",

@@ -13,7 +13,7 @@ BEGIN
       ('added', 'INSERT INTO ingest.plugins(owner_user_id,name,kind,config,login) VALUES ($1,''More'',''imap'',''{}'',decode(''02'' || repeat(''00'', 48), ''hex''))'),
       ('dismissed', 'INSERT INTO ingest.email_triage(owner_user_id,plugin_id,external_key) VALUES ($1,$2,$3)'),
       ('logged', 'INSERT INTO ingest.audit_log(owner_user_id,owner_role,action,actor) VALUES ($1,''src_owner'',''plugin.created'',''test'')'),
-      ('changed', 'UPDATE ingest.plugins SET name = ''Again'''),
+      ('changed', 'UPDATE ingest.plugins SET enabled = true'),
       ('restored', 'DELETE FROM ingest.email_triage'),
       ('deleted', 'DELETE FROM ingest.plugins')
     ) x (what, call) LOOP
@@ -227,7 +227,8 @@ BEGIN
   ASSERT NOT EXISTS (SELECT FROM ingest.sync_places), 'positions with a sign-in for reading';
   ASSERT pg_temp.refused(owner,mail,left(key,-1) || '8') = 'added,dismissed,logged,changed,restored,deleted', 'changes with a sign-in for reading';
   PERFORM set_config('myctx.scopes','context:read,context:write',true);
-  ASSERT pg_temp.refused(owner,mail,left(key,-1) || '8') IS NULL, 'changes with the switch';
+  ASSERT pg_temp.refused(owner,mail,left(key,-1) || '8') = 'added,changed,deleted', 'only the console changes plugins';
+  ASSERT NOT EXISTS (SELECT FROM ingest.sync_places), 'an assistant sees the position of a sync';
   ASSERT NOT context.mail_is_known(ARRAY[key]), 'an assistant asked about the trash';
 
   -- The switch is only for mail and Paperless. A new kind stays closed to assistants, but not to the person.
@@ -239,16 +240,13 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   ASSERT NOT EXISTS (SELECT FROM ingest.plugins WHERE id = passwords), 'read a new kind';
   ASSERT NOT EXISTS (SELECT FROM ingest.sync_places WHERE plugin_id = passwords), 'the position of a new kind';
-  UPDATE ingest.plugins SET name = 'Mine' WHERE id = passwords;
-  GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 0, 'changed a new kind';
-  DELETE FROM ingest.plugins WHERE id = passwords;
-  GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 0, 'deleted a new kind';
-  BEGIN
-    INSERT INTO ingest.plugins(owner_user_id,name,kind,config,login)
-      VALUES (owner,'More passwords','vault','{}',decode('02' || repeat('00', 48), 'hex'));
-    RAISE EXCEPTION 'added a new kind' USING ERRCODE = 'P0002';
-  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
-  PERFORM set_config('myctx.agent_id','',true), set_config('myctx.scopes','console:full',true);
+  -- The sync, which an assistant can start, saves its state and its position, but adds and deletes no plugin.
+  PERFORM set_config('myctx.agent_id','',true), set_config('myctx.caller','background',true);
+  UPDATE ingest.plugins SET last_sync_at = now() WHERE id = mail;
+  GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 1, 'the state of a sync';
+  ASSERT EXISTS (SELECT FROM ingest.sync_places WHERE plugin_id = mail), 'the position of a sync';
+  ASSERT pg_temp.refused(owner,mail,left(key,-1) || '8') = 'added,deleted', 'what a sync cannot do';
+  PERFORM set_config('myctx.caller','',true), set_config('myctx.scopes','console:full',true);
   DELETE FROM ingest.plugins WHERE id = passwords;
   GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 1, 'the person has no new kind';
   PERFORM set_config('myctx.agent_id',aid,true), set_config('myctx.scopes','context:read,context:write',true);

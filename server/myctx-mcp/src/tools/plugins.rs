@@ -2,8 +2,8 @@ use anyhow::Context as _;
 use myctx_access::{NoPlugins, no_plugins};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_plugins::store::{
-    AuditEvent, LoginChange, PluginAuditAction, PluginAuditActor, PluginAuditMeta, PluginChange,
-    get_user_plugin, insert_audit_event,
+    AuditEvent, PluginAuditAction, PluginAuditActor, PluginAuditMeta, get_user_plugin,
+    insert_audit_event,
 };
 use myctx_plugins::sync::{ImportOptions, ImportOutcome, ImportRequest, TestFailure};
 use myctx_plugins::{
@@ -22,9 +22,8 @@ use crate::schema::plugins::{
     EmailAttachmentSummary, EmailSearchThreadMember, GetPluginItemInput, GetPluginItemOutput,
     ImportPluginItemsInput, ImportPluginItemsOutput, ManagePluginAction, ManagePluginInput,
     ManagePluginSetupLinkOutput, ManagePluginSyncOutput, ManagePluginTestOutput,
-    ManagePluginTriageOutput, ManagePluginUpdateOutput, PluginSearchHit, SearchPluginItemsInput,
-    SearchPluginItemsOutput, SearchPluginStatus, parse_opt_imap_date_filter,
-    validate_imap_search_term,
+    ManagePluginTriageOutput, PluginSearchHit, SearchPluginItemsInput, SearchPluginItemsOutput,
+    SearchPluginStatus, parse_opt_imap_date_filter, validate_imap_search_term,
 };
 use crate::schema::records::read::MAX_GET_BODY_CHARS;
 use crate::schema::{parse_opt_uuid, parse_uuid};
@@ -393,7 +392,6 @@ pub async fn manage_plugin(
         ManagePluginAction::SetupLink => manage_plugin_setup_link(deps, enabled, auth, input).await,
         ManagePluginAction::Sync => manage_plugin_sync(deps, enabled, auth, input).await,
         ManagePluginAction::Test => manage_plugin_test(deps, enabled, auth, input).await,
-        ManagePluginAction::Update => manage_plugin_update(deps, enabled, auth, input).await,
         ManagePluginAction::Dismiss | ManagePluginAction::Undismiss => {
             manage_plugin_triage(enabled, auth, input).await
         }
@@ -584,18 +582,6 @@ async fn manage_plugin_setup_link(
     })
 }
 
-/// A sync creates files too, if the plugin saves them.
-fn require_sync_scopes(auth: &AuthUser, files: bool) -> Result<(), ServiceError> {
-    if !files {
-        return Ok(());
-    }
-    let [read, write] = WRITE;
-    require_scopes(
-        auth,
-        &[read, write, AuthScope::VaultRead, AuthScope::VaultWrite],
-    )
-}
-
 async fn manage_plugin_sync(
     deps: &ToolDeps,
     enabled: &PluginsHandle,
@@ -643,14 +629,21 @@ async fn manage_plugin_sync(
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             format!(
-                "Plugin '{}' is configured for on-demand (manual) mode and does not bulk-sync. Use `search_plugin_items`, `get_plugin_item`, and `import_plugin_items` (or switch to `auto` via `manage_plugin(action: \"update\", sync_mode: \"auto\")`).",
+                "Plugin '{}' is configured for on-demand (manual) mode and does not bulk-sync. Use `search_plugin_items`, `get_plugin_item`, and `import_plugin_items` instead. The person can turn on automatic sync on the page `plugins` of `orient.console_pages`.",
                 src.name
             ),
         ));
     }
 
     let files = enabled.sync.sync_adds_files(src.kind, &src.settings);
-    require_sync_scopes(auth, files)?;
+    if files {
+        // All of them, because a new sign-in gets exactly the scopes that the error names.
+        let [read, write] = WRITE;
+        require_scopes(
+            auth,
+            &[read, write, AuthScope::VaultRead, AuthScope::VaultWrite],
+        )?;
+    }
     enabled.sync.check_may_sync(auth, files).await?;
     let outcome = enabled
         .sync
@@ -738,116 +731,6 @@ async fn manage_plugin_test(
         plugin_id,
         folders: tested.folders,
         document_count: tested.document_count,
-    })
-}
-
-async fn manage_plugin_update(
-    deps: &ToolDeps,
-    enabled: &PluginsHandle,
-    auth: &AuthUser,
-    input: ManagePluginInput,
-) -> Result<CallToolResult, ServiceError> {
-    if input.kind.is_some()
-        || input.host_or_url.is_some()
-        || input.username.is_some()
-        || input.items.is_some()
-    {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "`action: \"update\"` only accepts `plugin_id`, `name`, `sync_mode`, and `enabled`.",
-        ));
-    }
-    let raw_id = input.plugin_id.as_deref().ok_or_else(|| {
-        ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "`plugin_id` is required for `action: \"update\"`.",
-        )
-    })?;
-    let plugin_id = parse_uuid(raw_id, "plugin_id")?;
-
-    let parsed_name = input.name.map(PluginName::try_new).transpose()?;
-    let parsed_sync_mode = input.sync_mode;
-    if parsed_name.is_none() && parsed_sync_mode.is_none() && input.enabled.is_none() {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "Provide at least one of `name`, `sync_mode`, or `enabled` for `action: \"update\"`.",
-        ));
-    }
-
-    let src = get_user_plugin(&deps.connections, &auth.caller, plugin_id)
-        .await?
-        .ok_or_else(|| {
-            ServiceError::tool(ErrorCode::NotFound, "Plugin not found in your account.")
-        })?;
-
-    if src.kind == PluginKind::Paperless && parsed_sync_mode == Some(SyncMode::Auto) {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "Paperless servers operate on-demand (`manual`) only and do not support `sync_mode: \"auto\"`.",
-        ));
-    }
-
-    let new_name = parsed_name.unwrap_or_else(|| src.name.clone());
-    let mut new_settings = src.settings.clone();
-    if let Some(mode) = parsed_sync_mode {
-        new_settings.set_sync_mode(mode);
-    }
-    let new_enabled = input.enabled.unwrap_or(src.enabled);
-    let starts_sync = parsed_sync_mode == Some(SyncMode::Auto) || input.enabled == Some(true);
-    if starts_sync && new_enabled && new_settings.sync_mode == SyncMode::Auto {
-        let files = enabled.sync.sync_adds_files(src.kind, &new_settings);
-        require_sync_scopes(auth, files)?;
-        enabled.sync.check_may_sync(auth, files).await?;
-    }
-
-    let login = LoginChange::Keep {
-        // `plugin_username` logs the cause.
-        account: enabled.sync.plugin_username(&src).map_err(|_logged| {
-            ServiceError::tool(
-                ErrorCode::InternalError,
-                "Unable to unlock saved mailbox credentials; re-enter them in /?tab=plugins.",
-            )
-        })?,
-    };
-
-    let key_id = enabled.sync.key_id();
-    let audit_meta = PluginAuditMeta {
-        actor: PluginAuditActor::McpClient(auth.caller.actor()),
-        auth_key_id: auth.caller.credential_id(),
-        session_jti: None,
-        enc_key_id: key_id.as_deref(),
-    };
-
-    let (updated, _) = enabled
-        .sync
-        .update_plugin(
-            auth,
-            plugin_id,
-            PluginChange {
-                name: new_name,
-                kind: src.kind,
-                settings: new_settings,
-                login,
-                enabled: new_enabled,
-            },
-            parsed_sync_mode.is_none(),
-            audit_meta,
-        )
-        .await
-        .map_err(|err| match err {
-            ServiceError::NotFound(_) => {
-                ServiceError::tool(ErrorCode::NotFound, "Plugin not found in your account.")
-            }
-            other => other,
-        })?;
-
-    json_success(&ManagePluginUpdateOutput {
-        action: input.action.as_str(),
-        plugin_id: updated.id,
-        kind: updated.kind,
-        name: updated.name,
-        sync_mode: updated.settings.sync_mode,
-        enabled: updated.enabled,
     })
 }
 

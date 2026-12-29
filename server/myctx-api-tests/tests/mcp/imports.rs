@@ -23,6 +23,21 @@ async fn mail_plugin(web: &WebClient<'_>, sync_mode: &str) -> Result<String> {
     Ok(json_str(&created["plugin"], "id")?.to_owned())
 }
 
+/// Turn on automatic sync, as the person does in the console.
+pub async fn sync_by_itself(web: &WebClient<'_>, plugin: &str) -> Result<()> {
+    let plugins = web.get_json("/api/plugins").await?;
+    let mut settings = json_arr(&plugins, "plugins")?
+        .iter()
+        .find(|known| known["id"] == plugin)
+        .context("plugin")?
+        .clone();
+    settings["sync_mode"] = json!("auto");
+    let path = format!("/api/plugins/{plugin}");
+    let saved = web.put_json(&path, settings, StatusCode::OK).await?;
+    assert_eq!(saved["plugin"]["sync_mode"], "auto");
+    Ok(())
+}
+
 /// An item as a search names it. The lists of the test systems do not show all of them.
 fn item(plugin: &str, inside: &Value) -> String {
     URL_SAFE_NO_PAD.encode(json!([plugin, inside]).to_string())
@@ -479,19 +494,11 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
 
     let auto = mail_plugin(&alice, "auto").await?;
     let sync = json!({ "action": "sync", "plugin_id": auto });
-    let update = json!({ "action": "update", "plugin_id": auto, "enabled": true });
-    let on = json!({ "action": "update", "plugin_id": mailbox, "sync_mode": "auto" });
 
     limit(0, "read").await?;
     // A sync runs with the rights of the person, so it must not add what the assistant may not add itself.
-    let no_sync = async |jwt: &str, code: &str| {
-        for args in [&sync, &update, &on] {
-            env.tool_err(jwt, "manage_plugin", args.clone(), code)
-                .await?;
-        }
-        anyhow::Ok(())
-    };
-    no_sync(&jwt, "WRITE_ACCESS_DENIED").await?;
+    env.tool_err(&jwt, "manage_plugin", sync.clone(), "WRITE_ACCESS_DENIED")
+        .await?;
     let stored = count_disk_blobs(&env.blob_dir);
     for import in [&email, &lease] {
         env.tool_err(
@@ -508,15 +515,19 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
         "rauthy-sub-alice",
         "context:read context:write vault:read sharing:write",
     )?;
-    no_sync(&no_files, "INSUFFICIENT_SCOPE").await?;
-    // Scans come only with an import, so nobody needs rights for files to switch the plugin on.
-    let set_auto = "UPDATE ingest.plugins SET config = config || '{\"sync_mode\": \"auto\"}' WHERE id = $1::uuid";
-    sqlx::query(set_auto)
-        .bind(paperless)
-        .execute(&env.ephemeral_admin_pool)
+    let refused = env
+        .tool_err(
+            &no_files,
+            "manage_plugin",
+            sync.clone(),
+            "INSUFFICIENT_SCOPE",
+        )
         .await?;
-    let on = json!({ "action": "update", "plugin_id": paperless, "enabled": true });
-    env.tool_ok(&no_files, "manage_plugin", on).await?;
+    // Whoever signs in again with exactly these may sync.
+    assert_eq!(
+        refused["error"]["details"]["required_scopes"],
+        json!(["context:read", "context:write", "vault:read", "vault:write"])
+    );
     let mut left_out = Vec::new();
     for import in [&email, &lease] {
         let done = env
@@ -532,7 +543,16 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     assert_eq!(clean_up(env).await?, 2);
     assert_eq!(count_disk_blobs(&env.blob_dir), stored);
 
-    env.tool_ok(&jwt, "manage_plugin", update).await?;
+    // The sync writes its state and its position as the person, also when the assistant starts it.
+    env.tool_ok(&jwt, "manage_plugin", sync).await?;
+    let written: (bool, i64) = sqlx::query_as(
+        "SELECT p.last_success_at IS NOT NULL, (SELECT count(*) FROM ingest.sync_places s WHERE s.plugin_id = p.id)
+         FROM ingest.plugins p WHERE p.id = $1::uuid",
+    )
+    .bind(&auto)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(written, (true, 1));
     for ((import, prefix), left_out) in [(email, "Receipts"), (lease, "")].into_iter().zip(left_out)
     {
         let done = env.tool_ok(&jwt, "import_plugin_items", import).await?;
@@ -1047,8 +1067,7 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     alice
         .set_sensitive(json_str(&trip, "document_id")?, true)
         .await?;
-    let on = json!({ "action": "update", "plugin_id": mailbox, "sync_mode": "auto" });
-    env.tool_ok(&jwt, "manage_plugin", on).await?;
+    sync_by_itself(&alice, &mailbox).await?;
     let done = env.sync_engine.sync_due_plugins().await?;
     assert_eq!(done.iter().map(|o| o.fetched_messages).sum::<u32>(), 1);
     assert_eq!(done.iter().map(|o| o.imported_documents).sum::<u32>(), 0);

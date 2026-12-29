@@ -136,6 +136,7 @@ GRANT EXECUTE ON FUNCTION mcp.take_setup_draft(bytea, uuid) TO myctx_mcp;
 
 -- ingest.plugins
 GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.plugins TO myctx_user;
+-- An assistant only reads them. The person adds, changes and deletes them in the console.
 -- "Use plugins" is only about these kinds. Another one, such as a password manager, needs a permission of its own.
 -- So an assistant cannot use it before somebody decides about it. The other tables follow this one, or have only
 -- these keys.
@@ -144,27 +145,21 @@ USING (kind IN ('imap', 'paperless') OR NOT context.is_assistant());
 CREATE POLICY own_read ON ingest.plugins FOR SELECT
 USING (owner_user_id = context.acting_user_id() AND (SELECT context.may_use_plugins()));
 CREATE POLICY own_insert ON ingest.plugins FOR INSERT
-WITH CHECK (
-  owner_user_id = context.acting_user_id() AND context.has_scope('context:write')
-  AND (SELECT context.may_use_plugins())
-);
+WITH CHECK (owner_user_id = context.acting_user_id() AND context.is_console());
+-- The sync of the server writes when it ran, also if an assistant started it.
 CREATE POLICY own_update ON ingest.plugins FOR UPDATE
 USING (
-  owner_user_id = context.acting_user_id() AND context.has_scope('context:write')
-  AND (SELECT context.may_use_plugins())
+  owner_user_id = context.acting_user_id() AND NOT context.is_assistant() AND context.has_scope('context:write')
 );
 CREATE POLICY own_delete ON ingest.plugins FOR DELETE
-USING (
-  owner_user_id = context.acting_user_id() AND context.has_scope('context:write')
-  AND (SELECT context.may_use_plugins())
-);
+USING (owner_user_id = context.acting_user_id() AND context.is_console());
 
 -- ingest.sync_places
 GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.sync_places TO myctx_user;
 -- The subquery follows the rules of ingest.plugins.
 CREATE POLICY own_plugin ON ingest.sync_places
 USING (
-  context.has_scope('context:write') AND (SELECT context.may_use_plugins())
+  NOT context.is_assistant() AND context.has_scope('context:write')
   AND EXISTS (
     SELECT FROM ingest.plugins s
     WHERE s.id = sync_places.plugin_id

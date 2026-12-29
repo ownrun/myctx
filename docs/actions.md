@@ -159,7 +159,7 @@ An assistant can do these only if the person turned on [**Use plugins**](permiss
 | Look at one message or document | No | No. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `POST /api/plugins/items/preview` | `get_plugin_item` |
 | Import | No | No. If it is saved as something sensitive: [approval](permissions.md#mail-and-paperless-sources) | `POST /api/plugins/items/import` | `import_plugin_items` |
 | Connect a plugin | The person enters the password | It prepares a link, and the person enters the password there | `POST /api/plugins`, `GET /api/plugins/draft/{tok}` | `manage_plugin: setup_link` |
-| Change the name, or turn it or its sync on or off | No | No | `PUT /api/plugins/{id}`, `POST /api/plugins/{id}/toggle` | `manage_plugin: update` |
+| Change the name, or turn it or its sync on or off | No | It gives a link to the page | `PUT /api/plugins/{id}`, `POST /api/plugins/{id}/toggle` | `orient` |
 | Change the server, login, folders or rules | No | It gives a link to the page | `PUT /api/plugins/{id}` | `orient` |
 | Test | No | No | `POST /api/plugins/{id}/test` | `manage_plugin: test` |
 | Sync now | No | No, only if it syncs by itself | `POST /api/plugins/{id}/sync` | `manage_plugin: sync` |

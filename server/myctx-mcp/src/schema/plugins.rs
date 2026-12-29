@@ -236,7 +236,6 @@ pub enum ManagePluginAction {
     SetupLink,
     Sync,
     Test,
-    Update,
     Dismiss,
     Undismiss,
 }
@@ -298,16 +297,6 @@ pub struct ManagePluginSyncOutput {
     pub attached_files: u32,
     pub skipped_filtered: u32,
     pub skipped_oversized: u32,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ManagePluginUpdateOutput {
-    pub action: &'static str,
-    pub plugin_id: PluginUuid,
-    pub kind: PluginKind,
-    pub name: PluginName,
-    pub sync_mode: SyncMode,
-    pub enabled: bool,
 }
 
 #[derive(Debug, Serialize)]
