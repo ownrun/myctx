@@ -5,9 +5,9 @@ use anyhow::{Context as _, Result};
 use http::{StatusCode, header};
 use jiff::Timestamp;
 use jsonwebtoken::EncodingKey;
-use myctx_api_tests::with_server;
 use myctx_auth::audit::AuthAuditAction;
-use myctx_auth::{ConsoleSessionError, SignInStart, WebSessionUser};
+use myctx_auth::{ConsoleSessionError, SignInStart, WebSessionUser, encode_identity_id};
+use myctx_caller::{ErrorCode, ServiceError};
 use myctx_test_support::fixtures::{
     TestServer, extract_html_input_value, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str,
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use url::Url;
 use uuid::Uuid;
 
-use super::{MultiIdpServer, patched, sign_jwt};
+use super::{MultiIdpServer, patched, sign_jwt, with_database};
 
 /// A sign-in at the first provider that waits for the browser to come back.
 struct Started {
@@ -80,6 +80,12 @@ impl Started {
 fn session_token(resp: &Response) -> Option<String> {
     let cookie = extract_set_cookie_pair(resp, "lc_session").ok()?;
     cookie.strip_prefix("lc_session=").map(str::to_owned)
+}
+
+/// Whether the answer changes the cookie of the session at all, also if it only clears it.
+fn touches_session(resp: &Response) -> bool {
+    let mut cookies = resp.headers().get_all(header::SET_COOKIE).iter();
+    cookies.any(|cookie| cookie.as_bytes().starts_with(b"lc_session="))
 }
 
 async fn session(srv: &MultiIdpServer, token: &str) -> Result<WebSessionUser> {
@@ -216,10 +222,10 @@ async fn id_token_claims(env: &TestServer) -> Result<()> {
         let before = count_rows(env).await?;
         let resp = start.finish_with(&srv, token).await?;
         let after = count_rows(env).await?;
-        let minted = session_token(&resp);
         assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{name}");
         if accepted {
-            let token = minted.with_context(|| format!("{name}: expected lc_session"))?;
+            let token =
+                session_token(&resp).with_context(|| format!("{name}: expected lc_session"))?;
             assert!(session(&srv, &token).await.is_ok(), "{name}");
             assert_eq!(after[0], before[0] + 1, "{name}");
             continue;
@@ -229,13 +235,13 @@ async fn id_token_claims(env: &TestServer) -> Result<()> {
             "/?err=id_token_invalid",
             "{name}"
         );
-        assert!(minted.is_none(), "{name}: must not set lc_session");
+        assert!(!touches_session(&resp), "{name}");
         assert_eq!(after, before, "{name}");
 
         // The transaction is spent: the valid token for the same nonce cannot be retried on it.
         let retry = start.finish(&srv, json!({})).await?;
         assert_eq!(retry.status(), StatusCode::BAD_REQUEST, "{name}");
-        assert!(session_token(&retry).is_none(), "{name}");
+        assert!(!touches_session(&retry), "{name}");
     }
     Ok(())
 }
@@ -343,7 +349,54 @@ async fn cutoff_of_tokens(env: &TestServer) -> Result<()> {
         header_str(&resp, &header::LOCATION)?,
         "/?err=sign_in_interrupted"
     );
-    assert!(session_token(&resp).is_none());
+    assert!(!touches_session(&resp));
+    Ok(())
+}
+
+/// The second identity may have another address, and the provider need not say when the person
+/// signed in. The browser sends only the cookie of this transaction.
+async fn link_and_unlink(env: &TestServer) -> Result<()> {
+    let srv = MultiIdpServer::start(env).await?;
+    let (_, token) = first_sign_in(&srv).await?;
+    let sess = session(&srv, &token).await?;
+    let identities = async || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT subject::text FROM mcp.user_identities WHERE user_id = $1 ORDER BY subject",
+        )
+        .bind(sess.user_id.as_uuid())
+        .fetch_all(&env.ephemeral_admin_pool)
+        .await
+    };
+
+    let start = srv
+        .oauth
+        .begin_identity_link(sess.user_id, "second", "/?tab=account")
+        .await?;
+    let resp = Started::from_start(&start)?
+        .finish(
+            &srv,
+            json!({
+                "iss": srv.idp.issuer2, "sub": "sub-second", "aud": "lc-p2",
+                "auth_time": null, "groups": null,
+                "email": "demo2@example.com", "email_verified": true
+            }),
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(identities().await?, ["sub-demo", "sub-second"]);
+
+    let second = encode_identity_id(&srv.idp.issuer2, "sub-second");
+    srv.oauth.unlink_identity(&sess, &second).await?;
+    assert_eq!(identities().await?, ["sub-demo"]);
+    let first = encode_identity_id(&srv.idp.issuer1, "sub-demo");
+    assert!(matches!(
+        srv.oauth.unlink_identity(&sess, &first).await,
+        Err(ServiceError::Tool {
+            code: ErrorCode::LastIdentityProtected,
+            ..
+        })
+    ));
+    assert_eq!(identities().await?, ["sub-demo"]);
     Ok(())
 }
 
@@ -375,10 +428,10 @@ async fn invite_for_one_provider_and_email(env: &TestServer) -> Result<()> {
     assert_eq!(page.status(), StatusCode::OK);
     let csrf_cookie = extract_set_cookie_pair(&page, "lc_invite_csrf")?;
     let csrf = extract_html_input_value(&page.text().await?, "csrf")?;
+    // Without an `Origin`, as some browsers send it. The cookie and the value of the form are enough.
     let accept = async |provider: &str| {
         srv.http
             .post(format!("{}/invite/accept", srv.server_url))
-            .header(header::ORIGIN, &srv.server_url)
             .header(header::COOKIE, &csrf_cookie)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(format!("token={invite}&csrf={csrf}&provider={provider}"))
@@ -423,25 +476,30 @@ async fn invite_for_one_provider_and_email(env: &TestServer) -> Result<()> {
 
 #[tokio::test]
 async fn a_callback_works_once_and_a_fresh_sign_in_needs_its_time() -> Result<()> {
-    with_server(callback_works_once).await
+    with_database(callback_works_once).await
 }
 
 #[tokio::test]
 async fn a_wrong_id_token_starts_no_session() -> Result<()> {
-    with_server(id_token_claims).await
+    with_database(id_token_claims).await
 }
 
 #[tokio::test]
 async fn a_wrong_logout_notice_ends_no_session() -> Result<()> {
-    with_server(logout_notices).await
+    with_database(logout_notices).await
 }
 
 #[tokio::test]
 async fn a_cutoff_ends_older_sessions_and_sign_ins() -> Result<()> {
-    with_server(cutoff_of_tokens).await
+    with_database(cutoff_of_tokens).await
+}
+
+#[tokio::test]
+async fn a_second_identity_can_be_linked_and_unlinked_but_not_the_last() -> Result<()> {
+    with_database(link_and_unlink).await
 }
 
 #[tokio::test]
 async fn an_invite_can_ask_for_a_provider_and_an_email() -> Result<()> {
-    with_server(invite_for_one_provider_and_email).await
+    with_database(invite_for_one_provider_and_email).await
 }

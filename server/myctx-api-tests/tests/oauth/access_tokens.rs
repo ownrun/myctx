@@ -1,7 +1,7 @@
 //! Which tokens of a provider let an assistant in, and as whom.
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::{Context as _, Result};
 use axum::body::{Body, to_bytes};
@@ -12,7 +12,6 @@ use http::{HeaderMap, Request, StatusCode, header};
 use jiff::Timestamp;
 use jsonwebtoken::jwk::{Jwk, KeyOperations, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use myctx_api_tests::with_server;
 use myctx_auth::OAuthState;
 use myctx_auth::audit::AuthAuditAction;
 use myctx_auth::options::OAuthOptions;
@@ -28,7 +27,7 @@ use tokio::net::TcpListener;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use super::{patched, sign_jwt};
+use super::{patched, sign_jwt, with_database};
 
 const ISSUER: &str = "http://localhost:8085/auth/v1";
 
@@ -72,10 +71,19 @@ fn options(env: &TestServer, issuer: &str, addr: SocketAddr) -> Result<OAuthOpti
     Ok(options)
 }
 
-/// A provider with these keys, which says whether a token is active.
-async fn start_provider(keys: Vec<Jwk>) -> Result<(SocketAddr, Arc<AtomicBool>)> {
+struct Provider {
+    addr: SocketAddr,
+    /// What it says about each token.
+    active: Arc<AtomicBool>,
+    /// How often the server asked for the keys.
+    key_requests: Arc<AtomicUsize>,
+}
+
+async fn start_provider(keys: Vec<Jwk>) -> Result<Provider> {
     let active = Arc::new(AtomicBool::new(true));
     let is_active = active.clone();
+    let key_requests = Arc::new(AtomicUsize::new(0));
+    let count = key_requests.clone();
     let jwks = json!({ "keys": keys });
     let provider = Router::new()
         .route(
@@ -96,7 +104,10 @@ async fn start_provider(keys: Vec<Jwk>) -> Result<(SocketAddr, Arc<AtomicBool>)>
         )
         .route(
             "/auth/v1/oidc/certs",
-            get(move || async move { Json(jwks) }),
+            get(move || async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                Json(jwks)
+            }),
         )
         .route(
             "/auth/v1/oidc/introspect",
@@ -110,7 +121,11 @@ async fn start_provider(keys: Vec<Jwk>) -> Result<(SocketAddr, Arc<AtomicBool>)>
                 Json(json!({ "active": is_active.load(Ordering::SeqCst) }))
             }),
         );
-    Ok((serve(provider).await?, active))
+    Ok(Provider {
+        addr: serve(provider).await?,
+        active,
+        key_requests,
+    })
 }
 
 /// Runs until the test ends.
@@ -123,8 +138,12 @@ async fn serve(app: Router) -> Result<SocketAddr> {
 
 /// Checks tokens as the server does, and answers who calls.
 fn protected(env: &TestServer, options: OAuthOptions) -> Result<Router> {
+    // The routes get the same settings as the sign-in.
+    let mut routes = http_options(&env.config);
+    routes.external_as.issuer = options.providers[0].issuer.clone();
+    routes.external_as.required_scopes = options.external_as.required_scopes.clone();
     let state = SignInState {
-        options: Arc::new(http_options(&env.config)),
+        options: Arc::new(routes),
         oauth: Arc::new(OAuthState::new(options, env.pools.clone())?),
     };
     let who = |Extension(user): Extension<AuthUser>| async move {
@@ -213,8 +232,8 @@ async fn algorithms_introspection_and_guards(env: &TestServer) -> Result<()> {
     rs_jwk.common.key_id = Some("rauthy-rs-1".to_string());
     rs_jwk.common.public_key_use = Some(PublicKeyUse::Signature);
 
-    let (addr, active) = start_provider(vec![ed_jwk, es_jwk, rs_jwk]).await?;
-    let mut options = options(env, ISSUER, addr)?;
+    let provider = start_provider(vec![ed_jwk, es_jwk, rs_jwk]).await?;
+    let mut options = options(env, ISSUER, provider.addr)?;
     options.external_as.introspect = true;
     options.external_as.introspection_client_id = Some("lc-rs".to_owned());
     options.external_as.introspection_client_secret = Some(SecretString::from("introspect-sec"));
@@ -249,6 +268,15 @@ async fn algorithms_introspection_and_guards(env: &TestServer) -> Result<()> {
             &patched(claims.clone(), &patch)?,
         )
     };
+
+    // An unknown key is refused before the server has any keys, and again without another question
+    // to the provider.
+    let unknown_key = sign_jwt("rauthy-ed-2", Some("at+jwt"), &ed_enc, &claims)?;
+    for _ in 0..2 {
+        let answer = call(&app, &unknown_key).await?;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(provider.key_requests.load(Ordering::SeqCst), 1);
+    }
 
     // 1. EdDSA at+jwt with single-string aud and CIMD URL in azp succeeds.
     let tok_ed = ed_token(json!({
@@ -304,9 +332,9 @@ async fn algorithms_introspection_and_guards(env: &TestServer) -> Result<()> {
     }
 
     // 4. Introspection active=false -> 401.
-    active.store(false, Ordering::SeqCst);
+    provider.active.store(false, Ordering::SeqCst);
     assert_eq!(call(&app, &tok_ed).await?.status, StatusCode::UNAUTHORIZED);
-    active.store(true, Ordering::SeqCst);
+    provider.active.store(true, Ordering::SeqCst);
 
     // 5. Missing required scope -> 403 insufficient_scope.
     let answer = call(&app, &ed_token(json!({ "scope": "openid" }))?).await?;
@@ -342,11 +370,6 @@ async fn algorithms_introspection_and_guards(env: &TestServer) -> Result<()> {
         let answer = call(&app, &ed_token(patch.clone())?).await?;
         assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{patch}");
     }
-    let unknown_key = sign_jwt("rauthy-ed-2", Some("at+jwt"), &ed_enc, &claims)?;
-    assert_eq!(
-        call(&app, &unknown_key).await?.status,
-        StatusCode::UNAUTHORIZED
-    );
     Ok(())
 }
 
@@ -412,7 +435,7 @@ async fn private_introspection_url(env: &TestServer) -> Result<()> {
 
 async fn groups_new_people_and_verified_emails(env: &TestServer) -> Result<()> {
     let (ed_enc, ed_jwk) = ed25519_test_key([66; 32], "rauthy-ed-jit")?;
-    let (addr, _) = start_provider(vec![ed_jwk]).await?;
+    let addr = start_provider(vec![ed_jwk]).await?.addr;
     let mut options = options(env, ISSUER, addr)?;
     let provider = &mut options.providers[0];
     provider.registration = ProviderRegistrationMode::Group;
@@ -484,7 +507,7 @@ async fn groups_new_people_and_verified_emails(env: &TestServer) -> Result<()> {
 
 async fn default_scopes_and_no_escalation(env: &TestServer) -> Result<()> {
     let (ed_enc, ed_jwk) = ed25519_test_key([68; 32], "rauthy-ed-def")?;
-    let (addr, _) = start_provider(vec![ed_jwk]).await?;
+    let addr = start_provider(vec![ed_jwk]).await?.addr;
     let mut options = options(env, ISSUER, addr)?;
     let provider = &mut options.providers[0];
     provider.registration = ProviderRegistrationMode::Group;
@@ -539,12 +562,8 @@ async fn default_scopes_and_no_escalation(env: &TestServer) -> Result<()> {
     // 4. Token missing required OIDC scope (`groups`) gets 403 insufficient_scope when group passes.
     let answer = call(&app, &token("openid email", "family")?).await?;
     assert_eq!(answer.status, StatusCode::FORBIDDEN);
-    assert!(
-        answer
-            .challenge
-            .context("WWW-Authenticate")?
-            .contains("insufficient_scope")
-    );
+    let challenge = answer.challenge.context("WWW-Authenticate")?;
+    assert!(challenge.contains(r#"error="insufficient_scope", scope="openid email groups""#));
 
     // 5. Forbidden console:full still fails closed with AccessDenied.
     let answer = call(&app, &token("openid email groups console:full", "family")?).await?;
@@ -555,20 +574,20 @@ async fn default_scopes_and_no_escalation(env: &TestServer) -> Result<()> {
 
 #[tokio::test]
 async fn external_as_jwt_eddsa_es256_rs256_introspection_and_guards() -> Result<()> {
-    with_server(algorithms_introspection_and_guards).await
+    with_database(algorithms_introspection_and_guards).await
 }
 
 #[tokio::test]
 async fn configured_introspection_url_may_be_private() -> Result<()> {
-    with_server(private_introspection_url).await
+    with_database(private_introspection_url).await
 }
 
 #[tokio::test]
 async fn external_as_group_gate_jit_and_verified_email_guard() -> Result<()> {
-    with_server(groups_new_people_and_verified_emails).await
+    with_database(groups_new_people_and_verified_emails).await
 }
 
 #[tokio::test]
 async fn external_as_default_scopes_stock_idp_and_no_escalation() -> Result<()> {
-    with_server(default_scopes_and_no_escalation).await
+    with_database(default_scopes_and_no_escalation).await
 }

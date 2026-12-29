@@ -25,7 +25,7 @@ use myctx_server::options::{file_options, oauth_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_support::fixtures::{
     TestServer, default_test_runtime_secrets, extract_html_input_value, extract_location_url,
-    extract_query_params, extract_set_cookie_pair, header_str,
+    extract_query_params, extract_set_cookie_pair, header_str, with_fixture,
 };
 use myctx_test_support::mocks::{ed25519_test_key, mock_plugins};
 use myctx_transfers::FilesState;
@@ -44,6 +44,11 @@ fn sign_jwt(kid: &str, typ: Option<&str>, enc: &EncodingKey, claims: &Value) -> 
     hdr.kid = Some(kid.to_string());
     hdr.typ = typ.map(str::to_string);
     Ok(encode(&hdr, claims, enc)?)
+}
+
+/// Runs a test that starts a server of its own.
+async fn with_database(run: impl AsyncFnOnce(&TestServer) -> Result<()>) -> Result<()> {
+    with_fixture("", Default::default(), None, run).await
 }
 
 /// `claims` with the changes of `patch`. A null removes a claim.
@@ -133,7 +138,8 @@ impl MockMultiIdp {
                     let tok = tok1.clone();
                     async move {
                         let id_token = tok.lock().await.clone();
-                        Json(json!({ "access_token": "idp-at", "id_token": id_token }))
+                        // An ID token is all that a sign-in needs.
+                        Json(json!({ "id_token": id_token }))
                     }
                 }),
             )
@@ -776,7 +782,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
 
     // 4. Stale `eligibility_checked_at` triggers `401 eligibility_recheck_required`.
     sqlx::query(
-        "UPDATE mcp.web_sessions SET eligibility_checked_at = now() - interval '20 minutes' WHERE id = $1",
+        "UPDATE mcp.web_sessions SET eligibility_checked_at = now() - interval '700 seconds' WHERE id = $1",
     )
     .bind(sess_id)
     .execute(&env.ephemeral_admin_pool)

@@ -1,11 +1,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use jsonwebtoken::EncodingKey;
+use jsonwebtoken::{EncodingKey, Header, encode};
 use myctx_db::db::DbPools;
 use myctx_types::{OidcIssuer, OidcProviderId};
 use sqlx::postgres::PgPoolOptions;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::time::timeout;
@@ -20,8 +20,12 @@ YPjEvkW6eqPqNhPvdiHcVjOO4SKhRANCAAQ0CjVFKtx7h30TK9M+mzzDBkYYP5wE
 6hqgWeZu/MXcHQsIRczj1vMLGt2aHAdu6BY4jmxrRS32HUkx0JEhpHTq
 -----END PRIVATE KEY-----";
 
+fn es256_key() -> Result<EncodingKey> {
+    Ok(EncodingKey::from_ec_pem(ES256_PEM.as_bytes())?)
+}
+
 fn es256_jwk(kid: &str, key_use: PublicKeyUse) -> Result<Jwk> {
-    let key = EncodingKey::from_ec_pem(ES256_PEM.as_bytes())?;
+    let key = es256_key()?;
     let mut jwk = Jwk::from_encoding_key(&key, Algorithm::ES256)?;
     jwk.common.key_id = Some(kid.to_owned());
     jwk.common.public_key_use = Some(key_use);
@@ -70,31 +74,44 @@ fn state(issuer: &str) -> Result<OAuthState> {
             fresh_auth_ttl: StdDuration::from_mins(5),
         },
     };
-    let wait = StdDuration::from_secs(5);
-    let pool = PgPoolOptions::new().connect_lazy("postgres://myctx_mcp:pw@127.0.0.1/context")?;
+    let wait = StdDuration::from_millis(100);
+    let pool = PgPoolOptions::new()
+        .acquire_timeout(wait)
+        .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
     OAuthState::new(options, DbPools::from_pools(pool.clone(), pool, wait, wait))
 }
 
-/// Answers each request for a path with a status, perhaps more headers, and a body.
+/// A status, perhaps with more headers, and a body.
+type Answer = (&'static str, String);
+
+fn not_found() -> Answer {
+    ("404 Not Found", String::new())
+}
+
+/// Answers each request by its method and path, such as `GET /certs`.
 fn serve<F>(listener: TcpListener, answer: impl Fn(String) -> F + Send + Sync + 'static)
 where
-    F: Future<Output = (&'static str, String)> + Send + 'static,
+    F: Future<Output = Answer> + Send + 'static,
 {
     let answer = Arc::new(answer);
     tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
+        while let Ok((stream, _)) = listener.accept().await {
             let answer = answer.clone();
             tokio::spawn(async move {
-                let mut request = [0; 4096];
-                let read = stream.read(&mut request).await?;
-                let request = String::from_utf8_lossy(&request[..read]).into_owned();
-                let path = request.split(' ').nth(1).unwrap_or_default();
-                let (head, body) = answer(path.to_owned()).await;
+                let mut stream = BufReader::new(stream);
+                let mut request = String::new();
+                stream.read_line(&mut request).await?;
+                // The headers end with an empty line.
+                let mut headers = String::new();
+                while stream.read_line(&mut headers).await? > 2 {}
+                let request = request.trim_end().trim_end_matches(" HTTP/1.1");
+                let (head, body) = answer(request.to_owned()).await;
                 let length = body.len();
                 let response = format!(
                     "HTTP/1.1 {head}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
                 );
-                stream.write_all(response.as_bytes()).await
+                stream.write_all(response.as_bytes()).await?;
+                stream.flush().await
             });
         }
     });
@@ -307,23 +324,38 @@ fn a_key_must_be_for_signatures_and_fit_the_algorithm() -> Result<()> {
 
 #[tokio::test]
 async fn discovery_follows_no_redirect_and_reads_no_big_answer() -> Result<()> {
-    let error = async |head: &'static str, body: String| {
+    // The command `doctor` and the running server have a client each.
+    let errors = async |head: &'static str, body: String| {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let provider = provider(&format!("http://{}", listener.local_addr()?))?;
-        serve(listener, move |_| {
+        let issuer = format!("http://{}", listener.local_addr()?);
+        serve(listener, move |request| {
             let body = body.clone();
-            async move { (head, body) }
+            async move {
+                match request.as_str() {
+                    "GET /.well-known/openid-configuration" => (head, body),
+                    _ => not_found(),
+                }
+            }
         });
-        let err = probe_oidc_provider_discovery_and_jwks(&provider)
-            .await
-            .err()
-            .context("the answer was accepted")?;
-        anyhow::Ok(err.to_string())
+        let probe = probe_oidc_provider_discovery_and_jwks(&provider(&issuer)?).await;
+        let state = state(&issuer)?;
+        let running = discover_oidc_provider(&state, state.default_provider()).await;
+        anyhow::Ok([
+            probe.err().context("the probe accepted it")?.to_string(),
+            running.err().context("the server accepted it")?.to_string(),
+        ])
     };
     let redirect = "307 Temporary Redirect\r\nlocation: http://169.254.169.254/latest/meta-data";
-    assert!(error(redirect, String::new()).await?.contains("redirect"));
-    let big = " ".repeat(MAX_OIDC_RESPONSE_BYTES + 1);
-    assert!(error("200 OK", big).await?.contains("byte limit"));
+    let refused = errors(redirect, String::new()).await?;
+    assert!(
+        refused.iter().all(|err| err.contains("redirect")),
+        "{refused:?}"
+    );
+    let refused = errors("200 OK", " ".repeat(MAX_OIDC_RESPONSE_BYTES + 1)).await?;
+    assert!(
+        refused.iter().all(|err| err.contains("byte limit")),
+        "{refused:?}"
+    );
     Ok(())
 }
 
@@ -331,66 +363,90 @@ async fn discovery_follows_no_redirect_and_reads_no_big_answer() -> Result<()> {
 async fn slow_refresh_for_an_unknown_key_does_not_block_known_keys() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let issuer = format!("http://{}/auth/v1", listener.local_addr()?);
-    let jwks = serde_json::json!({ "keys": [es256_jwk("cached", PublicKeyUse::Signature)?] });
+    let cached = es256_jwk("cached", PublicKeyUse::Signature)?;
+    let added = es256_jwk("added", PublicKeyUse::Signature)?;
+    let first = serde_json::json!({ "keys": [cached] }).to_string();
+    let refreshed = serde_json::json!({ "keys": [cached, added] }).to_string();
     let calls = Arc::new(AtomicUsize::new(0));
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     serve(listener, {
-        let (issuer, jwks) = (issuer.clone(), jwks.to_string());
+        let issuer = issuer.clone();
         let (calls, started, release) = (calls.clone(), started.clone(), release.clone());
-        move |path| {
-            let (discovery, jwks) = (discovery(&issuer), jwks.clone());
+        move |request| {
+            let discovery = discovery(&issuer);
+            let (first, refreshed) = (first.clone(), refreshed.clone());
             let (calls, started, release) = (calls.clone(), started.clone(), release.clone());
             async move {
-                if path != "/auth/v1/oidc/certs" {
-                    return ("200 OK", discovery);
+                match request.as_str() {
+                    "GET /auth/v1/.well-known/openid-configuration" => ("200 OK", discovery),
+                    "GET /auth/v1/oidc/certs" => {
+                        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                            return ("200 OK", first);
+                        }
+                        started.notify_one();
+                        release.notified().await;
+                        ("200 OK", refreshed)
+                    }
+                    _ => not_found(),
                 }
-                if calls.fetch_add(1, Ordering::SeqCst) == 1 {
-                    started.notify_one();
-                    release.notified().await;
-                }
-                ("200 OK", jwks)
             }
         }
     });
     let state = state(&issuer)?;
-    let provider = state.default_provider();
-    let key = async |kid: &str| {
-        let doc = discover_oidc_provider(&state, provider).await?;
-        get_oidc_decoding_key(&state, provider, &doc.jwks_uri, kid, Algorithm::ES256).await
+    let signing_key = es256_key()?;
+    let now = Timestamp::now().as_second();
+    // The server refuses this scope only after it has checked the signature, and before it asks the
+    // database. So `AccessDenied` means that it found the key.
+    let claims = serde_json::json!({
+        "iss": issuer, "sub": "sub-alice", "aud": state.mcp_resource,
+        "exp": now + 300, "iat": now, "scope": "context:read console:full"
+    });
+    let verify = async |kid: &str| {
+        let mut header = Header::new(Algorithm::ES256);
+        header.kid = Some(kid.to_owned());
+        let token = encode(&header, &claims, &signing_key)?;
+        match verify_access_token_detailed(&state, &token).await {
+            Err(AccessTokenVerifyError::AccessDenied { .. }) => Ok(true),
+            Err(AccessTokenVerifyError::InvalidToken(_)) => Ok(false),
+            Err(err) => Err(err.into()),
+            Ok(_) => Err(anyhow::anyhow!("the token was accepted")),
+        }
     };
 
-    key("cached").await?;
+    assert!(verify("cached").await?);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    // After the cooldown, an unknown key makes the server ask again.
-    age_refreshes(provider, JWKS_REFRESH_COOLDOWN).await;
+    // A minute later, an unknown key makes the server ask again.
+    age_refreshes(state.default_provider(), StdDuration::from_secs(60)).await;
 
+    let mut unknown = std::pin::pin!(verify("unknown"));
     let read_known = async {
         timeout(StdDuration::from_secs(5), started.notified())
             .await
             .context("the refresh did not start")?;
         for _ in 0..5 {
-            timeout(StdDuration::from_millis(500), key("cached"))
+            let found = timeout(StdDuration::from_millis(500), verify("cached"))
                 .await
                 .context("a known key waited for the refresh")??;
+            assert!(found);
         }
         anyhow::Ok(())
     };
-    let (unknown, known) = timeout(StdDuration::from_secs(20), async {
-        tokio::join!(key("unknown"), async {
-            let known = read_known.await;
-            release.notify_one();
-            known
-        })
-    })
-    .await
-    .context("the refresh did not end")?;
-    known?;
-    assert!(unknown.is_err());
+    tokio::select! {
+        _ = &mut unknown => anyhow::bail!("the refresh did not wait for the provider"),
+        known = read_known => known?,
+    }
+
+    release.notify_one();
+    let found = timeout(StdDuration::from_secs(5), unknown)
+        .await
+        .context("the refresh did not end")??;
+    assert!(!found);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 
-    // The cooldown holds again.
-    assert!(key("unknown").await.is_err());
+    // The new keys are in use, and another unknown key has to wait.
+    assert!(verify("added").await?);
+    assert!(!verify("unknown").await?);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     Ok(())
 }
@@ -402,15 +458,16 @@ async fn sign_in_works_soon_after_a_late_start_of_the_provider() -> Result<()> {
     let calls = Arc::new(AtomicUsize::new(0));
     serve(listener, {
         let (issuer, calls) = (issuer.clone(), calls.clone());
-        move |_| {
-            let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
-            let discovery = discovery(&issuer);
+        move |request| {
+            let (discovery, calls) = (discovery(&issuer), calls.clone());
             async move {
-                if first {
-                    ("502 Bad Gateway", String::new())
-                } else {
-                    ("200 OK", discovery)
+                if request != "GET /auth/v1/.well-known/openid-configuration" {
+                    return not_found();
                 }
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return ("502 Bad Gateway", String::new());
+                }
+                ("200 OK", discovery)
             }
         }
     });
@@ -421,7 +478,7 @@ async fn sign_in_works_soon_after_a_late_start_of_the_provider() -> Result<()> {
     assert!(state.authorization_server_issuer().await.is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-    age_refreshes(state.default_provider(), DISCOVERY_FIRST_RETRY).await;
+    age_refreshes(state.default_provider(), StdDuration::from_secs(5)).await;
     assert_eq!(state.authorization_server_issuer().await?, Some(issuer));
     Ok(())
 }
