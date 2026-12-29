@@ -4,7 +4,9 @@ use myctx_blobs::uploads::{FinishedUpload, PartUpload};
 use myctx_blobs::{CompletedPart, S3EncryptedBlobStore};
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
-use myctx_records::files::contents::{NewContents, UploadedFileResult, uploaded_file};
+use myctx_records::files::contents::{
+    NewContents, PublishedUpload, UploadedFileResult, uploaded_file,
+};
 use myctx_records::files::place::{NewFileDetails, UploadPlace};
 use myctx_records::quotas::check_upload;
 use myctx_types::{
@@ -1251,7 +1253,11 @@ impl FileTransfers {
         .await
         .map_err(from_sqlx)?
         .entity_uuid("version_id")?;
-        let place = session.place.clone();
+        let (place, filename, at) = (
+            session.place.clone(),
+            session.filename.clone(),
+            session.updated_at,
+        );
         let (Some(checksum), Some(mime_type)) = (
             session.upload.computed_sha256.clone(),
             session.resolved_mime_type.clone(),
@@ -1265,7 +1271,15 @@ impl FileTransfers {
         self.pools
             .with_read_tx(&caller.caller, move |tx| {
                 Box::pin(async move {
-                    uploaded_file(tx, version, &place, mime_type, size_bytes, checksum, &keys).await
+                    let upload = PublishedUpload {
+                        place: &place,
+                        filename: &filename,
+                        mime_type,
+                        size_bytes,
+                        checksum,
+                        at,
+                    };
+                    uploaded_file(tx, version, upload, &keys).await
                 })
             })
             .await

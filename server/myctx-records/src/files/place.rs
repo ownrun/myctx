@@ -8,7 +8,7 @@ use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowValidated, from_sqlx};
 use myctx_types::{
     DocumentBody, RecordKind, RecordLevel, RecordPrefix, RecordTitle, RecordUuid, SealedValue,
-    SpaceName, Tag, Username, VersionUuid,
+    SpaceName, Tag, UploadFilename, Username, VersionUuid,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
@@ -190,6 +190,20 @@ impl UploadPlace {
             }
         }
         Ok(self)
+    }
+
+    /// The name for the uploaded contents: the title that was chosen for a new file, or the name of the uploaded file.
+    pub(crate) fn file_name(&self, uploaded: &str, mime: &str) -> Result<String, ServiceError> {
+        Ok(match self {
+            Self::New {
+                details:
+                    NewFileDetails {
+                        title: Some(title), ..
+                    },
+                ..
+            } => UploadFilename::for_contents(title.as_str(), mime)?.into_inner(),
+            _ => uploaded.to_owned(),
+        })
     }
 
     /// A description as the database keeps it until the file exists: readable, or encrypted for a sensitive file. A new

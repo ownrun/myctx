@@ -3001,6 +3001,11 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
     assert_eq!(status, StatusCode::CREATED, "{done}");
     assert_eq!(done["file_id"], file);
     assert_eq!(done["version_id"], started["version_id"]);
+    // It may not read the file, so it hears the name that it sent.
+    let sent = [&json!("x.pdf"), &json!(""), &json!(env.alice_role)];
+    let told =
+        |done: &Value| ["filename", "description", "created_by"].map(|field| done[field].clone());
+    assert_eq!(told(&done).each_ref(), sent);
     assert_eq!(
         alice.contents(&path).await?,
         (StatusCode::OK, second.clone())
@@ -3076,6 +3081,42 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         .await?;
     let status: Value = serde_json::from_slice(&status)?;
     assert_eq!(status["version_id"], started["version_id"], "{status}");
+
+    // The link does not tell the later name, neither of a sensitive file nor after its version was deleted.
+    let (status, again) = complete().await?;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(told(&again).each_ref(), sent);
+    let revision = async || {
+        let (_, shown) = alice
+            .send(reqwest::Method::GET, &record, "", "application/json")
+            .await?;
+        anyhow::Ok(serde_json::from_slice::<Value>(&shown)?["revision"].clone())
+    };
+    let ordinary = json!({
+        "ids": [file], "expected_revisions": {&path: revision().await?}, "sensitive": false
+    });
+    let (status, changed) = alice
+        .send(
+            reqwest::Method::PUT,
+            "/api/content/records/sensitive",
+            ordinary.to_string(),
+            "application/json",
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{changed:?}");
+    let (_, again) = complete().await?;
+    assert_eq!(again["filename"], "Passport.pdf", "{again}");
+    let delete = json!({"expected_revision": revision().await?});
+    alice
+        .post(
+            &format!("{record}/versions/2/delete"),
+            delete,
+            StatusCode::OK,
+        )
+        .await?;
+    let (status, again) = complete().await?;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(told(&again).each_ref(), sent);
 
     // The last answer needs one connection at a time, or many of them wait for each other.
     let one = PgPoolOptions::new()
