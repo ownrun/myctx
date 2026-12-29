@@ -275,10 +275,6 @@ async fn cmd_doctor() -> Result<()> {
     Ok(())
 }
 
-#[expect(
-    clippy::print_stderr,
-    reason = "command output for the operator, stdout stays machine-readable"
-)]
 async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
     init_tracing();
 
@@ -298,7 +294,7 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
         let (results, not_loaded) = myctx_server::sync_sources(args.user.as_deref()).await?;
         failed += not_loaded;
         if not_loaded > 0 {
-            eprintln!("[FAIL] {not_loaded} source(s) could not be loaded, see the log");
+            println!("[FAIL] {not_loaded} source(s) could not be loaded, see the log");
         } else if results.is_empty() {
             println!("No enabled email sources found.");
         }
@@ -314,7 +310,7 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
             ),
             Err(err) => {
                 failed += 1;
-                eprintln!("[FAIL] {} ({}): {err}", src.name, src.owner_user_id);
+                println!("[FAIL] {} ({}): {err}", src.name, src.owner_user_id);
             }
         });
     }
