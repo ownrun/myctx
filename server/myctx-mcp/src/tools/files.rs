@@ -1,4 +1,4 @@
-use myctx_caller::{AppError, AuthUser, ErrorCode};
+use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_store::files::{
     FileFilter, FileRow, FileSearch, RecordName, browse_files, load_file, open_approved_file,
 };
@@ -14,15 +14,15 @@ use crate::schema::files::{
 use crate::schema::{parse_opt_uuid, parse_uuid};
 
 /// A file can be found with either scope. PostgreSQL decides what the assistant sees of it.
-fn require_find_files(auth: &AuthUser) -> Result<(), AppError> {
+fn require_find_files(auth: &AuthUser) -> Result<(), ServiceError> {
     if auth.caller.scopes().has(AuthScope::VaultRead) {
         return Ok(());
     }
     require_scopes(auth, &[AuthScope::ContextRead])
 }
 
-fn not_found() -> AppError {
-    AppError::tool(ErrorCode::NotFound, "File or version not found.")
+fn not_found() -> ServiceError {
+    ServiceError::tool(ErrorCode::NotFound, "File or version not found.")
 }
 
 fn attached_to(file: &mut FileRow) -> Vec<AttachedDocument> {
@@ -36,7 +36,7 @@ pub async fn search_files(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: SearchFilesInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     require_find_files(auth)?;
     reject_if(
         input.attached == Some(false) && input.document_id.is_some(),
@@ -60,7 +60,7 @@ pub async fn search_files(
         input.cursor,
         input.limit.unwrap_or(10),
     )
-    .map_err(|msg| AppError::tool(ErrorCode::InvalidInput, msg.to_string()))?;
+    .map_err(|msg| ServiceError::tool(ErrorCode::InvalidInput, msg.to_string()))?;
     let page = browse_files(&deps.pools, &auth.caller, search).await?;
     json_success(&SearchFilesOutput {
         files: page
@@ -82,7 +82,7 @@ pub async fn get_file(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: GetFileInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     require_find_files(auth)?;
     let id: RecordOrVersionUuid = parse_uuid(&input.id, "id")?;
     let version = input.version;
@@ -118,7 +118,7 @@ pub async fn get_file(
         download,
         text,
     };
-    let json_text = serde_json::to_string(&output).map_err(|e| AppError::Internal(e.into()))?;
+    let json_text = serde_json::to_string(&output).map_err(|e| ServiceError::Internal(e.into()))?;
     Ok(CallToolResult::success(
         [Some(ContentBlock::text(json_text)), image]
             .into_iter()

@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 
 use jiff::Timestamp;
-use myctx_caller::{AppError, Caller, ErrorCode};
+use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{
@@ -50,7 +50,7 @@ pub async fn ask_access(
     read: &[RecordUuid],
     edit: &[RecordUuid],
     why: Option<AuditReason>,
-) -> Result<Vec<AskedRecord>, AppError> {
+) -> Result<Vec<AskedRecord>, ServiceError> {
     let (read, edit) = (to_raw_uuids(read), to_raw_uuids(edit));
     pools
         .with_write_tx(caller, move |tx| {
@@ -72,7 +72,7 @@ pub async fn ask_access(
                             question: row.opt_entity_uuid("question_id")?,
                         })
                     })
-                    .collect::<Result<Vec<_>, AppError>>()?;
+                    .collect::<Result<Vec<_>, ServiceError>>()?;
                 check_scopes(tx, &asked).await?;
                 Ok(asked)
             })
@@ -81,7 +81,7 @@ pub async fn ask_access(
 }
 
 /// Tell the assistant which scopes it has to ask for first. The error also takes back the question for the others.
-async fn check_scopes(tx: &mut UserTx, asked: &[AskedRecord]) -> Result<(), AppError> {
+async fn check_scopes(tx: &mut UserTx, asked: &[AskedRecord]) -> Result<(), ServiceError> {
     let (ids, levels): (Vec<_>, Vec<_>) = asked
         .iter()
         .filter(|record| record.status == AskStatus::NotAllowed)
@@ -112,8 +112,8 @@ async fn check_scopes(tx: &mut UserTx, asked: &[AskedRecord]) -> Result<(), AppE
         .iter()
         .map(|scope| scope.parse())
         .collect::<Result<Vec<AuthScope>, _>>()
-        .map_err(|err| AppError::Internal(err.into()))?;
-    Err(AppError::insufficient_scope(&scopes))
+        .map_err(|err| ServiceError::Internal(err.into()))?;
+    Err(ServiceError::insufficient_scope(&scopes))
 }
 
 /// One version of a record that the assistant may open only with an approval.
@@ -148,7 +148,7 @@ pub async fn open_approved(
     caller: &Caller,
     id: RecordOrVersionUuid,
     version: Option<i32>,
-) -> Result<Option<ApprovedRecord>, AppError> {
+) -> Result<Option<ApprovedRecord>, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
     let approved = open_approved_in_tx(&mut tx, id, version, pools.keys()).await?;
     tx.commit().await.map_err(from_sqlx)?;
@@ -162,7 +162,7 @@ pub(crate) async fn open_approved_in_tx(
     id: RecordOrVersionUuid,
     version: Option<i32>,
     keys: &Keys,
-) -> Result<Option<ApprovedRecord>, AppError> {
+) -> Result<Option<ApprovedRecord>, ServiceError> {
     let approved: Option<ApprovedRecord> =
         sqlx::query("SELECT * FROM context.read_approved($1, $2)")
             .bind(id.as_uuid())
@@ -172,7 +172,7 @@ pub(crate) async fn open_approved_in_tx(
             .map_err(from_sqlx)?
             .map(|row| {
                 let record_id = row.entity_uuid("record_id")?;
-                Ok::<_, AppError>(ApprovedRecord {
+                Ok::<_, ServiceError>(ApprovedRecord {
                     record_id,
                     version_id: row.entity_uuid("version_id")?,
                     version: row.get("version"),
@@ -202,7 +202,7 @@ pub(crate) async fn open_approved_in_tx(
             .await
             .map_err(from_sqlx)?;
         if has_approval {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::NotFound,
                 "Requested version not found.",
             ));
@@ -212,7 +212,7 @@ pub(crate) async fn open_approved_in_tx(
 }
 
 /// Log that somebody opened a version of a sensitive record in the console.
-pub(crate) async fn log_opened(tx: &mut UserTx, version: VersionUuid) -> Result<(), AppError> {
+pub(crate) async fn log_opened(tx: &mut UserTx, version: VersionUuid) -> Result<(), ServiceError> {
     sqlx::query("SELECT context.log_opened($1)")
         .bind(version.as_uuid())
         .execute(&mut **tx)
@@ -238,7 +238,7 @@ pub async fn record_reads(
     pools: &DbPools,
     caller: &Caller,
     record: RecordUuid,
-) -> Result<Vec<RecordRead>, AppError> {
+) -> Result<Vec<RecordRead>, ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
     sqlx::query("SELECT * FROM context.record_reads($1)")
         .bind(record.as_uuid())
@@ -306,7 +306,7 @@ pub struct OpenQuestion {
 pub async fn open_questions(
     pools: &DbPools,
     caller: &Caller,
-) -> Result<Vec<OpenQuestion>, AppError> {
+) -> Result<Vec<OpenQuestion>, ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
     sqlx::query(
         "SELECT q.question_id, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
@@ -344,7 +344,7 @@ pub async fn question(
     pools: &DbPools,
     caller: &Caller,
     id: QuestionUuid,
-) -> Result<Option<Question>, AppError> {
+) -> Result<Option<Question>, ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
     let rows = sqlx::query(
         concat!(
@@ -409,7 +409,7 @@ pub async fn answer_question(
     caller: &Caller,
     id: QuestionUuid,
     allow: Vec<(RecordUuid, RecordLevel, ApprovalTime)>,
-) -> Result<Option<Vec<RecordUuid>>, AppError> {
+) -> Result<Option<Vec<RecordUuid>>, ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
@@ -460,7 +460,7 @@ pub async fn approvals_by_agent(
     caller: &Caller,
     agents: &[AgentId],
     limit: Option<u32>,
-) -> Result<Vec<Approvals>, AppError> {
+) -> Result<Vec<Approvals>, ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
     let mut found = Vec::with_capacity(agents.len());
     for agent in agents {
@@ -475,7 +475,7 @@ pub async fn approvals(
     caller: &Caller,
     agent: &AgentId,
     limit: Option<u32>,
-) -> Result<Approvals, AppError> {
+) -> Result<Approvals, ServiceError> {
     approvals_in_tx(&mut pools.begin_read_tx(caller).await?, agent, limit).await
 }
 
@@ -483,7 +483,7 @@ pub(crate) async fn approvals_in_tx(
     tx: &mut UserTx,
     agent: &AgentId,
     limit: Option<u32>,
-) -> Result<Approvals, AppError> {
+) -> Result<Approvals, ServiceError> {
     let rows = sqlx::query(
         "SELECT g.record_id, r.kind, r.title, r.space, r.sensitive, coalesce(g.level, g.asked) AS level,
                 g.denied_at IS NOT NULL AS denied,
@@ -518,11 +518,11 @@ pub(crate) async fn approvals_in_tx(
             .into_iter()
             .take(shown)
             .map(map)
-            .collect::<Result<_, AppError>>()?,
+            .collect::<Result<_, ServiceError>>()?,
         denied: denied
             .into_iter()
             .map(map)
-            .collect::<Result<_, AppError>>()?,
+            .collect::<Result<_, ServiceError>>()?,
     })
 }
 
@@ -542,7 +542,7 @@ pub async fn end_decisions(
     agent: AgentId,
     decided: Decided,
     record: Option<RecordUuid>,
-) -> Result<i32, AppError> {
+) -> Result<i32, ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move { end(tx, &agent, decided, record).await })
@@ -555,7 +555,7 @@ pub(crate) async fn end(
     agent: &AgentId,
     decided: Decided,
     record: Option<RecordUuid>,
-) -> Result<i32, AppError> {
+) -> Result<i32, ServiceError> {
     sqlx::query_scalar(
         "SELECT context.end_approvals(ARRAY(
            SELECT id FROM context.record_grants
@@ -589,7 +589,7 @@ pub async fn record_agents(
     pools: &DbPools,
     caller: &Caller,
     record: RecordUuid,
-) -> Result<Option<Vec<RecordAgent>>, AppError> {
+) -> Result<Option<Vec<RecordAgent>>, ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
     let visible: bool = sqlx::query_scalar("SELECT context.my_record_access($1) >= 1")
         .bind(record.as_uuid())
@@ -637,7 +637,7 @@ pub async fn record_agents(
             ends_at: row.opt_timestamp("ends_at"),
         })
     })
-    .collect::<Result<_, AppError>>()
+    .collect::<Result<_, ServiceError>>()
     .map(Some)
 }
 
@@ -648,7 +648,7 @@ pub async fn activity_names(
     caller: &Caller,
     records: &[RecordUuid],
     agents: &[AgentId],
-) -> Result<HashMap<String, String>, AppError> {
+) -> Result<HashMap<String, String>, ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
     let agents: Vec<&str> = agents.iter().map(AgentId::as_str).collect();
     Ok(sqlx::query_as(
@@ -671,7 +671,7 @@ pub async fn remember_client_name(
     pools: &DbPools,
     caller: &Caller,
     name: &str,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let name = name.trim();
     if name.is_empty()
         || name.len() > 80
@@ -711,7 +711,7 @@ pub struct InactiveAgent {
 pub async fn inactive_agents(
     pools: &DbPools,
     caller: &Caller,
-) -> Result<Vec<InactiveAgent>, AppError> {
+) -> Result<Vec<InactiveAgent>, ServiceError> {
     pools.with_read_tx(caller, |tx| Box::pin(async move {
         let rows: Vec<Json<InactiveAgent>> = sqlx::query_scalar(
             "SELECT jsonb_build_object('agent_id',g.agent_id,'name',coalesce(g.custom_name,g.default_name))
@@ -726,7 +726,7 @@ pub async fn forget_agent(
     pools: &DbPools,
     caller: &Caller,
     agent: AgentId,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
@@ -736,7 +736,7 @@ pub async fn forget_agent(
                     .await
                     .map_err(from_sqlx)?;
                 if !removed {
-                    return Err(AppError::Conflict(
+                    return Err(ServiceError::Conflict(
                         "Assistant changed. Refresh and review its access.".into(),
                     ));
                 }
@@ -752,7 +752,7 @@ pub async fn name_agent(
     caller: &Caller,
     agent: AgentId,
     name: AgentName,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     pools.with_write_tx(caller, move |tx| {
         Box::pin(async move {
             // Serialize with the allocation of default names for new registrations.
@@ -771,7 +771,7 @@ pub async fn name_agent(
             .bind(name.as_str())
             .execute(&mut **tx).await.map_err(from_sqlx)?;
             if result.rows_affected() != 1 {
-                return Err(AppError::Conflict(
+                return Err(ServiceError::Conflict(
                     "This name is already in use or the assistant is unavailable.".into(),
                 ));
             }

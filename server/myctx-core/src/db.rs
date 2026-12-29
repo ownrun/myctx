@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff::Timestamp;
-use myctx_caller::{AppError, Caller, ErrorCode};
+use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_config::Config;
 use myctx_types::{
     BlobPutResult, BoxFuture, DbRole, DisplayName, QuotaResource, RecordUuid, UserId,
@@ -59,12 +59,12 @@ impl UploadBudget {
         }
     }
 
-    pub fn check_content(&self, title: &str, body: &str) -> Result<(), AppError> {
+    pub fn check_content(&self, title: &str, body: &str) -> Result<(), ServiceError> {
         if self
             .content_bytes
             .is_some_and(|limit| title.trim_matches(' ').len() + body.len() > limit as usize)
         {
-            return Err(AppError::quota_exceeded(QuotaResource::ContentBytes));
+            return Err(ServiceError::quota_exceeded(QuotaResource::ContentBytes));
         }
         Ok(())
     }
@@ -74,9 +74,9 @@ impl UploadBudget {
             .map_or(maximum, |cap| maximum.min(cap as u64))
     }
 
-    pub fn check_size(&self, bytes: u64) -> Result<(), AppError> {
+    pub fn check_size(&self, bytes: u64) -> Result<(), ServiceError> {
         if self.file_limit(bytes) < bytes {
-            return Err(AppError::quota_exceeded(QuotaResource::FileBytes));
+            return Err(ServiceError::quota_exceeded(QuotaResource::FileBytes));
         }
         Ok(())
     }
@@ -230,30 +230,30 @@ impl DbPools {
     }
 
     /// Read with the rights of the caller. PostgreSQL refuses every change. Nothing has to be committed.
-    pub async fn begin_read_tx(&self, caller: &Caller) -> Result<UserTx, AppError> {
+    pub async fn begin_read_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
         self.begin(&self.main, caller, READ_ONLY, "").await
     }
 
     /// Read and change with the rights of the caller. A read with an approval needs this too, because it is logged.
     /// Dropping the transaction rolls back.
-    pub async fn begin_write_tx(&self, caller: &Caller) -> Result<UserTx, AppError> {
+    pub async fn begin_write_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
         self.begin(&self.main, caller, READ_WRITE, &self.quota_policy)
             .await
     }
 
     /// Like [`Self::begin_read_tx`], for work that owns what it needs.
-    pub async fn with_read_tx<T, F>(&self, caller: &Caller, f: F) -> Result<T, AppError>
+    pub async fn with_read_tx<T, F>(&self, caller: &Caller, f: F) -> Result<T, ServiceError>
     where
-        F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, AppError>>,
+        F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, ServiceError>>,
     {
         run(self.begin_read_tx(caller).await?, f).await
     }
 
     /// Like [`Self::begin_write_tx`], for work that owns what it needs. An error undoes it, and otherwise it is
     /// committed.
-    pub async fn with_write_tx<T, F>(&self, caller: &Caller, f: F) -> Result<T, AppError>
+    pub async fn with_write_tx<T, F>(&self, caller: &Caller, f: F) -> Result<T, ServiceError>
     where
-        F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, AppError>>,
+        F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, ServiceError>>,
     {
         self.with_write_tx_err(caller, f).await
     }
@@ -261,19 +261,19 @@ impl DbPools {
     /// [`Self::with_write_tx`] for work with its own error type.
     pub async fn with_write_tx_err<T, E, F>(&self, caller: &Caller, f: F) -> Result<T, E>
     where
-        E: From<AppError>,
+        E: From<ServiceError>,
         F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, E>>,
     {
         run(self.begin_write_tx(caller).await?, f).await
     }
 
     /// [`Self::begin_read_tx`] on the pool for contents that are still in the database.
-    pub async fn begin_file_read_tx(&self, caller: &Caller) -> Result<UserTx, AppError> {
+    pub async fn begin_file_read_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
         self.begin(&self.file, caller, READ_ONLY, "").await
     }
 
     /// [`Self::begin_write_tx`] on the pool for contents that are still in the database.
-    pub async fn begin_file_write_tx(&self, caller: &Caller) -> Result<UserTx, AppError> {
+    pub async fn begin_file_write_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
         self.begin(&self.file, caller, READ_WRITE, &self.quota_policy)
             .await
     }
@@ -284,7 +284,7 @@ impl DbPools {
         caller: &Caller,
         begin_sql: &'static str,
         quota_policy: &str,
-    ) -> Result<UserTx, AppError> {
+    ) -> Result<UserTx, ServiceError> {
         let mut tx = pool.begin_with(begin_sql).await.map_err(from_sqlx)?;
         let timeout_str = format!("{}ms", self.statement_timeout.as_millis());
         let scopes_guc = caller.scopes().to_guc_value();
@@ -337,7 +337,7 @@ impl DbPools {
         {
             Ok(Some(_)) => return Ok(UserTx::new(tx)),
             Ok(None) => {
-                AppError::Forbidden("User account is disabled or does not exist.".to_string())
+                ServiceError::Forbidden("User account is disabled or does not exist.".to_string())
             }
             Err(err) => from_sqlx(err),
         };
@@ -352,12 +352,12 @@ impl DbPools {
         caller: &Caller,
         record: Option<RecordUuid>,
         bytes: usize,
-    ) -> Result<bool, AppError> {
+    ) -> Result<bool, ServiceError> {
         if !self.limit_embeddings {
             return Ok(true);
         }
         let bytes = i64::try_from(bytes)
-            .map_err(|_out_of_range| AppError::BadRequest("Invalid embedding size.".into()))?;
+            .map_err(|_out_of_range| ServiceError::BadRequest("Invalid embedding size.".into()))?;
         let result = self
             .with_write_tx(caller, move |tx| {
                 Box::pin(async move {
@@ -372,7 +372,7 @@ impl DbPools {
             })
             .await;
         match result {
-            Err(AppError::Tool {
+            Err(ServiceError::Tool {
                 code: ErrorCode::QuotaExceeded,
                 ..
             }) => Ok(false),
@@ -384,7 +384,7 @@ impl DbPools {
         &self,
         caller: &Caller,
         target: UploadTarget,
-    ) -> Result<UploadBudget, AppError> {
+    ) -> Result<UploadBudget, ServiceError> {
         if self.quota_policy.is_empty()
             || (!self.limit_files && matches!(target, UploadTarget::File))
         {
@@ -409,7 +409,7 @@ impl DbPools {
                 .await
                 .map_err(from_sqlx)?;
                 if file_bytes == Some(0) {
-                    return Err(AppError::quota_exceeded(QuotaResource::FileBytes));
+                    return Err(ServiceError::quota_exceeded(QuotaResource::FileBytes));
                 }
                 Ok(UploadBudget {
                     file_bytes,
@@ -420,14 +420,14 @@ impl DbPools {
         .await
     }
 
-    pub async fn check_file_size(&self, caller: &Caller, bytes: u64) -> Result<(), AppError> {
+    pub async fn check_file_size(&self, caller: &Caller, bytes: u64) -> Result<(), ServiceError> {
         self.upload_budget(caller, UploadTarget::File)
             .await?
             .check_size(bytes)
     }
 
     /// Look up an enabled user in `mcp.users_ro` by immutable `user_id` UUID.
-    pub async fn lookup_user_by_id(&self, user_id: UserId) -> Result<Option<DbUser>, AppError> {
+    pub async fn lookup_user_by_id(&self, user_id: UserId) -> Result<Option<DbUser>, ServiceError> {
         let row = sqlx::query(
             "SELECT
                user_id,
@@ -451,7 +451,7 @@ impl DbPools {
     pub async fn lookup_user_by_username(
         &self,
         username: &str,
-    ) -> Result<Option<DbUser>, AppError> {
+    ) -> Result<Option<DbUser>, ServiceError> {
         let row = sqlx::query(
             "SELECT
                user_id,
@@ -472,7 +472,7 @@ impl DbPools {
     }
 
     /// List all enabled users from `mcp.users_ro`, validating every `user_id` and `username`.
-    pub async fn list_enabled_users(&self) -> Result<Vec<DbUser>, AppError> {
+    pub async fn list_enabled_users(&self) -> Result<Vec<DbUser>, ServiceError> {
         let rows = sqlx::query(
             "SELECT
                user_id,
@@ -500,9 +500,9 @@ impl DbPools {
 
 /// Record contents that a store has just written. Do this before anything that locks or saves a record, or two
 /// transactions can wait for each other. With several blobs, go in the order of their checksums.
-pub async fn add_blob(tx: &mut UserTx, blob: &BlobPutResult) -> Result<(), AppError> {
+pub async fn add_blob(tx: &mut UserTx, blob: &BlobPutResult) -> Result<(), ServiceError> {
     let size = i64::try_from(blob.size_bytes)
-        .map_err(|_out_of_range| AppError::PayloadTooLarge("File is too large.".into()))?;
+        .map_err(|_out_of_range| ServiceError::PayloadTooLarge("File is too large.".into()))?;
     sqlx::query("SELECT context.add_blob($1, $2, $3)")
         .bind(blob.sha256_hex.as_str())
         .bind(size)
@@ -514,24 +514,24 @@ pub async fn add_blob(tx: &mut UserTx, blob: &BlobPutResult) -> Result<(), AppEr
 }
 
 /// Parse a row that selects every `mcp.users_ro` column of `DbUser`.
-pub fn parse_db_user_row(row: PgRow) -> Result<DbUser, AppError> {
+pub fn parse_db_user_row(row: PgRow) -> Result<DbUser, ServiceError> {
     let raw_user_id: Uuid = row.get("user_id");
     let user_id = UserId::from_non_nil(raw_user_id).map_err(|err| {
         tracing::error!(user_id = %raw_user_id, "invalid user_id stored in mcp.users_ro");
-        AppError::Internal(err.into())
+        ServiceError::Internal(err.into())
     })?;
     let raw_username: String = row.get("username");
     let username = DbRole::parse(&raw_username).map_err(|err| {
         tracing::error!(username = %raw_username, "invalid username stored in mcp.users_ro");
-        AppError::Internal(err.into())
+        ServiceError::Internal(err.into())
     })?;
     let raw_merged: Option<Uuid> = row.get("merged_into_user_id");
     let merged_into_user_id = raw_merged
-        .map(|u| UserId::from_non_nil(u).map_err(|err| AppError::Internal(err.into())))
+        .map(|u| UserId::from_non_nil(u).map_err(|err| ServiceError::Internal(err.into())))
         .transpose()?;
     let display_name =
         DisplayName::try_new(row.get::<String, _>("display_name")).map_err(|err| {
-            AppError::Internal(anyhow::anyhow!(
+            ServiceError::Internal(anyhow::anyhow!(
                 "invalid display_name stored in mcp.users_ro: {err}"
             ))
         })?;
@@ -547,7 +547,7 @@ pub fn parse_db_user_row(row: PgRow) -> Result<DbUser, AppError> {
 
 async fn run<T, E, F>(mut tx: UserTx, f: F) -> Result<T, E>
 where
-    E: From<AppError>,
+    E: From<ServiceError>,
     F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, E>>,
 {
     match f(&mut tx).await {

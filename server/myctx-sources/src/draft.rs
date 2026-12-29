@@ -5,7 +5,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
-use myctx_caller::AppError;
+use myctx_caller::ServiceError;
 use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
 use myctx_types::{SourceUuid, TokenHash, UserId};
@@ -75,7 +75,7 @@ impl SourceDraft {
         self,
         pools: &DbPools,
         owner: UserId,
-    ) -> Result<(String, Timestamp), AppError> {
+    ) -> Result<(String, Timestamp), ServiceError> {
         let token = generate_token_256();
         let expiry = sqlx::query_scalar::<_, Option<jiff_sqlx::Timestamp>>(
             "SELECT mcp.issue_setup_draft($1,$2,$3)",
@@ -87,7 +87,7 @@ impl SourceDraft {
         .await
         .map_err(from_sqlx)?
         .ok_or_else(|| {
-            AppError::TooManyRequests("Too many setup links. Try again later.".into())
+            ServiceError::TooManyRequests("Too many setup links. Try again later.".into())
         })?;
         Ok((token, expiry.to_jiff()))
     }
@@ -96,7 +96,7 @@ impl SourceDraft {
         pools: &DbPools,
         owner: UserId,
         token: &str,
-    ) -> Result<Option<Self>, AppError> {
+    ) -> Result<Option<Self>, ServiceError> {
         let token = token.trim();
         if token.len() != 43 {
             return Ok(None);

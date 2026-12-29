@@ -12,7 +12,7 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use jsonwebtoken::jwk::{Jwk, JwkSet, KeyOperations, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use myctx_caller::{AppError, AuthUser, ErrorCode};
+use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::{DbPools, DbUser};
 use myctx_oauth::ConsoleSessionError;
@@ -1708,7 +1708,7 @@ fresh_auth_ttl = "5m"
         .context("expected last-identity error")?;
     assert!(matches!(
         last_err,
-        AppError::Tool {
+        ServiceError::Tool {
             code: ErrorCode::LastIdentityProtected,
             ..
         }

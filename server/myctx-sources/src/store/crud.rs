@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
@@ -21,13 +21,13 @@ pub const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
 /// Advisory xact lock namespace salt for per-user source quota serialization (`"lcsq"`).
 const SOURCE_QUOTA_LOCK_SALT: i64 = 0x6c63_7371;
 
-fn login(row: &sqlx::postgres::PgRow) -> Result<SealedValue, AppError> {
+fn login(row: &sqlx::postgres::PgRow) -> Result<SealedValue, ServiceError> {
     SealedValue::try_new(row.try_get::<Vec<u8>, _>("login").map_err(from_sqlx)?)
-        .map_err(|e| AppError::Internal(e.into()))
+        .map_err(|e| ServiceError::Internal(e.into()))
 }
 
 /// Parse a row with every column of `ingest.sources`.
-pub fn parse_source_row(row: &sqlx::postgres::PgRow) -> Result<SourceRecord, AppError> {
+pub fn parse_source_row(row: &sqlx::postgres::PgRow) -> Result<SourceRecord, ServiceError> {
     let owner_user_id: UserId = row.entity_uuid("owner_user_id")?;
     let kind: SourceKind = row.validated("kind")?;
     let config_val: serde_json::Value = row.get("config");
@@ -68,7 +68,7 @@ macro_rules! source_select_sql {
 pub async fn list_user_sources(
     pools: &DbPools,
     caller: &Caller,
-) -> Result<Vec<SourceRecord>, AppError> {
+) -> Result<Vec<SourceRecord>, ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
     let rows = sqlx::query(source_select_sql!(
         "FROM ingest.sources s ORDER BY s.created_at ASC"
@@ -84,7 +84,7 @@ pub async fn get_user_source(
     pools: &DbPools,
     caller: &Caller,
     source_id: SourceUuid,
-) -> Result<Option<SourceRecord>, AppError> {
+) -> Result<Option<SourceRecord>, ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
     let row = sqlx::query(source_select_sql!("FROM ingest.sources s WHERE s.id = $1"))
         .bind(source_id.as_uuid())
@@ -116,7 +116,7 @@ impl SyncTarget {
     clippy::disallowed_methods,
     reason = "the scheduler looks for work before it knows the person"
 )]
-pub async fn list_sources_to_sync(pools: &DbPools) -> Result<Vec<SyncTarget>, AppError> {
+pub async fn list_sources_to_sync(pools: &DbPools) -> Result<Vec<SyncTarget>, ServiceError> {
     let rows =
         sqlx::query("SELECT source_id, owner_user_id, revision, due FROM ingest.sources_to_sync()")
             .fetch_all(pools.main_pool())
@@ -143,11 +143,11 @@ macro_rules! source_returning_cols {
     };
 }
 
-fn map_source_name_conflict(name: &SourceName, err: sqlx::Error) -> AppError {
+fn map_source_name_conflict(name: &SourceName, err: sqlx::Error) -> ServiceError {
     if let sqlx::Error::Database(ref db_err) = err
         && db_err.constraint() == Some("uq_ingest_sources_owner_name")
     {
-        return AppError::Conflict(format!(
+        return ServiceError::Conflict(format!(
             "A source named {:?} already exists for your account.",
             name.as_str()
         ));
@@ -201,7 +201,7 @@ pub async fn insert_source_audit_in_tx(
     action: SourceAuditAction,
     audit_meta: SourceAuditMeta<'_>,
     details: serde_json::Value,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     insert_audit_event_in_tx(
         tx,
         &AuditEvent {
@@ -238,7 +238,7 @@ pub async fn create_source_with_limit(
     max_sources_per_user: usize,
     change: SourceChange,
     audit_meta: SourceAuditMeta<'_>,
-) -> Result<(SourceRecord, String), AppError> {
+) -> Result<(SourceRecord, String), ServiceError> {
     let SourceChange {
         name,
         config,
@@ -256,7 +256,7 @@ pub async fn create_source_with_limit(
             (binding.seal(pools.keys(), &creds)?, String::new())
         }
         _ => {
-            return Err(AppError::BadRequest(
+            return Err(ServiceError::BadRequest(
                 "New sources require credentials matching the connector kind.".into(),
             ));
         }
@@ -276,7 +276,7 @@ pub async fn create_source_with_limit(
         .map_err(from_sqlx)?;
 
     if current_count as usize >= max_sources_per_user {
-        return Err(AppError::BadRequest(format!(
+        return Err(ServiceError::BadRequest(format!(
             "Source limit reached (max {max_sources_per_user} sources per user)."
         )));
     }
@@ -330,7 +330,7 @@ pub async fn update_source_tx(
     change: SourceChange,
     audit_meta: SourceAuditMeta<'_>,
     preserve_existing_sync_mode: bool,
-) -> Result<Option<(SourceRecord, String)>, AppError> {
+) -> Result<Option<(SourceRecord, String)>, ServiceError> {
     let SourceChange {
         name,
         config: mut effective_config,
@@ -355,7 +355,7 @@ pub async fn update_source_tx(
     let owner_user_id: UserId = existing_row.entity_uuid("owner_user_id")?;
     let existing_kind: SourceKind = existing_row.validated("kind")?;
     if existing_kind != effective_config.kind() {
-        return Err(AppError::BadRequest(
+        return Err(ServiceError::BadRequest(
             "Cannot change a source's connector kind.".to_string(),
         ));
     }
@@ -384,20 +384,20 @@ pub async fn update_source_tx(
         (SourceConfig::Imap(_), CredentialUpdate::KeepExisting { username }) => {
             // Prevent write-only password exfiltration via host/port/TLS swap against locked row.
             if endpoint_changed {
-                return Err(AppError::BadRequest(
+                return Err(ServiceError::BadRequest(
                     "Password must be re-entered when changing IMAP host, port, or TLS mode."
                         .to_string(),
                 ));
             }
             let trimmed_user = username.trim();
             if trimmed_user.is_empty() {
-                return Err(AppError::BadRequest(
+                return Err(ServiceError::BadRequest(
                     "Username must not be empty.".to_string(),
                 ));
             }
             let mut creds: ImapCredentials = binding.open(keys, &existing_login).map_err(|e| {
                 tracing::warn!(%source_id, error = ?e, "failed to open the saved login");
-                AppError::BadRequest(
+                ServiceError::BadRequest(
                     "Unable to decrypt existing credentials; please enter a new password."
                         .to_string(),
                 )
@@ -405,7 +405,7 @@ pub async fn update_source_tx(
             creds.username = trimmed_user.to_string();
             creds
                 .validate()
-                .map_err(|e| AppError::BadRequest(e.to_string()))?;
+                .map_err(|e| ServiceError::BadRequest(e.to_string()))?;
             (
                 Some(binding.seal(keys, &creds)?),
                 trimmed_user.to_string(),
@@ -418,14 +418,14 @@ pub async fn update_source_tx(
         (SourceConfig::Paperless(_), CredentialUpdate::KeepExistingPaperless) => {
             // Prevent write-only API token exfiltration via server URL swap against locked row.
             if endpoint_changed {
-                return Err(AppError::BadRequest(
+                return Err(ServiceError::BadRequest(
                     "API token must be re-entered when changing Paperless server URL.".to_string(),
                 ));
             }
             let _token: PaperlessCredentials =
                 binding.open(keys, &existing_login).map_err(|e| {
                     tracing::warn!(%source_id, error = ?e, "failed to open the saved token");
-                    AppError::BadRequest(
+                    ServiceError::BadRequest(
                         "Unable to decrypt existing Paperless credentials; please enter a new API token."
                             .to_string(),
                     )
@@ -433,7 +433,7 @@ pub async fn update_source_tx(
             (None, String::new(), false)
         }
         _ => {
-            return Err(AppError::BadRequest(
+            return Err(ServiceError::BadRequest(
                 "Credential update does not match source connector kind.".to_string(),
             ));
         }
@@ -495,7 +495,7 @@ pub async fn toggle_source_enabled_with_audit(
     owner: SourceOwner<'_>,
     source_id: SourceUuid,
     audit_meta: SourceAuditMeta<'_>,
-) -> Result<Option<bool>, AppError> {
+) -> Result<Option<bool>, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
     let enabled: Option<bool> = sqlx::query_scalar(
         "UPDATE ingest.sources
@@ -534,7 +534,7 @@ pub async fn delete_source_with_audit(
     owner: SourceOwner<'_>,
     source_id: SourceUuid,
     audit_meta: SourceAuditMeta<'_>,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
     let res = sqlx::query("DELETE FROM ingest.sources WHERE id = $1")
         .bind(source_id.as_uuid())
@@ -573,7 +573,7 @@ pub async fn record_sync_success(
     caller: &Caller,
     source: &SourceRecord,
     imported_count: u32,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let interval_secs = source
         .config
         .poll_interval()
@@ -607,7 +607,7 @@ pub async fn record_sync_error(
     caller: &Caller,
     source: &SourceRecord,
     error_message: &str,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let bounded: String = error_message.chars().take(500).collect();
     let backoff_secs =
         compute_error_backoff(source.config.poll_interval(), source.consecutive_errors).as_secs()
@@ -638,7 +638,7 @@ pub async fn get_imap_cursor(
     caller: &Caller,
     source_id: SourceUuid,
     folder: &ImapFolder,
-) -> Result<Option<ImapCursor>, AppError> {
+) -> Result<Option<ImapCursor>, ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
     let row = sqlx::query(
         "SELECT source_id, folder, uidvalidity, last_uid
@@ -661,23 +661,23 @@ pub async fn get_imap_cursor(
                 .map_err(from_sqlx)?
                 .map(ImapUidValidity::try_from)
                 .transpose()
-                .map_err(|e| AppError::Internal(e.into()))?,
+                .map_err(|e| ServiceError::Internal(e.into()))?,
             last_uid: r
                 .try_get::<Option<i64>, _>("last_uid")
                 .map_err(from_sqlx)?
                 .map(ImapUid::try_from)
                 .transpose()
-                .map_err(|e| AppError::Internal(e.into()))?,
+                .map_err(|e| ServiceError::Internal(e.into()))?,
         })
     })
     .transpose()
 }
 
-fn require_current_source(current: bool) -> Result<(), AppError> {
+fn require_current_source(current: bool) -> Result<(), ServiceError> {
     if current {
         Ok(())
     } else {
-        Err(AppError::Conflict(
+        Err(ServiceError::Conflict(
             "Mailbox changed during sync. Reload the source.".into(),
         ))
     }
@@ -693,7 +693,7 @@ pub async fn advance_imap_cursor(
     previous: Option<&ImapCursor>,
     uidvalidity: Option<ImapUidValidity>,
     last_uid: Option<ImapUid>,
-) -> Result<ImapCursor, AppError> {
+) -> Result<ImapCursor, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
     let current = sqlx::query(
         "SELECT 1 FROM ingest.sources WHERE id=$1 AND enabled AND updated_at=$2 FOR UPDATE",

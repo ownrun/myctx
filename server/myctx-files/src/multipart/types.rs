@@ -3,7 +3,7 @@ use std::ops::DerefMut;
 use jiff::Timestamp;
 use myctx_blobs::CompletedPart;
 use myctx_blobs::uploads::{MultipartFraming, PartUpload, SavedUpload};
-use myctx_caller::{AppError, Caller, ErrorCode};
+use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_config::{FilesConfig, S3StoreConfig};
 use myctx_core::keys::sealed;
 use myctx_core::tx::{SystemTx, UserTx};
@@ -234,9 +234,9 @@ pub fn compute_multipart_framing(
     total_size_bytes: u64,
     files_config: &FilesConfig,
     s3_config: &S3StoreConfig,
-) -> Result<MultipartFraming, AppError> {
+) -> Result<MultipartFraming, ServiceError> {
     if total_size_bytes > files_config.max_blob_bytes {
-        return Err(AppError::PayloadTooLarge(format!(
+        return Err(ServiceError::PayloadTooLarge(format!(
             "File exceeds maximum allowed size of {}.",
             format_bytes(files_config.max_blob_bytes)
         )));
@@ -291,9 +291,9 @@ pub struct UploadSessionRow {
 }
 
 impl UploadSessionRow {
-    pub fn next_part_u32(&self) -> Result<u32, AppError> {
+    pub fn next_part_u32(&self) -> Result<u32, ServiceError> {
         u32::try_from(self.next_part_number).map_err(|_out_of_range| {
-            AppError::Internal(anyhow::anyhow!("invalid next_part_number in DB row"))
+            ServiceError::Internal(anyhow::anyhow!("invalid next_part_number in DB row"))
         })
     }
 
@@ -321,7 +321,7 @@ pub enum CompletePhaseAction {
     },
 }
 
-pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow, AppError> {
+pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow, ServiceError> {
     Ok(UploadSessionRow {
         id: row.entity_uuid("id")?,
         file_id: row.entity_uuid("file_id")?,
@@ -369,7 +369,7 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
 }
 
 /// Where an upload in parts goes, from its row.
-pub fn parse_place(row: &sqlx::postgres::PgRow) -> Result<UploadPlace, AppError> {
+pub fn parse_place(row: &sqlx::postgres::PgRow) -> Result<UploadPlace, ServiceError> {
     Ok(match row.opt_entity_uuid("replace_file_id")? {
         Some(version) => UploadPlace::Replace { version },
         None => UploadPlace::New {
@@ -391,7 +391,7 @@ impl UploadTx for SystemTx {}
 pub async fn acquire_upload_advisory_lock(
     tx: &mut impl UploadTx,
     file_id: VersionUuid,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     sqlx::query(
         "SELECT pg_advisory_xact_lock(
            hashtextextended('myctx:blob_upload:' || $1::text, 0)
@@ -407,7 +407,7 @@ pub async fn acquire_upload_advisory_lock(
 pub async fn load_completed_parts<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     upload_id: UploadUuid,
-) -> Result<Vec<CompletedPart>, AppError> {
+) -> Result<Vec<CompletedPart>, ServiceError> {
     let rows = sqlx::query(
         "SELECT part_number, etag
          FROM mcp.blob_upload_parts
@@ -423,12 +423,12 @@ pub async fn load_completed_parts<'e>(
 
 pub fn parse_completed_parts(
     rows: &[sqlx::postgres::PgRow],
-) -> Result<Vec<CompletedPart>, AppError> {
+) -> Result<Vec<CompletedPart>, ServiceError> {
     rows.iter()
         .map(|row| {
             let part_num_i32: i32 = row.get("part_number");
             let part_number = u32::try_from(part_num_i32).map_err(|_out_of_range| {
-                AppError::Internal(anyhow::anyhow!(
+                ServiceError::Internal(anyhow::anyhow!(
                     "invalid part_number {part_num_i32} in mcp.blob_upload_parts"
                 ))
             })?;
@@ -447,7 +447,7 @@ pub fn storage_part_error(upload_gone: bool) -> UploadError {
             "Underlying S3 multipart upload no longer exists.",
         )
     } else {
-        AppError::ServiceUnavailable(
+        ServiceError::ServiceUnavailable(
             "Object storage error while uploading part; please retry this part.".to_string(),
         )
         .into()
@@ -463,17 +463,17 @@ pub fn is_definite_business_rejection(err: &UploadError) -> bool {
     match err {
         UploadError::Coded { .. } => true,
         UploadError::App(app_err) => match app_err {
-            AppError::Validation(_)
-            | AppError::BadRequest(_)
-            | AppError::Unauthorized(_)
-            | AppError::Forbidden(_)
-            | AppError::NotFound(_)
-            | AppError::Gone(_)
-            | AppError::Conflict(_)
-            | AppError::PayloadTooLarge(_)
-            | AppError::UnsupportedMediaType(_)
-            | AppError::UnprocessableEntity(_) => true,
-            AppError::Tool { code, .. } => !matches!(
+            ServiceError::Validation(_)
+            | ServiceError::BadRequest(_)
+            | ServiceError::Unauthorized(_)
+            | ServiceError::Forbidden(_)
+            | ServiceError::NotFound(_)
+            | ServiceError::Gone(_)
+            | ServiceError::Conflict(_)
+            | ServiceError::PayloadTooLarge(_)
+            | ServiceError::UnsupportedMediaType(_)
+            | ServiceError::UnprocessableEntity(_) => true,
+            ServiceError::Tool { code, .. } => !matches!(
                 code,
                 ErrorCode::QueryTimeout
                     | ErrorCode::LockTimeout
@@ -481,12 +481,12 @@ pub fn is_definite_business_rejection(err: &UploadError) -> bool {
                     | ErrorCode::ApprovalRequired
                     | ErrorCode::PersonRequired
             ),
-            AppError::TooManyRequests(_)
-            | AppError::BadGateway(_)
-            | AppError::ServiceUnavailable(_)
-            | AppError::Database(_)
-            | AppError::Io(_)
-            | AppError::Internal(_) => false,
+            ServiceError::TooManyRequests(_)
+            | ServiceError::BadGateway(_)
+            | ServiceError::ServiceUnavailable(_)
+            | ServiceError::Database(_)
+            | ServiceError::Io(_)
+            | ServiceError::Internal(_) => false,
         },
     }
 }

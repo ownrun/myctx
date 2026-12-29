@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use myctx_blobs::BlobStore;
-use myctx_caller::{AppError, AuthUser, Caller, ErrorCode};
+use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::DbPools;
 use myctx_types::{AuthScope, EffectiveScopes, UserId};
@@ -86,7 +86,7 @@ fn auth_with_scopes(scopes: &[AuthScope]) -> anyhow::Result<AuthUser> {
     })
 }
 
-fn assert_insufficient_scope(err: AppError, expected: &[&str]) -> anyhow::Result<()> {
+fn assert_insufficient_scope(err: ServiceError, expected: &[&str]) -> anyhow::Result<()> {
     let payload = crate::mcp_error_payload(&err);
     assert_eq!(payload.error.code, ErrorCode::InsufficientScope);
     let details = payload

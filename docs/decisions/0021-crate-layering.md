@@ -319,7 +319,7 @@ A small public API shows that a border is right. Everything else is private.
 | `myctx-transfers` | Start, continue and finish an upload, open a file, create a file link |
 | `myctx-search` | Find, list, and the job that keeps the index |
 | `myctx-plugins` | Connect, browse, import, and the job that syncs |
-| `myctx-caller` | Two types: `Caller` and `AppError` |
+| `myctx-caller` | Two types: `Caller` and `ServiceError` |
 | `myctx-db` | The connection, `UserTx`, `SystemTx`, and reading typed rows |
 | `myctx-schema` | Check, migrate, revert |
 | `myctx-blobs` | Write, read and delete, an upload in parts, the store keys, and check, re-encrypt or clean a whole store |

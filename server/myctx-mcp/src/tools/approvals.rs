@@ -1,5 +1,5 @@
 //! `create_approval_link`: ask the person for records that the assistant may not read or change.
-use myctx_caller::{AppError, AuthUser};
+use myctx_caller::{AuthUser, ServiceError};
 use myctx_store::approvals::ask_access;
 use myctx_types::{AuditReason, AuthScope};
 use rmcp::model::CallToolResult;
@@ -14,7 +14,7 @@ pub async fn create_approval_link(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: CreateApprovalLinkInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     // Files need only the scope for files.
     if !auth.caller.scopes().has(AuthScope::VaultRead) {
         require_scopes(auth, &[AuthScope::ContextRead])?;

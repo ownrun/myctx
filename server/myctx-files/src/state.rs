@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_blobs::{BlobStore, StoreRegistry};
-use myctx_caller::AppError;
+use myctx_caller::ServiceError;
 use myctx_config::Config;
 use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
@@ -84,12 +84,11 @@ pub struct ReservedUpload<'a> {
 }
 
 impl FilesState {
-    pub async fn reserve_upload(&self, token: &str) -> Result<ReservedUpload<'_>, AppError> {
-        let cap = self
-            .links()
-            .get_upload(token)
-            .await?
-            .ok_or_else(|| AppError::NotFound("Upload link is invalid or expired.".into()))?;
+    pub async fn reserve_upload(&self, token: &str) -> Result<ReservedUpload<'_>, ServiceError> {
+        let cap =
+            self.links().get_upload(token).await?.ok_or_else(|| {
+                ServiceError::NotFound("Upload link is invalid or expired.".into())
+            })?;
         self.claim_upload(token, cap).await
     }
 
@@ -98,20 +97,20 @@ impl FilesState {
         &self,
         token: &str,
         cap: UploadCap,
-    ) -> Result<ReservedUpload<'_>, AppError> {
+    ) -> Result<ReservedUpload<'_>, ServiceError> {
         match cap.state {
             UploadState::Consumed => {
-                return Err(AppError::Conflict(
+                return Err(ServiceError::Conflict(
                     "This upload was already published.".into(),
                 ));
             }
             UploadState::Multipart => {
-                return Err(AppError::Conflict(
+                return Err(ServiceError::Conflict(
                     "This link already started a multipart upload.".into(),
                 ));
             }
             UploadState::Exhausted => {
-                return Err(AppError::Conflict(
+                return Err(ServiceError::Conflict(
                     "Upload retry limit reached. Request a new link.".into(),
                 ));
             }
@@ -125,7 +124,7 @@ impl FilesState {
         Ok(ReservedUpload {
             state: self,
             attempt: attempt.ok_or_else(|| {
-                AppError::Conflict("Upload link is in use or already spent.".into())
+                ServiceError::Conflict("Upload link is in use or already spent.".into())
             })?,
             cap,
         })
@@ -139,7 +138,7 @@ impl FilesState {
         // PostgreSQL keeps this. The token, which it does not know, keeps others from guessing a short description.
         let declaration: [u8; 32] = Sha256::new()
             .chain_update(token)
-            .chain_update(serde_json::to_vec(&req).map_err(|e| AppError::Internal(e.into()))?)
+            .chain_update(serde_json::to_vec(&req).map_err(|e| ServiceError::Internal(e.into()))?)
             .finalize()
             .into();
         let reservation = match self.links().get_upload(token).await? {
@@ -171,7 +170,7 @@ impl FilesState {
                         let norm = raw.trim().to_ascii_lowercase();
                         let sha = myctx_types::Sha256Hex::try_new(&norm).map_err(
                             |_invalid| {
-                                AppError::BadRequest(
+                                ServiceError::BadRequest(
                                     "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."
                                         .to_string(),
                                 )
@@ -201,14 +200,14 @@ impl FilesState {
     }
 }
 
-fn is_chargeable_app_error(err: &AppError) -> bool {
+fn is_chargeable_app_error(err: &ServiceError) -> bool {
     matches!(
         err,
-        AppError::BadRequest(_)
-            | AppError::Validation(_)
-            | AppError::PayloadTooLarge(_)
-            | AppError::UnsupportedMediaType(_)
-            | AppError::UnprocessableEntity(_)
+        ServiceError::BadRequest(_)
+            | ServiceError::Validation(_)
+            | ServiceError::PayloadTooLarge(_)
+            | ServiceError::UnsupportedMediaType(_)
+            | ServiceError::UnprocessableEntity(_)
     )
 }
 
@@ -223,16 +222,16 @@ impl ReservedUpload<'_> {
     /// Cancellation leaves a bounded database lease. No asynchronous work in Drop.
     pub fn run<T>(
         &self,
-        action: impl Future<Output = Result<T, AppError>>,
-    ) -> impl Future<Output = Result<T, AppError>> {
+        action: impl Future<Output = Result<T, ServiceError>>,
+    ) -> impl Future<Output = Result<T, ServiceError>> {
         self.run_with_progress(action, || false)
     }
 
     pub fn run_with_progress<T>(
         &self,
-        action: impl Future<Output = Result<T, AppError>>,
+        action: impl Future<Output = Result<T, ServiceError>>,
         made_progress: impl FnMut() -> bool,
-    ) -> impl Future<Output = Result<T, AppError>> {
+    ) -> impl Future<Output = Result<T, ServiceError>> {
         self.run_with_progress_inner(action, made_progress, is_chargeable_app_error)
     }
 
@@ -251,7 +250,7 @@ impl ReservedUpload<'_> {
         is_chargeable: impl FnOnce(&E) -> bool,
     ) -> Result<T, E>
     where
-        E: From<AppError>,
+        E: From<ServiceError>,
     {
         tokio::pin!(action);
         let pool = self.state.pools.main_pool();
@@ -312,7 +311,7 @@ impl ReservedUpload<'_> {
         mime_type: String,
         staged: BlobPutResult,
         default_reason: &'static str,
-    ) -> Result<UploadedFileResult, AppError> {
+    ) -> Result<UploadedFileResult, ServiceError> {
         let state = self.state;
         let cap = &self.cap;
         let result = crate::upload::commit_upload(
@@ -345,7 +344,7 @@ impl ReservedUpload<'_> {
 
 #[cfg(test)]
 mod tests {
-    use myctx_caller::{AppError, ErrorCode};
+    use myctx_caller::{ErrorCode, ServiceError};
     use myctx_types::UsernameError;
 
     use super::is_chargeable_upload_error;
@@ -358,24 +357,24 @@ mod tests {
             UploadError::coded(UploadErrorCode::TooManyOpenUploads, "limit"),
             UploadError::coded(UploadErrorCode::UploadAborted, "aborted"),
             UploadError::coded(UploadErrorCode::ChecksumMismatch, "mismatch"),
-            UploadError::App(AppError::Conflict("conflict".into())),
-            UploadError::App(AppError::Forbidden("forbidden".into())),
-            UploadError::App(AppError::NotFound("missing".into())),
-            UploadError::App(AppError::Gone("expired".into())),
-            UploadError::App(AppError::ServiceUnavailable("busy".into())),
-            UploadError::App(AppError::Internal(anyhow::anyhow!("boom"))),
-            UploadError::App(AppError::tool(ErrorCode::QuotaExceeded, "quota")),
+            UploadError::App(ServiceError::Conflict("conflict".into())),
+            UploadError::App(ServiceError::Forbidden("forbidden".into())),
+            UploadError::App(ServiceError::NotFound("missing".into())),
+            UploadError::App(ServiceError::Gone("expired".into())),
+            UploadError::App(ServiceError::ServiceUnavailable("busy".into())),
+            UploadError::App(ServiceError::Internal(anyhow::anyhow!("boom"))),
+            UploadError::App(ServiceError::tool(ErrorCode::QuotaExceeded, "quota")),
         ];
         non_chargeable.into_iter().for_each(|err| {
             assert!(!is_chargeable_upload_error(&err), "{err:?}");
         });
 
         let chargeable = [
-            UploadError::App(AppError::BadRequest("bad".into())),
-            UploadError::App(AppError::from(UsernameError::InvalidCharacters)),
-            UploadError::App(AppError::PayloadTooLarge("big".into())),
-            UploadError::App(AppError::UnsupportedMediaType("mime".into())),
-            UploadError::App(AppError::UnprocessableEntity("invalid".into())),
+            UploadError::App(ServiceError::BadRequest("bad".into())),
+            UploadError::App(ServiceError::from(UsernameError::InvalidCharacters)),
+            UploadError::App(ServiceError::PayloadTooLarge("big".into())),
+            UploadError::App(ServiceError::UnsupportedMediaType("mime".into())),
+            UploadError::App(ServiceError::UnprocessableEntity("invalid".into())),
         ];
         chargeable.into_iter().for_each(|err| {
             assert!(is_chargeable_upload_error(&err), "{err:?}");

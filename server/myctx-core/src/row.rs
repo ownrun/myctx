@@ -1,7 +1,7 @@
 //! Validated text and enum decoding helpers for PostgreSQL rows and queries.
 use std::str::FromStr;
 
-use myctx_caller::AppError;
+use myctx_caller::ServiceError;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
@@ -9,34 +9,34 @@ use crate::error::from_sqlx;
 
 /// Read `text` and `text[]` columns from PostgreSQL rows into validated domain newtypes or enums.
 pub trait RowValidated {
-    fn validated<T>(&self, column: &str) -> Result<T, AppError>
+    fn validated<T>(&self, column: &str) -> Result<T, ServiceError>
     where
         T: FromStr,
         T::Err: std::error::Error + Send + Sync + 'static;
 
-    fn opt_validated<T>(&self, column: &str) -> Result<Option<T>, AppError>
+    fn opt_validated<T>(&self, column: &str) -> Result<Option<T>, ServiceError>
     where
         T: FromStr,
         T::Err: std::error::Error + Send + Sync + 'static;
 
-    fn validated_vec<T>(&self, column: &str) -> Result<Vec<T>, AppError>
+    fn validated_vec<T>(&self, column: &str) -> Result<Vec<T>, ServiceError>
     where
         T: FromStr,
         T::Err: std::error::Error + Send + Sync + 'static;
 }
 
 impl RowValidated for PgRow {
-    fn validated<T>(&self, column: &str) -> Result<T, AppError>
+    fn validated<T>(&self, column: &str) -> Result<T, ServiceError>
     where
         T: FromStr,
         T::Err: std::error::Error + Send + Sync + 'static,
     {
         let raw: &str = self.try_get(column).map_err(from_sqlx)?;
         raw.parse::<T>()
-            .map_err(|err| AppError::Internal(err.into()))
+            .map_err(|err| ServiceError::Internal(err.into()))
     }
 
-    fn opt_validated<T>(&self, column: &str) -> Result<Option<T>, AppError>
+    fn opt_validated<T>(&self, column: &str) -> Result<Option<T>, ServiceError>
     where
         T: FromStr,
         T::Err: std::error::Error + Send + Sync + 'static,
@@ -45,12 +45,12 @@ impl RowValidated for PgRow {
         raw.map(|value| {
             value
                 .parse::<T>()
-                .map_err(|err| AppError::Internal(err.into()))
+                .map_err(|err| ServiceError::Internal(err.into()))
         })
         .transpose()
     }
 
-    fn validated_vec<T>(&self, column: &str) -> Result<Vec<T>, AppError>
+    fn validated_vec<T>(&self, column: &str) -> Result<Vec<T>, ServiceError>
     where
         T: FromStr,
         T::Err: std::error::Error + Send + Sync + 'static,
@@ -61,7 +61,7 @@ impl RowValidated for PgRow {
 }
 
 /// Convert a `Vec<String>` returned by PostgreSQL into validated domain newtypes or enums.
-pub fn collect_validated<T>(raw: Vec<String>) -> Result<Vec<T>, AppError>
+pub fn collect_validated<T>(raw: Vec<String>) -> Result<Vec<T>, ServiceError>
 where
     T: FromStr,
     T::Err: std::error::Error + Send + Sync + 'static,
@@ -70,7 +70,7 @@ where
         .map(|value| {
             value
                 .parse::<T>()
-                .map_err(|err| AppError::Internal(err.into()))
+                .map_err(|err| ServiceError::Internal(err.into()))
         })
         .collect()
 }
@@ -105,15 +105,15 @@ mod tests {
     #[test]
     fn collect_validated_maps_invalid_row_values_to_internal_error() {
         let err = collect_validated::<SpaceName>(vec!["alice".into(), "1invalid".into()]);
-        assert!(matches!(err, Err(AppError::Internal(_))));
+        assert!(matches!(err, Err(ServiceError::Internal(_))));
 
         let enum_err = collect_validated::<AclRole>(vec!["admin".into()]);
-        assert!(matches!(enum_err, Err(AppError::Internal(_))));
+        assert!(matches!(enum_err, Err(ServiceError::Internal(_))));
     }
 
     #[test]
     fn pg_row_satisfies_row_validated_bounds() {
-        fn check_pg_row_calls(row: &PgRow) -> Result<(), AppError> {
+        fn check_pg_row_calls(row: &PgRow) -> Result<(), ServiceError> {
             let _space: SpaceName = row.validated("space")?;
             let _member: Username = row.validated("member")?;
             let _title: DocumentTitle = row.validated("title")?;
@@ -124,6 +124,6 @@ mod tests {
             let _circles: Vec<CircleName> = row.validated_vec("circles")?;
             Ok(())
         }
-        let _: fn(&PgRow) -> Result<(), AppError> = check_pg_row_calls;
+        let _: fn(&PgRow) -> Result<(), ServiceError> = check_pg_row_calls;
     }
 }

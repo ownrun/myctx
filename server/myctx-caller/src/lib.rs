@@ -4,7 +4,7 @@
 
 mod error;
 
-pub use error::{AppError, ErrorCode};
+pub use error::{ErrorCode, ServiceError};
 use myctx_types::{DbRole, EffectiveScopes, UserId, Username};
 use secrecy::SecretString;
 

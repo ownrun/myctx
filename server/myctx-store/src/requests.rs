@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
-use myctx_caller::{AppError, Caller, ErrorCode};
+use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
@@ -45,7 +45,7 @@ pub async fn ask_action(
     action: &AssistantAction,
     expected_revision: Option<i32>,
     why: &AuditReason,
-) -> Result<AskedAction, AppError> {
+) -> Result<AskedAction, ServiceError> {
     let seen = call_ask(pools, caller, action, why, false).await?;
     if seen.status != RequestStatus::New {
         return Ok(seen);
@@ -58,7 +58,7 @@ pub async fn ask_action(
     if let (Some(expected), Some(record)) = (expected_revision, change.records.first())
         && expected != record.revision
     {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::VersionConflict,
             "The record changed. Load it again before you ask the person.",
         ));
@@ -86,7 +86,7 @@ pub async fn take_request(
     pools: &DbPools,
     caller: &Caller,
     action: &AssistantAction,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     let action = action.clone();
     pools
         .with_write_tx(caller, move |tx| {
@@ -105,7 +105,7 @@ pub async fn take_request(
 pub async fn calling_assistant(
     pools: &DbPools,
     caller: &Caller,
-) -> Result<(AgentId, bool), AppError> {
+) -> Result<(AgentId, bool), ServiceError> {
     pools
         .with_read_tx(caller, |tx| {
             Box::pin(async move {
@@ -125,7 +125,7 @@ async fn call_ask(
     action: &AssistantAction,
     why: &AuditReason,
     create: bool,
-) -> Result<AskedAction, AppError> {
+) -> Result<AskedAction, ServiceError> {
     let (action, why) = (action.clone(), why.clone());
     pools
         .with_write_tx(caller, move |tx| {
@@ -187,8 +187,8 @@ pub struct ChangedRecord {
 
 impl Change {
     /// The answer brings this back, so the person allows only what they saw.
-    pub fn digest(&self) -> Result<Sha256Hex, AppError> {
-        let text = serde_json::to_vec(self).map_err(|err| AppError::Internal(err.into()))?;
+    pub fn digest(&self) -> Result<Sha256Hex, ServiceError> {
+        let text = serde_json::to_vec(self).map_err(|err| ServiceError::Internal(err.into()))?;
         Ok(Sha256Hex::try_new(hex::encode(Sha256::digest(text)))?)
     }
 }
@@ -199,7 +199,7 @@ pub async fn open_request(
     pools: &DbPools,
     caller: &Caller,
     id: QuestionUuid,
-) -> Result<Option<Request>, AppError> {
+) -> Result<Option<Request>, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
     let Some(row) = sqlx::query(
         "SELECT q.action, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
@@ -238,7 +238,7 @@ pub async fn answer_request(
     caller: &Caller,
     id: QuestionUuid,
     seen: Option<Sha256Hex>,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     let (user, keys, allow) = (caller.user_id(), pools.keys().clone(), seen.is_some());
     let answered = pools
         .with_write_tx(caller, move |tx| {
@@ -269,7 +269,7 @@ pub async fn answer_request(
                 let digest = now.as_ref().map(Change::digest).transpose()?;
                 let Some(change) = now.filter(|_| digest == Some(seen)) else {
                     // This also undoes the change and the answer.
-                    return Err(AppError::tool(
+                    return Err(ServiceError::tool(
                         ErrorCode::VersionConflict,
                         "Something changed since you opened this. Load the page again and look once more.",
                     ));
@@ -294,7 +294,7 @@ async fn run_if_possible(
     user: UserId,
     id: QuestionUuid,
     action: &AssistantAction,
-) -> Result<Option<Change>, AppError> {
+) -> Result<Option<Change>, ServiceError> {
     match run(tx, user, action).await {
         Ok(change) => Ok(Some(change)),
         Err(err) if may_pass(&err) => Err(err),
@@ -310,7 +310,7 @@ async fn make_ordinary(
     tx: &mut UserTx,
     records: &[ChangedRecord],
     keys: &Keys,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let mut records = records.iter().map(|record| (record.id, record.revision));
     let (id, revision) = records.next().ok_or_else(no_record)?;
     let also: Vec<_> = records.collect();
@@ -318,12 +318,12 @@ async fn make_ordinary(
     Ok(())
 }
 
-fn no_record() -> AppError {
-    AppError::tool(ErrorCode::InvalidInput, "Name at least one record.")
+fn no_record() -> ServiceError {
+    ServiceError::tool(ErrorCode::InvalidInput, "Name at least one record.")
 }
 
 /// Trying again can help, so this says nothing about the request.
-fn may_pass(err: &AppError) -> bool {
+fn may_pass(err: &ServiceError) -> bool {
     matches!(
         err.code(),
         ErrorCode::InternalError | ErrorCode::QueryTimeout | ErrorCode::LockTimeout
@@ -342,7 +342,7 @@ struct State {
 }
 
 /// The records that the person can see, in the order of `ids`.
-async fn states(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<Vec<State>, AppError> {
+async fn states(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<Vec<State>, ServiceError> {
     sqlx::query(
         "SELECT r.id, r.kind, r.title, r.revision, r.space, (
            SELECT coalesce(jsonb_object_agg(p.name, p.level), '{}') FROM (
@@ -387,7 +387,7 @@ async fn states(tx: &mut UserTx, ids: &[RecordUuid]) -> Result<Vec<State>, AppEr
 }
 
 /// `Dad (dad)`. Anyone can choose a display name, so the username is always there.
-async fn person(tx: &mut UserTx, member: &Username) -> Result<String, AppError> {
+async fn person(tx: &mut UserTx, member: &Username) -> Result<String, ServiceError> {
     sqlx::query_scalar(
         "SELECT context.person_label(username, display_name) FROM context.user_directory WHERE username = $1",
     )
@@ -395,11 +395,11 @@ async fn person(tx: &mut UserTx, member: &Username) -> Result<String, AppError> 
     .fetch_optional(&mut **tx)
     .await
     .map_err(from_sqlx)?
-    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Member does not exist."))
+    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Member does not exist."))
 }
 
 /// Whether there is still something to do. Somebody can have done it since the assistant asked.
-async fn is_due(tx: &mut UserTx, action: &AssistantAction) -> Result<bool, AppError> {
+async fn is_due(tx: &mut UserTx, action: &AssistantAction) -> Result<bool, ServiceError> {
     let (sql, name) = match action {
         AssistantAction::MarkOrdinary { .. } => (
             "SELECT EXISTS (SELECT FROM context.records WHERE id = ANY($1) AND sensitive)",
@@ -430,13 +430,17 @@ async fn is_due(tx: &mut UserTx, action: &AssistantAction) -> Result<bool, AppEr
 /// Make the change and say what is different afterwards. The caller commits or undoes it. Making a record ordinary is
 /// only checked here, because PostgreSQL may not get a readable text for a look, not even in what is undone. After the
 /// person allowed what they saw, [`make_ordinary`] does it.
-async fn run(tx: &mut UserTx, user: UserId, action: &AssistantAction) -> Result<Change, AppError> {
+async fn run(
+    tx: &mut UserTx,
+    user: UserId,
+    action: &AssistantAction,
+) -> Result<Change, ServiceError> {
     let before = states(tx, action.records()).await?;
     if before.len() != action.records().len() {
-        return Err(AppError::tool(ErrorCode::NotFound, "Not found."));
+        return Err(ServiceError::tool(ErrorCode::NotFound, "Not found."));
     }
     if !is_due(tx, action).await? {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "It is like this already.",
         ));
@@ -630,7 +634,7 @@ async fn run(tx: &mut UserTx, user: UserId, action: &AssistantAction) -> Result<
                     .map(|approval| format!("It has to ask again for \"{}\".", approval.title)),
             );
             if effects.is_empty() {
-                return Err(AppError::tool(
+                return Err(ServiceError::tool(
                     ErrorCode::NotFound,
                     "It has no approval that could end.",
                 ));
@@ -795,20 +799,20 @@ fn moved(before: &[State], after: &[State]) -> Vec<String> {
 
 const READ_ONCE: &str = "It can read this once, in the next 10 minutes.";
 
-async fn assistant_now(tx: &mut UserTx, id: &AgentId) -> Result<AgentDirectoryEntry, AppError> {
+async fn assistant_now(tx: &mut UserTx, id: &AgentId) -> Result<AgentDirectoryEntry, ServiceError> {
     agents::all(tx)
         .await?
         .into_iter()
         .find(|agent| agent.id == *id)
-        .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "No such assistant."))
+        .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "No such assistant."))
 }
 
 /// The settings afterwards. Naming circles or records limits the assistant to them.
-fn merged(now: &AgentDirectoryEntry, new: &NewLimits) -> Result<AgentLimits, AppError> {
+fn merged(now: &AgentDirectoryEntry, new: &NewLimits) -> Result<AgentLimits, ServiceError> {
     let named = new.circles.is_some() || new.records.is_some();
     let selected = new.selected.unwrap_or(now.selected || named);
     if named && !selected {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "Name circles and records only for an assistant that is limited to them.",
         ));
@@ -829,7 +833,7 @@ async fn limit_changes(
     tx: &mut UserTx,
     now: &AgentDirectoryEntry,
     next: &AgentLimits,
-) -> Result<Vec<String>, AppError> {
+) -> Result<Vec<String>, ServiceError> {
     let can = |level: RecordLevel| match level {
         RecordLevel::Find => "only find",
         RecordLevel::Read => "find and read",
@@ -885,7 +889,7 @@ async fn limit_changes(
             }
         }
         _ if same_levels => {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
                 "It has these settings already.",
             ));
@@ -908,7 +912,7 @@ async fn selection(
     tx: &mut UserTx,
     circles: &[CircleName],
     records: &[RecordUuid],
-) -> Result<BTreeMap<String, String>, AppError> {
+) -> Result<BTreeMap<String, String>, ServiceError> {
     let found: Vec<(String, String)> = sqlx::query_as(
         "SELECT name::text, 'the circle ' || name FROM context.circles WHERE name = ANY($1)
          UNION ALL
@@ -926,7 +930,7 @@ async fn selection(
         .chain(records.iter().map(ToString::to_string))
         .collect();
     if found.len() != asked.len() {
-        return Err(AppError::tool(ErrorCode::NotFound, "Not found."));
+        return Err(ServiceError::tool(ErrorCode::NotFound, "Not found."));
     }
     Ok(found)
 }
@@ -936,7 +940,7 @@ async fn perform(
     user: UserId,
     action: &AssistantAction,
     before: &[State],
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     // The first record can bring attached files.
     let mut records = before
         .iter()
@@ -974,7 +978,7 @@ async fn perform(
         AssistantAction::Share { ids, with } => {
             let all = ids.len();
             if share(tx, ids, &with, CONFIRMED).await?.len() == all {
-                return Err(AppError::tool(
+                return Err(ServiceError::tool(
                     ErrorCode::ExternalKeyConflict,
                     "They have it already. Change what they can do with `set_member_role` or `set_circle_access`.",
                 ));
@@ -983,7 +987,7 @@ async fn perform(
         AssistantAction::Unshare { ids, with } => {
             let all = ids.len();
             if unshare(tx, ids, &with).await?.len() == all {
-                return Err(AppError::tool(
+                return Err(ServiceError::tool(
                     ErrorCode::NotFound,
                     "It is not shared with them directly.",
                 ));
@@ -1038,7 +1042,7 @@ async fn perform(
             .await
             .map_err(from_sqlx)?;
             if !logged {
-                return Err(AppError::tool(
+                return Err(ServiceError::tool(
                     ErrorCode::InvalidInput,
                     "Nobody can see that. The log shows only who opened a sensitive record, and only to its owners.",
                 ));

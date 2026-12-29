@@ -2,7 +2,7 @@
 use std::collections::HashSet;
 
 use jiff::Timestamp;
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
@@ -77,7 +77,7 @@ pub async fn load(
     pools: &DbPools,
     caller: &Caller,
     document_id: RecordUuid,
-) -> Result<Option<DocumentRelations>, AppError> {
+) -> Result<Option<DocumentRelations>, ServiceError> {
     load_in_tx(
         &mut pools.begin_read_tx(caller).await?,
         document_id,
@@ -90,7 +90,7 @@ pub async fn load_in_tx(
     tx: &mut UserTx,
     document_id: RecordUuid,
     keys: &Keys,
-) -> Result<Option<DocumentRelations>, AppError> {
+) -> Result<Option<DocumentRelations>, ServiceError> {
     let target = sqlx::query(
         "SELECT r.id, r.space, t.body, t.sealed, r.tags,
                 COALESCE(r.external_key, (
@@ -157,7 +157,7 @@ pub async fn load_in_tx(
                         relation_kind: RelatedDocumentKind,
                         direction: Option<DocumentLinkDirection>,
                         has_shared_tags: bool|
-     -> Result<(), AppError> {
+     -> Result<(), ServiceError> {
         let room = MAX_RELATED_DOCUMENTS.saturating_sub(related.len());
         let parsed: Vec<RelatedDocument> = rows
             .into_iter()
@@ -182,7 +182,7 @@ pub async fn load_in_tx(
                     },
                 })
             })
-            .collect::<Result<Vec<_>, AppError>>()?;
+            .collect::<Result<Vec<_>, ServiceError>>()?;
         related.extend(parsed.into_iter().filter(|d| seen.insert(d.id)).take(room));
         Ok(())
     };

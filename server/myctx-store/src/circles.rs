@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use jiff::Timestamp;
-use myctx_caller::{AppError, Caller, ErrorCode};
+use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
@@ -186,7 +186,7 @@ pub struct KnownUser {
     clippy::disallowed_methods,
     reason = "usernames come from mcp.users_ro"
 )]
-pub async fn list_known_users(pools: &DbPools) -> Result<Vec<KnownUser>, AppError> {
+pub async fn list_known_users(pools: &DbPools) -> Result<Vec<KnownUser>, ServiceError> {
     let mut users = sqlx::query("SELECT username, display_name FROM mcp.users_ro WHERE enabled")
         .fetch_all(pools.main_pool())
         .await
@@ -198,7 +198,7 @@ pub async fn list_known_users(pools: &DbPools) -> Result<Vec<KnownUser>, AppErro
                 display_name: row.get("display_name"),
             })
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .collect::<Result<Vec<_>, ServiceError>>()?;
     users.sort_by(|a, b| a.username.as_str().cmp(b.username.as_str()));
     Ok(users)
 }
@@ -214,7 +214,7 @@ pub async fn load_members_by_circle(
         HashMap<CircleName, Vec<CircleMemberRow>>,
         HashMap<CircleName, AclRole>,
     ),
-    AppError,
+    ServiceError,
 > {
     let raw_names: Option<Vec<&str>> =
         circle_names.map(|names| names.iter().map(CircleName::as_str).collect());
@@ -233,7 +233,7 @@ pub async fn load_members_by_circle(
     let mut members_by_circle: HashMap<CircleName, Vec<CircleMemberRow>> = HashMap::new();
     let mut my_roles: HashMap<CircleName, AclRole> = HashMap::new();
     rows.into_iter()
-        .try_for_each(|mr| -> Result<(), AppError> {
+        .try_for_each(|mr| -> Result<(), ServiceError> {
             let circle_name: CircleName = mr.validated("circle")?;
             let role: AclRole = mr.validated("role")?;
             let row_user_id: UserId = mr.entity_uuid("user_id")?;
@@ -279,7 +279,7 @@ pub async fn load_circle_detail(
     circle: &CircleName,
     caller_user_id: UserId,
     options: CircleDetailOptions,
-) -> Result<CircleDetail, AppError> {
+) -> Result<CircleDetail, ServiceError> {
     let row = sqlx::query(
         "SELECT name, description, auto_co_own, created_at, archived_at
          FROM context.circles WHERE name = $1",
@@ -288,7 +288,7 @@ pub async fn load_circle_detail(
     .fetch_optional(&mut **tx)
     .await
     .map_err(from_sqlx)?
-    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Circle not found."))?;
+    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Circle not found."))?;
 
     let names = [circle.clone()];
     let (mut by_circle, mut my_roles) =
@@ -331,7 +331,7 @@ async fn count_detached_for_departure(
     tx: &mut UserTx,
     circle: &CircleName,
     departing_user_id: UserId,
-) -> Result<RecordCounts, AppError> {
+) -> Result<RecordCounts, ServiceError> {
     check_access_once(tx).await?;
     let row = sqlx::query(
         "SELECT count(*) FILTER (WHERE i.kind = 'document') AS documents,
@@ -357,7 +357,7 @@ async fn require_circle_owner(
     tx: &mut UserTx,
     circle: &CircleName,
     owner_err_msg: &'static str,
-) -> Result<Option<Timestamp>, AppError> {
+) -> Result<Option<Timestamp>, ServiceError> {
     let row = sqlx::query(
         "SELECT archived_at, context.my_circle_access_any(name) AS my_access, context.may_open_circles() AS may_open
          FROM context.circles WHERE name = $1",
@@ -366,15 +366,15 @@ async fn require_circle_owner(
     .fetch_optional(&mut **tx)
     .await
     .map_err(from_sqlx)?
-    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Circle not found."))?;
+    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Circle not found."))?;
     if row.get::<i16, _>("my_access") < 3 {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::OwnerAccessRequired,
             owner_err_msg,
         ));
     }
     if !row.get::<bool, _>("may_open") {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::WriteAccessDenied,
             "You can change circles only if the person lets you change their documents and files. They can allow it in the console.",
         ));
@@ -387,7 +387,7 @@ async fn lock_circle_as_owner(
     tx: &mut UserTx,
     circle: &CircleName,
     owner_err_msg: &'static str,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     require_circle_owner(tx, circle, owner_err_msg).await?;
     sqlx::query_scalar(
         "SELECT archived_at IS NOT NULL FROM context.circles WHERE name = $1 FOR UPDATE",
@@ -396,7 +396,7 @@ async fn lock_circle_as_owner(
     .fetch_optional(&mut **tx)
     .await
     .map_err(from_sqlx)?
-    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Circle not found."))
+    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Circle not found."))
 }
 
 async fn lock_active_circle_as_owner(
@@ -405,9 +405,9 @@ async fn lock_active_circle_as_owner(
     owner_err_msg: &'static str,
     archived_err_code: ErrorCode,
     archived_err_msg: &'static str,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     if lock_circle_as_owner(tx, circle, owner_err_msg).await? {
-        return Err(AppError::tool(archived_err_code, archived_err_msg));
+        return Err(ServiceError::tool(archived_err_code, archived_err_msg));
     }
     Ok(())
 }
@@ -416,7 +416,7 @@ async fn load_scoped_member(
     tx: &mut UserTx,
     scope: MemberScope<'_>,
     member: &Username,
-) -> Result<(UserId, AclRole), AppError> {
+) -> Result<(UserId, AclRole), ServiceError> {
     let row = match scope {
         MemberScope::Circle(circle) => sqlx::query(
             "SELECT cm.user_id, cm.role FROM context.circle_members cm
@@ -439,7 +439,7 @@ async fn load_scoped_member(
         .await
         .map_err(from_sqlx)?,
     }
-    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, scope.not_found_msg()))?;
+    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, scope.not_found_msg()))?;
     Ok((row.entity_uuid("user_id")?, row.validated("role")?))
 }
 
@@ -450,7 +450,7 @@ async fn scoped_member_recheck_err(
     allow_self_owner: Option<UserId>,
     co_owner_msg: &'static str,
     owner_msg: &'static str,
-) -> AppError {
+) -> ServiceError {
     let recheck: Result<Option<String>, _> = match scope {
         MemberScope::Circle(circle) => sqlx::query_scalar(
             "SELECT role FROM context.circle_members WHERE circle = $1 AND user_id = $2",
@@ -472,14 +472,14 @@ async fn scoped_member_recheck_err(
 
     match recheck {
         Err(e) => e,
-        Ok(None) => AppError::tool(ErrorCode::NotFound, scope.not_found_msg()),
+        Ok(None) => ServiceError::tool(ErrorCode::NotFound, scope.not_found_msg()),
         Ok(Some(r))
             if r.parse::<AclRole>().ok() == Some(AclRole::Owner)
                 && allow_self_owner != Some(target_user_id) =>
         {
-            AppError::tool(ErrorCode::CannotModifyCoOwner, co_owner_msg)
+            ServiceError::tool(ErrorCode::CannotModifyCoOwner, co_owner_msg)
         }
-        Ok(Some(_)) => AppError::tool(ErrorCode::OwnerAccessRequired, owner_msg),
+        Ok(Some(_)) => ServiceError::tool(ErrorCode::OwnerAccessRequired, owner_msg),
     }
 }
 
@@ -491,10 +491,13 @@ async fn mutate_scoped_member_role(
     new_role: AclRole,
     co_owner_msg: &'static str,
     owner_msg: &'static str,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let (target_user_id, current_role) = load_scoped_member(tx, scope, member).await?;
     if current_role.is_owner() && target_user_id != caller_user_id && !new_role.is_owner() {
-        return Err(AppError::tool(ErrorCode::CannotModifyCoOwner, co_owner_msg));
+        return Err(ServiceError::tool(
+            ErrorCode::CannotModifyCoOwner,
+            co_owner_msg,
+        ));
     }
     if current_role != new_role {
         let upd = match scope {
@@ -539,7 +542,7 @@ pub async fn list_circles(
     include_archived: bool,
     only_owner_archived: bool,
     order: MemberOrder,
-) -> Result<Vec<CircleDetail>, AppError> {
+) -> Result<Vec<CircleDetail>, ServiceError> {
     let caller_user_id = caller.user_id();
     pools
         .with_read_tx(caller, move |tx| {
@@ -571,7 +574,7 @@ pub async fn list_circles(
                 let names: Vec<CircleName> = circle_rows
                     .iter()
                     .map(|r| r.validated("name"))
-                    .collect::<Result<Vec<_>, AppError>>()?;
+                    .collect::<Result<Vec<_>, ServiceError>>()?;
                 let (mut members_by_circle, mut my_roles) =
                     load_members_by_circle(tx, Some(&names), Some(caller_user_id), order).await?;
                 let raw_names: Vec<&str> = names.iter().map(CircleName::as_str).collect();
@@ -590,7 +593,7 @@ pub async fn list_circles(
                 .map_err(from_sqlx)?
                 .into_iter()
                 .map(|cr| Ok((cr.validated("circle")?, RecordCounts::from_row(&cr))))
-                .collect::<Result<HashMap<_, _>, AppError>>()?;
+                .collect::<Result<HashMap<_, _>, ServiceError>>()?;
 
                 Ok(circle_rows
                     .into_iter()
@@ -626,7 +629,7 @@ pub async fn create_circle(
     description: String,
     auto_co_own: bool,
     detail_options: CircleDetailOptions,
-) -> Result<CircleDetail, AppError> {
+) -> Result<CircleDetail, ServiceError> {
     let caller_user_id = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
@@ -638,13 +641,13 @@ pub async fn create_circle(
                 .await
                 .map_err(from_sqlx)?;
                 if selected_only {
-                    return Err(AppError::tool(
+                    return Err(ServiceError::tool(
                         ErrorCode::WriteAccessDenied,
                         "The person lets this assistant use only some circles, so it cannot create one. They can change this in the console, on the page of the assistant.",
                     ));
                 }
                 if !may_write {
-                    return Err(AppError::tool(
+                    return Err(ServiceError::tool(
                         ErrorCode::WriteAccessDenied,
                         "You can create circles only if the person lets you change their documents. They can allow it in the console.",
                     ));
@@ -672,7 +675,7 @@ pub async fn update_circle(
     auto_co_own: Option<bool>,
     archived_err_code: ErrorCode,
     detail_options: CircleDetailOptions,
-) -> Result<CircleDetail, AppError> {
+) -> Result<CircleDetail, ServiceError> {
     let caller_user_id = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
@@ -684,7 +687,7 @@ pub async fn update_circle(
                 )
                 .await?;
                 if archived_at.is_some() {
-                    return Err(AppError::tool(
+                    return Err(ServiceError::tool(
                         archived_err_code,
                         "Circle is archived; restore it before updating settings.",
                     ));
@@ -710,7 +713,7 @@ pub async fn update_circle(
                         "Only a circle owner can update circle settings.",
                     )
                     .await?;
-                    return Err(AppError::tool(
+                    return Err(ServiceError::tool(
                         archived_err_code,
                         "Circle is archived; restore it before updating settings.",
                     ));
@@ -727,7 +730,7 @@ pub(crate) async fn archive_circle(
     name: &CircleName,
     archive: bool,
     confirm_share_sensitive: bool,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let archived = lock_circle_as_owner(
         tx,
         name,
@@ -758,7 +761,7 @@ pub(crate) async fn archive_circle(
         .await
         .map_err(from_sqlx)?;
     if upd.rows_affected() == 0 {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::OwnerAccessRequired,
             "Only a circle owner can modify this circle.",
         ));
@@ -773,7 +776,7 @@ pub async fn set_circle_archived(
     archive: bool,
     confirm_share_sensitive: bool,
     detail_options: CircleDetailOptions,
-) -> Result<CircleDetail, AppError> {
+) -> Result<CircleDetail, ServiceError> {
     let caller_user_id = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
@@ -789,7 +792,7 @@ pub async fn set_circle_archived(
 pub(crate) async fn add_to_circle(
     tx: &mut UserTx,
     params: &InviteCircleMemberParams,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let InviteCircleMemberParams {
         circle,
         member,
@@ -839,7 +842,7 @@ pub async fn invite_circle_member(
     caller: &Caller,
     params: InviteCircleMemberParams,
     detail_options: CircleDetailOptions,
-) -> Result<CircleDetail, AppError> {
+) -> Result<CircleDetail, ServiceError> {
     let caller_user_id = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
@@ -859,7 +862,7 @@ pub(crate) async fn change_circle_role(
     member: &Username,
     new_role: AclRole,
     archived_err_code: ErrorCode,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     lock_active_circle_as_owner(
         tx,
         circle,
@@ -889,7 +892,7 @@ pub async fn set_circle_member_role(
     new_role: AclRole,
     archived_err_code: ErrorCode,
     detail_options: CircleDetailOptions,
-) -> Result<CircleDetail, AppError> {
+) -> Result<CircleDetail, ServiceError> {
     let caller_user_id = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
@@ -916,7 +919,7 @@ pub async fn remove_circle_member(
     member: Username,
     archived_err_code: ErrorCode,
     detail_options: CircleDetailOptions,
-) -> Result<RemoveCircleMemberResult, AppError> {
+) -> Result<RemoveCircleMemberResult, ServiceError> {
     let caller_user_id = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
@@ -933,7 +936,7 @@ pub async fn remove_circle_member(
                 let scope = MemberScope::Circle(&circle);
                 let (target_user_id, current_role) = load_scoped_member(tx, scope, &member).await?;
                 if current_role.is_owner() {
-                    return Err(AppError::tool(
+                    return Err(ServiceError::tool(
                         ErrorCode::CannotModifyCoOwner,
                         "Cannot remove another circle owner; owners can only leave voluntarily.",
                     ));
@@ -975,7 +978,7 @@ pub async fn leave_circle(
     pools: &DbPools,
     caller: &Caller,
     circle: CircleName,
-) -> Result<LeaveCircleResult, AppError> {
+) -> Result<LeaveCircleResult, ServiceError> {
     let caller_user_id = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
@@ -987,7 +990,7 @@ pub async fn leave_circle(
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(from_sqlx)?
-                .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Circle not found."))?;
+                .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Circle not found."))?;
 
                 // The trigger of the delete locks the circle. The lock here would need the right to change it.
                 let detached = count_detached_for_departure(tx, &circle, caller_user_id).await?;
@@ -1000,7 +1003,7 @@ pub async fn leave_circle(
                 .await
                 .map_err(from_sqlx)?;
                 if del.rows_affected() == 0 {
-                    return Err(AppError::tool(
+                    return Err(ServiceError::tool(
                         ErrorCode::NotFound,
                         "You are not a member of this circle.",
                     ));
@@ -1025,7 +1028,7 @@ pub async fn leave_circle(
 pub(crate) async fn fetch_document_access_meta(
     tx: &mut UserTx,
     document_id: RecordUuid,
-) -> Result<(Option<Timestamp>, i16), AppError> {
+) -> Result<(Option<Timestamp>, i16), ServiceError> {
     let row = sqlx::query(
         "SELECT archived_at,
                 context.my_record_access(id) AS my_access
@@ -1035,7 +1038,7 @@ pub(crate) async fn fetch_document_access_meta(
     .fetch_optional(&mut **tx)
     .await
     .map_err(from_sqlx)?
-    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
+    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Document not found."))?;
     Ok((row.opt_timestamp("archived_at"), row.get("my_access")))
 }
 
@@ -1044,7 +1047,7 @@ pub(crate) async fn require_document_owner(
     document_id: RecordUuid,
     owner_msg: &'static str,
     archived_msg: Option<&'static str>,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     require_owner(tx, document_id, owner_msg, archived_msg).await?;
     check_assistant(tx, document_id, true).await
 }
@@ -1054,15 +1057,18 @@ pub(crate) async fn require_owner(
     document_id: RecordUuid,
     owner_msg: &'static str,
     archived_msg: Option<&'static str>,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let (archived_at, my_access) = fetch_document_access_meta(tx, document_id).await?;
     if my_access < 3 {
-        return Err(AppError::tool(ErrorCode::OwnerAccessRequired, owner_msg));
+        return Err(ServiceError::tool(
+            ErrorCode::OwnerAccessRequired,
+            owner_msg,
+        ));
     }
     if let Some(msg) = archived_msg
         && archived_at.is_some()
     {
-        return Err(AppError::tool(ErrorCode::DocumentArchived, msg));
+        return Err(ServiceError::tool(ErrorCode::DocumentArchived, msg));
     }
     Ok(())
 }
@@ -1072,7 +1078,7 @@ async fn finish_document_acl(
     document_id: RecordUuid,
     order: MemberOrder,
     sensitive: bool,
-) -> Result<DocumentAclResult, AppError> {
+) -> Result<DocumentAclResult, ServiceError> {
     let row = sqlx::query(
         "SELECT context.my_record_access_name($1::uuid) AS my_access,
                 (SELECT revision FROM context.records WHERE id = $1) AS revision",
@@ -1111,7 +1117,7 @@ pub(crate) async fn document_circle_exists(
     tx: &mut UserTx,
     document_id: RecordUuid,
     circle: &CircleName,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM context.record_circles WHERE record_id = $1::uuid AND circle = $2)",
     )
@@ -1122,7 +1128,7 @@ pub(crate) async fn document_circle_exists(
     .map_err(from_sqlx)
 }
 
-async fn circle_has_sensitive(tx: &mut UserTx, circle: &CircleName) -> Result<bool, AppError> {
+async fn circle_has_sensitive(tx: &mut UserTx, circle: &CircleName) -> Result<bool, ServiceError> {
     sqlx::query_scalar("SELECT context.circle_has_sensitive($1)")
         .bind(circle.as_str())
         .fetch_one(&mut **tx)
@@ -1130,15 +1136,15 @@ async fn circle_has_sensitive(tx: &mut UserTx, circle: &CircleName) -> Result<bo
         .map_err(from_sqlx)
 }
 
-fn sensitive_confirm_err(msg: String, details: Value) -> AppError {
-    AppError::tool_with_details(ErrorCode::SensitiveShareConfirmationRequired, msg, details)
+fn sensitive_confirm_err(msg: String, details: Value) -> ServiceError {
+    ServiceError::tool_with_details(ErrorCode::SensitiveShareConfirmationRequired, msg, details)
 }
 
 pub(crate) async fn document_member_exists(
     tx: &mut UserTx,
     document_id: RecordUuid,
     member: &Username,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM context.record_members m JOIN context.user_directory u ON u.id = m.user_id
                         WHERE m.record_id = $1 AND u.username = $2)",
@@ -1154,7 +1160,7 @@ pub(crate) async fn document_member_exists(
 pub(crate) async fn add_member(
     tx: &mut UserTx,
     params: &AddDocumentMemberParams,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     require_document_owner(
         tx,
         params.document_id,
@@ -1202,7 +1208,7 @@ pub async fn add_document_member(
     pools: &DbPools,
     caller: &Caller,
     params: AddDocumentMemberParams,
-) -> Result<DocumentAclResult, AppError> {
+) -> Result<DocumentAclResult, ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
@@ -1226,7 +1232,7 @@ pub(crate) async fn change_member_role(
     document_id: RecordUuid,
     member: &Username,
     new_role: AclRole,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     require_document_owner(
         tx,
         document_id,
@@ -1254,7 +1260,7 @@ pub async fn set_document_member_role(
     member: Username,
     new_role: AclRole,
     order: MemberOrder,
-) -> Result<DocumentAclResult, AppError> {
+) -> Result<DocumentAclResult, ServiceError> {
     let caller_user_id = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
@@ -1272,7 +1278,7 @@ pub(crate) async fn remove_member(
     tx: &mut UserTx,
     document_id: RecordUuid,
     member: &Username,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     require_document_owner(
         tx,
         document_id,
@@ -1285,7 +1291,7 @@ pub(crate) async fn remove_member(
     let scope = MemberScope::Document(document_id);
     let (target_user_id, current_role) = load_scoped_member(tx, scope, member).await?;
     if current_role.is_owner() {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::CannotModifyCoOwner,
             "Cannot remove another document owner; owners can only leave voluntarily.",
         ));
@@ -1320,7 +1326,7 @@ pub async fn remove_document_member(
     document_id: RecordUuid,
     member: Username,
     order: MemberOrder,
-) -> Result<DocumentAclResult, AppError> {
+) -> Result<DocumentAclResult, ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
@@ -1338,7 +1344,7 @@ pub async fn remove_document_member(
 }
 
 /// Returns whether the record is sensitive.
-pub(crate) async fn leave(tx: &mut UserTx, document_id: RecordUuid) -> Result<bool, AppError> {
+pub(crate) async fn leave(tx: &mut UserTx, document_id: RecordUuid) -> Result<bool, ServiceError> {
     fetch_document_access_meta(tx, document_id).await?;
     check_assistant(tx, document_id, true).await?;
     let sensitive = is_sensitive(tx, document_id).await?;
@@ -1352,7 +1358,7 @@ pub(crate) async fn leave(tx: &mut UserTx, document_id: RecordUuid) -> Result<bo
     .await
     .map_err(from_sqlx)?;
     if del.rows_affected() == 0 {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::NotFound,
             "You do not have a direct membership row on this document.",
         ));
@@ -1366,7 +1372,7 @@ pub async fn leave_document(
     caller: &Caller,
     document_id: RecordUuid,
     order: MemberOrder,
-) -> Result<DocumentAclResult, AppError> {
+) -> Result<DocumentAclResult, ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
@@ -1381,7 +1387,7 @@ pub async fn leave_document(
 pub(crate) async fn link_circle(
     tx: &mut UserTx,
     params: &LinkDocumentCircleParams,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     require_document_owner(
         tx,
         params.document_id,
@@ -1399,7 +1405,7 @@ pub(crate) async fn link_circle(
     .await
     .map_err(from_sqlx)?
     .ok_or_else(|| {
-        AppError::tool(
+        ServiceError::tool(
             ErrorCode::SpaceAccessDenied,
             format!(
                 "Circle `{}` was not found or you are not a member of it.",
@@ -1409,7 +1415,7 @@ pub(crate) async fn link_circle(
     })?;
 
     if circle_row.opt_timestamp("archived_at").is_some() {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             params.archived_circle_code,
             format!(
                 "Cannot link document to archived circle `{}`.",
@@ -1418,7 +1424,7 @@ pub(crate) async fn link_circle(
         ));
     }
     if circle_row.get::<i16, _>("circle_access") < 2 {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::WriteAccessDenied,
             format!(
                 "You need write or owner access in circle `{}` to link documents to it.",
@@ -1460,7 +1466,7 @@ pub async fn link_document_circle(
     pools: &DbPools,
     caller: &Caller,
     params: LinkDocumentCircleParams,
-) -> Result<DocumentAclResult, AppError> {
+) -> Result<DocumentAclResult, ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
@@ -1483,7 +1489,7 @@ pub(crate) async fn change_circle_access(
     document_id: RecordUuid,
     circle: &CircleName,
     access: CircleAccess,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     require_document_owner(
         tx,
         document_id,
@@ -1504,12 +1510,12 @@ pub(crate) async fn change_circle_access(
 
     if upd.rows_affected() == 0 {
         return if document_circle_exists(tx, document_id, circle).await? {
-            Err(AppError::tool(
+            Err(ServiceError::tool(
                 ErrorCode::OwnerAccessRequired,
                 "Only a document owner can update a circle link's access level.",
             ))
         } else {
-            Err(AppError::tool(
+            Err(ServiceError::tool(
                 ErrorCode::NotFound,
                 format!("Document is not linked to circle `{circle}`."),
             ))
@@ -1526,7 +1532,7 @@ pub async fn set_document_circle_access(
     circle: CircleName,
     access: CircleAccess,
     order: MemberOrder,
-) -> Result<DocumentAclResult, AppError> {
+) -> Result<DocumentAclResult, ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
@@ -1543,12 +1549,12 @@ pub(crate) async fn unlink_circle(
     tx: &mut UserTx,
     document_id: RecordUuid,
     circle: &CircleName,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     let (_, my_access) = fetch_document_access_meta(tx, document_id).await?;
     let sensitive = is_sensitive(tx, document_id).await?;
 
     if !document_circle_exists(tx, document_id, circle).await? {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::NotFound,
             format!("Document is not linked to circle `{circle}`."),
         ));
@@ -1560,7 +1566,7 @@ pub(crate) async fn unlink_circle(
         .await
         .map_err(from_sqlx)?;
     let owner_err = || {
-        AppError::tool(
+        ServiceError::tool(
             ErrorCode::OwnerAccessRequired,
             format!(
                 "Only a document owner or an owner of circle `{circle}` can unlink this document from `{circle}`."
@@ -1584,7 +1590,7 @@ pub(crate) async fn unlink_circle(
         return if document_circle_exists(tx, document_id, circle).await? {
             Err(owner_err())
         } else {
-            Err(AppError::tool(
+            Err(ServiceError::tool(
                 ErrorCode::NotFound,
                 format!("Document is not linked to circle `{circle}`."),
             ))
@@ -1600,7 +1606,7 @@ pub async fn unlink_document_circle(
     document_id: RecordUuid,
     circle: CircleName,
     order: MemberOrder,
-) -> Result<DocumentAclResult, AppError> {
+) -> Result<DocumentAclResult, ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
@@ -1626,7 +1632,7 @@ async fn move_record(
     params: &MoveDocumentSpaceParams,
     document_id: RecordUuid,
     expected_revision: Option<i32>,
-) -> Result<MoveDocumentSpaceResult, AppError> {
+) -> Result<MoveDocumentSpaceResult, ServiceError> {
     // Plain SELECT first so read-only / non-owner members get 403 instead of 404,
     // and no-op moves (`target_space == current_space`) skip acquiring any locks.
     let preflight = sqlx::query(
@@ -1639,16 +1645,16 @@ async fn move_record(
     .fetch_optional(&mut **tx)
     .await
     .map_err(from_sqlx)?
-    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
+    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Document not found."))?;
 
     if preflight.get::<i16, _>("my_access") < 3 {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::OwnerAccessRequired,
             "Only a document owner can move a document to another space.",
         ));
     }
     if preflight.opt_timestamp("archived_at").is_some() {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::DocumentArchived,
             "Archived documents cannot be moved; restore the document first.",
         ));
@@ -1690,10 +1696,10 @@ async fn move_record(
         .fetch_optional(&mut **tx)
         .await
         .map_err(from_sqlx)?
-        .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
+        .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Document not found."))?;
 
         if row.opt_timestamp("archived_at").is_some() {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::DocumentArchived,
                 "Archived documents cannot be moved; restore the document first.",
             ));
@@ -1808,7 +1814,7 @@ async fn move_record(
 pub(crate) async fn move_records(
     tx: &mut UserTx,
     params: &MoveDocumentSpaceParams,
-) -> Result<MoveDocumentSpaceResult, AppError> {
+) -> Result<MoveDocumentSpaceResult, ServiceError> {
     let id = params.document_id;
     let records = with_attached(tx, id, params.expected_revision, &params.also).await?;
     // The first move locks the circle before the records.
@@ -1821,7 +1827,7 @@ pub(crate) async fn move_records(
         }
     }
     let mut moved =
-        moved.ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
+        moved.ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Document not found."))?;
 
     if changed
         && !moved.changed

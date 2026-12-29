@@ -8,7 +8,7 @@ use axum::extract::{Multipart, State};
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_files::security::resolve_and_enforce_upload_policy;
 use myctx_types::{AUDIT_ACTOR_UI, BlobRef, EffectiveScopes};
@@ -891,31 +891,31 @@ async fn single_shot_error_payload_contracts() -> anyhow::Result<()> {
     // and carry strict security headers (plus Retry-After on 503).
     for (err, expected_status) in [
         (
-            AppError::BadRequest("bad field".into()),
+            ServiceError::BadRequest("bad field".into()),
             StatusCode::BAD_REQUEST,
         ),
         (
-            AppError::Forbidden("no write".into()),
+            ServiceError::Forbidden("no write".into()),
             StatusCode::FORBIDDEN,
         ),
         (
-            AppError::NotFound("no document".into()),
+            ServiceError::NotFound("no document".into()),
             StatusCode::NOT_FOUND,
         ),
         (
-            AppError::Conflict("replace gone".into()),
+            ServiceError::Conflict("replace gone".into()),
             StatusCode::CONFLICT,
         ),
         (
-            AppError::PayloadTooLarge("too big".into()),
+            ServiceError::PayloadTooLarge("too big".into()),
             StatusCode::PAYLOAD_TOO_LARGE,
         ),
         (
-            AppError::UnsupportedMediaType("bad mime".into()),
+            ServiceError::UnsupportedMediaType("bad mime".into()),
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
         ),
         (
-            AppError::ServiceUnavailable("busy".into()),
+            ServiceError::ServiceUnavailable("busy".into()),
             StatusCode::SERVICE_UNAVAILABLE,
         ),
     ] {

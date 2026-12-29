@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_caller::{AppError, Caller, ErrorCode};
+use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::keys::sealed;
 use myctx_core::tx::UserTx;
@@ -118,7 +118,7 @@ macro_rules! file_columns {
 
 /// A file in a list of files or of a document. A sensitive one has no description there, because nobody writes down who
 /// saw it.
-fn map_file(row: &PgRow) -> Result<FileRow, AppError> {
+fn map_file(row: &PgRow) -> Result<FileRow, ServiceError> {
     let version_id: Option<VersionUuid> = row.opt_entity_uuid("version_id")?;
     Ok(FileRow {
         id: row.entity_uuid("id")?,
@@ -140,7 +140,7 @@ fn map_file(row: &PgRow) -> Result<FileRow, AppError> {
             .collect(),
         contents: version_id
             .map(|version_id| {
-                Ok::<_, AppError>(FileContents {
+                Ok::<_, ServiceError>(FileContents {
                     version_id,
                     version: row.get("version"),
                     is_current: row.get("is_current"),
@@ -164,7 +164,7 @@ pub async fn load_file(
     caller: &Caller,
     id: RecordOrVersionUuid,
     version: Option<i32>,
-) -> Result<Option<FileRow>, AppError> {
+) -> Result<Option<FileRow>, ServiceError> {
     load_file_in_tx(
         &mut pools.begin_read_tx(caller).await?,
         id,
@@ -182,7 +182,7 @@ pub async fn open_file_contents(
     id: RecordOrVersionUuid,
     version: Option<i32>,
     shown: impl FnOnce(&FileContents) -> bool,
-) -> Result<Option<(FileRow, FileContents)>, AppError> {
+) -> Result<Option<(FileRow, FileContents)>, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
     let Some(mut file) = load_file_in_tx(&mut tx, id, version, pools.keys()).await? else {
         return Ok(None);
@@ -203,7 +203,7 @@ pub async fn open_approved_file(
     caller: &Caller,
     id: RecordOrVersionUuid,
     version: Option<i32>,
-) -> Result<Option<FileRow>, AppError> {
+) -> Result<Option<FileRow>, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
     // An assistant that can only find a file does not see which file an earlier version is of.
     let Some(approved) = open_approved_in_tx(&mut tx, id, version, pools.keys()).await? else {
@@ -212,7 +212,7 @@ pub async fn open_approved_file(
     // For a document this ends in an error, so that the log does not say that somebody read it.
     let file = load_file_in_tx(&mut tx, approved.record_id.into(), None, pools.keys())
         .await?
-        .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "File or version not found."))?;
+        .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "File or version not found."))?;
     tx.commit().await.map_err(from_sqlx)?;
     Ok(Some(FileRow {
         filename: approved.title.clone(),
@@ -226,7 +226,7 @@ pub async fn load_file_in_tx(
     id: RecordOrVersionUuid,
     version: Option<i32>,
     keys: &Keys,
-) -> Result<Option<FileRow>, AppError> {
+) -> Result<Option<FileRow>, ServiceError> {
     let row = sqlx::query(concat!(
         "SELECT ",
         file_columns!(),
@@ -257,7 +257,7 @@ pub async fn load_file_in_tx(
     Ok(Some(file))
 }
 
-async fn may_read(tx: &mut UserTx, id: RecordUuid) -> Result<bool, AppError> {
+async fn may_read(tx: &mut UserTx, id: RecordUuid) -> Result<bool, ServiceError> {
     sqlx::query_scalar("SELECT context.may_read($1)")
         .bind(id.as_uuid())
         .fetch_one(&mut **tx)
@@ -270,7 +270,7 @@ async fn may_read(tx: &mut UserTx, id: RecordUuid) -> Result<bool, AppError> {
 pub async fn load_document_files(
     tx: &mut UserTx,
     document_id: RecordUuid,
-) -> Result<(Vec<FileRow>, bool), AppError> {
+) -> Result<(Vec<FileRow>, bool), ServiceError> {
     const MAX_DETAIL_FILES: usize = 50;
     let mut files = sqlx::query(concat!(
         "SELECT ",
@@ -388,11 +388,14 @@ pub async fn browse_files(
     pools: &DbPools,
     caller: &Caller,
     search: FileSearch,
-) -> Result<FilePage, AppError> {
+) -> Result<FilePage, ServiceError> {
     browse_files_in_tx(&mut pools.begin_read_tx(caller).await?, search).await
 }
 
-pub async fn browse_files_in_tx(tx: &mut UserTx, search: FileSearch) -> Result<FilePage, AppError> {
+pub async fn browse_files_in_tx(
+    tx: &mut UserTx,
+    search: FileSearch,
+) -> Result<FilePage, ServiceError> {
     check_access_once(tx).await?;
     let (updated_at, id) = search.before.unzip();
     let query = search
@@ -485,7 +488,7 @@ pub async fn browse_files_in_tx(tx: &mut UserTx, search: FileSearch) -> Result<F
                 excerpt: excerpts.remove(&row.get::<uuid::Uuid, _>("id")).flatten(),
             })
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .collect::<Result<Vec<_>, ServiceError>>()?;
     let next_cursor = files
         .last()
         .filter(|_| more)
@@ -505,7 +508,7 @@ pub async fn cannot_see(
     tx: &mut UserTx,
     document: RecordUuid,
     file: RecordUuid,
-) -> Result<CannotSee, AppError> {
+) -> Result<CannotSee, ServiceError> {
     load_cannot_see(tx, document, Some(file), None).await
 }
 
@@ -514,7 +517,7 @@ pub async fn cannot_see_new(
     tx: &mut UserTx,
     document: RecordUuid,
     space: &str,
-) -> Result<CannotSee, AppError> {
+) -> Result<CannotSee, ServiceError> {
     load_cannot_see(tx, document, None, Some(space)).await
 }
 
@@ -523,7 +526,7 @@ async fn load_cannot_see(
     document: RecordUuid,
     file: Option<RecordUuid>,
     space: Option<&str>,
-) -> Result<CannotSee, AppError> {
+) -> Result<CannotSee, ServiceError> {
     let row = sqlx::query(
         "WITH asks AS MATERIALIZED (
            SELECT CASE WHEN $2::uuid IS NULL THEN context.has_scope('sharing:write') AND context.my_level('file') >= 3
@@ -567,7 +570,7 @@ pub async fn restore_version(
     id: RecordUuid,
     expected_revision: i32,
     version: i32,
-) -> Result<i32, AppError> {
+) -> Result<i32, ServiceError> {
     let mut tx = pools.begin_file_write_tx(caller).await?;
     let revision = restore_version_in_tx(&mut tx, id, expected_revision, version).await?;
     tx.commit().await.map_err(from_sqlx)?;
@@ -582,7 +585,7 @@ pub(crate) async fn restore_version_in_tx(
     id: RecordUuid,
     expected_revision: i32,
     version: i32,
-) -> Result<i32, AppError> {
+) -> Result<i32, ServiceError> {
     // Not even an approval to edit allows this.
     if is_sensitive(tx, id).await? {
         check_assistant(tx, id, false).await?;
@@ -597,7 +600,7 @@ pub(crate) async fn restore_version_in_tx(
     .fetch_optional(&mut **tx)
     .await
     .map_err(from_sqlx)?
-    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "There is no such earlier version."))?;
+    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "There is no such earlier version."))?;
     let version_id: VersionUuid = earlier.entity_uuid("version_id")?;
     let name = earlier
         .get::<Option<&str>, _>("mime_type")

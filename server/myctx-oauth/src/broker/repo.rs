@@ -3,7 +3,7 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 #[cfg(any(test, feature = "test-util"))]
 use myctx_caller::ErrorCode;
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 #[cfg(any(test, feature = "test-util"))]
 use myctx_config::DbRole;
 use myctx_core::db::DbPools;
@@ -70,7 +70,7 @@ trait AuthRepoBackend {
     async fn provision_oidc_user(
         &self,
         params: &ProvisionOidcUserParams<'_>,
-    ) -> std::result::Result<ProvisionedUser, AppError>;
+    ) -> std::result::Result<ProvisionedUser, ServiceError>;
 
     async fn touch_identity_login(&self, issuer: &str, subject: &str);
 
@@ -111,7 +111,7 @@ trait AuthRepoBackend {
         subject: &str,
         email: &str,
         email_verified: bool,
-    ) -> std::result::Result<RedeemedInvite, AppError>;
+    ) -> std::result::Result<RedeemedInvite, ServiceError>;
 
     async fn link_identity_row(
         &self,
@@ -120,14 +120,14 @@ trait AuthRepoBackend {
         subject: &str,
         email: &str,
         email_verified: bool,
-    ) -> std::result::Result<(), AppError>;
+    ) -> std::result::Result<(), ServiceError>;
 
     async fn unlink_identity_row(
         &self,
         user_id: UserId,
         issuer: &str,
         subject: &str,
-    ) -> std::result::Result<(), AppError>;
+    ) -> std::result::Result<(), ServiceError>;
 
     async fn revoke_all_user_sessions(&self, session: &WebSessionUser) -> Result<(u64, Timestamp)>;
 
@@ -188,7 +188,7 @@ impl AuthRepoBackend for PgAuthRepo {
     async fn provision_oidc_user(
         &self,
         params: &ProvisionOidcUserParams<'_>,
-    ) -> std::result::Result<ProvisionedUser, AppError> {
+    ) -> std::result::Result<ProvisionedUser, ServiceError> {
         db::provision_oidc_user(&self.pools, params).await
     }
 
@@ -321,7 +321,7 @@ impl AuthRepoBackend for PgAuthRepo {
         subject: &str,
         email: &str,
         email_verified: bool,
-    ) -> std::result::Result<RedeemedInvite, AppError> {
+    ) -> std::result::Result<RedeemedInvite, ServiceError> {
         db::redeem_invite(
             &self.pools,
             token_hash,
@@ -340,7 +340,7 @@ impl AuthRepoBackend for PgAuthRepo {
         subject: &str,
         email: &str,
         email_verified: bool,
-    ) -> std::result::Result<(), AppError> {
+    ) -> std::result::Result<(), ServiceError> {
         db::link_oidc_identity(&self.pools, user_id, issuer, subject, email, email_verified).await
     }
 
@@ -349,7 +349,7 @@ impl AuthRepoBackend for PgAuthRepo {
         user_id: UserId,
         issuer: &str,
         subject: &str,
-    ) -> std::result::Result<(), AppError> {
+    ) -> std::result::Result<(), ServiceError> {
         db::unlink_oidc_identity(&self.pools, user_id, issuer, subject).await
     }
 
@@ -597,7 +597,7 @@ impl AuthRepo {
     pub async fn provision_oidc_user(
         &self,
         params: &ProvisionOidcUserParams<'_>,
-    ) -> std::result::Result<ProvisionedUser, AppError> {
+    ) -> std::result::Result<ProvisionedUser, ServiceError> {
         dispatch_repo!(self, provision_oidc_user(params))
     }
 
@@ -663,7 +663,7 @@ impl AuthRepo {
         subject: &str,
         email: &str,
         email_verified: bool,
-    ) -> std::result::Result<RedeemedInvite, AppError> {
+    ) -> std::result::Result<RedeemedInvite, ServiceError> {
         dispatch_repo!(
             self,
             redeem_invite_row(token_hash, issuer, subject, email, email_verified)
@@ -677,7 +677,7 @@ impl AuthRepo {
         subject: &str,
         email: &str,
         email_verified: bool,
-    ) -> std::result::Result<(), AppError> {
+    ) -> std::result::Result<(), ServiceError> {
         dispatch_repo!(
             self,
             link_identity_row(user_id, issuer, subject, email, email_verified)
@@ -689,7 +689,7 @@ impl AuthRepo {
         user_id: UserId,
         issuer: &str,
         subject: &str,
-    ) -> std::result::Result<(), AppError> {
+    ) -> std::result::Result<(), ServiceError> {
         dispatch_repo!(self, unlink_identity_row(user_id, issuer, subject))
     }
 
@@ -812,7 +812,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
     async fn provision_oidc_user(
         &self,
         params: &ProvisionOidcUserParams<'_>,
-    ) -> std::result::Result<ProvisionedUser, AppError> {
+    ) -> std::result::Result<ProvisionedUser, ServiceError> {
         let mut store = self.store.write().await;
         if let Some(existing) = store
             .users
@@ -821,7 +821,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             .cloned()
         {
             if !existing.user.enabled {
-                return Err(AppError::tool(
+                return Err(ServiceError::tool(
                     ErrorCode::UserDisabled,
                     "User account is disabled.",
                 ));
@@ -839,7 +839,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
                     && u.email.trim().eq_ignore_ascii_case(trimmed_email)
             });
             if dup {
-                return Err(AppError::tool(
+                return Err(ServiceError::tool(
                     ErrorCode::VerifiedEmailExists,
                     "An account with this verified email already exists.",
                 ));
@@ -850,9 +850,10 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             .chain((2..=u32::MAX).map(|suffix| format!("{base}_{suffix}")))
             .find(|name| !store.users.iter().any(|u| u.user.username.as_str() == name))
             .unwrap_or_else(|| base.to_string());
-        let user_id =
-            UserId::from_non_nil(Uuid::now_v7()).map_err(|err| AppError::Internal(err.into()))?;
-        let username = DbRole::parse(&candidate).map_err(|err| AppError::Internal(err.into()))?;
+        let user_id = UserId::from_non_nil(Uuid::now_v7())
+            .map_err(|err| ServiceError::Internal(err.into()))?;
+        let username =
+            DbRole::parse(&candidate).map_err(|err| ServiceError::Internal(err.into()))?;
         let stored_email = if params.email_verified && !trimmed_email.is_empty() {
             trimmed_email.to_string()
         } else {
@@ -860,9 +861,9 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         };
         let identity = UserIdentity {
             issuer: StoredOidcIssuer::try_new(params.issuer)
-                .map_err(|err| AppError::Internal(err.into()))?,
+                .map_err(|err| ServiceError::Internal(err.into()))?,
             subject: OidcSubject::try_new(params.subject)
-                .map_err(|err| AppError::Internal(err.into()))?,
+                .map_err(|err| ServiceError::Internal(err.into()))?,
             email: stored_email.clone(),
             email_verified: params.email_verified && !stored_email.is_empty(),
             tokens_valid_after: None,
@@ -870,7 +871,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
                 user_id,
                 username,
                 display_name: DisplayName::try_new(params.display_name)
-                    .map_err(|err| AppError::Internal(err.into()))?,
+                    .map_err(|err| ServiceError::Internal(err.into()))?,
                 enabled: true,
                 tokens_valid_after: None,
                 merged_into_user_id: None,
@@ -1059,7 +1060,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         subject: &str,
         email: &str,
         email_verified: bool,
-    ) -> std::result::Result<RedeemedInvite, AppError> {
+    ) -> std::result::Result<RedeemedInvite, ServiceError> {
         let mut store = self.store.write().await;
         let now = Timestamp::now();
         if store
@@ -1067,7 +1068,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             .iter()
             .any(|u| u.issuer.as_str() == issuer && u.subject.as_str() == subject)
         {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::IdentityAlreadyLinked,
                 "This OIDC identity is already linked to another user account.",
             ));
@@ -1077,19 +1078,19 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             .iter_mut()
             .find(|i| &i.token_hash == token_hash)
         else {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::InviteInvalidOrExpired,
                 "Invite link is invalid, expired, revoked, or already redeemed.",
             ));
         };
         if inv.revoked_at.is_some() || inv.redeemed_at.is_some() || inv.expires_at <= now {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::InviteInvalidOrExpired,
                 "Invite link is invalid, expired, revoked, or already redeemed.",
             ));
         }
         if !inv.enabled {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::UserDisabled,
                 "User account is disabled.",
             ));
@@ -1097,7 +1098,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         if let Some(ref allowed_iss) = inv.allowed_issuer
             && allowed_iss.trim_end_matches('/') != issuer.trim_end_matches('/')
         {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::InviteIssuerMismatch,
                 "This invite link is restricted to a different identity provider.",
             ));
@@ -1105,14 +1106,14 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         if let Some(ref expected) = inv.expected_email
             && (!email_verified || !email.trim().eq_ignore_ascii_case(expected.trim()))
         {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::InviteEmailMismatch,
                 "This invite link requires a matching verified email address.",
             ));
         }
         inv.redeemed_at = Some(now);
         let display_name = DisplayName::try_new(inv.display_name.clone())
-            .map_err(|err| AppError::Internal(err.into()))?;
+            .map_err(|err| ServiceError::Internal(err.into()))?;
         let out = RedeemedInvite {
             user_id: inv.user_id,
             username: inv.username.clone(),
@@ -1125,8 +1126,9 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         };
         store.users.push(UserIdentity {
             issuer: StoredOidcIssuer::try_new(issuer)
-                .map_err(|err| AppError::Internal(err.into()))?,
-            subject: OidcSubject::try_new(subject).map_err(|err| AppError::Internal(err.into()))?,
+                .map_err(|err| ServiceError::Internal(err.into()))?,
+            subject: OidcSubject::try_new(subject)
+                .map_err(|err| ServiceError::Internal(err.into()))?,
             email: stored_email.clone(),
             email_verified: email_verified && !stored_email.is_empty(),
             tokens_valid_after: None,
@@ -1149,7 +1151,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         subject: &str,
         email: &str,
         email_verified: bool,
-    ) -> std::result::Result<(), AppError> {
+    ) -> std::result::Result<(), ServiceError> {
         let mut store = self.store.write().await;
         let Some(existing_user) = store
             .users
@@ -1157,13 +1159,13 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             .find(|u| u.user.user_id == user_id)
             .map(|u| u.user.clone())
         else {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::UserDisabled,
                 "User account is disabled.",
             ));
         };
         if !existing_user.enabled {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::UserDisabled,
                 "User account is disabled.",
             ));
@@ -1173,7 +1175,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
                 && u.subject.as_str() == subject
                 && u.user.user_id != user_id
         }) {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::IdentityAlreadyLinked,
                 "This OIDC identity is already linked to another user account.",
             ));
@@ -1187,7 +1189,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
                     && u.email.trim().eq_ignore_ascii_case(trimmed_email)
             })
         {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::VerifiedEmailExists,
                 "An account with this verified email already exists.",
             ));
@@ -1204,9 +1206,9 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             };
             store.users.push(UserIdentity {
                 issuer: StoredOidcIssuer::try_new(issuer)
-                    .map_err(|err| AppError::Internal(err.into()))?,
+                    .map_err(|err| ServiceError::Internal(err.into()))?,
                 subject: OidcSubject::try_new(subject)
-                    .map_err(|err| AppError::Internal(err.into()))?,
+                    .map_err(|err| ServiceError::Internal(err.into()))?,
                 email: stored_email.clone(),
                 email_verified: email_verified && !stored_email.is_empty(),
                 tokens_valid_after: None,
@@ -1221,7 +1223,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         user_id: UserId,
         issuer: &str,
         subject: &str,
-    ) -> std::result::Result<(), AppError> {
+    ) -> std::result::Result<(), ServiceError> {
         let mut store = self.store.write().await;
         let count = store
             .users
@@ -1229,7 +1231,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             .filter(|u| u.user.user_id == user_id)
             .count();
         if count <= 1 {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::LastIdentityProtected,
                 "Cannot unlink your last remaining identity; link another identity first.",
             ));
@@ -1241,7 +1243,10 @@ impl AuthRepoBackend for InMemoryAuthRepo {
                 && u.subject.as_str() == subject)
         });
         if store.users.len() == before {
-            return Err(AppError::tool(ErrorCode::NotFound, "Identity not found."));
+            return Err(ServiceError::tool(
+                ErrorCode::NotFound,
+                "Identity not found.",
+            ));
         }
         store
             .sessions

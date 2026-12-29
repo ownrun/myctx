@@ -1,4 +1,4 @@
-use myctx_caller::{AppError, AuthUser};
+use myctx_caller::{AuthUser, ServiceError};
 use myctx_core::from_sqlx;
 use myctx_types::{ExternalKey, SourceUuid};
 
@@ -28,7 +28,7 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         change: SourceChange,
         audit: SourceAuditMeta<'_>,
-    ) -> Result<(SourceRecord, String), AppError> {
+    ) -> Result<(SourceRecord, String), ServiceError> {
         let created = store::create_source_with_limit(
             &self.pools,
             &auth.caller,
@@ -52,7 +52,7 @@ impl SourceSyncEngine {
         change: SourceChange,
         preserve_sync_mode: bool,
         audit: SourceAuditMeta<'_>,
-    ) -> Result<(SourceRecord, String), AppError> {
+    ) -> Result<(SourceRecord, String), ServiceError> {
         let updated = store::update_source_tx(
             self.pools.begin_write_tx(&auth.caller).await?,
             self.pools.keys(),
@@ -66,7 +66,7 @@ impl SourceSyncEngine {
             preserve_sync_mode,
         )
         .await?
-        .ok_or_else(|| AppError::NotFound("Source not found.".into()))?;
+        .ok_or_else(|| ServiceError::NotFound("Source not found.".into()))?;
         self.after_save(&updated.0);
         Ok(updated)
     }
@@ -76,7 +76,7 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         config: &SourceConfig,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), ServiceError> {
         let files = matches!(config, SourceConfig::Imap(imap) if imap.save_attachments);
         self.pools
             .with_read_tx(&auth.caller, move |tx| {
@@ -95,7 +95,7 @@ impl SourceSyncEngine {
             .await
     }
 
-    pub fn source_username(&self, source: &SourceRecord) -> Result<String, AppError> {
+    pub fn source_username(&self, source: &SourceRecord) -> Result<String, ServiceError> {
         if source.imap_config().is_none() {
             return Ok(String::new());
         }
@@ -109,10 +109,10 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         source_id: SourceUuid,
         audit: SourceAuditMeta<'_>,
-    ) -> Result<ConnectionTest, AppError> {
+    ) -> Result<ConnectionTest, ServiceError> {
         let source = store::get_user_source(&self.pools, &auth.caller, source_id)
             .await?
-            .ok_or_else(|| AppError::NotFound("Source not found.".into()))?;
+            .ok_or_else(|| ServiceError::NotFound("Source not found.".into()))?;
         let result = match &source.config {
             SourceConfig::Imap(cfg) => {
                 let creds: ImapCredentials = source.open_login(self.pools.keys())?;
@@ -121,7 +121,7 @@ impl SourceSyncEngine {
                     .await
                     .map(ConnectionTest::Imap)
                     .map_err(|err| {
-                        AppError::BadGateway(format!(
+                        ServiceError::BadGateway(format!(
                             "IMAP test failed for {:?}: {err}",
                             source.name
                         ))
@@ -170,7 +170,7 @@ impl SourceSyncEngine {
         target: store::TriageTarget,
         dismiss: bool,
         audit: SourceAuditMeta<'_>,
-    ) -> Result<(ExternalKey, EmailImportStatus), AppError> {
+    ) -> Result<(ExternalKey, EmailImportStatus), ServiceError> {
         let external_key = store::set_triage_with_audit(
             &self.pools,
             &auth.caller,

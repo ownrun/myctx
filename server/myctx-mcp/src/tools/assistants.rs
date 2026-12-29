@@ -1,6 +1,6 @@
 //! `manage_assistant`: what the person can also do under Assistants and Account in the console. Changes and data need
 //! their click. Another assistant is named only by its ID, so nobody can guess which ones there are.
-use myctx_caller::{AppError, AuthUser, Caller, ErrorCode};
+use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_oauth::audit::list_user_sign_ins;
 use myctx_store::agents::directory;
 use myctx_store::approvals::{Approval, RecordRead, approvals_by_agent, record_reads};
@@ -28,7 +28,7 @@ pub async fn manage_assistant(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageAssistantInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     if !auth.caller.scopes().has(AuthScope::VaultRead) {
         require_scopes(auth, &[AuthScope::ContextRead])?;
     }
@@ -78,7 +78,7 @@ pub async fn manage_assistant(
         Some(_) if selected_only => Err(invalid_input(
             "The person limited you to a selection, so you can only ask for yourself. Leave out `assistant`.",
         )),
-        Some(id) => AgentId::try_new(id).map_err(AppError::from),
+        Some(id) => AgentId::try_new(id).map_err(ServiceError::from),
     };
     let action = match input.action {
         ManageAssistantAction::SetAccess => AssistantAction::SetAssistantAccess {
@@ -120,7 +120,7 @@ pub async fn manage_assistant(
         _ => already_done()?,
     };
     if !taken(deps, auth, &input.reason, &action).await? {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::PersonRequired,
             "You got the answer to this already. Repeat the call to ask the person again.",
         ));
@@ -133,7 +133,7 @@ async fn list(
     person: &Caller,
     own: &AgentId,
     only_own: bool,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let mut agents = directory(&deps.pools, person).await?;
     agents.retain(|agent| !only_own || agent.id == *own);
     let ids: Vec<AgentId> = agents.iter().map(|agent| agent.id.clone()).collect();
@@ -177,7 +177,7 @@ async fn reads(
     deps: &ToolDeps,
     person: &Caller,
     id: RecordUuid,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let reads = record_reads(&deps.pools, person, id)
         .await?
         .into_iter()
@@ -201,7 +201,7 @@ fn reader(read: RecordRead) -> Option<String> {
     }
 }
 
-async fn sign_ins(deps: &ToolDeps, auth: &AuthUser) -> Result<CallToolResult, AppError> {
+async fn sign_ins(deps: &ToolDeps, auth: &AuthUser) -> Result<CallToolResult, ServiceError> {
     let sign_ins = list_user_sign_ins(&deps.pools, auth.caller.user_id(), SHOWN_SIGN_INS)
         .await?
         .into_iter()

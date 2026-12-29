@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use myctx_blobs::BlobStore;
-use myctx_caller::AppError;
+use myctx_caller::ServiceError;
 use myctx_files::download::StoredFile;
 use myctx_files::{FileTransfers, TransferSlot};
 use myctx_types::BlobRef;
@@ -49,7 +49,7 @@ impl<'a> Download<'a> {
         transfers: &FileTransfers,
         headers: &'a HeaderMap,
         sniff: bool,
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self, ServiceError> {
         Ok(Self::reserved(transfers.acquire().await?, headers, sniff))
     }
 
@@ -93,7 +93,7 @@ impl<'a> ManagedBlob<'a> {
         headers: &'h HeaderMap,
         is_head: bool,
         sniff: bool,
-    ) -> Result<Download<'h>, AppError> {
+    ) -> Result<Download<'h>, ServiceError> {
         if is_head {
             let permit = if self.size.is_none() {
                 Some(transfers.acquire().await?)
@@ -106,7 +106,7 @@ impl<'a> ManagedBlob<'a> {
         }
     }
 
-    async fn total_size(&self) -> Result<Option<u64>, AppError> {
+    async fn total_size(&self) -> Result<Option<u64>, ServiceError> {
         match self.size {
             Some(size) => Ok(Some(size)),
             None => Ok(self.store.stat(self.blob).await?.map(|m| m.size_bytes)),
@@ -114,14 +114,14 @@ impl<'a> ManagedBlob<'a> {
     }
 
     /// Read at most the requested prefix for a text preview, with the full length for truncation.
-    pub async fn preview(&self, limit: usize) -> Result<Option<(Vec<u8>, u64)>, AppError> {
+    pub async fn preview(&self, limit: usize) -> Result<Option<(Vec<u8>, u64)>, ServiceError> {
         let Some(total) = self.total_size().await? else {
             return Ok(None);
         };
         Ok(Some((self.prefix(total, limit).await?, total)))
     }
 
-    async fn prefix(&self, total: u64, limit: usize) -> Result<Vec<u8>, AppError> {
+    async fn prefix(&self, total: u64, limit: usize) -> Result<Vec<u8>, ServiceError> {
         let len = total.min(limit as u64);
         if len == 0 {
             return Ok(Vec::new());
@@ -141,7 +141,7 @@ impl<'a> ManagedBlob<'a> {
         &self,
         request: Download<'_>,
         apply: impl FnOnce(&mut HeaderMap, u64, Option<&[u8]>),
-    ) -> Result<Option<Response>, AppError> {
+    ) -> Result<Option<Response>, ServiceError> {
         let Some(total) = self.total_size().await? else {
             return Ok(None);
         };

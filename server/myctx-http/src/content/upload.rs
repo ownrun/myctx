@@ -13,7 +13,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use myctx_blobs::BlobStore;
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::{DbPools, UploadBudget, UploadTarget};
 use myctx_files::UploadError;
 use myctx_files::multipart::{MultipartCaller, MultipartInitInput};
@@ -111,10 +111,10 @@ fn console_multipart_err(err: impl Into<UploadError>) -> Response {
 }
 
 /// A text that is missing or blank stays out.
-fn parse_given<T, E: Into<AppError>>(
+fn parse_given<T, E: Into<ServiceError>>(
     raw: Option<String>,
     parse: impl FnOnce(String) -> Result<T, E>,
-) -> Result<Option<T>, AppError> {
+) -> Result<Option<T>, ServiceError> {
     raw.filter(|text| !text.trim().is_empty())
         .map(parse)
         .transpose()
@@ -122,7 +122,7 @@ fn parse_given<T, E: Into<AppError>>(
 }
 
 /// An empty prefix is a choice. Without one, the file gets that of its document.
-fn parse_prefix(raw: Option<String>) -> Result<Option<RecordPrefix>, AppError> {
+fn parse_prefix(raw: Option<String>) -> Result<Option<RecordPrefix>, ServiceError> {
     Ok(raw.map(RecordPrefix::try_new).transpose()?)
 }
 
@@ -130,7 +130,7 @@ async fn resolve_place(
     state: &ConsoleState,
     session: &WebSessionUser,
     place: PlaceRequest,
-) -> Result<UploadPlace, AppError> {
+) -> Result<UploadPlace, ServiceError> {
     place.resolve(&state.pools, &session.caller()).await
 }
 
@@ -186,7 +186,7 @@ async fn post_api_content_file_multipart_init(
         Some(raw) if !raw.trim().is_empty() => {
             let norm = raw.trim().to_ascii_lowercase();
             let sha = myctx_types::Sha256Hex::try_new(&norm).map_err(|_invalid| {
-                AppError::BadRequest(
+                ServiceError::BadRequest(
                     "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."
                         .to_string(),
                 )
@@ -342,11 +342,11 @@ struct SingleShotUploadQuery {
     sensitive: bool,
 }
 
-fn parse_single_shot_place(query: SingleShotUploadQuery) -> Result<PlaceRequest, AppError> {
+fn parse_single_shot_place(query: SingleShotUploadQuery) -> Result<PlaceRequest, ServiceError> {
     let id = |raw: Option<String>, name: &'static str| {
         raw.map(|raw| {
             raw.trim().parse::<RecordUuid>().map_err(|_not_a_uuid| {
-                AppError::BadRequest(format!("Invalid `{name}` query parameter."))
+                ServiceError::BadRequest(format!("Invalid `{name}` query parameter."))
             })
         })
         .transpose()
@@ -375,7 +375,7 @@ async fn parse_and_stage_single_shot_multipart(
     multipart: Multipart,
     budget: UploadBudget,
     max_bytes: u64,
-) -> Result<ParsedSingleShotUpload, AppError> {
+) -> Result<ParsedSingleShotUpload, ServiceError> {
     let opts = MultipartUploadOpts {
         blobs,
         budget,
@@ -408,7 +408,7 @@ async fn commit_single_shot_upload(
     caller: &Caller,
     place: UploadPlace,
     parsed: ParsedSingleShotUpload,
-) -> Result<UploadedFileResult, AppError> {
+) -> Result<UploadedFileResult, ServiceError> {
     // Intentionally do NOT delete `parsed.staged` on `commit_direct_upload` errors:
     // a lost PostgreSQL commit acknowledgement returns through the same error path
     // as a rollback, so eager deletion could destroy live ciphertext referenced by a
@@ -454,7 +454,7 @@ async fn post_api_content_file_upload(
         .default_store_config()
         .is_some_and(|s| s.is_writable())
     {
-        return Ok(console_multipart_err(AppError::Forbidden(
+        return Ok(console_multipart_err(ServiceError::Forbidden(
             "Attachment uploads are disabled because the default blob store is read-only."
                 .to_string(),
         )));

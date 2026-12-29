@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use myctx_blobs::BlobStore;
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
@@ -67,7 +67,7 @@ pub async fn read_text(
     blobs: &Arc<dyn BlobStore>,
     caller: &Caller,
     file: &FileContents,
-) -> Result<Result<String, NoText>, AppError> {
+) -> Result<Result<String, NoText>, ServiceError> {
     let is_text = file.mime_type.starts_with("text/")
         || file
             .mime_type
@@ -110,7 +110,7 @@ pub async fn next_candidate(
     embeddings: bool,
     after: Option<VersionUuid>,
     unreadable: &UnreadableFiles,
-) -> Result<Option<FileCandidate>, AppError> {
+) -> Result<Option<FileCandidate>, ServiceError> {
     // The worker asks for each person again and again, and mostly finds nothing.
     check_access_once(tx).await?;
     let (skip_ids, skip_checksums): (Vec<Uuid>, Vec<&str>) = unreadable

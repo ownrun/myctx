@@ -3,7 +3,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
@@ -121,7 +121,7 @@ impl Identity {
 
     /// The link acts for the person who made it, or for their assistant.
     #[expect(clippy::disallowed_methods, reason = "the link holds who asks")]
-    fn into_caller(self, owner: UserId) -> Result<Caller, AppError> {
+    fn into_caller(self, owner: UserId) -> Result<Caller, ServiceError> {
         let scopes = EffectiveScopes::from_external_scope_str(&self.scopes)?.with_agent(self.agent);
         Ok(Caller::new(owner, scopes, self.actor).with_secret_client(self.client.map(Into::into)))
     }
@@ -135,11 +135,12 @@ struct SealedDescription {
 }
 
 impl SealedDescription {
-    fn open(&self, keys: &Keys) -> Result<ShortDescription, AppError> {
+    fn open(&self, keys: &Keys) -> Result<ShortDescription, ServiceError> {
         let bytes = URL_SAFE_NO_PAD
             .decode(&self.value)
-            .map_err(|err| AppError::Internal(err.into()))?;
-        let sealed = SealedValue::try_new(bytes).map_err(|err| AppError::Internal(err.into()))?;
+            .map_err(|err| ServiceError::Internal(err.into()))?;
+        let sealed =
+            SealedValue::try_new(bytes).map_err(|err| ServiceError::Internal(err.into()))?;
         Ok(ShortDescription::try_new(
             keys.open_upload(self.id, &sealed)?,
         )?)
@@ -185,7 +186,7 @@ impl<'a> FileLinks<'a> {
         target: Option<Uuid>,
         payload: T,
         lifetime: Duration,
-    ) -> Result<(String, Timestamp), AppError> {
+    ) -> Result<(String, Timestamp), ServiceError> {
         let token = generate_token_256();
         let lifetime_secs = i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX);
         let expiry: Option<jiff_sqlx::Timestamp> =
@@ -204,7 +205,7 @@ impl<'a> FileLinks<'a> {
             token,
             expiry
                 .ok_or_else(|| {
-                    AppError::TooManyRequests(
+                    ServiceError::TooManyRequests(
                         "File link limit reached. Please retry shortly.".into(),
                     )
                 })?
@@ -217,7 +218,7 @@ impl<'a> FileLinks<'a> {
         file_id: VersionUuid,
         role: DbRole,
         caller: &Caller,
-    ) -> Result<(String, Timestamp), AppError> {
+    ) -> Result<(String, Timestamp), ServiceError> {
         self.issue(
             caller.user_id(),
             FileLinkKind::Download,
@@ -231,7 +232,7 @@ impl<'a> FileLinks<'a> {
     pub async fn mint_upload(
         &self,
         req: MintUploadRequest,
-    ) -> Result<(String, Timestamp), AppError> {
+    ) -> Result<(String, Timestamp), ServiceError> {
         // Attaching also changes the document.
         let allowed: &[AuthScope] = if req.place.attach_to().is_some() {
             &[
@@ -273,7 +274,7 @@ impl<'a> FileLinks<'a> {
         .await
     }
 
-    async fn lookup(&self, token: &str, kind: FileLinkKind) -> Result<Option<PgRow>, AppError> {
+    async fn lookup(&self, token: &str, kind: FileLinkKind) -> Result<Option<PgRow>, ServiceError> {
         if token.len() != 43
             || !token
                 .bytes()
@@ -289,7 +290,7 @@ impl<'a> FileLinks<'a> {
             .map_err(from_sqlx)
     }
 
-    pub async fn get_download(&self, token: &str) -> Result<Option<DownloadCap>, AppError> {
+    pub async fn get_download(&self, token: &str) -> Result<Option<DownloadCap>, ServiceError> {
         let Some(row) = self.lookup(token, FileLinkKind::Download).await? else {
             return Ok(None);
         };
@@ -309,7 +310,7 @@ impl<'a> FileLinks<'a> {
         }))
     }
 
-    pub async fn get_upload(&self, token: &str) -> Result<Option<UploadCap>, AppError> {
+    pub async fn get_upload(&self, token: &str) -> Result<Option<UploadCap>, ServiceError> {
         let Some(row) = self.lookup(token, FileLinkKind::Upload).await? else {
             return Ok(None);
         };
@@ -351,7 +352,7 @@ pub(crate) async fn spend(
     tx: &mut UserTx,
     target: Option<Uuid>,
     attempt: Uuid,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let spent: Option<bool> = sqlx::query_scalar("SELECT context.spend_file_link($1, $2)")
         .bind(target)
         .bind(attempt)
@@ -359,7 +360,7 @@ pub(crate) async fn spend(
         .await
         .map_err(from_sqlx)?;
     if spent != Some(true) {
-        return Err(AppError::NotFound("File link unavailable.".into()));
+        return Err(ServiceError::NotFound("File link unavailable.".into()));
     }
     Ok(())
 }

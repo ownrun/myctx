@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_caller::AppError;
+use myctx_caller::ServiceError;
 use myctx_email::EmailAttachmentMeta;
 use myctx_types::{
     AuditReason, DocumentTitle, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
@@ -308,11 +308,11 @@ impl ImportLink {
         to_id: Option<RecordUuid>,
         relation: Option<LinkRelation>,
         note: Option<ShortDescription>,
-    ) -> Result<Option<Self>, AppError> {
+    ) -> Result<Option<Self>, ServiceError> {
         let note = note.filter(|n| !n.as_str().is_empty());
         let Some(to_id) = to_id else {
             if relation.is_some() || note.is_some() {
-                return Err(AppError::BadRequest(
+                return Err(ServiceError::BadRequest(
                     "`link_relation` and `link_note` are only valid when `link_to_id` is provided."
                         .to_string(),
                 ));
@@ -334,10 +334,10 @@ impl ImportLink {
         to_id: Option<RecordUuid>,
         relation: Option<&str>,
         note: Option<&str>,
-    ) -> Result<Option<Self>, AppError> {
+    ) -> Result<Option<Self>, ServiceError> {
         if to_id.is_none() {
             if relation.is_some() || note.is_some() {
-                return Err(AppError::BadRequest(
+                return Err(ServiceError::BadRequest(
                     "`link_relation` and `link_note` are only valid when `link_to_id` is provided."
                         .to_string(),
                 ));
@@ -421,10 +421,10 @@ pub struct ThreadMessages(Vec<ImapMessageFetchRef>);
 impl ThreadMessages {
     pub fn from_refs(
         messages: impl IntoIterator<Item = ImapMessageFetchRef>,
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self, ServiceError> {
         let messages: Vec<ImapMessageFetchRef> = messages.into_iter().collect();
         if !(1..=MAX_THREAD_IMPORT_MESSAGES).contains(&messages.len()) {
-            return Err(AppError::BadRequest(format!(
+            return Err(ServiceError::BadRequest(format!(
                 "Provide between 1 and {MAX_THREAD_IMPORT_MESSAGES} email references."
             )));
         }
@@ -434,21 +434,21 @@ impl ThreadMessages {
             let key = (message.folder.clone(), message.uid);
             if let Some(previous) = seen.insert(key, message.uidvalidity) {
                 if previous != message.uidvalidity {
-                    return Err(AppError::BadRequest(format!(
+                    return Err(ServiceError::BadRequest(format!(
                         "Conflicting uidvalidity for folder {:?} UID {}.",
                         message.folder.as_str(),
                         message.uid
                     )));
                 }
-                return Ok::<_, AppError>(());
+                return Ok::<_, ServiceError>(());
             }
             refs.push(message);
-            Ok::<_, AppError>(())
+            Ok::<_, ServiceError>(())
         })?;
         Ok(Self(refs))
     }
 
-    pub fn parse(messages: &[ImportThreadMessageInput]) -> Result<Self, AppError> {
+    pub fn parse(messages: &[ImportThreadMessageInput]) -> Result<Self, ServiceError> {
         Self::from_refs(messages.iter().cloned().map(ImapMessageFetchRef::from))
     }
 

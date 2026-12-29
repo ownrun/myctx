@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use myctx_caller::{AppError, AuthUser, Caller, ErrorCode};
+use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_store::documents::save::{
     DocumentFields, RecordPatch, SavedDocument, UpdateDocumentParams, UpsertDocumentParams,
     update_document, upsert_document,
@@ -23,7 +23,7 @@ pub async fn save_record(
     deps: &ToolDeps,
     auth: &AuthUser,
     mut input: SaveRecordInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     // A file needs the right to write files. Only the database knows what the ID is.
     if input.id.is_none() || !auth.caller.scopes().has(AuthScope::VaultWrite) {
         require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
@@ -61,7 +61,7 @@ pub async fn save_record(
     create_or_upsert_document(deps, auth, &caller, input, title, fields).await
 }
 
-fn saved_document(deps: &ToolDeps, saved: SavedDocument) -> Result<CallToolResult, AppError> {
+fn saved_document(deps: &ToolDeps, saved: SavedDocument) -> Result<CallToolResult, ServiceError> {
     json_success(&SaveRecordOutput {
         console_url: console_url(deps, saved.kind, saved.id),
         id: saved.id,
@@ -102,33 +102,33 @@ async fn update_existing_document(
     input: SaveRecordInput,
     title: Option<String>,
     fields: DocumentFields,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     if input.space.is_some() {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "`space` cannot be changed via `save_record`; call `manage_record` with `action: \"move_space\"` instead.",
         ));
     }
     if input.circles.is_some() || input.co_owners.is_some() {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "`circles` and `co_owners` are only valid when creating a new document; use `manage_record_access` to modify sharing on an existing document.",
         ));
     }
     if input.sensitive.is_some() {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "`sensitive` is only valid when creating. Call `manage_record` with `action: \"mark_sensitive\"`.",
         ));
     }
     let expected_revision = input.expected_revision.ok_or_else(|| {
-        AppError::tool(
+        ServiceError::tool(
             ErrorCode::InvalidInput,
             "`expected_revision` is required when updating a document or file (call `get_record` or `get_file` first).",
         )
     })?;
     if expected_revision < 1 {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "`expected_revision` must be >= 1.",
         ));
@@ -145,7 +145,7 @@ async fn update_existing_document(
         || (clear_external_key && fields.external_key.is_some())
         || (clear_prefix && fields.prefix.is_some())
     {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "A field cannot be both set and included in `clear_fields`.",
         ));
@@ -161,7 +161,7 @@ async fn update_existing_document(
         || fields.external_key.is_some()
         || !clear.is_empty();
     if !has_mutation {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "Provide at least one field to update or include `clear_fields`.",
         ));
@@ -198,12 +198,12 @@ fn clear_or_set<T>(clear: bool, new: Option<T>) -> Option<Option<T>> {
 
 fn parse_create_circles(
     raw: Option<Vec<SaveRecordCircleLink>>,
-) -> Result<Vec<(CircleName, CircleLinkAccess)>, AppError> {
+) -> Result<Vec<(CircleName, CircleLinkAccess)>, ServiceError> {
     let Some(raw) = raw else {
         return Ok(Vec::new());
     };
     if raw.len() > MAX_CREATE_CIRCLES {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             format!("Too many `circles`: maximum is {MAX_CREATE_CIRCLES}."),
         ));
@@ -213,7 +213,7 @@ fn parse_create_circles(
         .map(|link| {
             let circle_name = CircleName::try_new(&link.circle)?;
             if !seen.insert(circle_name.clone()) {
-                return Err(AppError::tool(
+                return Err(ServiceError::tool(
                     ErrorCode::InvalidInput,
                     format!("Duplicate circle `{circle_name}` in `circles`."),
                 ));
@@ -227,13 +227,13 @@ fn parse_create_circles(
 fn parse_create_co_owners(
     raw: Option<Vec<String>>,
     caller_role: &Username,
-) -> Result<(bool, Vec<Username>), AppError> {
+) -> Result<(bool, Vec<Username>), ServiceError> {
     let supplied = raw.as_ref().is_some_and(|v| !v.is_empty());
     let Some(raw) = raw else {
         return Ok((false, Vec::new()));
     };
     if raw.len() > MAX_CREATE_CO_OWNERS {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             format!("Too many `co_owners`: maximum is {MAX_CREATE_CO_OWNERS}."),
         ));
@@ -255,15 +255,15 @@ async fn create_or_upsert_document(
     input: SaveRecordInput,
     title: Option<String>,
     fields: DocumentFields,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     if input.expected_revision.is_some() {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "`expected_revision` is only valid when updating an existing `id`.",
         ));
     }
     if input.clear_fields.as_ref().is_some_and(|v| !v.is_empty()) {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "`clear_fields` is only valid when updating an existing `id`.",
         ));
@@ -272,7 +272,7 @@ async fn create_or_upsert_document(
     let space = match input.space.as_deref() {
         Some(s) => SpaceName::try_new(s)?,
         None => SpaceName::try_new(auth.db_role.as_str())
-            .map_err(|err| AppError::Internal(err.into()))?,
+            .map_err(|err| ServiceError::Internal(err.into()))?,
     };
 
     let sensitive = input.sensitive.unwrap_or(false);
@@ -302,14 +302,14 @@ async fn create_or_upsert_document(
     }
 
     if sensitive && (co_owners_supplied || !create_circles.is_empty()) {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::PersonRequired,
             "Nothing was saved. Create it without `circles` and `co_owners`, then share it with `manage_record_access`, which asks the person.",
         ));
     }
 
     let Some(title) = title.map(DocumentTitle::try_new).transpose()? else {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "`title` is required when creating a new document.",
         ));

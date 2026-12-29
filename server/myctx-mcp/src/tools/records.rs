@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use myctx_caller::{AppError, AuthUser, ErrorCode};
+use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
 use myctx_store::MemberOrder;
@@ -40,7 +40,7 @@ pub async fn orient(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: OrientInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     require_scopes(auth, &[AuthScope::ContextRead])?;
     let space = SpaceName::try_optional(input.space.as_deref())?.map(SpaceName::into_inner);
     let recent_limit = input.recent_limit.unwrap_or(10);
@@ -254,7 +254,7 @@ pub async fn search_records(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: SearchRecordsInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     require_scopes(auth, &[AuthScope::ContextRead])?;
     let query = input
         .query
@@ -265,7 +265,7 @@ pub async fn search_records(
     if let Some(ref q) = query
         && q.chars().count() > MAX_QUERY_CHARS
     {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             format!("`query` exceeds maximum length of {MAX_QUERY_CHARS} characters."),
         ));
@@ -288,7 +288,7 @@ pub async fn search_records(
     if let Some(days) = input.expiring_within_days
         && !(1..=MAX_EXPIRING_FILTER_DAYS).contains(&days)
     {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             format!("`expiring_within_days` must be between 1 and {MAX_EXPIRING_FILTER_DAYS}."),
         ));
@@ -296,7 +296,7 @@ pub async fn search_records(
 
     let limit = input.limit.unwrap_or(10);
     if !(1..=30).contains(&limit) {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "`limit` must be between 1 and 30.",
         ));
@@ -311,7 +311,7 @@ pub async fn search_records(
         MAX_BROWSED
     };
     if offset >= most {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             format!("`offset` must be below {most}. Narrow the search instead."),
         ));
@@ -476,7 +476,7 @@ pub async fn get_record(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: GetRecordInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     require_scopes(auth, &[AuthScope::ContextRead])?;
     let parsed_id = parse_opt_uuid(input.id.as_deref(), "id")?;
     let lookup = match (
@@ -493,7 +493,7 @@ pub async fn get_record(
             external_key: ExternalKey::try_new(ext)?.into_inner(),
         },
         _ => {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
                 "Provide either `id`, or both `space` and `external_key`.",
             ));
@@ -504,7 +504,7 @@ pub async fn get_record(
     let body_offset_i32 = validate_body_offset(body_offset)?;
     let max_body_chars = input.max_body_chars.unwrap_or(DEFAULT_GET_BODY_CHARS);
     if !(MIN_GET_BODY_CHARS..=MAX_GET_BODY_CHARS).contains(&max_body_chars) {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             format!(
                 "`max_body_chars` must be between {MIN_GET_BODY_CHARS} and {MAX_GET_BODY_CHARS}."
@@ -515,7 +515,7 @@ pub async fn get_record(
     if let Some(ver) = requested_version
         && ver < 1
     {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "`version` must be >= 1.",
         ));

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_blobs::uploads::FinishedUpload;
-use myctx_caller::AppError;
+use myctx_caller::ServiceError;
 use myctx_core::{RowEntityUuid, RowValidated, from_sqlx};
 use myctx_types::{MultipartUploadStatus, UploadUuid};
 use sqlx::Row as _;
@@ -32,7 +32,7 @@ fn rows_or_warn(
 impl FileTransfers {
     /// 6. Run one complete pass of the 6-state multipart upload sweeper / reconciler
     ///    (RFC 0006 Section 4.1 Step 4).
-    pub async fn run_sweeper_once(&self) -> Result<MultipartSweepStats, AppError> {
+    pub async fn run_sweeper_once(&self) -> Result<MultipartSweepStats, ServiceError> {
         let mut stats = MultipartSweepStats::default();
 
         // 1. Stale `initializing` (> 15m): no s3_upload_id stored -> `aborted`, clear encrypted_dek.
@@ -93,7 +93,7 @@ impl FileTransfers {
     async fn sweep_stale_completing_sessions(
         &self,
         stats: &mut MultipartSweepStats,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), ServiceError> {
         let completing_rows = sqlx::query(session_select_sql!(
             "WHERE status = 'completing'
                AND updated_at < now() - interval '15 minutes'
@@ -249,7 +249,7 @@ impl FileTransfers {
     async fn sweep_object_committed_sessions(
         &self,
         stats: &mut MultipartSweepStats,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), ServiceError> {
         let committed_rows = sqlx::query(session_select_sql!(
             "WHERE status = 'object_committed'
                AND (expires_at < now() OR updated_at < now() - interval '15 minutes')
@@ -263,7 +263,7 @@ impl FileTransfers {
 
         for row in &committed_rows {
             let session = parse_session_row(row)?;
-            let reconcile_res: Result<(), AppError> = async {
+            let reconcile_res: Result<(), ServiceError> = async {
                 let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
                 sqlx::query(
                     "SELECT pg_advisory_xact_lock(
@@ -360,7 +360,7 @@ impl FileTransfers {
     async fn sweep_abort_requested_sessions(
         &self,
         stats: &mut MultipartSweepStats,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), ServiceError> {
         let abort_rows = sqlx::query(session_select_sql!(
             "WHERE status = 'abort_requested'
              ORDER BY updated_at ASC
@@ -427,7 +427,7 @@ impl FileTransfers {
         let may_have_assembled =
             session.s3_etag.is_some() || session.next_part_number > session.upload.total_parts;
         if may_have_assembled {
-            let check_res: Result<Option<bool>, AppError> = async {
+            let check_res: Result<Option<bool>, ServiceError> = async {
                 let mut tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;
                 sqlx::query(
                     "SELECT pg_advisory_xact_lock(

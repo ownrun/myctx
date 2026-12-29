@@ -1,6 +1,6 @@
 use anyhow::Result;
 use http::{StatusCode, header};
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
@@ -52,7 +52,7 @@ pub async fn run(env: &TestServer) -> Result<()> {
     let b = caller(env.bob_id);
     let second = DbPools::connect(&env.config).await?;
     // Both pools must reset write policy before ordinary reads.
-    fn read<'a>(tx: &'a mut UserTx) -> myctx_types::BoxFuture<'a, Result<bool, AppError>> {
+    fn read<'a>(tx: &'a mut UserTx) -> myctx_types::BoxFuture<'a, Result<bool, ServiceError>> {
         Box::pin(async move {
             sqlx::query_scalar::<_, bool>(
                 "SELECT current_setting('myctx.quotas') = ''

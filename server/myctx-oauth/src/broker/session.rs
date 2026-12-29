@@ -5,7 +5,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::SignedDuration;
 use jiff::Timestamp;
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_config::{DbRole, OidcProviderConfig, ProviderRegistrationMode};
 use myctx_types::{
     AUDIT_ACTOR_UI, AuthTransactionPurpose, AuthTxUuid, EffectiveScopes, OidcProviderId,
@@ -495,9 +495,9 @@ impl OAuthState {
         &self,
         session: &WebSessionUser,
         identity_id: &str,
-    ) -> std::result::Result<(), AppError> {
+    ) -> std::result::Result<(), ServiceError> {
         let Some((issuer, subject)) = decode_identity_id(identity_id) else {
-            return Err(AppError::BadRequest(
+            return Err(ServiceError::BadRequest(
                 "Invalid identity identifier.".to_string(),
             ));
         };

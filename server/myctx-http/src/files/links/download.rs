@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::response::Response;
-use myctx_caller::AppError;
+use myctx_caller::ServiceError;
 use myctx_files::DownloadCap;
 use myctx_files::download::find_contents;
 use myctx_types::VersionUuid;
@@ -27,7 +27,7 @@ pub async fn program_download(
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
         .map(|(_, token)| token.trim());
     let (Some(token), false) = (token, headers.contains_key(header::ORIGIN)) else {
-        return AppError::Forbidden(
+        return ServiceError::Forbidden(
             "Send the download token in the Authorization header, without Origin.".to_string(),
         )
         .into_response();
@@ -38,12 +38,12 @@ pub async fn program_download(
     }
 }
 
-async fn link(state: &FilesState, tok: &str) -> Result<DownloadCap, AppError> {
+async fn link(state: &FilesState, tok: &str) -> Result<DownloadCap, ServiceError> {
     state
         .links()
         .get_download(tok)
         .await?
-        .ok_or_else(|| AppError::NotFound("Download link is invalid or expired.".to_string()))
+        .ok_or_else(|| ServiceError::NotFound("Download link is invalid or expired.".to_string()))
 }
 
 /// Recheck access and send the file. Callers must authenticate the request first.
@@ -58,8 +58,8 @@ async fn serve_link(
     let contents = match find_contents(&state.pools, &state.blobs, &cap.caller, file_id).await {
         Ok(Some(contents)) if !contents.archived => contents,
         // Never leak cross-space existence or privilege details on download
-        Ok(_) | Err(AppError::Tool { .. }) => {
-            return AppError::NotFound("File not found.".to_string()).into_response();
+        Ok(_) | Err(ServiceError::Tool { .. }) => {
+            return ServiceError::NotFound("File not found.".to_string()).into_response();
         }
         Err(err) => return err.into_response(),
     };
@@ -105,7 +105,7 @@ pub async fn gateway_download(
             );
             resp
         }
-        Ok(None) => AppError::NotFound("File content not found.".to_string()).into_response(),
+        Ok(None) => ServiceError::NotFound("File content not found.".to_string()).into_response(),
         Err(err) => err.into_response(),
     }
 }

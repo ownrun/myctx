@@ -4,7 +4,7 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
-use myctx_caller::AppError;
+use myctx_caller::ServiceError;
 use myctx_oauth::WebSessionUser;
 use myctx_store::documents::catalog::ListingParams;
 use myctx_store::documents::{DocumentListRow, catalog, history, open_document_version, relations};
@@ -255,7 +255,7 @@ async fn get_api_content_document_versions(
     let res = history::list(&state.pools, &caller, document_id).await;
     match res {
         Ok(Some(history)) => Ok(api_json(StatusCode::OK, &history_view(history))),
-        Ok(None) | Err(AppError::Tool { .. }) => Err(ApiErr::from(api_error(
+        Ok(None) | Err(ServiceError::Tool { .. }) => Err(ApiErr::from(api_error(
             StatusCode::NOT_FOUND,
             "Document not found.",
         ))),
@@ -287,7 +287,7 @@ async fn get_api_content_document_version(
     .await;
     let ver = match res {
         Ok(Some(ver)) => ver,
-        Ok(None) | Err(AppError::Tool { .. }) => {
+        Ok(None) | Err(ServiceError::Tool { .. }) => {
             return Err(ApiErr::from(api_error(
                 StatusCode::NOT_FOUND,
                 "Version not found.",
@@ -334,7 +334,7 @@ async fn get_api_content_document_relations(
     let res = relations::load(&state.pools, &caller, document_id).await;
     match res {
         Ok(Some(relations)) => Ok(api_json(StatusCode::OK, &relations_view(relations))),
-        Ok(None) | Err(AppError::Tool { .. }) => Err(ApiErr::from(api_error(
+        Ok(None) | Err(ServiceError::Tool { .. }) => Err(ApiErr::from(api_error(
             StatusCode::NOT_FOUND,
             "Document not found.",
         ))),

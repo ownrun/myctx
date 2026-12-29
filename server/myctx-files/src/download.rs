@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use myctx_blobs::{BlobRangeStream, BlobStore};
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
@@ -23,7 +23,7 @@ pub struct StoredFile {
 
 impl StoredFile {
     /// Read all of it, or `None` if it is larger than `max_bytes`.
-    pub async fn read_all(&self, max_bytes: u64) -> Result<Option<Vec<u8>>, AppError> {
+    pub async fn read_all(&self, max_bytes: u64) -> Result<Option<Vec<u8>>, ServiceError> {
         let size = self.size_bytes.and_then(|size| u64::try_from(size).ok());
         if size.is_some_and(|size| size > max_bytes) {
             return Ok(None);
@@ -42,7 +42,7 @@ impl StoredFile {
             .read_to_end(&mut bytes)
             .await?;
         if bytes.len() as u64 != source.total_size {
-            return Err(AppError::Internal(anyhow::anyhow!("incomplete file")));
+            return Err(ServiceError::Internal(anyhow::anyhow!("incomplete file")));
         }
         Ok(Some(bytes))
     }
@@ -65,7 +65,7 @@ pub async fn find_contents(
     blobs: &Arc<dyn BlobStore>,
     caller: &Caller,
     file_id: VersionUuid,
-) -> Result<Option<StoredFile>, AppError> {
+) -> Result<Option<StoredFile>, ServiceError> {
     let mut approved = false;
     let mut found = query_contents(
         pools.begin_read_tx(caller).await?,
@@ -104,11 +104,12 @@ pub async fn find_contents(
         Some(uri) => (
             Arc::clone(blobs),
             BlobRef::parse(&uri).ok_or_else(|| {
-                AppError::Internal(anyhow::anyhow!("invalid address of contents {checksum}"))
+                ServiceError::Internal(anyhow::anyhow!("invalid address of contents {checksum}"))
             })?,
         ),
         None => {
-            let sha256 = Sha256Hex::try_new(&checksum).map_err(|e| AppError::Internal(e.into()))?;
+            let sha256 =
+                Sha256Hex::try_new(&checksum).map_err(|e| ServiceError::Internal(e.into()))?;
             (
                 Arc::new(DatabaseContents {
                     pools: pools.with_file_timeout(),
@@ -135,7 +136,7 @@ async fn query_contents(
     mut tx: UserTx,
     sql: &'static str,
     file_id: VersionUuid,
-) -> Result<Option<FoundContents>, AppError> {
+) -> Result<Option<FoundContents>, ServiceError> {
     let found = sqlx::query_as(sql)
         .bind(file_id.as_uuid())
         .fetch_optional(&mut *tx)
@@ -195,7 +196,7 @@ impl BlobStore for DatabaseContents {
             let length = end_inclusive
                 .and_then(|end| i32::try_from(end.saturating_sub(start) + 1).ok())
                 .unwrap_or(i32::MAX - 1 - first);
-            let found: Result<Option<(i64, Vec<u8>)>, AppError> = async {
+            let found: Result<Option<(i64, Vec<u8>)>, ServiceError> = async {
                 let mut tx = if self.approved {
                     // The read is logged.
                     self.pools.begin_file_write_tx(&self.caller).await?

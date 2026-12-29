@@ -1,6 +1,6 @@
 //! Version list metadata. Historical bodies are read separately.
 use jiff::Timestamp;
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{RecordKind, RecordUuid, Sha256Hex, VersionUuid};
@@ -48,7 +48,7 @@ pub struct VersionContents {
 }
 
 impl VersionContents {
-    pub(super) fn from_row(row: &PgRow) -> Result<Option<Self>, AppError> {
+    pub(super) fn from_row(row: &PgRow) -> Result<Option<Self>, ServiceError> {
         let kind: RecordKind = row.validated("kind")?;
         if kind == RecordKind::Document {
             return Ok(None);
@@ -68,7 +68,7 @@ pub async fn list(
     pools: &DbPools,
     caller: &Caller,
     document_id: RecordUuid,
-) -> Result<Option<DocumentHistory>, AppError> {
+) -> Result<Option<DocumentHistory>, ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
     let current = sqlx::query(
         "SELECT r.revision, r.title, v.version, context.my_record_added_at(r.id) AS added_at FROM context.records r
@@ -142,7 +142,7 @@ pub async fn list(
                 body_chars: r.get("body_chars"),
             })
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .collect::<Result<Vec<_>, ServiceError>>()?;
 
     // A number above 1 is not enough. Numbers can have gaps, and the list has an end.
     let added_at = current.opt_timestamp("added_at");

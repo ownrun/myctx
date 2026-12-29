@@ -7,7 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use jiff::Timestamp;
-use myctx_caller::{AppError, ErrorCode};
+use myctx_caller::{ErrorCode, ServiceError};
 use myctx_store::documents::save::RecordPatch;
 use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams, RecordText,
@@ -121,7 +121,7 @@ async fn get_api_content_document(
     let raw = match opened {
         Ok(document) => document,
         // Uniform 404 across nonexistent IDs, archived rows, and other users' private spaces.
-        Err(AppError::Tool {
+        Err(ServiceError::Tool {
             code: ErrorCode::NotFound,
             ..
         }) => {
@@ -175,7 +175,7 @@ struct RawUpdateContentDocumentInput {
 }
 
 impl TryFrom<RawUpdateContentDocumentInput> for UpdateContentDocumentRequest {
-    type Error = AppError;
+    type Error = ServiceError;
 
     fn try_from(raw: RawUpdateContentDocumentInput) -> Result<Self, Self::Error> {
         Ok(Self {
@@ -193,9 +193,9 @@ impl TryFrom<RawUpdateContentDocumentInput> for UpdateContentDocumentRequest {
 
 fn validate_update_document_request(
     req: UpdateContentDocumentRequest,
-) -> Result<ValidatedUpdateDocument, AppError> {
+) -> Result<ValidatedUpdateDocument, ServiceError> {
     if req.expected_revision < 1 {
-        return Err(AppError::UnprocessableEntity(
+        return Err(ServiceError::UnprocessableEntity(
             "expected_revision must be >= 1.".to_string(),
         ));
     }
@@ -213,7 +213,7 @@ fn validate_update_document_request(
         ends_on: req.ends_on,
     };
     if patch == RecordPatch::default() {
-        return Err(AppError::UnprocessableEntity(
+        return Err(ServiceError::UnprocessableEntity(
             "Provide at least one of title, body, tags, prefix, starts_on or ends_on to update."
                 .to_string(),
         ));
@@ -253,7 +253,7 @@ fn parse_patch_json<T>(
     })
 }
 
-fn unprocessable_entity(msg: AppError) -> ApiErr {
+fn unprocessable_entity(msg: ServiceError) -> ApiErr {
     ApiErr::from(api_error_with_code(
         StatusCode::UNPROCESSABLE_ENTITY,
         "invalid_input",
@@ -262,7 +262,7 @@ fn unprocessable_entity(msg: AppError) -> ApiErr {
 }
 
 /// Tell someone who changed an old state what to do.
-pub(super) fn reload_first(err: AppError) -> AppError {
+pub(super) fn reload_first(err: ServiceError) -> ServiceError {
     VersionedMutationError::from_tx_error(err).into_app_error("Reload and try again.")
 }
 

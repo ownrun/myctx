@@ -14,7 +14,7 @@ mod uploads;
 use std::sync::Arc;
 
 use myctx_blobs::BlobStore;
-use myctx_caller::{AppError, AuthUser, ErrorCode};
+use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_config::Config;
 use myctx_core::db::DbPools;
 use myctx_sources::SourcesHandle;
@@ -46,8 +46,8 @@ pub struct ToolDeps {
 /// What to do after a conflict. Which tool it is depends on the scopes.
 const RELOAD: &str = "Call `get_record` or `get_file` to reload before retrying.";
 
-fn json_success<T: serde::Serialize>(val: &T) -> Result<CallToolResult, AppError> {
-    let text = serde_json::to_string(val).map_err(|e| AppError::Internal(e.into()))?;
+fn json_success<T: serde::Serialize>(val: &T) -> Result<CallToolResult, ServiceError> {
+    let text = serde_json::to_string(val).map_err(|e| ServiceError::Internal(e.into()))?;
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
 }
 
@@ -57,14 +57,14 @@ fn console_url(deps: &ToolDeps, kind: RecordKind, id: RecordUuid) -> String {
     format!("{base}/?{kind}={id}")
 }
 
-fn require_scopes(auth: &AuthUser, required: &[AuthScope]) -> Result<(), AppError> {
+fn require_scopes(auth: &AuthUser, required: &[AuthScope]) -> Result<(), ServiceError> {
     if required
         .iter()
         .all(|&scope| auth.caller.scopes().has(scope))
     {
         Ok(())
     } else {
-        Err(AppError::insufficient_scope(required))
+        Err(ServiceError::insufficient_scope(required))
     }
 }
 
@@ -73,9 +73,9 @@ fn require_scopes(auth: &AuthUser, required: &[AuthScope]) -> Result<(), AppErro
 pub(crate) async fn explain_scope_error(
     deps: &ToolDeps,
     auth: &AuthUser,
-    err: AppError,
-) -> AppError {
-    let AppError::Tool {
+    err: ServiceError,
+) -> ServiceError {
+    let ServiceError::Tool {
         code: ErrorCode::InsufficientScope,
         details: Some(details),
         ..
@@ -98,7 +98,7 @@ pub(crate) async fn explain_scope_error(
     }
     match only_selected(&deps.pools, &auth.caller).await {
         Ok(false) => err,
-        Ok(true) => AppError::tool(
+        Ok(true) => ServiceError::tool(
             ErrorCode::WriteAccessDenied,
             "The person lets this assistant use only some records and circles. So it cannot share, move, change circles or use sources, and signing in again does not help. They can change this in the console, on the page of the assistant.",
         ),
@@ -115,7 +115,7 @@ struct RequestDoneOutput {
     note: &'static str,
 }
 
-fn already_done() -> Result<CallToolResult, AppError> {
+fn already_done() -> Result<CallToolResult, ServiceError> {
     json_success(&RequestDoneOutput {
         status: RequestStatus::Done,
         note: "The person allowed this a moment ago, and it is done. Load it again to see the result.",
@@ -129,8 +129,8 @@ async fn or_ask(
     reason: &str,
     expected_revision: Option<i32>,
     action: Option<AssistantAction>,
-    result: Result<CallToolResult, AppError>,
-) -> Result<CallToolResult, AppError> {
+    result: Result<CallToolResult, ServiceError>,
+) -> Result<CallToolResult, ServiceError> {
     let Some(action) = action else {
         return result;
     };
@@ -167,7 +167,7 @@ async fn taken(
     auth: &AuthUser,
     reason: &str,
     action: &AssistantAction,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     take_request(
         &deps.pools,
         &auth.caller.with_reason(reason.to_string()),
@@ -184,7 +184,7 @@ async fn ask_person(
     reason: &str,
     expected_revision: Option<i32>,
     action: &AssistantAction,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let why = AuditReason::try_new(reason)?;
     let caller = auth.caller.with_reason(why.as_str().to_string());
     let asked = ask_action(&deps.pools, &caller, action, expected_revision, &why).await?;
@@ -206,18 +206,18 @@ async fn ask_person(
         .flatten()
         .map(|id| format!("{base}/a/{id}"));
     // Not `APPROVAL_REQUIRED`, which asks for `create_approval_link`.
-    Err(AppError::tool_with_details(
+    Err(ServiceError::tool_with_details(
         ErrorCode::PersonRequired,
         message,
         serde_json::json!({ "status": asked.status, "approval_url": url, "ends_at": asked.ends_at }),
     ))
 }
 
-fn invalid_input(msg: impl Into<String>) -> AppError {
-    AppError::tool(ErrorCode::InvalidInput, msg)
+fn invalid_input(msg: impl Into<String>) -> ServiceError {
+    ServiceError::tool(ErrorCode::InvalidInput, msg)
 }
 
-fn reject_if(cond: bool, msg: impl Into<String>) -> Result<(), AppError> {
+fn reject_if(cond: bool, msg: impl Into<String>) -> Result<(), ServiceError> {
     if cond {
         Err(invalid_input(msg))
     } else {
@@ -225,6 +225,6 @@ fn reject_if(cond: bool, msg: impl Into<String>) -> Result<(), AppError> {
     }
 }
 
-fn require_field<T>(opt: Option<T>, msg: impl Into<String>) -> Result<T, AppError> {
+fn require_field<T>(opt: Option<T>, msg: impl Into<String>) -> Result<T, ServiceError> {
     opt.ok_or_else(|| invalid_input(msg))
 }

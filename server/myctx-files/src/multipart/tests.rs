@@ -1,5 +1,5 @@
 use anyhow::{Context as _, Result};
-use myctx_caller::{AppError, Caller, ErrorCode};
+use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_config::{
     DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode, FilesConfig,
@@ -71,7 +71,7 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
     let err_empty = compute_multipart_framing(0, &files, &s3_r2)
         .err()
         .context("0-byte must fail")?;
-    assert!(matches!(err_empty, AppError::BadRequest(_)));
+    assert!(matches!(err_empty, ServiceError::BadRequest(_)));
 
     // Exact 16 MiB (single-part MPU M=1) -> 16_778_016 B ciphertext
     let f_16m = compute_multipart_framing(16 * 1_048_576, &files, &s3_r2)?;
@@ -119,20 +119,20 @@ fn framing_matches_rfc_0006_r2_table_and_enforces_ceilings() -> Result<()> {
     let err_k = compute_multipart_framing(size_625g + 1, &files, &s3_r2)
         .err()
         .context("exceeding max_proxied_chunks_per_part must fail")?;
-    assert!(matches!(err_k, AppError::PayloadTooLarge(_)));
+    assert!(matches!(err_k, ServiceError::PayloadTooLarge(_)));
 
     // Exceeding files.max_blob_bytes -> 413
     let err_max = compute_multipart_framing(files.max_blob_bytes + 1, &files, &s3_r2)
         .err()
         .context("exceeding max_blob_bytes must fail")?;
-    assert!(matches!(err_max, AppError::PayloadTooLarge(_)));
+    assert!(matches!(err_max, ServiceError::PayloadTooLarge(_)));
 
     // Exceeding provider_max_object_bytes -> 413
     let small_obj_s3 = test_s3_config(DEFAULT_S3_PROVIDER_MAX_PART_BYTES, 1024 * 1024, None)?;
     let err_obj = compute_multipart_framing(1024 * 1024, &files, &small_obj_s3)
         .err()
         .context("ciphertext exceeding provider_max_object_bytes must fail")?;
-    assert!(matches!(err_obj, AppError::PayloadTooLarge(_)));
+    assert!(matches!(err_obj, ServiceError::PayloadTooLarge(_)));
     Ok(())
 }
 
@@ -217,29 +217,29 @@ fn definite_business_rejection_never_treats_transient_db_errors_as_abortable() {
         "aborted"
     )));
     assert!(is_definite_business_rejection(&UploadError::App(
-        AppError::Forbidden("no".to_string())
+        ServiceError::Forbidden("no".to_string())
     )));
     assert!(is_definite_business_rejection(&UploadError::App(
-        AppError::Conflict("archived".to_string())
+        ServiceError::Conflict("archived".to_string())
     )));
     assert!(is_definite_business_rejection(&UploadError::App(
-        AppError::tool(ErrorCode::DocumentArchived, "archived")
+        ServiceError::tool(ErrorCode::DocumentArchived, "archived")
     )));
     assert!(!is_definite_business_rejection(&UploadError::App(
-        AppError::ServiceUnavailable("busy".to_string())
+        ServiceError::ServiceUnavailable("busy".to_string())
     )));
     assert!(!is_definite_business_rejection(&UploadError::App(
-        AppError::tool(ErrorCode::QueryTimeout, "timeout")
+        ServiceError::tool(ErrorCode::QueryTimeout, "timeout")
     )));
     assert!(!is_definite_business_rejection(&UploadError::App(
-        AppError::tool(ErrorCode::LockTimeout, "lock")
+        ServiceError::tool(ErrorCode::LockTimeout, "lock")
     )));
     // The person can give another approval while the contents wait.
     assert!(!is_definite_business_rejection(&UploadError::App(
-        AppError::approval_required(&[RecordUuid::now_v7()], RecordLevel::Edit)
+        ServiceError::approval_required(&[RecordUuid::now_v7()], RecordLevel::Edit)
     )));
     assert!(!is_definite_business_rejection(&UploadError::App(
-        AppError::Internal(anyhow::anyhow!("boom"))
+        ServiceError::Internal(anyhow::anyhow!("boom"))
     )));
 }
 

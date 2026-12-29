@@ -2,7 +2,7 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_blobs::uploads::{FinishedUpload, PartUpload};
 use myctx_blobs::{CompletedPart, S3EncryptedBlobStore};
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     AgentId, AuditReason, AuthScope, BlobPutResult, BlobRef, EffectiveScopes, MimeType,
@@ -41,7 +41,7 @@ impl FileTransfers {
         &self,
         tok: &str,
         upload_id: UploadUuid,
-    ) -> Result<MultipartCaller, AppError> {
+    ) -> Result<MultipartCaller, ServiceError> {
         let provided_hash = TokenHash::of(tok);
         let row = sqlx::query(
             "SELECT
@@ -59,32 +59,42 @@ impl FileTransfers {
         .map_err(from_sqlx)?;
 
         let Some(row) = row else {
-            return Err(AppError::NotFound("Upload session not found.".to_string()));
+            return Err(ServiceError::NotFound(
+                "Upload session not found.".to_string(),
+            ));
         };
         let stored_hash: Option<TokenHash> = row
             .try_get::<Option<[u8; 32]>, _>("capability_token_hash")
             .map_err(from_sqlx)?
             .map(TokenHash::from);
         if stored_hash != Some(provided_hash) {
-            return Err(AppError::NotFound("Upload session not found.".to_string()));
+            return Err(ServiceError::NotFound(
+                "Upload session not found.".to_string(),
+            ));
         }
         let is_expired: bool = row.get("is_expired");
         if is_expired {
-            return Err(AppError::Gone("Upload session has expired.".to_string()));
+            return Err(ServiceError::Gone(
+                "Upload session has expired.".to_string(),
+            ));
         }
 
         let created_at: Timestamp = row.timestamp("created_at");
         let user_id: UserId = row.entity_uuid("user_id")?;
         let Some(db_user) = self.pools.lookup_user_by_id(user_id).await? else {
-            return Err(AppError::Forbidden("User account is disabled.".to_string()));
+            return Err(ServiceError::Forbidden(
+                "User account is disabled.".to_string(),
+            ));
         };
         if !db_user.enabled {
-            return Err(AppError::Forbidden("User account is disabled.".to_string()));
+            return Err(ServiceError::Forbidden(
+                "User account is disabled.".to_string(),
+            ));
         }
         if let Some(cutoff) = db_user.tokens_valid_after
             && created_at < cutoff
         {
-            return Err(AppError::Gone(
+            return Err(ServiceError::Gone(
                 "Upload session has been revoked.".to_string(),
             ));
         }
@@ -94,7 +104,7 @@ impl FileTransfers {
             scopes.extend([AuthScope::ContextRead, AuthScope::ContextWrite]);
         }
         let cap_scopes =
-            EffectiveScopes::from_scopes(scopes).map_err(|e| AppError::Internal(e.into()))?;
+            EffectiveScopes::from_scopes(scopes).map_err(|e| ServiceError::Internal(e.into()))?;
 
         let agent_id: Option<AgentId> = row.opt_validated("agent_id")?;
         // An approval for an app that cannot be identified holds for one sign-in, and only the link knows which.
@@ -123,7 +133,7 @@ impl FileTransfers {
         &self,
         caller: &MultipartCaller,
         upload_id: UploadUuid,
-    ) -> Result<SessionAccessRow, AppError> {
+    ) -> Result<SessionAccessRow, ServiceError> {
         let row = sqlx::query(
             "SELECT
                user_id,
@@ -142,7 +152,9 @@ impl FileTransfers {
         .map_err(from_sqlx)?;
 
         let Some(row) = row else {
-            return Err(AppError::NotFound("Upload session not found.".to_string()));
+            return Err(ServiceError::NotFound(
+                "Upload session not found.".to_string(),
+            ));
         };
         let access = SessionAccessRow {
             user_id: row.entity_uuid("user_id")?,
@@ -157,14 +169,20 @@ impl FileTransfers {
         };
 
         if access.user_id != caller.caller.user_id() {
-            return Err(AppError::NotFound("Upload session not found.".to_string()));
+            return Err(ServiceError::NotFound(
+                "Upload session not found.".to_string(),
+            ));
         }
         if let Some(caller_hash) = caller.capability_token_hash {
             if access.capability_token_hash != Some(caller_hash) {
-                return Err(AppError::NotFound("Upload session not found.".to_string()));
+                return Err(ServiceError::NotFound(
+                    "Upload session not found.".to_string(),
+                ));
             }
             if access.is_expired {
-                return Err(AppError::Gone("Upload session has expired.".to_string()));
+                return Err(ServiceError::Gone(
+                    "Upload session has expired.".to_string(),
+                ));
             }
         }
         Ok(access)
@@ -174,7 +192,7 @@ impl FileTransfers {
         &self,
         caller: &MultipartCaller,
         place: &UploadPlace,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), ServiceError> {
         place.preflight(&self.pools, &caller.caller).await
     }
 
@@ -194,7 +212,7 @@ impl FileTransfers {
         .fetch_optional(self.upload_sessions())
         .await?;
         let row =
-            row.ok_or_else(|| AppError::NotFound("Upload link is invalid or expired.".into()))?;
+            row.ok_or_else(|| ServiceError::NotFound("Upload link is invalid or expired.".into()))?;
         let id: UploadUuid = row.entity_uuid("id")?;
         let digest: Option<Vec<u8>> = row.get("declaration_digest");
         let chunks: i32 = row.get("chunks_per_part");
@@ -203,9 +221,10 @@ impl FileTransfers {
         if digest.as_deref() != Some(declaration.as_slice())
             || status.status != MultipartUploadStatus::Open
         {
-            return Err(
-                AppError::Conflict("The link already opened a different upload.".into()).into(),
-            );
+            return Err(ServiceError::Conflict(
+                "The link already opened a different upload.".into(),
+            )
+            .into());
         }
         Ok(MultipartInitResponse {
             upload_id: id,
@@ -240,7 +259,7 @@ impl FileTransfers {
     ) -> Result<MultipartInitResponse, UploadError> {
         if caller.is_capability_link() != claim.is_some() {
             return Err(
-                AppError::Conflict("Multipart link requires a current claim.".into()).into(),
+                ServiceError::Conflict("Multipart link requires a current claim.".into()).into(),
             );
         }
         let Some(s3_store) = self.default_s3_store() else {
@@ -255,7 +274,7 @@ impl FileTransfers {
         let declared_mime_type = match input.declared_mime_type.as_deref() {
             Some(raw) if !raw.trim().is_empty() => {
                 let norm = MimeType::from_header(raw).map_err(|_invalid| {
-                    AppError::BadRequest(
+                    ServiceError::BadRequest(
                         "Invalid mime_type format (expected lowercase type/subtype such as application/pdf)."
                             .to_string(),
                     )
@@ -442,7 +461,7 @@ impl FileTransfers {
                         "failed marking initializing upload aborted after S3 CreateMultipartUpload failure"
                     );
                 }
-                return Err(AppError::ServiceUnavailable(
+                return Err(ServiceError::ServiceUnavailable(
                     "Object storage failed to initiate multipart upload; please retry.".to_string(),
                 )
                 .into());
@@ -546,7 +565,7 @@ impl FileTransfers {
         store: &S3EncryptedBlobStore,
         key: &str,
         s3_id: &str,
-    ) -> Result<bool, AppError> {
+    ) -> Result<bool, ServiceError> {
         let pool = self.upload_sessions();
         let pending = sqlx::query(
             "UPDATE mcp.blob_uploads
@@ -597,7 +616,7 @@ impl FileTransfers {
         &self,
         caller: &MultipartCaller,
         upload_id: UploadUuid,
-    ) -> Result<MultipartStatusResponse, AppError> {
+    ) -> Result<MultipartStatusResponse, ServiceError> {
         let access = self.load_session_access(caller, upload_id).await?;
         // The person who made the upload sees how it ended, whatever happened to the place.
         if !access.status.is_terminal() && !access.is_published {
@@ -610,14 +629,20 @@ impl FileTransfers {
             .await
             .map_err(from_sqlx)?;
         let Some(row) = row else {
-            return Err(AppError::NotFound("Upload session not found.".to_string()));
+            return Err(ServiceError::NotFound(
+                "Upload session not found.".to_string(),
+            ));
         };
         let session = parse_session_row(&row)?;
         if session.user_id != caller.caller.user_id() {
-            return Err(AppError::NotFound("Upload session not found.".to_string()));
+            return Err(ServiceError::NotFound(
+                "Upload session not found.".to_string(),
+            ));
         }
         if caller.is_capability_link() && session.is_expired {
-            return Err(AppError::Gone("Upload session has expired.".to_string()));
+            return Err(ServiceError::Gone(
+                "Upload session has expired.".to_string(),
+            ));
         }
 
         let total_size_bytes = session.upload.total_size_u64()?;
@@ -677,18 +702,22 @@ impl FileTransfers {
                 .await
                 .map_err(from_sqlx)?;
             let Some(row) = row else {
-                return Err(AppError::NotFound("Upload session not found.".to_string()).into());
+                return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
             };
             let session = parse_session_row(&row)?;
             if session.user_id != caller.caller.user_id() {
-                return Err(AppError::NotFound("Upload session not found.".to_string()).into());
+                return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
             }
             if let Some(caller_hash) = caller.capability_token_hash {
                 if session.capability_token_hash != Some(caller_hash) {
-                    return Err(AppError::NotFound("Upload session not found.".to_string()).into());
+                    return Err(
+                        ServiceError::NotFound("Upload session not found.".to_string()).into(),
+                    );
                 }
                 if session.is_expired {
-                    return Err(AppError::Gone("Upload session has expired.".to_string()).into());
+                    return Err(
+                        ServiceError::Gone("Upload session has expired.".to_string()).into(),
+                    );
                 }
             }
 
@@ -740,7 +769,7 @@ impl FileTransfers {
                 MultipartUploadStatus::Open => {
                     if session.is_expired {
                         return Err(
-                            AppError::Gone("Upload session has expired.".to_string()).into()
+                            ServiceError::Gone("Upload session has expired.".to_string()).into(),
                         );
                     }
                     if session.in_flight_part.is_some() && session.lease_active {
@@ -767,7 +796,7 @@ impl FileTransfers {
                     let upload = self.resume_session_upload(&session, true)?;
 
                     let Some(ref computed_sha) = session.upload.computed_sha256 else {
-                        return Err(AppError::Internal(anyhow::anyhow!(
+                        return Err(ServiceError::Internal(anyhow::anyhow!(
                             "complete upload missing computed_sha256"
                         ))
                         .into());
@@ -797,7 +826,7 @@ impl FileTransfers {
 
                     let parts = load_completed_parts(&mut *tx, upload_id).await?;
                     if parts.len() != total_parts as usize {
-                        return Err(AppError::Internal(anyhow::anyhow!(
+                        return Err(ServiceError::Internal(anyhow::anyhow!(
                             "part table count {} does not match total_parts {total_parts}",
                             parts.len()
                         ))
@@ -853,7 +882,7 @@ impl FileTransfers {
         parts: &[CompletedPart],
     ) -> Result<(), UploadError> {
         match upload.finish(parts).await {
-            FinishedUpload::NotStarted => Err(AppError::Internal(anyhow::anyhow!(
+            FinishedUpload::NotStarted => Err(ServiceError::Internal(anyhow::anyhow!(
                 "completing session missing s3_upload_id"
             ))
             .into()),
@@ -912,7 +941,7 @@ impl FileTransfers {
                 {
                     tracing::warn!(upload_id = %session.id, error = %err, "failed to record upload state; sweeper will reconcile");
                 }
-                Err(AppError::Internal(anyhow::anyhow!(
+                Err(ServiceError::Internal(anyhow::anyhow!(
                     "authenticated LCB2 EOF footer verification failed during completion reconciliation"
                 ))
                 .into())
@@ -923,7 +952,7 @@ impl FileTransfers {
                     reason = %reason,
                     "transient S3 failure during completing footer check; preserving completing status"
                 );
-                Err(AppError::ServiceUnavailable(
+                Err(ServiceError::ServiceUnavailable(
                     "Object storage temporarily unavailable during completion verification; please retry."
                         .to_string(),
                 )
@@ -962,7 +991,7 @@ impl FileTransfers {
                     error = %s3_err,
                     "ambiguous/transient S3 error on CompleteMultipartUpload; preserving completing status"
                 );
-                Err(AppError::ServiceUnavailable(
+                Err(ServiceError::ServiceUnavailable(
                     "Object storage completion status is uncertain; please retry.".to_string(),
                 )
                 .into())
@@ -991,7 +1020,7 @@ impl FileTransfers {
                     "Upload session was aborted during completion.",
                 ))
             }
-            _ => Err(AppError::ServiceUnavailable(
+            _ => Err(ServiceError::ServiceUnavailable(
                 "Upload completion state changed concurrently; please retry.".to_string(),
             )
             .into()),
@@ -1061,13 +1090,13 @@ impl FileTransfers {
         let blob_id = session.upload.blob_id;
         let total_size_bytes = session.upload.total_size_u64()?;
         let Some(ref computed_sha) = session.upload.computed_sha256 else {
-            return Err(AppError::Internal(anyhow::anyhow!(
+            return Err(ServiceError::Internal(anyhow::anyhow!(
                 "object_committed session missing computed_sha256"
             ))
             .into());
         };
         let Some(ref resolved_mime) = session.resolved_mime_type else {
-            return Err(AppError::Internal(anyhow::anyhow!(
+            return Err(ServiceError::Internal(anyhow::anyhow!(
                 "object_committed session missing resolved_mime_type"
             ))
             .into());
@@ -1178,7 +1207,7 @@ impl FileTransfers {
                             .await
                             .map_err(from_sqlx)?;
                         tx.commit().await.map_err(from_sqlx)?;
-                        Ok::<(), AppError>(())
+                        Ok::<(), ServiceError>(())
                     }
                     .await;
                     if let Err(err) = recorded {
@@ -1207,14 +1236,14 @@ impl FileTransfers {
         &self,
         caller: &MultipartCaller,
         session: &UploadSessionRow,
-    ) -> Result<UploadedFileResult, AppError> {
+    ) -> Result<UploadedFileResult, ServiceError> {
         let version = session.file_id;
         let document_id = session.place.attach_to();
         let (Some(checksum), Some(mime_type)) = (
             session.upload.computed_sha256.clone(),
             session.resolved_mime_type.clone(),
         ) else {
-            return Err(AppError::Internal(anyhow::anyhow!(
+            return Err(ServiceError::Internal(anyhow::anyhow!(
                 "published session without checksum or type"
             )));
         };
@@ -1270,22 +1299,26 @@ impl FileTransfers {
             .await
             .map_err(from_sqlx)?;
             let Some(row) = row else {
-                return Err(AppError::NotFound("Upload session not found.".to_string()).into());
+                return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
             };
             let row_user_id: UserId = row.entity_uuid("user_id")?;
             if row_user_id != caller.caller.user_id() {
-                return Err(AppError::NotFound("Upload session not found.".to_string()).into());
+                return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
             }
             if let Some(caller_hash) = caller.capability_token_hash {
                 let stored: Option<TokenHash> = row
                     .try_get::<Option<[u8; 32]>, _>("capability_token_hash")?
                     .map(TokenHash::from);
                 if stored != Some(caller_hash) {
-                    return Err(AppError::NotFound("Upload session not found.".to_string()).into());
+                    return Err(
+                        ServiceError::NotFound("Upload session not found.".to_string()).into(),
+                    );
                 }
                 let is_expired: bool = row.get("is_expired");
                 if is_expired {
-                    return Err(AppError::Gone("Upload session has expired.".to_string()).into());
+                    return Err(
+                        ServiceError::Gone("Upload session has expired.".to_string()).into(),
+                    );
                 }
             }
 
@@ -1368,7 +1401,7 @@ pub async fn load_session_access(
     service: &FileTransfers,
     caller: &MultipartCaller,
     upload_id: UploadUuid,
-) -> Result<SessionAccessRow, AppError> {
+) -> Result<SessionAccessRow, ServiceError> {
     service.load_session_access(caller, upload_id).await
 }
 
@@ -1376,6 +1409,6 @@ pub async fn verify_live_write_authz(
     service: &FileTransfers,
     caller: &MultipartCaller,
     place: &UploadPlace,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     service.verify_live_write_authz(caller, place).await
 }

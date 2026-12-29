@@ -1,7 +1,7 @@
 //! Console access inventory. Read records under the person's own RLS and
 //! evaluate the same eligibility predicate used for the agent's requests.
 use jiff::Timestamp;
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{from_sqlx, to_raw_uuids};
@@ -79,7 +79,7 @@ pub async fn save(
     caller: &Caller,
     id: AgentId,
     limits: AgentLimits,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move { set_access(tx, &id, limits).await })
@@ -91,7 +91,7 @@ pub(crate) async fn set_access(
     tx: &mut UserTx,
     id: &AgentId,
     limits: AgentLimits,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let circles: Option<Vec<String>> = limits
         .circles
         .map(|circles| circles.into_iter().map(CircleName::into_inner).collect());
@@ -107,7 +107,7 @@ pub(crate) async fn set_access(
         .await
         .map_err(from_sqlx)?;
     if !saved {
-        return Err(AppError::Conflict(
+        return Err(ServiceError::Conflict(
             "Access changed. Refresh and review the selection.".into(),
         ));
     }
@@ -117,12 +117,12 @@ pub(crate) async fn set_access(
 pub async fn directory(
     pools: &DbPools,
     caller: &Caller,
-) -> Result<Vec<AgentDirectoryEntry>, AppError> {
+) -> Result<Vec<AgentDirectoryEntry>, ServiceError> {
     pools.with_read_tx(caller, |tx| Box::pin(all(tx))).await
 }
 
 /// The assistants of the person that connected at least once, the last seen first.
-pub(crate) async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, AppError> {
+pub(crate) async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, ServiceError> {
     crate::check_access_once(tx).await?;
     let rows: Vec<Json<AgentDirectoryEntry>> = sqlx::query_scalar(
             "SELECT jsonb_build_object(
@@ -145,7 +145,7 @@ pub(crate) async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, App
     Ok(rows.into_iter().map(|row| row.0).collect())
 }
 
-pub async fn new_agents_limited(pools: &DbPools, caller: &Caller) -> Result<bool, AppError> {
+pub async fn new_agents_limited(pools: &DbPools, caller: &Caller) -> Result<bool, ServiceError> {
     pools
         .with_read_tx(caller, |tx| {
             Box::pin(async move {
@@ -162,7 +162,7 @@ pub async fn limit_new_agents(
     pools: &DbPools,
     caller: &Caller,
     limited: bool,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
@@ -172,7 +172,7 @@ pub async fn limit_new_agents(
                     .await
                     .map_err(from_sqlx)?;
                 if !saved {
-                    return Err(AppError::Conflict("The setting was not saved.".into()));
+                    return Err(ServiceError::Conflict("The setting was not saved.".into()));
                 }
                 Ok(())
             })
@@ -185,7 +185,7 @@ pub async fn records(
     caller: &Caller,
     id: AgentId,
     page: AgentRecordsFilter,
-) -> Result<AgentRecordsPage, AppError> {
+) -> Result<AgentRecordsPage, ServiceError> {
     pools.with_read_tx(caller, move |tx| Box::pin(async move {
         // Check all records at once.
         sqlx::query("SELECT set_config('myctx.keyword_search','on',true)")
@@ -206,7 +206,7 @@ pub async fn records(
         ).bind(id.as_str()).bind(page.edit).bind(page.q.trim()).bind(i64::from(page.offset))
         .fetch_optional(&mut **tx).await.map_err(from_sqlx)?;
         row.map(|r| r.0)
-            .ok_or_else(|| AppError::BadRequest("Unknown agent.".into()))
+            .ok_or_else(|| ServiceError::BadRequest("Unknown agent.".into()))
     })).await
 }
 

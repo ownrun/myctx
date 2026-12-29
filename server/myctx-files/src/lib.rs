@@ -24,7 +24,7 @@ pub use multipart::{
     MultipartStatusResponse, MultipartSweepStats, UploadCompletion,
 };
 use myctx_blobs::StoreRegistry;
-use myctx_caller::AppError;
+use myctx_caller::ServiceError;
 use myctx_config::Config;
 use myctx_core::db::DbPools;
 use myctx_types::UploadUuid;
@@ -85,7 +85,7 @@ impl FileTransfers {
 
     /// Acquire a bounded transfer concurrency semaphore permit, mapping shutdown and timeout
     /// deterministically to `503 Service Unavailable`.
-    pub async fn acquire(&self) -> Result<TransferSlot, AppError> {
+    pub async fn acquire(&self) -> Result<TransferSlot, ServiceError> {
         match tokio::time::timeout(
             Duration::from_secs(5),
             self.transfer_semaphore.clone().acquire_owned(),
@@ -93,10 +93,10 @@ impl FileTransfers {
         .await
         {
             Ok(Ok(permit)) => Ok(TransferSlot { _permit: permit }),
-            Ok(Err(_)) => Err(AppError::ServiceUnavailable(
+            Ok(Err(_)) => Err(ServiceError::ServiceUnavailable(
                 "Server is shutting down.".to_string(),
             )),
-            Err(_) => Err(AppError::ServiceUnavailable(
+            Err(_) => Err(ServiceError::ServiceUnavailable(
                 "Too many concurrent file transfers; please retry shortly.".to_string(),
             )),
         }

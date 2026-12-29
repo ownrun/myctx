@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use myctx_caller::AppError;
+use myctx_caller::ServiceError;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_sealing::{DatabaseKey, KeyError, LoginPlace, SealedKey};
 use myctx_types::{RecordUuid, SealedValue, VersionUuid};
@@ -50,16 +50,16 @@ impl Keys {
         Ok(key.into())
     }
 
-    fn key(&self) -> Result<&DatabaseKey, AppError> {
+    fn key(&self) -> Result<&DatabaseKey, ServiceError> {
         self.0.as_deref().ok_or_else(|| {
-            AppError::ServiceUnavailable(
+            ServiceError::ServiceUnavailable(
                 "This server has no key for sensitive records and logins. Its administrator can add one with `myctx db migrate`.".into(),
             )
         })
     }
 
     /// Fails if there is no key.
-    pub fn require(&self) -> Result<(), AppError> {
+    pub fn require(&self) -> Result<(), ServiceError> {
         self.key().map(|_key| ())
     }
 
@@ -68,7 +68,7 @@ impl Keys {
         self.0.as_ref().map(|key| key.id().to_string())
     }
 
-    pub fn seal_text(&self, record: RecordUuid, text: &str) -> Result<SealedValue, AppError> {
+    pub fn seal_text(&self, record: RecordUuid, text: &str) -> Result<SealedValue, ServiceError> {
         self.key()?.seal_text(record, text).map_err(failed)
     }
 
@@ -78,7 +78,7 @@ impl Keys {
         record: RecordUuid,
         sensitive: bool,
         text: &'a str,
-    ) -> Result<(&'a str, Option<SealedValue>), AppError> {
+    ) -> Result<(&'a str, Option<SealedValue>), ServiceError> {
         if sensitive {
             Ok(("", Some(self.seal_text(record, text)?)))
         } else {
@@ -86,7 +86,11 @@ impl Keys {
         }
     }
 
-    pub fn open_text(&self, record: RecordUuid, sealed: &SealedValue) -> Result<String, AppError> {
+    pub fn open_text(
+        &self,
+        record: RecordUuid,
+        sealed: &SealedValue,
+    ) -> Result<String, ServiceError> {
         self.key()?.open_text(record, sealed).map_err(failed)
     }
 
@@ -94,11 +98,15 @@ impl Keys {
         &self,
         file: VersionUuid,
         description: &str,
-    ) -> Result<SealedValue, AppError> {
+    ) -> Result<SealedValue, ServiceError> {
         self.key()?.seal_upload(file, description).map_err(failed)
     }
 
-    pub fn open_upload(&self, file: VersionUuid, sealed: &SealedValue) -> Result<String, AppError> {
+    pub fn open_upload(
+        &self,
+        file: VersionUuid,
+        sealed: &SealedValue,
+    ) -> Result<String, ServiceError> {
         self.key()?.open_upload(file, sealed).map_err(failed)
     }
 
@@ -106,7 +114,7 @@ impl Keys {
         &self,
         place: &LoginPlace<'_>,
         login: &[u8],
-    ) -> Result<SealedValue, AppError> {
+    ) -> Result<SealedValue, ServiceError> {
         self.key()?.seal_login(place, login).map_err(failed)
     }
 
@@ -114,12 +122,12 @@ impl Keys {
         &self,
         place: &LoginPlace<'_>,
         sealed: &SealedValue,
-    ) -> Result<Zeroizing<Vec<u8>>, AppError> {
+    ) -> Result<Zeroizing<Vec<u8>>, ServiceError> {
         self.key()?.open_login(place, sealed).map_err(failed)
     }
 
     /// The text of a row with the columns `body` and `sealed`. It is missing if the caller may not read it.
-    pub fn text(&self, record: RecordUuid, row: &PgRow) -> Result<Option<String>, AppError> {
+    pub fn text(&self, record: RecordUuid, row: &PgRow) -> Result<Option<String>, ServiceError> {
         match sealed(row)? {
             Some(sealed) => self.open_text(record, &sealed).map(Some),
             None => row.try_get("body").map_err(from_sqlx),
@@ -134,7 +142,7 @@ impl Keys {
         row: &PgRow,
         offset: i32,
         max: i32,
-    ) -> Result<(String, i32), AppError> {
+    ) -> Result<(String, i32), ServiceError> {
         let Some(sealed) = sealed(row)? else {
             return Ok((
                 row.try_get("body").map_err(from_sqlx)?,
@@ -154,15 +162,15 @@ impl Keys {
     }
 }
 
-fn failed(err: KeyError) -> AppError {
-    AppError::Internal(err.into())
+fn failed(err: KeyError) -> ServiceError {
+    ServiceError::Internal(err.into())
 }
 
 /// The column `sealed` of a row.
-pub fn sealed(row: &PgRow) -> Result<Option<SealedValue>, AppError> {
+pub fn sealed(row: &PgRow) -> Result<Option<SealedValue>, ServiceError> {
     row.try_get::<Option<Vec<u8>>, _>("sealed")
         .map_err(from_sqlx)?
-        .map(|bytes| SealedValue::try_new(bytes).map_err(|err| AppError::Internal(err.into())))
+        .map(|bytes| SealedValue::try_new(bytes).map_err(|err| ServiceError::Internal(err.into())))
         .transpose()
 }
 

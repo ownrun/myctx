@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff_sqlx::ToSqlx;
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, from_sqlx};
 use myctx_email::parse_rfc5322;
@@ -380,7 +380,12 @@ impl SourceSyncEngine {
                 Ok(Some(outcome))
             }
             // Another sync advanced the mailbox. Do not overwrite its status.
-            Err(err) if matches!(err.downcast_ref::<AppError>(), Some(AppError::Conflict(_))) => {
+            Err(err)
+                if matches!(
+                    err.downcast_ref::<ServiceError>(),
+                    Some(ServiceError::Conflict(_))
+                ) =>
+            {
                 Err(err)
             }
             Err(err) => {
@@ -699,7 +704,9 @@ impl SourceSyncEngine {
                             .await
                             .map_err(from_sqlx)?;
                     if !current {
-                        return Err(AppError::Conflict("Mailbox changed during sync.".into()));
+                        return Err(ServiceError::Conflict(
+                            "Mailbox changed during sync.".into(),
+                        ));
                     }
                     insert_email_and_attachments_in_tx(tx, payload).await
                 })
@@ -735,7 +742,7 @@ struct AtomicEmailInsert {
 
 /// Whether the person has this mail already, also archived, in another space or in the trash. A mail of a sensitive
 /// conversation counts too, so that no ordinary copy appears without the person.
-async fn is_known(tx: &mut UserTx, saved_keys: &[String]) -> Result<bool, AppError> {
+async fn is_known(tx: &mut UserTx, saved_keys: &[String]) -> Result<bool, ServiceError> {
     sqlx::query_scalar("SELECT context.mail_is_known($1)")
         .bind(saved_keys)
         .fetch_one(&mut **tx)
@@ -746,7 +753,7 @@ async fn is_known(tx: &mut UserTx, saved_keys: &[String]) -> Result<bool, AppErr
 async fn insert_email_and_attachments_in_tx(
     tx: &mut UserTx,
     payload: AtomicEmailInsert,
-) -> Result<UpsertEmailResult, AppError> {
+) -> Result<UpsertEmailResult, ServiceError> {
     // Ask again, because an import on demand may have been faster.
     if is_known(tx, &payload.saved_keys).await? {
         return Ok(UpsertEmailResult {
@@ -777,7 +784,7 @@ async fn insert_email_and_attachments_in_tx(
         });
     };
     let document_id =
-        RecordUuid::try_from(document).map_err(|err| AppError::Internal(err.into()))?;
+        RecordUuid::try_from(document).map_err(|err| ServiceError::Internal(err.into()))?;
     let files =
         insert_staged_attachments_in_tx(tx, document_id, payload.attachments, &payload.keys)
             .await?;

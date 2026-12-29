@@ -17,7 +17,7 @@ pub use feed::{sanitize_feed_source_error, sanitize_paperless_feed_error};
 pub use import::query_source_import_stats;
 pub use management::ConnectionTest;
 use myctx_blobs::BlobStore;
-use myctx_caller::{AppError, AuthUser, Caller, ErrorCode};
+use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_config::Config;
 use myctx_core::db::DbPools;
 use myctx_types::{RecordUuid, SourceUuid, UserId};
@@ -178,7 +178,7 @@ impl SourceSyncEngine {
         document_id: RecordUuid,
         link: Option<ImportLink>,
         reason: String,
-    ) -> Result<bool, AppError> {
+    ) -> Result<bool, ServiceError> {
         let Some(link) = link else {
             return Ok(false);
         };
@@ -218,17 +218,17 @@ impl SourceSyncEngine {
         not_found_msg: &'static str,
         wrong_kind_msg: &'static str,
         disabled_msg: Option<&'static str>,
-    ) -> Result<SourceRecord, AppError> {
+    ) -> Result<SourceRecord, ServiceError> {
         let Some(source) = get_user_source(&self.pools, &auth.caller, source_id).await? else {
-            return Err(AppError::tool(ErrorCode::NotFound, not_found_msg));
+            return Err(ServiceError::tool(ErrorCode::NotFound, not_found_msg));
         };
         if source.kind != expected_kind {
-            return Err(AppError::tool(ErrorCode::InvalidInput, wrong_kind_msg));
+            return Err(ServiceError::tool(ErrorCode::InvalidInput, wrong_kind_msg));
         }
         if let Some(msg) = disabled_msg
             && !source.enabled
         {
-            return Err(AppError::tool(ErrorCode::InvalidInput, msg));
+            return Err(ServiceError::tool(ErrorCode::InvalidInput, msg));
         }
         Ok(source)
     }
@@ -237,7 +237,7 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         source_id: SourceUuid,
-    ) -> Result<(SourceRecord, store::ImapSourceConfig, ImapCredentials), AppError> {
+    ) -> Result<(SourceRecord, store::ImapSourceConfig, ImapCredentials), ServiceError> {
         let source = self
             .load_user_source_of_kind(
                 auth,
@@ -249,7 +249,7 @@ impl SourceSyncEngine {
             )
             .await?;
         let Some(imap_cfg) = source.imap_config().cloned() else {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
                 "Source is not an IMAP email connector.",
             ));

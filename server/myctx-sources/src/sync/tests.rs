@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff::civil::date;
-use myctx_caller::{AppError, ErrorCode};
+use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{
     ExternalKey, ImapFolder, ImapUid, ImapUidValidity, MAX_THREAD_IMPORT_MESSAGES, PaperlessDocId,
     RecordUuid, SourceName, SourceUuid, SpaceName, UserId,
@@ -391,12 +391,12 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() -
 #[test]
 fn sanitize_feed_source_error_never_leaks_secrets_ips_or_sql() {
     let cases = [
-        AppError::BadGateway(
+        ServiceError::BadGateway(
             "IMAP connection failed: tcp connect to 10.0.0.42:993 timed out".into(),
         ),
-        AppError::BadGateway("IMAP login failed for alice@gmail.com password=secret-pw".into()),
-        AppError::BadGateway("IMAP TLS handshake failed: invalid cert".into()),
-        AppError::Internal(anyhow::anyhow!(
+        ServiceError::BadGateway("IMAP login failed for alice@gmail.com password=secret-pw".into()),
+        ServiceError::BadGateway("IMAP TLS handshake failed: invalid cert".into()),
+        ServiceError::Internal(anyhow::anyhow!(
             "sqlx: relation ingest.sources password leak 192.168.1.5"
         )),
     ];

@@ -6,7 +6,7 @@ use axum::extract::{FromRequest, Multipart};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use bytes::Bytes;
 use myctx_blobs::BlobStore;
-use myctx_caller::AppError;
+use myctx_caller::ServiceError;
 use myctx_files::test_support::local_files;
 use myctx_types::{SpaceName, UploadFilename, Username, VersionUuid};
 
@@ -22,7 +22,7 @@ use crate::files::form::{MAX_DESCRIPTION_BYTES, read_bounded_multipart_text_fiel
 async fn extract_first_field_text(
     body_value: &str,
     max_bytes: usize,
-) -> anyhow::Result<Result<String, AppError>> {
+) -> anyhow::Result<Result<String, ServiceError>> {
     let boundary = "BOUNDARY123";
     let payload = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"description\"\r\n\r\n{body_value}\r\n--{boundary}--\r\n"
@@ -55,13 +55,13 @@ async fn bounded_description_reads_empty_and_rejects_oversized() -> anyhow::Resu
         .await?
         .err()
         .context("oversized description must fail")?;
-    assert!(matches!(err, AppError::PayloadTooLarge(_)));
+    assert!(matches!(err, ServiceError::PayloadTooLarge(_)));
     Ok(())
 }
 
 #[tokio::test]
 async fn upload_error_response_maps_read_only_forbidden_to_403_html() -> anyhow::Result<()> {
-    let resp = upload_error_response(AppError::Forbidden(
+    let resp = upload_error_response(ServiceError::Forbidden(
         "You have read-only access to this document and cannot attach files.".to_string(),
     ));
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
@@ -87,7 +87,7 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
         .await
         .err()
         .context("empty body must fail")?;
-    assert!(matches!(err_empty, AppError::BadRequest(_)));
+    assert!(matches!(err_empty, ServiceError::BadRequest(_)));
 
     // 2. Oversized body -> 413 PayloadTooLarge and zero blobs written
     let err_big = stage_raw_body_stream(
@@ -100,7 +100,7 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
     .await
     .err()
     .context("oversized body must fail")?;
-    assert!(matches!(err_big, AppError::PayloadTooLarge(_)));
+    assert!(matches!(err_big, ServiceError::PayloadTooLarge(_)));
     assert!(local_blobs.list_all_local().await?.is_empty());
 
     // 3. Valid PDF with curl default Content-Type -> upgrades MIME to application/pdf & stores blob
@@ -115,7 +115,7 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
             4096
         )
         .await,
-        Err(AppError::Validation(_))
+        Err(ServiceError::Validation(_))
     ));
     assert!(local_blobs.list_all_local().await?.is_empty());
     let (filename, mime, staged) = stage_raw_body_stream(

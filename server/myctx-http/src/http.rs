@@ -6,7 +6,7 @@ use axum::extract::{DefaultBodyLimit, Query};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
-use myctx_caller::{AppError, ErrorCode};
+use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{BlobError, RecordUuid};
 use myctx_wire::auth::ConsoleFlashError;
 use myctx_wire::{ApiErrorBody, ApiErrorEnvelope};
@@ -77,15 +77,15 @@ impl From<Response> for ApiErr {
     }
 }
 
-impl From<AppError> for ApiErr {
-    fn from(err: AppError) -> Self {
+impl From<ServiceError> for ApiErr {
+    fn from(err: ServiceError) -> Self {
         Self(app_error_response(err))
     }
 }
 
 impl From<BlobError> for ApiErr {
     fn from(err: BlobError) -> Self {
-        Self::from(AppError::from(err))
+        Self::from(ServiceError::from(err))
     }
 }
 
@@ -131,10 +131,10 @@ pub fn parse_opt_bool(raw: Option<&str>, name: &'static str) -> Result<bool, Inv
 }
 
 #[cfg(test)]
-pub fn validate_reason(raw: Option<&str>, default: &'static str) -> Result<String, AppError> {
+pub fn validate_reason(raw: Option<&str>, default: &'static str) -> Result<String, ServiceError> {
     myctx_types::AuditReason::parse_or_default(raw, default)
         .map(myctx_types::AuditReason::into_inner)
-        .map_err(AppError::from)
+        .map_err(ServiceError::from)
 }
 
 pub fn parse_document_id(raw: &str) -> Result<RecordUuid, ApiErr> {
@@ -223,18 +223,18 @@ pub fn api_reauth_error(
     )
 }
 
-pub fn app_error_response(err: AppError) -> Response {
+pub fn app_error_response(err: ServiceError) -> Response {
     let status = err.status_code();
     let code = match &err {
-        AppError::Tool { code, .. } => Some(code.slug().to_string()),
-        AppError::Validation(_) => Some(ErrorCode::InvalidInput.slug().to_string()),
+        ServiceError::Tool { code, .. } => Some(code.slug().to_string()),
+        ServiceError::Validation(_) => Some(ErrorCode::InvalidInput.slug().to_string()),
         _ => None,
     };
     let message = err.public_message().into_owned();
     let details = err.details().cloned();
-    if matches!(err, AppError::BadGateway(_)) {
+    if matches!(err, ServiceError::BadGateway(_)) {
         tracing::warn!(error = %err, "upstream connector request failed");
-    } else if matches!(err, AppError::Io(_) | AppError::Internal(_)) {
+    } else if matches!(err, ServiceError::Io(_) | ServiceError::Internal(_)) {
         err.log_hidden_cause();
     } else if status.is_server_error() {
         tracing::error!(error = %err, "console API internal error");
@@ -307,37 +307,37 @@ mod tests {
 
         let cases = [
             (
-                AppError::BadRequest("bad input".into()),
+                ServiceError::BadRequest("bad input".into()),
                 StatusCode::BAD_REQUEST,
                 "bad input",
             ),
             (
-                AppError::tool(ErrorCode::NotFound, "Email source not found."),
+                ServiceError::tool(ErrorCode::NotFound, "Email source not found."),
                 StatusCode::NOT_FOUND,
                 "Email source not found.",
             ),
             (
-                AppError::Conflict("Mailbox UIDVALIDITY changed".into()),
+                ServiceError::Conflict("Mailbox UIDVALIDITY changed".into()),
                 StatusCode::CONFLICT,
                 "Mailbox UIDVALIDITY changed",
             ),
             (
-                AppError::tool(ErrorCode::SpaceAccessDenied, "Space denied"),
+                ServiceError::tool(ErrorCode::SpaceAccessDenied, "Space denied"),
                 StatusCode::FORBIDDEN,
                 "Space denied",
             ),
             (
-                AppError::BadGateway("Remote connection timed out".into()),
+                ServiceError::BadGateway("Remote connection timed out".into()),
                 StatusCode::BAD_GATEWAY,
                 "Remote connection timed out",
             ),
             (
-                AppError::ServiceUnavailable("IMAP connection failed: timed out".into()),
+                ServiceError::ServiceUnavailable("IMAP connection failed: timed out".into()),
                 StatusCode::SERVICE_UNAVAILABLE,
                 "IMAP connection failed: timed out",
             ),
             (
-                AppError::Io(std::io::Error::other("secret internal stack detail")),
+                ServiceError::Io(std::io::Error::other("secret internal stack detail")),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "An internal server error occurred.",
             ),

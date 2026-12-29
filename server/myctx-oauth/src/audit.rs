@@ -1,5 +1,5 @@
 use jiff::Timestamp;
-use myctx_caller::AppError;
+use myctx_caller::ServiceError;
 use myctx_core::db::DbPools;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{AuditAction, SessionUuid, UserId};
@@ -110,7 +110,7 @@ pub async fn list_user_auth_audit_log(
     pools: &DbPools,
     user_id: UserId,
     limit: i64,
-) -> Result<Vec<AuthAuditRow>, AppError> {
+) -> Result<Vec<AuthAuditRow>, ServiceError> {
     list(pools, user_id, limit, "").await
 }
 
@@ -119,7 +119,7 @@ pub async fn list_user_sign_ins(
     pools: &DbPools,
     user_id: UserId,
     limit: i64,
-) -> Result<Vec<AuthAuditRow>, AppError> {
+) -> Result<Vec<AuthAuditRow>, ServiceError> {
     list(pools, user_id, limit, "^(session|identity|invite|user)[.]").await
 }
 
@@ -129,7 +129,7 @@ async fn list(
     user_id: UserId,
     limit: i64,
     actions: &str,
-) -> Result<Vec<AuthAuditRow>, AppError> {
+) -> Result<Vec<AuthAuditRow>, ServiceError> {
     let clamped = limit.clamp(1, 100);
     let rows = sqlx::query(
         "SELECT id, occurred_at, user_id,

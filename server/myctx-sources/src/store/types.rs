@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use jiff::Timestamp;
-use myctx_caller::{AppError, AuthUser};
+use myctx_caller::{AuthUser, ServiceError};
 use myctx_core::Keys;
 use myctx_types::{
     ImapFolder, ImapUid, ImapUidValidity, SealedValue, SourceName, SourceUuid, Tag, UserId,
@@ -176,7 +176,7 @@ impl ImapSourceConfig {
         self.host != other.host || self.port != other.port || self.tls_mode != other.tls_mode
     }
 
-    pub fn validate_and_normalize(&mut self, max_initial_cap: u32) -> Result<(), AppError> {
+    pub fn validate_and_normalize(&mut self, max_initial_cap: u32) -> Result<(), ServiceError> {
         self.host = self.host.trim().to_ascii_lowercase();
         if self.host.is_empty()
             || self.host.len() > 253
@@ -185,14 +185,14 @@ impl ImapSourceConfig {
                 .chars()
                 .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '@'))
         {
-            return Err(AppError::BadRequest(
+            return Err(ServiceError::BadRequest(
                 "IMAP host must be a valid hostname or IP address without scheme or path."
                     .to_string(),
             ));
         }
 
         if self.port == 0 {
-            return Err(AppError::BadRequest(
+            return Err(ServiceError::BadRequest(
                 "IMAP port must be between 1 and 65535.".to_string(),
             ));
         }
@@ -208,7 +208,7 @@ impl ImapSourceConfig {
             clean_folders.push(ImapFolder::try_new("INBOX")?);
         }
         if clean_folders.len() > MAX_FOLDERS {
-            return Err(AppError::BadRequest(format!(
+            return Err(ServiceError::BadRequest(format!(
                 "At most {MAX_FOLDERS} IMAP folders may be configured per source."
             )));
         }
@@ -224,7 +224,7 @@ impl ImapSourceConfig {
         )?;
 
         if self.sender_rules.len() > MAX_SENDER_RULES {
-            return Err(AppError::BadRequest(format!(
+            return Err(ServiceError::BadRequest(format!(
                 "At most {MAX_SENDER_RULES} sender rules may be configured per source."
             )));
         }
@@ -237,17 +237,17 @@ impl ImapSourceConfig {
                 .map(|s| s.trim().to_lowercase())
                 .filter(|s| !s.is_empty());
             if from.is_empty() && subj.is_none() {
-                return Ok::<_, AppError>(());
+                return Ok::<_, ServiceError>(());
             }
             if from.chars().count() > 200 || from.chars().any(char::is_control) {
-                return Err(AppError::BadRequest(
+                return Err(ServiceError::BadRequest(
                     "Sender rule matcher is invalid or too long.".to_string(),
                 ));
             }
             if let Some(ref s) = subj
                 && (s.chars().count() > 200 || s.chars().any(char::is_control))
             {
-                return Err(AppError::BadRequest(
+                return Err(ServiceError::BadRequest(
                     "Subject rule matcher is invalid or too long.".to_string(),
                 ));
             }
@@ -257,12 +257,12 @@ impl ImapSourceConfig {
                 subject_contains: subj,
                 tags,
             });
-            Ok::<_, AppError>(())
+            Ok::<_, ServiceError>(())
         })?;
         self.sender_rules = clean_rules;
 
         if self.only_matching_rules && self.sender_rules.is_empty() {
-            return Err(AppError::BadRequest(
+            return Err(ServiceError::BadRequest(
                 "'Only import matching rules' requires at least one sender/subject rule."
                     .to_string(),
             ));
@@ -299,7 +299,7 @@ impl ImapSourceConfig {
 }
 
 /// Parse user-entered multi-line sender rules (`from_contains[|subject_contains]=tag1,tag2`).
-pub fn parse_sender_rules_lines(raw: &str) -> Result<Vec<SenderRule>, AppError> {
+pub fn parse_sender_rules_lines(raw: &str) -> Result<Vec<SenderRule>, ServiceError> {
     let mut rules = Vec::new();
     raw.lines().for_each(|line| {
         let trimmed = line.trim();
@@ -356,7 +356,7 @@ impl PaperlessSourceConfig {
         self.base_url != other.base_url
     }
 
-    pub fn validate_and_normalize(&mut self) -> Result<(), AppError> {
+    pub fn validate_and_normalize(&mut self) -> Result<(), ServiceError> {
         self.base_url = validate_and_normalize_base_url(&self.base_url)?;
 
         self.default_tags = Tag::merge_list(
@@ -452,19 +452,22 @@ impl SourceConfig {
         }
     }
 
-    pub fn to_json_value(&self) -> Result<serde_json::Value, AppError> {
+    pub fn to_json_value(&self) -> Result<serde_json::Value, ServiceError> {
         match self {
             Self::Imap(cfg) => serde_json::to_value(cfg),
             Self::Paperless(cfg) => serde_json::to_value(cfg),
         }
-        .map_err(|e| AppError::Internal(e.into()))
+        .map_err(|e| ServiceError::Internal(e.into()))
     }
 
-    pub fn from_kind_and_json(kind: SourceKind, val: serde_json::Value) -> Result<Self, AppError> {
+    pub fn from_kind_and_json(
+        kind: SourceKind,
+        val: serde_json::Value,
+    ) -> Result<Self, ServiceError> {
         match kind {
             SourceKind::Imap => {
                 let cfg: ImapSourceConfig = serde_json::from_value(val).map_err(|e| {
-                    AppError::Internal(anyhow::anyhow!(
+                    ServiceError::Internal(anyhow::anyhow!(
                         "invalid ingest.sources.config IMAP JSON: {e}"
                     ))
                 })?;
@@ -472,7 +475,7 @@ impl SourceConfig {
             }
             SourceKind::Paperless => {
                 let cfg: PaperlessSourceConfig = serde_json::from_value(val).map_err(|e| {
-                    AppError::Internal(anyhow::anyhow!(
+                    ServiceError::Internal(anyhow::anyhow!(
                         "invalid ingest.sources.config Paperless JSON: {e}"
                     ))
                 })?;
@@ -517,7 +520,7 @@ impl SourceRecord {
     }
 
     /// Fails if the login was saved for another kind of service.
-    pub fn open_login<T: DeserializeOwned>(&self, keys: &Keys) -> Result<T, AppError> {
+    pub fn open_login<T: DeserializeOwned>(&self, keys: &Keys) -> Result<T, ServiceError> {
         self.login_binding().open(keys, &self.login)
     }
 }

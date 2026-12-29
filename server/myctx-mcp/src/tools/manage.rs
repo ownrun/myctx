@@ -1,5 +1,5 @@
 //! `manage_record`: archive, restore, move and mark documents and files as sensitive, and bring back earlier versions.
-use myctx_caller::{AppError, AuthUser, Caller};
+use myctx_caller::{AuthUser, Caller, ServiceError};
 use myctx_store::MemberOrder;
 use myctx_store::circles::{self as circles_domain, MoveDocumentSpaceParams};
 use myctx_store::documents::archive::{bulk_archive_documents, set_document_archived};
@@ -27,7 +27,7 @@ async fn attached_revisions(
     caller: &Caller,
     document: RecordUuid,
     ids: Vec<RecordUuid>,
-) -> Result<Vec<(RecordUuid, i32)>, AppError> {
+) -> Result<Vec<(RecordUuid, i32)>, ServiceError> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -74,7 +74,7 @@ pub async fn manage_record(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageRecordInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let (action, reason, revision) = (
         to_ask(&input),
         input.reason.clone(),
@@ -88,7 +88,7 @@ async fn change_record(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageRecordInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let moving = input.action == ManageRecordAction::MoveSpace;
     // The change itself asks for the right of the kind. Without the one for documents, only files are left.
     let [read, write] = if auth.caller.scopes().has(AuthScope::VaultWrite)

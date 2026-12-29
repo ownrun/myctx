@@ -4,7 +4,7 @@ use std::time::Instant;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use myctx_caller::{AppError, AuthUser, ErrorCode};
+use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_core::{RowEntityUuid as _, RowValidated as _, from_sqlx};
 use myctx_email::{
     normalize_message_id_token, normalize_thread_subject, parse_rfc5322_with_summary,
@@ -55,7 +55,7 @@ struct FeedFilterParams {
 }
 
 impl FeedFilterParams {
-    fn from_request(req: &EmailFeedRequest) -> Result<Self, AppError> {
+    fn from_request(req: &EmailFeedRequest) -> Result<Self, ServiceError> {
         let limit = if req.limit == 0 {
             DEFAULT_FEED_LIMIT
         } else {
@@ -68,7 +68,7 @@ impl FeedFilterParams {
         if let (Some(s), Some(b)) = (req.since, req.before)
             && s >= b
         {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
                 "`since` must be earlier than `before`.",
             ));
@@ -122,7 +122,7 @@ pub async fn resolve_email_statuses(
     engine: &SourceSyncEngine,
     auth: &AuthUser,
     unique_keys: &[String],
-) -> Result<(HashMap<String, ExistingDocumentInfo>, HashSet<String>), AppError> {
+) -> Result<(HashMap<String, ExistingDocumentInfo>, HashSet<String>), ServiceError> {
     if unique_keys.is_empty() {
         return Ok((HashMap::new(), HashSet::new()));
     }
@@ -153,7 +153,7 @@ pub async fn resolve_email_statuses(
                     .map_err(from_sqlx)?;
 
                     let mut map: HashMap<String, ExistingDocumentInfo> = HashMap::new();
-                    rows.into_iter().try_for_each(|row| -> Result<(), AppError> {
+                    rows.into_iter().try_for_each(|row| -> Result<(), ServiceError> {
                         let ek: String = row.get("external_key");
                         if let std::collections::hash_map::Entry::Vacant(e) = map.entry(ek) {
                             let thread_header = keys.text(row.entity_uuid("id")?, &row)?;
@@ -189,7 +189,7 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         external_key: &str,
-    ) -> Result<EmailImportStatus, AppError> {
+    ) -> Result<EmailImportStatus, ServiceError> {
         let keys = [external_key.to_string()];
         let (existing_map, dismissed_set) = resolve_email_statuses(self, auth, &keys).await?;
         let (status, _, _) =
@@ -202,7 +202,7 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         req: &EmailFeedRequest,
-    ) -> Result<EmailFeedOutcome, AppError> {
+    ) -> Result<EmailFeedOutcome, ServiceError> {
         self.fetch_email_feed(auth, req).await
     }
 
@@ -254,7 +254,7 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         req: &EmailFeedRequest,
-    ) -> Result<EmailFeedOutcome, AppError> {
+    ) -> Result<EmailFeedOutcome, ServiceError> {
         let filters = FeedFilterParams::from_request(req)?;
         let selected_sources = match self.resolve_feed_sources(auth, req, &filters).await? {
             FeedSourceSelection::EarlyReturn(outcome) => return Ok(outcome),
@@ -317,11 +317,11 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         req: &EmailFeedRequest,
         filters: &FeedFilterParams,
-    ) -> Result<FeedSourceSelection, AppError> {
+    ) -> Result<FeedSourceSelection, ServiceError> {
         // Verify ownership BEFORE checking cache when `source_id` is provided (uniform 404).
         let selected_sources: Vec<SourceRecord> = if let Some(source_id) = req.source_id {
             let Some(src) = get_user_source(&self.pools, &auth.caller, source_id).await? else {
-                return Err(AppError::tool(ErrorCode::NotFound, "Source not found."));
+                return Err(ServiceError::tool(ErrorCode::NotFound, "Source not found."));
             };
             if req.kind.is_some_and(|k| k != src.kind) {
                 Vec::new()
@@ -653,7 +653,7 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         source_id: SourceUuid,
         req: &ImapSearchRequest,
-    ) -> Result<SearchEmailsOutcome, AppError> {
+    ) -> Result<SearchEmailsOutcome, ServiceError> {
         let (source, imap_cfg, creds) = self.load_enabled_user_source(auth, source_id).await?;
         let mut effective_req = req.clone();
         effective_req.folder = resolve_search_folder(req.folder.as_ref(), &imap_cfg.folders);
@@ -727,7 +727,7 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         saved_keys: Vec<String>,
         files: bool,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), ServiceError> {
         let saved_keys = self.keys_to_ask_for(auth, saved_keys).await?;
         self.pools
             .with_write_tx(&auth.caller, move |tx| {
@@ -745,7 +745,7 @@ impl SourceSyncEngine {
         source_id: SourceUuid,
         message: &ImapMessageFetchRef,
         max_body_chars: usize,
-    ) -> Result<GetEmailOutcome, AppError> {
+    ) -> Result<GetEmailOutcome, ServiceError> {
         let (source, imap_cfg, creds) = self.load_enabled_user_source(auth, source_id).await?;
         let fetched = self
             .transport
@@ -764,16 +764,16 @@ impl SourceSyncEngine {
             parse_rfc5322_with_summary(&raw_bytes, false, max_attachment_bytes)
         })
         .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("email parser task failed: {e}")))?;
+        .map_err(|e| ServiceError::Internal(anyhow::anyhow!("email parser task failed: {e}")))?;
 
         let Some((parsed, att_summaries)) = parsed_opt else {
-            return Err(AppError::UnprocessableEntity(
+            return Err(ServiceError::UnprocessableEntity(
                 "Unable to parse RFC 5322 email message.".to_string(),
             ));
         };
 
         let external_key = ExternalKey::try_new(compute_external_key(source.id, &parsed))
-            .map_err(|err| AppError::Internal(err.into()))?;
+            .map_err(|err| ServiceError::Internal(err.into()))?;
         let keys = [external_key.as_str().to_owned()];
         // It only names the attachments.
         self.require_original(auth, keys_of_message(source.id, &parsed), false)
@@ -1588,9 +1588,9 @@ pub fn compute_feed_pagination(
 
 /// Map per-source IMAP errors to safe, non-leaky human-readable messages for `EmailFeedSourceStatus.error`.
 /// Never exposes credentials, private IP addresses, raw IMAP transcripts, or SQL errors.
-pub fn sanitize_feed_source_error(err: &AppError) -> String {
+pub fn sanitize_feed_source_error(err: &ServiceError) -> String {
     match err {
-        AppError::BadGateway(msg) => {
+        ServiceError::BadGateway(msg) => {
             let lower = msg.to_ascii_lowercase();
             if lower.contains("timed out") || lower.contains("timeout") {
                 "Connection timed out.".to_string()
@@ -1609,7 +1609,7 @@ pub fn sanitize_feed_source_error(err: &AppError) -> String {
                 "Unable to connect to IMAP server.".to_string()
             }
         }
-        AppError::BadRequest(msg) => {
+        ServiceError::BadRequest(msg) => {
             let lower = msg.to_ascii_lowercase();
             if lower.contains("folder") || lower.contains("mailbox") {
                 "Mailbox folder could not be opened.".to_string()
@@ -1617,16 +1617,16 @@ pub fn sanitize_feed_source_error(err: &AppError) -> String {
                 "Invalid search filter for this mailbox.".to_string()
             }
         }
-        AppError::NotFound(_) => "Mailbox folder not found.".to_string(),
-        AppError::Conflict(_) => "Mailbox state changed; retry refresh.".to_string(),
+        ServiceError::NotFound(_) => "Mailbox folder not found.".to_string(),
+        ServiceError::Conflict(_) => "Mailbox state changed; retry refresh.".to_string(),
         _ => "Temporarily unable to read this mailbox.".to_string(),
     }
 }
 
 /// Map per-source Paperless-ngx errors to safe, non-leaky messages for `EmailFeedSourceStatus.error`.
-pub fn sanitize_paperless_feed_error(err: &AppError) -> String {
+pub fn sanitize_paperless_feed_error(err: &ServiceError) -> String {
     match err {
-        AppError::BadGateway(msg) => {
+        ServiceError::BadGateway(msg) => {
             let lower = msg.to_ascii_lowercase();
             if lower.contains("timed out") || lower.contains("timeout") {
                 "Paperless-ngx connection timed out.".to_string()
@@ -1639,7 +1639,9 @@ pub fn sanitize_paperless_feed_error(err: &AppError) -> String {
                 "Unable to connect to Paperless-ngx server.".to_string()
             }
         }
-        AppError::PayloadTooLarge(_) => "Paperless-ngx response exceeded size limit.".to_string(),
+        ServiceError::PayloadTooLarge(_) => {
+            "Paperless-ngx response exceeded size limit.".to_string()
+        }
         _ => "Temporarily unable to read this Paperless-ngx server.".to_string(),
     }
 }

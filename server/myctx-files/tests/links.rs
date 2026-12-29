@@ -1,7 +1,7 @@
 #![expect(clippy::disallowed_methods, reason = "callers of the tests")]
 
 use anyhow::{Context, Result};
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_database_tests::isolated;
@@ -46,7 +46,8 @@ async fn capacity_is_shared_across_replicas() -> Result<()> {
         );
         assert!(matches!(
             (alice, bob),
-            (Ok(_), Err(AppError::TooManyRequests(_))) | (Err(AppError::TooManyRequests(_)), Ok(_))
+            (Ok(_), Err(ServiceError::TooManyRequests(_)))
+                | (Err(ServiceError::TooManyRequests(_)), Ok(_))
         ));
         first.close().await;
         second.close().await;

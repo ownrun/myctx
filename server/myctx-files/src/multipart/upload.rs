@@ -5,7 +5,7 @@ use futures_util::{Stream, StreamExt as _};
 use myctx_blobs::uploads::{
     PartHash, PartSizes, PartUpload, StorePartError, StoredPart, UploadPart,
 };
-use myctx_caller::AppError;
+use myctx_caller::ServiceError;
 use myctx_core::from_sqlx;
 use myctx_types::{MultipartUploadStatus, UploadFilename, UploadUuid};
 use sqlx::Row as _;
@@ -50,7 +50,7 @@ impl FileTransfers {
         mut body_stream: S,
     ) -> Result<MultipartPartResponse, UploadError>
     where
-        S: Stream<Item = Result<Bytes, AppError>> + Send + Unpin,
+        S: Stream<Item = Result<Bytes, ServiceError>> + Send + Unpin,
     {
         // Step 1a: Live ownership + live authz BEFORE reading request body or claiming lease.
         let access = load_session_access(self, caller, upload_id).await?;
@@ -125,16 +125,16 @@ impl FileTransfers {
             .await
             .map_err(from_sqlx)?;
         let Some(row) = row else {
-            return Err(AppError::NotFound("Upload session not found.".to_string()).into());
+            return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
         };
         let session = parse_session_row(&row)?;
         if session.user_id != caller.caller.user_id() {
-            return Err(AppError::NotFound("Upload session not found.".to_string()).into());
+            return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
         }
         if let Some(caller_hash) = caller.capability_token_hash
             && session.capability_token_hash != Some(caller_hash)
         {
-            return Err(AppError::NotFound("Upload session not found.".to_string()).into());
+            return Err(ServiceError::NotFound("Upload session not found.".to_string()).into());
         }
 
         match session.status {
@@ -165,7 +165,7 @@ impl FileTransfers {
             }
         }
         if session.is_expired {
-            return Err(AppError::Gone("Upload session has expired.".to_string()).into());
+            return Err(ServiceError::Gone("Upload session has expired.".to_string()).into());
         }
 
         let total_parts = session.upload.total_parts_u32()?;
@@ -223,10 +223,10 @@ impl FileTransfers {
         let pool = self.pools.main_pool().clone();
         let lease_guard = tokio::spawn(async move {
             tx.commit().await.map_err(from_sqlx)?;
-            Ok::<_, AppError>(LeaseGuard::new(pool, upload_id, attempt_id, lease_epoch))
+            Ok::<_, ServiceError>(LeaseGuard::new(pool, upload_id, attempt_id, lease_epoch))
         })
         .await
-        .map_err(|err| AppError::Internal(err.into()))??;
+        .map_err(|err| ServiceError::Internal(err.into()))??;
         let claimed = ClaimedPartUpload {
             session,
             upload,
@@ -245,7 +245,7 @@ impl FileTransfers {
         lease_guard: &mut LeaseGuard,
     ) -> Result<Part1HeadResult, UploadError>
     where
-        S: Stream<Item = Result<Bytes, AppError>> + Send + Unpin,
+        S: Stream<Item = Result<Bytes, ServiceError>> + Send + Unpin,
     {
         let upload_id = claimed.session.id;
         let mut prefix = Vec::new();
@@ -306,7 +306,7 @@ impl FileTransfers {
             Ok(v) => v,
             Err(err) => {
                 if self.config.files.multipart_strict_mime_allowlist
-                    && matches!(err, AppError::UnsupportedMediaType(_))
+                    && matches!(err, ServiceError::UnsupportedMediaType(_))
                 {
                     // Fenced transition: open -> abort_requested (clearing nullable lease columns).
                     if let Err(err) = sqlx::query(
@@ -355,7 +355,7 @@ impl FileTransfers {
         lease_guard: &mut LeaseGuard,
     ) -> Result<UploadedPart, UploadError>
     where
-        S: Stream<Item = Result<Bytes, AppError>> + Send + Unpin,
+        S: Stream<Item = Result<Bytes, ServiceError>> + Send + Unpin,
     {
         let upload_id = claimed.session.id;
         let attempt_id = claimed.attempt_id;
@@ -428,11 +428,11 @@ impl FileTransfers {
                     StorePartError::TooLong { .. } | StorePartError::TooShort { .. } => {
                         UploadError::coded(UploadErrorCode::InvalidPartLength, err.to_string())
                     }
-                    StorePartError::CorruptCheckpoint(err) => AppError::Internal(anyhow::anyhow!(
-                        "corrupt sha256_checkpoint on upload {upload_id}: {err}"
-                    ))
+                    StorePartError::CorruptCheckpoint(err) => ServiceError::Internal(
+                        anyhow::anyhow!("corrupt sha256_checkpoint on upload {upload_id}: {err}"),
+                    )
                     .into(),
-                    StorePartError::Internal(err) => AppError::Internal(err).into(),
+                    StorePartError::Internal(err) => ServiceError::Internal(err).into(),
                     StorePartError::StorageStopped(Some(s3_err)) => {
                         tracing::warn!(
                             upload_id = %upload_id,
@@ -443,7 +443,7 @@ impl FileTransfers {
                         );
                         storage_part_error(s3_err.is_no_such_upload())
                     }
-                    StorePartError::StorageStopped(None) => AppError::ServiceUnavailable(
+                    StorePartError::StorageStopped(None) => ServiceError::ServiceUnavailable(
                         "Object storage closed connection during part upload; please retry."
                             .to_string(),
                     )
@@ -521,10 +521,10 @@ impl FileTransfers {
         };
 
         let expected_pt_i64 = i64::try_from(spec.expected_pt_len).map_err(|_out_of_range| {
-            AppError::Internal(anyhow::anyhow!("plaintext_bytes BIGINT overflow"))
+            ServiceError::Internal(anyhow::anyhow!("plaintext_bytes BIGINT overflow"))
         })?;
         let expected_ct_i64 = i64::try_from(spec.expected_ct_len).map_err(|_out_of_range| {
-            AppError::Internal(anyhow::anyhow!("ciphertext_bytes BIGINT overflow"))
+            ServiceError::Internal(anyhow::anyhow!("ciphertext_bytes BIGINT overflow"))
         })?;
 
         sqlx::query(

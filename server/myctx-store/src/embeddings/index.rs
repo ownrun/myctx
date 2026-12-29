@@ -3,7 +3,7 @@ use std::ops::ControlFlow;
 use std::time::Duration;
 
 use anyhow::Result;
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_config::EmbeddingBackend;
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
@@ -32,7 +32,7 @@ struct Worker {
 
 impl Worker {
     #[expect(clippy::disallowed_methods, reason = "the worker queue lives in mcp.*")]
-    async fn enabled(&self, pools: &DbPools) -> Result<bool, AppError> {
+    async fn enabled(&self, pools: &DbPools) -> Result<bool, ServiceError> {
         sqlx::query_scalar("SELECT mcp.embedding_worker_enabled($1,$2,$3)")
             .bind(self.name.as_str())
             .bind(self.model.as_str())
@@ -44,7 +44,7 @@ impl Worker {
 }
 
 /// Whether the claim still holds and the model may still have the text.
-async fn may_send(pools: &DbPools, caller: &Caller, ticket: Uuid) -> Result<bool, AppError> {
+async fn may_send(pools: &DbPools, caller: &Caller, ticket: Uuid) -> Result<bool, ServiceError> {
     pools
         .with_read_tx(caller, move |tx| {
             Box::pin(async move {
@@ -226,7 +226,7 @@ async fn publish(
     target: Target,
     parts: Vec<Chunk>,
     vectors: Vec<Embedding>,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let current: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM context.records r
          JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL

@@ -3,7 +3,7 @@ use axum::extract::multipart::{Field, MultipartError, MultipartRejection};
 use axum::http::StatusCode;
 use bytes::Bytes;
 use myctx_blobs::BlobStore;
-use myctx_caller::AppError;
+use myctx_caller::ServiceError;
 use myctx_core::db::UploadBudget;
 use myctx_files::security::{
     extract_and_validate_filename, format_bytes, resolve_and_enforce_upload_policy, sniff_mime,
@@ -14,30 +14,30 @@ use tokio_util::io::StreamReader;
 /// Hard byte cap when reading the `description` form field or `X-Description` header (`4 KiB`).
 pub const MAX_DESCRIPTION_BYTES: usize = 4 * 1024;
 
-/// Map an Axum `MultipartRejection` into a bounded `AppError` (preserving `413 Payload Too Large`).
-pub fn map_multipart_rejection(rej: MultipartRejection, max_bytes: u64) -> AppError {
+/// Map an Axum `MultipartRejection` into a bounded `ServiceError` (preserving `413 Payload Too Large`).
+pub fn map_multipart_rejection(rej: MultipartRejection, max_bytes: u64) -> ServiceError {
     if rej.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        return AppError::PayloadTooLarge(format!(
+        return ServiceError::PayloadTooLarge(format!(
             "File exceeds maximum allowed size of {}.",
             format_bytes(max_bytes)
         ));
     }
-    AppError::BadRequest(format!(
+    ServiceError::BadRequest(format!(
         "Invalid multipart upload request: {}",
         rej.body_text()
     ))
 }
 
-/// Map an Axum `MultipartError` into a bounded `AppError` (preserving `413 Payload Too Large`
+/// Map an Axum `MultipartError` into a bounded `ServiceError` (preserving `413 Payload Too Large`
 /// including nested `http_body_util::LengthLimitError` causes).
-pub fn map_multipart_error(err: MultipartError, max_bytes: u64) -> AppError {
+pub fn map_multipart_error(err: MultipartError, max_bytes: u64) -> ServiceError {
     if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        return AppError::PayloadTooLarge(format!(
+        return ServiceError::PayloadTooLarge(format!(
             "File exceeds maximum allowed size of {}.",
             format_bytes(max_bytes)
         ));
     }
-    AppError::BadRequest(format!(
+    ServiceError::BadRequest(format!(
         "Invalid multipart upload stream: {}",
         err.body_text()
     ))
@@ -50,9 +50,9 @@ pub async fn read_bounded_multipart_text_field(
     field_name: &str,
     max_field_bytes: usize,
     max_body_bytes: u64,
-) -> Result<String, AppError> {
+) -> Result<String, ServiceError> {
     if field.file_name().is_some() {
-        return Err(AppError::BadRequest(format!(
+        return Err(ServiceError::BadRequest(format!(
             "Field `{field_name}` must be a text field, not a file."
         )));
     }
@@ -63,17 +63,17 @@ pub async fn read_bounded_multipart_text_field(
         .map_err(|err| map_multipart_error(err, max_body_bytes))?
     {
         if buf.len().saturating_add(chunk.len()) > max_field_bytes {
-            return Err(AppError::PayloadTooLarge(format!(
+            return Err(ServiceError::PayloadTooLarge(format!(
                 "Field `{field_name}` exceeds maximum allowed size of {max_field_bytes} bytes."
             )));
         }
         buf.extend_from_slice(&chunk);
     }
     let text = String::from_utf8(buf).map_err(|_not_text| {
-        AppError::BadRequest(format!("Field `{field_name}` must be valid UTF-8."))
+        ServiceError::BadRequest(format!("Field `{field_name}` must be valid UTF-8."))
     })?;
     if text.contains('\0') {
-        return Err(AppError::BadRequest(format!(
+        return Err(ServiceError::BadRequest(format!(
             "Field `{field_name}` contains invalid NUL characters."
         )));
     }
@@ -86,7 +86,7 @@ async fn read_multipart_file_prefix(
     field: &mut Field<'_>,
     min_prefix_bytes: usize,
     max_bytes: u64,
-) -> Result<(Vec<u8>, bool), AppError> {
+) -> Result<(Vec<u8>, bool), ServiceError> {
     let mut prefix = Vec::with_capacity(min_prefix_bytes.max(64));
     let mut hit_eof = false;
     while prefix.len() < min_prefix_bytes {
@@ -94,7 +94,7 @@ async fn read_multipart_file_prefix(
             Ok(Some(chunk)) => {
                 let next_len = (prefix.len() as u64).checked_add(chunk.len() as u64);
                 if next_len.is_none_or(|n| n > max_bytes) {
-                    return Err(AppError::PayloadTooLarge(format!(
+                    return Err(ServiceError::PayloadTooLarge(format!(
                         "File exceeds maximum allowed size of {}.",
                         format_bytes(max_bytes)
                     )));
@@ -118,7 +118,7 @@ async fn stage_multipart_file_field(
     hit_eof: bool,
     mut field: Field<'_>,
     max_bytes: u64,
-) -> Result<BlobPutResult, AppError> {
+) -> Result<BlobPutResult, ServiceError> {
     if hit_eof {
         return Ok(blobs
             .put(Box::pin(std::io::Cursor::new(prefix)), max_bytes)
@@ -131,7 +131,7 @@ async fn stage_multipart_file_field(
     let pump_fut = async move {
         let mut streamed_bytes = prefix.len() as u64;
         if tx.send(Ok(Bytes::from(prefix))).await.is_err() {
-            return Ok::<(), AppError>(());
+            return Ok::<(), ServiceError>(());
         }
         loop {
             let next_chunk = tokio::select! {
@@ -149,7 +149,7 @@ async fn stage_multipart_file_field(
                     }
                     let next_len = streamed_bytes.checked_add(chunk.len() as u64);
                     let Some(total) = next_len.filter(|&n| n <= max_bytes) else {
-                        let err = AppError::PayloadTooLarge(format!(
+                        let err = ServiceError::PayloadTooLarge(format!(
                             "File exceeds maximum allowed size of {}.",
                             format_bytes(max_bytes)
                         ));
@@ -174,7 +174,7 @@ async fn stage_multipart_file_field(
                 Err(mp_err) => {
                     let err = map_multipart_error(mp_err, max_bytes);
                     let kind = match &err {
-                        AppError::PayloadTooLarge(_) => std::io::ErrorKind::InvalidData,
+                        ServiceError::PayloadTooLarge(_) => std::io::ErrorKind::InvalidData,
                         _ => std::io::ErrorKind::BrokenPipe,
                     };
                     if tx
@@ -239,11 +239,11 @@ async fn read_unique_text_field(
     slot: &mut Option<String>,
     field: Field<'_>,
     field_name: &str,
-    normalize: fn(&str) -> Result<String, AppError>,
+    normalize: fn(&str) -> Result<String, ServiceError>,
     max_body_bytes: u64,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     if slot.is_some() {
-        return Err(AppError::BadRequest(format!(
+        return Err(ServiceError::BadRequest(format!(
             "Duplicate {field_name} field in upload."
         )));
     }
@@ -259,7 +259,7 @@ fn resolve_multipart_file_type(
     filename: &str,
     declared_mime: Option<&str>,
     prefix: &[u8],
-) -> Result<(String, String), AppError> {
+) -> Result<(String, String), ServiceError> {
     match policy {
         UploadMimePolicy::SniffedAllowlist => {
             let filename = if filename.is_empty() {
@@ -269,7 +269,7 @@ fn resolve_multipart_file_type(
             };
             let filename = extract_and_validate_filename(filename)?;
             let Some(sniffed) = sniff_mime(prefix) else {
-                return Err(AppError::UnsupportedMediaType(
+                return Err(ServiceError::UnsupportedMediaType(
                     "Unsupported file type. Allowed formats: PDF, JPEG, PNG, GIF, WebP, HEIC."
                         .to_string(),
                 ));
@@ -296,14 +296,14 @@ fn resolve_multipart_file_type(
 pub async fn parse_and_stage_multipart_upload(
     opts: MultipartUploadOpts<'_>,
     mut multipart: Multipart,
-) -> Result<ParsedUpload, AppError> {
+) -> Result<ParsedUpload, ServiceError> {
     let max_bytes = opts.budget.file_limit(opts.max_bytes);
     let mut field_count: usize = 0;
     let mut description: Option<String> = None;
     let mut reason: Option<String> = None;
     let mut file: Option<ParsedUpload> = None;
 
-    let loop_res: Result<(), AppError> = async {
+    let loop_res: Result<(), ServiceError> = async {
         loop {
             let next_field = match multipart.next_field().await {
                 Ok(Some(f)) => f,
@@ -315,14 +315,14 @@ pub async fn parse_and_stage_multipart_upload(
             if let Some(max_fields) = opts.max_fields
                 && field_count > max_fields
             {
-                return Err(AppError::BadRequest(format!(
+                return Err(ServiceError::BadRequest(format!(
                     "Too many multipart fields in upload (maximum {max_fields})."
                 )));
             }
 
             let field_name = next_field.name().unwrap_or("").to_string();
             if field_name.is_empty() && opts.reject_unnamed_fields {
-                return Err(AppError::BadRequest(
+                return Err(ServiceError::BadRequest(
                     "Malformed multipart field: missing field name.".to_string(),
                 ));
             }
@@ -354,7 +354,7 @@ pub async fn parse_and_stage_multipart_upload(
                 }
                 "file" => {
                     if file.is_some() {
-                        return Err(AppError::BadRequest(
+                        return Err(ServiceError::BadRequest(
                             opts.duplicate_file_message.to_string(),
                         ));
                     }
@@ -367,7 +367,9 @@ pub async fn parse_and_stage_multipart_upload(
                         read_multipart_file_prefix(&mut field, 12, max_bytes).await?;
 
                     if prefix.is_empty() {
-                        return Err(AppError::BadRequest("Uploaded file is empty.".to_string()));
+                        return Err(ServiceError::BadRequest(
+                            "Uploaded file is empty.".to_string(),
+                        ));
                     }
 
                     let (filename, mime_type) = resolve_multipart_file_type(
@@ -390,7 +392,7 @@ pub async fn parse_and_stage_multipart_upload(
                     });
                 }
                 _ => {
-                    return Err(AppError::BadRequest(
+                    return Err(ServiceError::BadRequest(
                         "Unexpected form field in upload.".to_string(),
                     ));
                 }
@@ -422,7 +424,7 @@ pub async fn parse_and_stage_multipart_upload(
     }
 
     let Some(file) = file else {
-        return Err(AppError::BadRequest(
+        return Err(ServiceError::BadRequest(
             "No file was included in the upload.".to_string(),
         ));
     };

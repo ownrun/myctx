@@ -1,6 +1,6 @@
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_caller::{AppError, ErrorCode};
+use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{
     EmailImportStatus, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, ImportEmailStatus,
     RecordUuid, SourceKind, SourceName, SourceStatusFilter, SourceUuid, SyncMode,
@@ -371,10 +371,10 @@ pub struct ManageSourceTriageOutput {
 }
 
 /// Parse a strict `YYYY-MM-DD` date filter for IMAP `SINCE` / `BEFORE`.
-pub fn parse_imap_date_filter(raw: &str, field_name: &str) -> Result<Date, AppError> {
+pub fn parse_imap_date_filter(raw: &str, field_name: &str) -> Result<Date, ServiceError> {
     let trimmed = raw.trim();
     Date::strptime("%Y-%m-%d", trimmed).map_err(|_not_a_date| {
-        AppError::tool(
+        ServiceError::tool(
             ErrorCode::InvalidInput,
             format!("Invalid `{field_name}`: expected ISO date `YYYY-MM-DD`."),
         )
@@ -384,7 +384,7 @@ pub fn parse_imap_date_filter(raw: &str, field_name: &str) -> Result<Date, AppEr
 pub fn parse_opt_imap_date_filter(
     raw: Option<&str>,
     field_name: &str,
-) -> Result<Option<Date>, AppError> {
+) -> Result<Option<Date>, ServiceError> {
     match raw {
         None => Ok(None),
         Some(s) if s.trim().is_empty() => Ok(None),
@@ -397,7 +397,7 @@ pub fn validate_imap_search_term(
     raw: Option<&str>,
     field_name: &str,
     max_chars: usize,
-) -> Result<Option<String>, AppError> {
+) -> Result<Option<String>, ServiceError> {
     let Some(s) = raw else {
         return Ok(None);
     };
@@ -406,7 +406,7 @@ pub fn validate_imap_search_term(
         return Ok(None);
     }
     if trimmed.chars().any(char::is_control) {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             format!(
                 "Invalid `{field_name}`: control characters (including CR/LF) are not allowed."
@@ -414,7 +414,7 @@ pub fn validate_imap_search_term(
         ));
     }
     if trimmed.chars().count() > max_chars {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             format!("`{field_name}` exceeds maximum length of {max_chars} characters."),
         ));

@@ -6,7 +6,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use myctx_caller::AppError;
+use myctx_caller::ServiceError;
 use myctx_files::download::find_contents;
 use myctx_files::security::{is_inline_preview_allowed, sniff_mime};
 use myctx_oauth::{ConsoleSessionError, WebSessionUser};
@@ -192,7 +192,7 @@ pub(super) async fn open_file(
     let found = load_file(&state.pools, &session.caller(), file_id, None).await;
     match found {
         Ok(Some(_)) => redirect_found(&format!("/api/content/files/{file_id}?inline=1")),
-        Ok(None) | Err(AppError::Tool { .. }) => unavailable(),
+        Ok(None) | Err(ServiceError::Tool { .. }) => unavailable(),
         Err(err) => ApiErr::from(err).into_response(),
     }
 }
@@ -245,7 +245,7 @@ async fn open_contents(
     match found {
         Ok(Some(found)) => Ok(found),
         // Uniform 404 across nonexistent files, tokens without file access, and other users' spaces.
-        Ok(None) | Err(AppError::Tool { .. }) => Err(ApiErr::from(api_error(
+        Ok(None) | Err(ServiceError::Tool { .. }) => Err(ApiErr::from(api_error(
             StatusCode::NOT_FOUND,
             "File not found.",
         ))),

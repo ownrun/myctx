@@ -1,4 +1,4 @@
-use myctx_caller::{AppError, AuthUser};
+use myctx_caller::{AuthUser, ServiceError};
 use myctx_files::{
     DirectUploadRequest, MintUploadRequest, PlaceRequest, UploadPlace, store_direct_upload,
 };
@@ -26,7 +26,7 @@ struct Place<'a> {
     has_description: bool,
 }
 
-fn upload_place(auth: &AuthUser, place: Place<'_>) -> Result<PlaceRequest, AppError> {
+fn upload_place(auth: &AuthUser, place: Place<'_>) -> Result<PlaceRequest, ServiceError> {
     require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
     let replaces = place.replace_file_id.is_some();
     reject_if(
@@ -64,7 +64,7 @@ pub async fn create_upload_link(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: CreateUploadLinkInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let request = upload_place(
         auth,
         Place {
@@ -127,7 +127,7 @@ pub async fn upload_file(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: UploadFileInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let place = upload_place(
         auth,
         Place {

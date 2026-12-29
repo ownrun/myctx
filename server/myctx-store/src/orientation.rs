@@ -1,7 +1,7 @@
 //! What an assistant needs to know first: who the person is, and what there is.
 use std::collections::HashMap;
 
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_types::{CircleName, RecordLevel};
 
@@ -40,7 +40,7 @@ pub async fn orientation(
     tag_limit: u32,
     recent_limit: u32,
     expiring_days: i32,
-) -> Result<Orientation, AppError> {
+) -> Result<Orientation, ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
     let who = load_whoami(tx).await?;
     let (document_level, file_level) = load_my_levels(tx).await?;

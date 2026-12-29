@@ -1,7 +1,7 @@
 //! Share or change several records at once, all or none.
 use std::collections::HashMap;
 
-use myctx_caller::{AppError, Caller, ErrorCode};
+use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
@@ -21,7 +21,7 @@ pub(crate) async fn check_assistant(
     tx: &mut UserTx,
     id: RecordUuid,
     sharing: bool,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let row = sqlx::query(
         "SELECT kind,
                 CASE WHEN $2 THEN context.may_share(id) ELSE context.may_change(id) END AS allowed,
@@ -44,16 +44,16 @@ pub(crate) async fn check_assistant(
             RecordKind::File => AuthScope::VaultWrite,
         };
         let needed = [write, AuthScope::SharingWrite];
-        return Err(AppError::insufficient_scope(if sharing {
+        return Err(ServiceError::insufficient_scope(if sharing {
             &needed
         } else {
             &needed[..1]
         }));
     }
     if row.get("only_sensitive") {
-        return Err(AppError::person_required());
+        return Err(ServiceError::person_required());
     }
-    Err(AppError::tool(
+    Err(ServiceError::tool(
         ErrorCode::WriteAccessDenied,
         "The person does not let you change this kind of record. They can allow it in the console.",
     ))
@@ -66,7 +66,7 @@ pub(crate) async fn with_attached<R: From<i32>>(
     document: RecordUuid,
     revision: R,
     files: &[(RecordUuid, i32)],
-) -> Result<Vec<(RecordUuid, R)>, AppError> {
+) -> Result<Vec<(RecordUuid, R)>, ServiceError> {
     if files.is_empty() {
         return Ok(vec![(document, revision)]);
     }
@@ -86,7 +86,7 @@ pub(crate) async fn with_attached<R: From<i32>>(
     .map(|row| row.entity_uuid("id"))
     .collect::<Result<Vec<RecordUuid>, _>>()?;
     if ids.iter().any(|id| !found.contains(id)) {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "Only attached files that you own can change together with the document.",
         ));
@@ -121,7 +121,7 @@ pub(crate) async fn files_to_share(
     document: RecordUuid,
     member: Option<&Username>,
     circle: Option<&CircleName>,
-) -> Result<Vec<FileToShare>, AppError> {
+) -> Result<Vec<FileToShare>, ServiceError> {
     sqlx::query(
         "SELECT r.id, r.title, r.sensitive, r.revision, f.shared, f.can_stop, f.can_share,
            context.my_record_access(r.id) = 3 AS owned
@@ -170,14 +170,14 @@ pub async fn own_attached(
     pools: &DbPools,
     caller: &Caller,
     document: RecordUuid,
-) -> Result<Vec<AttachedRecord>, AppError> {
+) -> Result<Vec<AttachedRecord>, ServiceError> {
     own_attached_in_tx(&mut pools.begin_read_tx(caller).await?, document).await
 }
 
 pub(crate) async fn own_attached_in_tx(
     tx: &mut UserTx,
     document: RecordUuid,
-) -> Result<Vec<AttachedRecord>, AppError> {
+) -> Result<Vec<AttachedRecord>, ServiceError> {
     sqlx::query(
         "SELECT r.id, r.title, r.sensitive, r.revision, r.archived_at IS NOT NULL AS archived,
                 ARRAY(SELECT d.title::text FROM context.record_links o JOIN context.records d ON d.id = o.from_id
@@ -223,7 +223,7 @@ pub async fn list_files_to_share(
     document: RecordUuid,
     member: Option<&Username>,
     circle: Option<&CircleName>,
-) -> Result<Vec<FileToShare>, AppError> {
+) -> Result<Vec<FileToShare>, ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
     check_access_once(tx).await?;
     let mut files = files_to_share(tx, document, member, circle).await?;
@@ -238,7 +238,7 @@ pub(crate) async fn files_by_share(
     member: Option<&Username>,
     circle: Option<&CircleName>,
     shared: bool,
-) -> Result<Vec<FileToShare>, AppError> {
+) -> Result<Vec<FileToShare>, ServiceError> {
     let mut files = files_to_share(tx, document, member, circle).await?;
     files.retain(|found| found.shared == shared);
     Ok(files)
@@ -251,7 +251,7 @@ pub async fn shared_with_person(
     person: Option<&Username>,
     limit: i64,
     offset: i64,
-) -> Result<Vec<DocumentListRow>, AppError> {
+) -> Result<Vec<DocumentListRow>, ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
     let Some(person) = person else {
         return shared_with_in_tx(tx, None, limit, offset).await;
@@ -265,7 +265,7 @@ pub async fn shared_with_person(
     .await
     .map_err(from_sqlx)?;
     if !exists {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::NotFound,
             format!("There is no user `{person}`."),
         ));
@@ -282,7 +282,7 @@ pub async fn shared_with(
     with: Option<&SpaceName>,
     limit: i64,
     offset: i64,
-) -> Result<(Vec<DocumentListRow>, HashMap<RecordUuid, i64>), AppError> {
+) -> Result<(Vec<DocumentListRow>, HashMap<RecordUuid, i64>), ServiceError> {
     let mut tx = pools.begin_read_tx(caller).await?;
     let rows = shared_with_in_tx(&mut tx, with, limit, offset).await?;
     let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
@@ -296,7 +296,7 @@ pub async fn shared_with_in_tx(
     with: Option<&SpaceName>,
     limit: i64,
     offset: i64,
-) -> Result<Vec<DocumentListRow>, AppError> {
+) -> Result<Vec<DocumentListRow>, ServiceError> {
     check_access_once(tx).await?;
     sqlx::query(
         "SELECT i.id, i.kind, i.space, i.prefix, i.title, NULL::text AS snippet, i.tags,
@@ -343,7 +343,7 @@ pub async fn share_records(
     ids: Vec<RecordUuid>,
     with: ShareWith,
     confirm_share_sensitive: bool,
-) -> Result<Vec<RecordUuid>, AppError> {
+) -> Result<Vec<RecordUuid>, ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move { share(tx, ids, &with, confirm_share_sensitive).await })
@@ -356,7 +356,7 @@ pub(crate) async fn share(
     ids: Vec<RecordUuid>,
     with: &ShareWith,
     confirm_share_sensitive: bool,
-) -> Result<Vec<RecordUuid>, AppError> {
+) -> Result<Vec<RecordUuid>, ServiceError> {
     let mut skipped = Vec::new();
     for document_id in in_lock_order(ids) {
         match with {
@@ -400,7 +400,7 @@ pub async fn unshare_records(
     caller: &Caller,
     ids: Vec<RecordUuid>,
     with: UnshareWith,
-) -> Result<Vec<RecordUuid>, AppError> {
+) -> Result<Vec<RecordUuid>, ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move { unshare(tx, ids, &with).await })
@@ -412,7 +412,7 @@ pub(crate) async fn unshare(
     tx: &mut UserTx,
     ids: Vec<RecordUuid>,
     with: &UnshareWith,
-) -> Result<Vec<RecordUuid>, AppError> {
+) -> Result<Vec<RecordUuid>, ServiceError> {
     let mut skipped = Vec::new();
     for id in in_lock_order(ids) {
         // One that they cannot find is an error, not "not shared".

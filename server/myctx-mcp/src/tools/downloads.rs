@@ -1,7 +1,7 @@
 //! The download link, the text and the inline image of `get_file`.
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use myctx_caller::{AppError, AuthUser, Caller};
+use myctx_caller::{AuthUser, Caller, ServiceError};
 use myctx_files::download::find_contents;
 use myctx_files::text::{NoText, read_text};
 use myctx_store::files::FileContents;
@@ -18,7 +18,7 @@ pub(super) async fn text_page(
     caller: &Caller,
     file: &FileContents,
     offset: u32,
-) -> Result<FileTextOutput, AppError> {
+) -> Result<FileTextOutput, ServiceError> {
     let text = match read_text(&deps.pools, &deps.blobs, caller, file).await? {
         Ok(text) => text,
         Err(text_skipped_reason) => {
@@ -51,7 +51,7 @@ pub(super) async fn download(
     id: RecordUuid,
     file: &FileContents,
     inline_image: bool,
-) -> Result<(DownloadInfo, Option<ContentBlock>), AppError> {
+) -> Result<(DownloadInfo, Option<ContentBlock>), ServiceError> {
     let base = deps.config.server.public_base_url_trimmed();
     let (token, download_expires_at) = match file.storage() {
         FileStorageKind::Blob => {

@@ -67,7 +67,7 @@ impl ErrorCode {
 
 /// Unified application error shared across `db`, `oauth`, `mcp`, `sources`, `store`, and `files`.
 #[derive(Debug, thiserror::Error)]
-pub enum AppError {
+pub enum ServiceError {
     #[error("{message}")]
     Tool {
         code: ErrorCode,
@@ -124,7 +124,7 @@ pub enum AppError {
     Internal(#[from] anyhow::Error),
 }
 
-impl AppError {
+impl ServiceError {
     pub fn tool(code: ErrorCode, message: impl Into<String>) -> Self {
         Self::Tool {
             code,
@@ -241,7 +241,7 @@ impl AppError {
     }
 }
 
-impl From<BlobError> for AppError {
+impl From<BlobError> for ServiceError {
     fn from(err: BlobError) -> Self {
         match err {
             BlobError::BadRequest(msg) => Self::BadRequest(msg),
@@ -257,7 +257,7 @@ impl From<BlobError> for AppError {
 macro_rules! impl_from_validation_error {
     ($($err:ty),* $(,)?) => {
         $(
-            impl From<$err> for AppError {
+            impl From<$err> for ServiceError {
                 fn from(err: $err) -> Self {
                     Self::Validation(ValidationError::from(err))
                 }
@@ -322,14 +322,14 @@ impl_from_validation_error!(
 mod tests {
     use myctx_types::UsernameError;
 
-    use super::{AppError, ErrorCode};
+    use super::{ErrorCode, ServiceError};
 
     #[test]
     fn app_error_neutral_accessors_cover_all_variants_and_hide_internal_causes() {
         let details = serde_json::json!({ "field": "title" });
-        let cases: Vec<(AppError, ErrorCode, &str, Option<serde_json::Value>)> = vec![
+        let cases: Vec<(ServiceError, ErrorCode, &str, Option<serde_json::Value>)> = vec![
             (
-                AppError::tool_with_details(
+                ServiceError::tool_with_details(
                     ErrorCode::VersionConflict,
                     "stale revision",
                     details.clone(),
@@ -339,122 +339,122 @@ mod tests {
                 Some(details),
             ),
             (
-                AppError::from(UsernameError::InvalidCharacters),
+                ServiceError::from(UsernameError::InvalidCharacters),
                 ErrorCode::InvalidInput,
                 "username",
                 None,
             ),
             (
-                AppError::BadRequest("bad input".into()),
+                ServiceError::BadRequest("bad input".into()),
                 ErrorCode::InvalidInput,
                 "bad input",
                 None,
             ),
             (
-                AppError::Unauthorized("missing token".into()),
+                ServiceError::Unauthorized("missing token".into()),
                 ErrorCode::SpaceAccessDenied,
                 "missing token",
                 None,
             ),
             (
-                AppError::Forbidden("denied".into()),
+                ServiceError::Forbidden("denied".into()),
                 ErrorCode::SpaceAccessDenied,
                 "denied",
                 None,
             ),
             (
-                AppError::NotFound("gone record".into()),
+                ServiceError::NotFound("gone record".into()),
                 ErrorCode::NotFound,
                 "gone record",
                 None,
             ),
             (
-                AppError::Gone("expired".into()),
+                ServiceError::Gone("expired".into()),
                 ErrorCode::NotFound,
                 "expired",
                 None,
             ),
             (
-                AppError::Conflict("duplicate".into()),
+                ServiceError::Conflict("duplicate".into()),
                 ErrorCode::ExternalKeyConflict,
                 "duplicate",
                 None,
             ),
             (
-                AppError::PayloadTooLarge("too big".into()),
+                ServiceError::PayloadTooLarge("too big".into()),
                 ErrorCode::InvalidInput,
                 "too big",
                 None,
             ),
             (
-                AppError::UnsupportedMediaType("wrong mime".into()),
+                ServiceError::UnsupportedMediaType("wrong mime".into()),
                 ErrorCode::InvalidInput,
                 "wrong mime",
                 None,
             ),
             (
-                AppError::UnprocessableEntity("checksum mismatch".into()),
+                ServiceError::UnprocessableEntity("checksum mismatch".into()),
                 ErrorCode::InvalidInput,
                 "checksum mismatch",
                 None,
             ),
             (
-                AppError::TooManyRequests("slow down".into()),
+                ServiceError::TooManyRequests("slow down".into()),
                 ErrorCode::LockTimeout,
                 "slow down",
                 None,
             ),
             (
-                AppError::ServiceUnavailable("busy".into()),
+                ServiceError::ServiceUnavailable("busy".into()),
                 ErrorCode::QueryTimeout,
                 "busy",
                 None,
             ),
             (
-                AppError::BadGateway("upstream timeout".into()),
+                ServiceError::BadGateway("upstream timeout".into()),
                 ErrorCode::QueryTimeout,
                 "upstream timeout",
                 None,
             ),
             (
-                AppError::Database("secret pg detail".into()),
+                ServiceError::Database("secret pg detail".into()),
                 ErrorCode::InternalError,
                 "An internal server error occurred.",
                 None,
             ),
             (
-                AppError::Io(std::io::Error::other("secret disk path")),
+                ServiceError::Io(std::io::Error::other("secret disk path")),
                 ErrorCode::InternalError,
                 "An internal server error occurred.",
                 None,
             ),
             (
-                AppError::Internal(anyhow::anyhow!("secret internal trace")),
+                ServiceError::Internal(anyhow::anyhow!("secret internal trace")),
                 ErrorCode::InternalError,
                 "An internal server error occurred.",
                 None,
             ),
         ];
 
-        // Exhaustiveness guard: adding a new `AppError` variant fails compilation here.
-        let verify_variant = |err: &AppError| match err {
-            AppError::Tool { .. }
-            | AppError::Validation(_)
-            | AppError::BadRequest(_)
-            | AppError::Unauthorized(_)
-            | AppError::Forbidden(_)
-            | AppError::NotFound(_)
-            | AppError::Gone(_)
-            | AppError::Conflict(_)
-            | AppError::PayloadTooLarge(_)
-            | AppError::UnsupportedMediaType(_)
-            | AppError::UnprocessableEntity(_)
-            | AppError::TooManyRequests(_)
-            | AppError::ServiceUnavailable(_)
-            | AppError::BadGateway(_)
-            | AppError::Database(_)
-            | AppError::Io(_)
-            | AppError::Internal(_) => {}
+        // Exhaustiveness guard: adding a new `ServiceError` variant fails compilation here.
+        let verify_variant = |err: &ServiceError| match err {
+            ServiceError::Tool { .. }
+            | ServiceError::Validation(_)
+            | ServiceError::BadRequest(_)
+            | ServiceError::Unauthorized(_)
+            | ServiceError::Forbidden(_)
+            | ServiceError::NotFound(_)
+            | ServiceError::Gone(_)
+            | ServiceError::Conflict(_)
+            | ServiceError::PayloadTooLarge(_)
+            | ServiceError::UnsupportedMediaType(_)
+            | ServiceError::UnprocessableEntity(_)
+            | ServiceError::TooManyRequests(_)
+            | ServiceError::ServiceUnavailable(_)
+            | ServiceError::BadGateway(_)
+            | ServiceError::Database(_)
+            | ServiceError::Io(_)
+            | ServiceError::Internal(_) => {}
         };
 
         assert_eq!(cases.len(), 17);
@@ -464,7 +464,7 @@ mod tests {
                 verify_variant(&err);
                 assert_eq!(err.code(), expected_code);
                 let msg = err.public_message();
-                if matches!(err, AppError::Validation(_)) {
+                if matches!(err, ServiceError::Validation(_)) {
                     assert!(msg.contains(expected_msg), "got {msg:?}");
                 } else {
                     assert_eq!(msg.as_ref(), expected_msg);

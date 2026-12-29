@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use jiff::Timestamp;
-use myctx_caller::{AppError, AuthUser, ErrorCode};
+use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_core::db::add_blob;
 use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
@@ -33,7 +33,7 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         source_id: SourceUuid,
-    ) -> Result<(SourceRecord, PaperlessSourceConfig, PaperlessCredentials), AppError> {
+    ) -> Result<(SourceRecord, PaperlessSourceConfig, PaperlessCredentials), ServiceError> {
         let source = self
             .load_user_source_of_kind(
                 auth,
@@ -47,7 +47,7 @@ impl SourceSyncEngine {
             )
             .await?;
         let Some(pl_cfg) = source.paperless_config().cloned() else {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
                 "Source is not a Paperless-ngx connector.",
             ));
@@ -63,7 +63,7 @@ impl SourceSyncEngine {
         source_id: SourceUuid,
         doc_id: PaperlessDocId,
         max_body_chars: usize,
-    ) -> Result<PaperlessPreviewOutcome, AppError> {
+    ) -> Result<PaperlessPreviewOutcome, ServiceError> {
         let (source, pl_cfg, creds) = self.load_enabled_paperless_source(auth, source_id).await?;
         let doc = self
             .paperless
@@ -77,7 +77,7 @@ impl SourceSyncEngine {
 
         let external_key =
             ExternalKey::try_new(format_paperless_external_key(source.id, doc.doc_id))
-                .map_err(|err| AppError::Internal(err.into()))?;
+                .map_err(|err| ServiceError::Internal(err.into()))?;
         let external_uri = format_paperless_external_uri(doc.doc_id);
         let keys = [external_key.as_str().to_owned()];
         // The text comes from the file.
@@ -122,7 +122,7 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         req: ImportPaperlessRequest,
         audit: SyncAuditContext<'_>,
-    ) -> Result<ImportPaperlessOutcome, AppError> {
+    ) -> Result<ImportPaperlessOutcome, ServiceError> {
         let ImportOptions {
             space,
             prefix,
@@ -316,7 +316,7 @@ struct OnDemandPaperlessInsert {
 async fn insert_on_demand_paperless_in_tx(
     tx: &mut UserTx,
     payload: OnDemandPaperlessInsert,
-) -> Result<ImportPaperlessOutcome, AppError> {
+) -> Result<ImportPaperlessOutcome, ServiceError> {
     // Before the document, as in an upload. See `add_attachment_blobs`.
     if let Some(pdf) = payload.pdf.as_ref().filter(|_| payload.can_add_files) {
         add_blob(tx, pdf).await?;
@@ -408,7 +408,8 @@ async fn insert_on_demand_paperless_in_tx(
             .await
             .map_err(from_sqlx)?;
         }
-        file_ids.push(RecordUuid::try_from(file).map_err(|err| AppError::Internal(err.into()))?);
+        file_ids
+            .push(RecordUuid::try_from(file).map_err(|err| ServiceError::Internal(err.into()))?);
         pdf_saved = payload.pdf.is_some();
     }
 

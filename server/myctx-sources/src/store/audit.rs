@@ -1,4 +1,4 @@
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
@@ -121,7 +121,7 @@ async fn insert_audit_row(
     tx: &mut UserTx,
     event: &AuditEvent<'_>,
     details: serde_json::Value,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     sqlx::query(
         "INSERT INTO ingest.audit_log (
            owner_user_id, owner_role, source_id, action, actor, auth_key_id, session_jti,
@@ -149,7 +149,7 @@ async fn insert_audit_row(
 pub async fn insert_audit_event_in_tx(
     tx: &mut UserTx,
     event: &AuditEvent<'_>,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let details = normalized_audit_details(&event.details);
     log_audit_event(event, &details);
     insert_audit_row(tx, event, details).await

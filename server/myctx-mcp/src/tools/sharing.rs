@@ -1,4 +1,4 @@
-use myctx_caller::{AppError, AuthUser, Caller, ErrorCode};
+use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_store::MemberOrder;
 use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
@@ -82,7 +82,7 @@ pub async fn manage_circle(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageCircleInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let (action, reason) = (circle_to_ask(&input), input.reason.clone());
     let result = change_circle(deps, auth, input).await;
     or_ask(deps, auth, &reason, None, action, result).await
@@ -92,7 +92,7 @@ async fn change_circle(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageCircleInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let action = input.action;
     match action {
         ManageCircleAction::Create => {
@@ -292,7 +292,7 @@ async fn share_many(
     action: &'static str,
     ids: Vec<RecordUuid>,
     with: ShareWith,
-) -> Result<ShareManyOutput, AppError> {
+) -> Result<ShareManyOutput, ServiceError> {
     let already =
         share_records(&deps.pools, caller, ids.clone(), with, SENSITIVE_IS_REFUSED).await?;
     Ok(ShareManyOutput {
@@ -310,7 +310,7 @@ async fn unshare_many(
     action: &'static str,
     ids: Vec<RecordUuid>,
     with: UnshareWith,
-) -> Result<ShareManyOutput, AppError> {
+) -> Result<ShareManyOutput, ServiceError> {
     let not_shared = unshare_records(&deps.pools, caller, ids.clone(), with).await?;
     Ok(ShareManyOutput {
         action,
@@ -365,7 +365,7 @@ pub async fn manage_record_access(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageRecordAccessInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let (action, reason) = (access_to_ask(&input), input.reason.clone());
     let result = change_access(deps, auth, input).await;
     or_ask(deps, auth, &reason, None, action, result).await
@@ -375,7 +375,7 @@ async fn change_access(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageRecordAccessInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::SharingWrite])?;
     let reason = AuditReason::try_new(&input.reason)?.into_inner();
     let action = input.action;
@@ -591,12 +591,12 @@ pub async fn manage_record_links(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageRecordLinksInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     let from_id = parse_uuid(&input.from_id, "from_id")?;
     let to_id = parse_uuid(&input.to_id, "to_id")?;
     if from_id == to_id {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "`from_id` and `to_id` must be different.",
         ));
@@ -611,7 +611,7 @@ pub async fn manage_record_links(
         }
         ManageRecordLinksAction::Unlink => {
             if input.note.is_some() {
-                return Err(AppError::tool(
+                return Err(ServiceError::tool(
                     ErrorCode::InvalidInput,
                     "`note` is not valid for `action: \"unlink\"`.",
                 ));

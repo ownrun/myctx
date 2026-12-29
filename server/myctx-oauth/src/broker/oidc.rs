@@ -11,7 +11,7 @@ use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
 };
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
-use myctx_caller::{AppError, AuthUser, Caller, ErrorCode};
+use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_config::{
     ClientAuthMethod, Config, ExternalAsConfig, OidcProviderConfig, ProviderRegistrationMode,
     sanitize_actor,
@@ -473,7 +473,7 @@ pub async fn verify_access_token_detailed(
             };
             let provisioned = match state.repo.provision_oidc_user(&params).await {
                 Ok(p) => p,
-                Err(AppError::Tool {
+                Err(ServiceError::Tool {
                     code: ErrorCode::UserDisabled,
                     ..
                 }) => {
@@ -482,7 +482,7 @@ pub async fn verify_access_token_detailed(
                         detail: anyhow::anyhow!("external AS subject user is disabled"),
                     });
                 }
-                Err(AppError::Tool {
+                Err(ServiceError::Tool {
                     code: ErrorCode::VerifiedEmailExists,
                     message,
                     ..

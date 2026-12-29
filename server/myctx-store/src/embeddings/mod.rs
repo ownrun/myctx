@@ -6,7 +6,7 @@ mod vector;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use myctx_caller::{AppError, Caller};
+use myctx_caller::{Caller, ServiceError};
 use myctx_config::Config;
 use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
@@ -86,7 +86,7 @@ async fn set_search_scope(
     tx: &mut UserTx,
     selection: Selection<'_>,
     q: &SearchDocumentsQuery,
-) -> Result<Option<(String, EmbeddingModelKey, bool)>, AppError> {
+) -> Result<Option<(String, EmbeddingModelKey, bool)>, ServiceError> {
     let (key, trusted, resolve) = match selection {
         Selection::Active { default, trusted } => (default, trusted, true),
         Selection::Pinned { key, trusted } => (Some(key), trusted, false),
@@ -106,7 +106,7 @@ async fn set_search_scope(
     scope
         .map(|(name, key, trusted)| Ok((name, EmbeddingModelKey::try_new(key)?, trusted)))
         .transpose()
-        .map_err(AppError::Internal)
+        .map_err(ServiceError::Internal)
 }
 
 async fn try_search(
