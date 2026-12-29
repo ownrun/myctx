@@ -72,7 +72,7 @@
    "card": null,
    "identity": null,
    "secureNote": null,
-   "reprompt": 1,
+   "reprompt": 0,
    "viewPassword": true,
    "revisionDate": "2026-12-20T10:00:00.1234567Z",
    "deletedDate": null

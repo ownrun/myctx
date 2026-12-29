@@ -11,10 +11,11 @@ use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::OkResponse;
 use myctx_console_api::access::{
     AgentApprovalsResponse, AgentLimitsRequest, AgentRecordsView, AgentView, AllowedRecord,
-    AnswerQuestionRequest, AnswerQuestionResponse, ChangeView, ChangedRecordView,
-    DeniedRequestView, DocumentMemberView, EndedApprovalsResponse, InactiveAgentView,
-    NewAgentDefaults, OpenQuestionView, QuestionView,
+    AnswerQuestionRequest, AnswerQuestionResponse, AskedPasswordView, ChangeView,
+    ChangedRecordView, DeniedRequestView, DocumentMemberView, EndedApprovalsResponse,
+    InactiveAgentView, NewAgentDefaults, OpenQuestionView, QuestionView,
 };
+use myctx_console_api::plugins::PasswordRequestView;
 use myctx_types::{
     AclRole, ApprovalTime, QuestionUuid, RecordKind, RecordLevel, RecordUuid, Sha256Hex,
     USE_PASSWORDS_ALLOWS, USE_PLUGINS_ALLOWS, Username,
@@ -377,6 +378,152 @@ async fn a_change_is_allowed_with_what_the_person_saw() -> Result<()> {
     assert_eq!(button(&page, "Allow").count().await?, 0);
     button(&page, "Deny").click().await?;
     page.get_by_text("Denied").wait_for().await?;
+    assert_eq!(answers.lock().await.len(), 1);
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_secret_of_a_password_manager_needs_the_phone_too() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut question = question_view(
+        QuestionUuid::now_v7(),
+        [(); 3].map(|()| RecordUuid::now_v7()),
+    )?;
+    question.records.clear();
+    question.change = Some(ChangeView {
+        title: "Show an assistant a secret of your password manager".to_string(),
+        reason: None,
+        records: Vec::new(),
+        effects: vec!["The assistant gets this secret once.".to_string()],
+        lasting: Vec::new(),
+        seen: Some(Sha256Hex::try_new("a".repeat(64))?),
+    });
+    question.password = Some(AskedPasswordView {
+        plugin: "Passwords".to_string(),
+        item: "Example shop".to_string(),
+        username: Some("alice@example.com".to_string()),
+        key: "totp".to_string(),
+        label: None,
+    });
+    // The second request to the phone fails, and after the fourth one the assistant has the secret.
+    let asked = Arc::new(Mutex::new(0));
+    let phone = async |question: &QuestionView| {
+        let asked = Arc::clone(&asked);
+        page.route(
+            format!("**/api/questions/{}/phone", question.id),
+            move |req| {
+                let asked = Arc::clone(&asked);
+                async move {
+                    if !req.has_csrf("fixture") {
+                        return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                    }
+                    let mut asked = asked.lock().await;
+                    *asked += 1;
+                    if *asked == 2 {
+                        return RouteAction::json_status(
+                            502,
+                            api_error("The server did not answer."),
+                        );
+                    }
+                    if *asked == 5 {
+                        return RouteAction::json_status(404, api_error("Request not found."));
+                    }
+                    RouteAction::json(PasswordRequestView {
+                        words: "alpha-bravo-charlie-delta-echo".to_string(),
+                        ends_at: future_expiry(900),
+                    })
+                }
+            },
+        )
+        .await
+    };
+    serve_question(&page, &question, false, None).await?;
+    phone(&question).await?;
+    page.clock().install(None).await?;
+    page.goto(&env.url(&format!("/?question={}", question.id)))
+        .await?;
+    let details = page.locator(".question-password");
+    details.wait_for().await?;
+    let text = details.inner_text().await?;
+    [
+        "one-time code",
+        "Example shop",
+        "alice@example.com",
+        "Passwords",
+    ]
+    .into_iter()
+    .for_each(|part| assert!(text.contains(part), "{part}: {text}"));
+    page.screenshots("password-question").await?;
+    assert_eq!(*asked.lock().await, 0);
+
+    // The click asks the phone at once.
+    button(&page, "Allow").click().await?;
+    let words = page.get_by_text("alpha-bravo-charlie-delta-echo");
+    words.wait_for().await?;
+    let text = page.locator(".question").inner_text().await?;
+    assert!(text.contains("Research Bot"), "{text}");
+    page.screenshots("password-phone").await?;
+    let again = button(&page, "Ask the phone again");
+    again.click().await?;
+    page.get_by_text("The server did not answer.")
+        .wait_for()
+        .await?;
+    assert_eq!(words.count().await?, 0);
+    again.click().await?;
+    words.wait_for().await?;
+    assert_eq!(*asked.lock().await, 3);
+    let focused = page.eval_json("document.activeElement.textContent").await?;
+    assert_eq!(focused, "Ask the phone again");
+    // The words go away with the request to the phone.
+    page.clock().run_for(15 * 60 * 1000).await?;
+    page.get_by_text("The request on your phone is over.")
+        .wait_for()
+        .await?;
+    assert_eq!(words.count().await?, 0);
+
+    // Whoever opens the page again later asks the phone only with the button.
+    question.id = QuestionUuid::now_v7();
+    question.allowed = true;
+    let answers = serve_question(&page, &question, false, None).await?;
+    phone(&question).await?;
+    page.goto(&env.url(&format!("/?question={}", question.id)))
+        .await?;
+    let ask = button(&page, "Ask the phone");
+    ask.wait_for().await?;
+    assert_eq!(button(&page, "Allow").count().await?, 0);
+    let text = page.locator(".question").inner_text().await?;
+    assert!(text.contains("Research Bot"), "{text}");
+    assert_eq!(*asked.lock().await, 3);
+    ask.click().await?;
+    words.wait_for().await?;
+    // Once the assistant has the secret, there is nothing to ask for or to deny.
+    again.click().await?;
+    page.get_by_text("This question is no longer open.")
+        .wait_for()
+        .await?;
+    assert_eq!(again.count().await?, 0);
+    assert_eq!(button(&page, "Deny").count().await?, 0);
+    assert!(answers.lock().await.is_empty());
+
+    // If the item changed after the click, the person can only take it back.
+    question.id = QuestionUuid::now_v7();
+    question.password = None;
+    question.change = question.change.map(|change| ChangeView {
+        effects: vec!["The item changed.".to_string()],
+        seen: None,
+        ..change
+    });
+    let answers = serve_question(&page, &question, false, None).await?;
+    page.goto(&env.url(&format!("/?question={}", question.id)))
+        .await?;
+    page.get_by_text("You allowed this").wait_for().await?;
+    page.get_by_text("The item changed.").wait_for().await?;
+    assert_eq!(ask.count().await?, 0);
+    button(&page, "Deny").click().await?;
+    page.get_by_text("cannot ask about this again")
+        .wait_for()
+        .await?;
     assert_eq!(answers.lock().await.len(), 1);
     page.close().await
 }

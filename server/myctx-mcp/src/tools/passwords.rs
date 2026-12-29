@@ -1,16 +1,24 @@
-//! `search_passwords`: what the person has in their password managers, without any secret.
+//! `search_passwords`: what the person has in their password managers, without any secret. `get_password`: one of the
+//! secrets, once, after the person allowed it in the console and on their phone.
 use myctx_access::Switch;
-use myctx_caller::{AuthUser, ServiceError};
-use myctx_types::{AuthScope, MAX_QUERY_CHARS};
+use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_plugins::PluginSyncEngine;
+use myctx_plugins::sync::PasswordForAssistant;
+use myctx_requests::{RequestAnswer, request_answer};
+use myctx_types::{AskedSecret, AssistantAction, AuthScope, MAX_QUERY_CHARS, QuestionUuid};
 use rmcp::model::CallToolResult;
+use serde_json::json;
 
 use super::plugins::may_use;
-use super::{ToolDeps, json_success, reject_if};
+use super::{ToolDeps, ask_person, denied, json_success, no_request, reject_if, waits};
+use crate::schema::parse_uuid;
 use crate::schema::passwords::{
-    PasswordHit, PasswordListStatus, SearchPasswordsInput, SearchPasswordsOutput, SecretHit,
+    GetPasswordInput, GetPasswordOutput, PasswordHit, PasswordListStatus, SearchPasswordsInput,
+    SearchPasswordsOutput, SecretHit,
 };
 
 const MAX_HITS: usize = 30;
+const NEVER_SHOWN: &str = "Bitwarden asks for the master password again before it shows a secret of this item, so you never get one. The person opens it in Bitwarden.";
 
 pub async fn search_passwords(
     deps: &ToolDeps,
@@ -38,6 +46,7 @@ pub async fn search_passwords(
                 websites: item.websites,
                 folder: item.folder,
                 collections: item.collections,
+                never_shown: item.reprompt.then_some(NEVER_SHOWN),
                 secrets: item
                     .secrets
                     .into_iter()
@@ -59,4 +68,99 @@ pub async fn search_passwords(
             .collect(),
         update_page: format!("{}/?tab=plugins", deps.options.public_base_url),
     })
+}
+
+pub async fn get_password(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    input: GetPasswordInput,
+) -> Result<CallToolResult, ServiceError> {
+    let enabled = may_use(Switch::Passwords, deps, auth, &[AuthScope::ContextRead]).await?;
+    if let Some(id) = &input.request_id {
+        return allowed_password(deps, &enabled.sync, auth, parse_uuid(id, "request_id")?).await;
+    }
+    let (plugin_id, item_id) = (
+        parse_uuid(&input.plugin_id, "plugin_id")?,
+        parse_uuid(&input.item_id, "item_id")?,
+    );
+    let found = enabled
+        .sync
+        .listed_secret(auth, plugin_id, item_id, &input.key)
+        .await?
+        .ok_or_else(|| {
+            ServiceError::tool(
+                ErrorCode::NotFound,
+                "No list has such a secret. Use the `plugin_id`, `item_id` and `key` that `search_passwords` returns.",
+            )
+        })?;
+    reject_if(found.item.reprompt, NEVER_SHOWN)?;
+    let action = AssistantAction::ShowPassword(AskedSecret {
+        plugin_id,
+        item_id,
+        key: input.key,
+        revision: found.item.revision,
+    });
+    Err(ask_person(deps, auth, &input.reason, &action).await?)
+}
+
+/// The secret of a request, once, if the person allowed it on the page and on their phone.
+async fn allowed_password(
+    deps: &ToolDeps,
+    sync: &PluginSyncEngine,
+    auth: &AuthUser,
+    id: QuestionUuid,
+) -> Result<CallToolResult, ServiceError> {
+    let answer = request_answer(&deps.requests, &auth.caller, id)
+        .await?
+        .ok_or_else(no_request)?;
+    match answer {
+        RequestAnswer::Waits(ends_at) => return Err(waits(deps, id, ends_at)),
+        RequestAnswer::Denied(ends_at) => return Err(denied(deps, auth, ends_at)),
+        RequestAnswer::Done { .. } => {}
+    }
+    let message = match sync.password_for_assistant(auth, id).await? {
+        PasswordForAssistant::Revealed(revealed) => {
+            return json_success(&GetPasswordOutput {
+                secret: &revealed.secret,
+                valid_until: revealed.valid_until,
+            });
+        }
+        PasswordForAssistant::Denied => {
+            return Err(ServiceError::tool(
+                ErrorCode::RequestDenied,
+                "The person said no on their phone. Do not ask about this item again, unless they tell you to.",
+            ));
+        }
+        PasswordForAssistant::Over => return Err(no_request()),
+        PasswordForAssistant::LookAgain => {
+            return Box::pin(allowed_password(deps, sync, auth, id)).await;
+        }
+        PasswordForAssistant::ItemChanged => {
+            return Err(ServiceError::tool(
+                ErrorCode::NotFound,
+                "The item changed since you asked, the list does not have it any more, or its plugin is paused. Look with `search_passwords`, and call again without `request_id`.",
+            ));
+        }
+        PasswordForAssistant::TooEarly(seconds) => {
+            return Err(ServiceError::tool_with_details(
+                ErrorCode::TooManyRequests,
+                format!(
+                    "The password manager was asked a moment ago, so this did not look if the person approved. Repeat this call with `request_id` in {seconds} seconds."
+                ),
+                json!({ "request_id": id, "retry_after_seconds": seconds }),
+            ));
+        }
+        PasswordForAssistant::Waiting => {
+            "The person allowed it, but has not approved it on their phone yet. Do not poll. After they did, repeat this call with `request_id`."
+        }
+        PasswordForAssistant::AskPhone => {
+            "The person allowed it, but no request waits on their phone. Give them `approval_url`, where they ask the phone again. After they approved there, repeat this call with `request_id`."
+        }
+    };
+    let base = &deps.options.public_base_url;
+    Err(ServiceError::tool_with_details(
+        ErrorCode::PersonRequired,
+        message,
+        json!({ "request_id": id, "approval_url": format!("{base}/a/{id}") }),
+    ))
 }

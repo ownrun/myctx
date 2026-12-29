@@ -637,6 +637,17 @@ pub(crate) async fn run(
             let name = assistant_now(tx, assistant).await?.name;
             format!("Change what {name} may do")
         }
+        // The console adds which one, because this crate cannot read what the items are called.
+        AssistantAction::ShowPassword(_) => {
+            effects
+                .push("The assistant gets this secret once, and its provider can see it.".into());
+            effects.push("Your phone asks you too. Approve there only if it shows the words that you see here after you allow it.".into());
+            lasting.push(
+                "What the assistant got it can use again and show to others, until you change it."
+                    .into(),
+            );
+            "Show an assistant a secret of your password manager".into()
+        }
     };
 
     // What the person cannot take back.
@@ -661,7 +672,8 @@ pub(crate) async fn run(
         | AssistantAction::RestoreCircle { .. }
         | AssistantAction::RemoveCircleMember { .. }
         | AssistantAction::LeaveCircle { .. }
-        | AssistantAction::SetAssistantAccess { .. } => {}
+        | AssistantAction::SetAssistantAccess { .. }
+        | AssistantAction::ShowPassword(_) => {}
         _ => {
             effects.extend(differences_or_none(&before, &after));
             lasting.extend(for_good.iter().cloned());
@@ -753,6 +765,9 @@ fn reason(action: &AssistantAction, sensitive: bool, new_owner: bool) -> &'stati
     match action {
         AssistantAction::SetAssistantAccess { .. } => {
             "It needs you, because only you decide what your assistants may do."
+        }
+        AssistantAction::ShowPassword(_) => {
+            "It needs you, because an assistant never gets a secret without you."
         }
         AssistantAction::Delete { .. } => "It needs you, because it deletes something.",
         AssistantAction::RemoveCircleMember { .. }

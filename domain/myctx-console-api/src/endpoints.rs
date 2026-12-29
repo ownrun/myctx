@@ -119,6 +119,10 @@ endpoints! {
     pub const ANSWER_QUESTION:
         Endpoint<QuestionUuid, (), AnswerQuestionRequest, AnswerQuestionResponse> =
         Endpoint::post("/api/questions/{id}");
+    /// After the person allowed a secret of a password manager. Works again until the assistant got it.
+    pub const ASK_PHONE_FOR_PASSWORD:
+        Endpoint<QuestionUuid, (), EmptyJson, PasswordRequestView> =
+        Endpoint::post("/api/questions/{id}/phone");
 
     /// What the assistants of the person changed.
     pub const LIST_ACTIONS:

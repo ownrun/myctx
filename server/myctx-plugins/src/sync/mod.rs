@@ -23,7 +23,10 @@ use myctx_plugin_api::{Connection, ItemRef, Items, Limits, Login, Plugin, Plugin
 use myctx_records::Records;
 use myctx_records::imports::ImportLink;
 use myctx_types::{ExternalKey, PluginKind, PluginUuid, RecordUuid, UserId};
-pub use passwords::{PasswordAnswer, PasswordRequest, SavedPasswordList};
+pub use passwords::{
+    ITEM_CHANGED, ListedSecret, PasswordAnswer, PasswordForAssistant, PasswordRequest,
+    SavedPasswordList,
+};
 use tokio::sync::Notify;
 pub use types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedPluginStatus, EmailFeedRequest,

@@ -27,7 +27,7 @@ pub struct AgentView {
     pub level: RecordLevel,
     /// Whether it can use the mailboxes and Paperless servers of the person.
     pub use_plugins: bool,
-    /// Whether it can find logins in the password managers of the person.
+    /// Whether it can find logins in the password managers of the person and ask for a secret of one.
     pub use_passwords: bool,
     #[serde(default)]
     pub records: Vec<RecordUuid>,
@@ -149,6 +149,24 @@ pub struct QuestionView {
     pub records: Vec<QuestionRecordView>,
     /// Then it does not ask to read or edit, and `records` is empty.
     pub change: Option<ChangeView>,
+    /// Which secret of a password manager the `change` is about. Missing if the list does not have it like this any more.
+    #[serde(default)]
+    pub password: Option<AskedPasswordView>,
+    /// The person allowed to show a secret before, and the assistant did not get it yet. They can still deny it.
+    #[serde(default)]
+    pub allowed: bool,
+}
+
+/// The secret that an assistant asks for, as the saved list of the password manager names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedPasswordView {
+    pub plugin: String,
+    pub item: String,
+    pub username: Option<String>,
+    /// Such as `password`, `totp` or `custom.1`.
+    pub key: String,
+    /// The name of a field that the person added.
+    pub label: Option<String>,
 }
 
 /// A change that the server makes once if the person allows it.

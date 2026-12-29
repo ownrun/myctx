@@ -197,7 +197,96 @@ USING (
     SELECT FROM ingest.plugins s
     WHERE s.id = password_sign_ins.plugin_id
   )
+)
+WITH CHECK (
+  context.is_console() AND EXISTS (
+    SELECT FROM ingest.plugins s
+    WHERE s.id = password_sign_ins.plugin_id
+  )
+  AND (request_id IS null OR EXISTS (
+    SELECT FROM context.action_requests q
+    WHERE
+      q.id = password_sign_ins.request_id AND q.action ->> 'plugin_id' = password_sign_ins.plugin_id::text
+      AND context.password_allowed(q)
+  ))
 );
+
+-- When the other server can be asked again if the person answered. NULL if nobody asked it yet. Vaultwarden allows an
+-- address 50 requests at once and then one a minute (`unauthenticated_ratelimit_*` in its `src/config.rs`). Every 4
+-- seconds in the first of the 15 minutes and every 20 seconds after it are about 57. It allows about 65 in that time.
+CREATE FUNCTION ingest.next_phone_poll(s ingest.password_sign_ins) RETURNS timestamptz
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT s.polled_at
+    + CASE WHEN s.ends_at > now() + interval '14 minutes' THEN interval '4 seconds' ELSE interval '20 seconds' END
+$$;
+CREATE FUNCTION ingest.may_poll_phone(s ingest.password_sign_ins) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT s.ends_at > now() AND coalesce(ingest.next_phone_poll(s) <= now(), true)
+$$;
+GRANT EXECUTE ON FUNCTION ingest.next_phone_poll(ingest.password_sign_ins),
+ingest.may_poll_phone(ingest.password_sign_ins) TO myctx_user;
+
+-- The request of the calling assistant for one secret, if the person allowed it and nobody got the secret yet.
+CREATE FUNCTION context._my_password_request(p_request uuid) RETURNS SETOF context.action_requests
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT q.* FROM context.action_requests q
+  WHERE q.id = p_request AND q.user_id = context._acting_enabled_user_id()
+    AND q.agent_id = nullif(current_setting('myctx.agent_id', true), '')
+    AND context.may_use_passwords() AND context.password_allowed(q)
+$$;
+
+-- Where the assistant that asked for a secret looks for the answer of the phone. No row if that is over.
+--   action: which secret it is.
+--   sign_in: what the other server needs. Missing if it was asked a moment ago, or if nobody can answer.
+--   again_in: after how many seconds it can be asked again. Missing if nobody can answer on the phone any more. Then
+--     the console has to ask the phone again.
+CREATE FUNCTION context.poll_password_request(p_request uuid) RETURNS TABLE (
+  action jsonb, sign_in bytea, again_in integer
+)
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  WITH mine AS (SELECT * FROM context._my_password_request(p_request)), due AS (
+    UPDATE ingest.password_sign_ins s SET polled_at = now() FROM mine m
+    WHERE s.request_id = m.id AND ingest.may_poll_phone(s)
+    RETURNING s.sign_in)
+  SELECT m.action, (SELECT d.sign_in FROM due d),
+    (SELECT greatest(ceil(extract(EPOCH FROM ingest.next_phone_poll(s) - now())), 1)::integer
+      FROM ingest.password_sign_ins s WHERE s.request_id = m.id AND s.ends_at > now())
+  FROM mine m
+$$;
+
+-- What the phone answered to this sign-in. Only one call gets true, so whoever gets it for approved reads the secret,
+-- and nobody can read it again. No change of what the assistant may do runs at the same time.
+--   approved: the request ends, and the log says which secret the assistant may read. If the time of the sign-in is
+--     over, only that ends, and the caller gets false. The other server would not open anything for it.
+--   denied: as if the person had denied it in the console.
+--   gone: the console can ask the phone again.
+CREATE FUNCTION context.end_password_sign_in(p_request uuid, p_sign_in bytea, p_answer text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  request context.action_requests;
+  in_time boolean;
+BEGIN
+  IF p_answer NOT IN ('approved', 'denied', 'gone') THEN
+    RAISE EXCEPTION 'Unknown answer' USING ERRCODE = '22023';
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended(context._acting_enabled_user_id()::text, 507));
+  SELECT * INTO request FROM context._my_password_request(p_request);
+  DELETE FROM ingest.password_sign_ins s WHERE s.request_id = request.id AND s.sign_in = p_sign_in
+  RETURNING s.ends_at > clock_timestamp() INTO in_time;
+  IF NOT FOUND OR p_answer = 'approved' AND NOT in_time THEN RETURN false; END IF;
+  IF p_answer = 'approved' THEN
+    PERFORM context._log_request(request, 'use', 'mcp');
+    DELETE FROM context.action_requests q WHERE q.id = request.id;
+  ELSIF p_answer = 'denied' THEN
+    UPDATE context.action_requests q SET done_at = NULL, denied_at = clock_timestamp(),
+      answer_until = clock_timestamp() + interval '1 day' WHERE q.id = request.id;
+    PERFORM context._count_denial(request.agent_id), context._log_request(request, 'deny', 'phone');
+  END IF;
+  RETURN true;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION context.poll_password_request(uuid),
+context.end_password_sign_in(uuid, bytea, text) TO myctx_user;
 
 -- ingest.email_triage
 GRANT SELECT, INSERT, DELETE ON ingest.email_triage TO myctx_user;

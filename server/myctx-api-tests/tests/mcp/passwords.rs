@@ -1,14 +1,22 @@
 //! A password manager in the console: the person approves on their phone before the server reads the list.
 
+use std::fmt::Debug;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context as _, Result};
 use http::StatusCode;
 use myctx_test_support::fixtures::{FULL_MCP_SCOPES, TestServer, WebClient, json_arr, json_str};
-use myctx_test_support::mocks::{PHONE_POLLS, SLOW};
+use myctx_test_support::mocks::{LIBRARY_CHANGED, PHONE_POLLS, PHONE_REQUESTS, SECRETS_READ, SLOW};
 use myctx_types::PluginUuid;
 use reqwest::Method;
 use serde_json::{Value, json};
+use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id, Record};
+use tracing::{Event, Subscriber};
+use tracing_subscriber::layer::{Context, Layer};
+
+use crate::plugin_costs::listen;
 
 /// Without a secret, the saved key stays.
 fn vault(email: &str, client_secret: &str) -> Value {
@@ -80,7 +88,7 @@ pub async fn the_list_of_a_password_manager(env: &TestServer) -> Result<()> {
     // An approval works once.
     let updated = check(&alice, passwords).await?;
     assert_eq!(updated["answer"], "updated");
-    assert_eq!(updated["list"]["items"], 1);
+    assert_eq!(updated["list"]["items"], 7);
     assert_eq!(updated["list"]["unreadable"], 2);
     assert_eq!(alice.get_json(passwords).await?["list"], updated["list"]);
     assert_eq!(check(&alice, passwords).await?["answer"], "gone");
@@ -305,7 +313,7 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
     let effects = change["effects"].to_string();
     [
         "in the lists of your password managers",
-        "It cannot see a password",
+        "you allow each one here and on your phone",
     ]
     .into_iter()
     .for_each(|text| assert!(effects.contains(text), "{text}: {change}"));
@@ -412,5 +420,430 @@ pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
         .await?;
     env.tool_err(&jwt, manage, on, "WRITE_ACCESS_DENIED")
         .await?;
+    Ok(())
+}
+
+/// Everything that this thread logs, at every level.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<String>>);
+
+impl Visit for Log {
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        let mut log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        log.push_str(&format!("{field}={value:?}\n"));
+    }
+}
+
+impl<S: Subscriber> Layer<S> for Log {
+    fn on_new_span(&self, span: &Attributes<'_>, _: &Id, _: Context<'_, S>) {
+        span.record(&mut self.clone());
+    }
+
+    fn on_record(&self, _: &Id, values: &Record<'_>, _: Context<'_, S>) {
+        values.record(&mut self.clone());
+    }
+
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        event.record(&mut self.clone());
+    }
+}
+
+/// Each row of each table as text.
+async fn whole_database(env: &TestServer) -> Result<String> {
+    let queries: Vec<String> = sqlx::query_scalar(
+        "SELECT format('SELECT coalesce(string_agg(t::text, chr(10)), '''') FROM %s t', c.oid::regclass)
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE c.relkind = 'r' AND n.nspname IN ('context', 'ingest', 'mcp')",
+    )
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?;
+    let mut all = String::new();
+    for query in queries {
+        let rows: String = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+        all.push_str(&rows);
+    }
+    Ok(all)
+}
+
+/// The call for the secret of an item in the vault of the test, by its number.
+fn secret_of(plugin: &Value, item: u128) -> Value {
+    json!({
+        "plugin_id": plugin,
+        "item_id": uuid::Uuid::from_u128(item),
+        "key": if item == 6 { "custom.1" } else { "password" },
+        "reason": "To sign in",
+    })
+}
+
+/// "Show a password": a click on the page, then the phone, and then the assistant gets the secret once.
+pub async fn an_assistant_gets_one_secret(env: &TestServer) -> Result<()> {
+    let log = Log::default();
+    let _listening = listen(log.clone());
+    let alice = env.alice_web().await?;
+    let created = alice
+        .post_json(
+            "/api/plugins",
+            vault("alice@example.com", "API-SECRET"),
+            StatusCode::CREATED,
+        )
+        .await?;
+    let plugin = &created["plugin"]["id"];
+    let one = format!("/api/plugins/{}", json_str(&created["plugin"], "id")?);
+    let passwords = &format!("{one}/passwords");
+    let read_list = async || -> Result<()> {
+        ask(&alice, passwords).await?;
+        assert_eq!(check(&alice, passwords).await?["answer"], "updated");
+        Ok(())
+    };
+    read_list().await?;
+    let mcp = env.url("/mcp");
+    let sign_in = |client: &str| {
+        env.rauthy
+            .sign_client_token(&mcp, "rauthy-sub-alice", FULL_MCP_SCOPES, client)
+    };
+    let (jwt, other) = (sign_in("app")?, sign_in("other")?);
+    let get = "get_password";
+    env.tool_err(&jwt, get, secret_of(plugin, 1), "PASSWORDS_OFF")
+        .await?;
+    let on = json!({ "use_passwords": true, "reason": "sign in" });
+    for jwt in [&jwt, &other] {
+        let asked = env
+            .tool_err(jwt, "manage_assistant", on.clone(), "PERSON_REQUIRED")
+            .await?;
+        alice.answer_change(&asked, true).await?;
+    }
+    let counts = || {
+        (
+            PHONE_REQUESTS.load(Ordering::Relaxed),
+            PHONE_POLLS.load(Ordering::Relaxed),
+        )
+    };
+
+    // What cannot work asks nobody.
+    env.tool_err(&jwt, get, secret_of(plugin, 2), "INVALID_INPUT")
+        .await?;
+    let found = env
+        .tool_ok(&jwt, "search_passwords", json!({ "query": "bank" }))
+        .await?;
+    assert!(found["items"][0]["never_shown"].is_string(), "{found}");
+    env.tool_err(&jwt, get, secret_of(plugin, 99), "NOT_FOUND")
+        .await?;
+    let mut no_key = secret_of(plugin, 1);
+    no_key["key"] = json!("totp");
+    env.tool_err(&jwt, get, no_key, "NOT_FOUND").await?;
+
+    // Asks for a secret. Gives the refusal, the address of the page and the call for the answer.
+    let ask_for = async |item: u128| -> Result<(Value, String, Value)> {
+        let mut call = secret_of(plugin, item);
+        let asked = env
+            .tool_err(&jwt, get, call.clone(), "PERSON_REQUIRED")
+            .await?;
+        let id = json_str(&asked["error"]["details"], "request_id")?;
+        call["request_id"] = json!(id);
+        let page = format!("/api/questions/{id}");
+        Ok((asked, page, call))
+    };
+    // The same, and the person allows it on the page and asks the phone.
+    let phone = json!({});
+    let allow = async |item: u128| -> Result<(String, Value)> {
+        let (asked, page, again) = ask_for(item).await?;
+        alice.answer_change(&asked, true).await?;
+        let ask_phone = format!("{page}/phone");
+        let words = alice
+            .post_json(&ask_phone, phone.clone(), StatusCode::OK)
+            .await?;
+        assert_eq!(words["words"], "alpha-bravo-charlie-delta-echo");
+        Ok((ask_phone, again))
+    };
+    let no_phone = async |ask_phone: &str| {
+        alice
+            .post_status(ask_phone, phone.clone(), StatusCode::NOT_FOUND)
+            .await
+    };
+
+    // The page says what it is about. Before the click, nothing reaches the phone.
+    let before = counts();
+    let (asked, page, again) = ask_for(1).await?;
+    let ask_phone = format!("{page}/phone");
+    assert_eq!(
+        alice.get_json(&page).await?["password"],
+        json!({
+            "plugin": "Passwords", "item": "Example shop", "username": "alice@example.com",
+            "key": "password", "label": null
+        })
+    );
+    env.tool_err(&jwt, get, again.clone(), "PERSON_REQUIRED")
+        .await?;
+    no_phone(&ask_phone).await?;
+    alice.answer_change(&asked, true).await?;
+    env.tool_err(&jwt, get, again.clone(), "PERSON_REQUIRED")
+        .await?;
+    let question = alice.get_json(&page).await?;
+    assert_eq!(question["allowed"], true, "{question}");
+    let bob = env.bob_web().await?;
+    bob.post_status(&ask_phone, phone.clone(), StatusCode::NOT_FOUND)
+        .await?;
+    assert_eq!(counts(), before);
+
+    // The assistant gets it once, and no other assistant does. The person can ask the phone twice before that.
+    let read = || SECRETS_READ.load(Ordering::Relaxed);
+    let read_before = read();
+    for _ in 0..2 {
+        alice
+            .post_json(&ask_phone, phone.clone(), StatusCode::OK)
+            .await?;
+    }
+    env.tool_err(&other, get, again.clone(), "NOT_FOUND")
+        .await?;
+    let got = env.tool_ok(&jwt, get, again.clone()).await?;
+    assert_eq!(got, json!({ "secret": "SECRET-password-OF-1" }));
+    let after = counts();
+    assert_eq!(after, (before.0 + 2, before.1 + 1));
+    env.tool_err(&jwt, get, again, "NOT_FOUND").await?;
+    alice
+        .req_status(Method::GET, &page, None, StatusCode::NOT_FOUND)
+        .await?;
+    no_phone(&ask_phone).await?;
+    assert_eq!((counts(), read()), (after, read_before + 1));
+
+    // Two calls at the same time that both hear the yes of the phone.
+    let (_, again) = allow(5).await?;
+    let params = json!({ "name": get, "arguments": again });
+    let slow = env.mcp_call(&jwt, "tools/call", params);
+    let fast = async {
+        SLOW.0.notified().await;
+        sqlx::query("UPDATE ingest.password_sign_ins SET polled_at = NULL")
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
+        let got = env.tool_ok(&jwt, get, again.clone()).await?;
+        SLOW.1.notify_one();
+        anyhow::Ok(got)
+    };
+    let (slow, fast) = tokio::try_join!(slow, fast)?;
+    assert_eq!(fast["secret"], "SECRET-password-OF-5");
+    assert!(slow.to_string().contains("NOT_FOUND"), "{slow}");
+    assert_eq!(read(), read_before + 2);
+
+    // A no for an old request to the phone says nothing about the one that replaced it.
+    let (ask_phone, again) = allow(7).await?;
+    let replace = async {
+        SLOW.0.notified().await;
+        alice
+            .post_json(&ask_phone, phone.clone(), StatusCode::OK)
+            .await?;
+        SLOW.1.notify_one();
+        anyhow::Ok(())
+    };
+    let old = env.tool_err(&jwt, get, again, "PERSON_REQUIRED");
+    let (old, ()) = tokio::try_join!(old, replace)?;
+    assert!(old.to_string().contains("has not approved"), "{old}");
+
+    // The request ends before the server reads the secret, so it stays used if that fails.
+    let (ask_phone, again) = allow(6).await?;
+    let change = async {
+        SLOW.0.notified().await;
+        let left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM context.action_requests WHERE action ->> 'key' = 'custom.1'",
+        )
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+        assert_eq!(left, 0);
+        LIBRARY_CHANGED.store(true, Ordering::Relaxed);
+        SLOW.1.notify_one();
+        anyhow::Ok(())
+    };
+    let failed = env.tool_err(&jwt, get, again.clone(), "EXTERNAL_KEY_CONFLICT");
+    tokio::try_join!(failed, change)?;
+    env.tool_err(&jwt, get, again, "NOT_FOUND").await?;
+    no_phone(&ask_phone).await?;
+    assert_eq!(read(), read_before + 3);
+
+    // The list still has the old order of the fields. The click is for that one, and not for what comes first later.
+    let (asked, page, again) = ask_for(6).await?;
+    alice.answer_change(&asked, true).await?;
+    let ask_phone = format!("{page}/phone");
+    let changed = async || {
+        alice
+            .post_status(&ask_phone, phone.clone(), StatusCode::CONFLICT)
+            .await
+    };
+    changed().await?;
+    // This one reached the phone before the change, and it got lost.
+    LIBRARY_CHANGED.store(false, Ordering::Relaxed);
+    alice
+        .post_json(&ask_phone, phone.clone(), StatusCode::OK)
+        .await?;
+    LIBRARY_CHANGED.store(true, Ordering::Relaxed);
+    read_list().await?;
+    // The new list is enough to know, so nobody asks the password manager.
+    let asked_before = PHONE_REQUESTS.load(Ordering::Relaxed);
+    changed().await?;
+    assert_eq!(PHONE_REQUESTS.load(Ordering::Relaxed), asked_before);
+    let question = alice.get_json(&page).await?;
+    assert_eq!(question["allowed"], true, "{question}");
+    assert_eq!(question["password"], Value::Null, "{question}");
+    let answer = env.tool_err(&jwt, get, again.clone(), "NOT_FOUND").await?;
+    assert!(answer.to_string().contains("item changed"), "{answer}");
+    // The person can still say no, and that counts for all fields of the item.
+    alice.post_json(&page, json!({}), StatusCode::OK).await?;
+    env.tool_err(&jwt, get, again, "REQUEST_DENIED").await?;
+    let mut other_field = secret_of(plugin, 6);
+    other_field["key"] = json!("custom.2");
+    env.tool_err(&jwt, get, other_field, "REQUEST_DENIED")
+        .await?;
+    no_phone(&ask_phone).await?;
+
+    // Nothing keeps the secret, the words, the keys or the name. The log says which item it was, by its ID.
+    let known = whole_database(env).await?;
+    assert!(known.contains("request.use"), "{known}");
+    let logged = log.0.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert!(!logged.is_empty());
+    [
+        "SECRET-password",
+        "alpha-bravo",
+        "KEY-OF-THE-VAULT",
+        "KEY-FOR-THE-ANSWER",
+        "Example shop",
+    ]
+    .into_iter()
+    .for_each(|text| {
+        let bytes: String = text.bytes().map(|byte| format!("{byte:02x}")).collect();
+        assert!(!known.contains(text), "the database has {text}");
+        assert!(!known.contains(&bytes), "the database has {text}");
+        assert!(!logged.contains(text), "the log has {text}");
+    });
+    let used: Value = sqlx::query_scalar(
+        "SELECT details FROM mcp.auth_audit_log WHERE action = 'request.use' ORDER BY id LIMIT 1",
+    )
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(used["item_id"], secret_of(plugin, 1)["item_id"], "{used}");
+    assert_eq!(used["do"], "show_password", "{used}");
+    assert_eq!(used["key"], "password", "{used}");
+
+    // A no counts for this item, on the phone and on the page.
+    let (ask_phone, again) = allow(3).await?;
+    env.tool_err(&jwt, get, again.clone(), "REQUEST_DENIED")
+        .await?;
+    let denied = counts();
+    env.tool_err(&jwt, get, again, "REQUEST_DENIED").await?;
+    env.tool_err(&jwt, get, secret_of(plugin, 3), "REQUEST_DENIED")
+        .await?;
+    no_phone(&ask_phone).await?;
+    let (asked, page, again) = ask_for(5).await?;
+    alice.answer_change(&asked, false).await?;
+    env.tool_err(&jwt, get, again, "REQUEST_DENIED").await?;
+    no_phone(&format!("{page}/phone")).await?;
+    assert_eq!(counts(), denied);
+
+    // While nobody answers, the other server is not asked for each call.
+    let (ask_phone, again) = allow(4).await?;
+    env.tool_err(&jwt, get, again.clone(), "PERSON_REQUIRED")
+        .await?;
+    let early = env
+        .tool_err(&jwt, get, again.clone(), "TOO_MANY_REQUESTS")
+        .await?;
+    let wait = &early["error"]["details"]["retry_after_seconds"];
+    assert!(
+        wait.as_i64().is_some_and(|wait| (1..=4).contains(&wait)),
+        "{early}"
+    );
+    let polls = counts().1;
+    assert_eq!(polls, denied.1 + 1);
+
+    // Its time, a crash of PostgreSQL, a pause and another login end the request to the phone. The person asks again,
+    // if the list still has the item.
+    let ask_again = async || {
+        alice
+            .post_json(&ask_phone, phone.clone(), StatusCode::OK)
+            .await
+    };
+    let lost = async || {
+        let answer = env
+            .tool_err(&jwt, get, again.clone(), "PERSON_REQUIRED")
+            .await?;
+        assert!(
+            answer.to_string().contains("ask the phone again"),
+            "{answer}"
+        );
+        anyhow::Ok(())
+    };
+    for end in [
+        "UPDATE ingest.password_sign_ins SET ends_at = now()",
+        "TRUNCATE ingest.password_sign_ins",
+    ] {
+        ask_again().await?;
+        sqlx::query(end).execute(&env.ephemeral_admin_pool).await?;
+        lost().await?;
+    }
+    ask_again().await?;
+    for _ in 0..2 {
+        alice
+            .post_json(&format!("{one}/toggle"), json!({}), StatusCode::OK)
+            .await?;
+    }
+    lost().await?;
+    ask_again().await?;
+    let polls = counts().1;
+    let (_, open, _) = ask_for(1).await?;
+    let seen = alice.get_json(&open).await?["change"]["seen"].clone();
+    let other_login = vault("lee@example.com", "API-SECRET");
+    alice.put_json(&one, other_login, StatusCode::OK).await?;
+    env.tool_err(&jwt, get, again.clone(), "NOT_FOUND").await?;
+    assert_eq!(counts().1, polls);
+
+    // What the list does not have any more can only be denied, also if the page was open before.
+    alice
+        .post_status(&ask_phone, phone.clone(), StatusCode::CONFLICT)
+        .await?;
+    alice
+        .post_status(&open, json!({ "seen": seen }), StatusCode::CONFLICT)
+        .await?;
+    let question = alice.get_json(&open).await?;
+    assert_eq!(question["password"], Value::Null, "{question}");
+    assert_eq!(question["change"]["seen"], Value::Null, "{question}");
+    alice.post_json(&open, json!({}), StatusCode::OK).await?;
+    read_list().await?;
+    lost().await?;
+
+    // It is over a day after the click, and once the person changes what the assistant may do.
+    sqlx::query(
+        "UPDATE context.action_requests SET answer_until = now() WHERE done_at IS NOT NULL",
+    )
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    env.tool_err(&jwt, get, again.clone(), "NOT_FOUND").await?;
+    no_phone(&ask_phone).await?;
+    sqlx::query("DELETE FROM context.action_requests")
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    let (ask_phone, again) = allow(1).await?;
+    let polls = counts().1;
+    let agent: String =
+        sqlx::query_scalar("SELECT agent_id FROM context.agents WHERE client_id = 'app'")
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    let agent = format!("/api/agents/{agent}");
+    for (on, refused) in [(false, "PASSWORDS_OFF"), (true, "NOT_FOUND")] {
+        let revision = &alice.get_json(&agent).await?["revision"];
+        let limits = json!({
+            "revision": revision, "level": "edit", "selected": false, "use_passwords": on,
+        });
+        alice.put_status(&agent, limits, StatusCode::OK).await?;
+        env.tool_err(&jwt, get, again.clone(), refused).await?;
+        no_phone(&ask_phone).await?;
+    }
+    let (_, again) = allow(1).await?;
+    alice
+        .req_status(Method::DELETE, &one, Some(json!({})), StatusCode::OK)
+        .await?;
+    env.tool_err(&jwt, get, again, "NOT_FOUND").await?;
+    assert_eq!(counts().1, polls);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM ingest.password_sign_ins")
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(left, 0);
     Ok(())
 }

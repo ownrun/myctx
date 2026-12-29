@@ -57,3 +57,19 @@ pub fn FlashError(
         </div>
     }
 }
+
+/// The words that Bitwarden on the phone shows for a request of this server.
+#[component]
+pub fn PhoneWords(words: String) -> impl IntoView {
+    view! {
+        <div class="flash">
+            <span class="flash-content">
+                <span class="flash-icon"><Icon name=IconName::Key size=IconSize::Sm /></span>
+                <span>
+                    "Open Bitwarden on your phone. Approve only if it shows these words: "
+                    <strong>{words}</strong>
+                </span>
+            </span>
+        </div>
+    }
+}

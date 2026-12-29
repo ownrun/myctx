@@ -11,8 +11,7 @@ use myctx_types::PluginUuid;
 use crate::api::{ApiCall, ApiClientError, ConsoleApi};
 use crate::routes::is_auth_redirect_error;
 use crate::ui::{
-    AliveGuard, FlashError, GenCounter, Icon, IconName, IconSize, SectionHead, TimerSlot,
-    format_relative_past_ts,
+    AliveGuard, FlashError, GenCounter, PhoneWords, SectionHead, TimerSlot, format_relative_past_ts,
 };
 
 /// The server asks Bitwarden at most every four seconds.
@@ -216,7 +215,7 @@ pub(super) fn PasswordListSection(
                             {title}
                         </span>
                         <span class="row-sub row-sub-full">
-                            "Encrypted: for each item its kind, name, web addresses and apps, username, folder and collections, the names of your own fields, and which secrets it has. The secrets stay in Bitwarden. Your phone is asked each time that you update the list. An assistant can search it only with \"Use passwords\", and your phone is not asked then."
+                            "Encrypted: for each item its kind, name, web addresses and apps, username, folder and collections, the names of your own fields, and which secrets it has. The secrets stay in Bitwarden. Your phone is asked each time that you update the list. An assistant can search it only with \"Use passwords\", and your phone is not asked then. For each secret that an assistant asks for, you and your phone have to allow it."
                         </span>
                     </div>
                     <button
@@ -238,17 +237,7 @@ pub(super) fn PasswordListSection(
             </div>
             // It is there from the start, so that a screen reader says what changes in it.
             <div role="status">{move || match step.get() {
-                Step::Asked(asked) => view! {
-                    <div class="flash">
-                        <span class="flash-content">
-                            <span class="flash-icon"><Icon name=IconName::Key size=IconSize::Sm /></span>
-                            <span>
-                                "Open Bitwarden on your phone. Approve only if it shows these words: "
-                                <strong>{asked.words}</strong>
-                            </span>
-                        </span>
-                    </div>
-                }.into_any(),
+                Step::Asked(asked) => view! { <PhoneWords words=asked.words /> }.into_any(),
                 Step::Updated => view! { <div class="flash"><span class="flash-content">"The list was updated."</span></div> }.into_any(),
                 _ => ().into_any(),
             }}</div>

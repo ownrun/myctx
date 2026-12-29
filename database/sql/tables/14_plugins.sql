@@ -49,11 +49,15 @@ COMMENT ON TABLE ingest.password_lists IS
 -- It can open the vault together with the answer of the phone, so it must not get into the write-ahead log and its
 -- backups. After a crash the table is empty, and the person is asked again.
 CREATE UNLOGGED TABLE ingest.password_sign_ins (
-  plugin_id uuid PRIMARY KEY REFERENCES ingest.plugins (id) ON DELETE CASCADE,
+  plugin_id uuid NOT NULL REFERENCES ingest.plugins (id) ON DELETE CASCADE,
   sign_in context.sealed_value NOT NULL,
   ends_at timestamptz NOT NULL,
-  polled_at timestamptz
+  polled_at timestamptz,
+  -- The secret that an assistant asked for and the person allowed. Without it, the phone was asked for the list.
+  request_id uuid REFERENCES context.action_requests (id) ON DELETE CASCADE,
+  CONSTRAINT password_sign_ins_one UNIQUE NULLS NOT DISTINCT (plugin_id, request_id)
 );
+CREATE INDEX password_sign_ins_request ON ingest.password_sign_ins (request_id);
 ALTER TABLE ingest.password_sign_ins ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE ingest.password_sign_ins IS
 'A password manager that waits until the person approves on their phone. It stays out of the write-ahead log.';

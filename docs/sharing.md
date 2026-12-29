@@ -64,7 +64,7 @@ A selection never gives the assistant more access than you have. If its level al
 
 **Use plugins** lets the assistant search and read everything in your mailboxes and Paperless servers, also in those that you connect later. It can import from them only as far as its level and sign-in allow. It is off until you turn it on, because mail can hold login codes and anybody can send you one. An assistant can ask you for it, and you allow it with a click. It stays off for an assistant with a selection and for unidentified apps.
 
-**Use passwords** lets the assistant find logins, cards, notes and personal details in the list of your [password manager](using.md#password-manager): names, web addresses, apps, usernames, folders, collections, the names of your own fields and which secrets there are. It cannot see a secret. The provider of the assistant gets what the assistant finds. It is a switch of its own, and works like **Use plugins** otherwise.
+**Use passwords** lets the assistant find logins, cards, notes and personal details in the list of your [password manager](using.md#password-manager): names, web addresses, apps, usernames, folders, collections, the names of your own fields and which secrets there are. It cannot see a secret there. [It can ask you for one](using.md#a-secret-for-an-assistant), and you allow each one with a click and on your phone. The provider of the assistant gets what the assistant finds and each secret that you allow. It is a switch of its own, and works like **Use plugins** otherwise.
 
 Turn on **Limit new assistants** to start every assistant that connects for the first time with an empty selection. It finds nothing until you select something for it. Assistants that already connected keep their access.
 

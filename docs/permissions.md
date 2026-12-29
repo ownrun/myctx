@@ -542,20 +542,20 @@ Some changes matter so much that an assistant only starts them, and no approval 
 
 It does the opposite at once: it can stop sharing something sensitive, and let somebody edit it who can read it already. An assistant that tries one of the changes above gets a link. The person sees there what would change and who gets or loses access, and allows it or not. Then the server makes the change as the person.
 
-In the same way an assistant can ask for another level or other limits of its own, at every level. For everything else about assistants, logs, sign-ins, the trash and the settings of plugins that only the person can change, it has only the addresses of the pages, and the person sees or does it there. `orient` gives them to every assistant, and `get_record` gives the one of the log of a sensitive record that the person owns. They say nothing about what is there.
+In the same way an assistant can ask for another level or other limits of its own, at every level, and for [one secret of a password manager](#use-passwords). For everything else about assistants, logs, sign-ins, the trash and the settings of plugins that only the person can change, it has only the addresses of the pages, and the person sees or does it there. `orient` gives them to every assistant, and `get_record` gives the one of the log of a sensitive record that the person owns. They say nothing about what is there.
 
 | Rule | Enforced by |
 | --- | --- |
 | About a record or circle, an assistant can only ask for what its scopes, level and limits allow with an ordinary one. Below the level Edit, everything but editing is refused, not asked. | Function |
 | An app that cannot be identified gets a link to the page in the console, and no request, for making a record ordinary and for other limits. The person makes the change there. | Function |
-| The server tries the change first and undoes it. What cannot work is refused at once, without a question. Making a record ordinary is only checked, because trying it would decrypt the text. What an assistant may do is not tried, and always gets a link. | Server |
+| The server tries the change first and undoes it. What cannot work is refused at once, without a question. Making a record ordinary is only checked, because trying it would decrypt the text. What an assistant may do and a secret of a password manager are not tried, and always get a link. | Server |
 | Only the person answers, once, in the console. | Function |
-| The change is made in the same transaction as the answer, with the person's own rights. The people in it are those that the assistant named, also after somebody changes a username. | Row rules and triggers |
+| The change is made in the same transaction as the answer, except for [a secret](#use-passwords), which needs the phone too. It is made with the person's own rights. The people in it are those that the assistant named, also after somebody changes a username. | Row rules and triggers |
 | It is made only if it would still do what the page showed. Otherwise the question stays open and the page has to be loaded again. | Server |
 | A record that changed since the assistant asked, or that the person no longer owns, cannot be made ordinary or deleted any more. The request ends, and the assistant has to look at the record and ask again. | Function |
-| After a denial the same assistant cannot ask for anything about that record or circle for one day, also not for an [approval](#approvals). Without a record or circle, that counts for the same kind of request. After 5 denials within a day it cannot ask for anything for a day. The person can end this earlier. | Function |
+| After a denial the same assistant cannot ask for anything about that record or circle for one day, also not for an [approval](#approvals). Without a record or circle, that counts for the same kind of request, or for the same item of a password manager. After 5 denials within a day it cannot ask for anything for a day. The person can end this earlier. | Function |
 | A question stays open for one day, or until the person changes what the assistant may do. The number of open links per assistant is limited, for changes and approvals together. | Function |
-| Only the assistant that asked gets the result, with the ID of the request and for one day after the answer, also if its limits changed. Its sign-in then needs `context:read` if the request is about documents or circles, `vault:read` if it is about files, and both if it names both. It names no record that the assistant cannot find now. For everybody else, and for every other ID, there is no such request. Asking for the result changes nothing. | Function |
+| Only the assistant that asked gets the result, with the ID of the request and for one day after the answer, also if its limits changed, but not for [a secret](#use-passwords). Its sign-in then needs `context:read` if the request is about documents or circles, `vault:read` if it is about files, and both if it names both. It names no record that the assistant cannot find now. For everybody else, and for every other ID, there is no such request. Asking for the result changes nothing, except that a secret can be read only once. | Function |
 | An assistant limited to a selection can ask only for its own rights, and to make its records ordinary or delete them. To change what an assistant may do, it can name any circle or record and always gets a link, so it cannot find out what else there is. Only the page says that one does not exist. | Function. The link by server |
 | If the server keeps deleted records for 0 days, there is no request to delete. The assistant gets a link to the record, and a request from before cannot be allowed. | Server |
 | No request restores something from the trash or empties it, renames or forgets an assistant, or signs anybody out. | Server: there is none |
@@ -632,14 +632,22 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 
 <a name="use-passwords"></a>
 
-**Use passwords** lets an assistant find logins, cards, notes and personal details in the lists of the person's password managers, also of those that they connect later. It sees names, web addresses, apps, usernames, folders, collections, the names of own fields and which secrets there are. It sees no secret.
+**Use passwords** lets an assistant find logins, cards, notes and personal details in the lists of the person's password managers, also of those that they connect later. It sees names, web addresses, apps, usernames, folders, collections, the names of own fields and which secrets there are. It sees no secret there, but it can ask for one with `get_password`.
 
 | Rule | Enforced by |
 | --- | --- |
 | It is off at first, only the person turns it on, and it is always off with a selection and for an app that cannot be identified, as for **Use plugins**. | Function and a check of the table |
-| While it is off, `search_passwords` answers `PASSWORDS_OFF`, or `WRITE_ACCESS_DENIED` where it is always off. Turning it off counts from the next call on. | Server and row rules |
+| While it is off, `search_passwords` and `get_password` answer `PASSWORDS_OFF`, or `WRITE_ACCESS_DENIED` where it is always off. Turning it off counts from the next call on. | Server and row rules |
 | Neither of the two switches turns on the other. | Row rule |
 | Finding something asks nobody and does not reach the password manager. It searches the list that the server read the last time. | Server |
+| For each secret the person clicks **Allow** in the console and then approves on their phone. The server asks the phone only after the click. | Function and row rule. That the phone approved: server |
+| The assistant that asked gets the secret once, within a day after the click. If two calls come at once, one gets it. If the answer gets lost, it has to ask again. | Function |
+| Any change of its limits or switches ends what the person allowed, and so does deleting the plugin. A pause of the plugin, or another server or login, ends the request to the phone, and the person can ask the phone again on the page. | Function and trigger |
+| It counts only for the item as it was in the list when the assistant asked. If the item changed or is gone, nobody can allow it or ask the phone, and the assistant has to ask again. | Server |
+| A no, on the page or on the phone, means that it cannot ask about any secret of that item again for one day. The person can also say no on the page after they allowed it, until the assistant has the secret. That ends the request to the phone. | Function |
+| A no on the phone counts only if the server hears it. The server looks only when the assistant calls again, and Vaultwarden can answer a no like a request that got lost. Then the person can ask the phone again, and nobody gets the secret. | Server |
+| It gets no secret of an item for which Bitwarden asks for the master password again. | Server |
+| Nothing saves the secret. The log of the account has who asked, what the person answered and that the assistant was allowed to read it, with the ID of the item and the kind of secret, but without the name. | Function. That it is not saved: server |
 
 <a name="63-what-each-tool-needs"></a>
 
@@ -664,7 +672,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `manage_assistant` | `context:read` or `vault:read`. It is only about the assistant itself, and the person allows the new limits. An app that cannot be identified gets a link to the page, but cannot get **Use plugins** or **Use passwords**. To ask for these, it needs `context:read` |
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
 | `search_plugin_items`, `get_plugin_item` | `context:read` and [**Use plugins**](#use-plugins) |
-| `search_passwords` | `context:read` and [**Use passwords**](#use-passwords) |
+| `search_passwords`, `get_password` | `context:read` and [**Use passwords**](#use-passwords). For `get_password` also a click and the phone |
 | `import_plugin_items` | `context:write` and **Use plugins**. Attachments that it may not add are left out and named |
 | `manage_plugin` | `context:write` and **Use plugins**. To sync, also the level Edit, and `vault:write` if the plugin saves attachments |
 
@@ -724,7 +732,7 @@ If a mail or Paperless document is saved as a sensitive record, an assistant nee
 
 <a name="password-managers"></a>
 
-**Only the person in the console connects a password manager and updates its list.** An assistant with [**Use passwords**](#use-passwords) can search the list, but changes nothing. Row rules hide the plugin and its list from all other assistants and from background work, and the request to the phone from every assistant. PostgreSQL cannot read the list, so the server decrypts it for each search. It logs neither the words nor what it found. The server reads the vault only after the person approved it on their phone, and each approval works once. A pause, another server, login or owner, or deleting the plugin ends an open request at once, and all but the pause remove the list too. A trigger does that. Nothing saves the five words that the person compares, or the key of the vault. The log of the plugins says when the list was read and how many items it has, but no names.
+**Only the person in the console connects a password manager and updates its list.** An assistant with [**Use passwords**](#use-passwords) can search the list and [ask for a secret](#use-passwords), but changes nothing. Row rules hide the plugin and its list from all other assistants and from background work, and the requests to the phone from every assistant. PostgreSQL cannot read the list, so the server decrypts it for each search. It logs neither the words nor what it found. The server reads the vault only after the person approved it on their phone, and each approval works once. A pause, another server, login or owner, or deleting the plugin ends an open request at once, and all but the pause remove the list too. A trigger does that. Nothing saves the five words that the person compares, or the key of the vault. The log of the plugins says when the list was read and how many items it has, but no names.
 
 The server remembers which mails, Paperless documents and files a record was imported from. Only an import of the owner of the plugin changes that, not an edit of the text or of the import key. PostgreSQL shows these rows, with the sender and date of a mail, only to who may read the text of the record. Anybody else who finds the record can ask whether a mail they name is in it. This has limits:
 
@@ -814,7 +822,7 @@ If the server code gets one of these wrong, PostgreSQL does not stop it.
 | --- | --- |
 | Identity | Token, session, CSRF and recent sign-in checks. `required_scopes`, `default_scopes` and `public_tool_list`. Registration mode and groups. That the person, scopes and assistant set for a transaction are true |
 | Assistants | That the assistant's ID is the right one, and that a request is not labelled as background work |
-| Plugins | Who may read a mail thread that an import adds to. That the password is entered again when a plugin's address changes |
+| Plugins | That the phone approved before an assistant gets a secret, that the secret goes only into this one answer, and that items that ask for the master password again are left out. Who may read a mail thread that an import adds to. That the password is entered again when a plugin's address changes |
 | Sign-ins and sessions | That the person sees and changes only their own, and sees only their own log entries |
 | Records and circles | The numbers for size limits and for the days in the trash. The version check on archiving, restoring and moving. Moving or sharing [an archived record](#archived-documents). Settings and roles of an archived circle |
 | Sharing | The question before a person shares something sensitive. That the other account is enabled. Which usernames are listed |

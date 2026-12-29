@@ -29,9 +29,10 @@ use myctx_plugins::store::{
     get_user_plugin, list_user_plugins, toggle_plugin_enabled_with_audit,
 };
 use myctx_plugins::sync::{
-    PasswordAnswer, PluginSyncEngine, SavedPasswordList, SyncAuditContext, SyncOutcome,
+    PasswordAnswer, PasswordRequest, PluginSyncEngine, SavedPasswordList, SyncAuditContext,
+    SyncOutcome,
 };
-use myctx_types::{ImapTlsMode, PluginKind, SyncMode, UserId};
+use myctx_types::{AssistantAction, ImapTlsMode, PluginKind, SyncMode, UserId};
 use serde::de::DeserializeOwned;
 
 use self::input::{
@@ -61,6 +62,7 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
         .on(endpoints::IMPORT_PLUGIN_ITEMS, post_api_import_items)
         .on(endpoints::REQUEST_PASSWORD_LIST, post_api_request_passwords)
         .on(endpoints::CHECK_PASSWORD_REQUEST, post_api_check_passwords)
+        .on(endpoints::ASK_PHONE_FOR_PASSWORD, post_api_ask_phone)
         // An item whose list did not know its import key is fetched.
         .on(endpoints::DISMISS_PLUGIN_ITEMS, post_api_dismiss_items)
         .on(endpoints::UNDISMISS_PLUGIN_ITEMS, post_api_undismiss_items);
@@ -496,13 +498,36 @@ async fn post_api_request_passwords(
     let request = sync
         .request_password_list(&auth, parse_uuid(&raw_id, "plugin")?)
         .await?;
-    Ok(api_json(
+    Ok(phone_asked(request))
+}
+
+fn phone_asked(request: PasswordRequest) -> Response {
+    api_json(
         StatusCode::OK,
         &PasswordRequestView {
             words: request.words,
             ends_at: request.ends_at,
         },
-    ))
+    )
+}
+
+/// Only for a request that the person allowed and whose secret nobody got yet.
+async fn post_api_ask_phone(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let sync = require_sync(&state)?;
+    let id = parse_uuid(&raw_id, "request")?;
+    let allowed = myctx_requests::open_request(&state.requests, &session.caller(), id)
+        .await?
+        .filter(|request| request.allowed);
+    let Some(AssistantAction::ShowPassword(asked)) = allowed.map(|request| request.action) else {
+        return Err(api_error(StatusCode::NOT_FOUND, "Request not found.").into());
+    };
+    let auth = web_session_auth_user(&session);
+    let request = sync.request_password(&auth, id, asked).await?;
+    Ok(phone_asked(request))
 }
 
 async fn post_api_check_passwords(
@@ -627,7 +652,7 @@ async fn delete_api_plugin(
     Ok(api_json(StatusCode::OK, &DeletedResponse { deleted: true }))
 }
 
-fn web_session_auth_user(session: &WebSessionUser) -> AuthUser {
+pub(crate) fn web_session_auth_user(session: &WebSessionUser) -> AuthUser {
     AuthUser {
         caller: session
             .caller()

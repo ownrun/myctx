@@ -12,6 +12,7 @@ use tracing::field::Field;
 use tracing::level_filters::LevelFilter;
 use tracing::subscriber::set_default;
 use tracing::{Dispatch, Level};
+use tracing_subscriber::Registry;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
 use crate::imports::{lease, mail, mails};
@@ -20,6 +21,12 @@ use crate::imports::{lease, mail, mails};
 /// nobody hears the statement again. So this one exists before the first counter and stays.
 static SILENT: LazyLock<Dispatch> =
     LazyLock::new(|| Dispatch::new(tracing_subscriber::registry().with(LevelFilter::OFF)));
+
+/// The layer gets everything that this thread logs, until the caller drops the guard.
+pub fn listen(layer: impl Layer<Registry> + Send + Sync) -> DefaultGuard {
+    LazyLock::force(&SILENT);
+    set_default(tracing_subscriber::registry().with(layer))
+}
 
 #[derive(Clone, Default)]
 struct Work {
@@ -54,10 +61,8 @@ fn is_cleanup(event: &tracing::Event<'_>) -> bool {
 impl Work {
     /// Counts until the caller drops the guard.
     fn of_this_thread() -> (Self, DefaultGuard) {
-        LazyLock::force(&SILENT);
         let work = Self::default();
-        let counting = set_default(tracing_subscriber::registry().with(work.clone()));
-        (work, counting)
+        (work.clone(), listen(work))
     }
 
     /// The work since the last call.

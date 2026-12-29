@@ -1,10 +1,11 @@
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
+use uuid::Uuid;
 
 use super::{AclRole, AgentId, CircleAccess, CircleName, SpaceName};
 use crate::auth::Username;
 use crate::content::{RecordLevel, ShortDescription};
-use crate::ids::RecordUuid;
+use crate::ids::{PluginUuid, RecordUuid};
 
 /// Who has access to a record, and which.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +99,20 @@ pub enum AssistantAction {
         assistant: AgentId,
         limits: NewLimits,
     },
+    /// Give the assistant one secret of a password manager, once. PostgreSQL never learns what the item is called.
+    ShowPassword(AskedSecret),
+}
+
+/// Which secret of a password manager an assistant asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskedSecret {
+    pub plugin_id: PluginUuid,
+    pub item_id: Uuid,
+    pub key: String,
+    /// Of the item in the saved list. The key of a custom field is its position, so after a change of the item it can
+    /// mean another secret, and the request does not count any more.
+    pub revision: String,
 }
 
 /// What an assistant may do afterwards. What is missing stays as it is.
@@ -112,7 +127,7 @@ pub struct NewLimits {
     /// Whether it can use the mailboxes and Paperless servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_plugins: Option<bool>,
-    /// Whether it can find logins in the password managers.
+    /// Whether it can find logins in the password managers and ask for a secret of one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_passwords: Option<bool>,
 }
@@ -121,7 +136,7 @@ pub struct NewLimits {
 pub const USE_PLUGINS_ALLOWS: &str = "It can search and read everything in your mailboxes and Paperless servers, also in those that you connect later. It can import from them only as far as its level and sign-in allow. Mail can hold login codes, and anybody can send you one.";
 
 /// What "Use passwords" allows, for the same two places.
-pub const USE_PASSWORDS_ALLOWS: &str = "It can find logins, cards, notes and personal details in the lists of your password managers, also of those that you connect later: names, web addresses, apps, usernames, folders, collections, the names of your own fields and which secrets there are. It cannot see a password or another secret.";
+pub const USE_PASSWORDS_ALLOWS: &str = "It can find logins, cards, notes and personal details in the lists of your password managers, also of those that you connect later: names, web addresses, apps, usernames, folders, collections, the names of your own fields and which secrets there are. It can ask you for a secret, and you allow each one here and on your phone.";
 
 impl AssistantAction {
     pub fn records(&self) -> &[RecordUuid] {
@@ -141,7 +156,8 @@ impl AssistantAction {
             | Self::RestoreCircle { .. }
             | Self::RemoveCircleMember { .. }
             | Self::LeaveCircle { .. }
-            | Self::SetAssistantAccess { .. } => &[],
+            | Self::SetAssistantAccess { .. }
+            | Self::ShowPassword(_) => &[],
         }
     }
 

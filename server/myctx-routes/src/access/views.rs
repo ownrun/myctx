@@ -6,8 +6,8 @@ use myctx_console_api::access as wire;
 use myctx_console_api::access::{
     AccessChangedResponse, AccessRecordView, ActionAssistantView, ActionEffectView,
     ActionRecordView, ActionView, AgentApprovalView, AgentApprovalsResponse, AgentRecordView,
-    AgentRecordsView, AgentTokenView, AgentView, ChangeView, ChangedRecordView, ConfirmView,
-    DeniedRequestView, DocumentAccessSummary, DocumentCircleView, DocumentMemberView,
+    AgentRecordsView, AgentTokenView, AgentView, AskedPasswordView, ChangeView, ChangedRecordView,
+    ConfirmView, DeniedRequestView, DocumentAccessSummary, DocumentCircleView, DocumentMemberView,
     FileLeftOutView, InactiveAgentView, OpenQuestionView, QuestionRecordView, QuestionView,
     RecordAgentView, RecordReadView, RecordReader, RecordRef,
 };
@@ -134,6 +134,8 @@ pub fn question_view(row: approvals::Question) -> QuestionView {
             })
             .collect(),
         change: None,
+        password: None,
+        allowed: false,
     }
 }
 
@@ -203,7 +205,10 @@ fn file_left_out_view(left: FileLeftOut) -> FileLeftOutView {
     }
 }
 
-pub fn request_view(row: myctx_requests::Request) -> Result<QuestionView, ServiceError> {
+pub fn request_view(
+    row: myctx_requests::Request,
+    password: Option<AskedPasswordView>,
+) -> Result<QuestionView, ServiceError> {
     let change = match row.change {
         Some(change) => change_view(change)?,
         None => ChangeView {
@@ -230,6 +235,8 @@ pub fn request_view(row: myctx_requests::Request) -> Result<QuestionView, Servic
         answer_until: row.answer_until,
         records: Vec::new(),
         change: Some(change),
+        password,
+        allowed: row.allowed,
     })
 }
 
@@ -250,6 +257,7 @@ pub fn approvals_view(row: approvals::Approvals) -> AgentApprovalsResponse {
 fn denied_request_view(row: approvals::DeniedRequest) -> DeniedRequestView {
     let about = match (row.titles.as_slice(), row.circle) {
         ([], _) if row.about_rights => "What an assistant may do".into(),
+        ([], _) if row.about_password => "A secret in a password manager".into(),
         ([], Some(circle)) => format!("The circle {circle}"),
         ([], None) => "Something that you can no longer see".into(),
         (titles, _) => titles.join(", "),

@@ -48,6 +48,10 @@ pub enum Error {
     ItemChanged,
     #[error("the item has no such secret, or its organization hides it from this account")]
     NoSuchSecret,
+    #[error(
+        "the item asks for the master password again, so its secrets are only shown in Bitwarden"
+    )]
+    Reprompt,
     #[error(transparent)]
     Crypto(#[from] CryptoError),
     #[error(transparent)]

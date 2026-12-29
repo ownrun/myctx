@@ -9,10 +9,11 @@ use crate::{Connection, PluginError};
 
 /// A password manager. It opens nothing before the person approved it on their phone, and each approval works once.
 pub trait Passwords: Send + Sync {
-    /// Ask the phone of the person for the list of items.
+    /// Ask the phone of the person for one secret, or without it for the list of items.
     fn start<'a>(
         &'a self,
         connection: &'a Connection<'a>,
+        secret: Option<WantedSecret>,
     ) -> BoxFuture<'a, Result<Started, PluginError>>;
 
     /// Ask once if the person answered. The other server limits how often it can be asked.
@@ -29,6 +30,30 @@ pub trait Passwords: Send + Sync {
         sign_in: SignIn,
         approval: Approval,
     ) -> BoxFuture<'a, Result<PasswordList, PluginError>>;
+
+    /// Read the secret that the [`SignIn`] was made for. Delete the saved one before, as for [`Self::list`].
+    fn reveal<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        sign_in: SignIn,
+        approval: Approval,
+    ) -> BoxFuture<'a, Result<Revealed, PluginError>>;
+}
+
+/// Which secret the person is asked for.
+pub struct WantedSecret {
+    pub item: Uuid,
+    /// The key of a [`SecretInfo`].
+    pub key: String,
+    /// Of the [`PasswordItem`] that the person saw. If the item changed since, nobody gets the secret.
+    pub revision: String,
+}
+
+/// A secret that the person allowed. It has no `Debug` and is wiped, and nothing may save it.
+pub struct Revealed {
+    pub secret: Zeroizing<String>,
+    /// Only of a one-time code.
+    pub valid_until: Option<Timestamp>,
 }
 
 /// A request that waits for the person.

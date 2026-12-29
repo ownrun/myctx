@@ -278,6 +278,16 @@ fn activity_says_what_happened_to_a_record_and_hides_what_is_gone() -> anyhow::R
         assert_eq!(sentence(action, details)?, expected);
         anyhow::Ok(())
     })?;
+    let secret =
+        serde_json::json!({"agent_name": "Research Bot", "do": "show_password", "key": "totp"});
+    assert_eq!(
+        sentence("request.ask", secret.clone())?,
+        "Research Bot asked to see the one-time code of an item in your password manager"
+    );
+    assert_eq!(
+        sentence("request.use", secret)?,
+        "Research Bot was allowed to read the one-time code of an item in your password manager"
+    );
     let deleted = |version: Option<u32>| serde_json::json!({"agent_name": "Research Bot", "do": "delete", "title": "Boiler", "records": 1, "version": version});
     assert_eq!(
         sentence("request.allow", deleted(None))?,

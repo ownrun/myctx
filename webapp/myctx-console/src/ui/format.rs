@@ -381,6 +381,37 @@ pub fn clean_browse_snippet(raw: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// What a secret of a password manager is, by its key and by the name of a field that the person added.
+pub fn format_secret(key: &str, label: Option<&str>) -> String {
+    let known = match key {
+        "totp" => "one-time code",
+        "card.cardholderName" => "name on the card",
+        "card.number" => "card number",
+        "card.expMonth" => "expiry month of the card",
+        "card.expYear" => "expiry year of the card",
+        "card.code" => "security code of the card",
+        "identity.ssn" => "social security number",
+        _ => "",
+    };
+    match key.split_once('.') {
+        _ if !known.is_empty() => known.to_string(),
+        Some(("custom", number)) => match label {
+            // Two fields can have the same name.
+            Some(label) => format!("field {number} \"{label}\""),
+            None => format!("field {number}"),
+        },
+        // `passportNumber` is the passport number.
+        Some((_, name)) => name
+            .chars()
+            .flat_map(|c| {
+                let space = c.is_ascii_uppercase().then_some(' ');
+                space.into_iter().chain([c.to_ascii_lowercase()])
+            })
+            .collect(),
+        None => key.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,6 +425,19 @@ mod tests {
         assert_eq!(format_bytes(2048), "2.0 KB");
         assert_eq!(format_bytes(3 * 1024 * 1024), "3.0 MB");
         assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.0 GB");
+    }
+
+    #[test]
+    fn names_the_secrets_of_a_password_manager() {
+        [
+            ("password", None, "password"),
+            ("card.code", None, "security code of the card"),
+            ("identity.passportNumber", None, "passport number"),
+            ("custom.2", Some("PIN"), "field 2 \"PIN\""),
+            ("custom.2", None, "field 2"),
+        ]
+        .into_iter()
+        .for_each(|(key, label, expected)| assert_eq!(format_secret(key, label), expected));
     }
 
     #[test]

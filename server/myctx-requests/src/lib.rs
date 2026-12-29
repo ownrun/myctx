@@ -17,8 +17,8 @@ use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowTimestamp, RowValidated, from_sqlx};
 use myctx_records::sensitive::set_sensitive_in_tx;
 use myctx_types::{
-    AUDIT_ACTOR_UI, AgentId, AssistantAction, AuditReason, EffectiveScopes, QuestionUuid,
-    RecordUuid, RequestStatus, Sha256Hex, StoredOidcIssuer, UserId,
+    AUDIT_ACTOR_UI, AgentId, AskedSecret, AssistantAction, AuditReason, EffectiveScopes,
+    QuestionUuid, RecordUuid, RequestStatus, Sha256Hex, StoredOidcIssuer, UserId,
 };
 use sqlx::Row;
 use sqlx::types::Json;
@@ -54,8 +54,8 @@ impl Requests {
 }
 
 /// Ask the person to let the server do something. It tries that first and undoes it, so that the person gets no
-/// question about something that cannot work. Only for what an assistant may do it always asks, because the answer would
-/// tell a limited one what it may not see. The page tells the person.
+/// question about something that cannot work. For what an assistant may do it always asks, because the answer would
+/// tell a limited one what it may not see. The page tells the person. A secret of a password manager changes nothing.
 pub async fn ask_action(
     requests: &Requests,
     caller: &Caller,
@@ -68,7 +68,10 @@ pub async fn ask_action(
     if seen.status != RequestStatus::New && !requests.only_a_link(action) {
         return Ok(seen);
     }
-    if matches!(action, AssistantAction::SetAssistantAccess { .. }) {
+    if matches!(
+        action,
+        AssistantAction::SetAssistantAccess { .. } | AssistantAction::ShowPassword(_)
+    ) {
         return call_ask(pools, caller, action, why, true).await;
     }
     let person = as_person(caller);
@@ -222,7 +225,7 @@ pub async fn request_answer(
     }))
 }
 
-/// A request that waits for the person.
+/// A request that waits for the person: for an answer, or for their phone.
 #[derive(Debug, Clone)]
 pub struct Request {
     pub id: QuestionUuid,
@@ -235,6 +238,9 @@ pub struct Request {
     pub why: Option<String>,
     pub asked_at: Timestamp,
     pub answer_until: Timestamp,
+    pub action: AssistantAction,
+    /// The person allowed to show a secret, and the assistant did not get it yet.
+    pub allowed: bool,
     /// Missing if it cannot be done any more, for example because the person did it already.
     pub change: Option<Change>,
     /// Then why it cannot be done, if the assistant did not learn that.
@@ -242,7 +248,7 @@ pub struct Request {
 }
 
 /// A request with what it would change now. `None` once it is answered, its time is over, or it belongs to somebody
-/// else. This makes the change and undoes it.
+/// else. One for a secret stays after the answer, until the assistant got it. This makes the change and undoes it.
 pub async fn open_request(
     requests: &Requests,
     caller: &Caller,
@@ -251,9 +257,10 @@ pub async fn open_request(
     let mut tx = requests.pools.begin_write_tx(caller).await?;
     let Some(row) = sqlx::query(
         "SELECT context.request_action(q) AS action, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
-                q.reported_name, g.client_id, g.issuer, g.client_id = 'external-as' AS unidentified, q.why, q.asked_at, q.answer_until
+                q.reported_name, g.client_id, g.issuer, g.client_id = 'external-as' AS unidentified, q.why, q.asked_at, q.answer_until,
+                q.done_at IS NOT NULL AS allowed
          FROM context.action_requests q JOIN context.agents g USING (user_id, agent_id)
-         WHERE q.id = $1 AND context.request_open(q)",
+         WHERE q.id = $1 AND (context.request_open(q) OR context.password_allowed(q))",
     )
     .bind(id.as_uuid())
     .fetch_optional(&mut *tx)
@@ -283,13 +290,39 @@ pub async fn open_request(
         why: row.get("why"),
         asked_at: row.timestamp("asked_at"),
         answer_until: row.timestamp("answer_until"),
+        action,
+        allowed: row.get("allowed"),
         change,
         problem,
     }))
 }
 
+/// Which secret this request of the caller is about, if it is about one. This crate cannot know if the password manager
+/// still has it.
+pub async fn asked_secret(
+    Requests { pools, .. }: &Requests,
+    caller: &Caller,
+    id: QuestionUuid,
+) -> Result<Option<AskedSecret>, ServiceError> {
+    let action: Option<Json<AssistantAction>> = pools
+        .with_read_tx(caller, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar("SELECT action FROM context.action_requests WHERE id = $1 AND action ->> 'do' = 'show_password'")
+                    .bind(id.as_uuid())
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(from_sqlx)
+            })
+        })
+        .await?;
+    Ok(match action {
+        Some(Json(AssistantAction::ShowPassword(secret))) => Some(secret),
+        _ => None,
+    })
+}
+
 /// Deny a request, or allow it with the digest of the change that the person saw, and make that change. `false` if there
-/// is no such open request.
+/// is no such open request. A secret that the person allowed already can still be denied.
 pub async fn answer_request(
     requests: &Requests,
     caller: &Caller,

@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use axum::routing::{get, post};
 use axum::{Form, Json, Router};
 use http::{HeaderMap, StatusCode, header};
@@ -11,7 +11,8 @@ use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use myctx_plugin_api::{
     Accounts, Answer, Approval, Connection, Login, PasswordItem, PasswordItemKind, PasswordList,
-    Passwords, Plugin, PluginError, Reason, SecretInfo, Settings, SignIn, Started, Tested, Wording,
+    Passwords, Plugin, PluginError, Reason, Revealed, SecretInfo, Settings, SignIn, Started,
+    Tested, WantedSecret, Wording,
 };
 use myctx_plugin_bitwarden::BitwardenPlugin;
 use myctx_plugin_imap::{
@@ -43,11 +44,77 @@ pub fn mock_plugins() -> Plugins {
 }
 
 /// Bitwarden without a network. The email address of the account says what the person answers on the phone: `waiting`,
-/// `denied`, or else yes. For `slow` the answer comes only after [`SLOW`], and for `slow-list` the first list.
+/// `denied`, or else yes. For `slow` the answer comes only after [`SLOW`], and for `slow-list` the first list. For one
+/// secret the item says it too, see [`VAULT`].
 struct MockBitwarden(BitwardenPlugin);
+
+/// The items of the vault, with the numbers of their IDs.
+const VAULT: [(u128, &str); 7] = [
+    (1, "shop"),
+    (ASKS_AGAIN, "bank"),
+    (NOT_ALLOWED, "club"),
+    (NOT_ANSWERED, "gym"),
+    (SLOW_ONCE, "school"),
+    (LIBRARY, "library"),
+    (NO_THEN_NOTHING, "cinema"),
+];
+/// It asks for the master password again.
+const ASKS_AGAIN: u128 = 2;
+/// The person says no on the phone.
+const NOT_ALLOWED: u128 = 3;
+const NOT_ANSWERED: u128 = 4;
+/// The first look for the answer comes only after [`SLOW`].
+const SLOW_ONCE: u128 = 5;
+/// It has two custom fields, and reading one of them waits for [`SLOW`].
+const LIBRARY: u128 = 6;
+/// The first answer is a no that comes only after [`SLOW`]. Later requests get no answer.
+const NO_THEN_NOTHING: u128 = 7;
+
+/// The person put the fields of the library in another order.
+pub static LIBRARY_CHANGED: AtomicBool = AtomicBool::new(false);
+
+fn library_changed(item: u128) -> bool {
+    item == LIBRARY && LIBRARY_CHANGED.load(Ordering::Relaxed)
+}
+
+fn revision(item: u128) -> &'static str {
+    if library_changed(item) { "2" } else { "1" }
+}
+
+fn secrets(item: u128) -> Vec<SecretInfo> {
+    let fields = match (item, library_changed(item)) {
+        (LIBRARY, false) => vec![("custom.1", Some("PIN")), ("custom.2", Some("Card"))],
+        (LIBRARY, true) => vec![("custom.1", Some("Card")), ("custom.2", Some("PIN"))],
+        _ => vec![("password", None)],
+    };
+    let info = |(key, label): (&str, Option<&str>)| SecretInfo {
+        key: key.to_owned(),
+        label: label.map(ToOwned::to_owned),
+    };
+    fields.into_iter().map(info).collect()
+}
+
+/// The item and the key of the secret that somebody asked for.
+fn wanted(sign_in: &SignIn) -> Result<Option<(u128, String)>> {
+    let saved = std::str::from_utf8(sign_in.as_bytes())?;
+    let (_, target) = saved
+        .strip_prefix("KEY-FOR-THE-ANSWER-")
+        .and_then(|rest| rest.split_once('/'))
+        .context("another key")?;
+    target
+        .split_once(':')
+        .map(|(item, key)| Ok((item.parse()?, key.to_owned())))
+        .transpose()
+}
+
+/// How often a phone was asked, in all tests of this program.
+pub static PHONE_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
 /// How often somebody looked for the answer of a phone, in all tests of this program.
 pub static PHONE_POLLS: AtomicUsize = AtomicUsize::new(0);
+
+/// How often somebody read a secret, in all tests of this program.
+pub static SECRETS_READ: AtomicUsize = AtomicUsize::new(0);
 
 /// A slow call has begun, and it may go on.
 pub static SLOW: (Notify, Notify) = (Notify::const_new(), Notify::const_new());
@@ -96,10 +163,23 @@ impl Plugin for MockBitwarden {
 }
 
 impl Passwords for MockBitwarden {
-    fn start<'a>(&'a self, _: &'a Connection<'a>) -> BoxFuture<'a, Result<Started, PluginError>> {
+    fn start<'a>(
+        &'a self,
+        _: &'a Connection<'a>,
+        secret: Option<WantedSecret>,
+    ) -> BoxFuture<'a, Result<Started, PluginError>> {
         Box::pin(async {
+            let number = PHONE_REQUESTS.fetch_add(1, Ordering::Relaxed);
+            let target = match secret {
+                Some(wanted) if wanted.revision != revision(wanted.item.as_u128()) => {
+                    return Err(PluginError::Changed("the item changed".to_owned()));
+                }
+                Some(wanted) => format!("{}:{}", wanted.item.as_u128(), wanted.key),
+                None => String::new(),
+            };
+            let key = format!("KEY-FOR-THE-ANSWER-{number}/{target}");
             Ok(Started {
-                sign_in: SignIn::from_bytes(b"KEY-FOR-THE-ANSWER".to_vec().into()),
+                sign_in: SignIn::from_bytes(key.into_bytes().into()),
                 words: "alpha-bravo-charlie-delta-echo".to_owned(),
                 ends_at: jiff::Timestamp::now() + jiff::SignedDuration::from_mins(15),
             })
@@ -112,15 +192,25 @@ impl Passwords for MockBitwarden {
         sign_in: &'a SignIn,
     ) -> BoxFuture<'a, Result<Answer, PluginError>> {
         Box::pin(async move {
+            static SCHOOL_IS_SLOW: AtomicBool = AtomicBool::new(true);
+            static CINEMA_IS_SLOW: AtomicBool = AtomicBool::new(true);
             PHONE_POLLS.fetch_add(1, Ordering::Relaxed);
-            assert_eq!(sign_in.as_bytes(), b"KEY-FOR-THE-ANSWER");
+            let item = wanted(sign_in)?.map(|(item, _)| item);
             let account = self.0.name(connection.login)?;
-            if account == "slow@example.com" {
+            let is_first = match item {
+                Some(SLOW_ONCE) => SCHOOL_IS_SLOW.swap(false, Ordering::Relaxed),
+                Some(NO_THEN_NOTHING) => CINEMA_IS_SLOW.swap(false, Ordering::Relaxed),
+                _ => false,
+            };
+            if account == "slow@example.com" || is_first {
                 wait_in_slow_call().await;
             }
-            Ok(match account.as_str() {
-                "waiting@example.com" => Answer::Waiting,
-                "denied@example.com" => Answer::Denied,
+            Ok(match (account.as_str(), item) {
+                (_, Some(item)) if library_changed(item) => Answer::Gone,
+                (_, Some(NO_THEN_NOTHING)) if is_first => Answer::Denied,
+                (_, Some(NO_THEN_NOTHING)) => Answer::Waiting,
+                ("waiting@example.com", _) | (_, Some(NOT_ANSWERED)) => Answer::Waiting,
+                ("denied@example.com", _) | (_, Some(NOT_ALLOWED)) => Answer::Denied,
                 _ => Answer::Approved(Approval::new("KEY-OF-THE-VAULT".to_owned().into())),
             })
         })
@@ -129,10 +219,11 @@ impl Passwords for MockBitwarden {
     fn list<'a>(
         &'a self,
         connection: &'a Connection<'a>,
-        _: SignIn,
+        sign_in: SignIn,
         approval: Approval,
     ) -> BoxFuture<'a, Result<PasswordList, PluginError>> {
         Box::pin(async move {
+            assert_eq!(wanted(&sign_in)?, None);
             static FIRST_LIST: AtomicBool = AtomicBool::new(true);
             if self.0.name(connection.login)? == "slow-list@example.com"
                 && FIRST_LIST.swap(false, Ordering::Relaxed)
@@ -140,23 +231,44 @@ impl Passwords for MockBitwarden {
                 wait_in_slow_call().await;
             }
             assert_eq!(approval.into_key().as_str(), "KEY-OF-THE-VAULT");
+            let items = VAULT.into_iter().map(|(id, name)| PasswordItem {
+                id: uuid::Uuid::from_u128(id),
+                kind: PasswordItemKind::Login,
+                name: format!("Example {name}"),
+                username: Some("alice@example.com".to_owned()),
+                websites: vec![format!("https://{name}.example.com")],
+                folder: None,
+                collections: Vec::new(),
+                reprompt: id == ASKS_AGAIN,
+                revision: revision(id).to_owned(),
+                secrets: secrets(id),
+            });
             Ok(PasswordList {
-                items: vec![PasswordItem {
-                    id: uuid::Uuid::from_u128(1),
-                    kind: PasswordItemKind::Login,
-                    name: "Example shop".to_owned(),
-                    username: Some("alice@example.com".to_owned()),
-                    websites: vec!["https://shop.example.com".to_owned()],
-                    folder: None,
-                    collections: Vec::new(),
-                    reprompt: false,
-                    revision: "1".to_owned(),
-                    secrets: vec![SecretInfo {
-                        key: "password".to_owned(),
-                        label: None,
-                    }],
-                }],
+                items: items.collect(),
                 unreadable: 2,
+            })
+        })
+    }
+
+    fn reveal<'a>(
+        &'a self,
+        _: &'a Connection<'a>,
+        sign_in: SignIn,
+        approval: Approval,
+    ) -> BoxFuture<'a, Result<Revealed, PluginError>> {
+        Box::pin(async move {
+            assert_eq!(approval.into_key().as_str(), "KEY-OF-THE-VAULT");
+            let (item, key) = wanted(&sign_in)?.context("asked for the list")?;
+            SECRETS_READ.fetch_add(1, Ordering::Relaxed);
+            if item == LIBRARY {
+                wait_in_slow_call().await;
+            }
+            if library_changed(item) {
+                return Err(PluginError::Changed("the item changed".to_owned()));
+            }
+            Ok(Revealed {
+                secret: format!("SECRET-{key}-OF-{item}").into(),
+                valid_until: None,
             })
         })
     }

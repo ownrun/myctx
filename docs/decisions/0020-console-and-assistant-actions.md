@@ -372,8 +372,10 @@ ask for one of its secrets.
   assistant asks with A4, and one click turns it on. Like "Use plugins", it is always off with a [selection](#limited) and for an app that cannot be identified.
 - **V2 searches the list that V1 saved.** The answer says when that was, and has the page where the person updates it. The server never asks the phone for a
   search. The database cannot read the list, so the server searches it, and it logs neither the words nor the names.
-- **V3 needs both, the click and the phone.** The click names the assistant, the item and the kind of secret. The phone opens the vault, and the server forgets
-  the key right after. The assistant gets the secret once. The log says which item, which kind of secret, which assistant and when, but not the name.
+- **V3 needs both, the click and the phone.** The click names the assistant, the item and the kind of secret. Only then the server asks the phone, and the page
+  shows the five words and can ask the phone again. The phone opens the vault, and the server forgets the key right after. The assistant calls again with
+  `request_id` and gets the secret once. The log says which item, which kind of secret, which assistant and when, but not the name. The click counts
+  only for the item as it was in the list when the assistant asked, because a field that the person added is known only by its position.
 - **No secret of an item that asks for the master password again** goes to an assistant. The person marked it as more important than the others.
 - An assistant cannot connect, change, pause or delete a password manager, and not start V1. For all of that `orient` has the page.
 
@@ -790,7 +792,7 @@ The codes that exist already stay, such as `INSUFFICIENT_SCOPE`, `VERSION_CONFLI
 | `manage_assistant` | `context:read` or `vault:read` |
 | `manage_circle` | C2: `context:write`. C7: `sharing:write`. Others: `sharing:write`, `context:write` and `vault:write` |
 | `search_plugin_items`, `get_plugin_item` | `context:read` (2) |
-| `search_passwords` | `context:read` (3) |
+| `search_passwords`, `get_password` | `context:read` (3) |
 | `import_plugin_items` | `context:write` (2). For attachments also `vault:write` |
 | `manage_plugin` | `context:write` (2). For M9 also `vault:write` if the plugin saves attachments |
 

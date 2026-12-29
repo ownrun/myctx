@@ -8,11 +8,12 @@ use axum::http::StatusCode;
 use myctx_access::approvals;
 use myctx_auth::WebSessionUser;
 use myctx_console_api::access::{
-    AgentApprovalsQuery, AnswerQuestionRequest, AnswerQuestionResponse, EndedApprovalsResponse,
-    RecordReadView,
+    AgentApprovalsQuery, AnswerQuestionRequest, AnswerQuestionResponse, AskedPasswordView,
+    EndedApprovalsResponse, RecordReadView,
 };
 use myctx_console_api::endpoints;
-use myctx_types::{QuestionUuid, RecordUuid};
+use myctx_plugins::sync::ITEM_CHANGED;
+use myctx_types::{AskedSecret, AssistantAction, QuestionUuid, RecordUuid};
 
 use super::agents::parse_agent_id;
 use super::views::{
@@ -23,6 +24,7 @@ use crate::http::{
     ApiErr, ApiResult, ConsoleRouter, EndpointRouter as _, api_error, no_cache_json,
     parse_document_id, parse_json, parse_query, parse_uuid,
 };
+use crate::routes::plugins::web_session_auth_user;
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
@@ -65,10 +67,41 @@ async fn get_question(
         return Ok(no_cache_json(&question_view(question)));
     }
     let caller = session.caller().with_reason("Looked at a request");
-    let request = myctx_requests::open_request(&state.requests, &caller, id)
+    let mut request = myctx_requests::open_request(&state.requests, &caller, id)
         .await?
         .ok_or_else(no_question)?;
-    Ok(no_cache_json(&request_view(request)?))
+    let password = match &request.action {
+        AssistantAction::ShowPassword(asked) => {
+            let password = asked_password(&state, &session, asked).await?;
+            if password.is_none() {
+                request.change = None;
+                request.problem = Some("The item changed since the assistant asked, the list of your password manager does not have it any more, or Bitwarden asks for your master password before it shows it. The assistant has to ask again. If you deny this, it cannot ask about this item for a day.".into());
+            }
+            password
+        }
+        _ => None,
+    };
+    Ok(no_cache_json(&request_view(request, password)?))
+}
+
+/// What the saved list says about the secret, if an assistant can still get it.
+async fn asked_password(
+    state: &ConsoleState,
+    session: &WebSessionUser,
+    asked: &AskedSecret,
+) -> Result<Option<AskedPasswordView>, ApiErr> {
+    let Some(plugins) = &state.plugins else {
+        return Ok(None);
+    };
+    let auth = web_session_auth_user(session);
+    let listed = plugins.sync.asked_secret(&auth, asked).await?;
+    Ok(listed.map(|found| AskedPasswordView {
+        plugin: found.plugin_name.into_inner(),
+        item: found.item.name,
+        username: found.item.username,
+        key: asked.key.clone(),
+        label: found.label,
+    }))
 }
 
 async fn post_answer(
@@ -86,6 +119,13 @@ async fn post_answer(
     let caller = session.caller().with_reason("Answered an assistant");
     if let Some(allowed) = approvals::answer_question(&state.access, &caller, id, allow).await? {
         return Ok(no_cache_json(&AnswerQuestionResponse { allowed }));
+    }
+    // PostgreSQL cannot read the list, so it cannot check this.
+    if seen.is_some()
+        && let Some(asked) = myctx_requests::asked_secret(&state.requests, &caller, id).await?
+        && asked_password(&state, &session, &asked).await?.is_none()
+    {
+        return Err(api_error(StatusCode::CONFLICT, ITEM_CHANGED).into());
     }
     if !myctx_requests::answer_request(&state.requests, &caller, id, seen).await? {
         return Err(no_question());

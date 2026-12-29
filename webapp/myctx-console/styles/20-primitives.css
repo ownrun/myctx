@@ -124,7 +124,7 @@
 }
 
 .btn:hover:not(:disabled) { border-color: var(--border-strong); background: var(--surface-subtle); }
-.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn:disabled, .btn[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
 .btn-sm, .btn-compact {
   height: 28px;
   padding: 0 9px;

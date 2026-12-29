@@ -482,8 +482,10 @@ pub struct Approvals {
 /// A change that the person denied.
 #[derive(Debug, Clone)]
 pub struct DeniedRequest {
-    /// It named no record and no circle, so it was about what the assistant may do.
+    /// It was about what the assistant may do.
     pub about_rights: bool,
+    /// It was about a secret in a password manager.
+    pub about_password: bool,
     pub circle: Option<CircleName>,
     /// Those that the person can still see.
     pub titles: Vec<String>,
@@ -534,7 +536,8 @@ async fn approvals_in_tx(
     .await
     .map_err(from_sqlx)?;
     let denied_requests = sqlx::query(
-        "SELECT q.circle, q.circle IS NULL AND q.records = '{}' AS about_rights, q.answer_until, ARRAY(
+        "SELECT q.circle, q.action ->> 'do' = 'set_assistant_access' AS about_rights,
+                q.action ->> 'do' = 'show_password' AS about_password, q.answer_until, ARRAY(
            SELECT r.title::text FROM unnest(q.records) WITH ORDINALITY x (id, position)
            JOIN context.records r ON r.id = x.id ORDER BY x.position) AS titles
          FROM context.action_requests q WHERE q.agent_id = $1 AND q.denied_at IS NOT NULL ORDER BY q.denied_at DESC",
@@ -547,6 +550,7 @@ async fn approvals_in_tx(
     .map(|row| {
         Ok(DeniedRequest {
             about_rights: row.get("about_rights"),
+            about_password: row.get("about_password"),
             circle: row.opt_validated("circle")?,
             titles: row.get("titles"),
             ends_at: row.timestamp("answer_until"),

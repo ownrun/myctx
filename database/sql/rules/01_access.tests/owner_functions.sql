@@ -126,6 +126,8 @@ INSERT INTO allowed VALUES
   ('context.refresh_preview_passages()'),
   ('context.remember_agent_name(text)'),
   ('context.reserve_embedding_bytes(bigint,uuid)'),
+  ('context.poll_password_request(uuid)'),
+  ('context.end_password_sign_in(uuid,bytea,text)'),
   ('context.finish_request(uuid,uuid[],uuid[],timestamp with time zone,uuid[],uuid[])'),
   ('context.request_action(context.action_requests)'),
   ('context.request_result(uuid)'),
