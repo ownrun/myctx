@@ -1,6 +1,6 @@
 use leptos::prelude::*;
+use myctx_console_api::content::ContentDocumentSummary;
 use myctx_types::{DocumentSortOrder, MAX_BULK_ARCHIVE_IDS, RecordKind, RecordUuid};
-use myctx_wire::content::ContentDocumentSummary;
 
 use super::bulk::BulkSelectState;
 use super::model::{DocTableEntry, build_doc_table_entries, is_archivable_row};

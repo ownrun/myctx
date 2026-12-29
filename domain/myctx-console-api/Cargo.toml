@@ -1,5 +1,5 @@
 [package]
-name = "myctx-wire"
+name = "myctx-console-api"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }

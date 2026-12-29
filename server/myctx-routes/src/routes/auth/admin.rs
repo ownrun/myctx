@@ -5,10 +5,10 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use myctx_caller::ServiceError;
+use myctx_console_api::OkResponse;
+use myctx_console_api::auth::{LinkIdentityResponse, LogoutAllResponse};
+use myctx_console_api::endpoints;
 use myctx_oauth::db::{list_user_identities, list_user_web_sessions};
-use myctx_wire::OkResponse;
-use myctx_wire::auth::{LinkIdentityResponse, LogoutAllResponse};
-use myctx_wire::endpoints;
 
 use super::invalidate_feed_cache;
 use super::{

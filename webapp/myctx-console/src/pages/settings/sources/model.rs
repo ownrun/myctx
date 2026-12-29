@@ -2,11 +2,11 @@ use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
 
+use myctx_console_api::sources::{
+    ImapTlsModeWire, SourceDraftView, SourceKindWire, SourcePayload, SourceView, SyncModeWire,
+};
 use myctx_types::{
     ImapFolder, ImapFolderError, SourceName, SourceNameError, SourceUuid, Tag, TagError,
-};
-use myctx_wire::sources::{
-    ImapTlsModeWire, SourceDraftView, SourceKindWire, SourcePayload, SourceView, SyncModeWire,
 };
 use strum::VariantArray;
 use url::Url;

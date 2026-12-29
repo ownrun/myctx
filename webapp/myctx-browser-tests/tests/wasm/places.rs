@@ -10,12 +10,12 @@ use myctx_browser_tests::fixtures::{
     space_summary, trash_entry, trash_response,
 };
 use myctx_browser_tests::{NameMatch, Page, PageGuard, RouteAction, WasmTestEnv};
-use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
-use myctx_wire::OkResponse;
-use myctx_wire::content::{
+use myctx_console_api::OkResponse;
+use myctx_console_api::content::{
     ContentDocumentSummary, OverdueTrashView, PrefixSummary, PrefixesResponse,
     SharedRecordsResponse,
 };
+use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
 use serde_json::json;
 
 fn prefix(space: &str, prefix: &str, documents: i64, files: i64) -> Result<PrefixSummary> {

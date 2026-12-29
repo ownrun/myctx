@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::sources::SourceKindWire;
 use myctx_types::{CircleName, SpaceName};
-use myctx_wire::sources::SourceKindWire;
 
 use super::state::{AppState, SignedInSession};
 use crate::api::ConsoleApi;

@@ -3,8 +3,8 @@ mod agents;
 pub mod sources;
 
 use leptos::prelude::*;
+use myctx_console_api::sources::{SourceDefaultsView, SourceView};
 use myctx_types::{SourceUuid, SpaceName, Username};
-use myctx_wire::sources::{SourceDefaultsView, SourceView};
 
 use self::account::AccountSettingsView;
 use self::agents::AgentsSettingsView;

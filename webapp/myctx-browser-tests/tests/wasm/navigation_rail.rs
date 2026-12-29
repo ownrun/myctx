@@ -7,9 +7,9 @@ use myctx_browser_tests::fixtures::{
     open_question, question_view, signed_in_me, space_summary, tag_summary, utc_ts,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
+use myctx_console_api::auth::{AuthAuditEntryView, AuthProvidersResponse};
+use myctx_console_api::content::ContentDocumentVersionsResponse;
 use myctx_types::{QuestionUuid, RecordUuid, SessionUuid};
-use myctx_wire::auth::{AuthAuditEntryView, AuthProvidersResponse};
-use myctx_wire::content::ContentDocumentVersionsResponse;
 use serde_json::{Value, json};
 
 fn demo_auth_providers() -> Result<AuthProvidersResponse> {
@@ -18,7 +18,7 @@ fn demo_auth_providers() -> Result<AuthProvidersResponse> {
     )?]))
 }
 
-fn demo_auth_info(session_id: SessionUuid) -> Result<myctx_wire::auth::AuthInfoResponse> {
+fn demo_auth_info(session_id: SessionUuid) -> Result<myctx_console_api::auth::AuthInfoResponse> {
     let mut info = auth_info_response(session_id)?;
     info.audit_log.push(AuthAuditEntryView {
         id: 1,

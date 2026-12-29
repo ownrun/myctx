@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
+use myctx_console_api::auth::{AuthAuditEntryView, AuthProviderView, UserIdentityView};
 use myctx_types::{OidcProviderId, SessionUuid};
-use myctx_wire::auth::{AuthAuditEntryView, AuthProviderView, UserIdentityView};
 
 use crate::routes::AuditFilter;
 use crate::ui::PendingConfirm;

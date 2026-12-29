@@ -95,7 +95,7 @@ async fn serves_every_endpoint_of_the_console_only_with_a_session() -> anyhow::R
     use axum::extract::MatchedPath;
     use axum::http::{Method, Request};
     use axum::middleware::{Next, from_fn};
-    use myctx_wire::{endpoint, endpoints};
+    use myctx_console_api::{endpoint, endpoints};
     use tower::ServiceExt as _;
 
     let mut state = test_state()?;

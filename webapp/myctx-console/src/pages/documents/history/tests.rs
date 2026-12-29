@@ -1,5 +1,5 @@
-use myctx_wire::Timestamp;
-use myctx_wire::content::ContentVersionSummary;
+use myctx_console_api::Timestamp;
+use myctx_console_api::content::ContentVersionSummary;
 
 use super::model::{
     HistoryMode, InitialVersionSelection, resolve_compare_base, resolve_initial_version_selection,

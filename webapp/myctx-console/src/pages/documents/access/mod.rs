@@ -10,12 +10,14 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{CircleName, RecordKind, RecordUuid, SpaceName, Username};
-use myctx_wire::circles::{
+use myctx_console_api::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleView, LinkDocumentCircleRequest,
     MoveRecordsRequest, OptionalReasonRequest, SetCircleAccessRequest, SetRoleRequest,
 };
-use myctx_wire::content::{AttachedRecordView, ContentDocumentDetailResponse, UnsharedFilesQuery};
+use myctx_console_api::content::{
+    AttachedRecordView, ContentDocumentDetailResponse, UnsharedFilesQuery,
+};
+use myctx_types::{CircleName, RecordKind, RecordUuid, SpaceName, Username};
 
 use self::assistants::AssistantAccess;
 use self::model::{PendingAccessAction, merge_effective_people};

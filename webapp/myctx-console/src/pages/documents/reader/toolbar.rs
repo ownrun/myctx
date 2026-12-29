@@ -3,10 +3,10 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{RecordKind, RecordUuid, SpaceName};
-use myctx_wire::content::{
+use myctx_console_api::content::{
     AttachedRecordView, ChangeRecordsRequest, ContentDocumentDetailResponse,
 };
+use myctx_types::{RecordKind, RecordUuid, SpaceName};
 
 use super::super::access::{AlsoFiles, shown};
 use super::super::delete::RecordToDelete;

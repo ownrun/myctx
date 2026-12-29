@@ -13,6 +13,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ServiceError};
+use myctx_console_api::endpoints;
 use myctx_oauth::WebSessionUser;
 use myctx_records::files::contents::{NewContents, UploadedFileResult};
 use myctx_records::files::place::{PlaceRequest, UploadPlace};
@@ -21,7 +22,6 @@ use myctx_transfers::multipart::{MultipartCaller, MultipartInitInput};
 use myctx_transfers::upload::commit_direct_upload;
 use myctx_transfers::{FileTransfers, UploadError};
 use myctx_types::{BlobPutResult, RecordPrefix, RecordUuid, SpaceName, UploadUuid};
-use myctx_wire::endpoints;
 use serde::Deserialize;
 
 use crate::ConsoleState;

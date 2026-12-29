@@ -12,11 +12,11 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{AgentId, AgentName, CircleName, RecordUuid};
-use myctx_wire::agents::{
+use myctx_console_api::agents::{
     AgentLimitsRequest, AgentRecordsQuery, AgentRecordsView, AgentView, InactiveAgentView,
     OpenQuestionView,
 };
+use myctx_types::{AgentId, AgentName, CircleName, RecordUuid};
 
 use self::approvals::AgentApprovals;
 use self::defaults::NewAgentLimit;

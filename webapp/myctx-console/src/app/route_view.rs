@@ -1,8 +1,8 @@
 use leptos::prelude::*;
+use myctx_console_api::content::ContentOverviewResponse;
 use myctx_types::{
     DocumentSortOrder, OriginFilter, RecordPrefix, RecordUuid, SourcePrefix, SourceUuid, SpaceName,
 };
-use myctx_wire::content::ContentOverviewResponse;
 
 use super::auth_views::FlashBanner;
 use super::state::{ActivePage, AppState, SignedInSession};

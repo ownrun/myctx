@@ -1,5 +1,5 @@
 use leptos::prelude::*;
-use myctx_wire::content::{
+use myctx_console_api::content::{
     ContentDocumentDetailResponse, RecordAgentView, RecordReadView, RecordReader,
 };
 

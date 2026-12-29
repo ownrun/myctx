@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode, header};
+use myctx_console_api::endpoints;
 use myctx_database_tests::begin_role_tx;
 use myctx_test_support::fixtures::{
     TestServer, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str, shown,
 };
 use myctx_test_support::mocks::TINY_PNG;
 use myctx_types::{ApprovalTime, RecordLevel, UserId};
-use myctx_wire::endpoints;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;

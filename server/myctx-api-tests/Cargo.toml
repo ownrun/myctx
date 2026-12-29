@@ -28,6 +28,7 @@ jsonwebtoken = { workspace = true }
 myctx-access = { workspace = true }
 myctx-admin = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
+myctx-console-api = { workspace = true }
 myctx-database-tests = { workspace = true }
 myctx-keyfiles = { workspace = true }
 myctx-oauth = { workspace = true }
@@ -37,7 +38,6 @@ myctx-requests = { workspace = true }
 myctx-routes = { workspace = true }
 myctx-search = { workspace = true }
 myctx-transfers = { workspace = true }
-myctx-wire = { workspace = true }
 reqwest = { workspace = true }
 rmcp = { workspace = true, features = ["transport-streamable-http-client-reqwest"] }
 rstest = { workspace = true }

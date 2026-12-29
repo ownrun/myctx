@@ -2,8 +2,8 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::agents::{AgentApprovalView, AgentApprovalsQuery, EndedApprovalsResponse};
 use myctx_types::{AgentId, RecordKind, RecordLevel};
-use myctx_wire::agents::{AgentApprovalView, AgentApprovalsQuery, EndedApprovalsResponse};
 
 use crate::api::{ApiCall, ApiClientError, ConsoleApi};
 use crate::components::{Loaded, RouteLink};
