@@ -5,8 +5,9 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
+use clap::Args;
 use myctx_blobs::{local_store_backup_paths, validate_local_store_dirfd_overlaps};
-use myctx_config::{Config, StoreConfig};
+use myctx_config::{Config, StoreConfig, resolve_config_path};
 use myctx_options::stores;
 use myctx_types::StoreName;
 use serde::{Deserialize, Serialize};
@@ -453,3 +454,43 @@ pub fn build_backup_manifest_with_env(
         local_stores,
     })
 }
+
+#[derive(Args)]
+pub struct BackupManifestArgs {
+    /// Path to config.toml. Required for inline configuration. Otherwise defaults to MYCTX_CONFIG or the standard search path.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Emit NUL-delimited (`\0`) exact validated backup paths instead of JSON
+    #[arg(long, conflicts_with = "restic_excludes_null")]
+    null: bool,
+    /// Emit NUL-delimited (`\0`) restic glob-escaped `--exclude` patterns instead of JSON
+    #[arg(long, conflicts_with = "null")]
+    restic_excludes_null: bool,
+}
+
+pub fn cmd_backup_manifest(args: BackupManifestArgs) -> Result<()> {
+    if args.config.is_none() && std::env::var_os("MYCTX_CONFIG_TOML").is_some() {
+        anyhow::bail!(
+            "backup-manifest needs a file to back up. Save MYCTX_CONFIG_TOML to a private file and pass its path with --config"
+        );
+    }
+    let config_path = args
+        .config
+        .unwrap_or_else(|| PathBuf::from(resolve_config_path()));
+    let manifest = build_backup_manifest(&config_path)?;
+    if args.null {
+        let stdout = std::io::stdout();
+        let mut handle = stdout.lock();
+        manifest.write_null_delimited(&mut handle)?;
+    } else if args.restic_excludes_null {
+        let stdout = std::io::stdout();
+        let mut handle = stdout.lock();
+        manifest.write_restic_excludes_null_delimited(&mut handle)?;
+    } else {
+        println!("{}", serde_json::to_string_pretty(&manifest)?);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

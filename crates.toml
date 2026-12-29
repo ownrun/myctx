@@ -258,10 +258,6 @@ question = "Which command runs, and what does it print?"
 never_knows = "Requests and SQL"
 uses = [
   "myctx-admin",
-  "myctx-blobs",
-  "myctx-config",
-  "myctx-keyfiles",
-  "myctx-options",
   "myctx-schema",
   "myctx-server",
   "myctx-types",

@@ -117,7 +117,7 @@ pub async fn connect(database_url: &str) -> Result<PgPool> {
 
 /// Connect for work on the data. Refuses the database of another version, because that version may
 /// keep its data elsewhere. `gc-blobs` would then delete files that are in use.
-pub async fn connect_same_version(database_url: &str) -> Result<PgPool> {
+pub(crate) async fn connect_same_version(database_url: &str) -> Result<PgPool> {
     let pool = connect(database_url).await?;
     check_version(&pool).await?;
     Ok(pool)
