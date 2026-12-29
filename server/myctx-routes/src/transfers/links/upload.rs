@@ -52,7 +52,6 @@ pub async fn parse_and_stage_gateway_multipart(
         reject_unnamed_fields: false,
         allow_reason: false,
         duplicate_file_message: "Only one file may be uploaded per link.",
-        delete_staged_blob_on_error: false,
     };
     parse_and_stage_multipart_upload(opts, multipart).await
 }
@@ -255,7 +254,7 @@ impl LinkBody {
             let text = std::str::from_utf8(value.as_bytes()).map_err(|_not_text| {
                 ServiceError::BadRequest("X-Description header must be valid UTF-8.".into())
             })?;
-            Some(ShortDescription::try_truncated(text)?)
+            Some(ShortDescription::try_new(text)?)
         } else {
             None
         };

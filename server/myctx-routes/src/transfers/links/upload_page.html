@@ -35,10 +35,11 @@ code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}
 <p class="meta">Protected upload link &middot; Expires in ~{{REMAINING_MINS}} min<br>Max {{MAX_LABEL}} ({{FORMAT_HINT}})</p>
 {{PLACE_NOTICE}}
 <form id="upload-form" method="POST" action="/u/{{ESCAPED_TOK}}" enctype="multipart/form-data">
+<!-- First, so the server can refuse it before the file arrives. -->
+<label for="desc-input"{{DESCRIPTION_ATTR}}>Description (optional)</label>
+<input id="desc-input" type="text" name="description" value="" placeholder="e.g. Bio page scan"{{DESCRIPTION_ATTR}}>
 <label for="file-input">File</label>
 <input id="file-input" type="file" name="file"{{ACCEPT_ATTR}} required>
-<label for="desc-input"{{DESCRIPTION_ATTR}}>Description (optional)</label>
-<input id="desc-input" type="text" name="description" value="" maxlength="{{MAX_DESCRIPTION_CHARS}}" placeholder="e.g. Bio page scan"{{DESCRIPTION_ATTR}}>
 <div id="client-err" class="err"></div>
 <button id="submit-btn" type="submit">Upload File</button>
 <div id="mp-panel" class="mp-panel">
@@ -58,6 +59,7 @@ code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}
   var maxBytes = {{MAX_BYTES}};
   var multipartEnabled = {{MULTIPART_ENABLED}};
   var uploadCutoffBytes = {{UPLOAD_CUTOFF_BYTES}};
+  var maxDescriptionChars = {{MAX_DESCRIPTION_CHARS}};
   var form = document.getElementById('upload-form');
   var baseUrl = form.getAttribute('action');
   var input = document.getElementById('file-input');
@@ -387,6 +389,14 @@ code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}
     var f = input.files && input.files[0];
     if (!f) { e.preventDefault(); showErr('Please select a file.'); return; }
     if (f.size > maxBytes) { e.preventDefault(); showErr('File is too large (max {{MAX_LABEL}}).'); return; }
+    // Not with maxlength, because the browser then cuts a longer text that is pasted.
+    descInput.value = descInput.value.trim();
+    if (Array.from(descInput.value).length > maxDescriptionChars) {
+      e.preventDefault();
+      showErr('The description is too long (max ' + maxDescriptionChars + ' characters).');
+      return;
+    }
+    showErr('');
     if (multipartEnabled && f.size > uploadCutoffBytes) {
       e.preventDefault();
       runMultipart(f);

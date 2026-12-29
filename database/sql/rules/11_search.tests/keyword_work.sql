@@ -35,19 +35,15 @@ BEGIN
       context.add_record('file','keyword_owner','Notes '||n||'.pdf',p_mime=>'application/pdf',p_checksum=>sha)
     FROM generate_series(1,128) n;
   SELECT id INTO STRICT own_file FROM context.records WHERE title='Notes 1.pdf';
+  -- The text of the replaced version stays. Neither the page policy nor the search, which runs as the owner, may use it.
   old_version := pg_temp.current_version(own_file);
+  PERFORM pg_temp.page(own_file,1,'Needle stale');
   PERFORM pg_temp.replace_file(own_file,'application/pdf',pg_temp.blob('new'));
   INSERT INTO context.record_pages(version_id,record_id,extractor,page_no,body)
     SELECT v.id,v.record_id,1,n,CASE WHEN v.record_id=own_file AND n>=7 THEN 'Needle '||n ELSE 'other' END
     FROM context.record_versions v JOIN context.records r ON r.id=v.record_id AND r.kind='file' CROSS JOIN generate_series(1,8) n
     WHERE v.replaced_at IS NULL;
   RESET ROLE;
-  -- A page of a replaced version cannot be added. Neither the page policy nor
-  -- the search, which runs as the owner, may use one that is there anyway.
-  ALTER TABLE context.record_pages DISABLE TRIGGER lock_page_version;
-  INSERT INTO context.record_pages(version_id,record_id,extractor,page_no,body)
-    VALUES(old_version,own_file,1,1,'Needle stale');
-  ALTER TABLE context.record_pages ENABLE TRIGGER lock_page_version;
   SET LOCAL track_functions = 'all';
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);

@@ -385,7 +385,9 @@ async fn attachments_panel_changes_whether_a_file_is_sensitive() -> Result<()> {
         .click()
         .await?;
     page.get_by_role("dialog", None)
-        .get_by_text("Text that Paperless recognized in a scan is deleted for good.")
+        .get_by_text(
+            "The saved text of PDFs and scans is deleted for good, also that of earlier versions.",
+        )
         .wait_for()
         .await?;
     page.screenshots("file-sensitive").await?;

@@ -60,6 +60,7 @@ BEGIN
   file := context.add_record('file', 'p_home', 'zqname.pdf', pg_temp.w('zqdescription', 'description'), p_mime => 'application/pdf',
     p_checksum => pg_temp.blob('one'), p_attach_to => doc);
   version := pg_temp.current_version(file);
+  PERFORM pg_temp.page(file, 1, pg_temp.w('zqoldpage', 'page of an earlier version'));
   PERFORM pg_temp.replace_file(file, 'application/pdf', pg_temp.blob('two'));
   PERFORM pg_temp.page(file, 1, pg_temp.w('zqpage', 'page') || repeat(' many words', 800));
   PERFORM set_config('myctx.reason', '', true);

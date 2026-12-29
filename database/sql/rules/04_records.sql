@@ -640,7 +640,8 @@ BEGIN
        OR EXISTS (SELECT FROM context.record_versions WHERE record_id = ANY(ids) AND (sealed IS NULL) = p_sensitive) THEN
       RAISE EXCEPTION 'A text of the record was not converted' USING ERRCODE = '23514', DETAIL = 'text_not_sealed';
     END IF;
-    -- The text of the pages is readable. The server reads the files again when they are ordinary.
+    -- The text of the pages is readable, also that of earlier versions. When the files are ordinary again, the
+    -- server reads those that it can. It cannot read a PDF.
     IF p_sensitive THEN DELETE FROM context.record_pages WHERE record_id = ANY(ids); END IF;
     -- Once for all of them, because it reads the words of all texts.
     PERFORM context.rebuild_vocabulary();

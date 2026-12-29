@@ -82,7 +82,6 @@ INSERT INTO allowed VALUES
   ('context.ask_action(jsonb,uuid[],text,text,boolean)'),
   ('context.assert_upload_publishable(uuid,text)'),
   ('context.circle_has_sensitive(text)'),
-  ('context.clear_archived_pages()'),
   ('context.clear_record_chunks()'),
   ('context.embedding_cutoff(text)'),
   ('context.end_approvals(uuid[])'),
