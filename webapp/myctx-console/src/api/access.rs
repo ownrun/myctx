@@ -3,10 +3,10 @@ use myctx_console_api::access::{
     AgentApprovalsResponse, AgentLimitsRequest, AgentNameRequest, AgentRecordsQuery,
     AgentRecordsView, AgentView, AnswerQuestionRequest, AnswerQuestionResponse,
     ChangeAccessRequest, CircleEnvelope, CirclesListQuery, CirclesListResponse,
-    CreateCircleRequest, EndedApprovalsResponse, InactiveAgentView, InviteCircleMemberRequest,
-    LeaveRecordsRequest, MoveRecordsRequest, NewAgentDefaults, OpenQuestionView,
-    OptionalReasonRequest, QuestionView, RecordAgentView, RecordReadView,
-    RemoveCircleMemberResponse, RestoreCircleRequest, SetRoleRequest, UpdateCircleRequest,
+    ConfirmCircleRequest, CreateCircleRequest, EndedApprovalsResponse, InactiveAgentView,
+    InviteCircleMemberRequest, LeaveRecordsRequest, MoveRecordsRequest, NewAgentDefaults,
+    OpenQuestionView, OptionalReasonRequest, QuestionView, RecordAgentView, RecordReadView,
+    RemoveCircleMemberResponse, SetRoleRequest, UpdateCircleRequest,
 };
 use myctx_console_api::endpoint::EmptyJson;
 use myctx_console_api::plugins::PasswordRequestView;
@@ -114,7 +114,7 @@ impl ConsoleApi {
     pub fn restore_circle(
         &self,
         name: &CircleName,
-        req: &RestoreCircleRequest,
+        req: &ConfirmCircleRequest,
     ) -> ApiCall<CircleEnvelope> {
         self.call(ApiRequest::send(
             endpoints::RESTORE_CIRCLE,
@@ -152,12 +152,12 @@ impl ConsoleApi {
         &self,
         name: &CircleName,
         member: &Username,
-        reason: Option<AuditReason>,
+        req: &ConfirmCircleRequest,
     ) -> ApiCall<RemoveCircleMemberResponse> {
         self.call(ApiRequest::send(
             endpoints::REMOVE_CIRCLE_MEMBER,
             (name.clone(), member.clone()),
-            &OptionalReasonRequest { reason },
+            req,
         ))
     }
 

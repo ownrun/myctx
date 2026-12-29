@@ -8,18 +8,21 @@ use axum::http::StatusCode;
 use myctx_access::MemberOrder;
 use myctx_access::circles as circles_domain;
 use myctx_access::circles::{CircleDetail, CircleDetailOptions};
-use myctx_auth::WebSessionUser;
-use myctx_caller::{ErrorCode, ServiceError};
+use myctx_access::rights::RecordsToChange;
+use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_console_api::access::{
     AclRole, CircleEnvelope, CircleMemberView, CircleView, CirclesListQuery, CirclesListResponse,
-    CreateCircleRequest, InviteCircleMemberRequest, OptionalReasonRequest,
-    RemoveCircleMemberResponse, RestoreCircleRequest, SetRoleRequest, UpdateCircleRequest,
+    ConfirmCircleRequest, CreateCircleRequest, InviteCircleMemberRequest, OptionalReasonRequest,
+    RemoveCircleMemberResponse, SetRoleRequest, UpdateCircleRequest,
 };
 use myctx_console_api::endpoints;
-use myctx_types::{AuditReason, CircleName, ShortDescription, Username};
+use myctx_types::{
+    AssistantAction, AuditReason, CircleName, Sha256Hex, ShortDescription, Username,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use super::sharing::change;
 use crate::ConsoleState;
 use crate::http::EndpointRouter as _;
 use crate::http::{ApiErr, ApiResult, ConsoleRouter, parse_json, parse_query};
@@ -113,6 +116,8 @@ struct RawUpdateCircleInput {
     #[serde(default)]
     joint_ownership: Option<bool>,
     #[serde(default)]
+    seen: Option<Sha256Hex>,
+    #[serde(default)]
     reason: Option<String>,
 }
 
@@ -123,6 +128,7 @@ impl TryFrom<RawUpdateCircleInput> for UpdateCircleRequest {
         Ok(Self {
             description: raw.description.map(ShortDescription::try_new).transpose()?,
             joint_ownership: raw.joint_ownership,
+            seen: raw.seen,
             reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
@@ -134,7 +140,7 @@ struct RawInviteCircleMemberInput {
     member: String,
     role: String,
     #[serde(default)]
-    confirm_share_sensitive: Option<bool>,
+    seen: Option<Sha256Hex>,
     #[serde(default)]
     reason: Option<String>,
 }
@@ -146,7 +152,7 @@ impl TryFrom<RawInviteCircleMemberInput> for InviteCircleMemberRequest {
         Ok(Self {
             member: Username::parse_normalized(&raw.member)?,
             role: parse_acl_role_enum(&raw.role)?,
-            confirm_share_sensitive: raw.confirm_share_sensitive,
+            seen: raw.seen,
             reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
@@ -157,6 +163,8 @@ impl TryFrom<RawInviteCircleMemberInput> for InviteCircleMemberRequest {
 struct RawSetRoleInput {
     role: String,
     #[serde(default)]
+    seen: Option<Sha256Hex>,
+    #[serde(default)]
     reason: Option<String>,
 }
 
@@ -166,6 +174,7 @@ impl TryFrom<RawSetRoleInput> for SetRoleRequest {
     fn try_from(raw: RawSetRoleInput) -> Result<Self, Self::Error> {
         Ok(Self {
             role: parse_acl_role_enum(&raw.role)?,
+            seen: raw.seen,
             reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
@@ -285,7 +294,7 @@ async fn put_api_update_circle(
 ) -> ApiResult {
     let req = UpdateCircleRequest::try_from(parse_json(payload)?)?;
     let name = normalize_circle_name(&raw_name)?;
-    let description = req.description.map(ShortDescription::into_inner);
+    let description = req.description;
     if description.is_none() && req.joint_ownership.is_none() {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
@@ -295,13 +304,19 @@ async fn put_api_update_circle(
     }
     let reason = reason_or_default(req.reason, "Updated circle from web console");
     let caller = session.caller().with_reason(reason);
+    if req.joint_ownership == Some(true) {
+        let action = AssistantAction::JoinOwnership {
+            circle: name.clone(),
+            description,
+        };
+        return change_circle(&state, &caller, &action, &name, req.seen, StatusCode::OK).await;
+    }
     let circle = circles_domain::update_circle(
         &state.access,
         &caller,
         name,
-        description,
+        description.map(ShortDescription::into_inner),
         req.joint_ownership,
-        ErrorCode::RecordArchived,
         CONSOLE_CIRCLE_DETAIL,
     )
     .await?;
@@ -320,7 +335,22 @@ async fn post_api_archive_circle(
     body: Bytes,
 ) -> ApiResult {
     let reason = parse_optional_reason_body(&body, "Archived circle from web console")?;
-    mutate_circle_archive_state(state, raw_name, session, reason, true, false).await
+    let name = normalize_circle_name(&raw_name)?;
+    let caller = session.caller().with_reason(reason);
+    let circle = circles_domain::set_circle_archived(
+        &state.access,
+        &caller,
+        name,
+        true,
+        CONSOLE_CIRCLE_DETAIL,
+    )
+    .await?;
+    Ok(api_json(
+        StatusCode::OK,
+        &CircleEnvelope {
+            circle: circle_view(circle),
+        },
+    ))
 }
 
 async fn post_api_restore_circle(
@@ -329,35 +359,31 @@ async fn post_api_restore_circle(
     Session(session): Session,
     body: Bytes,
 ) -> ApiResult {
-    let req: RestoreCircleRequest = parse_optional_body(&body)?;
+    let req: ConfirmCircleRequest = parse_optional_body(&body)?;
+    let circle = normalize_circle_name(&raw_name)?;
     let reason = reason_or_default(req.reason, "Restored circle from web console");
-    let confirmed = req.confirm_share_sensitive.unwrap_or(false);
-    mutate_circle_archive_state(state, raw_name, session, reason, false, confirmed).await
+    let caller = session.caller().with_reason(reason);
+    let action = AssistantAction::RestoreCircle {
+        circle: circle.clone(),
+    };
+    change_circle(&state, &caller, &action, &circle, req.seen, StatusCode::OK).await
 }
 
-async fn mutate_circle_archive_state(
-    state: Arc<ConsoleState>,
-    raw_name: String,
-    session: WebSessionUser,
-    reason: String,
-    archive: bool,
-    confirm_share_sensitive: bool,
+/// Make a change of a circle, or ask first as [`change`] does.
+async fn change_circle(
+    state: &ConsoleState,
+    caller: &Caller,
+    action: &AssistantAction,
+    circle: &CircleName,
+    seen: Option<Sha256Hex>,
+    status: StatusCode,
 ) -> ApiResult {
-    let name = normalize_circle_name(&raw_name)?;
-    let caller = session.caller().with_reason(reason);
-    let circle = circles_domain::set_circle_archived(
-        &state.access,
-        &caller,
-        name,
-        archive,
-        confirm_share_sensitive,
-        CONSOLE_CIRCLE_DETAIL,
-    )
-    .await?;
+    change(state, caller, action, &RecordsToChange::new(), seen).await?;
+    let circle = circles_domain::get_circle(&state.access, caller, circle, CONSOLE_CIRCLE_DETAIL);
     Ok(api_json(
-        StatusCode::OK,
+        status,
         &CircleEnvelope {
-            circle: circle_view(circle),
+            circle: circle_view(circle.await?),
         },
     ))
 }
@@ -371,28 +397,15 @@ async fn post_api_invite_circle_member(
     let raw = parse_json(payload)?;
     let name = normalize_circle_name(&raw_name)?;
     let req = InviteCircleMemberRequest::try_from(raw)?;
-    let role = req.role;
     let reason = reason_or_default(req.reason, "Invited circle member from web console");
     let caller = session.caller().with_reason(reason);
-    let circle = circles_domain::invite_circle_member(
-        &state.access,
-        &caller,
-        circles_domain::InviteCircleMemberParams {
-            circle: name,
-            member: req.member,
-            role,
-            confirm_share_sensitive: req.confirm_share_sensitive.unwrap_or(false),
-            archived_circle_code: ErrorCode::RecordArchived,
-        },
-        CONSOLE_CIRCLE_DETAIL,
-    )
-    .await?;
-    Ok(api_json(
-        StatusCode::CREATED,
-        &CircleEnvelope {
-            circle: circle_view(circle),
-        },
-    ))
+    let action = AssistantAction::AddCircleMember {
+        circle: name.clone(),
+        member: req.member,
+        role: req.role,
+    };
+    let status = StatusCode::CREATED;
+    change_circle(&state, &caller, &action, &name, req.seen, status).await
 }
 
 async fn put_api_set_circle_member_role(
@@ -405,25 +418,14 @@ async fn put_api_set_circle_member_role(
     let name = normalize_circle_name(&raw_name)?;
     let member = normalize_member_role(&raw_member)?;
     let req = SetRoleRequest::try_from(raw)?;
-    let new_role = req.role;
     let reason = reason_or_default(req.reason, "Updated circle member role from web console");
     let caller = session.caller().with_reason(reason);
-    let circle = circles_domain::set_circle_member_role(
-        &state.access,
-        &caller,
-        name,
+    let action = AssistantAction::SetCircleMemberRole {
+        circle: name.clone(),
         member,
-        new_role,
-        ErrorCode::RecordArchived,
-        CONSOLE_CIRCLE_DETAIL,
-    )
-    .await?;
-    Ok(api_json(
-        StatusCode::OK,
-        &CircleEnvelope {
-            circle: circle_view(circle),
-        },
-    ))
+        role: req.role,
+    };
+    change_circle(&state, &caller, &action, &name, req.seen, StatusCode::OK).await
 }
 
 async fn delete_api_remove_circle_member(
@@ -440,33 +442,26 @@ async fn delete_api_remove_circle_member(
     } else {
         "Removed circle member from web console"
     };
-    let reason = parse_optional_reason_body(&body, default_reason)?;
+    let req: ConfirmCircleRequest = parse_optional_body(&body)?;
+    let reason = reason_or_default(req.reason, default_reason);
     let caller = session.caller().with_reason(reason);
-
-    let resp = if is_self_leave {
-        let left = circles_domain::leave_circle(&state.access, &caller, name).await?;
-        RemoveCircleMemberResponse {
-            removed: true,
-            detached_document_count: left.detached.documents,
-            detached_file_count: left.detached.files,
-            circle: None,
-        }
+    let circle = name.clone();
+    let action = if is_self_leave {
+        AssistantAction::LeaveCircle { circle }
     } else {
-        let removed = circles_domain::remove_circle_member(
-            &state.access,
-            &caller,
-            name,
-            member,
-            ErrorCode::RecordArchived,
-            CONSOLE_CIRCLE_DETAIL,
-        )
-        .await?;
-        RemoveCircleMemberResponse {
-            removed: true,
-            detached_document_count: removed.detached.documents,
-            detached_file_count: removed.detached.files,
-            circle: Some(circle_view(removed.circle)),
-        }
+        AssistantAction::RemoveCircleMember { circle, member }
+    };
+    let nothing = RecordsToChange::new();
+    change(&state, &caller, &action, &nothing, req.seen).await?;
+    let circle = if is_self_leave {
+        None
+    } else {
+        let access = &state.access;
+        Some(circles_domain::get_circle(access, &caller, &name, CONSOLE_CIRCLE_DETAIL).await?)
+    };
+    let resp = RemoveCircleMemberResponse {
+        removed: true,
+        circle: circle.map(circle_view),
     };
     Ok(api_json(StatusCode::OK, &resp))
 }

@@ -2,11 +2,17 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::records::{ContentDocumentDetailResponse, VersionMutationRequest};
-use myctx_types::{RecordKind, RecordUuid};
+use myctx_console_api::access::ConfirmView;
+use myctx_console_api::records::{
+    ContentDocumentDetailResponse, DeleteVersionRequest, VersionMutationRequest,
+};
+use myctx_types::{RecordKind, RecordUuid, Sha256Hex};
 
 use crate::api::transfers::build_file_download_url;
 use crate::api::{ApiClientError, ConsoleApi};
+use crate::pages::access::change_details::ConfirmDetails;
+use crate::pages::access::sharing::{LOOK_AGAIN, confirm_spec, not_confirmed};
+use crate::pages::records::change::Questions;
 use crate::pages::records::trash::kept_for;
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, PreviewTarget, format_short_date_ts};
@@ -78,6 +84,14 @@ pub(crate) struct VersionChange {
     pub readers: String,
 }
 
+/// Whether a version is being deleted. The dialog opens only after the server answered, so until then the button shows it.
+pub(crate) fn deletes_version(change: RwSignal<Option<VersionChange>>, version: i32) -> bool {
+    change.with(|now| {
+        now.as_ref()
+            .is_some_and(|now| now.delete && now.version == version)
+    })
+}
+
 #[component]
 pub(crate) fn VersionChangeDialog(
     api_store: StoredValue<ConsoleApi>,
@@ -94,12 +108,14 @@ pub(crate) fn VersionChangeDialog(
     let alive = AliveGuard::new();
     let busy = RwSignal::new(false);
     let kept_for = StoredValue::new(kept_for());
-    let confirm = Callback::new(move |()| {
-        let (Some(asked), Some(client), Some(alive_tok)) = (
-            change.get_untracked(),
-            api_store.try_get_value(),
-            alive.token(),
-        ) else {
+    let look = RwSignal::new(Option::<ConfirmView>::None);
+    Questions::of_page().add(move || change.with(Option::is_some));
+    let close = move || {
+        look.set(None);
+        change.set(None);
+    };
+    let send = move |asked: VersionChange, seen: Option<Sha256Hex>| {
+        let (Some(client), Some(alive_tok)) = (api_store.try_get_value(), alive.token()) else {
             return;
         };
         let VersionChange {
@@ -109,17 +125,19 @@ pub(crate) fn VersionChangeDialog(
             delete,
             ..
         } = asked;
-        let req = VersionMutationRequest {
-            expected_revision: revision,
-            reason: None,
-        };
         let kept = kept_for.with_value(Option::is_some);
         if busy.get_untracked() {
             return;
         }
         busy.set(true);
         spawn_local(async move {
+            let confirmed = seen.is_some();
             let res = if delete {
+                let req = DeleteVersionRequest {
+                    expected_revision: revision,
+                    seen,
+                    reason: None,
+                };
                 client
                     .delete_version(record_id, version, &req)
                     .await
@@ -134,6 +152,10 @@ pub(crate) fn VersionChangeDialog(
                         }
                     })
             } else {
+                let req = VersionMutationRequest {
+                    expected_revision: revision,
+                    reason: None,
+                };
                 client
                     .restore_version(record_id, version, &req)
                     .await
@@ -147,9 +169,23 @@ pub(crate) fn VersionChangeDialog(
                         }
                     })
             };
-            if alive_tok.load(Ordering::Acquire) {
+            let on_page = alive_tok.load(Ordering::Acquire);
+            if on_page {
                 busy.set(false);
-                change.set(None);
+            }
+            if let Some(view) = res.as_ref().err().and_then(ApiClientError::to_confirm) {
+                if on_page {
+                    if confirmed {
+                        let _ = on_flash.try_run(FlashMessage::err(LOOK_AGAIN));
+                    }
+                    look.set(Some(view));
+                } else {
+                    let _ = on_flash.try_run(FlashMessage::err(not_confirmed(&view)));
+                }
+                return;
+            }
+            if on_page {
+                close();
             }
             match res {
                 Ok(message) => {
@@ -172,28 +208,28 @@ pub(crate) fn VersionChangeDialog(
                 }
             }
         });
+    };
+    let confirm = Callback::new(move |()| {
+        if let Some(asked) = change.get_untracked() {
+            send(
+                asked,
+                look.get_untracked().and_then(|look| look.change.seen),
+            );
+        }
+    });
+    // The server says first what a deletion changes.
+    Effect::new(move || {
+        if let Some(asked) = change.get().filter(|asked| asked.delete) {
+            send(asked, None);
+        }
     });
     move || {
-        change.get().map(|asked| {
+        change.get().and_then(|asked| {
+            let look = look.get();
             let spec = if asked.delete {
-                let (title, gone) = match kept_for.get_value() {
-                    Some(time) => (
-                        format!("Delete version {}?", asked.version),
-                        format!("It goes to the trash, where you can restore it for {time}."),
-                    ),
-                    None => (
-                        format!("Delete version {} for good?", asked.version),
-                        "This server has no trash, so nobody can restore it.".to_string(),
-                    ),
-                };
-                ConfirmDialogSpec {
-                    title,
-                    body: format!(
-                        "{gone} Backups and copies can keep it. The other versions stay."
-                    ),
-                    confirm_label: "Delete".to_string(),
-                    danger: true,
-                }
+                let mut spec = confirm_spec(look.as_ref()?, "Delete");
+                spec.body += "\nBackups and copies can keep it.";
+                spec
             } else {
                 ConfirmDialogSpec {
                     title: format!("Restore version {}?", asked.version),
@@ -205,14 +241,16 @@ pub(crate) fn VersionChangeDialog(
                     danger: false,
                 }
             };
-            view! {
+            Some(view! {
                 <ConfirmModal
                     spec=spec
                     busy=busy.into()
                     on_confirm=confirm
-                    on_cancel=Callback::new(move |()| change.set(None))
-                />
-            }
+                    on_cancel=Callback::new(move |()| close())
+                >
+                    {look.map(|look| view! { <ConfirmDetails look /> })}
+                </ConfirmModal>
+            })
         })
     }
 }

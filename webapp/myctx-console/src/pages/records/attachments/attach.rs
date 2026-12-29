@@ -9,6 +9,7 @@ use myctx_types::{LinkRelation, RecordKind, RecordUuid};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{PickedRecord, RecordPicker};
 use crate::pages::access::sharing::SharingOffer;
+use crate::pages::records::change::Questions;
 use crate::routes::FlashMessage;
 use crate::ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, Icon, IconName, IconSize,
@@ -41,6 +42,9 @@ pub(super) fn AttachExisting(
     let alive = AliveGuard::new();
     let open = RwSignal::new(false);
     let busy = RwSignal::new(false);
+    // The answer can open the offer to share the file.
+    let questions = Questions::of_page();
+    questions.add(move || busy.get());
     let (label, placeholder, aria_label, kind) = match page {
         AttachPage::Document(_) => (
             "Attach existing file",
@@ -126,7 +130,12 @@ pub(super) fn AttachExisting(
         <Show
             when=move || open.get()
             fallback=move || view! {
-                <button type="button" class="btn btn-sm attach-existing-btn" on:click=move |_| open.set(true)>
+                <button
+                    type="button"
+                    class="btn btn-sm attach-existing-btn"
+                    disabled=move || questions.any()
+                    on:click=move |_| open.set(true)
+                >
                     <Icon name=IconName::Link size=IconSize::Sm />
                     <span>{label}</span>
                 </button>
@@ -140,7 +149,7 @@ pub(super) fn AttachExisting(
                     aria_label=aria_label
                     newest_first=true
                     exclude=attached
-                    disabled=busy
+                    disabled=Signal::derive(move || questions.any())
                     on_pick=attach
                     on_auth_err=on_auth_err
                 />

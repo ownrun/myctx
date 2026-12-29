@@ -131,7 +131,9 @@
   flex-shrink: 0;
 }
 
-.rail-icon-btn:hover { background: var(--surface-hover); color: var(--fg); }
+.rail-icon-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.rail-icon-btn[aria-busy="true"] { cursor: progress; }
+.rail-icon-btn:hover:not(:disabled) { background: var(--surface-hover); color: var(--fg); }
 
 .rail-nav-scroll {
   flex: 1;

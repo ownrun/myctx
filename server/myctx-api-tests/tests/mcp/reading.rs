@@ -1002,9 +1002,7 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
         bob.get_status(&record, StatusCode::OK).await?;
 
         let change = shown([(id, page["revision"].clone())], json!({}));
-        alice
-            .post_json("/api/content/records/delete", change, StatusCode::OK)
-            .await?;
+        alice.delete(change).await?;
         assert_eq!(found().await?, [false; 3], "{title}");
         env.tool_err(&jwt, "get_record", open, "NOT_FOUND").await?;
         for path in [

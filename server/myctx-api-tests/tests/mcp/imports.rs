@@ -118,8 +118,7 @@ fn same_place(file: &Value, document: &Value) {
 async fn delete(web: &WebClient<'_>, record: &Value) -> Result<()> {
     let id = json_str(record, "id")?;
     let seen = shown([(id, record["revision"].clone())], json!({}));
-    web.post_json("/api/content/records/delete", seen, StatusCode::OK)
-        .await?;
+    web.delete(seen).await?;
     Ok(())
 }
 

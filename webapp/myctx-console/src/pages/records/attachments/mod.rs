@@ -13,7 +13,7 @@ use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::records::ContentFileView;
 use myctx_types::{RecordUuid, SpaceName, UserId};
 
-pub(crate) use self::also::{AlsoFiles, shown};
+pub(crate) use self::also::{AlsoFiles, Look, shown};
 use self::attach::{AttachExisting, AttachPage, Detach, DetachDialog};
 pub use self::documents::DocumentsPanel;
 use self::list::{AttachmentFilterToolbar, AttachmentsTable};

@@ -4,7 +4,8 @@ use myctx_types::{RecordKind, RecordUuid};
 
 use super::model::{AttachmentKind, count_attachment_kinds, filter_attachments};
 use crate::api::transfers::build_file_download_url;
-use crate::pages::records::sensitive::SensitiveChange;
+use crate::pages::records::change::Questions;
+use crate::pages::records::sensitive::{SensitiveChange, sensitive_label};
 use crate::pages::transfers::ReplaceTarget;
 use crate::pages::transfers::engine::UploadController;
 use crate::routes::{ConsoleRoute, DocPanel, FlashMessage};
@@ -237,6 +238,7 @@ fn AttachmentRow(
     let detach_label = format!("Detach {}", file.filename);
     // The person can have other rights on the file than on the document.
     let owns_file = file.my_access.is_owner();
+    let questions = Questions::of_page();
     let writes_file = file.my_access.can_write();
     let replaced = StoredValue::new(ReplaceTarget {
         id: fid,
@@ -379,6 +381,7 @@ fn AttachmentRow(
                             <button
                                 type="button"
                                 class="files-subaction-btn"
+                                disabled=move || questions.any()
                                 on:click=move |_| change.set(Some(file_store.with_value(|file| SensitiveChange {
                                     id: file.id,
                                     kind: RecordKind::File,
@@ -388,7 +391,7 @@ fn AttachmentRow(
                                 })))
                             >
                                 <Icon name=IconName::Lock size=IconSize::Sm />
-                                <span>{if sensitive { "Mark as not sensitive" } else { "Mark as sensitive" }}</span>
+                                <span>{move || sensitive_label(change, fid, sensitive)}</span>
                             </button>
                         })}
                         <Show when=move || can_detach.get()>
@@ -396,6 +399,7 @@ fn AttachmentRow(
                                 type="button"
                                 class="files-subaction-btn"
                                 aria-label=detach_label.clone()
+                                disabled=move || questions.any()
                                 on:click=move |_| on_detach.run(
                                     file_store.with_value(|file| (file.id, file.filename.clone())),
                                 )

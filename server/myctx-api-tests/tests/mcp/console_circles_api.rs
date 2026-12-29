@@ -39,15 +39,11 @@ async fn circle_with_secret_asks_before_opening(
 ) -> Result<()> {
     // An assistant cannot open the circle to more people. The person allows it in the console.
     const REFUSED: &str = "PERSON_REQUIRED";
-    const ASK_WEB: &str = "sensitive_share_confirmation_required";
+    const ASK_WEB: &str = "person_required";
     let circle = "flow15-secrets";
     let members = format!("/api/circles/{circle}/members");
     let restore = format!("/api/circles/{circle}/restore");
     let invite_kid = json!({ "member": env.kid_role, "role": "read" });
-    let confirmed = |mut body: Value| {
-        body["confirm_share_sensitive"] = json!(true);
-        body
-    };
 
     alice
         .post_json(
@@ -75,15 +71,18 @@ async fn circle_with_secret_asks_before_opening(
     bob.share([&id], json!({ "circle": circle, "role": "read" }))
         .await?;
 
-    alice
+    let asked = alice
         .expect_err(
             Method::POST,
             &members,
-            Some(invite_kid.clone()),
+            Some(invite_kid),
             StatusCode::CONFLICT,
             ASK_WEB,
         )
         .await?;
+    // Alice can open it too, so it names what the kid will read.
+    let look = &asked["error"]["details"];
+    assert_eq!(look["records"][0]["id"], json!(id), "{look}");
     let invite = json!({
         "action": "add_member", "circle": circle, "member": env.kid_role, "role": "read", "reason": "test"
     });
@@ -107,9 +106,7 @@ async fn circle_with_secret_asks_before_opening(
     let restore_tool = json!({ "action": "restore", "circle": circle, "reason": "test" });
     env.tool_err(alice_jwt, "manage_circle", restore_tool.clone(), REFUSED)
         .await?;
-    alice
-        .post_json(&restore, confirmed(json!({})), StatusCode::OK)
-        .await?;
+    alice.change(Method::POST, &restore, json!({})).await?;
     // An owner archives the circle while another one restores it. The question still comes.
     let mut archiving = env.ephemeral_admin_pool.begin().await?;
     sqlx::query("UPDATE context.circles SET archived_at = now() WHERE name = $1")
@@ -138,15 +135,11 @@ async fn circle_with_secret_asks_before_opening(
     .context("restoring did not wait")?;
     archived?;
     asked?;
-    alice
-        .post_json(&restore, confirmed(json!({})), StatusCode::OK)
-        .await?;
+    alice.change(Method::POST, &restore, json!({})).await?;
     // Nothing changes for an active circle, so there is nothing to ask.
     env.tool_ok(alice_jwt, "manage_circle", restore_tool)
         .await?;
-    alice
-        .post_status(&members, confirmed(invite_kid), StatusCode::CREATED)
-        .await?;
+    alice.invite(circle, &env.kid_role, "read").await?;
 
     // Without the sensitive record, the assistant may do both.
     alice.unshare([id], json!({ "circle": circle })).await?;
@@ -156,7 +149,11 @@ async fn circle_with_secret_asks_before_opening(
     env.tool_ok(alice_jwt, "manage_circle", call("restore"))
         .await?;
     alice
-        .delete_json(&format!("{members}/{}", env.kid_role), None, StatusCode::OK)
+        .change(
+            Method::DELETE,
+            &format!("{members}/{}", env.kid_role),
+            json!({}),
+        )
         .await?;
     env.tool_ok(alice_jwt, "manage_circle", invite).await?;
     Ok(())
@@ -242,14 +239,14 @@ async fn run_flow_15a_circles_api(
     assert!(created_body["circle"]["archived_at"].is_null());
 
     let updated_body = alice
-        .put_json(
+        .change(
+            Method::PUT,
             &format!("/api/circles/{CIRCLE_NAME}"),
             json!({
                 "description": "Updated Flow 15 circle",
                 "joint_ownership": true,
                 "reason": "e2e update flow15 circle"
             }),
-            StatusCode::OK,
         )
         .await?;
     assert_eq!(
@@ -293,10 +290,10 @@ async fn run_flow_15a_circles_api(
 
     // Promote Bob to `owner`
     let promote_bob_json = alice
-        .put_json(
+        .change(
+            Method::PUT,
             &format!("/api/circles/{CIRCLE_NAME}/members/{}", env.bob_role),
             json!({ "role": "owner", "reason": "promote bob to co-owner" }),
-            StatusCode::OK,
         )
         .await?;
     assert!(
@@ -325,7 +322,7 @@ async fn run_flow_15a_circles_api(
         )
         .await?;
 
-    // Seed Kid document linked to circle so removing Kid detaches 1 document
+    // Seed Kid document linked to circle so removing Kid detaches it
     let kid_document = env
         .tool_ok(
             kid_jwt,
@@ -334,7 +331,7 @@ async fn run_flow_15a_circles_api(
                 "title": "Flow 15 Kid Linked Note",
                 "body": "Owned solely by kid and linked to flow15-circle.",
                 "tags": ["flow15"],
-                "reason": "seed kid document for detach count"
+                "reason": "seed kid document"
             }),
         )
         .await?;
@@ -351,22 +348,25 @@ async fn run_flow_15a_circles_api(
     .await?;
 
     let remove_kid_json = alice
-        .delete_json(
+        .change(
+            Method::DELETE,
             &format!("/api/circles/{CIRCLE_NAME}/members/{}", env.kid_role),
-            Some(json!({ "reason": "remove non-owner kid" })),
-            StatusCode::OK,
+            json!({ "reason": "remove non-owner kid" }),
         )
         .await?;
     assert_eq!(remove_kid_json["removed"], true);
-    assert_eq!(remove_kid_json["detached_document_count"], 1);
+    let kid_document = kid
+        .get_json(&format!("/api/content/records/{kid_document_id}"))
+        .await?;
+    assert_eq!(kid_document["circles"], json!([]), "{kid_document}");
     assert!(remove_kid_json["circle"].is_object());
 
     // Self-leave by co-owner Bob
     let bob_leave_json = bob
-        .delete_json(
+        .change(
+            Method::DELETE,
             &format!("/api/circles/{CIRCLE_NAME}/members/{}", env.bob_role),
-            Some(json!({ "reason": "bob self-leaves circle" })),
-            StatusCode::OK,
+            json!({ "reason": "bob self-leaves circle" }),
         )
         .await?;
     assert_eq!(bob_leave_json["removed"], true);
@@ -443,13 +443,7 @@ async fn run_flow_15a_circles_api(
         .await?;
     assert!(restore_circle_json["circle"]["archived_at"].is_null());
 
-    alice
-        .post_status(
-            &format!("/api/circles/{CIRCLE_NAME}/members"),
-            json!({ "member": env.bob_role, "role": "owner", "reason": "re-invite bob as circle owner" }),
-            StatusCode::CREATED,
-        )
-        .await?;
+    alice.invite(CIRCLE_NAME, &env.bob_role, "owner").await?;
     alice
         .post_status(
             &format!("/api/circles/{CIRCLE_NAME}/members"),

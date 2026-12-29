@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 use myctx_types::{
     AclRole, AuditReason, DocumentBody, LinkRelation, RecordPrefix, RecordTitle, RecordUuid,
-    ShortDescription, SpaceName, TextOf, VersionUuid,
+    Sha256Hex, ShortDescription, SpaceName, TextOf, VersionUuid,
 };
 pub use myctx_types::{DocumentLinkDirection, PreviewKind, RecordKind};
 use serde::{Deserialize, Serialize};
@@ -128,19 +128,33 @@ pub struct UpdateContentDocumentRequest {
     pub reason: Option<AuditReason>,
 }
 
-/// Archive, restore or delete records, all or none.
+/// Archive or restore records, all or none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChangeRecordsRequest {
     pub ids: Vec<RecordUuid>,
-    /// The revisions that the page showed. If a record has another one now, nothing changes. Deleting needs all of them.
+    /// The revisions that the page showed. If a record has another one now, nothing changes.
     #[serde(default)]
     pub expected_revisions: BTreeMap<RecordUuid, i32>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }
 
-/// The records of one call that archived, restored, moved or marked them.
+/// Move records to the trash, all or none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteRecordsRequest {
+    pub ids: Vec<RecordUuid>,
+    /// As in [`ChangeRecordsRequest`], for all of them.
+    pub expected_revisions: BTreeMap<RecordUuid, i32>,
+    /// From [`ConfirmView`](crate::access::ConfirmView), after the person confirmed it.
+    #[serde(default)]
+    pub seen: Option<Sha256Hex>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
+}
+
+/// The records of one call that archived, restored or marked them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangedRecordsResponse {
     pub records: Vec<RecordChangeView>,
@@ -223,11 +237,23 @@ pub struct ContentFileView {
     pub archived_at: Option<Timestamp>,
 }
 
-/// A change of one version: restore it as a new one, or move it to the trash.
+/// Restore a version as a new one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VersionMutationRequest {
     pub expected_revision: i32,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
+}
+
+/// Move an earlier version to the trash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteVersionRequest {
+    pub expected_revision: i32,
+    /// From [`ConfirmView`](crate::access::ConfirmView), after the person confirmed it.
+    #[serde(default)]
+    pub seen: Option<Sha256Hex>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }
@@ -240,6 +266,9 @@ pub struct SetSensitiveRequest {
     #[serde(default)]
     pub expected_revisions: BTreeMap<RecordUuid, i32>,
     pub sensitive: bool,
+    /// From [`ConfirmView`](crate::access::ConfirmView), after the person confirmed it. Only to make records ordinary.
+    #[serde(default)]
+    pub seen: Option<Sha256Hex>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }

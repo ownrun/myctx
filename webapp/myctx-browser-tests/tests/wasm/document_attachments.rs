@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, api_error_with_code, changed, content_file_view, document_detail,
-    empty_circles_response, empty_overview, empty_relations_response, owner_member,
-    shared_household_doc, signed_in_me, signed_in_me_builder, uploaded_file,
+    DEFAULT_TIMESTAMP, api_error, api_error_with_code, asks_first, changed, content_file_view,
+    document_detail, empty_circles_response, empty_overview, empty_relations_response,
+    owner_member, shared_household_doc, signed_in_me, signed_in_me_builder, uploaded_file,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
 use myctx_console_api::auth::UploadCapabilitiesView;
@@ -16,7 +16,7 @@ use myctx_console_api::records::{
 use myctx_console_api::transfers::{
     MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse, MultipartUploadStatus,
 };
-use myctx_types::{RecordUuid, StoreName, UploadUuid, VersionUuid};
+use myctx_types::{RecordUuid, Sha256Hex, StoreName, UploadUuid, VersionUuid};
 use tokio::sync::{Mutex, Notify, watch};
 
 fn make_file(idx: usize) -> Result<ContentFileView> {
@@ -334,6 +334,14 @@ async fn attachments_panel_changes_whether_a_file_is_sensitive() -> Result<()> {
                     return RouteAction::json_status(400, api_error(err.to_string()));
                 }
             };
+            if !payload.sensitive && payload.seen.is_none() {
+                return asks_first(
+                    &"a".repeat(64),
+                    "Make \"doc-1.pdf\" ordinary",
+                    "The search can use its text.",
+                    &[],
+                );
+            }
             if let Some(first) = files.lock().await.first_mut() {
                 first.sensitive = payload.sensitive;
             }
@@ -368,6 +376,7 @@ async fn attachments_panel_changes_whether_a_file_is_sensitive() -> Result<()> {
             ids: vec![file0_id],
             expected_revisions: BTreeMap::from([(file0_id, 2)]),
             sensitive: false,
+            seen: Some(Sha256Hex::try_new("a".repeat(64))?),
             reason: None,
         })
     );

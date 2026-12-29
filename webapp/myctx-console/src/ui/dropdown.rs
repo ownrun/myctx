@@ -111,6 +111,9 @@ pub fn DropdownMenu(
     #[prop(default = false)] compact: bool,
     #[prop(into, optional)] active: Option<Signal<bool>>,
     #[prop(into, optional)] disabled: Option<Signal<bool>>,
+    /// Its choice is being saved. `aria_label` hides a label that says so.
+    #[prop(into, optional)]
+    busy: Option<Signal<bool>>,
     #[prop(into, optional)] sheet_title: Option<Signal<String>>,
     #[prop(into, optional)] title: Option<Signal<String>>,
     #[prop(into, optional)] id: Option<String>,
@@ -469,6 +472,7 @@ pub fn DropdownMenu(
                     cls
                 }
                 aria-label=move || aria_label.get()
+                aria-busy=move || busy.is_some_and(|busy| busy.get()).then_some("true")
                 aria-haspopup=role_list
                 aria-expanded=move || if open.get() { "true" } else { "false" }
                 aria-activedescendant=active_descendant

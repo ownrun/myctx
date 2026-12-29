@@ -1,16 +1,20 @@
 //! The trash. Its owners reach it in the console. For everybody else, a deleted record never existed.
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode};
+use myctx_access::rights::RecordsToChange;
 use myctx_caller::Caller;
-use myctx_requests::{Requests, answer_request, open_request};
+use myctx_requests::{ConsoleAnswer, Requests, answer_request, change_in_console, open_request};
 use myctx_test_support::fixtures::{NewFile, TestServer, WebClient, json_arr, json_str, shown};
-use myctx_types::{ApprovalTime, EffectiveScopes, QuestionUuid, RecordKind, RecordUuid};
+use myctx_types::{
+    ApprovalTime, AssistantAction, EffectiveScopes, QuestionUuid, RecordKind, RecordUuid,
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::sharing::{question, result_of};
+use crate::sharing::{question, result_of, somebody_waits_for};
 
 pub async fn add(env: &TestServer, kind: RecordKind, title: &str) -> Result<RecordUuid> {
     match kind {
@@ -79,7 +83,7 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
         let old = shown([(id, 7)], json!({}));
         alice.post_status(delete, old, StatusCode::CONFLICT).await?;
         assert_eq!(trash(&alice).await?.len(), 0);
-        let deleted = alice.post_json(delete, seen, StatusCode::OK).await?;
+        let deleted = alice.delete(seen).await?;
 
         alice.get_status(&path, StatusCode::NOT_FOUND).await?;
         bob.get_status(&path, StatusCode::NOT_FOUND).await?;
@@ -134,9 +138,7 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
 
         // After "delete now", it only waits for the purge, and the console counts it without its title.
         let revision = alice.get_json(&path).await?["revision"].clone();
-        let again = alice
-            .post_json(delete, shown([(id, revision)], json!({})), StatusCode::OK)
-            .await?;
+        let again = alice.delete(shown([(id, revision)], json!({}))).await?;
         // Somebody confirms "delete now" for the first deletion, which he saw before the restore.
         alice
             .expect_err(
@@ -171,9 +173,7 @@ pub async fn several_at_once(env: &TestServer) -> Result<()> {
     let loose = add_scan(env, "loose.txt", None).await?;
     let path = |id: RecordUuid| format!("/api/content/records/{id}");
     let three = shown([(loose, 1), (document, 1), (plan, 1)], json!({}));
-    alice
-        .post_json("/api/content/records/delete", three, StatusCode::OK)
-        .await?;
+    alice.delete(three).await?;
     assert_eq!(trash(&alice).await?.len(), 3);
     alice.get_status(&path(plan), StatusCode::NOT_FOUND).await?;
     // The other file stays, and does not tell where it was.
@@ -235,7 +235,7 @@ pub async fn an_earlier_version_in_the_trash(env: &TestServer) -> Result<()> {
             )
             .await?;
         alice
-            .post_json(&format!("{first}/delete"), seen, StatusCode::OK)
+            .change(Method::POST, &format!("{first}/delete"), seen)
             .await?;
 
         alice
@@ -319,7 +319,7 @@ pub async fn who_can_open_after_a_restore(env: &TestServer) -> Result<()> {
     // The first version comes back only for Alice, and the record for everybody.
     let mut seen = json!({ "expected_revision": saved["revision"] });
     alice
-        .post_json(&format!("{path}/versions/1/delete"), seen, StatusCode::OK)
+        .change(Method::POST, &format!("{path}/versions/1/delete"), seen)
         .await?;
     let version = trash(&alice).await?[0]["version_id"].clone();
     let version = version.as_str().context("version_id")?;
@@ -335,7 +335,7 @@ pub async fn who_can_open_after_a_restore(env: &TestServer) -> Result<()> {
     // The members of the circle could read the second one, but nothing tells Alice who was in it then.
     seen = json!({ "expected_revision": alice.get_json(&path).await?["revision"] });
     alice
-        .post_json(&format!("{path}/versions/2/delete"), seen, StatusCode::OK)
+        .change(Method::POST, &format!("{path}/versions/2/delete"), seen)
         .await?;
     let found = trash(&alice).await?;
     let second = found.iter().find(|entry| entry["version"] == 2);
@@ -352,9 +352,7 @@ pub async fn who_can_open_after_a_restore(env: &TestServer) -> Result<()> {
         [(id, alice.get_json(&path).await?["revision"].clone())],
         json!({}),
     );
-    alice
-        .post_json("/api/content/records/delete", seen, StatusCode::OK)
-        .await?;
+    alice.delete(seen).await?;
     assert_eq!(alice.get_json(&who).await?["who_can_open"], everybody);
     // An archived circle opens nothing, also for somebody who is not in it.
     bob.post_json("/api/circles/band/archive", json!({}), StatusCode::OK)
@@ -395,6 +393,86 @@ pub async fn who_can_open_after_a_restore(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
+/// Alice attaches the file to one more document while she is asked about its deletion.
+pub async fn a_deletion_names_the_documents_that_lose_the_file(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let boiler = add(env, RecordKind::Document, "Boiler").await?;
+    let flat = add(env, RecordKind::Document, "Flat").await?;
+    let scan = add_scan(env, "scan.txt", Some(boiler)).await?;
+    let mut body = shown([(scan, 1)], json!({}));
+    let ask = async |body: &Value| {
+        let (body, conflict) = (Some(body.clone()), StatusCode::CONFLICT);
+        let url = "/api/content/records/delete";
+        let asked = alice
+            .expect_err(Method::POST, url, body, conflict, "person_required")
+            .await?;
+        anyhow::Ok(asked["error"]["details"].clone())
+    };
+    let look = ask(&body).await?;
+    let one = json!("Also taken off: \"Boiler\".");
+    assert!(json_arr(&look, "effects")?.contains(&one), "{look}");
+    body["seen"] = look["seen"].clone();
+
+    let link = json!({ "to_id": scan, "relation": "attachment" });
+    alice
+        .post_status(
+            &format!("/api/content/records/{flat}/links"),
+            link,
+            StatusCode::OK,
+        )
+        .await?;
+    let look = ask(&body).await?;
+    let both = json!("Also taken off: \"Boiler\" and \"Flat\".");
+    assert!(json_arr(&look, "effects")?.contains(&both), "{look}");
+
+    // A document that is deleted too loses nothing.
+    let look = ask(&shown([(scan, 1), (boiler, 1), (flat, 1)], json!({}))).await?;
+    assert!(!look["effects"].to_string().contains("taken off"), "{look}");
+    Ok(())
+}
+
+/// Bob gets the record while Alice confirms that she deletes it. She has not seen yet that he loses it.
+pub async fn a_deletion_waits_for_new_readers(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let id = add(env, RecordKind::Document, "Boiler").await?;
+    let delete = "/api/content/records/delete";
+    let mut body = shown([(id, 1)], json!({}));
+    let ask = async |body: &Value| {
+        let (body, conflict) = (Some(body.clone()), StatusCode::CONFLICT);
+        alice
+            .expect_err(Method::POST, delete, body, conflict, "person_required")
+            .await
+    };
+    let look = ask(&body).await?;
+    body["seen"] = look["error"]["details"]["seen"].clone();
+    let mut sharing = env.ephemeral_admin_pool.begin().await?;
+    sqlx::query("SELECT FROM context.records WHERE id = $1 FOR UPDATE")
+        .bind(id.as_uuid())
+        .execute(&mut *sharing)
+        .await?;
+    sqlx::query(
+        "INSERT INTO context.record_members (record_id, user_id, role) VALUES ($1, $2, 'read')",
+    )
+    .bind(id.as_uuid())
+    .bind(env.bob_id.as_uuid())
+    .execute(&mut *sharing)
+    .await?;
+    let finish = async {
+        somebody_waits_for(env, &mut sharing).await?;
+        sharing.commit().await?;
+        anyhow::Ok(())
+    };
+    let ((), again) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(finish, ask(&body))
+    })
+    .await
+    .context("the deletion did not wait")??;
+    let effects = again["error"]["details"]["effects"].to_string();
+    assert!(effects.contains(&env.bob_role), "{again}");
+    assert_eq!(trash(&alice).await?.len(), 0);
+    Ok(())
+}
+
 /// Every owner has the days in the trash to restore a record, so one of them cannot end them.
 pub async fn delete_now_with_another_owner(env: &TestServer) -> Result<()> {
     let (alice, bob) = (env.alice_web().await?, env.bob_web().await?);
@@ -404,9 +482,7 @@ pub async fn delete_now_with_another_owner(env: &TestServer) -> Result<()> {
     alice.share([id], owner).await?;
     let revision = alice.get_json(&path).await?["revision"].clone();
     let seen = shown([(id, revision)], json!({}));
-    let deleted = alice
-        .post_json("/api/content/records/delete", seen, StatusCode::OK)
-        .await?;
+    let deleted = alice.delete(seen).await?;
     assert_eq!(trash(&alice).await?[0]["other_owners"], true);
     alice
         .expect_err(
@@ -638,6 +714,21 @@ pub async fn an_assistant_never_deletes_for_good(env: &TestServer) -> Result<()>
     );
     let page = format!("/api/content/records/{id}");
     alice.get_status(&page, StatusCode::OK).await?;
+    // The person can in the console, which says it.
+    let delete = AssistantAction::Delete {
+        ids: vec![id],
+        version: None,
+    };
+    let shown = RecordsToChange::from([(id, Some(1))]);
+    let look = change_in_console(&days(0), &person, &delete, &shown, None).await?;
+    let ConsoleAnswer::Look { change, .. } = look else {
+        anyhow::bail!("it did not ask: {look:?}");
+    };
+    assert_eq!(change.title, "Delete \"Boiler\" for good");
+    assert_eq!(
+        change.lasting,
+        ["This server has no trash, so nobody can restore it."]
+    );
     Ok(())
 }
 
@@ -767,9 +858,7 @@ pub async fn an_assistant_cannot_tell(env: &TestServer) -> Result<()> {
         let path = format!("/api/content/records/{id}");
         let revision = alice.get_json(&path).await?["revision"].clone();
         let seen = shown([(id, revision)], json!({}));
-        alice
-            .post_json("/api/content/records/delete", seen, StatusCode::OK)
-            .await?;
+        alice.delete(seen).await?;
         let never = RecordUuid::now_v7();
         for (tool, args) in &calls {
             assert_eq!(

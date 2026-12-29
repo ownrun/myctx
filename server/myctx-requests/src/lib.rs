@@ -9,7 +9,7 @@ mod perform;
 use jiff::Timestamp;
 use myctx_access::Access;
 use myctx_access::requests::{AskedAction, RequestedRecord, answer, ask, finish, result};
-use myctx_access::rights::RecordsToChange;
+use myctx_access::rights::{RecordChange, RecordsToChange};
 use myctx_access::sharing::FileLeftOut;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::db::DbPools;
@@ -136,14 +136,27 @@ pub async fn change_in_console(
     shown: &RecordsToChange,
     seen: Option<&Sha256Hex>,
 ) -> Result<ConsoleAnswer, ServiceError> {
-    let (tx, mut ran) = begin(requests, caller, action, shown).await?;
-    if let Some(change) = ran.change.take_if(|_| ran.needs_person)
-        && seen != Some(&change.digest()?)
-    {
+    let (mut tx, mut ran) = begin(requests, caller, action, shown).await?;
+    let unseen = match &ran.change {
+        Some(change) if ran.needs_person => seen != Some(&change.digest()?),
+        _ => false,
+    };
+    if unseen && let Some(change) = ran.change.take() {
         tx.rollback().await.map_err(from_sqlx)?;
         return Ok(ConsoleAnswer::Look {
             change,
             files_left_out: ran.done.files_left_out,
+        });
+    }
+    if matches!(action, AssistantAction::MarkOrdinary { .. })
+        && let Some(change) = &ran.change
+    {
+        let now = make_ordinary(&mut tx, &change.records, requests.pools.keys()).await?;
+        ran.done.records.iter_mut().for_each(|record| {
+            let revision = now.iter().find(|now| now.id == record.id);
+            if let (Some(found), Some(now)) = (&mut record.found, revision) {
+                found.revision = Some(now.revision);
+            }
         });
     }
     let done = commit(requests, action, (tx, ran)).await?;
@@ -169,8 +182,12 @@ async fn commit(
     (tx, ran): (UserTx, Ran),
 ) -> Result<AccessChanged, ServiceError> {
     tx.commit().await.map_err(from_sqlx)?;
-    if matches!(action, AssistantAction::Move { .. }) {
+    let ordinary = matches!(action, AssistantAction::MarkOrdinary { .. });
+    if ordinary || matches!(action, AssistantAction::Move { .. }) {
         pools.wake_file_indexing();
+    }
+    if ordinary {
+        pools.wake_embeddings();
     }
     Ok(ran.done)
 }
@@ -436,13 +453,12 @@ async fn make_ordinary(
     tx: &mut UserTx,
     records: &[ChangedRecord],
     keys: &Keys,
-) -> Result<(), ServiceError> {
+) -> Result<Vec<RecordChange>, ServiceError> {
     let records = records
         .iter()
         .map(|record| (record.id, Some(record.revision)))
         .collect();
-    set_sensitive_in_tx(tx, &records, false, keys).await?;
-    Ok(())
+    set_sensitive_in_tx(tx, &records, false, keys).await
 }
 
 /// Trying again can help, so this says nothing about the request.

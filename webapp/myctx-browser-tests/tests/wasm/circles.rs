@@ -3,15 +3,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error, api_error_with_code, circle_member_view, circle_view, empty_circles_response,
-    empty_overview, signed_in_me,
+    api_error, asks_first, circle_member_view, circle_view, empty_circles_response, empty_overview,
+    signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_console_api::access::{
-    CircleEnvelope, CircleView, CirclesListResponse, CreateCircleRequest,
-    InviteCircleMemberRequest, RestoreCircleRequest,
+    CircleEnvelope, CircleView, CirclesListResponse, ConfirmCircleRequest, CreateCircleRequest,
+    InviteCircleMemberRequest,
 };
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, Notify, watch};
 
 fn single_owner_family_circles(description: &str) -> Result<CirclesListResponse> {
     let mut response = empty_circles_response()?;
@@ -292,20 +292,19 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
             }
             let confirmed = match path.as_str() {
                 "/api/circles/cabin/restore" => req
-                    .post_data_as::<RestoreCircleRequest>()
-                    .map(|r| r.confirm_share_sensitive),
+                    .post_data_as::<ConfirmCircleRequest>()
+                    .map(|r| r.seen.is_some()),
                 "/api/circles/cabin/members" => req
                     .post_data_as::<InviteCircleMemberRequest>()
-                    .map(|r| r.confirm_share_sensitive),
-                _ => Ok(Some(true)),
+                    .map(|r| r.seen.is_some()),
+                _ => Ok(true),
             };
-            if req.method == "POST" && !matches!(confirmed, Ok(Some(true))) {
-                return RouteAction::json_status(
-                    409,
-                    api_error_with_code(
-                        "Has a sensitive record",
-                        "sensitive_share_confirmation_required",
-                    ),
+            if req.method == "POST" && !matches!(confirmed, Ok(true)) {
+                return asks_first(
+                    &"a".repeat(64),
+                    "Open the circle cabin",
+                    "Its members can open everything in it.",
+                    &[],
                 );
             }
             if req.method == "POST" && path == "/api/circles/cabin/members" {
@@ -407,6 +406,11 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
     page.get_by_role("button", Some(NameMatch::exact("Restore")))
         .click()
         .await?;
+    page.get_by_role("dialog", Some(NameMatch::exact("Open the circle cabin?")))
+        .get_by_text("Its members can open everything in it.")
+        .wait_for()
+        .await?;
+    page.screenshots("circle-asks").await?;
     page.get_by_role("button", Some(NameMatch::exact("Restore & share")))
         .click()
         .await?;
@@ -434,5 +438,94 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
         .wait_for()
         .await?;
 
+    page.close().await
+}
+
+/// The answer for one circle comes when the page shows another one.
+#[tokio::test]
+async fn a_late_answer_leaves_the_other_circle_alone() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
+        .await?;
+    let mut circles = empty_circles_response()?;
+    circles.circles = ["family", "cabin"]
+        .into_iter()
+        .map(|name| {
+            let owners = ["alice", "bob"]
+                .map(|owner| circle_member_view(owner, myctx_types::AclRole::Owner));
+            circle_view(name, "", owners.into_iter().collect::<Result<_>>()?)
+        })
+        .collect::<Result<_>>()?;
+    page.route_json("**/api/circles", circles).await?;
+    // The server asks before Alice leaves, but only after the test says so.
+    let leave = async |circle: &'static str| {
+        let release = Arc::new(Notify::new());
+        let (gate, calls) = (Arc::clone(&release), Arc::new(AtomicUsize::new(0)));
+        page.route(
+            format!("**/api/circles/{circle}/members/alice"),
+            move |_| {
+                let (gate, calls) = (Arc::clone(&gate), Arc::clone(&calls));
+                async move {
+                    gate.notified().await;
+                    let call = calls.fetch_add(1, Ordering::AcqRel) + 1;
+                    let title = format!("Leave {circle}, call {call}");
+                    asks_first(&"a".repeat(64), &title, "It is gone.", &[])
+                }
+            },
+        )
+        .await?;
+        anyhow::Ok(release)
+    };
+    let (family, cabin) = (leave("family").await?, leave("cabin").await?);
+    let button = |name: &str| page.get_by_role("button", Some(NameMatch::exact(name)));
+    let open = async |circle: &str| {
+        page.locator(".settings-d2-back-btn")
+            .first()
+            .click()
+            .await?;
+        let row = page.locator(".settings-dir-row");
+        row.filter_has_text(circle).click().await
+    };
+    let nothing_changed = async |call: usize| {
+        let said = format!(
+            "Nothing changed, because it needs your confirmation: Leave family, call {call}."
+        );
+        page.get_by_text(said).wait_for().await
+    };
+
+    page.goto(&env.url("/?tab=circles&circle=family")).await?;
+    button("Leave").click().await?;
+    button("Checking...").wait_for().await?;
+    // Only the button that waits says so.
+    assert_eq!(button("Archive").count().await?, 1);
+    assert_eq!(button("Invite").count().await?, 1);
+
+    open("cabin").await?;
+    button("Leave").click().await?;
+    button("Checking...").wait_for().await?;
+    family.notify_one();
+    nothing_changed(1).await?;
+    assert_eq!(button("Checking...").count().await?, 1);
+    cabin.notify_one();
+    let dialog = |name: &str| page.get_by_role("dialog", Some(NameMatch::contains(name)));
+    let asked = dialog("Leave cabin, call 1?");
+    asked
+        .get_by_role("button", Some(NameMatch::exact("Cancel")))
+        .click()
+        .await?;
+    asked.wait_for_detached().await?;
+
+    open("family").await?;
+    button("Leave").click().await?;
+    button("Checking...").wait_for().await?;
+    open("cabin").await?;
+    button("Archive").click().await?;
+    let archive = dialog("Archive circle");
+    archive.wait_for().await?;
+    family.notify_one();
+    nothing_changed(2).await?;
+    assert_eq!(archive.count().await?, 1);
     page.close().await
 }

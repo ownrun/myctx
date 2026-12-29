@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use http::{StatusCode, header};
+use http::{Method, StatusCode, header};
 use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ErrorCode};
 use myctx_records::files::contents::NewContents;
@@ -696,10 +696,10 @@ pub async fn download_links_stop(env: &TestServer) -> Result<()> {
         let now = alice.get_json(&path).await?;
         let body = shown([(id, now["revision"].clone())], json!({}));
         alice
-            .post_status(
+            .change(
+                Method::POST,
                 &format!("/api/content/records/{action}"),
                 body,
-                StatusCode::OK,
             )
             .await
     };

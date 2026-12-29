@@ -191,10 +191,6 @@ impl ApiClientError {
             .flatten()
     }
 
-    pub fn requires_sensitive_share_confirm(&self) -> bool {
-        self.status == 409 && self.code.as_deref() == Some("sensitive_share_confirmation_required")
-    }
-
     pub fn next_part_number(&self) -> Option<u32> {
         self.details
             .as_ref()
@@ -429,7 +425,6 @@ mod tests {
         assert_eq!(err.status, 409);
         assert_eq!(err.code.as_deref(), Some("version_conflict"));
         assert_eq!(err.message, "Version conflict");
-        assert!(!err.requires_sensitive_share_confirm());
         assert!(!err.ambiguous);
         assert!(!err.timed_out);
         assert!(err.details.is_some());
@@ -510,10 +505,6 @@ mod tests {
             parse_and_validate_uploaded_file(201, &bad_checksum, &[201], Some(doc_id), None)
                 .is_err()
         );
-
-        let share_raw = r#"{"error":{"message":"Confirm sharing","code":"sensitive_share_confirmation_required"},"code":"sensitive_share_confirmation_required"}"#;
-        let share_err = parse_api_error(409, share_raw);
-        assert!(share_err.requires_sensitive_share_confirm());
         Ok(())
     }
 

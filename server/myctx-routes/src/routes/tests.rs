@@ -207,7 +207,7 @@ async fn write_routes_require_auth_and_error_details_serialize() -> anyhow::Resu
 
     // Verify `app_error_response` preserves `details` (e.g. `sensitive: true`) on 409 confirmation errors.
     let confirm_resp = app_error_response(ServiceError::tool_with_details(
-        ErrorCode::SensitiveShareConfirmationRequired,
+        ErrorCode::PersonRequired,
         "Confirm sharing.",
         serde_json::json!({
             "document_id": document_id,
@@ -225,11 +225,8 @@ async fn write_routes_require_auth_and_error_details_serialize() -> anyhow::Resu
     );
     let bytes = to_bytes(confirm_resp.into_body(), 4096).await?;
     let json: serde_json::Value = serde_json::from_slice(&bytes)?;
-    assert_eq!(json["code"], "sensitive_share_confirmation_required");
-    assert_eq!(
-        json["error"]["code"],
-        "sensitive_share_confirmation_required"
-    );
+    assert_eq!(json["code"], "person_required");
+    assert_eq!(json["error"]["code"], "person_required");
     assert_eq!(json["error"]["details"]["sensitive"], true);
 
     // Verify `VersionConflict` maps to 409 `version_conflict` without stray `details`.

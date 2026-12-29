@@ -199,7 +199,7 @@ If you own a sensitive record, **Access and sharing** shows under **Who opened i
 
 ### 4.4 When you share something sensitive
 
-The console asks before you share a sensitive record, move it, invite someone to a circle that holds one or restore such a circle. It says who can do more or less afterwards, and what you cannot take back.
+The console asks before you share a sensitive record, move it, invite someone to a circle that holds one or restore such a circle. It also asks before you delete something, make it ordinary, add an owner, or end somebody's access or your own. It says who can do more or less afterwards, and what you cannot take back.
 
 <a name="allow-a-change"></a>
 

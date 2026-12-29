@@ -143,7 +143,7 @@ Here "sensitive" means that something sensitive is shared with the circle, in us
 | --- | --- | --- | --- | --- | --- |
 | See circles and members | No | No | No | `GET /api/circles` | `orient` |
 | Create | No | No | - | `POST /api/circles` | `manage_circle: create` |
-| Change the description or joint ownership | No | No. One click to turn joint ownership on | No. One click to turn joint ownership on | `PUT /api/circles/{name}` | `manage_circle: update` |
+| Change the description or joint ownership | No. Dialog to turn joint ownership on | No. One click to turn joint ownership on | No. One click to turn joint ownership on | `PUT /api/circles/{name}` | `manage_circle: update` |
 | Invite | Dialog for an owner or something sensitive | No. One click for a new owner | One click | `POST /api/circles/{name}/members` | `manage_circle: add_member` |
 | Change a role | Dialog to make an owner or step down | No. One click for a new owner, or to step down | No. One click for a new owner, or to step down | `PUT /api/circles/{name}/members/{member}` | `manage_circle: set_role` |
 | Remove a member | Dialog | One click | One click | `DELETE /api/circles/{name}/members/{member}` | `manage_circle: remove_member` |

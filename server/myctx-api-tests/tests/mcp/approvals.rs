@@ -1343,13 +1343,7 @@ pub async fn approvals_need_access(env: &TestServer) -> Result<()> {
         .get_json(&format!("/api/content/records/{alone}"))
         .await?["revision"]
         .clone();
-    alice
-        .post_json(
-            "/api/content/records/delete",
-            shown([(alone, revision)], json!({})),
-            StatusCode::OK,
-        )
-        .await?;
+    alice.delete(shown([(alone, revision)], json!({}))).await?;
     assert_eq!(bob.get_json(&approvals).await?["total"], 0);
     let asked = ask(env, &bob_jwt, &[alone], &[]).await?;
     assert_eq!(status(&asked, alone)?, "not_found");

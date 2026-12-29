@@ -3,8 +3,9 @@ use myctx_console_api::records::{
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationResponse, ContentDocumentVersionsResponse, CreateDocumentLinkRequest,
     DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, DeleteNowRequest, DeleteRecordResponse,
-    DocumentDetailQuery, RestoreFromTrashRequest, SetSensitiveRequest, TrashResponse,
-    UpdateContentDocumentRequest, VersionMutationRequest, WhoCanOpenResponse,
+    DeleteRecordsRequest, DeleteVersionRequest, DocumentDetailQuery, RestoreFromTrashRequest,
+    SetSensitiveRequest, TrashResponse, UpdateContentDocumentRequest, VersionMutationRequest,
+    WhoCanOpenResponse,
 };
 use myctx_console_api::{OkResponse, endpoints};
 use myctx_types::{RecordUuid, TextOf};
@@ -26,7 +27,7 @@ impl ConsoleApi {
     }
 
     /// Move records to the trash.
-    pub fn delete_records(&self, req: &ChangeRecordsRequest) -> ApiCall<DeleteRecordResponse> {
+    pub fn delete_records(&self, req: &DeleteRecordsRequest) -> ApiCall<DeleteRecordResponse> {
         self.call(ApiRequest::send(endpoints::DELETE_RECORDS, (), req))
     }
 
@@ -48,7 +49,7 @@ impl ConsoleApi {
         &self,
         id: RecordUuid,
         version: i32,
-        req: &VersionMutationRequest,
+        req: &DeleteVersionRequest,
     ) -> ApiCall<DeleteRecordResponse> {
         self.call(ApiRequest::send(
             endpoints::DELETE_VERSION,

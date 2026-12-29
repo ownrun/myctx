@@ -1,6 +1,6 @@
 use myctx_access::circles::{CircleDetail, CircleDetailOptions, InviteCircleMemberParams};
 use myctx_access::{MemberOrder, circles as circles_domain};
-use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_caller::{AuthUser, ServiceError};
 use myctx_requests::change_access;
 use myctx_types::{
     AclRole, AssistantAction, AuditReason, AuthScope, CircleAccess, CircleName, ShareWith,
@@ -17,9 +17,6 @@ use crate::tools::{
     ToolDeps, invalid_input, json_success, or_ask, reject_if, request_result, require_field,
     require_scopes,
 };
-
-/// Assistants are not asked to confirm, because PostgreSQL leaves it to the person where that is needed.
-const SENSITIVE_IS_REFUSED: bool = true;
 
 const MCP_CIRCLE_DETAIL: CircleDetailOptions =
     CircleDetailOptions::new(MemberOrder::UsernameAsc, false);
@@ -174,7 +171,6 @@ async fn change_circle(
                 circle,
                 description,
                 joint_ownership,
-                ErrorCode::InvalidInput,
                 MCP_CIRCLE_DETAIL,
             )
             .await?;
@@ -195,7 +191,6 @@ async fn change_circle(
                 &caller,
                 circle,
                 action == ManageCircleAction::Archive,
-                SENSITIVE_IS_REFUSED,
                 MCP_CIRCLE_DETAIL,
             )
             .await?;
@@ -221,8 +216,6 @@ async fn change_circle(
                         circle,
                         member,
                         role: new_role,
-                        confirm_share_sensitive: SENSITIVE_IS_REFUSED,
-                        archived_circle_code: ErrorCode::InvalidInput,
                     },
                     MCP_CIRCLE_DETAIL,
                 )
@@ -234,7 +227,6 @@ async fn change_circle(
                     circle,
                     member,
                     new_role,
-                    ErrorCode::InvalidInput,
                     MCP_CIRCLE_DETAIL,
                 )
                 .await?
@@ -254,16 +246,15 @@ async fn change_circle(
                 &member == caller_role,
                 "Use `action: \"leave\"` to leave a circle yourself.",
             )?;
-            let removed = circles_domain::remove_circle_member(
+            let detail = circles_domain::remove_circle_member(
                 &deps.access,
                 &caller,
                 circle,
                 member,
-                ErrorCode::InvalidInput,
                 MCP_CIRCLE_DETAIL,
             )
             .await?;
-            circle_detail_to_output(removed.circle, act)
+            circle_detail_to_output(detail, act)
         }
         ManageCircleAction::Leave => {
             reject_if(

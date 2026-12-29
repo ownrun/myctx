@@ -4,10 +4,7 @@ use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
-use myctx_types::{
-    AclRole, CircleAccess, CircleName, RecordKind, RecordUuid, SpaceName, UserId, Username,
-};
-use serde_json::{Value, json};
+use myctx_types::{AclRole, CircleAccess, CircleName, RecordUuid, SpaceName, UserId, Username};
 use sqlx::Row;
 
 use crate::Access;
@@ -72,18 +69,11 @@ pub struct CircleDetail {
 }
 
 #[derive(Debug, Clone)]
-pub struct RemoveCircleMemberResult {
-    pub circle: CircleDetail,
-    pub detached: RecordCounts,
-}
-
-#[derive(Debug, Clone)]
 pub struct LeaveCircleResult {
     pub name: CircleName,
     pub description: String,
     pub auto_co_own: bool,
     pub archived_at: Option<Timestamp>,
-    pub detached: RecordCounts,
 }
 
 #[derive(Debug, Clone)]
@@ -91,8 +81,6 @@ pub struct InviteCircleMemberParams {
     pub circle: CircleName,
     pub member: Username,
     pub role: AclRole,
-    pub confirm_share_sensitive: bool,
-    pub archived_circle_code: ErrorCode,
 }
 
 #[derive(Clone, Copy)]
@@ -263,22 +251,28 @@ pub async fn load_circle_detail(
     })
 }
 
+/// Whoever leaves a circle locks it before their membership, like an owner who removes them.
+async fn lock_circle_to_leave(tx: &mut UserTx, circle: &CircleName) -> Result<(), ServiceError> {
+    sqlx::query("SELECT context.lock_circle_to_leave($1)")
+        .bind(circle.as_str())
+        .execute(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    Ok(())
+}
+
 /// The records that leave a circle with a member, because no other member owns them, the sensitive ones first. Without
 /// `member`, with the caller. This locks the circle, so that the list is still true when the member leaves.
 pub async fn records_that_leave(
     tx: &mut UserTx,
     circle: &CircleName,
     member: Option<&Username>,
-) -> Result<Vec<(RecordUuid, RecordKind)>, ServiceError> {
-    sqlx::query("SELECT context.lock_circle_to_leave($1)")
-        .bind(circle.as_str())
-        .execute(&mut **tx)
-        .await
-        .map_err(from_sqlx)?;
+) -> Result<Vec<RecordUuid>, ServiceError> {
+    lock_circle_to_leave(tx, circle).await?;
     check_access_once(tx).await?;
     // Not context.resolve_user_id, because a disabled account can still be a member.
     let records = sqlx::query(
-        "SELECT i.id, i.kind
+        "SELECT i.id
          FROM context.record_circles ic JOIN context.records i ON i.id = ic.record_id
          WHERE ic.circle = $1
            AND NOT EXISTS (
@@ -296,18 +290,10 @@ pub async fn records_that_leave(
     .await
     .map_err(from_sqlx)?
     .into_iter()
-    .map(|row| Ok((row.entity_uuid("id")?, row.validated("kind")?)))
+    .map(|row| row.entity_uuid("id"))
     .collect::<Result<_, ServiceError>>()?;
     check_access_each(tx).await?;
     Ok(records)
-}
-
-fn counts(records: &[(RecordUuid, RecordKind)]) -> RecordCounts {
-    let of = |wanted| records.iter().filter(|(_, kind)| *kind == wanted).count() as i64;
-    RecordCounts {
-        documents: of(RecordKind::Document),
-        files: of(RecordKind::File),
-    }
 }
 
 async fn require_circle_owner(
@@ -346,25 +332,36 @@ async fn lock_circle_as_owner(
     owner_err_msg: &'static str,
 ) -> Result<bool, ServiceError> {
     require_circle_owner(tx, circle, owner_err_msg).await?;
+    lock_own_circle(tx, circle)
+        .await?
+        .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Circle not found."))
+}
+
+/// Lock a circle that the caller owns before its state is read. Tells whether it is archived.
+pub async fn lock_own_circle(
+    tx: &mut UserTx,
+    circle: &CircleName,
+) -> Result<Option<bool>, ServiceError> {
     sqlx::query_scalar(
         "SELECT archived_at IS NOT NULL FROM context.circles WHERE name = $1 FOR UPDATE",
     )
     .bind(circle.as_str())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(from_sqlx)?
-    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Circle not found."))
+    .map_err(from_sqlx)
 }
 
 async fn lock_active_circle_as_owner(
     tx: &mut UserTx,
     circle: &CircleName,
     owner_err_msg: &'static str,
-    archived_err_code: ErrorCode,
     archived_err_msg: &'static str,
 ) -> Result<(), ServiceError> {
     if lock_circle_as_owner(tx, circle, owner_err_msg).await? {
-        return Err(ServiceError::tool(archived_err_code, archived_err_msg));
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
+            archived_err_msg,
+        ));
     }
     Ok(())
 }
@@ -579,6 +576,17 @@ pub async fn list_circles(
         .await
 }
 
+/// One circle of the caller.
+pub async fn get_circle(
+    Access { pools }: &Access,
+    caller: &Caller,
+    circle: &CircleName,
+    detail_options: CircleDetailOptions,
+) -> Result<CircleDetail, ServiceError> {
+    let mut tx = pools.begin_read_tx(caller).await?;
+    load_circle_detail(&mut tx, circle, caller.user_id(), detail_options).await
+}
+
 pub async fn create_circle(
     Access { pools }: &Access,
     caller: &Caller,
@@ -630,14 +638,13 @@ pub async fn update_circle(
     name: CircleName,
     description: Option<String>,
     auto_co_own: Option<bool>,
-    archived_err_code: ErrorCode,
     detail_options: CircleDetailOptions,
 ) -> Result<CircleDetail, ServiceError> {
     let caller_user_id = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                change_circle(tx, &name, description, auto_co_own, archived_err_code).await?;
+                change_circle(tx, &name, description, auto_co_own).await?;
                 load_circle_detail(tx, &name, caller_user_id, detail_options).await
             })
         })
@@ -649,13 +656,12 @@ pub async fn change_circle(
     name: &CircleName,
     description: Option<String>,
     auto_co_own: Option<bool>,
-    archived_err_code: ErrorCode,
 ) -> Result<(), ServiceError> {
     let archived_at =
         require_circle_owner(tx, name, "Only a circle owner can update circle settings.").await?;
     if archived_at.is_some() {
         return Err(ServiceError::tool(
-            archived_err_code,
+            ErrorCode::InvalidInput,
             "Circle is archived; restore it before updating settings.",
         ));
     }
@@ -676,7 +682,7 @@ pub async fn change_circle(
     if upd.rows_affected() == 0 {
         require_circle_owner(tx, name, "Only a circle owner can update circle settings.").await?;
         return Err(ServiceError::tool(
-            archived_err_code,
+            ErrorCode::InvalidInput,
             "Circle is archived; restore it before updating settings.",
         ));
     }
@@ -687,9 +693,8 @@ pub async fn archive_circle(
     tx: &mut UserTx,
     name: &CircleName,
     archive: bool,
-    confirm_share_sensitive: bool,
 ) -> Result<(), ServiceError> {
-    let archived = lock_circle_as_owner(
+    lock_circle_as_owner(
         tx,
         name,
         if archive {
@@ -699,15 +704,6 @@ pub async fn archive_circle(
         },
     )
     .await?;
-    if !archive && archived && !confirm_share_sensitive && circle_has_sensitive(tx, name).await? {
-        return Err(sensitive_confirm_err(
-            format!(
-                "Circle `{name}` holds a sensitive document or file. Restoring it lets its members read it again. Confirm with the user and retry with `confirm_share_sensitive: true`."
-            ),
-            json!({ "action": "restore", "circle": name, "sensitive": true }),
-        ));
-    }
-
     let sql = if archive {
         "UPDATE context.circles SET archived_at = COALESCE(archived_at, now()) WHERE name = $1"
     } else {
@@ -732,14 +728,13 @@ pub async fn set_circle_archived(
     caller: &Caller,
     name: CircleName,
     archive: bool,
-    confirm_share_sensitive: bool,
     detail_options: CircleDetailOptions,
 ) -> Result<CircleDetail, ServiceError> {
     let caller_user_id = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                archive_circle(tx, &name, archive, confirm_share_sensitive).await?;
+                archive_circle(tx, &name, archive).await?;
 
                 load_circle_detail(tx, &name, caller_user_id, detail_options).await
             })
@@ -755,35 +750,17 @@ pub async fn add_to_circle(
         circle,
         member,
         role,
-        confirm_share_sensitive,
-        archived_circle_code,
     } = params;
     lock_active_circle_as_owner(
         tx,
         circle,
         "Only a circle owner can invite members.",
-        *archived_circle_code,
         "Cannot invite members to an archived circle; restore it first.",
     )
     .await?;
 
     let target_user_id =
         resolve_enabled_user_id(tx, member, "Target member does not exist or is disabled.").await?;
-
-    if !*confirm_share_sensitive && circle_has_sensitive(tx, circle).await? {
-        return Err(sensitive_confirm_err(
-            format!(
-                "Circle `{circle}` holds a sensitive document or file. Inviting `{member}` lets them read it. Confirm with the user and retry with `confirm_share_sensitive: true`."
-            ),
-            json!({
-                "action": "invite",
-                "circle": circle,
-                "member": member,
-                "role": role,
-                "sensitive": true,
-            }),
-        ));
-    }
 
     sqlx::query("INSERT INTO context.circle_members (circle, user_id, role) VALUES ($1, $2, $3)")
         .bind(circle.as_str())
@@ -819,13 +796,11 @@ pub async fn change_circle_role(
     circle: &CircleName,
     member: &Username,
     new_role: AclRole,
-    archived_err_code: ErrorCode,
 ) -> Result<(), ServiceError> {
     lock_active_circle_as_owner(
         tx,
         circle,
         "Only a circle owner can change member roles.",
-        archived_err_code,
         "Cannot change roles in an archived circle; restore it first.",
     )
     .await?;
@@ -848,22 +823,13 @@ pub async fn set_circle_member_role(
     circle: CircleName,
     member: Username,
     new_role: AclRole,
-    archived_err_code: ErrorCode,
     detail_options: CircleDetailOptions,
 ) -> Result<CircleDetail, ServiceError> {
     let caller_user_id = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                change_circle_role(
-                    tx,
-                    caller_user_id,
-                    &circle,
-                    &member,
-                    new_role,
-                    archived_err_code,
-                )
-                .await?;
+                change_circle_role(tx, caller_user_id, &circle, &member, new_role).await?;
                 load_circle_detail(tx, &circle, caller_user_id, detail_options).await
             })
         })
@@ -875,20 +841,14 @@ pub async fn remove_circle_member(
     caller: &Caller,
     circle: CircleName,
     member: Username,
-    archived_err_code: ErrorCode,
     detail_options: CircleDetailOptions,
-) -> Result<RemoveCircleMemberResult, ServiceError> {
+) -> Result<CircleDetail, ServiceError> {
     let caller_user_id = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                let detached = remove_from_circle(tx, &circle, &member, archived_err_code).await?;
-                let detail =
-                    load_circle_detail(tx, &circle, caller_user_id, detail_options).await?;
-                Ok(RemoveCircleMemberResult {
-                    circle: detail,
-                    detached,
-                })
+                remove_from_circle(tx, &circle, &member).await?;
+                load_circle_detail(tx, &circle, caller_user_id, detail_options).await
             })
         })
         .await
@@ -898,13 +858,11 @@ pub async fn remove_from_circle(
     tx: &mut UserTx,
     circle: &CircleName,
     member: &Username,
-    archived_err_code: ErrorCode,
-) -> Result<RecordCounts, ServiceError> {
+) -> Result<(), ServiceError> {
     lock_active_circle_as_owner(
         tx,
         circle,
         "Only a circle owner can remove members.",
-        archived_err_code,
         "Cannot remove members from an archived circle; restore it first.",
     )
     .await?;
@@ -918,7 +876,6 @@ pub async fn remove_from_circle(
         ));
     }
 
-    let detached = counts(&records_that_leave(tx, circle, Some(member)).await?);
     let del = sqlx::query("DELETE FROM context.circle_members WHERE circle = $1 AND user_id = $2")
         .bind(circle.as_str())
         .bind(target_user_id.as_uuid())
@@ -936,7 +893,7 @@ pub async fn remove_from_circle(
         )
         .await);
     }
-    Ok(detached)
+    Ok(())
 }
 
 pub async fn leave_circle(
@@ -972,7 +929,7 @@ pub async fn leave_circle_in_tx(
         return Err(needs_level_edit());
     }
 
-    let detached = counts(&records_that_leave(tx, &circle, None).await?);
+    lock_circle_to_leave(tx, &circle).await?;
     let del = sqlx::query(
         "DELETE FROM context.circle_members
          WHERE circle = $1 AND user_id = context.acting_user_id()",
@@ -993,7 +950,6 @@ pub async fn leave_circle_in_tx(
         description: circle_row.get("description"),
         auto_co_own: circle_row.get("auto_co_own"),
         archived_at: circle_row.opt_timestamp("archived_at"),
-        detached,
     })
 }
 
@@ -1065,16 +1021,16 @@ pub(crate) async fn shared_with_circle(
         .transpose()
 }
 
-async fn circle_has_sensitive(tx: &mut UserTx, circle: &CircleName) -> Result<bool, ServiceError> {
+/// Whether anything sensitive is shared with a circle, for its owners. That can be something that they cannot find.
+pub async fn circle_has_sensitive(
+    tx: &mut UserTx,
+    circle: &CircleName,
+) -> Result<bool, ServiceError> {
     sqlx::query_scalar("SELECT context.circle_has_sensitive($1)")
         .bind(circle.as_str())
         .fetch_one(&mut **tx)
         .await
         .map_err(from_sqlx)
-}
-
-fn sensitive_confirm_err(msg: String, details: Value) -> ServiceError {
-    ServiceError::tool_with_details(ErrorCode::SensitiveShareConfirmationRequired, msg, details)
 }
 
 /// The role that somebody has directly, not through a circle.

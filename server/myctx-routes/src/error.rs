@@ -58,8 +58,7 @@ impl HttpError for ServiceError {
                 | ErrorCode::LastOwnerProtected
                 | ErrorCode::InviteLimitExceeded
                 | ErrorCode::IdentityAlreadyLinked
-                | ErrorCode::VerifiedEmailExists
-                | ErrorCode::SensitiveShareConfirmationRequired => StatusCode::CONFLICT,
+                | ErrorCode::VerifiedEmailExists => StatusCode::CONFLICT,
                 ErrorCode::InvalidInput
                 | ErrorCode::InviteInvalidOrExpired
                 | ErrorCode::LastIdentityProtected => StatusCode::BAD_REQUEST,

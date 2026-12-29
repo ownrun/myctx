@@ -7,6 +7,7 @@ use super::attach::{AttachExisting, AttachPage, Detach, DetachDialog};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::RouteLink;
 use crate::pages::access::sharing::{SharingOffer, SharingOfferDialog};
+use crate::pages::records::change::Questions;
 use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::SectionHead;
 
@@ -24,6 +25,7 @@ pub fn DocumentsPanel(
 ) -> impl IntoView {
     let offer = RwSignal::new(Option::<SharingOffer>::None);
     let detach = RwSignal::new(Option::<Detach>::None);
+    let questions = Questions::of_page();
     let documents = Memo::new(move |_| file.with(|file| file.attached_to.clone()));
     let in_use = Memo::new(move |_| file.with(|file| file.archived_at.is_none()));
     let this = Signal::derive(move || {
@@ -80,6 +82,7 @@ pub fn DocumentsPanel(
                                             type="button"
                                             class="btn btn-sm"
                                             aria-label=format!("Detach {}", what.get_value())
+                                            disabled=move || questions.any()
                                             on:click=move |_| detach.set(Some(Detach {
                                                 document: document.id,
                                                 file: this.with_untracked(|file| file.id),

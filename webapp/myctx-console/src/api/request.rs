@@ -331,6 +331,7 @@ mod tests {
             &UpdateCircleRequest {
                 description: Some(desc),
                 joint_ownership: None,
+                seen: None,
                 reason: None,
             },
         )
@@ -343,7 +344,7 @@ mod tests {
         assert!(matches!(
             put_req.json_body(),
             Some(Ok(
-                r#"{"description":"Home","joint_ownership":null,"reason":null}"#
+                r#"{"description":"Home","joint_ownership":null,"seen":null,"reason":null}"#
             ))
         ));
 

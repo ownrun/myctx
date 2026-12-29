@@ -339,22 +339,23 @@ Nothing is shared together with something else. When you share, move or archive 
 
 ### 4.5 What gives more people access
 
-| Action | Who can do it | Asks first if it is sensitive |
+| Action | Who can do it | The console asks first |
 | --- | --- | --- |
-| Share with a person or link to a circle | Record owner | Yes |
-| Move to a circle | Record owner | Yes |
+| Share with a person or link to a circle | Record owner | If the record is sensitive, or somebody becomes its owner |
+| Move to a circle | Record owner | If the record is sensitive, or somebody becomes its owner |
 | Create in a circle | Circle writer | No |
-| Make a shared record ordinary | Record owner. People already had access, but now their assistants have it too | No |
-| Raise a person's role or a circle link's level | Record owner | No |
-| Invite someone to a circle | Circle owner | Yes, if any record in the circle is sensitive, in use or archived |
-| Raise a member's role | Circle owner | No |
-| Restore an archived circle | Circle owner | Yes, if any record in the circle is sensitive, in use or archived |
+| Make a record ordinary | Record owner. People already had access, but now their assistants have it too | Yes |
+| Raise a person's role or a circle link's level | Record owner | If somebody becomes an owner |
+| Invite someone to a circle | Circle owner | If they become an owner, or any record in the circle is sensitive, in use or archived |
+| Raise a member's role | Circle owner | If they become an owner |
+| Turn joint ownership on | Circle owner | Yes |
+| Restore an archived circle | Circle owner | If any record in the circle is sensitive, in use or archived |
 | Accept an invite that includes circles | The invited person | No |
 | Assign an owner or merge accounts | An operator | No |
 
-Only the server asks. For a circle, the owner is told that there is a sensitive record, even if they cannot open it, but not which one.
+The server decides when to ask. For a circle, the owner is always told if there is a sensitive record. The question names those that the owner can find after the change, but no others.
 
-An assistant cannot confirm this. Triggers refuse it: sharing or moving a sensitive record, and inviting to a circle that holds one or restoring it. The same goes for a new owner of any record or circle that exists. The assistant gets a link instead, where the person can [allow that change](#requests).
+An assistant cannot confirm this. Triggers refuse it: sharing or moving a sensitive record, and inviting to a circle that holds one or restoring it. The same goes for a new owner of any record or circle that exists, and for joint ownership. A function refuses to make a sensitive record ordinary. The assistant gets a link instead, where the person can [allow that change](#requests).
 
 <a name="45-circles"></a>
 

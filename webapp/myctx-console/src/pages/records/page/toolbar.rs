@@ -295,6 +295,10 @@ pub(super) fn ReaderTopbar(
                                 type="button"
                                 class="rail-icon-btn"
                                 aria-label=format!("Delete {noun}")
+                                aria-busy=move || {
+                                    let asks = change.with(|now| now.as_ref().is_some_and(RecordChange::deletes));
+                                    asks.then_some("true")
+                                }
                                 title=format!("Delete {noun}")
                                 disabled=move || blocked.get()
                                 on:click=move |_| change.set(loaded().as_ref().map(RecordChange::delete))

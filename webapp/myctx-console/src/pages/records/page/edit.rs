@@ -15,6 +15,7 @@ use super::model::{
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{KnownPrefixes, PrefixField};
 use crate::editor::{EditorState, LocalDraftBackup, PlaceAndDates, SaveBanner};
+use crate::pages::records::change::Questions;
 use crate::pages::records::history::HistoryMode;
 use crate::routes::FlashMessage;
 use crate::ui::{
@@ -53,6 +54,8 @@ pub(super) struct EditorController {
     pub set_tag_error: WriteSignal<Option<String>>,
     debounce_timer: TimerSlot,
     known_prefixes: Option<KnownPrefixes>,
+    /// An answer can open a dialog or take the record away, so no edit begins before it.
+    pub questions: Questions,
     backup_failed: StoredValue<bool>,
     pub active_panel: ReadSignal<DocPanel>,
     pub set_active_panel: WriteSignal<DocPanel>,
@@ -142,6 +145,7 @@ impl EditorController {
             set_tag_error,
             debounce_timer,
             known_prefixes: use_context(),
+            questions: Questions::of_page(),
             backup_failed,
             active_panel,
             set_active_panel,
@@ -370,6 +374,12 @@ impl EditorController {
     }
 
     pub(super) fn start_edit_with_backup(self, pending_backup: Option<LocalDraftBackup>) {
+        if untrack(|| self.questions.any()) {
+            let _ = self.on_flash.try_run(FlashMessage::err(
+                "Wait for the answer of the server before editing.",
+            ));
+            return;
+        }
         // The upload would stop with the part of the page where it runs.
         if self.upload_busy.get_untracked() {
             let _ = self.on_flash.try_run(FlashMessage::err(
@@ -577,6 +587,7 @@ pub(super) fn EditorBanners(edit: EditorController, on_copy_body: Callback<()>) 
                         <button
                             type="button"
                             class="btn btn-primary btn-sm"
+                            disabled=move || edit.questions.any()
                             on:click=move |_| {
                                 let b = backup_restore.clone();
                                 let needs_full_load = !edit.is_editing.get_untracked()

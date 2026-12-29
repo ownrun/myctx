@@ -189,11 +189,11 @@ endpoints! {
         Endpoint::post("/api/content/records/restore");
     /// Move records to the trash.
     pub const DELETE_RECORDS:
-        Endpoint<(), (), ChangeRecordsRequest, DeleteRecordResponse> =
+        Endpoint<(), (), DeleteRecordsRequest, DeleteRecordResponse> =
         Endpoint::post("/api/content/records/delete");
     /// Move an earlier version to the trash.
     pub const DELETE_VERSION:
-        Endpoint<(RecordUuid, i32), (), VersionMutationRequest, DeleteRecordResponse> =
+        Endpoint<(RecordUuid, i32), (), DeleteVersionRequest, DeleteRecordResponse> =
         Endpoint::post("/api/content/records/{id}/versions/{version}/delete");
     pub const LIST_TRASH:
         Endpoint<(), (), NoBody, TrashResponse> =
@@ -246,7 +246,7 @@ endpoints! {
         Endpoint<CircleName, (), OptionalReasonRequest, CircleEnvelope> =
         Endpoint::post("/api/circles/{name}/archive");
     pub const RESTORE_CIRCLE:
-        Endpoint<CircleName, (), RestoreCircleRequest, CircleEnvelope> =
+        Endpoint<CircleName, (), ConfirmCircleRequest, CircleEnvelope> =
         Endpoint::post("/api/circles/{name}/restore");
     pub const INVITE_CIRCLE_MEMBER:
         Endpoint<CircleName, (), InviteCircleMemberRequest, CircleEnvelope> =
@@ -255,7 +255,7 @@ endpoints! {
         Endpoint<(CircleName, Username), (), SetRoleRequest, CircleEnvelope> =
         Endpoint::put("/api/circles/{name}/members/{member}");
     pub const REMOVE_CIRCLE_MEMBER:
-        Endpoint<(CircleName, Username), (), OptionalReasonRequest, RemoveCircleMemberResponse> =
+        Endpoint<(CircleName, Username), (), ConfirmCircleRequest, RemoveCircleMemberResponse> =
         Endpoint::delete("/api/circles/{name}/members/{member}");
 
     // The contents of files
