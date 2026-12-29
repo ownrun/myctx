@@ -11,8 +11,9 @@ use myctx_types::{
     QuestionUuidError, QuotaResource, RecordLevel, RecordOrVersionUuidError, RecordPrefixError,
     RecordTitleError, RecordUuid, RecordUuidError, S3BucketError, S3PrefixError, S3RegionError,
     SessionUuidError, Sha256HexError, ShortDescriptionError, SpaceNameError, StoreBlobUriError,
-    StoreIdError, StoreNameError, StoredOidcIssuerError, TagError, UploadFilenameError,
-    UploadUuidError, UserIdError, UsernameError, ValidationError, VersionUuidError,
+    StoreIdError, StoreNameError, StoredOidcIssuerError, SyncPartError, TagError,
+    UploadFilenameError, UploadUuidError, UserIdError, UsernameError, ValidationError,
+    VersionUuidError,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -307,6 +308,7 @@ impl_from_validation_error!(
     AuditReasonError,
     LinkRelationError,
     ImapFolderError,
+    SyncPartError,
     ImapUidError,
     ImapUidValidityError,
     PaperlessDocIdError,

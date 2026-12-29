@@ -16,7 +16,7 @@ use crate::ids::{
 use crate::mime::MimeTypeError;
 use crate::plugins::{
     ImapFolderError, ImapUidError, ImapUidValidityError, PaperlessDocIdError, PluginItemError,
-    PluginNameError, PluginPrefixError,
+    PluginNameError, PluginPrefixError, SyncPartError,
 };
 use crate::storage::{
     BlobIdError, GenerationCommitmentError, S3BucketError, S3PrefixError, S3RegionError,
@@ -90,6 +90,8 @@ pub enum ValidationError {
     MimeType(#[from] MimeTypeError),
     #[error(transparent)]
     ImapFolder(#[from] ImapFolderError),
+    #[error(transparent)]
+    SyncPart(#[from] SyncPartError),
     #[error(transparent)]
     ImapUid(#[from] ImapUidError),
     #[error(transparent)]

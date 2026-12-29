@@ -10,8 +10,7 @@ use myctx_search::documents::DocumentListRow;
 use myctx_search::lists::{ListQuery, RecordFilter, SharedWith, list_records};
 use myctx_search::orientation::orientation;
 use myctx_types::{
-    AuthScope, ImapFolder, PluginKind, PluginUuid, RecordKind, RecordPrefix, SnippetSegment,
-    SpaceName, Tag,
+    AuthScope, PluginKind, PluginUuid, RecordKind, RecordPrefix, SnippetSegment, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
@@ -224,12 +223,10 @@ pub async fn orient(
                 OrientPluginSummary {
                     id: src.id,
                     kind: src.kind,
-                    folders: (src.kind == PluginKind::Imap).then(|| {
-                        let parts = src.settings.parts.iter();
-                        parts
-                            .filter_map(|part| ImapFolder::try_new(part.as_str()).ok())
-                            .collect()
-                    }),
+                    folders: deps
+                        .connections
+                        .can_filter(src.kind)
+                        .then_some(src.settings.parts),
                     name: src.name.into_inner(),
                     sync_mode: src.settings.sync_mode,
                     enabled: src.enabled,

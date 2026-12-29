@@ -68,8 +68,8 @@ fn imap_folder_plugin_name_and_plugin_prefix_cover_all_variants() -> Result<(), 
 
     // Every name of a folder fits, and it stays as it is.
     assert_eq!(
-        SyncPart::try_new("INBOX").map(SyncPart::into_inner),
-        Ok("INBOX".to_owned())
+        ImapFolder::try_new("[Gmail]/All Mail")?.as_part(),
+        SyncPart::try_new("[Gmail]/All Mail")
     );
     assert_eq!(SyncPart::try_new(" "), Err(SyncPartError::Empty));
 

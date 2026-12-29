@@ -353,6 +353,8 @@ async fn listed(
     };
     let feed = engine.fetch_plugins_feed(auth, &request).await?;
     assert!(feed.plugins.iter().all(|plugin| plugin.ok), "{feed:?}");
+    // It syncs its notebooks one by one, but nobody can filter by them.
+    assert!(feed.plugins.iter().all(|plugin| plugin.folder.is_none()));
     let notes = feed.messages.into_iter();
     Ok(notes.map(|hit| (hit.item, hit.import_status)).unzip())
 }

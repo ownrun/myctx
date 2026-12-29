@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use myctx_plugin_api::{MAX_TAGS, PluginError, Settings};
 use myctx_types::{
-    ImapFolder, ImapUid, ImapUidValidity, MailSettings, SenderRule, SyncPart, Tag, ValidationError,
+    ImapFolder, ImapUid, ImapUidValidity, MailSettings, SenderRule, Tag, ValidationError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +31,7 @@ pub fn settings_of(mail: &MailSettings) -> Result<Settings, PluginError> {
         parts: mail
             .folders
             .iter()
-            .map(|folder| SyncPart::try_new(folder.as_str()))
+            .map(ImapFolder::as_part)
             .collect::<Result<_, _>>()
             .context("a folder has no part")?,
         saves_files: mail.save_attachments,

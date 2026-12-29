@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AclRole, ArchivedFilter, CircleName, FileKind, ImapFolder, PageNumber, PluginKind, PluginUuid,
-    RecordKind, RecordLevel, RecordPrefix, RecordUuid, SyncMode, Username,
+    AclRole, ArchivedFilter, CircleName, FileKind, PageNumber, PluginKind, PluginUuid, RecordKind,
+    RecordLevel, RecordPrefix, RecordUuid, SyncMode, SyncPart, Username,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -95,9 +95,9 @@ pub struct OrientPluginSummary {
     pub id: PluginUuid,
     pub kind: PluginKind,
     pub name: String,
-    /// Those that `search_plugin_items` can take. Only for a mailbox.
+    /// Those that `search_plugin_items` can take, if it can filter this plugin.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub folders: Option<Vec<ImapFolder>>,
+    pub folders: Option<Vec<SyncPart>>,
     pub sync_mode: SyncMode,
     pub enabled: bool,
     pub imported_count: i64,

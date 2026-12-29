@@ -5,7 +5,7 @@ use myctx_plugin_host::store::{LoginChange, PluginChange};
 use myctx_plugin_host::sync::{EmailFeedRequest, ImportOptions, ImportRequest};
 use myctx_plugin_host::{Connections, Login, service_error};
 use myctx_records::imports::ImportLink;
-use myctx_types::{AuditReason, PaperlessLogin, PluginKind, Tag};
+use myctx_types::{AuditReason, ImapFolder, PaperlessLogin, PluginKind, Tag};
 
 use crate::options::PluginDefaults;
 
@@ -46,7 +46,11 @@ pub fn parse_item_search(payload: ItemSearchPayload) -> Result<EmailFeedRequest,
     Ok(EmailFeedRequest {
         plugin_id: payload.plugin_id,
         kind: payload.kind,
-        folder: payload.folder,
+        folder: payload
+            .folder
+            .as_ref()
+            .map(ImapFolder::as_part)
+            .transpose()?,
         query: validate_email_search_term(payload.query.as_deref(), "query")?,
         from: validate_email_search_term(payload.from.as_deref(), "from")?,
         since: payload.since,

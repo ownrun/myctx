@@ -16,8 +16,7 @@ use myctx_console_tests::fixtures::{
 };
 use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
-    ExternalKey, ImapFolder, PluginItem, PluginUuid, RecordPrefix, RecordUuid, SenderRule,
-    SpaceName,
+    ExternalKey, PluginItem, PluginUuid, RecordPrefix, RecordUuid, SenderRule, SpaceName, SyncPart,
 };
 use serde_json::json;
 use tokio::sync::{Mutex, Notify};
@@ -40,7 +39,7 @@ fn imap_plugin_status(
         plugin_id,
         plugin_name: plugin_name.to_string(),
         kind: PluginKindWire::Imap,
-        folder: ImapFolder::try_optional(Some(folder)).ok().flatten(),
+        folder: SyncPart::try_new(folder).ok(),
         ok: true,
         error: None,
         hit_count,
@@ -59,7 +58,7 @@ fn paperless_plugin_status(
         plugin_id,
         plugin_name: plugin_name.to_string(),
         kind: PluginKindWire::Paperless,
-        folder: ImapFolder::try_optional(Some(folder)).ok().flatten(),
+        folder: SyncPart::try_new(folder).ok(),
         ok: true,
         error: None,
         hit_count,
@@ -448,7 +447,7 @@ async fn setup_imap_and_paperless_feed_routes(
     let mail = ItemPreviewView::Imap(GetEmailOutcomeView {
         plugin_id: imap_id,
         plugin_name: "Personal Mail".to_string(),
-        folder: Some(ImapFolder::try_new("INBOX")?),
+        folder: Some(SyncPart::try_new("INBOX")?),
         from: "Lee <lee@example.com>".to_string(),
         to: Some("alice@example.com".to_string()),
         cc: None,
@@ -931,7 +930,7 @@ async fn plugins_feed_avoids_refetch_when_switching_status_filter() -> Result<()
         ItemPreviewView::Imap(GetEmailOutcomeView {
             plugin_id: imap_id,
             plugin_name: "Personal Mail".to_string(),
-            folder: Some(ImapFolder::try_new("INBOX")?),
+            folder: Some(SyncPart::try_new("INBOX")?),
             from: "Lee <lee@example.com>".to_string(),
             to: Some("alice@example.com".to_string()),
             cc: None,

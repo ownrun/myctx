@@ -64,6 +64,11 @@ pub trait Items: Send + Sync {
     /// What somebody hears if two imports of the same item met.
     fn imported_twice(&self) -> &'static str;
 
+    /// Whether a list can be limited to a folder, a sender and dates.
+    fn can_filter(&self) -> bool {
+        false
+    }
+
     fn list<'a>(
         &'a self,
         connection: &'a Connection<'a>,

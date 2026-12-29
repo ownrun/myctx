@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context as _, Result};
+use myctx_types::PluginKind;
 use rstest::rstest;
 use serde::Deserialize;
 
@@ -720,6 +721,56 @@ fn crates_match_the_plan() -> Result<()> {
     let problems = problems(&plan, &sql, &found);
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
     Ok(())
+}
+
+/// What all systems share must not know a single one of them. That belongs into the crate of the system.
+#[test]
+fn shared_plugin_code_names_no_system() -> Result<()> {
+    let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server");
+    let sources = ["myctx-plugin-api", "myctx-plugin-host"]
+        .map(|name| files_in(&server.join(name).join("src")))
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?
+        .concat();
+    assert!(!sources.is_empty());
+    let named = sources
+        .iter()
+        .map(|file| {
+            let names = systems_in(&fs::read_to_string(file)?);
+            Ok(names.map(|name| format!("{} names {name}", file.display())))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let named: Vec<_> = named.into_iter().flatten().collect();
+    assert!(named.is_empty(), "\n{}", named.join("\n"));
+    Ok(())
+}
+
+/// The first system that the code names, except in comments and tests.
+fn systems_in(source: &str) -> Option<&'static str> {
+    let code: String = without_tests(source)
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| [line, "\n"])
+        .collect::<String>()
+        .to_lowercase();
+    PluginKind::VARIANTS
+        .iter()
+        .map(|kind| kind.as_str())
+        // Mail, but without that name in it.
+        .chain(["mailbox", "mailsettings", "maillogin", "senderrule"])
+        .find(|name| code.contains(name))
+}
+
+#[rstest]
+#[case::kind("if kind == PluginKind::Imap {}", Some("imap"))]
+#[case::settings("fn a(settings: &PaperlessSettings) {}", Some("paperless"))]
+#[case::login("use myctx_types::{MailLogin, SyncPart};", Some("maillogin"))]
+#[case::text("\"The mailbox changed.\"", Some("mailbox"))]
+#[case::comment("    // Such as Bitwarden\nfn a() {}", None)]
+#[case::in_tests("#[cfg(test)]\nmod tests {\n    use a::MailboxImap;\n}", None)]
+#[case::none("fn a(kind: PluginKind) {}", None)]
+fn names_of_systems_are_found(#[case] code: &str, #[case] expected: Option<&str>) {
+    assert_eq!(systems_in(code), expected);
 }
 
 const PLAN: &str = r#"

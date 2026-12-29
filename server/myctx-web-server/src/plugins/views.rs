@@ -60,7 +60,7 @@ fn feed_hit_view(row: EmailFeedHit) -> EmailFeedHitView {
         existing_space: row.existing_space,
         correspondent: row.correspondent,
         document_type: row.document_type,
-        paperless_tags: row.paperless_tags,
+        paperless_tags: row.tags,
         original_file_name: row.original_file_name,
         external_uri: row.external_uri,
         archive_serial_number: row.archive_serial_number,

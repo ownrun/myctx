@@ -7,8 +7,8 @@ use jiff::Timestamp;
 use jiff::civil::date;
 use myctx_plugin_api::{Conversation, DocumentDetails, ListedItem, Member};
 use myctx_types::{
-    ExternalKey, ImapFolder, ImapMessageFetchRef, PaperlessDocId, PaperlessDocumentRef, PluginKind,
-    PluginName, PluginUuid, RecordUuid, SpaceName, SyncPart, UserId,
+    ExternalKey, ImapMessageFetchRef, PaperlessDocId, PaperlessDocumentRef, PluginKind, PluginName,
+    PluginUuid, RecordUuid, SpaceName, SyncPart, UserId,
 };
 use uuid::Uuid;
 
@@ -103,12 +103,9 @@ fn preview_body_truncation_and_search_folder_selection_work() -> anyhow::Result<
     assert!(trunc_ru);
 
     // The requested folder, else the first one of the plugin. A plugin without folders has none.
-    let all_mail = ImapFolder::try_new("[Gmail]/All Mail")?;
-    let receipts = ImapFolder::try_new("Receipts")?;
-    let configured = [
-        SyncPart::try_new(all_mail.as_str())?,
-        SyncPart::try_new("INBOX")?,
-    ];
+    let all_mail = SyncPart::try_new("[Gmail]/All Mail")?;
+    let receipts = SyncPart::try_new("Receipts")?;
+    let configured = [all_mail.clone(), SyncPart::try_new("INBOX")?];
     assert_eq!(listed_folder(None, &configured), Some(all_mail));
     assert_eq!(
         listed_folder(Some(&receipts), &configured),
@@ -132,7 +129,7 @@ fn dummy_cached_payload(tag: &str) -> Result<CachedFeedPayload> {
             PluginUuid::now_v7(),
             PluginName::try_new(tag)?,
             PluginKind::Imap,
-            Some(ImapFolder::try_new("INBOX")?),
+            Some(SyncPart::try_new("INBOX")?),
             0,
         )],
         hits: Vec::new(),
@@ -327,7 +324,7 @@ fn a_search_is_not_logged() -> Result<()> {
     let req = EmailFeedRequest {
         plugin_id: None,
         kind: None,
-        folder: Some(ImapFolder::try_new("INBOX")?),
+        folder: Some(SyncPart::try_new("INBOX")?),
         query: Some("secret-passport-number".to_string()),
         from: Some("doctor@clinic.example".to_string()),
         since: Some(date(2026, 1, 1)),
@@ -394,7 +391,7 @@ fn a_status_counts_only_its_own_plugin() -> Result<()> {
     )]);
     let dismissed = HashSet::from(["work-29".to_owned()]);
     let status = |id, name| {
-        let folder = Some(ImapFolder::try_new("INBOX")?);
+        let folder = Some(SyncPart::try_new("INBOX")?);
         anyhow::Ok(EmailFeedPluginStatus::ok(
             id,
             PluginName::try_new(name)?,
@@ -456,7 +453,7 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
             imap_id,
             PluginName::try_new("Personal Gmail")?,
             PluginKind::Imap,
-            Some(ImapFolder::try_new("INBOX")?),
+            Some(SyncPart::try_new("INBOX")?),
             1,
         ),
         EmailFeedPluginStatus::ok(

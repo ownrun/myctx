@@ -7,8 +7,7 @@ use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_db::{RowEntityUuid as _, RowValidated as _, from_sqlx};
 use myctx_plugin_api::{Conversation, ListedItem, Page, Query};
 use myctx_types::{
-    AuthScope, ExternalKey, ImapFolder, PluginItem, PluginKind, PluginUuid, RecordUuid, SpaceName,
-    SyncPart, UserId,
+    AuthScope, ExternalKey, PluginItem, PluginUuid, RecordUuid, SpaceName, SyncPart, UserId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -38,7 +37,7 @@ const MAX_CURSOR_CHARS: usize = 16 * 1024;
 
 struct FeedFilterParams {
     limit: usize,
-    folder: Option<ImapFolder>,
+    folder: Option<SyncPart>,
     query: Option<String>,
     from: Option<String>,
     since: Option<Date>,
@@ -321,21 +320,29 @@ impl PluginSyncEngine {
         })
     }
 
+    /// The folder that a list shows, if the system has folders.
+    fn folder_of(&self, src: &PluginRecord, filters: &FeedFilterParams) -> Option<SyncPart> {
+        self.connections
+            .can_filter(src.kind)
+            .then(|| listed_folder(filters.folder.as_ref(), &src.settings.parts))
+            .flatten()
+    }
+
     async fn resolve_feed_plugins(
         &self,
         auth: &AuthUser,
         req: &EmailFeedRequest,
         filters: &FeedFilterParams,
     ) -> Result<FeedPluginSelection, ServiceError> {
-        let mail_only = filters.folder.is_some()
+        let filtered = filters.folder.is_some()
             || filters.from.is_some()
             || filters.since.is_some()
             || filters.before.is_some();
         let check_kind = |kind| {
-            if mail_only && kind != PluginKind::Imap {
+            if filtered && !self.connections.can_filter(kind) {
                 return Err(ServiceError::tool(
                     ErrorCode::InvalidInput,
-                    "`folder`, `from`, `since`, and `before` are only valid for mailboxes.",
+                    "This plugin cannot filter by `folder`, `from`, `since` or `before`.",
                 ));
             }
             Ok(())
@@ -351,7 +358,7 @@ impl PluginSyncEngine {
             if req.kind.is_some_and(|k| k != src.kind) {
                 Vec::new()
             } else if !src.enabled {
-                let folder = listed_folder(filters.folder.as_ref(), &src.settings.parts);
+                let folder = self.folder_of(&src, filters);
                 return Ok(FeedPluginSelection::EarlyReturn(EmailFeedOutcome::empty(
                     vec![EmailFeedPluginStatus::err(
                         src.id,
@@ -369,7 +376,7 @@ impl PluginSyncEngine {
                 .await?
                 .into_iter()
                 .filter(|s| s.enabled && req.kind.is_none_or(|k| s.kind == k))
-                .filter(|s| !mail_only || s.kind == PluginKind::Imap)
+                .filter(|s| !filtered || self.connections.can_filter(s.kind))
                 .filter(|s| {
                     !self
                         .system(s.kind)
@@ -449,7 +456,7 @@ impl PluginSyncEngine {
         filters: &FeedFilterParams,
         per_plugin_limit: usize,
     ) -> (EmailFeedPluginStatus, Vec<FeedItem>, Option<Value>) {
-        let folder = listed_folder(filters.folder.as_ref(), &src.settings.parts);
+        let folder = self.folder_of(&src, filters);
         let query = Query {
             folder: folder.clone(),
             text: filters.query.clone(),
@@ -616,11 +623,8 @@ fn lookup_keys<'a>(items: impl IntoIterator<Item = &'a ListedItem>) -> Vec<Strin
 }
 
 /// The part of a plugin that a list shows. A plugin without parts has none.
-pub fn listed_folder(requested: Option<&ImapFolder>, parts: &[SyncPart]) -> Option<ImapFolder> {
-    let first = parts.first()?;
-    requested
-        .cloned()
-        .or_else(|| ImapFolder::try_new(first.as_str()).ok())
+pub fn listed_folder(requested: Option<&SyncPart>, parts: &[SyncPart]) -> Option<SyncPart> {
+    requested.or(Some(parts.first()?)).cloned()
 }
 
 /// Classify email import status with strict precedence:
@@ -805,7 +809,7 @@ fn annotate_item(
         existing_space: annotated.existing_space,
         correspondent: None,
         document_type: None,
-        paperless_tags: None,
+        tags: None,
         original_file_name: None,
         external_uri: None,
         archive_serial_number: None,
@@ -817,7 +821,7 @@ fn annotate_item(
     if let Some(document) = item.document {
         hit.correspondent = document.correspondent;
         hit.document_type = document.document_type;
-        hit.paperless_tags = Some(document.tags);
+        hit.tags = Some(document.tags);
         hit.original_file_name = document.original_file_name;
         hit.external_uri = Some(document.external_uri);
         hit.archive_serial_number = document.archive_serial_number;

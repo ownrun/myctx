@@ -451,6 +451,33 @@ pub async fn on_demand_email(
         "INVALID_INPUT",
     )
     .await?;
+    // Without a kind, only the plugins that can filter are asked.
+    let filtered = env
+        .tool_ok(
+            alice_jwt,
+            "search_plugin_items",
+            json!({ "folder": "inbox", "from": "uscis" }),
+        )
+        .await?;
+    let asked = json_arr(&filtered, "plugins")?;
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        (&asked[0]["kind"], &asked[0]["folder"]),
+        (&json!("imap"), &json!("INBOX"))
+    );
+    let nobody = env
+        .tool_ok(
+            alice_jwt,
+            "search_plugin_items",
+            json!({ "folder": "School", "from": "nobody@example.com" }),
+        )
+        .await?;
+    let asked = json_arr(&nobody, "plugins")?;
+    assert_eq!(
+        (&asked[0]["ok"], &asked[0]["folder"]),
+        (&json!(true), &json!("School"))
+    );
+    assert!(json_arr(&nobody, "items")?.is_empty());
 
     let pl_searched = env
         .tool_ok(

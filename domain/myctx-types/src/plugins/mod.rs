@@ -302,6 +302,11 @@ impl ImapFolder {
             .transpose()
     }
 
+    /// The same folder for code that does not know mail.
+    pub fn as_part(&self) -> Result<SyncPart, SyncPartError> {
+        SyncPart::try_new(self.as_str())
+    }
+
     fn sanitize(s: String) -> String {
         let trimmed = s.trim();
         if trimmed.eq_ignore_ascii_case("INBOX") {
