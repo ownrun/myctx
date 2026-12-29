@@ -2958,6 +2958,7 @@ dependencies = [
  "myctx-plugins",
  "myctx-records",
  "myctx-requests",
+ "myctx-routes",
  "myctx-schema-tests",
  "myctx-search",
  "myctx-server",

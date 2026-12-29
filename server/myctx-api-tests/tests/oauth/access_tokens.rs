@@ -7,19 +7,24 @@ use anyhow::{Context as _, Result};
 use axum::body::{Body, to_bytes};
 use axum::extract::Extension;
 use axum::routing::{get, post};
-use axum::{Json, Router, middleware};
+use axum::{Json, Router};
 use http::{HeaderMap, Request, StatusCode, header};
 use jiff::Timestamp;
 use jsonwebtoken::jwk::{Jwk, KeyOperations, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use myctx_auth::OAuthState;
+use myctx_access::Access;
 use myctx_auth::audit::AuthAuditAction;
 use myctx_auth::options::OAuthOptions;
+use myctx_auth::{OAuthState, SignIns};
 use myctx_caller::AuthUser;
-use myctx_routes::oauth::{SignInState, bearer_auth_middleware};
+use myctx_plugins::Connections;
+use myctx_records::Records;
+use myctx_requests::Requests;
+use myctx_routes::{Readiness, WebServer, router};
+use myctx_search::Search;
 use myctx_server::options::{http_options, oauth_options};
 use myctx_test_support::fixtures::TestServer;
-use myctx_test_support::mocks::{TEST_E2E_ES256_PEM, ed25519_test_key};
+use myctx_test_support::mocks::{TEST_E2E_ES256_PEM, ed25519_test_key, mock_plugins};
 use myctx_types::{AuthScope, EffectiveScopes, OidcIssuer, ProviderRegistrationMode, UserId};
 use secrecy::SecretString;
 use serde_json::{Value, json};
@@ -136,16 +141,12 @@ async fn serve(app: Router) -> Result<SocketAddr> {
     Ok(addr)
 }
 
-/// Checks tokens as the server does, and answers who calls.
+/// The complete server. At `/mcp`, behind its check of tokens, it says who calls instead of offering tools.
 fn protected(env: &TestServer, options: OAuthOptions) -> Result<Router> {
-    // The routes get the same settings as the sign-in.
-    let mut routes = http_options(&env.config);
-    routes.external_as.issuer = options.providers[0].issuer.clone();
-    routes.external_as.required_scopes = options.external_as.required_scopes.clone();
-    let state = SignInState {
-        options: Arc::new(routes),
-        oauth: Arc::new(OAuthState::new(options, env.pools.clone())?),
-    };
+    // The addresses get the same settings as the sign-in.
+    let mut web = http_options(&env.config);
+    web.external_as.issuer = options.providers[0].issuer.clone();
+    web.external_as.required_scopes = options.external_as.required_scopes.clone();
     let who = |Extension(user): Extension<AuthUser>| async move {
         Json(json!({
             "id": user.caller.user_id(),
@@ -155,12 +156,28 @@ fn protected(env: &TestServer, options: OAuthOptions) -> Result<Router> {
             "credential": user.caller.credential_id(),
         }))
     };
-    Ok(Router::new()
-        .route("/mcp", get(who))
-        .layer(middleware::from_fn_with_state(
-            state,
-            bearer_auth_middleware,
-        )))
+    let pools = env.pools.clone();
+    router(WebServer {
+        options: Arc::new(web),
+        access: Access::new(pools.clone()),
+        records: Records::new(pools.clone()),
+        requests: Requests::new(pools.clone(), env.config.server.trash_days),
+        search: Search::new(Arc::default(), pools.clone()),
+        sign_ins: SignIns::new(pools.clone()),
+        connections: Connections::new(pools.clone(), mock_plugins()),
+        oauth: Arc::new(OAuthState::new(options, pools)?),
+        files: env.files.clone(),
+        plugins: None,
+        mcp: get(who),
+        ready: Arc::new(|| {
+            Box::pin(async {
+                Readiness {
+                    database: true,
+                    blob_store: true,
+                }
+            })
+        }),
+    })
 }
 
 struct Answer {
