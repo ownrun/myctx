@@ -193,7 +193,20 @@ fn answer(state: &mut State, head: &str, path: &str, body: &str) -> (u16, String
     }
     let found = match path {
         "/identity/connect/token" => json!({"access_token": "test-token", "token_type": "Bearer"}),
-        "/api/auth-requests" => json!({"id": id(900), "requestApproved": false}),
+        "/api/auth-requests" => {
+            let asked: Value = serde_json::from_str(body).unwrap_or_default();
+            // Both servers only take the email address of the account, and a device that signed in to it.
+            let device = asked["deviceIdentifier"].as_str().unwrap_or_default();
+            let is_known = !device.is_empty()
+                && state
+                    .requests
+                    .iter()
+                    .any(|(path, form)| path == "/identity/connect/token" && form.contains(device));
+            if asked["email"] != state.vault["profile"]["email"] || !is_known {
+                return (400, String::new());
+            }
+            json!({"id": id(900), "requestApproved": false})
+        }
         "/api/sync?excludeDomains=true" => state.vault.clone(),
         "/api/accounts/profile" => state.vault["profile"].clone(),
         _ => match path.strip_prefix("/api/ciphers/") {
@@ -576,12 +589,17 @@ async fn refuses_other_answers_to_the_api_key(
 }
 
 #[tokio::test]
-async fn refuses_an_email_address_that_the_server_does_not_connect_with_the_key()
--> anyhow::Result<()> {
+async fn asks_nobody_if_the_email_address_belongs_to_another_account() -> anyhow::Result<()> {
     let fake = Fake::new().await?;
-    fake.replace("/api/auth-requests", 400, "");
-    let refused = start(&fake.login, None, &fake.allowed).await;
+    let bob = login(&fake.login.server, "bob@example.com")?;
+    let refused = check_login(&bob, &fake.allowed).await;
     assert!(matches!(refused, Err(Error::LoginRefused)));
+    let refused = start(&bob, None, &fake.allowed).await;
+    assert!(matches!(refused, Err(Error::LoginRefused)));
+    assert_eq!(fake.body_of("/api/auth-requests"), "");
+
+    fake.change(|state| state.vault["profile"]["email"] = json!("Alice@Example.com"));
+    check_login(&fake.login, &fake.allowed).await?;
     Ok(())
 }
 

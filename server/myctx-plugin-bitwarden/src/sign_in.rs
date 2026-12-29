@@ -26,10 +26,33 @@ const REQUEST_TYPE: u8 = 1;
 /// More than a saved request needs, so its memory never moves and leaves a copy behind.
 const SAVED_BYTES: usize = 8 * 1024;
 
-/// Asks the server if it takes the API key.
+/// Asks the server if it takes the API key, and if the email address belongs to it.
 pub async fn check_login(login: &Login, allowed_private_hosts: &[String]) -> Result<(), Error> {
+    sign_in_as_owner(login, allowed_private_hosts)
+        .await
+        .map(|_session| ())
+}
+
+/// The API key works without the email address. With the one of somebody else, a server that does not check the device
+/// would ask that person for approval.
+async fn sign_in_as_owner(
+    login: &Login,
+    allowed_private_hosts: &[String],
+) -> Result<Session, Error> {
+    #[derive(Deserialize)]
+    struct Owner {
+        email: String,
+    }
+
     let connection = Connection::open(&login.server, allowed_private_hosts).await?;
-    connection.sign_in(login).await.map(|_session| ())
+    let session = connection.sign_in(login).await?;
+    let owner: Owner = session
+        .get("/api/accounts/profile", MAX_ANSWER_BYTES)
+        .await?;
+    if owner.email.to_lowercase() != login.email {
+        return Err(Error::LoginRefused);
+    }
+    Ok(session)
 }
 
 /// A request that waits for the person.
@@ -56,8 +79,7 @@ pub async fn start(
     }
 
     // Signing in also makes this a known device of the account. The server refuses requests from others.
-    let connection = Connection::open(&login.server, allowed_private_hosts).await?;
-    let session = connection.sign_in(login).await?;
+    let session = sign_in_as_owner(login, allowed_private_hosts).await?;
     if let Some(target) = &target {
         // Do not ask the person for something that cannot work.
         target.fetch(&session).await?;
@@ -79,11 +101,7 @@ pub async fn start(
     let expires_at = Timestamp::now()
         .checked_add(LIFETIME)
         .unwrap_or(Timestamp::MAX);
-    let created: Created = match fetch(request, MAX_ANSWER_BYTES).await {
-        // The API key works, so the server does not know this device for that email address.
-        Err(Error::Status(400)) => return Err(Error::LoginRefused),
-        answer => answer?,
-    };
+    let created: Created = fetch(request, MAX_ANSWER_BYTES).await?;
     Ok(Started {
         sign_in: SignIn(Saved {
             server: login.server.clone(),
