@@ -1,5 +1,9 @@
-//! Administrative commands against a live database and storage backends.
-mod ops;
+//! The functions behind the commands of the owner, with a database and file stores.
+mod embedding_models;
+mod encrypted_local_store;
+mod local_files;
+mod s3_stores;
+mod users_and_ownership;
 
 use anyhow::Result;
 use myctx_test_support::fixtures::{TestServer, with_fixture};
@@ -11,7 +15,7 @@ async fn users_merge_and_ownership() -> Result<()> {
         "",
         Default::default(),
         None,
-        ops::admin::users_and_ownership,
+        users_and_ownership::users_and_ownership,
     )
     .await
 }
@@ -23,7 +27,7 @@ async fn s3_operations() -> Result<()> {
         "",
         Default::default(),
         Some(TestServer::mcp_router),
-        ops::s3::s3_operations,
+        s3_stores::s3_operations,
     )
     .await
 }
@@ -35,7 +39,7 @@ async fn encrypted_store_recovery() -> Result<()> {
         "",
         Default::default(),
         None,
-        ops::local_encrypted::encrypted_store,
+        encrypted_local_store::encrypted_store,
     ))
     .await
 }
@@ -47,7 +51,7 @@ async fn local_gc_preserves_active_and_archived_files() -> Result<()> {
         "",
         Default::default(),
         Some(TestServer::mcp_router),
-        ops::gc::local_gc,
+        local_files::local_gc,
     )
     .await
 }

@@ -1,0 +1,286 @@
+//! The backup script asks the program what to save. The restore needs the database and the files to fit together.
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use age::secrecy::ExposeSecret as _;
+use anyhow::{Context, Result};
+use myctx_admin::blobs::{
+    RotateGenReencryptOptions, VerifyBlobsOptions, run_keys_rotate_gen_reencrypt_encrypted,
+    run_verify_blobs_encrypted,
+};
+use myctx_admin::database::connect;
+use myctx_blobs::maintenance::{run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted};
+use myctx_blobs::test_helpers::TestTempDir;
+use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
+use myctx_config::{Config, EncryptedStoreCliConfig, EncryptedStoreCliTarget};
+use myctx_keyfiles::ParsedIdentities;
+use myctx_config::options::stores;
+use myctx_schema_tests::{begin_role_tx, isolated, replace_db_and_creds};
+use myctx_test_support::fixtures::{
+    StoredBlob, attach_stored_file, check_attachment, encryption_toml_block,
+};
+use myctx_types::{StoreId, StoreName};
+use secrecy::SecretString;
+use uuid::Uuid;
+
+fn no_file(_: &str) -> std::io::Result<String> {
+    Err(std::io::ErrorKind::NotFound.into())
+}
+
+// Uses the same PostgreSQL 18 programs as the service, after a change of the generation key and before `gc`.
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18, restic and flock"]
+async fn a_restored_backup_opens_all_files() -> Result<()> {
+    Box::pin(isolated(async |db| {
+        db.prepare().await?;
+        let mom = db.create_user("mom").await?;
+        let dir = TestTempDir::new("backed-up")?;
+        let name = StoreName::parse_strict("local_enc")?;
+        let identity = age::pq::Identity::generate();
+        let recipient = identity.to_public().to_string();
+        let private = identity.to_string().expose_secret().to_owned();
+        let parsed = ParsedIdentities::parse(&private, false)?;
+
+        // An encrypted store with two generation keys, next to a readable one and one in S3.
+        let encrypted = format!(
+            "[files]\ndefault_store = \"local_enc\"\n\n\
+             [files.stores.local_enc]\ntype = \"local\"\nblob_dir = \"{}\"\n",
+            dir.join("encrypted").display()
+        );
+        let load = |toml: &str| {
+            let variable =
+                |v: &str| (v == "MYCTX_STORE_LOCAL_ENC_IDENTITIES").then(|| private.clone());
+            Config::from_toml_for_encrypted_cli_with_env(toml, &name, true, variable, no_file)
+        };
+        let new_store = format!(
+            "{encrypted}\n[files.stores.local_enc.encryption]\nmode = \"encrypted\"\n\
+             recipient_policy = \"pq-required\"\nrecipients = [\"{recipient}\"]\n"
+        );
+        let new_store = Config::from_toml_for_encrypted_keys_init_with_env(
+            &new_store,
+            &name,
+            |_| None,
+            no_file,
+        )?;
+        let first =
+            run_keys_init_encrypted(&stores::key_setup(&new_store), Some(&parsed), false).await?;
+        let generations = |active, all: &[(u32, &str)]| {
+            encryption_toml_block(
+                "local_enc",
+                first.store_id,
+                active,
+                active + 1,
+                all,
+                &[&recipient],
+            )
+        };
+        let first_key = (1, first.commitment.as_str());
+        let with_first = load(&format!("{encrypted}\n{}", generations(1, &[first_key])))?;
+        let second =
+            run_keys_rotate_gen_init_encrypted(&stores::maintenance(&with_first)?, Some(&parsed))
+                .await?;
+        let toml = format!(
+            r#"
+[server]
+bind_addr = "127.0.0.1:0"
+public_base_url = "https://ctx.example.com"
+[auth.provider]
+issuer = "https://id.example.com"
+client_id = "myctx-console"
+[auth.external_as]
+
+{encrypted}
+{}
+[files.stores.local]
+type = "local"
+blob_dir = "{}"
+
+[files.stores.myb2]
+type = "s3"
+endpoint = "https://s3.example.com"
+region = "us-east-1"
+bucket = "myctx"
+prefix = "prod"
+
+{}"#,
+            generations(2, &[first_key, (2, second.commitment.as_str())]),
+            dir.join("readable").display(),
+            encryption_toml_block(
+                "myb2",
+                StoreId::now_v7(),
+                1,
+                2,
+                &[(1, &"a".repeat(64))],
+                &[&recipient]
+            ),
+        );
+        LocalPlaintextBlobStore::open(dir.join("readable"))?
+            .put(Box::pin(&b"no longer in use"[..]), 1024)
+            .await?;
+        let secret = SecretString::from(private.clone());
+        let store = stores::open_encrypted_store(&load(&toml)?, &secret).await?;
+
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        let document: Uuid =
+            sqlx::query_scalar("SELECT context.add_record('document', 'mom', 'Scans')")
+                .fetch_one(&mut *tx)
+                .await?;
+        tx.commit().await?;
+        let newest = Uuid::now_v7();
+        for (contents, generation, version, archived) in [
+            ("current", 1, Uuid::now_v7(), false),
+            ("archived", 1, Uuid::now_v7(), true),
+            ("newest", 2, newest, false),
+        ] {
+            let stored = store
+                .put_with_gen(Box::pin(contents.as_bytes()), 1024, generation)
+                .await?;
+            let blob = StoredBlob::from(&stored);
+            let filename = format!("{contents}.txt");
+            attach_stored_file(
+                &db.admin,
+                version,
+                document,
+                &filename,
+                "text/plain",
+                blob,
+                archived,
+            )
+            .await?;
+        }
+        let owner = connect(&db.owner_url).await?;
+        let options = RotateGenReencryptOptions {
+            from_gen: 1,
+            to_gen: 2,
+            concurrency: 2,
+            dry_run: false,
+        };
+        let moved = run_keys_rotate_gen_reencrypt_encrypted(&store, &owner, options).await?;
+        assert_eq!((moved.reencrypted, moved.failed), (2, 0));
+        owner.close().await;
+
+        db.with_sibling(async |restored_db| {
+            let (source, target) = (db.name.clone(), restored_db.name.clone());
+            let root =
+                tokio::task::spawn_blocking(move || backup_and_restore(&source, &target, &toml))
+                    .await??;
+            let restored = |path: &Path| -> Result<PathBuf> {
+                Ok(root.join("restored").join(path.strip_prefix("/")?))
+            };
+            let config = fs::read_to_string(restored(&root.join("config.toml"))?)?;
+            let files = Config::from_toml_files_only(&config)?;
+            let mut local = files
+                .local_encrypted_store(&name)
+                .context("missing restored store")?
+                .clone();
+            local.blob_dir = restored(&local.blob_dir)?;
+            let mut tmp = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                // The manifest archives the store contents, so restic creates their parent.
+                fs::set_permissions(&local.blob_dir, fs::Permissions::from_mode(0o700))?;
+                tmp.mode(0o700);
+            }
+            tmp.create(local.blob_dir.join(".tmp"))?;
+            let bundle = EncryptedStoreCliConfig {
+                store_name: name.clone(),
+                files,
+                target: EncryptedStoreCliTarget::Local(Box::new(local)),
+                identities: None,
+                identities_path: None,
+            };
+            let store = stores::open_encrypted_store(&bundle, &secret).await?;
+            let pool = connect(&restored_db.owner_url).await?;
+            let options = VerifyBlobsOptions {
+                forbid_gen: Some(1),
+                ..Default::default()
+            };
+            let report = Box::pin(run_verify_blobs_encrypted(&store, &pool, options)).await?;
+            anyhow::ensure!(
+                report.failed == 0 && report.verified == 3,
+                "restored blob verification failed: {report:?}"
+            );
+            check_attachment(&pool, &store, document, newest, b"newest").await?;
+            pool.close().await;
+            Ok(())
+        })
+        .await
+    }))
+    .await
+}
+
+/// Back up with the example script, then restore the files and the database.
+fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTempDir> {
+    let root = TestTempDir::new("recovery")?;
+    #[cfg(unix)]
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+    let config = root.join("config.toml");
+    fs::write(&config, toml)?;
+    let staging = root.join("staging");
+    let lock = root.join("backup.lock");
+
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = project.join("self-hosting/restic/backup.sh");
+    let admin = std::env::var("MYCTX_TEST_ADMIN_URL").context("set MYCTX_TEST_ADMIN_URL")?;
+    let database = replace_db_and_creds(&admin, None, None, source)?;
+    let command = |program: &str| {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
+            .env("HOME", root.path())
+            .env("RESTIC_REPOSITORY", root.join("repository"))
+            .env("RESTIC_PASSWORD", "test")
+            .env("PGDATABASE", &database)
+            .env("BACKUP_STAGING_DIR", &staging)
+            .env("BACKUP_LOCK_FILE", &lock)
+            .env("CONFIG_FILE", &config)
+            .env("MYCTX_BIN", env!("CARGO_BIN_EXE_myctx"))
+            .current_dir(root.path());
+        command
+    };
+    let run = |command: &mut Command| -> Result<()> {
+        let status = command.status().with_context(|| format!("{command:?}"))?;
+        anyhow::ensure!(status.success(), "{command:?} failed: {status}");
+        Ok(())
+    };
+    run(command("restic").arg("init"))?;
+
+    // The documented way to run maintenance holds the same lock, so there must be no backup.
+    let during_maintenance = command("flock")
+        .arg("-n")
+        .arg(&lock)
+        .arg("bash")
+        .arg(&script)
+        .output()?;
+    let error = String::from_utf8_lossy(&during_maintenance.stderr);
+    anyhow::ensure!(
+        !during_maintenance.status.success() && error.contains("refusing to run concurrently"),
+        "backed up during maintenance: {error}"
+    );
+    anyhow::ensure!(
+        !staging.join("context.dump").exists(),
+        "dumped during maintenance"
+    );
+
+    run(command("bash").arg(&script))?;
+    let restored = root.join("restored");
+    run(command("restic")
+        .args(["restore", "latest", "--target"])
+        .arg(&restored))?;
+    let dump = restored
+        .join(staging.strip_prefix("/")?)
+        .join("context.dump");
+    run(Command::new("bash")
+        .arg(project.join(".github/release/restore_pg.sh"))
+        .arg(
+            std::env::var_os("MYCTX_TEST_POSTGRES_CONTAINER")
+                .context("set MYCTX_TEST_POSTGRES_CONTAINER for encrypted restore")?,
+        )
+        .arg(target)
+        .stdin(fs::File::open(dump)?))?;
+    Ok(root)
+}

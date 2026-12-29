@@ -22,23 +22,17 @@ rustix = { workspace = true, features = ["process"] }
 [dev-dependencies]
 aes-gcm = { workspace = true }
 age = { workspace = true }
-axum = { workspace = true }
-base64 = { workspace = true }
 http = { workspace = true }
-jiff-sqlx = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
-myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
 myctx-keyfiles = { workspace = true }
-myctx-plugins = { workspace = true }
 myctx-schema = { workspace = true }
 myctx-schema-tests = { workspace = true }
 myctx-sealing = { workspace = true }
-myctx-search = { workspace = true }
 myctx-test-support = { workspace = true }
 secrecy = { workspace = true }
-sqlx = { workspace = true, features = ["macros", "uuid", "json"] }
-tokio = { workspace = true, features = ["fs", "io-util", "process", "sync", "time"] }
+sqlx = { workspace = true, features = ["uuid"] }
+tokio = { workspace = true, features = ["process", "time"] }
 uuid = { workspace = true }
 
 [lints]
