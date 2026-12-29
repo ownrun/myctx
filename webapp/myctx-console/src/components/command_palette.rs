@@ -4,11 +4,12 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use myctx_console_api::search::{ContentDocumentSummary, ContentOverviewResponse};
-use myctx_types::{RecordKind, RecordUuid};
+use myctx_types::{ArchivedFilter, RecordKind, RecordUuid};
 
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{
-    ConsoleRoute, FeedStatusFilter, SettingsRoute, SettingsTab, is_auth_redirect_error,
+    ConsoleRoute, FeedStatusFilter, ListFilter, MAX_QUERY_LEN, SettingsRoute, SettingsTab,
+    is_auth_redirect_error,
 };
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
 use crate::ui::{
@@ -101,10 +102,10 @@ fn build_nav_targets(
 ) -> Vec<NavTarget> {
     let mut targets = vec![NavTarget {
         key: "nav:all".to_string(),
-        label: "All documents".to_string(),
-        keywords: "all spaces documents items library home overview".to_string(),
+        label: "All records".to_string(),
+        keywords: "all spaces records documents files items library home overview".to_string(),
         badge: None,
-        route: ConsoleRoute::documents_all(),
+        route: ConsoleRoute::all_records(),
     }];
 
     targets.push(NavTarget {
@@ -112,7 +113,10 @@ fn build_nav_targets(
         label: "Files".to_string(),
         keywords: "files attachments pdf uploads documents library".to_string(),
         badge: None,
-        route: ConsoleRoute::files_all(),
+        route: ConsoleRoute::Records(ListFilter {
+            kind: Some(RecordKind::File),
+            ..ListFilter::default()
+        }),
     });
 
     targets.push(NavTarget {
@@ -158,36 +162,22 @@ fn build_nav_targets(
                 label: "Expiring soon".to_string(),
                 keywords: "expiring soon attention deadline".to_string(),
                 badge: None,
-                route: ConsoleRoute::Documents {
-                    space: None,
-                    prefix: None,
-                    query: None,
-                    tags: Vec::new(),
-                    origin: None,
-                    plugin_prefix: None,
-                    sort: None,
+                route: ConsoleRoute::Records(ListFilter {
                     expiring: true,
-                    archived: false,
-                },
+                    ..ListFilter::default()
+                }),
             });
         }
-        if ov.archived_count > 0 {
+        if ov.archived_count + ov.archived_file_count > 0 {
             targets.push(NavTarget {
                 key: "nav:archived".to_string(),
-                label: "Archived documents".to_string(),
+                label: "Archived".to_string(),
                 keywords: "archived archive include hidden".to_string(),
                 badge: None,
-                route: ConsoleRoute::Documents {
-                    space: None,
-                    prefix: None,
-                    query: None,
-                    tags: Vec::new(),
-                    origin: None,
-                    plugin_prefix: None,
-                    sort: None,
-                    expiring: false,
-                    archived: true,
-                },
+                route: ConsoleRoute::Records(ListFilter {
+                    archived: ArchivedFilter::Only,
+                    ..ListFilter::default()
+                }),
             });
         }
     }
@@ -226,7 +216,7 @@ fn build_nav_targets(
                 label: format!("Spaces / {}", sp.space),
                 keywords: format!("space circle personal {}", sp.space),
                 badge: Some(kind_label.to_string()),
-                route: ConsoleRoute::documents_in(Some(sp.space.clone()), None),
+                route: ConsoleRoute::records_in(Some(sp.space.clone()), None),
             });
         });
     }
@@ -275,8 +265,10 @@ pub fn build_palette_entries(
     let mut out = Vec::new();
 
     if trimmed.is_empty() {
+        // The document leads to the files on it, unless it is archived and so not in the list.
         recent_documents
             .iter()
+            .filter(|record| record.attached_to.iter().all(|on| on.archived_at.is_some()))
             .take(MAX_RECENT_DOCS)
             .for_each(|doc| {
                 out.push(PaletteEntry {
@@ -694,6 +686,7 @@ pub fn CommandPalette(
                         aria-controls=LISTBOX_ID
                         aria-activedescendant=move || active_descendant.get()
                         class="palette-input"
+                        maxlength=MAX_QUERY_LEN.to_string()
                         placeholder="Search or jump..."
                         aria-label="Search all spaces or jump to view"
                         autocomplete="off"
@@ -926,17 +919,16 @@ pub fn CommandPalette(
                                                 let label_str = label.clone();
                                                 let badge_str = badge.clone();
                                                 let nav_icon = match route {
-                                                    ConsoleRoute::Documents { expiring: true, .. } => IconName::Clock,
-                                                    ConsoleRoute::Documents { archived: true, .. } => IconName::Archive,
-                                                    ConsoleRoute::Documents { space: Some(_), .. } => {
-                                                        if badge.as_deref() == Some("Circle") {
-                                                            IconName::Users
-                                                        } else {
-                                                            IconName::User
-                                                        }
-                                                    }
-                                                    ConsoleRoute::Documents { .. } | ConsoleRoute::Document { .. } => IconName::FileText,
-                                                    ConsoleRoute::File { .. } | ConsoleRoute::Files { .. } => IconName::Paperclip,
+                                                    ConsoleRoute::Records(now) => match now {
+                                                        ListFilter { expiring: true, .. } => IconName::Clock,
+                                                        ListFilter { archived: ArchivedFilter::Only, .. } => IconName::Archive,
+                                                        ListFilter { kind: Some(RecordKind::File), .. } => IconName::Paperclip,
+                                                        ListFilter { space: None, .. } => IconName::FileText,
+                                                        ListFilter { .. } if badge.as_deref() == Some("Circle") => IconName::Users,
+                                                        ListFilter { .. } => IconName::User,
+                                                    },
+                                                    ConsoleRoute::Document { .. } => IconName::FileText,
+                                                    ConsoleRoute::File { .. } => IconName::Paperclip,
                                                     ConsoleRoute::Trash => IconName::Trash,
                                                     ConsoleRoute::Shared { .. } => IconName::Users,
                                                     ConsoleRoute::Actions { .. } | ConsoleRoute::Question { .. } => IconName::Shield,
@@ -1041,6 +1033,7 @@ pub fn CommandPalette(
 mod tests {
     use myctx_console_api::Timestamp;
     use myctx_console_api::access::AclRole;
+    use myctx_console_api::records::AttachedToView;
     use myctx_console_api::search::{CircleSummary, SpaceSummary};
     use myctx_types::{PageNumber, SpaceName};
 
@@ -1116,10 +1109,24 @@ mod tests {
     #[test]
     fn empty_query_shows_recent_documents_and_jump_targets() -> anyhow::Result<()> {
         let ov = sample_overview()?;
-        let recent = vec![sample_doc("Home insurance")?];
+        let document = sample_doc("Home insurance")?;
+        let mut attached = sample_doc("policy.pdf")?;
+        attached.kind = RecordKind::File;
+        attached.attached_to = vec![AttachedToView {
+            id: document.id,
+            title: document.title.clone(),
+            archived_at: None,
+            my_access: AclRole::Owner,
+        }];
+        let mut on_archived = attached.clone();
+        on_archived.id = RecordUuid::now_v7();
+        on_archived.attached_to[0].archived_at = Some(Timestamp::UNIX_EPOCH);
+        let keys = [&document, &on_archived].map(|record| format!("recent:{}", record.id));
+        let recent = vec![attached, document, on_archived];
         let entries = build_palette_entries("", Some(&ov), &recent, &[], true, true);
 
-        assert_eq!(entries[0].section, PaletteSection::Recent);
+        assert_eq!([&entries[0].key, &entries[1].key], [&keys[0], &keys[1]]);
+        assert_eq!(entries[2].section, PaletteSection::Jump);
         assert!(entries.iter().any(|e| e.key == "nav:files"));
         assert!(entries.iter().any(|e| e.key == "nav:shared"));
         assert!(entries.iter().any(|e| e.key == "nav:trash"));

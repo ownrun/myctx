@@ -46,7 +46,7 @@ fn space_summary(row: catalog::SpaceSummary) -> SpaceSummary {
     }
 }
 
-pub fn prefix_summary(row: catalog::PrefixSummary) -> PrefixSummary {
+fn prefix_summary(row: catalog::PrefixSummary) -> PrefixSummary {
     PrefixSummary {
         space: row.space,
         prefix: row.prefix,
@@ -58,7 +58,7 @@ pub fn prefix_summary(row: catalog::PrefixSummary) -> PrefixSummary {
 pub fn tag_summary(row: catalog::TagSummary) -> TagSummary {
     TagSummary {
         tag: row.tag,
-        document_count: row.document_count,
+        record_count: row.record_count,
     }
 }
 

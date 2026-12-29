@@ -8,7 +8,7 @@ use leptos::task::spawn_local;
 use myctx_console_api::auth::{AuthProviderView, MeResponse, UploadCapabilitiesView};
 use myctx_console_api::plugins::{PluginDefaultsView, PluginView};
 use myctx_console_api::search::{
-    ContentDocumentSummary, ContentOverviewResponse, PrefixSummary, RecordsQuery, TagSummary,
+    ContentDocumentSummary, ContentOverviewResponse, RecordsQuery, TagSummary,
 };
 use myctx_types::{QuestionUuid, RecordKind, RecordUuid, SpaceName, UserId, Username};
 
@@ -47,10 +47,9 @@ pub struct ShellContext {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ActivePage {
-    Documents,
+    Records,
     Document { id: RecordUuid },
     File { id: RecordUuid },
-    Files,
     Trash,
     Shared,
     Actions,
@@ -63,10 +62,9 @@ pub(super) enum ActivePage {
 impl ActivePage {
     pub(super) fn from_route(route: &ConsoleRoute) -> Self {
         match route {
-            ConsoleRoute::Documents { .. } => Self::Documents,
+            ConsoleRoute::Records(_) => Self::Records,
             ConsoleRoute::Document { id, .. } => Self::Document { id: *id },
             ConsoleRoute::File { id, .. } => Self::File { id: *id },
-            ConsoleRoute::Files { .. } => Self::Files,
             ConsoleRoute::Trash => Self::Trash,
             ConsoleRoute::Shared { .. } => Self::Shared,
             ConsoleRoute::Actions { .. } => Self::Actions,
@@ -100,7 +98,6 @@ pub(super) struct AppState {
     pub nav_gen: GenCounter,
     pub recent_docs_gen: GenCounter,
     pub space_tags_gen: GenCounter,
-    pub prefixes_gen: GenCounter,
     pub preview_handoff: PreviewHandoffSlot,
     pub history_idx: StoredValue<i32>,
     pub suppress_next_popstate: StoredValue<bool>,
@@ -116,7 +113,6 @@ pub(super) struct AppState {
     pub set_theme: WriteSignal<ThemeMode>,
     pub overview: ReadSignal<Option<Result<ContentOverviewResponse, ApiClientError>>>,
     pub set_overview: WriteSignal<Option<Result<ContentOverviewResponse, ApiClientError>>>,
-    pub prefixes: RwSignal<Vec<PrefixSummary>>,
     pub expanded_spaces: ReadSignal<BTreeSet<SpaceName>>,
     pub set_expanded_spaces: WriteSignal<BTreeSet<SpaceName>>,
     pub space_tags: ReadSignal<BTreeMap<SpaceName, Vec<TagSummary>>>,
@@ -183,7 +179,7 @@ impl AppState {
 
         let history_idx = StoredValue::new(initial_history_idx);
         let suppress_next_popstate = StoredValue::new(false);
-        let settings_return_route = StoredValue::new(ConsoleRoute::documents_all());
+        let settings_return_route = StoredValue::new(ConsoleRoute::all_records());
         let flash_timer = TimerSlot::new();
 
         let (me, set_me) = signal(Option::<Result<MeResponse, ApiClientError>>::None);
@@ -230,7 +226,6 @@ impl AppState {
             nav_gen,
             recent_docs_gen,
             space_tags_gen,
-            prefixes_gen: GenCounter::new(),
             preview_handoff,
             history_idx,
             suppress_next_popstate,
@@ -246,7 +241,6 @@ impl AppState {
             set_theme,
             overview,
             set_overview,
-            prefixes: RwSignal::new(Vec::new()),
             expanded_spaces,
             set_expanded_spaces,
             space_tags,
@@ -321,33 +315,19 @@ impl AppState {
         let Some((req_gen, gen_arc)) = self.overview_gen.next_token() else {
             return;
         };
-        self.set_space_tags.set(BTreeMap::new());
-        self.load_prefixes(csrf_token.clone());
         spawn_local(async move {
             let client = ConsoleApi::new(csrf_token);
             let res = client.overview(None).await;
             if gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
+            if res.is_ok() {
+                // The rail loads those of the open spaces again.
+                self.space_tags_gen.bump();
+                let _ = self.set_loading_space_tags.try_set(BTreeSet::new());
+                let _ = self.set_space_tags.try_set(BTreeMap::new());
+            }
             let _ = self.set_overview.try_set(Some(res));
-        });
-    }
-
-    pub(super) fn load_prefixes(self, csrf_token: String) {
-        let Some((req_gen, gen_arc)) = self.prefixes_gen.next_token() else {
-            return;
-        };
-        spawn_local(async move {
-            let res = ConsoleApi::new(csrf_token).prefixes(None).await;
-            if gen_arc.load(Ordering::Acquire) != req_gen {
-                return;
-            }
-            match res {
-                Ok(found) => {
-                    let _ = self.prefixes.try_set(found.prefixes);
-                }
-                failed => crate::ui::report_browser_error(failed, "load prefixes"),
-            }
         });
     }
 
@@ -426,7 +406,7 @@ impl AppState {
                     };
                     if !plugins_enabled {
                         if nav_unchanged() {
-                            let fallback = ConsoleRoute::documents_all();
+                            let fallback = ConsoleRoute::all_records();
                             replace_browser_route_indexed(&fallback, self.history_idx.get_value());
                             let _ = self.set_route.try_set(fallback);
                         }
@@ -476,10 +456,8 @@ impl AppState {
     pub(super) fn handle_auth_error(self, err: ApiClientError) {
         if is_auth_redirect_error(&err) {
             self.overview_gen.bump();
-            self.recent_docs_gen.bump();
+            self.forget_recent_documents();
             self.space_tags_gen.bump();
-            self.prefixes_gen.bump();
-            self.prefixes.set(Vec::new());
             clear_stored_sessions();
             crate::pages::documents::reader::clear_all_local_drafts();
             self.preview_handoff.clear();
@@ -489,8 +467,6 @@ impl AppState {
             self.set_expanded_spaces.set(BTreeSet::new());
             self.set_space_tags.set(BTreeMap::new());
             self.set_loading_space_tags.set(BTreeSet::new());
-            self.set_recent_documents.set(Vec::new());
-            self.set_recent_documents_fetched.set(false);
             self.set_open_question_count.set(0);
             self.set_pending_draft.set(None);
             self.set_doc_traversal_stack.set(Vec::new());
@@ -510,10 +486,8 @@ impl AppState {
         logout_url: Option<String>,
     ) {
         self.overview_gen.bump();
-        self.recent_docs_gen.bump();
+        self.forget_recent_documents();
         self.space_tags_gen.bump();
-        self.prefixes_gen.bump();
-        self.prefixes.set(Vec::new());
         clear_stored_sessions();
         crate::pages::documents::reader::clear_all_local_drafts();
         self.set_editor_unsaved.set(false);
@@ -526,8 +500,6 @@ impl AppState {
         self.set_mobile_drawer_open.set(false);
         self.set_mobile_settings_root.set(false);
         self.set_pending_draft.set(None);
-        self.set_recent_documents.set(Vec::new());
-        self.set_recent_documents_fetched.set(false);
         self.set_open_question_count.set(0);
         set_document_title("myctx");
         self.set_me.set(Some(Ok(MeResponse::SignedOut {
@@ -557,6 +529,13 @@ impl AppState {
         });
     }
 
+    /// The quick search loads them again when it opens.
+    pub(super) fn forget_recent_documents(self) {
+        self.recent_docs_gen.bump();
+        self.set_recent_documents.set(Vec::new());
+        self.set_recent_documents_fetched.set(false);
+    }
+
     pub(super) fn open_palette_checked(self) {
         if self.editor_unsaved.get_untracked() {
             self.show_flash(
@@ -573,20 +552,15 @@ impl AppState {
         }
         if self.recent_documents.get_untracked().is_empty()
             && !self.recent_documents_fetched.get_untracked()
-            && !matches!(self.route.get_untracked(), ConsoleRoute::Documents { .. })
+            // That list loads them itself.
+            && self.route.get_untracked() != ConsoleRoute::all_records()
             && let Some(Ok(MeResponse::SignedIn { csrf_token, .. })) = self.me.get_untracked()
             && let Some((req_gen, gen_arc)) = self.recent_docs_gen.next_token()
         {
             self.set_recent_documents_fetched.set(true);
             spawn_local(async move {
                 let client = ConsoleApi::new(csrf_token);
-                let res = client
-                    .records(&RecordsQuery {
-                        kind: Some(RecordKind::Document),
-                        limit: Some(5),
-                        ..RecordsQuery::default()
-                    })
-                    .await;
+                let res = client.records(&RecordsQuery::default()).await;
                 if gen_arc.load(Ordering::Acquire) != req_gen {
                     return;
                 }
@@ -636,7 +610,7 @@ impl AppState {
         if !prev.is_settings_rail_route() && next.is_settings_rail_route() {
             self.settings_return_route.set_value(prev);
         }
-        if !matches!(next, ConsoleRoute::Documents { query: Some(_), .. }) {
+        if !matches!(&next, ConsoleRoute::Records(now) if now.query.is_some()) {
             self.preview_handoff.clear();
         }
         let _ = self.nav_gen.next_token();
@@ -803,12 +777,12 @@ impl AppState {
                             if let Some((prev_id, _)) = popped {
                                 self.navigate(ConsoleRoute::document(prev_id));
                             } else {
-                                self.navigate(ConsoleRoute::documents_all());
+                                self.navigate(ConsoleRoute::all_records());
                             }
                         }
                         ConsoleRoute::File { .. } => {
                             ev.prevent_default();
-                            self.navigate(ConsoleRoute::files_all());
+                            self.navigate(ConsoleRoute::all_records());
                         }
                         ConsoleRoute::Circles { circle: Some(_) } => {
                             ev.prevent_default();
@@ -832,7 +806,7 @@ impl AppState {
                                 self.set_mobile_settings_root.set(false);
                                 let back = self.settings_return_route.get_value();
                                 self.navigate(if back.is_settings_rail_route() {
-                                    ConsoleRoute::documents_all()
+                                    ConsoleRoute::all_records()
                                 } else {
                                     back
                                 });
@@ -879,7 +853,7 @@ impl AppState {
                     if !focus_inline_filter_input()
                         && !matches!(
                             self.route.get_untracked(),
-                            ConsoleRoute::Documents { .. } | ConsoleRoute::Feed { .. }
+                            ConsoleRoute::Records(_) | ConsoleRoute::Feed { .. }
                         )
                     {
                         self.open_palette_checked();
@@ -900,34 +874,26 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use myctx_types::FileKind;
-    use myctx_types::{CircleName, DocumentSortOrder, OriginFilter, SpaceName};
+    use myctx_types::{CircleName, SpaceName};
 
     use super::*;
     use crate::routes::{
-        CircleRouteTarget, DocPanel, FeedStatusFilter, FileKindFilter, HistoryMode,
-        PluginRouteTarget,
+        CircleRouteTarget, DocPanel, FeedStatusFilter, HistoryMode, ListFilter, PluginRouteTarget,
     };
 
     #[test]
     fn maps_every_console_route_variant_to_active_page() -> anyhow::Result<()> {
         assert_eq!(
-            ActivePage::from_route(&ConsoleRoute::documents_all()),
-            ActivePage::Documents
+            ActivePage::from_route(&ConsoleRoute::all_records()),
+            ActivePage::Records
         );
         assert_eq!(
-            ActivePage::from_route(&ConsoleRoute::Documents {
+            ActivePage::from_route(&ConsoleRoute::Records(ListFilter {
                 space: Some(SpaceName::try_new("family")?),
-                prefix: None,
                 query: Some("taxes".to_string()),
-                tags: vec!["finance".to_string()],
-                origin: Some(OriginFilter::Note),
-                plugin_prefix: None,
-                sort: Some(DocumentSortOrder::Updated),
-                expiring: false,
-                archived: true,
-            }),
-            ActivePage::Documents
+                ..ListFilter::default()
+            })),
+            ActivePage::Records
         );
 
         let doc_a = RecordUuid::from_non_nil(uuid::Uuid::from_u128(1))?;
@@ -949,17 +915,6 @@ mod tests {
         assert_ne!(
             ActivePage::from_route(&ConsoleRoute::document(doc_a)),
             ActivePage::from_route(&ConsoleRoute::document(doc_b))
-        );
-
-        assert_eq!(
-            ActivePage::from_route(&ConsoleRoute::Files {
-                kind: FileKindFilter::of(FileKind::Pdf),
-                space: Some(SpaceName::try_new("family")?),
-                prefix: None,
-                show: crate::routes::FileShow::All,
-                query: Some("receipt".to_string()),
-            }),
-            ActivePage::Files
         );
 
         let question = QuestionUuid::from_non_nil(uuid::Uuid::from_u128(4))?;

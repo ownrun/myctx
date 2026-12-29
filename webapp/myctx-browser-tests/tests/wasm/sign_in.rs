@@ -247,9 +247,7 @@ async fn wasm_bundle_boots_under_strict_csp_with_zero_violations() -> Result<()>
     .await?;
 
     page.goto(&root_url).await?;
-    page.get_by_text("No documents saved yet")
-        .wait_for()
-        .await?;
+    page.get_by_text("Nothing saved yet").wait_for().await?;
     page.keyboard().press("Control+k").await?;
     page.get_by_role("dialog", Some(NameMatch::contains("Quick jump and search")))
         .wait_for()
@@ -287,9 +285,7 @@ async fn single_module_sri_bootstrap_boots_under_strict_csp_with_zero_violations
     mount_single_module_routes(&env, &page, &assets).await?;
 
     page.goto(&env.url("/")).await?;
-    page.get_by_text("No documents saved yet")
-        .wait_for()
-        .await?;
+    page.get_by_text("Nothing saved yet").wait_for().await?;
     let violations = page.eval_json("window.__cspViolations").await?;
     assert_eq!(violations, json!([]));
     page.close().await
@@ -330,9 +326,7 @@ async fn wasm_404_renders_boot_error_fallback_and_reload_recovers() -> Result<()
         .click()
         .await?;
 
-    page.get_by_text("No documents saved yet")
-        .wait_for()
-        .await?;
+    page.get_by_text("Nothing saved yet").wait_for().await?;
     page.close().await
 }
 

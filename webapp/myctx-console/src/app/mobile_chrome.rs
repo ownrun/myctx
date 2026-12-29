@@ -70,7 +70,7 @@ pub(super) fn MobileSettingsTopbar(
                                                 state.set_mobile_settings_root.set(false);
                                                 let back = state.settings_return_route.get_value();
                                                 state.navigate(if back.is_settings_rail_route() {
-                                                    ConsoleRoute::documents_all()
+                                                    ConsoleRoute::all_records()
                                                 } else {
                                                     back
                                                 });

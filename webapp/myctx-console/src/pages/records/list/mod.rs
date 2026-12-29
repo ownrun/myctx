@@ -4,58 +4,67 @@ mod table;
 #[cfg(test)]
 mod tests;
 mod toolbar;
+mod upload_picker;
 
 use std::sync::atomic::Ordering;
 
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::access::RecordRef;
+use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::search::{
-    ArchivedFilter, ContentDocumentSummary, ContentOverviewResponse, RecordsQuery, TagSummary,
+    ContentDocumentSummary, ContentOverviewResponse, RecordsQuery, TagSummary,
 };
-use myctx_types::{
-    DocumentSortOrder, OriginFilter, PluginPrefix, RecordKind, RecordPrefix, RecordUuid, SpaceName,
-    Tag,
-};
+use myctx_types::{DocumentSortOrder, RecordKind, RecordUuid, SpaceName, Tag, UserId};
 
 use self::bulk::{BulkActionBar, BulkSelectState};
 use self::model::{
-    INLINE_DEBOUNCE, default_sort_for_view, resolve_effective_sort, toggle_tag_list,
+    INLINE_DEBOUNCE, default_sort_for_view, into_request, is_searching, is_whole, sort_in_use,
+    toggle_tag_list,
 };
-use self::table::DocumentTable;
+use self::table::{RecordTable, RowActions};
 use self::toolbar::{
-    ActiveFilterChips, ExpiryNoticeBanner, ListDesktopTopbar, ListMobileFilterbar, ListRoute,
-    ListRouteSignals, ToolbarMenuInputs, build_toolbar_menus,
+    ActiveFilterChips, ExpiryNoticeBanner, ListDesktopTopbar, ListMobileFilterbar,
+    ToolbarMenuInputs, build_toolbar_menus,
 };
+use self::upload_picker::{AttachDocument, UploadPicker, UploadPickerState};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::AppOverlayState;
 use crate::components::ResolvedShellTopbar;
+use crate::pages::access::sharing::{SharingOffer, SharingOfferDialog};
 use crate::pages::records::append_new;
-use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute};
+use crate::pages::transfers::engine::{UploadController, UploadInputs};
+use crate::routes::{ConsoleRoute, FlashMessage, ListFilter, SettingsRoute};
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
 use crate::ui::{
-    AliveGuard, EmptyState, FlashError, GenCounter, LoadingBox, MascotScene, NARROW_SEARCH_HINT,
-    SensitiveSearchNote, TimerSlot, has_blocking_dialog, is_typing_target,
+    AliveGuard, EmptyState, FileDropTracker, FilePreviewModal, FlashError, GenCounter, LoadingBox,
+    MascotScene, NARROW_SEARCH_HINT, PreviewTarget, SensitiveSearchNote, TimerSlot,
+    has_blocking_dialog, is_typing_target,
 };
 
 #[component]
-pub fn DocumentsView(
+pub fn RecordsView(
     api: ConsoleApi,
     overview: Signal<Option<ContentOverviewResponse>>,
     plugins_enabled: bool,
-    space: Signal<Option<SpaceName>>,
-    prefix: Signal<Option<RecordPrefix>>,
-    query: Signal<Option<String>>,
-    tags: Signal<Vec<String>>,
-    origin: Signal<Option<OriginFilter>>,
-    plugin_prefix: Signal<Option<PluginPrefix>>,
-    sort: Signal<Option<DocumentSortOrder>>,
-    expiring: Signal<bool>,
-    archived: Signal<bool>,
+    filter: Signal<ListFilter>,
+    uploads: UploadCapabilitiesView,
+    user_id: UserId,
+    /// The personal space. An upload goes there also from the list of a circle, so that nobody shares a file by accident.
+    home: SpaceName,
+    /// Where the person can add records.
+    spaces: Signal<Vec<SpaceName>>,
     preview_handoff: PreviewHandoffSlot,
     on_update_route: Callback<(ConsoleRoute, bool)>,
+    on_navigate: Callback<ConsoleRoute>,
     on_open: Callback<(RecordUuid, RecordKind)>,
+    on_unsaved: Callback<bool>,
     on_recent_loaded: Callback<Vec<ContentDocumentSummary>>,
+    /// The list, the counts, the prefixes and the recent records are out of date.
+    on_changed: Callback<()>,
+    /// Goes up each time.
+    changed: Signal<u32>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
@@ -68,17 +77,18 @@ pub fn DocumentsView(
     let active_handoff = StoredValue::new_local(Option::<SearchPreviewHandle>::None);
     let inline_debounce = TimerSlot::new();
     let last_committed_trimmed = StoredValue::new(
-        query
+        filter
             .get_untracked()
-            .as_deref()
-            .map(str::trim)
+            .query
             .unwrap_or_default()
+            .trim()
             .to_string(),
     );
     let last_failed = StoredValue::new(false);
     let internal_commit = StoredValue::new(false);
     let last_handoff_seq = StoredValue::new(preview_handoff.seq().get_untracked());
     let filter_input_ref = NodeRef::<leptos::html::Input>::new();
+    let (keyword_filter_open, set_keyword_filter_open) = signal(false);
 
     let (items, set_items) = signal(Vec::<ContentDocumentSummary>::new());
     let (result_gen, set_result_gen) = signal(0u64);
@@ -90,50 +100,28 @@ pub fn DocumentsView(
     let (narrow_search, set_narrow_search) = signal(false);
     let (expired_count, set_expired_count) = signal(0usize);
     let (expiring_soon_30_count, set_expiring_soon_30_count) = signal(0usize);
-    let (filter_input, set_filter_input) = signal(query.get_untracked().unwrap_or_default());
+    let (filter_input, set_filter_input) = signal(filter.get_untracked().query.unwrap_or_default());
     let (retry_nonce, set_retry_nonce) = signal(0u64);
     let (handoff_tick, set_handoff_tick) = signal(0u64);
+    let (preview_target, set_preview_target) = signal(Option::<PreviewTarget>::None);
+    let drop_tracker = FileDropTracker::new();
+    let drag_over = drop_tracker.signal();
 
     let bulk = BulkSelectState::new(items);
 
-    let searching =
-        Memo::new(move |_| query.get().as_deref().is_some_and(|q| !q.trim().is_empty()));
-    let effective_sort =
-        Memo::new(move |_| resolve_effective_sort(searching.get(), expiring.get(), sort.get()));
-
-    let route = ListRouteSignals {
-        space,
-        prefix,
-        query,
-        tags,
-        origin,
-        plugin_prefix,
-        sort,
-        expiring,
-        archived,
-        searching,
-        effective_sort,
-    };
+    let searching = Memo::new(move |_| filter.with(is_searching));
+    let effective_sort = Memo::new(move |_| filter.with(sort_in_use));
+    let on_filter = Callback::new(move |(next, replace): (ListFilter, bool)| {
+        let _ = on_update_route.try_run((ConsoleRoute::Records(next), replace));
+    });
 
     let cancel_debounce = move || {
         inline_debounce.clear();
     };
 
-    let emit_route = move |next: ConsoleRoute, replace: bool| {
-        let _ = on_update_route.try_run((next, replace));
-    };
-
     // Sync external route changes into local keyword input and cancel stale debounce timers.
     Effect::new(move || {
-        let _ = space.get();
-        let _ = prefix.get();
-        let _ = tags.get();
-        let _ = origin.get();
-        let _ = plugin_prefix.get();
-        let _ = sort.get();
-        let _ = expiring.get();
-        let _ = archived.get();
-        let route_q = query.get().unwrap_or_default();
+        let route_q = filter.get().query.unwrap_or_default();
         let trimmed = route_q.trim().to_string();
         if internal_commit.get_value() {
             internal_commit.set_value(false);
@@ -202,25 +190,9 @@ pub fn DocumentsView(
             set_loading_more.set(true);
         }
 
-        let sp = space.get_untracked();
-        let prefix_val = prefix.get_untracked();
-        let q = query.get_untracked();
-        let active_tags = tags.get_untracked();
-        let exp = expiring.get_untracked();
-        let arch = archived.get_untracked();
-        let origin_val = origin.get_untracked();
-        let src_val = plugin_prefix.get_untracked();
-        let sort_val = effective_sort.get_untracked();
-        let is_unfiltered_browse = !append
-            && sp.is_none()
-            && prefix_val.is_none()
-            && q.is_none()
-            && active_tags.is_empty()
-            && !exp
-            && !arch
-            && origin_val.is_none()
-            && src_val.is_none()
-            && sort_val == DocumentSortOrder::Updated;
+        let now = filter.get_untracked();
+        let is_unfiltered_browse = !append && now == ListFilter::default();
+        let req = into_request(now, cursor);
 
         let controller = web_sys::AbortController::new().ok();
         let signal = controller.as_ref().map(|c| c.signal());
@@ -229,23 +201,6 @@ pub fn DocumentsView(
         } else {
             inflight_abort.set_value(controller);
         }
-
-        let has_q = q.as_deref().is_some_and(|s| !s.trim().is_empty());
-        let req = RecordsQuery {
-            query: q,
-            // A search also finds files.
-            kind: (!has_q).then_some(RecordKind::Document),
-            space: sp,
-            prefix: prefix_val,
-            tags: (!active_tags.is_empty()).then(|| active_tags.join("\n")),
-            origin: origin_val,
-            plugin_prefix: src_val,
-            expiring_within_days: (exp && !has_q).then_some(90),
-            archived: arch.then_some(ArchivedFilter::Include),
-            sort: Some(sort_val),
-            cursor,
-            ..RecordsQuery::default()
-        };
 
         spawn_local(async move {
             let res = client.records(&req).signal_opt(signal.as_ref()).await;
@@ -260,8 +215,7 @@ pub fn DocumentsView(
                     let _ = set_narrow_search.try_set(page.narrow_search);
                     let _ = set_related_tags.try_set(page.related_tags);
                     if is_unfiltered_browse {
-                        let recent = page.records.iter().take(5).cloned().collect();
-                        let _ = on_recent_loaded.try_run(recent);
+                        let _ = on_recent_loaded.try_run(page.records.clone());
                     }
                     if append {
                         let _ = set_items.try_update(|all| {
@@ -330,32 +284,24 @@ pub fn DocumentsView(
 
     // Main reactive fetch effect triggered by route/filter/sort/retry/handoff changes.
     Effect::new(move || {
-        let sp = space.get();
-        let cur_prefix = prefix.get();
-        let q = query.get();
-        let active_tags = tags.get();
-        let orig = origin.get();
-        let src_val = plugin_prefix.get();
-        let exp = expiring.get();
-        let arch = archived.get();
-        let sort_val = effective_sort.get();
+        let now = filter.get();
         let cur_handoff_seq = preview_handoff.seq().get();
         if cur_handoff_seq != last_handoff_seq.get_value() {
             last_handoff_seq.set_value(cur_handoff_seq);
         }
         let _ = retry_nonce.get();
+        changed.track();
 
-        let default_handoff_eligible = sp.is_none()
-            && cur_prefix.is_none()
-            && active_tags.is_empty()
-            && !exp
-            && !arch
-            && orig.is_none()
-            && src_val.is_none()
-            && sort_val == DocumentSortOrder::Relevance;
-
-        if default_handoff_eligible
-            && let Some(trimmed) = q.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        let only_words = ListFilter {
+            query: now.query.clone(),
+            ..ListFilter::default()
+        };
+        if now == only_words
+            && let Some(trimmed) = now
+                .query
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
             && let Some(handle) = preview_handoff.take_matching(trimmed)
         {
             abort_inflight();
@@ -373,36 +319,30 @@ pub fn DocumentsView(
     });
 
     let toggle_tag = move |tag_val: String| {
-        let Some(next) = toggle_tag_list(tags.get_untracked(), tag_val) else {
+        let Some(next) = toggle_tag_list(filter.get_untracked().tags, tag_val) else {
             let _ = on_flash.try_run(FlashMessage::err(format!(
                 "You can filter by at most {} tags.",
                 Tag::MAX_PER_DOCUMENT
             )));
             return;
         };
-        emit_route(
-            route.build_route(ListRoute {
-                tags: next,
-                ..route.current()
-            }),
-            false,
-        );
+        let next = ListFilter {
+            tags: next,
+            ..filter.get_untracked()
+        };
+        on_filter.run((next, false));
     };
 
     let set_sort_choice = move |parsed: DocumentSortOrder| {
-        let default_sort =
-            default_sort_for_view(searching.get_untracked(), expiring.get_untracked());
-        let stored = (parsed != default_sort).then_some(parsed);
-        emit_route(
-            route.build_route(ListRoute {
-                sort: stored,
-                ..route.current()
-            }),
-            true,
-        );
+        let now = filter.get_untracked();
+        let default_sort = default_sort_for_view(is_searching(&now), now.expiring);
+        let sort = (parsed != default_sort).then_some(parsed);
+        on_filter.run((ListFilter { sort, ..now }, true));
     };
 
     let handle_inline_input = move |next: String| {
+        // The words can come from the address. Without them the field would go away.
+        set_keyword_filter_open.set(true);
         let trimmed = next.trim().to_string();
         set_filter_input.set(next);
         cancel_debounce();
@@ -437,78 +377,74 @@ pub fn DocumentsView(
             let _ = last_committed_trimmed.try_set_value(trimmed.clone());
             let _ = internal_commit.try_set_value(true);
             let has_query = !trimmed.is_empty();
-            emit_route(
-                route.build_route(ListRoute {
-                    query: has_query.then_some(trimmed),
-                    sort: None,
-                    expiring: !has_query && expiring.get_untracked(),
-                    ..route.current()
-                }),
-                true,
-            );
+            let now = filter.get_untracked();
+            let next = ListFilter {
+                query: has_query.then_some(trimmed),
+                sort: None,
+                expiring: !has_query && now.expiring,
+                ..now
+            };
+            let _ = on_filter.try_run((next, true));
         });
     };
 
     let clear_inline_filter = move || {
+        set_keyword_filter_open.set(true);
         cancel_debounce();
         set_filter_input.set(String::new());
         if !last_committed_trimmed.get_value().is_empty() {
             last_committed_trimmed.set_value(String::new());
-            emit_route(
-                route.build_route(ListRoute {
-                    query: None,
-                    sort: None,
-                    ..route.current()
-                }),
-                true,
-            );
+            let next = ListFilter {
+                query: None,
+                sort: None,
+                ..filter.get_untracked()
+            };
+            on_filter.run((next, true));
         }
     };
 
     let has_any_filter = move || {
-        space.get().is_some()
-            || prefix.get().is_some()
-            || query.get().is_some()
-            || !tags.get().is_empty()
-            || expiring.get()
-            || archived.get()
-            || origin.get().is_some()
-            || plugin_prefix.get().is_some()
+        let now = filter.get();
+        let sorted = ListFilter {
+            sort: now.sort,
+            ..ListFilter::default()
+        };
+        now != sorted
     };
 
     let clear_all_filters = move || {
         cancel_debounce();
         last_committed_trimmed.set_value(String::new());
         set_filter_input.set(String::new());
-        emit_route(ConsoleRoute::documents_all(), false);
+        on_filter.run((ListFilter::default(), false));
     };
 
-    // Fetch space-scoped 30-day urgent expiring documents for the expiry notice banner
-    // only when overview reports at least one expiring document.
+    // Count what ends in 30 days for the notice, only when the overview reports something. With
+    // more filters the notice could count what the list leaves out.
+    let noticed =
+        Memo::new(move |_| filter.with(|now| is_whole(now).then(|| (now.space.clone(), now.kind))));
     Effect::new(move || {
-        let sp = space.get();
+        let noticed = noticed.get();
         let _ = retry_nonce.get();
         let has_expiring = overview.get().is_some_and(|o| o.expiring_soon_count > 0);
-        if !has_expiring {
-            expiry_gen.bump();
-            set_expired_count.set(0);
-            set_expiring_soon_30_count.set(0);
+        expiry_gen.bump();
+        set_expired_count.set(0);
+        set_expiring_soon_30_count.set(0);
+        let Some((space, kind)) = noticed.filter(|_| has_expiring) else {
             return;
-        }
+        };
         let Some(client) = api_store.try_get_value() else {
-            expiry_gen.bump();
             return;
         };
         let Some(alive_tok) = alive.token() else {
-            expiry_gen.bump();
             return;
         };
         let Some((req_gen, gen_arc)) = expiry_gen.next_token() else {
             return;
         };
         let req = RecordsQuery {
-            kind: Some(RecordKind::Document),
-            space: sp,
+            kind,
+            space,
             expiring_within_days: Some(30),
             sort: Some(DocumentSortOrder::Expiring),
             limit: Some(20),
@@ -547,38 +483,72 @@ pub fn DocumentsView(
         });
     });
 
-    let show_urgent_expiry_strip = Signal::derive(move || {
-        if expiring.get()
-            || archived.get()
-            || query.get().is_some()
-            || plugin_prefix.get().is_some()
-        {
-            return false;
-        }
-        expired_count.get() > 0 || expiring_soon_30_count.get() > 0
-    });
+    let show_urgent_expiry_strip =
+        Signal::derive(move || expired_count.get() > 0 || expiring_soon_30_count.get() > 0);
 
     let total_expected = Signal::derive(move || {
-        let sp = space.get();
-        let has_other_filter = query.get().is_some()
-            || prefix.get().is_some()
-            || !tags.get().is_empty()
-            || origin.get().is_some()
-            || plugin_prefix.get().is_some()
-            || expiring.get()
-            || archived.get();
-        if has_other_filter {
+        let now = filter.get();
+        if !is_whole(&now) {
             return None;
         }
         let ov = overview.get()?;
-        match sp {
-            None => Some(ov.total_documents),
-            Some(ref space_name) => ov
+        let (documents, files) = match now.space {
+            None => (ov.total_documents, ov.total_files),
+            Some(space) => ov
                 .spaces
                 .iter()
-                .find(|s| s.space == space_name.as_str())
-                .map(|s| s.document_count),
+                .find(|s| s.space == space)
+                .map(|s| (s.document_count, s.file_count))?,
+        };
+        Some(match now.kind {
+            None => documents + files,
+            Some(RecordKind::Document) => documents,
+            Some(RecordKind::File) => files,
+        })
+    });
+
+    let max_blob_bytes = uploads.max_blob_bytes;
+    let attach_to = RwSignal::new(None::<AttachDocument>);
+    let upload = UploadController::new(UploadInputs {
+        api_store,
+        alive,
+        page: None,
+        document: Signal::derive(move || {
+            attach_to
+                .get()
+                .map(|document| (document.id, document.place))
+        }),
+        home,
+        user_id,
+        can_write: Signal::stored(true),
+        uploads,
+        on_upload_busy: on_unsaved,
+        on_reload_doc: on_changed,
+        on_flash,
+        on_auth_err,
+    });
+    let offer = RwSignal::new(Option::<SharingOffer>::None);
+    Effect::new(move || {
+        if let Some(done) = upload.uploaded.get()
+            && let Some(cannot_see) = done.cannot_see
+        {
+            let file = RecordRef {
+                id: done.file_id,
+                title: done.filename,
+                sensitive: upload.choice_sensitive.get_untracked(),
+            };
+            offer.set(SharingOffer::share_file(&file, cannot_see));
         }
+    });
+    let picker = UploadPickerState::new(upload, attach_to, max_blob_bytes);
+
+    let preview_gallery = Memo::new(move |_| {
+        items
+            .get()
+            .into_iter()
+            .filter_map(|e| Some(PreviewTarget::new(e.file?).with_page(e.page)))
+            .filter(|target| target.file.preview_kind.is_some() && target.file.downloadable)
+            .collect::<Vec<_>>()
     });
 
     let shell = ResolvedShellTopbar::from_context();
@@ -587,11 +557,8 @@ pub fn DocumentsView(
     let on_expand_rail = shell.on_expand_rail;
     let on_open_palette = shell.on_open_palette;
 
-    let (keyword_filter_open, set_keyword_filter_open) = signal(false);
     let show_keyword_input = Signal::derive(move || {
-        keyword_filter_open.get()
-            || !filter_input.get().is_empty()
-            || query.get().is_some_and(|q| !q.trim().is_empty())
+        keyword_filter_open.get() || !filter_input.get().is_empty() || searching.get()
     });
 
     let overlay_state = use_context::<AppOverlayState>();
@@ -628,49 +595,76 @@ pub fn DocumentsView(
         last_committed_trimmed.set_value(String::new());
         set_filter_input.set(String::new());
     });
-    let on_reload_cb = Callback::new(move |()| fetch_page(None, false));
 
     let menus = build_toolbar_menus(ToolbarMenuInputs {
-        route,
+        filter,
+        searching,
+        effective_sort,
         overview,
         related_tags,
         plugins_enabled,
         filter_input_ref,
         set_keyword_filter_open,
-        on_emit_route: on_update_route,
+        on_filter,
         on_toggle_tag: on_toggle_tag_cb,
         on_reset_inline_for_expiring,
     });
 
-    let show_doc_filters = Signal::derive(move || {
-        overview
-            .get()
-            .is_none_or(|o| o.total_documents > 0 || o.archived_count > 0)
-            || !items.with(Vec::is_empty)
+    let actions = RowActions {
+        on_open,
+        on_navigate,
+        on_prefix: Callback::new(move |(space, prefix)| {
+            let next = ListFilter {
+                space: Some(space),
+                prefix: Some(prefix),
+                ..filter.get_untracked()
+            };
+            on_filter.run((next, false));
+        }),
+        on_toggle_tag: on_toggle_tag_cb,
+        on_preview: Callback::new(move |target| set_preview_target.set(Some(target))),
+        on_flash,
+    };
+
+    let show_filters = Signal::derive(move || {
+        overview.get().is_none_or(|o| {
+            o.total_documents + o.total_files + o.archived_count + o.archived_file_count > 0
+        }) || !items.with(Vec::is_empty)
             || has_any_filter()
             || show_keyword_input.get()
     });
     let show_space_menu = Signal::derive(move || {
-        route.space.get().is_some()
-            || (show_doc_filters.get() && overview.get().is_some_and(|o| o.spaces.len() > 1))
+        filter.with(|now| now.space.is_some())
+            || (show_filters.get() && overview.get().is_some_and(|o| o.spaces.len() > 1))
     });
 
     view! {
-        <div class="collection-view">
+        <div
+            class="collection-view files-drop-host"
+            on:dragenter=move |ev: ev::DragEvent| drop_tracker.on_dragenter(&ev, picker.can_upload())
+            on:dragover=move |ev: ev::DragEvent| drop_tracker.on_dragover(&ev, picker.can_upload())
+            on:dragleave=move |ev: ev::DragEvent| drop_tracker.on_dragleave(&ev, picker.can_upload())
+            on:drop=move |ev: ev::DragEvent| {
+                if let Some(file) = drop_tracker.on_drop(&ev, picker.can_upload()) {
+                    picker.accept_staged_file(file);
+                }
+            }
+        >
             <ListDesktopTopbar
                 is_desktop_rail=is_desktop_rail
                 show_rail_expand=show_rail_expand
                 on_expand_rail=on_expand_rail
                 on_open_palette=on_open_palette
-                route=route
+                filter=filter
                 menus=menus
                 show_space_menu=show_space_menu
-                show_doc_filters=show_doc_filters
+                show_filters=show_filters
                 show_keyword_input=show_keyword_input
                 filter_input=filter_input
                 filter_input_ref=filter_input_ref
                 set_keyword_filter_open=set_keyword_filter_open
-                on_emit_route=on_update_route
+                upload=picker
+                on_filter=on_filter
                 on_inline_input=on_inline_input_cb
                 on_clear_inline=on_clear_inline_cb
             />
@@ -680,7 +674,9 @@ pub fn DocumentsView(
                     is_desktop_rail=is_desktop_rail
                     menus=menus
                     bulk=bulk
-                    show_doc_filters=show_doc_filters
+                    upload=picker
+                    show_space_menu=show_space_menu
+                    show_filters=show_filters
                     show_keyword_input=show_keyword_input
                     filter_input=filter_input
                     filter_input_ref=filter_input_ref
@@ -690,20 +686,20 @@ pub fn DocumentsView(
                     on_clear_inline=on_clear_inline_cb
                 />
 
+                <UploadPicker state=picker spaces=spaces drag_over=drag_over />
+
                 <BulkActionBar
                     bulk=bulk
                     api_store=api_store
                     alive=alive
-                    on_reload=on_reload_cb
+                    on_changed=on_changed
                     on_flash=on_flash
                     on_auth_err=on_auth_err
                 />
 
                 <ActiveFilterChips
-                    route=route
-                    has_removable_chips=menus.has_removable_chips
-                    on_emit_route=on_update_route
-                    on_toggle_tag=on_toggle_tag_cb
+                    filter=filter
+                    on_filter=on_filter
                     on_clear_all=on_clear_all_cb
                 />
 
@@ -711,8 +707,8 @@ pub fn DocumentsView(
                     show=show_urgent_expiry_strip
                     expired_count=expired_count
                     expiring_soon_30_count=expiring_soon_30_count
-                    route=route
-                    on_emit_route=on_update_route
+                    filter=filter
+                    on_filter=on_filter
                 />
 
                 {move || error.get().map(|msg| view! {
@@ -722,7 +718,7 @@ pub fn DocumentsView(
                     />
                 })}
 
-                <Show when=move || query.get().is_some()>
+                <Show when=move || filter.with(|now| now.query.is_some())>
                     <SensitiveSearchNote overview=overview />
                 </Show>
 
@@ -756,7 +752,7 @@ pub fn DocumentsView(
                                 view! {
                                     <EmptyState
                                         scene=MascotScene::Empty
-                                        title="No documents saved yet"
+                                        title="Nothing saved yet"
                                         description=if plugins_enabled {
                                             "Connect a plugin or MCP client."
                                         } else {
@@ -768,7 +764,9 @@ pub fn DocumentsView(
                                                 <button
                                                     type="button"
                                                     class="btn btn-primary"
-                                                    on:click=move |_| emit_route(ConsoleRoute::Settings(SettingsRoute::plugins(None)), false)
+                                                    on:click=move |_| {
+                                                        let _ = on_navigate.try_run(ConsoleRoute::Settings(SettingsRoute::plugins(None)));
+                                                    }
                                                 >
                                                     "Connect a plugin"
                                                 </button>
@@ -776,7 +774,9 @@ pub fn DocumentsView(
                                             <button
                                                 type="button"
                                                 class=if plugins_enabled { "btn" } else { "btn btn-primary" }
-                                                on:click=move |_| emit_route(ConsoleRoute::Settings(SettingsRoute::account()), false)
+                                                on:click=move |_| {
+                                                    let _ = on_navigate.try_run(ConsoleRoute::Settings(SettingsRoute::account()));
+                                                }
                                             >
                                                 "MCP setup"
                                             </button>
@@ -787,18 +787,16 @@ pub fn DocumentsView(
                             }
                         }
                     >
-                        <DocumentTable
+                        <RecordTable
                             items=items
                             result_gen=result_gen
                             searching=searching
                             effective_sort=effective_sort
-                            tags=tags
+                            filter=filter
                             bulk=bulk
                             is_desktop_rail=is_desktop_rail
                             on_set_sort=on_set_sort_cb
-                            on_toggle_tag=on_toggle_tag_cb
-                            on_open=on_open
-                            on_flash=on_flash
+                            actions=actions
                         />
 
                         {move || {
@@ -834,6 +832,24 @@ pub fn DocumentsView(
                         }}
                     </Show>
                 </Show>
+
+                <SharingOfferDialog
+                    api_store=api_store
+                    offer=offer
+                    on_done=Callback::new(|()| ())
+                    on_flash=on_flash
+                    on_auth_err=on_auth_err
+                />
+
+                {move || preview_target.get().map(|target| view! {
+                    <FilePreviewModal
+                        api=api_store.get_value()
+                        target=target
+                        gallery=preview_gallery.get_untracked()
+                        on_close=Callback::new(move |()| set_preview_target.set(None))
+                        on_auth_err=on_auth_err
+                    />
+                })}
             </div>
         </div>
     }

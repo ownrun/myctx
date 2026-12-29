@@ -8,7 +8,9 @@ use myctx_types::{CircleName, SpaceName};
 use super::state::{AppState, SignedInSession};
 use crate::api::ConsoleApi;
 use crate::components::{KnownPrefixes, PrefixNode, holds_prefix, same_prefix};
-use crate::routes::{ConsoleRoute, FeedStatusFilter, FlashKind, SettingsRoute, SettingsTab};
+use crate::routes::{
+    ConsoleRoute, FeedStatusFilter, FlashKind, ListFilter, SettingsRoute, SettingsTab,
+};
 use crate::ui::{Icon, IconName, IconSize, consume_spa_click};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -30,23 +32,22 @@ pub(super) fn PrimaryRail(
 ) -> impl IntoView {
     let api_for_space_tags = session.api.clone();
     let toggle_space_expand = Callback::new(move |space_name: SpaceName| {
-        let mut now_expanded = false;
         state.set_expanded_spaces.update(|set| {
-            if set.contains(&space_name) {
-                set.remove(&space_name);
-            } else {
-                set.insert(space_name.clone());
-                now_expanded = true;
+            if !set.remove(&space_name) {
+                set.insert(space_name);
             }
         });
-        if now_expanded
-            && !state.space_tags.get_untracked().contains_key(&space_name)
-            && !state
-                .loading_space_tags
-                .get_untracked()
-                .contains(&space_name)
-            && let Some((req_gen, gen_arc)) = state.space_tags_gen.next_token()
-        {
+    });
+    // The tags of each open space, also after the overview was loaded again.
+    Effect::new(move || {
+        let known = state.space_tags.get();
+        let loading = state.loading_space_tags.get_untracked();
+        let missing = state.expanded_spaces.get().into_iter();
+        let missing = missing.filter(|s| !known.contains_key(s) && !loading.contains(s));
+        missing.for_each(|space_name| {
+            let Some((req_gen, gen_arc)) = state.space_tags_gen.current_token() else {
+                return;
+            };
             state.set_loading_space_tags.update(|s| {
                 s.insert(space_name.clone());
             });
@@ -77,29 +78,34 @@ pub(super) fn PrimaryRail(
                     }
                 }
             });
-        }
+        });
     });
 
     let active_space = move || match state.route.get() {
-        ConsoleRoute::Documents { space, .. } => space,
+        ConsoleRoute::Records(now) => now.space,
         _ => None,
     };
+    let in_all_records = move || {
+        state.route.with(|route| {
+            matches!(
+                route,
+                ConsoleRoute::Records(ListFilter { space: None, .. })
+                    | ConsoleRoute::Document { .. }
+                    | ConsoleRoute::File { .. }
+            )
+        })
+    };
     let active_prefix = move || match state.route.get() {
-        ConsoleRoute::Documents { prefix, .. } => prefix,
+        ConsoleRoute::Records(now) => now.prefix,
         _ => None,
     };
     // A link with a prefix opens the tree at this place.
     Effect::new(move || {
-        if let ConsoleRoute::Documents {
+        if let ConsoleRoute::Records(ListFilter {
             space: Some(space),
             prefix: Some(_),
             ..
-        }
-        | ConsoleRoute::Files {
-            space: Some(space),
-            prefix: Some(_),
-            ..
-        } = state.route.get()
+        }) = state.route.get()
             && !state
                 .expanded_spaces
                 .with_untracked(|set| set.contains(&space))
@@ -108,7 +114,7 @@ pub(super) fn PrimaryRail(
         }
     });
     let active_doc_tags = move || match state.route.get() {
-        ConsoleRoute::Documents { tags, .. } => tags,
+        ConsoleRoute::Records(now) => now.tags,
         _ => Vec::new(),
     };
 
@@ -167,7 +173,7 @@ pub(super) fn PrimaryRail(
                     type="button"
                     class="rail-brand-trigger"
                     title="All spaces"
-                    on:click=move |_| state.navigate(ConsoleRoute::documents_all())
+                    on:click=move |_| state.navigate(ConsoleRoute::all_records())
                 >
                     <Icon name=IconName::Brand size=IconSize::Brand />
                     <span class="brand-name">"myctx"</span>
@@ -209,38 +215,13 @@ pub(super) fn PrimaryRail(
                     <button
                         type="button"
                         class="rail-nav-item"
-                        class:rail-nav-item-active=move || matches!(
-                            state.route.get(),
-                            ConsoleRoute::Documents { space: None, .. }
-                                | ConsoleRoute::Document { .. }
-                        )
-                        aria-current=move || {
-                            matches!(
-                                state.route.get(),
-                                ConsoleRoute::Documents { space: None, .. }
-                                    | ConsoleRoute::Document { .. }
-                            )
-                            .then_some("page")
-                        }
-                        on:click=move |_| state.navigate(ConsoleRoute::documents_all())
+                        class:rail-nav-item-active=in_all_records
+                        aria-current=move || in_all_records().then_some("page")
+                        on:click=move |_| state.navigate(ConsoleRoute::all_records())
                     >
                         <span class="rail-nav-left">
                             <Icon name=IconName::FileText size=IconSize::Sm />
-                            <span class="rail-nav-label">"All documents"</span>
-                        </span>
-                    </button>
-                    <button
-                        type="button"
-                        class="rail-nav-item"
-                        class:rail-nav-item-active=move || matches!(
-                            state.route.get(),
-                            ConsoleRoute::File { .. } | ConsoleRoute::Files { .. }
-                        )
-                        on:click=move |_| state.navigate(ConsoleRoute::files_all())
-                    >
-                        <span class="rail-nav-left">
-                            <Icon name=IconName::Paperclip size=IconSize::Sm />
-                            <span class="rail-nav-label">"Files"</span>
+                            <span class="rail-nav-label">"All records"</span>
                         </span>
                     </button>
                     <button
@@ -342,7 +323,7 @@ pub(super) fn PrimaryRail(
                                                     type="button"
                                                     class="rail-space-trigger"
                                                     title=format!("{kind_hint} space")
-                                                    on:click=move |_| state.navigate(ConsoleRoute::documents_in(Some(sp_click.clone()), None))
+                                                    on:click=move |_| state.navigate(ConsoleRoute::records_in(Some(sp_click.clone()), None))
                                                 >
                                                     <span class="rail-nav-left">
                                                         <Icon name=if is_circle { IconName::Users } else { IconName::User } size=IconSize::Sm />
@@ -370,8 +351,8 @@ pub(super) fn PrimaryRail(
                                                             .map(|t| t.tag)
                                                             .collect();
                                                         let has_prefixes = state
-                                                            .prefixes
-                                                            .with(|list| list.iter().any(|p| p.space == sp_t));
+                                                            .overview
+                                                            .with(|ov| matches!(ov, Some(Ok(ov)) if ov.prefixes.iter().any(|p| p.space == sp_t)));
                                                         if tags.is_empty() && has_prefixes {
                                                             return ().into_any();
                                                         }
@@ -399,17 +380,11 @@ pub(super) fn PrimaryRail(
                                                                                             && t.len() == 1
                                                                                             && t[0] == t_act
                                                                                     }
-                                                                                    on:click=move |_| state.navigate(ConsoleRoute::Documents {
+                                                                                    on:click=move |_| state.navigate(ConsoleRoute::Records(ListFilter {
                                                                                         space: Some(sp_tag_click.clone()),
-                                                                                        prefix: None,
-                                                                                        query: None,
                                                                                         tags: vec![t_click.clone()],
-                                                                                        origin: None,
-                                                                                        plugin_prefix: None,
-                                                                                        sort: None,
-                                                                                        expiring: false,
-                                                                                        archived: false,
-                                                                                    })
+                                                                                        ..ListFilter::default()
+                                                                                    }))
                                                                                 >
                                                                                     <span class="rail-child-label">{format!("#{tag_name}")}</span>
                                                                                 </button>
@@ -604,16 +579,11 @@ fn PrefixTree(state: AppState, space: SpaceName) -> impl IntoView {
     let known = use_context::<KnownPrefixes>();
     let space = StoredValue::new(space);
     let active = Memo::new(move |_| match state.route.get() {
-        ConsoleRoute::Documents {
+        ConsoleRoute::Records(ListFilter {
             space: Some(at),
             prefix,
             ..
-        }
-        | ConsoleRoute::Files {
-            space: Some(at),
-            prefix,
-            ..
-        } if at == space.get_value() => prefix,
+        }) if at == space.get_value() => prefix,
         _ => None,
     });
     let nodes = Memo::new(move |_| {
@@ -630,14 +600,10 @@ fn PrefixTree(state: AppState, space: SpaceName) -> impl IntoView {
             .collect::<Vec<_>>()
     });
     let open_node = move |node: &PrefixNode| {
-        let (space, prefix) = (Some(space.get_value()), Some(node.prefix.clone()));
-        let on_files = matches!(state.route.get_untracked(), ConsoleRoute::Files { .. });
-        // Stay with files or documents, unless there are only others here.
-        state.navigate(if node.documents == 0 || on_files && node.files > 0 {
-            ConsoleRoute::files_in(space, prefix)
-        } else {
-            ConsoleRoute::documents_in(space, prefix)
-        });
+        state.navigate(ConsoleRoute::records_in(
+            Some(space.get_value()),
+            Some(node.prefix.clone()),
+        ));
     };
     view! {
         <Show when=move || nodes.with(|n| !n.is_empty())>
@@ -705,7 +671,7 @@ pub(super) fn SettingsRail(
                     on:click=move |_| {
                         let back = state.settings_return_route.get_value();
                         state.navigate(if back.is_settings_rail_route() {
-                            ConsoleRoute::documents_all()
+                            ConsoleRoute::all_records()
                         } else {
                             back
                         });

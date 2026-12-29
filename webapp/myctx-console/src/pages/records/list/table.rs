@@ -1,28 +1,41 @@
 use leptos::prelude::*;
 use myctx_console_api::search::ContentDocumentSummary;
-use myctx_types::{DocumentSortOrder, MAX_BULK_ARCHIVE_IDS, RecordKind, RecordUuid};
-
-use super::bulk::BulkSelectState;
-use super::model::{DocTableEntry, build_doc_table_entries, is_archivable_row};
-use crate::routes::FlashMessage;
-use crate::ui::{
-    Icon, IconName, IconSize, QuietCheckbox, clean_browse_snippet, format_place,
-    format_relative_past_ts, format_ts_iso,
+use myctx_types::{
+    DocumentSortOrder, MAX_BULK_ARCHIVE_IDS, RecordKind, RecordPrefix, RecordUuid, SpaceName,
 };
 
+use super::bulk::BulkSelectState;
+use super::model::{DocTableEntry, build_doc_table_entries, count_label, is_archivable_row};
+use crate::api::transfers::build_file_download_url;
+use crate::components::RouteLink;
+use crate::routes::{ConsoleRoute, FlashMessage, ListFilter};
+use crate::ui::{
+    Icon, IconName, IconSize, PreviewTarget, QuietCheckbox, clean_browse_snippet, format_bytes,
+    format_file_type_label, format_place, format_relative_past_ts, format_ts_iso,
+};
+
+/// What a click in a row does.
+#[derive(Clone, Copy)]
+pub(super) struct RowActions {
+    pub on_open: Callback<(RecordUuid, RecordKind)>,
+    pub on_navigate: Callback<ConsoleRoute>,
+    pub on_prefix: Callback<(SpaceName, RecordPrefix)>,
+    pub on_toggle_tag: Callback<String>,
+    pub on_preview: Callback<PreviewTarget>,
+    pub on_flash: Callback<FlashMessage>,
+}
+
 #[component]
-pub(super) fn DocumentTable(
+pub(super) fn RecordTable(
     items: ReadSignal<Vec<ContentDocumentSummary>>,
     result_gen: ReadSignal<u64>,
     searching: Memo<bool>,
     effective_sort: Memo<DocumentSortOrder>,
-    tags: Signal<Vec<String>>,
+    filter: Signal<ListFilter>,
     bulk: BulkSelectState,
     is_desktop_rail: Signal<bool>,
     on_set_sort: Callback<DocumentSortOrder>,
-    on_toggle_tag: Callback<String>,
-    on_open: Callback<(RecordUuid, RecordKind)>,
-    on_flash: Callback<FlashMessage>,
+    actions: RowActions,
 ) -> impl IntoView {
     let table_entries = Signal::derive(move || {
         let is_search = searching.get();
@@ -36,16 +49,7 @@ pub(super) fn DocumentTable(
         <Show when=move || !bulk.select_mode.get() && !bulk.archivable_ids.get().is_empty() && is_desktop_rail.get()>
             <div class="doc-table-bar">
                 <span class="doc-table-bar-count tabular">
-                    {move || {
-                        let count = items.get().len();
-                        // A search finds files too.
-                        match (searching.get(), count) {
-                            (false, 1) => "1 document".to_string(),
-                            (false, _) => format!("{count} documents"),
-                            (true, 1) => "1 result".to_string(),
-                            (true, _) => format!("{count} results"),
-                        }
-                    }}
+                    {move || count_label(filter.with(|now| now.kind), items.with(Vec::len))}
                 </span>
                 <button
                     type="button"
@@ -62,7 +66,7 @@ pub(super) fn DocumentTable(
             class="doc-table"
             class:doc-table-selecting=move || bulk.select_mode.get()
             role="table"
-            aria-label="Documents"
+            aria-label="Documents and files"
         >
             <div class="doc-table-head" role="row">
                 <Show when=move || bulk.select_mode.get()>
@@ -75,9 +79,9 @@ pub(super) fn DocumentTable(
                             })
                             aria_label=Signal::derive(move || {
                                 if bulk.all_archivable_selected.get() {
-                                    "Deselect all visible documents".to_string()
+                                    "Deselect all visible records".to_string()
                                 } else {
-                                    "Select all visible documents".to_string()
+                                    "Select all visible records".to_string()
                                 }
                             })
                             disabled=Signal::derive(move || {
@@ -166,15 +170,7 @@ pub(super) fn DocumentTable(
                         view! { <div class="doc-table-group-row">{label}</div> }.into_any()
                     }
                     DocTableEntry::Doc { doc, is_search, .. } => view! {
-                        <DocumentRow
-                            doc=*doc
-                            is_search=is_search
-                            tags=tags
-                            bulk=bulk
-                            on_toggle_tag=on_toggle_tag
-                            on_open=on_open
-                            on_flash=on_flash
-                        />
+                        <RecordRow doc=*doc is_search=is_search filter=filter bulk=bulk actions=actions />
                     }
                     .into_any(),
                 }
@@ -184,14 +180,12 @@ pub(super) fn DocumentTable(
 }
 
 #[component]
-fn DocumentRow(
+fn RecordRow(
     doc: ContentDocumentSummary,
     is_search: bool,
-    tags: Signal<Vec<String>>,
+    filter: Signal<ListFilter>,
     bulk: BulkSelectState,
-    on_toggle_tag: Callback<String>,
-    on_open: Callback<(RecordUuid, RecordKind)>,
-    on_flash: Callback<FlashMessage>,
+    actions: RowActions,
 ) -> impl IntoView {
     let id = doc.id;
     let kind = doc.kind;
@@ -261,7 +255,35 @@ fn DocumentRow(
     };
     let expiry_mobile = expiry_info.clone();
     let place = format_place(&doc.space, &doc.prefix);
-    let prefix = doc.prefix.to_string();
+    let prefix = (!doc.prefix.is_empty()).then(|| (doc.space.clone(), doc.prefix.clone()));
+    let page = doc.page;
+    let file_facts = doc.file.as_ref().map(|file| {
+        let linked = file.external_uri.is_some();
+        let label =
+            format_file_type_label(&file.mime_type, &file.filename, file.downloadable, linked);
+        match file.size_bytes {
+            Some(size) => format!("{label}, {}", format_bytes(size)),
+            None => label,
+        }
+    });
+    let has_place = prefix.is_some() || file_facts.is_some() || !doc.attached_to.is_empty();
+    let toggle_selected = move || {
+        if bulk.bulk_busy.get_untracked() {
+            return;
+        }
+        bulk.set_selected.update(|set| {
+            if set.remove(&id) {
+                return;
+            }
+            if set.len() < MAX_BULK_ARCHIVE_IDS {
+                set.insert(id);
+            } else {
+                let _ = actions.on_flash.try_run(FlashMessage::err(format!(
+                    "You can select up to {MAX_BULK_ARCHIVE_IDS} records at once."
+                )));
+            }
+        });
+    };
     let updated_for_mobile = updated_rel.clone();
     let doc_title_aria = StoredValue::new(doc.title.clone());
 
@@ -280,19 +302,7 @@ fn DocumentRow(
                                 checked=Signal::derive(move || bulk.selected.get().contains(&id))
                                 aria_label=Signal::stored(aria_label)
                                 disabled=bulk.bulk_busy
-                                on_toggle=Callback::new(move |()| {
-                                    bulk.set_selected.update(|set| {
-                                        if !set.remove(&id) {
-                                            if set.len() < MAX_BULK_ARCHIVE_IDS {
-                                                set.insert(id);
-                                            } else {
-                                                let _ = on_flash.try_run(FlashMessage::err(format!(
-                                                    "You can select up to {MAX_BULK_ARCHIVE_IDS} documents at once."
-                                                )));
-                                            }
-                                        }
-                                    });
-                                })
+                                on_toggle=Callback::new(move |()| toggle_selected())
                             />
                         }
                         .into_any()
@@ -303,30 +313,26 @@ fn DocumentRow(
             </Show>
 
             <div class="doc-col-title" role="cell">
-                <button
-                    type="button"
-                    class="doc-row-open-btn"
-                    on:click=move |_| {
-                        if bulk.select_mode.get_untracked() {
-                            if archivable {
-                                bulk.set_selected.update(|set| {
-                                    if !set.remove(&id) && set.len() < MAX_BULK_ARCHIVE_IDS {
-                                        set.insert(id);
-                                    }
-                                });
-                            }
-                        } else {
-                            let _ = on_open.try_run((id, kind));
-                        }
-                    }
-                >
+                <div class="doc-row-copy">
                     <span class="doc-row-title-line">
                         {is_file.then(|| view! {
                             <span class="row-cue" title="File" aria-label="File">
                                 <Icon name=IconName::Paperclip size=IconSize::Sm />
                             </span>
                         })}
-                        <span class="doc-row-title">{title}</span>
+                        <RouteLink
+                            route=ConsoleRoute::record(id, kind)
+                            on_navigate=Callback::new(move |_| {
+                                if !bulk.select_mode.get_untracked() {
+                                    let _ = actions.on_open.try_run((id, kind));
+                                } else if archivable {
+                                    toggle_selected();
+                                }
+                            })
+                            class="doc-row-title doc-row-link"
+                        >
+                            {title}
+                        </RouteLink>
                         {is_archived.then(|| view! {
                             <span class="archived-badge">"Archived"</span>
                         })}
@@ -347,8 +353,72 @@ fn DocumentRow(
                         })}
                     </span>
                     {snippet_view}
-                    {(!prefix.is_empty()).then(|| view! { <span class="doc-row-prefix">{prefix}</span> })}
-                </button>
+                    {has_place.then(|| view! {
+                        <div class="doc-row-where">
+                            {prefix.map(|(space, prefix)| {
+                                let label = prefix.to_string();
+                                view! {
+                                    <button
+                                        type="button"
+                                        class="doc-row-prefix"
+                                        title=format!("Show what is in {label}")
+                                        on:click=move |_| {
+                                            let _ = actions.on_prefix.try_run((space.clone(), prefix.clone()));
+                                        }
+                                    >
+                                        {label.clone()}
+                                    </button>
+                                }
+                            })}
+                            {file_facts.map(|facts| view! { <span class="tabular">{facts}</span> })}
+                            {doc.attached_to.into_iter().map(|on| view! {
+                                <RouteLink
+                                    route=ConsoleRoute::document(on.id)
+                                    on_navigate=actions.on_navigate
+                                    class="doc-row-parent"
+                                >
+                                    <Icon name=IconName::FileText size=IconSize::Sm />
+                                    <span>{on.title}</span>
+                                    {on.archived_at.map(|_| view! { <span class="archived-badge">"Archived"</span> })}
+                                </RouteLink>
+                            }).collect_view()}
+                        </div>
+                    })}
+                </div>
+                {doc.file.filter(|file| file.downloadable).map(|file| {
+                    let name = file.filename.clone();
+                    let href = build_file_download_url(file.id, false, None);
+                    let preview = file
+                        .preview_kind
+                        .is_some()
+                        .then(|| PreviewTarget::new(file).with_page(page));
+                    view! {
+                        <div class="doc-row-actions">
+                            {preview.map(|target| view! {
+                                <button
+                                    type="button"
+                                    class="icon-btn"
+                                    title="Preview"
+                                    aria-label=format!("Preview {name}")
+                                    on:click=move |_| {
+                                        let _ = actions.on_preview.try_run(target.clone());
+                                    }
+                                >
+                                    <Icon name=IconName::Eye size=IconSize::Sm />
+                                </button>
+                            })}
+                            <a
+                                class="icon-btn"
+                                href=href
+                                download=name.clone()
+                                title="Download"
+                                aria-label=format!("Download {name}")
+                            >
+                                <Icon name=IconName::Download size=IconSize::Sm />
+                            </a>
+                        </div>
+                    }
+                })}
             </div>
 
             <div class="doc-col-space" role="cell">
@@ -368,9 +438,9 @@ fn DocumentRow(
                                         <button
                                             type="button"
                                             class="doc-tag-token"
-                                            class:doc-tag-token-active=move || tags.get().iter().any(|at| at == &tag_active)
+                                            class:doc-tag-token-active=move || filter.with(|now| now.tags.contains(&tag_active))
                                             on:click=move |_| {
-                                                let _ = on_toggle_tag.try_run(tag_click.clone());
+                                                let _ = actions.on_toggle_tag.try_run(tag_click.clone());
                                             }
                                         >
                                             {format!("#{t}")}
@@ -400,7 +470,7 @@ fn DocumentRow(
                 <span class="doc-updated-text" title=updated_iso>{updated_rel}</span>
             </div>
 
-            <div class="doc-mobile-meta tabular" aria-hidden="true">
+            <div class="doc-mobile-meta tabular" role="cell">
                 <code class="doc-space-code">{place}</code>
                 {expiry_mobile.map(|(lbl, cls)| view! {
                     <span class="meta-sep">"\u{00B7}"</span>

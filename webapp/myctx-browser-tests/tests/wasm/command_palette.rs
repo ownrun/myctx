@@ -171,9 +171,7 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
     let origin_resp = page.watch_response(|url, _| url.as_str().contains("origin=note"));
     page.get_by_role(
         "button",
-        Some(NameMatch::contains(
-            "Filter documents by keyword, status, origin, prefix, or tag",
-        )),
+        Some(NameMatch::contains("Filter documents and files")),
     )
     .click()
     .await?;
@@ -230,9 +228,7 @@ async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_
     .await?;
 
     page.goto(&env.url("/")).await?;
-    page.get_by_text("No documents saved yet")
-        .wait_for()
-        .await?;
+    page.get_by_text("Nothing saved yet").wait_for().await?;
 
     // Extending a query and immediately pressing Enter must NOT open the previous selection.
     page.keyboard().press("Control+k").await?;
@@ -265,12 +261,9 @@ async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_
     );
 
     // A found file opens its page.
-    page.get_by_role(
-        "button",
-        Some(NameMatch::regex(r"policy-2026\.pdf . p\. 2")),
-    )
-    .click()
-    .await?;
+    page.get_by_role("link", Some(NameMatch::regex(r"^policy-2026\.pdf . p\. 2")))
+        .click()
+        .await?;
     page.get_by_role("heading", Some(NameMatch::contains("policy-2026.pdf")))
         .wait_for()
         .await?;
@@ -280,6 +273,13 @@ async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_
             .query_pairs()
             .any(|(k, v)| k == "file" && v == file_id.to_string())
     );
+
+    // It takes no more words than an address can hold, so a copied address finds the same.
+    page.keyboard().press("Control+k").await?;
+    input.focus().await?;
+    page.eval_json("document.execCommand('insertText', false, 'long '.repeat(60))")
+        .await?;
+    assert_eq!(input.input_value().await?.len(), 200);
 
     page.close().await
 }
@@ -326,9 +326,7 @@ async fn command_palette_transitions_to_sign_in_on_401_and_preserves_explicit_se
     .await?;
 
     page.goto(&env.url("/")).await?;
-    page.get_by_text("No documents saved yet")
-        .wait_for()
-        .await?;
+    page.get_by_text("Nothing saved yet").wait_for().await?;
 
     // Open palette, type 'account', arrow down explicitly to Show all results while preview is slow,
     // then let results arrive: selection must stay on Show all results!
@@ -566,9 +564,7 @@ async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets()
     .await?;
 
     page.goto(&env.url("/")).await?;
-    page.get_by_text("No documents saved yet")
-        .wait_for()
-        .await?;
+    page.get_by_text("Nothing saved yet").wait_for().await?;
     page.keyboard().press("Control+k").await?;
     let palette_input = page.get_by_role(
         "combobox",
@@ -665,7 +661,7 @@ async fn command_palette_mouse_hover_does_not_scroll_or_jump_selection() -> Resu
 
     let fifth_recent = palette.get_by_role("option", Some(NameMatch::contains("Household Note 5")));
     fifth_recent.wait_for().await?;
-    let all_docs_opt = palette.get_by_role("option", Some(NameMatch::contains("All documents")));
+    let all_docs_opt = palette.get_by_role("option", Some(NameMatch::contains("All records")));
     all_docs_opt.wait_for().await?;
 
     let fifth_box = fifth_recent
@@ -708,7 +704,7 @@ async fn command_palette_mouse_hover_does_not_scroll_or_jump_selection() -> Resu
     let all_docs_box = all_docs_opt
         .bounding_box()
         .await?
-        .ok_or_else(|| anyhow::anyhow!("missing bounding box for All documents"))?;
+        .ok_or_else(|| anyhow::anyhow!("missing bounding box for All records"))?;
     page.mouse_move(
         all_docs_box.x + all_docs_box.width / 2.0,
         all_docs_box.y + all_docs_box.height / 2.0,
@@ -716,7 +712,7 @@ async fn command_palette_mouse_hover_does_not_scroll_or_jump_selection() -> Resu
     .await?;
     let _ = page
         .wait_for_function(
-            "() => document.querySelector('.palette-row-active')?.textContent?.includes('All documents') === true",
+            "() => document.querySelector('.palette-row-active')?.textContent?.includes('All records') === true",
             Duration::from_millis(25),
             None,
         )
@@ -731,7 +727,7 @@ async fn command_palette_mouse_hover_does_not_scroll_or_jump_selection() -> Resu
         .unwrap_or(-1.0);
     assert!(
         scroll_after_all_docs.abs() < 0.5,
-        "hovering All documents should not scroll listbox, got scrollTop={scroll_after_all_docs}"
+        "hovering All records should not scroll listbox, got scrollTop={scroll_after_all_docs}"
     );
     assert_eq!(
         all_docs_opt
@@ -739,7 +735,7 @@ async fn command_palette_mouse_hover_does_not_scroll_or_jump_selection() -> Resu
             .await?
             .as_deref(),
         Some("true"),
-        "selection must stay on All documents instead of jumping to Files"
+        "selection must stay on All records instead of jumping to Files"
     );
 
     // Keyboard navigation still scrolls offscreen items into view without losing selection.

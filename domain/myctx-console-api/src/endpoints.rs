@@ -130,9 +130,6 @@ endpoints! {
     pub const GET_OVERVIEW:
         Endpoint<(), OverviewQuery, NoBody, ContentOverviewResponse> =
         Endpoint::get("/api/content/overview");
-    pub const LIST_PREFIXES:
-        Endpoint<(), PrefixesQuery, NoBody, PrefixesResponse> =
-        Endpoint::get("/api/content/prefixes");
     /// Documents and files, those that changed last first. With `query`, the best matches by words and meaning first.
     pub const LIST_RECORDS:
         Endpoint<(), RecordsQuery, NoBody, RecordsResponse> =

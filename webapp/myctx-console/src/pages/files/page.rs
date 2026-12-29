@@ -39,6 +39,8 @@ struct FilePage {
     busy: RwSignal<bool>,
     alive: AliveGuard,
     reload: Callback<()>,
+    /// Lists show something else now.
+    on_changed: Callback<()>,
     on_navigate: Callback<ConsoleRoute>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
@@ -74,6 +76,7 @@ impl FilePage {
             match res {
                 Ok(value) => {
                     let _ = self.on_flash.try_run(FlashMessage::ok(success));
+                    let _ = self.on_changed.try_run(());
                     if still_here {
                         done(value);
                     }
@@ -113,6 +116,7 @@ pub fn FilePageView(
     on_navigate: Callback<ConsoleRoute>,
     on_replace_route: Callback<ConsoleRoute>,
     on_unsaved: Callback<bool>,
+    on_changed: Callback<()>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
@@ -164,6 +168,7 @@ pub fn FilePageView(
                         busy: RwSignal::new(false),
                         alive,
                         reload,
+                        on_changed,
                         on_navigate,
                         on_flash,
                         on_auth_err,
@@ -472,8 +477,9 @@ fn FileDetails(
             api_store=file.api
             deleting
             on_deleted=Callback::new(move |()| {
-                let _ = file.on_navigate.try_run(ConsoleRoute::files_all());
+                let _ = file.on_navigate.try_run(ConsoleRoute::all_records());
             })
+            on_changed=file.on_changed
             on_reload=file.reload
             on_flash=file.on_flash
             on_auth_err=file.on_auth_err

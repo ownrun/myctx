@@ -2,8 +2,17 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use myctx_console_api::Timestamp;
-use myctx_console_api::search::ContentDocumentSummary;
-use myctx_types::{DocumentSortOrder, RecordKind, RecordUuid, Tag};
+use myctx_console_api::search::{ContentDocumentSummary, RecordsQuery};
+use myctx_types::{ArchivedFilter, DocumentSortOrder, RecordKind, RecordUuid, Tag};
+
+use crate::routes::ListFilter;
+use crate::ui::format_bytes;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum UploadTargetMode {
+    Alone,
+    Attach,
+}
 
 pub(super) const INLINE_DEBOUNCE: Duration = Duration::from_millis(180);
 
@@ -56,10 +65,8 @@ pub(super) fn build_doc_table_entries_with(
     date_label: impl Fn(Timestamp) -> &'static str,
 ) -> Vec<DocTableEntry> {
     let search_gen = if is_search { result_gen } else { 0 };
-    let group_by_date = matches!(
-        sort,
-        DocumentSortOrder::Updated | DocumentSortOrder::Created
-    );
+    // A row does not know when it was created.
+    let group_by_date = sort == DocumentSortOrder::Updated;
     let group_by_expiry = sort == DocumentSortOrder::Expiring;
     if !group_by_date && !group_by_expiry {
         return items
@@ -117,8 +124,56 @@ pub(super) fn build_doc_table_entries(
 }
 
 pub(super) fn is_archivable_row(doc: &ContentDocumentSummary) -> bool {
-    // A search also finds files, which are archived on their own page.
-    doc.kind == RecordKind::Document && doc.archived_at.is_none() && doc.my_access.is_owner()
+    doc.archived_at.is_none() && doc.my_access.is_owner()
+}
+
+/// Such as `1 file`, or `3 records` for both kinds.
+pub(super) fn count_label(kind: Option<RecordKind>, count: usize) -> String {
+    let noun = match kind {
+        None => "record",
+        Some(RecordKind::Document) => "document",
+        Some(RecordKind::File) => "file",
+    };
+    let end = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{end}")
+}
+
+pub(super) fn is_searching(now: &ListFilter) -> bool {
+    now.query.as_deref().is_some_and(|q| !q.trim().is_empty())
+}
+
+/// All of a space, or all of one kind. The overview knows how much that is.
+pub(super) fn is_whole(now: &ListFilter) -> bool {
+    *now == ListFilter {
+        kind: now.kind,
+        space: now.space.clone(),
+        sort: now.sort,
+        ..ListFilter::default()
+    }
+}
+
+pub(super) fn sort_in_use(now: &ListFilter) -> DocumentSortOrder {
+    resolve_effective_sort(is_searching(now), now.expiring, now.sort)
+}
+
+pub(super) fn into_request(now: ListFilter, cursor: Option<String>) -> RecordsQuery {
+    RecordsQuery {
+        sort: Some(sort_in_use(&now)),
+        expiring_within_days: (now.expiring && !is_searching(&now)).then_some(90),
+        kind: now.kind,
+        file_type: now.file_type,
+        attached: now.unattached.then_some(false),
+        sensitive: now.sensitive.then_some(true),
+        space: now.space,
+        prefix: now.prefix,
+        query: now.query,
+        tags: (!now.tags.is_empty()).then(|| now.tags.join("\n")),
+        origin: now.origin,
+        plugin_prefix: now.plugin_prefix,
+        archived: (now.archived != ArchivedFilter::Exclude).then_some(now.archived),
+        cursor,
+        ..RecordsQuery::default()
+    }
 }
 
 pub(super) fn date_group_label_from_ms(ts_ms: f64, today_start_ms: f64) -> &'static str {
@@ -188,6 +243,23 @@ pub(super) fn toggle_tag_list(mut current: Vec<String>, tag_val: String) -> Opti
     } else if current.len() < Tag::MAX_PER_DOCUMENT {
         current.push(tag_val);
         Some(current)
+    } else {
+        None
+    }
+}
+
+/// Validate a staged file's byte length against `max_blob_bytes` (0 means unspecified limit).
+/// Returns an error message when invalid, or `None` when acceptable.
+pub(super) fn validate_staged_file_size(size_bytes: u64, max_blob_bytes: u64) -> Option<String> {
+    if size_bytes == 0 || (max_blob_bytes > 0 && size_bytes > max_blob_bytes) {
+        if max_blob_bytes > 0 {
+            Some(format!(
+                "Choose a non-empty file up to {}.",
+                format_bytes(max_blob_bytes)
+            ))
+        } else {
+            Some("Choose a non-empty file within the upload limit.".to_string())
+        }
     } else {
         None
     }

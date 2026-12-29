@@ -40,7 +40,7 @@ Ask the question again. The answer should now be yes. If two agents edit the sam
 
 ## 3. Add a file
 
-On your own server, try the fictional [home-policy.pdf](../demo/home-policy.pdf). In the web console, open **Files** and choose **Upload file**. Leave **On its own** selected, keep the filename and upload it. Open the file and check under **Access and sharing** that only you have access.
+On your own server, try the fictional [home-policy.pdf](../demo/home-policy.pdf). In the web console, open **All records** and choose **Upload**. Pick the file, leave **On its own** selected, keep the filename and choose **Upload file**. Open the file and check under **Access and sharing** that only you have access.
 
 A file can stand on its own or be **attached** to documents, one or several. To attach one, open a document's **Attached files** and choose **Upload file** or **Attach existing file**, or open the file and choose **Attach to a document**. **Detach** only removes it from the document. A file has its own name, description, prefix, tags, dates and [readers](sharing.md#files). You can give it all of these but the readers while you upload it. A new file in your personal space is private until you share it. One in the space of a circle is open to the members of the circle.
 
@@ -73,7 +73,7 @@ Earlier versions that v0.2.0 or an older release saved do not know their tags an
 
 ## 4. Find things again
 
-The main search box looks for documents and files. It searches titles, filenames, tags, prefixes, the text of notes, descriptions of files and [indexed file text](operations/search.md#index-pdf-text-and-scans). Each file is a result of its own: a note is not found by the text of a file on it. Assistants use `search_records` for both.
+The main search box looks for documents and files. It searches titles, filenames, tags, prefixes, the text of notes, descriptions of files and [indexed file text](operations/search.md#index-pdf-text-and-scans). Each file is a result of its own: a note is not found by the text of a file on it. Under **Filter** you can narrow the list, for example to documents, to files of one type, or to files on no document. Assistants use `search_records` for both.
 
 You can search by title, filename and every word of a note as soon as you save, however long the note is. With results sorted by relevance, `review repo` puts "Review repo" ahead of "How to review a repository", even while indexing is in progress. Searching inside files and finding matches by meaning can take longer. If you just uploaded a file, try its name first.
 
@@ -81,7 +81,7 @@ You can search by title, filename and every word of a note as soon as you save, 
 
 **Prefixes** sort the documents and files of a space, like folders: `Travel/2026/Rome`. Set one in the details of a document or file, or ask your assistant. The sidebar lists them, and a search or list can be limited to one and everything below it. A prefix gives no access. Everyone who can see the record sees it, so keep private names out of it.
 
-**Dates** say when something starts and ends to apply, such as an insurance. Set **Starts on** and **Ends on** when you edit. **Expiring soon** lists documents by their end. Nothing is hidden or deleted when a date passes.
+**Dates** say when something starts and ends to apply, such as an insurance. Set **Starts on** and **Ends on** when you edit. **Expiring soon** lists documents and files by their end. Nothing is hidden or deleted when a date passes.
 
 > Add "spreadsheet download" as a search alias for "CSV export" in myctx. Keep the existing aliases.
 
@@ -107,7 +107,7 @@ If a password was in an ordinary note before, assistants may have read it. Chang
 
 ## 6. Archive, delete and restore
 
-**Archive** what you no longer use but want to keep. It leaves the lists of documents and files, and everyone keeps their access. The filter **Archived** in these lists brings it up again, and its owners can **Restore** it on its page. To edit, move or share it with somebody new, restore it first. [All places where it still appears](actions.md#archived-and-deleted).
+**Archive** what you no longer use but want to keep. It leaves the list, and everyone keeps their access. The filter **Archived** shows only what is archived, and **With archived** shows everything. An owner can **Restore** it on its page. To edit, move or share it with somebody new, restore it first. [All places where it still appears](actions.md#archived-and-deleted).
 
 **Delete** what should go away. Only an owner can, in the web console or by [allowing it](sharing.md#allow-a-change) when their assistant asks. Nobody can open it any more, and it lies in the **Trash** for some days, where its owners can **Restore** it. After that it is gone for good, with its versions. The console says until when you can restore it. It comes back as it was, so an archived one is archived again. **Delete now** does not wait for the last day. It is only there if no other owner can restore it.
 

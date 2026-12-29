@@ -6,14 +6,17 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error, changed, document_summary, empty_overview, empty_records_response, signed_in_me,
-    signed_in_me_builder, tag_summary,
+    DEFAULT_TIMESTAMP, api_error, content_file_view, document_summary, empty_overview,
+    empty_records_response, file_list_entry, signed_in_me, signed_in_me_builder, tag_summary,
+    trash_response,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_console_api::records::ChangeRecordsRequest;
-use myctx_types::RecordUuid;
+use myctx_console_api::auth::UploadCapabilitiesView;
+use myctx_console_api::records::{ChangeRecordsRequest, ChangedRecordsResponse, RecordChangeView};
+use myctx_console_api::search::RecordsResponse;
+use myctx_types::{AclRole, AuditReason, RecordUuid};
 use serde_json::json;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use url::Url;
 
 async fn check_documents_request<F, Fut>(
@@ -208,9 +211,7 @@ async fn inline_keyword_filter_responds_to_slash_shortcut_ignores_whitespace_and
 
     page.clock().install(None).await?;
     page.goto(&env.url("/")).await?;
-    page.get_by_text("No documents saved yet")
-        .wait_for()
-        .await?;
+    page.get_by_text("Nothing saved yet").wait_for().await?;
 
     // Pressing `/` focuses the inline filter input.
     page.keyboard().press("/").await?;
@@ -276,18 +277,26 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
     page.route_json("**/api/content/overview*", overview)
         .await?;
 
-    let doc_queries: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let doc_queries = Arc::new(Mutex::new(Vec::<(Option<String>, Option<String>)>::new()));
     let doc_queries_route = Arc::clone(&doc_queries);
     page.route("**/api/content/records?*", move |req| {
         let doc_queries_route = Arc::clone(&doc_queries_route);
         async move {
-            let q = req.query_param("query");
-            doc_queries_route.lock().await.push(q.clone());
-            if q.as_deref() == Some("failme") {
+            let asked = (req.query_param("query"), req.query_param("kind"));
+            let mut queries = doc_queries_route.lock().await;
+            let failing = asked.0.as_deref() == Some("failme");
+            // It works again at the second time.
+            if failing && !queries.iter().any(|(words, _)| *words == asked.0) {
+                queries.push(asked);
                 return RouteAction::json_status(503, api_error("Search backend down"));
             }
-
-            let Ok(mut doc) = document_summary(doc_id, "alice", "Initial Cached Row") else {
+            queries.push(asked);
+            let title = if failing {
+                "Found After Retry"
+            } else {
+                "Initial Cached Row"
+            };
+            let Ok(mut doc) = document_summary(doc_id, "alice", title) else {
                 return RouteAction::Abort;
             };
             doc.snippet = "Row body".to_string();
@@ -303,13 +312,22 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
     .await?;
 
     page.clock().install(None).await?;
-    page.goto(&env.url("/")).await?;
+    page.goto(&env.url("/?kind=file")).await?;
     page.get_by_text(NameMatch::exact("Initial Cached Row"))
         .wait_for()
         .await?;
     page.get_by_role("button", Some(NameMatch::contains("Load more")))
         .wait_for()
         .await?;
+    let filter = page.get_by_role(
+        "button",
+        Some(NameMatch::contains("Filter documents and files")),
+    );
+    let old_tag = page.get_by_role("menuitem", Some(NameMatch::contains("#oldtopic")));
+    filter.click().await?;
+    old_tag.wait_for().await?;
+    page.keyboard().press("Escape").await?;
+    old_tag.wait_for_detached().await?;
 
     // Type 'abc' and revert to '' within the 180ms debounce window: ZERO search requests must fire!
     page.keyboard().press("/").await?;
@@ -319,7 +337,8 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
     inline.fill("").await?;
     page.clock().run_for(260).await?;
     let recorded = doc_queries.lock().await.clone();
-    assert_eq!(recorded, vec![None]);
+    let file = Some("file".to_string());
+    assert_eq!(recorded, [(None, file.clone())]);
 
     // Now fail a replacement search: stale rows, topics, Load more, AND empty-state card must all be hidden!
     inline.fill("failme").await?;
@@ -332,13 +351,50 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
             .await?,
         0
     );
-    assert_eq!(
-        page.get_by_role("button", Some(NameMatch::regex("#oldtopic")))
-            .count()
+    assert_eq!(page.get_by_text("No matches").count().await?, 0);
+    filter.click().await?;
+    page.get_by_role("menuitem", Some(NameMatch::exact("Documents")))
+        .wait_for()
+        .await?;
+    assert_eq!(old_tag.count().await?, 0);
+    page.keyboard().press("Escape").await?;
+
+    // Retry asks the same again.
+    page.get_by_role("button", Some(NameMatch::exact("Retry")))
+        .click()
+        .await?;
+    page.get_by_text(NameMatch::exact("Found After Retry"))
+        .wait_for()
+        .await?;
+    let failed = (Some("failme".to_string()), file);
+    assert_eq!(doc_queries.lock().await[1..], [failed.clone(), failed]);
+
+    // Clearing the filter reloads the list. The text box survives it with its focus, also when the
+    // words came from the address.
+    for address in [None, Some("/?q=failme")] {
+        if let Some(address) = address {
+            page.goto(&env.url(address)).await?;
+            page.get_by_text(NameMatch::exact("Found After Retry"))
+                .wait_for()
+                .await?;
+        }
+        inline.focus().await?;
+        page.eval_json("(window.filterBox = document.activeElement).tagName")
+            .await?;
+        inline.fill("").await?;
+        page.clock().run_for(200).await?;
+        page.get_by_text(NameMatch::exact("Initial Cached Row"))
+            .wait_for()
+            .await?;
+        assert_eq!(
+            page.eval_json(
+                "window.filterBox.isConnected && document.activeElement === window.filterBox"
+            )
             .await?,
-        0
-    );
-    assert_eq!(page.get_by_text("No matching documents").count().await?, 0);
+            true,
+            "{address:?}"
+        );
+    }
 
     page.close().await
 }
@@ -389,14 +445,10 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
     .await?;
 
     page.goto(&env.url("/")).await?;
-    page.get_by_text("No documents saved yet")
-        .wait_for()
-        .await?;
+    page.get_by_text("Nothing saved yet").wait_for().await?;
     page.get_by_role(
         "button",
-        Some(NameMatch::contains(
-            "Filter documents by keyword, status, origin, prefix, or tag",
-        )),
+        Some(NameMatch::contains("Filter documents and files")),
     )
     .click()
     .await?;
@@ -454,134 +506,229 @@ async fn documents_list_shows_expiry_banner_and_multi_tag_filters() -> Result<()
     setup_owned_and_readonly_documents(&page, owned_id, read_only_id).await?;
 
     page.goto(&env.url("/")).await?;
-    page.get_by_text("1 expiring in 30d").wait_for().await?;
-    page.get_by_text("2 documents").wait_for().await?;
+    let notice = page.get_by_text("1 expiring in 30d");
+    notice.wait_for().await?;
+    page.get_by_text("2 records").wait_for().await?;
     // Checkboxes are hidden until Select mode is enabled.
-    assert_eq!(
-        page.locator(r#".doc-table input[type="checkbox"]"#)
-            .count()
-            .await?,
-        0
-    );
+    assert_eq!(page.get_by_role("checkbox", None).count().await?, 0);
 
-    // Multi-tag filtering adds both tags to URL (?tags=home,insurance).
+    // Multi-tag filtering adds both tags to URL with a line break between them.
     page.get_by_role("button", Some(NameMatch::contains("#home")))
         .first()
         .click()
         .await?;
+    // The notice counts a whole space, so it is only there without another filter.
+    notice.wait_for_detached().await?;
     page.get_by_role("button", Some(NameMatch::contains("#insurance")))
         .first()
         .click()
         .await?;
     let current_url = page.url().await?;
     assert!(
-        current_url.contains("tags=home%2Cinsurance"),
-        "expected tags=home%2Cinsurance in URL, got {current_url}"
+        current_url.contains("tags=home%0Ainsurance"),
+        "expected tags=home%0Ainsurance in URL, got {current_url}"
     );
 
-    page.goto(&env.url("/?space=alice&prefix=Home&tag=home&sort=title&archived=1"))
+    page.goto(&env.url("/?kind=document&space=alice&sort=title&archived=include"))
         .await?;
+    page.get_by_text("2 documents").wait_for().await?;
+    assert_eq!(notice.count().await?, 0);
     page.locator(".active-filter-pill")
-        .filter_has_text("Archived")
+        .filter_has_text("With archived")
         .click()
         .await?;
-    page.get_by_text("1 expiring in 30d").click().await?;
+    notice.click().await?;
     let _ = page
-        .wait_for_url(|url| url.query() == Some("space=alice&prefix=Home&tag=home&expiring=1"))
+        .wait_for_url(|url| url.query() == Some("kind=document&space=alice&expiring=1"))
         .await?;
+    notice.wait_for_detached().await?;
 
     page.close().await
 }
 
 #[tokio::test]
-async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_reason() -> Result<()>
-{
+async fn bulk_archive_offers_only_owned_records_and_sends_exactly_the_selection() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let owned_id = RecordUuid::parse("01950000-0000-7000-8000-000000000911")?;
-    let read_only_id = RecordUuid::parse("01950000-0000-7000-8000-000000000912")?;
-    let bulk_payloads: Arc<Mutex<Vec<ChangeRecordsRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let policy_id = RecordUuid::parse("01950000-0000-7000-8000-000000000911")?;
+    let note_id = RecordUuid::parse("01950000-0000-7000-8000-000000000912")?;
+    let lease_id = RecordUuid::parse("01950000-0000-7000-8000-000000000913")?;
+    let old_id = RecordUuid::parse("01950000-0000-7000-8000-000000000914")?;
 
-    // Register the general documents route before the one to archive (LIFO).
-    setup_owned_and_readonly_documents(&page, owned_id, read_only_id).await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    let mut overview = empty_overview()?;
+    overview.total_documents = 2;
+    overview.total_files = 1;
+    overview.archived_file_count = 1;
+    page.route_json("**/api/content/overview*", overview)
+        .await?;
 
-    let bulk_payloads_route = Arc::clone(&bulk_payloads);
-    page.route("**/api/content/records/archive", move |req| {
-        let bulk_payloads_route = Arc::clone(&bulk_payloads_route);
+    page.route_json("**/api/trash", trash_response(Vec::new()))
+        .await?;
+
+    // The second request takes both records away, and waits for the test.
+    let sent: Arc<Mutex<Vec<ChangeRecordsRequest>>> = Arc::default();
+    let go_on = Arc::new(Notify::new());
+    let gone = Arc::new(AtomicBool::new(false));
+    let is_gone = Arc::clone(&gone);
+    page.route("**/api/content/{records,records?*}", move |req| {
+        let gone = is_gone.load(Ordering::Acquire);
         async move {
-            if req.method != "POST" {
-                return RouteAction::method_not_allowed(&req.method);
-            }
+            let file = |id, name| {
+                let file = content_file_view(id, name, "application/pdf");
+                file_list_entry(file, "alice", Vec::new())
+            };
+            RouteAction::from_result((|| {
+                let mut old = file(old_id, "old-lease.pdf")?;
+                old.archived_at = Some(DEFAULT_TIMESTAMP);
+                let mut note = document_summary(note_id, "family", "Shared Read-Only Note")?;
+                note.my_access = AclRole::Read;
+                let mut records = vec![
+                    document_summary(policy_id, "alice", "Owned Policy")?,
+                    note,
+                    file(lease_id, "lease.pdf")?,
+                    old,
+                ];
+                if req.query_param("kind").as_deref() == Some("file") {
+                    records.drain(..2);
+                }
+                records.retain(|record| !gone || [note_id, old_id].contains(&record.id));
+                Ok(RouteAction::json(RecordsResponse {
+                    records,
+                    ..RecordsResponse::default()
+                }))
+            })())
+        }
+    })
+    .await?;
+    let (sends, wait) = (Arc::clone(&sent), Arc::clone(&go_on));
+    page.route("**/api/content/records/archive", move |req| {
+        let (sends, wait, gone) = (Arc::clone(&sends), Arc::clone(&wait), Arc::clone(&gone));
+        async move {
             if !req.has_csrf("fixture") {
                 return RouteAction::json_status(403, api_error("Missing CSRF token"));
             }
-            let payload = match req.post_data_as::<ChangeRecordsRequest>() {
-                Ok(payload) => payload,
-                Err(err) => {
-                    return RouteAction::json_status(
-                        400,
-                        api_error(format!("Invalid bulk archive payload: {err}")),
-                    );
-                }
+            let change = match req.post_data_as::<ChangeRecordsRequest>() {
+                Ok(change) => change,
+                Err(err) => return RouteAction::json_status(400, api_error(err.to_string())),
             };
-            bulk_payloads_route.lock().await.push(payload);
-            RouteAction::json(changed(owned_id, 2))
+            let records = change.ids.iter().map(|&id| RecordChangeView {
+                id,
+                revision: 2,
+                changed: true,
+            });
+            let answer = ChangedRecordsResponse {
+                records: records.collect(),
+            };
+            sends.lock().await.push(change);
+            if answer.records.len() == 2 {
+                wait.notified().await;
+                gone.store(true, Ordering::Release);
+            }
+            RouteAction::json(answer)
         }
     })
     .await?;
 
-    page.goto(&env.url("/")).await?;
-    page.get_by_text("2 documents").wait_for().await?;
-
-    // Enter Select mode: only the owner row gets a checkbox; bulk archive requires confirmation and sends reason.
-    page.get_by_role("button", Some(NameMatch::exact("Select")))
-        .click()
-        .await?;
-    page.get_by_role("checkbox", Some(NameMatch::contains("Select Owned Policy")))
-        .wait_for()
-        .await?;
-    assert_eq!(
+    let button = |name: &str| page.get_by_role("button", Some(NameMatch::exact(name)));
+    let choose = async |name: &str| {
+        let filter = NameMatch::contains("Filter documents and files");
+        page.get_by_role("button", Some(filter)).click().await?;
+        page.get_by_role("menuitem", Some(NameMatch::exact(name)))
+            .click()
+            .await
+    };
+    let checkbox = |name: &str| {
         page.get_by_role(
             "checkbox",
-            Some(NameMatch::contains("Select Shared Read-Only Note")),
+            Some(NameMatch::contains(format!("Select {name}"))),
         )
-        .count()
-        .await?,
-        0
-    );
-    page.get_by_role("checkbox", Some(NameMatch::contains("Select Owned Policy")))
-        .check()
-        .await?;
-    page.get_by_role("button", Some(NameMatch::exact("Archive (1)")))
-        .click()
-        .await?;
-    page.get_by_text("Attached files stay active.")
+    };
+    let reason = page.get_by_label("Bulk archive reason (optional)");
+
+    // The plain list fills Recent in the quick search.
+    page.goto(&env.url("/")).await?;
+    page.get_by_text("4 records").wait_for().await?;
+    choose("With archived").await?;
+    page.get_by_text("4 records").wait_for().await?;
+    assert_eq!(page.get_by_role("checkbox", None).count().await?, 0);
+    button("Select").click().await?;
+    checkbox("Owned Policy").wait_for().await?;
+    checkbox("lease.pdf").wait_for().await?;
+    // One for all and two for rows. None for what somebody else owns or what is archived already.
+    assert_eq!(page.get_by_role("checkbox", None).count().await?, 3);
+    checkbox("Owned Policy").check().await?;
+    button("Archive (1)").click().await?;
+    page.get_by_text("Attached files stay active unless selected.")
         .wait_for()
         .await?;
-    page.get_by_text("This is not encrypted, also for sensitive documents.")
+    page.get_by_text("This is not encrypted, also for sensitive records.")
         .wait_for()
         .await?;
     page.screenshots("bulk-archive").await?;
-    let recorded_before = bulk_payloads.lock().await.len();
-    assert_eq!(recorded_before, 0);
-    page.get_by_label("Bulk archive reason (optional)")
-        .fill("Expired policy")
-        .await?;
-    page.get_by_role("button", Some(NameMatch::exact("Archive (1)")))
-        .click()
-        .await?;
-    page.get_by_text(NameMatch::regex("Archived 1 document"))
+    reason.fill("Only about the policy").await?;
+
+    // Another list starts without the selection and its reason.
+    choose("Files").await?;
+    checkbox("Owned Policy").wait_for_detached().await?;
+    checkbox("lease.pdf").check().await?;
+    button("Archive (1)").click().await?;
+    assert_eq!(reason.input_value().await?, "");
+    button("Archive (1)").click().await?;
+    page.get_by_text(NameMatch::contains("Archived 1 record."))
         .wait_for()
         .await?;
-    let recorded_after = bulk_payloads.lock().await.clone();
+
+    page.locator(".active-filter-pill")
+        .filter_has_text("Files")
+        .click()
+        .await?;
+    page.get_by_text("4 records").wait_for().await?;
+    button("Select").click().await?;
+    button("Select all (2)").click().await?;
+    button("Archive (2)").click().await?;
+    reason.fill("Expired policy").await?;
+    button("Archive (2)").click().await?;
+    button("Archiving...").wait_for().await?;
+    // The selection stays as it was sent.
+    page.get_by_role("link", Some(NameMatch::exact("Owned Policy")))
+        .click()
+        .await?;
+    page.get_by_text("Archive 2 records?").wait_for().await?;
+    // Somebody who went away and came back sees the records until the answer is there.
+    let archived = page.get_by_role("link", Some(NameMatch::exact("Owned Policy")));
+    button("Trash").click().await?;
+    page.get_by_text("The trash is empty").wait_for().await?;
+    page.locator(".rail-nav-item")
+        .filter_has_text("All records")
+        .click()
+        .await?;
+    archived.wait_for().await?;
+    let counts = page.watch_response(|url, _| url.path() == "/api/content/overview");
+    go_on.notify_one();
+    archived.wait_for_detached().await?;
+    drop(counts.await?);
+    let change = |ids: &[RecordUuid], reason| ChangeRecordsRequest {
+        ids: ids.to_vec(),
+        expected_revisions: BTreeMap::new(),
+        reason,
+    };
     assert_eq!(
-        recorded_after,
-        vec![ChangeRecordsRequest {
-            ids: vec![owned_id],
-            expected_revisions: BTreeMap::new(),
-            reason: Some(myctx_types::AuditReason::try_new("Expired policy")?),
-        }]
+        *sent.lock().await,
+        [
+            change(&[lease_id], None),
+            change(
+                &[policy_id, lease_id],
+                Some(AuditReason::try_new("Expired policy")?)
+            ),
+        ]
     );
+
+    // Recent does not offer what is archived now.
+    page.keyboard().press("Control+k").await?;
+    let recent = |name: &str| page.get_by_role("option", Some(NameMatch::contains(name)));
+    recent("Shared Read-Only Note").wait_for().await?;
+    assert_eq!(recent("Owned Policy").count().await?, 0);
 
     page.close().await
 }
@@ -592,7 +739,14 @@ async fn documents_capability_empty_state_reflects_plugins_enabled() -> Result<(
     let page = env.new_page().await?;
 
     // Empty documents with plugins_enabled=false shows AI-only subtitle and primary MCP setup button.
-    page.route_json("**/api/me", signed_in_me()?).await?;
+    let uploads = UploadCapabilitiesView {
+        multipart_enabled: false,
+        single_shot_enabled: true,
+        upload_cutoff_bytes: 4,
+        max_blob_bytes: 1024,
+    };
+    let me = signed_in_me_builder().with_uploads(uploads).build()?;
+    page.route_json("**/api/me", me).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/content/records?*", empty_records_response())
@@ -615,6 +769,17 @@ async fn documents_capability_empty_state_reflects_plugins_enabled() -> Result<(
         mcp_class.split_whitespace().any(|c| c == "btn-primary"),
         "expected btn-primary class on MCP setup button, got: {mcp_class}"
     );
+
+    // There is nothing to filter or sort yet, also on a phone.
+    page.set_viewport_size(390, 844).await?;
+    page.locator(".collection-filterbar").wait_for().await?;
+    page.get_by_role("button", Some(NameMatch::exact("Upload")))
+        .wait_for()
+        .await?;
+    for name in ["Filter documents and files", "Sort the list"] {
+        let menu = page.get_by_role("button", Some(NameMatch::contains(name)));
+        assert_eq!(menu.count().await?, 0, "{name}");
+    }
 
     page.close().await
 }
@@ -643,16 +808,14 @@ async fn a_search_says_that_it_leaves_out_sensitive_texts() -> Result<()> {
     page.screenshots("search-sensitive-note").await?;
     page.close().await?;
 
-    let page = open(true, "/?tab=files&q=heron").await?;
-    page.get_by_text("No matching files").wait_for().await?;
+    let page = open(true, "/?kind=file&q=heron").await?;
+    page.get_by_text("No matches").wait_for().await?;
     page.get_by_text(note).wait_for().await?;
     page.close().await?;
 
     // Not without a search, and not for someone who can find no sensitive record.
     let page = open(true, "/").await?;
-    page.get_by_text("No documents saved yet")
-        .wait_for()
-        .await?;
+    page.get_by_text("Nothing saved yet").wait_for().await?;
     assert_eq!(page.get_by_text(note).count().await?, 0);
     page.close().await?;
     let page = open(false, "/?q=heron").await?;

@@ -2,88 +2,105 @@ use std::collections::BTreeSet;
 
 use leptos::prelude::*;
 use myctx_console_api::search::{ContentOverviewResponse, TagSummary};
-use myctx_types::{DocumentSortOrder, OriginFilter, PluginPrefix, RecordPrefix, SpaceName, Tag};
+use myctx_types::{
+    ArchivedFilter, DocumentSortOrder, FileKind, OriginFilter, RecordKind, SpaceName, Tag,
+};
 
 use super::bulk::BulkSelectState;
+use super::upload_picker::{UploadPickerState, UploadToggleButton};
 use crate::components::{
-    KnownPrefixes, RouteLink, SidebarExpandButton, TopbarSearchButton, parse_prefix,
-    prefix_menu_options, space_menu_options,
+    KnownPrefixes, SidebarExpandButton, TopbarSearchButton, parse_prefix, prefix_menu_options,
+    space_menu_options,
 };
-use crate::routes::ConsoleRoute;
+use crate::routes::ListFilter;
 use crate::ui::{
     ActiveFilterChip, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, Icon, IconName,
     IconSize, InlineFilterInput,
 };
 
-/// What the list of documents shows, as in the address.
-#[derive(Default)]
-pub(super) struct ListRoute {
-    pub space: Option<SpaceName>,
-    pub prefix: Option<RecordPrefix>,
-    pub query: Option<String>,
-    pub tags: Vec<String>,
-    pub origin: Option<OriginFilter>,
-    pub plugin_prefix: Option<PluginPrefix>,
-    pub sort: Option<DocumentSortOrder>,
-    pub expiring: bool,
-    pub archived: bool,
+const FILTER_MENU: &str = "Filter documents and files";
+
+fn kind_label(kind: Option<RecordKind>) -> &'static str {
+    match kind {
+        None => "Documents and files",
+        Some(RecordKind::Document) => "Documents",
+        Some(RecordKind::File) => "Files",
+    }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct ListRouteSignals {
-    pub space: Signal<Option<SpaceName>>,
-    pub prefix: Signal<Option<RecordPrefix>>,
-    pub query: Signal<Option<String>>,
-    pub tags: Signal<Vec<String>>,
-    pub origin: Signal<Option<OriginFilter>>,
-    pub plugin_prefix: Signal<Option<PluginPrefix>>,
-    pub sort: Signal<Option<DocumentSortOrder>>,
-    pub expiring: Signal<bool>,
-    pub archived: Signal<bool>,
-    pub searching: Memo<bool>,
-    pub effective_sort: Memo<DocumentSortOrder>,
+fn file_type_label(file_type: FileKind) -> &'static str {
+    match file_type {
+        FileKind::Pdf => "PDFs",
+        FileKind::Image => "Images",
+        FileKind::Text => "Text files",
+        FileKind::Other => "Other files",
+    }
 }
 
-impl ListRouteSignals {
-    /// What the list shows now.
-    pub(super) fn current(&self) -> ListRoute {
-        ListRoute {
-            space: self.space.get_untracked(),
-            prefix: self.prefix.get_untracked(),
-            query: self.query.get_untracked(),
-            tags: self.tags.get_untracked(),
-            origin: self.origin.get_untracked(),
-            plugin_prefix: self.plugin_prefix.get_untracked(),
-            sort: self.sort.get_untracked(),
-            expiring: self.expiring.get_untracked(),
-            archived: self.archived.get_untracked(),
-        }
+fn origin_label(origin: OriginFilter) -> &'static str {
+    match origin {
+        OriginFilter::Email => "From plugins",
+        OriginFilter::Note => "Notes & docs",
     }
+}
 
-    /// Keeps the prefix as long as the space stays the same.
-    pub(super) fn build_route(&self, next: ListRoute) -> ConsoleRoute {
-        ConsoleRoute::Documents {
-            prefix: next
-                .prefix
-                .filter(|_| next.space == self.space.get_untracked()),
-            space: next.space,
-            query: next.query,
-            tags: next.tags,
-            origin: next.origin,
-            plugin_prefix: next.plugin_prefix,
-            sort: next.sort,
-            expiring: next.expiring,
-            archived: next.archived,
-        }
+fn archived_label(archived: ArchivedFilter) -> &'static str {
+    match archived {
+        ArchivedFilter::Exclude => "Active",
+        ArchivedFilter::Include => "With archived",
+        ArchivedFilter::Only => "Archived",
     }
+}
 
-    /// The same list with another prefix.
-    fn with_prefix(&self, prefix: Option<RecordPrefix>) -> ConsoleRoute {
-        self.build_route(ListRoute {
-            prefix,
-            ..self.current()
-        })
+/// The filters in use besides the space, each with its label and the list without it.
+pub(super) fn filter_chips(now: &ListFilter) -> Vec<(String, ListFilter)> {
+    let chip = |label: String, change: &dyn Fn(&mut ListFilter)| {
+        let mut rest = now.clone();
+        change(&mut rest);
+        (label, rest)
+    };
+    let mut chips = Vec::new();
+    if let Some(prefix) = &now.prefix {
+        chips.push(chip(format!("Prefix: {prefix}"), &|f| f.prefix = None));
     }
+    if now.kind.is_some() {
+        let label = kind_label(now.kind).to_string();
+        chips.push((label, now.clone().with_kind(None)));
+    }
+    if let Some(file_type) = now.file_type {
+        let label = file_type_label(file_type).to_string();
+        chips.push(chip(label, &|f| f.file_type = None));
+    }
+    if now.unattached {
+        chips.push(chip("On no document".into(), &|f| f.unattached = false));
+    }
+    if now.sensitive {
+        chips.push(chip("Sensitive".into(), &|f| f.sensitive = false));
+    }
+    if let Some(origin) = now.origin {
+        chips.push(chip(origin_label(origin).into(), &|f| f.origin = None));
+    }
+    if now.expiring {
+        chips.push(chip("Expiring soon".into(), &|f| {
+            f.expiring = false;
+            f.sort = None;
+        }));
+    }
+    if now.archived != ArchivedFilter::Exclude {
+        let label = archived_label(now.archived).to_string();
+        chips.push(chip(label, &|f| f.archived = ArchivedFilter::Exclude));
+    }
+    if let Some(plugin) = &now.plugin_prefix {
+        chips.push(chip(format!("Plugin: {plugin}"), &|f| {
+            f.plugin_prefix = None;
+        }));
+    }
+    chips.extend(
+        now.tags
+            .iter()
+            .map(|tag| chip(format!("#{tag}"), &|f| f.tags.retain(|other| other != tag))),
+    );
+    chips
 }
 
 #[derive(Clone, Copy)]
@@ -94,122 +111,132 @@ pub(super) struct ListToolbarMenus {
     pub filter_menu_options: Signal<Vec<DropdownOption>>,
     pub sort_label: Signal<String>,
     pub sort_menu_options: Signal<Vec<DropdownOption>>,
-    pub has_removable_chips: Signal<bool>,
     pub filter_placeholder: Signal<String>,
     pub handle_scope_select: Callback<String>,
     pub handle_filter_select: Callback<String>,
 }
 
 pub(super) struct ToolbarMenuInputs {
-    pub route: ListRouteSignals,
+    pub filter: Signal<ListFilter>,
+    pub searching: Memo<bool>,
+    pub effective_sort: Memo<DocumentSortOrder>,
     pub overview: Signal<Option<ContentOverviewResponse>>,
     pub related_tags: ReadSignal<Vec<TagSummary>>,
     pub plugins_enabled: bool,
     pub filter_input_ref: NodeRef<leptos::html::Input>,
     pub set_keyword_filter_open: WriteSignal<bool>,
-    pub on_emit_route: Callback<(ConsoleRoute, bool)>,
+    pub on_filter: Callback<(ListFilter, bool)>,
     pub on_toggle_tag: Callback<String>,
     pub on_reset_inline_for_expiring: Callback<()>,
 }
 
 pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus {
     let ToolbarMenuInputs {
-        route,
+        filter,
+        searching,
+        effective_sort,
         overview,
         related_tags,
         plugins_enabled,
         filter_input_ref,
         set_keyword_filter_open,
-        on_emit_route,
+        on_filter,
         on_toggle_tag,
         on_reset_inline_for_expiring,
     } = inputs;
     let known_prefixes = use_context::<KnownPrefixes>();
     let scope_label = Signal::derive(move || {
-        route
-            .space
+        filter
             .get()
+            .space
             .map_or_else(|| "All spaces".to_string(), SpaceName::into_inner)
     });
 
     let scope_menu_options = Signal::derive(move || {
-        let cur_space = route
-            .space
-            .get()
-            .map(SpaceName::into_inner)
-            .unwrap_or_default();
-        space_menu_options(overview.get(), &cur_space)
+        let space = filter.get().space;
+        space_menu_options(overview.get(), space.as_ref().map_or("", SpaceName::as_str))
     });
 
-    let active_filter_count = Signal::derive(move || {
-        let mut n = 0usize;
-        if route.origin.get().is_some() {
-            n += 1;
-        }
-        if route.expiring.get() {
-            n += 1;
-        }
-        if route.archived.get() {
-            n += 1;
-        }
-        if route.plugin_prefix.get().is_some() {
-            n += 1;
-        }
-        if route.prefix.get().is_some() {
-            n += 1;
-        }
-        n + route.tags.get().len()
-    });
-    let filter_active = Signal::derive(move || active_filter_count.get() > 0);
+    let filter_active = Signal::derive(move || filter.with(|now| !filter_chips(now).is_empty()));
 
     let filter_menu_options = Signal::derive(move || {
-        let cur_exp = route.expiring.get();
-        let cur_arch = route.archived.get();
-        let cur_origin = route.origin.get();
-        let selected_tags: BTreeSet<String> = route.tags.get().into_iter().collect();
-        let space_lower = route
+        let now = filter.get();
+        let selected_tags: BTreeSet<String> = now.tags.iter().cloned().collect();
+        let space_lower = now
             .space
-            .get()
+            .as_ref()
             .map(|s| s.as_str().to_ascii_lowercase())
             .unwrap_or_default();
         let mut opts = vec![
             DropdownOption::new("action:keyword", "Filter by keyword...")
                 .icon(IconName::Filter)
                 .detail("/"),
-            DropdownOption::new("status:active", "Active")
+        ];
+        opts.extend(
+            [None, Some(RecordKind::Document), Some(RecordKind::File)].map(|kind| {
+                let value = kind.map_or("", RecordKind::as_str);
+                DropdownOption::new(format!("kind:{value}"), kind_label(kind))
+                    .group("Show")
+                    .checked(now.kind == kind)
+            }),
+        );
+        opts.push(
+            DropdownOption::new("only:sensitive", "Sensitive")
+                .group("Show")
+                .checked(now.sensitive),
+        );
+        if now.kind != Some(RecordKind::Document) {
+            opts.push(
+                DropdownOption::new("only:unattached", "Files on no document")
+                    .group("Show")
+                    .checked(now.unattached),
+            );
+            opts.extend(FileKind::VARIANTS.iter().map(|&file_type| {
+                let value = format!("type:{}", file_type.as_str());
+                DropdownOption::new(value, file_type_label(file_type))
+                    .group("Type of file")
+                    .checked(now.file_type == Some(file_type))
+            }));
+        }
+        opts.push(
+            DropdownOption::new("archived:exclude", "Active")
                 .group("Status")
-                .checked(!cur_exp && !cur_arch),
+                .checked(!now.expiring && now.archived == ArchivedFilter::Exclude),
+        );
+        opts.push(
             DropdownOption::new("status:expiring", "Expiring soon")
                 .group("Status")
-                .checked(cur_exp),
-            DropdownOption::new("status:archived", "Archived")
-                .group("Status")
-                .checked(cur_arch),
-        ];
-        let show_origin_group = plugins_enabled
-            || cur_origin.is_some()
-            || overview.get().is_some_and(|o| o.email_count > 0);
+                .checked(now.expiring),
+        );
+        opts.extend(
+            [ArchivedFilter::Only, ArchivedFilter::Include].map(|archived| {
+                let value = format!("archived:{}", archived.as_str());
+                DropdownOption::new(value, archived_label(archived))
+                    .group("Status")
+                    .checked(now.archived == archived)
+            }),
+        );
+        let show_origin_group = now.kind != Some(RecordKind::File)
+            && (plugins_enabled
+                || now.origin.is_some()
+                || overview.get().is_some_and(|o| o.email_count > 0));
         if show_origin_group {
             opts.push(
                 DropdownOption::new("origin:", "All origins")
                     .group("Origin")
-                    .checked(cur_origin.is_none()),
+                    .checked(now.origin.is_none()),
             );
-            opts.push(
-                DropdownOption::new("origin:note", "Notes & docs")
+            opts.extend([OriginFilter::Note, OriginFilter::Email].map(|origin| {
+                let value = format!("origin:{}", origin.as_str());
+                DropdownOption::new(value, origin_label(origin))
                     .group("Origin")
-                    .checked(cur_origin == Some(OriginFilter::Note)),
-            );
-            opts.push(
-                DropdownOption::new("origin:email", "From plugins")
-                    .group("Origin")
-                    .checked(cur_origin == Some(OriginFilter::Email)),
-            );
+                    .checked(now.origin == Some(origin))
+            }));
         }
         opts.extend(prefix_menu_options(
             known_prefixes,
-            route.space.get().as_ref(),
-            route.prefix.get().as_ref(),
+            now.space.as_ref(),
+            now.prefix.as_ref(),
         ));
         if selected_tags.len() < Tag::MAX_PER_DOCUMENT {
             let facet_plugin = {
@@ -234,7 +261,7 @@ pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus
         opts
     });
 
-    let sort_label = Signal::derive(move || match route.effective_sort.get() {
+    let sort_label = Signal::derive(move || match effective_sort.get() {
         DocumentSortOrder::Relevance => "Relevance".to_string(),
         DocumentSortOrder::Created => "Created".to_string(),
         DocumentSortOrder::Title => "Title A-Z".to_string(),
@@ -244,9 +271,9 @@ pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus
     });
 
     let sort_menu_options = Signal::derive(move || {
-        let cur = route.effective_sort.get();
+        let cur = effective_sort.get();
         let mut opts = Vec::new();
-        if route.searching.get() {
+        if searching.get() {
             opts.push(
                 DropdownOption::new(DocumentSortOrder::Relevance.as_str(), "Relevance")
                     .checked(cur == DocumentSortOrder::Relevance),
@@ -279,20 +306,8 @@ pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus
         let next_space = (!val.is_empty())
             .then(|| SpaceName::try_new(val).ok())
             .flatten();
-        let next = if next_space == route.space.get_untracked() {
-            ListRoute {
-                space: next_space,
-                query: route.query.get_untracked(),
-                sort: route.sort.get_untracked(),
-                ..ListRoute::default()
-            }
-        } else {
-            ListRoute {
-                space: next_space,
-                ..ListRoute::default()
-            }
-        };
-        let _ = on_emit_route.try_run((route.build_route(next), false));
+        let next = filter.get_untracked().with_space(next_space);
+        let _ = on_filter.try_run((next, false));
     });
 
     let handle_filter_select = Callback::new(move |val: String| {
@@ -305,69 +320,76 @@ pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus
                     el.select();
                 }
             });
-        } else if val == "status:active" {
-            let _ = on_emit_route.try_run((
-                route.build_route(ListRoute {
-                    expiring: false,
-                    archived: false,
-                    ..route.current()
-                }),
-                true,
-            ));
-        } else if val == "status:expiring" {
-            let next_exp = !route.expiring.get_untracked();
-            if next_exp {
-                let _ = on_reset_inline_for_expiring.try_run(());
-            }
-            let _ = on_emit_route.try_run((
-                route.build_route(ListRoute {
-                    query: route.query.get_untracked().filter(|_| !next_exp),
-                    sort: None,
-                    expiring: next_exp,
-                    archived: false,
-                    ..route.current()
-                }),
-                true,
-            ));
-        } else if val == "status:archived" {
-            let next_arch = !route.archived.get_untracked();
-            let _ = on_emit_route.try_run((
-                route.build_route(ListRoute {
-                    expiring: false,
-                    archived: next_arch,
-                    ..route.current()
-                }),
-                true,
-            ));
-        } else if let Some(orig) = val.strip_prefix("origin:") {
-            let next_origin = OriginFilter::parse_case_insensitive(orig);
-            let _ = on_emit_route.try_run((
-                route.build_route(ListRoute {
-                    origin: next_origin,
-                    ..route.current()
-                }),
-                true,
-            ));
-        } else if let Some(prefix) = val.strip_prefix("prefix:") {
-            let next = parse_prefix(prefix);
-            let _ = on_emit_route.try_run((route.with_prefix(next), false));
-        } else if let Some(tag_name) = val.strip_prefix("tag:") {
-            let _ = on_toggle_tag.try_run(tag_name.to_string());
+            return;
         }
+        if let Some(tag) = val.strip_prefix("tag:") {
+            let _ = on_toggle_tag.try_run(tag.to_string());
+            return;
+        }
+        let now = filter.get_untracked();
+        let mut replace = true;
+        let next = match val.split_once(':') {
+            Some(("kind", kind)) => now.with_kind(kind.parse().ok()),
+            Some(("type", file_type)) => {
+                let chosen = FileKind::parse_case_insensitive(file_type);
+                let file_type = chosen.filter(|_| chosen != now.file_type);
+                ListFilter {
+                    file_type,
+                    ..now.with_kind(Some(RecordKind::File))
+                }
+            }
+            Some(("only", "unattached")) => ListFilter {
+                unattached: !now.unattached,
+                ..now.with_kind(Some(RecordKind::File))
+            },
+            Some(("only", "sensitive")) => ListFilter {
+                sensitive: !now.sensitive,
+                ..now
+            },
+            Some(("status", "expiring")) => {
+                let expiring = !now.expiring;
+                if expiring {
+                    let _ = on_reset_inline_for_expiring.try_run(());
+                }
+                ListFilter {
+                    query: now.query.clone().filter(|_| !expiring),
+                    sort: None,
+                    expiring,
+                    archived: ArchivedFilter::Exclude,
+                    ..now
+                }
+            }
+            Some(("archived", archived)) => {
+                let chosen = archived.parse().unwrap_or_default();
+                ListFilter {
+                    expiring: false,
+                    archived: if chosen == now.archived {
+                        ArchivedFilter::Exclude
+                    } else {
+                        chosen
+                    },
+                    ..now
+                }
+            }
+            Some(("origin", origin)) => ListFilter {
+                origin: OriginFilter::parse_case_insensitive(origin),
+                ..now
+            },
+            Some(("prefix", prefix)) => {
+                replace = false;
+                ListFilter {
+                    prefix: parse_prefix(prefix),
+                    ..now
+                }
+            }
+            _ => return,
+        };
+        let _ = on_filter.try_run((next, replace));
     });
 
-    let has_removable_chips = Signal::derive(move || {
-        !route.tags.get().is_empty()
-            || route.prefix.get().is_some()
-            || route.origin.get().is_some()
-            || route.plugin_prefix.get().is_some()
-            || route.expiring.get()
-            || route.archived.get()
-    });
-
-    let filter_placeholder = Signal::derive(move || match route.space.get() {
+    let filter_placeholder = Signal::derive(move || match filter.get().space {
         Some(sp) => format!("Filter in {}...", sp.as_str()),
-        None => "Filter documents...".to_string(),
+        None => "Filter records...".to_string(),
     });
 
     ListToolbarMenus {
@@ -377,7 +399,6 @@ pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus
         filter_menu_options,
         sort_label,
         sort_menu_options,
-        has_removable_chips,
         filter_placeholder,
         handle_scope_select,
         handle_filter_select,
@@ -390,15 +411,16 @@ pub(super) fn ListDesktopTopbar(
     show_rail_expand: Signal<bool>,
     on_expand_rail: Callback<()>,
     on_open_palette: Callback<()>,
-    route: ListRouteSignals,
+    filter: Signal<ListFilter>,
     menus: ListToolbarMenus,
     show_space_menu: Signal<bool>,
-    show_doc_filters: Signal<bool>,
+    show_filters: Signal<bool>,
     show_keyword_input: Signal<bool>,
     filter_input: ReadSignal<String>,
     filter_input_ref: NodeRef<leptos::html::Input>,
     set_keyword_filter_open: WriteSignal<bool>,
-    on_emit_route: Callback<(ConsoleRoute, bool)>,
+    upload: UploadPickerState,
+    on_filter: Callback<(ListFilter, bool)>,
     on_inline_input: Callback<String>,
     on_clear_inline: Callback<()>,
 ) -> impl IntoView {
@@ -413,12 +435,12 @@ pub(super) fn ListDesktopTopbar(
                             <Show
                                 when=move || show_space_menu.get()
                                 fallback=|| view! {
-                                    <span class="topbar-title-crumb">"Documents"</span>
+                                    <span class="topbar-title-crumb">"All records"</span>
                                 }
                             >
                                 <div
                                     class="topbar-scope-menu"
-                                    class:topbar-scope-menu-muted=move || !route.tags.get().is_empty()
+                                    class:topbar-scope-menu-muted=move || filter.with(|now| !now.tags.is_empty())
                                 >
                                     <DropdownMenu
                                         label=menus.scope_label
@@ -431,19 +453,13 @@ pub(super) fn ListDesktopTopbar(
                                 </div>
                             </Show>
                             {move || {
-                                let current_tags = route.tags.get();
+                                let current_tags = filter.get().tags;
                                 let total = current_tags.len();
                                 current_tags
                                     .into_iter()
                                     .enumerate()
                                     .map(|(idx, tag)| {
                                         let is_last = idx + 1 == total;
-                                        let prefix_tags: Vec<String> = route
-                                            .tags
-                                            .get_untracked()
-                                            .into_iter()
-                                            .take(idx + 1)
-                                            .collect();
                                         view! {
                                             <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
                                             <button
@@ -454,13 +470,9 @@ pub(super) fn ListDesktopTopbar(
                                                     "topbar-crumb-btn"
                                                 }
                                                 on:click=move |_| {
-                                                    let _ = on_emit_route.try_run((
-                                                        route.build_route(ListRoute {
-                                                            tags: prefix_tags.clone(),
-                                                            ..route.current()
-                                                        }),
-                                                        false,
-                                                    ));
+                                                    let mut next = filter.get_untracked();
+                                                    next.tags.truncate(idx + 1);
+                                                    let _ = on_filter.try_run((next, false));
                                                 }
                                             >
                                                 {format!("#{tag}")}
@@ -512,11 +524,11 @@ pub(super) fn ListDesktopTopbar(
                             />
                         </Show>
 
-                        <Show when=move || show_doc_filters.get()>
+                        <Show when=move || show_filters.get()>
                             <DropdownMenu
                                 label="Filter"
                                 icon=IconName::Filter
-                                aria_label="Filter documents by keyword, status, origin, prefix, or tag"
+                                aria_label=FILTER_MENU
                                 sheet_title="Filter"
                                 options=menus.filter_menu_options
                                 variant=DropdownVariant::Secondary
@@ -525,6 +537,7 @@ pub(super) fn ListDesktopTopbar(
                                 on_select=menus.handle_filter_select
                             />
                         </Show>
+                        <UploadToggleButton state=upload />
                     </div>
                 </div>
             </div>
@@ -537,7 +550,9 @@ pub(super) fn ListMobileFilterbar(
     is_desktop_rail: Signal<bool>,
     menus: ListToolbarMenus,
     bulk: BulkSelectState,
-    show_doc_filters: Signal<bool>,
+    upload: UploadPickerState,
+    show_space_menu: Signal<bool>,
+    show_filters: Signal<bool>,
     show_keyword_input: Signal<bool>,
     filter_input: ReadSignal<String>,
     filter_input_ref: NodeRef<leptos::html::Input>,
@@ -547,33 +562,46 @@ pub(super) fn ListMobileFilterbar(
     on_clear_inline: Callback<()>,
 ) -> impl IntoView {
     view! {
-        <Show when=move || !is_desktop_rail.get() && show_doc_filters.get()>
+        <Show when=move || !is_desktop_rail.get() && (show_filters.get() || upload.can_upload())>
             <div class="collection-filterbar">
                 <div class="collection-menus collection-menus-mobile">
-                    <DropdownMenu
-                        label="Filter"
-                        icon=IconName::Filter
-                        aria_label="Filter documents by keyword, status, origin, prefix, or tag"
-                        sheet_title="Filter"
-                        options=menus.filter_menu_options
-                        variant=DropdownVariant::Secondary
-                        align=DropdownAlign::Left
-                        active=menus.filter_active
-                        on_select=menus.handle_filter_select
-                    />
-                    <DropdownMenu
-                        label=menus.sort_label
-                        aria_label="Sort documents"
-                        sheet_title="Sort"
-                        options=menus.sort_menu_options
-                        variant=DropdownVariant::Secondary
-                        align=DropdownAlign::Left
-                        on_select=Callback::new(move |val: String| {
-                            if let Some(parsed) = DocumentSortOrder::parse_case_insensitive(&val) {
-                                let _ = on_set_sort.try_run(parsed);
-                            }
-                        })
-                    />
+                    <Show when=move || show_space_menu.get()>
+                        <DropdownMenu
+                            label=menus.scope_label
+                            aria_label="Switch space scope"
+                            sheet_title="Space"
+                            options=menus.scope_menu_options
+                            variant=DropdownVariant::Secondary
+                            align=DropdownAlign::Left
+                            on_select=menus.handle_scope_select
+                        />
+                    </Show>
+                    <Show when=move || show_filters.get()>
+                        <DropdownMenu
+                            label="Filter"
+                            icon=IconName::Filter
+                            aria_label=FILTER_MENU
+                            sheet_title="Filter"
+                            options=menus.filter_menu_options
+                            variant=DropdownVariant::Secondary
+                            align=DropdownAlign::Left
+                            active=menus.filter_active
+                            on_select=menus.handle_filter_select
+                        />
+                        <DropdownMenu
+                            label=menus.sort_label
+                            aria_label="Sort the list"
+                            sheet_title="Sort"
+                            options=menus.sort_menu_options
+                            variant=DropdownVariant::Secondary
+                            align=DropdownAlign::Left
+                            on_select=Callback::new(move |val: String| {
+                                if let Some(parsed) = DocumentSortOrder::parse_case_insensitive(&val) {
+                                    let _ = on_set_sort.try_run(parsed);
+                                }
+                            })
+                        />
+                    </Show>
                     <Show when=move || !bulk.archivable_ids.get().is_empty() || bulk.select_mode.get()>
                         <button
                             type="button"
@@ -586,6 +614,7 @@ pub(super) fn ListMobileFilterbar(
                             {move || if bulk.select_mode.get() { "Cancel" } else { "Select" }}
                         </button>
                     </Show>
+                    <UploadToggleButton state=upload />
                 </div>
 
                 <Show when=move || show_keyword_input.get()>
@@ -614,108 +643,22 @@ pub(super) fn ListMobileFilterbar(
 
 #[component]
 pub(super) fn ActiveFilterChips(
-    route: ListRouteSignals,
-    has_removable_chips: Signal<bool>,
-    on_emit_route: Callback<(ConsoleRoute, bool)>,
-    on_toggle_tag: Callback<String>,
+    filter: Signal<ListFilter>,
+    on_filter: Callback<(ListFilter, bool)>,
     on_clear_all: Callback<()>,
 ) -> impl IntoView {
+    let chips = Memo::new(move |_| filter.with(filter_chips));
     view! {
-        <Show when=move || has_removable_chips.get()>
+        <Show when=move || !chips.with(Vec::is_empty)>
             <div class="collection-active-chips" aria-label="Active filters">
-                {move || route.prefix.get().map(|prefix| view! {
-                    <ActiveFilterChip
-                        label=format!("Prefix: {prefix}")
-                        on_remove=Callback::new(move |()| {
-                            let _ = on_emit_route.try_run((route.with_prefix(None), false));
-                        })
-                    />
-                    <RouteLink
-                        route=ConsoleRoute::files_in(route.space.get(), Some(prefix))
-                        on_navigate=Callback::new(move |next| {
-                            let _ = on_emit_route.try_run((next, false));
-                        })
-                        class="inline-link"
-                    >
-                        "Files with this prefix"
-                    </RouteLink>
-                })}
-                {move || route.origin.get().map(|orig| {
-                    let label = match orig {
-                        OriginFilter::Email => "From plugins",
-                        OriginFilter::Note => "Notes & docs",
-                    };
+                {move || chips.get().into_iter().map(|(label, rest)| {
+                    let aria_label = format!("Remove filter {label}");
                     view! {
                         <ActiveFilterChip
                             label=label
-                            on_remove=Callback::new(move |_| {
-                                let _ = on_emit_route.try_run((
-                                    route.build_route(ListRoute {
-                                        origin: None,
-                                        ..route.current()
-                                    }),
-                                    false,
-                                ));
-                            })
-                        />
-                    }
-                })}
-                {move || route.expiring.get().then(|| view! {
-                    <ActiveFilterChip
-                        label="Expiring soon"
-                        on_remove=Callback::new(move |_| {
-                            let _ = on_emit_route.try_run((
-                                route.build_route(ListRoute {
-                                    sort: None,
-                                    expiring: false,
-                                    ..route.current()
-                                }),
-                                false,
-                            ));
-                        })
-                    />
-                })}
-                {move || route.archived.get().then(|| view! {
-                    <ActiveFilterChip
-                        label="Archived"
-                        on_remove=Callback::new(move |_| {
-                            let _ = on_emit_route.try_run((
-                                route.build_route(ListRoute {
-                                    archived: false,
-                                    ..route.current()
-                                }),
-                                false,
-                            ));
-                        })
-                    />
-                })}
-                {move || route.plugin_prefix.get().map(|src| {
-                    let label = format!("Plugin: {src}");
-                    view! {
-                        <ActiveFilterChip
-                            label=label
-                            on_remove=Callback::new(move |_| {
-                                let _ = on_emit_route.try_run((
-                                    route.build_route(ListRoute {
-                                        plugin_prefix: None,
-                                        ..route.current()
-                                    }),
-                                    false,
-                                ));
-                            })
-                        />
-                    }
-                })}
-                {move || route.tags.get().into_iter().map(|t| {
-                    let label = format!("#{t}");
-                    let aria_lbl = format!("Remove tag filter #{t}");
-                    let remove_t = t;
-                    view! {
-                        <ActiveFilterChip
-                            label=label
-                            aria_label=aria_lbl
-                            on_remove=Callback::new(move |_| {
-                                let _ = on_toggle_tag.try_run(remove_t.clone());
+                            aria_label=aria_label
+                            on_remove=Callback::new(move |()| {
+                                let _ = on_filter.try_run((rest.clone(), false));
                             })
                         />
                     }
@@ -739,8 +682,8 @@ pub(super) fn ExpiryNoticeBanner(
     show: Signal<bool>,
     expired_count: ReadSignal<usize>,
     expiring_soon_30_count: ReadSignal<usize>,
-    route: ListRouteSignals,
-    on_emit_route: Callback<(ConsoleRoute, bool)>,
+    filter: Signal<ListFilter>,
+    on_filter: Callback<(ListFilter, bool)>,
 ) -> impl IntoView {
     view! {
         <Show when=move || show.get()>
@@ -748,15 +691,12 @@ pub(super) fn ExpiryNoticeBanner(
                 type="button"
                 class="expiry-notice-strip"
                 on:click=move |_| {
-                    let _ = on_emit_route.try_run((
-                        route.build_route(ListRoute {
-                            sort: None,
-                            expiring: true,
-                            archived: false,
-                            ..route.current()
-                        }),
-                        false,
-                    ));
+                    let next = ListFilter {
+                        sort: None,
+                        expiring: true,
+                        ..filter.get_untracked()
+                    };
+                    let _ = on_filter.try_run((next, false));
                 }
             >
                 <span class="expiry-notice-main">

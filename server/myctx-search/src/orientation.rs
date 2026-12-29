@@ -12,7 +12,7 @@ use myctx_types::{CircleName, RecordLevel};
 use crate::Search;
 use crate::documents::catalog::{
     CatalogRow, ExpiringDocumentRow, PrefixSummary, RecentRecordRow, load_catalog,
-    load_expiring_soon, load_prefixes_in_tx, load_recent_records,
+    load_expiring_soon, load_prefixes, load_recent_records,
 };
 
 #[derive(Debug)]
@@ -48,7 +48,7 @@ pub async fn orientation(
     let (members_by_circle, _) =
         load_members_by_circle(tx, None, None, MemberOrder::UsernameAsc).await?;
     let (tags, tags_truncated) = load_catalog(tx, space, tag_limit).await?;
-    let prefixes = load_prefixes_in_tx(tx, space).await?;
+    let prefixes = load_prefixes(tx, space).await?;
     let recent = load_recent_records(tx, space).await?;
     let (expiring, expiring_has_more) = load_expiring_soon(tx, space).await?;
     Ok(Orientation {

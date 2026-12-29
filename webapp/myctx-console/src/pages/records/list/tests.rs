@@ -1,21 +1,17 @@
-use leptos::prelude::*;
 use myctx_console_api::Timestamp;
 use myctx_console_api::access::AclRole;
 use myctx_console_api::search::ContentDocumentSummary;
-use myctx_types::{
-    DocumentSortOrder, OriginFilter, PluginPrefix, RecordKind, RecordPrefix, RecordUuid, SpaceName,
-    Tag,
-};
+use myctx_types::{DocumentSortOrder, RecordKind, RecordPrefix, RecordUuid, SpaceName, Tag};
 use uuid::Uuid;
 
 use super::model::{
     DocTableEntry, DocTableKey, build_doc_table_entries_with, date_group_label_from_ms,
-    default_sort_for_view, expiry_group_label, is_archivable_row, resolve_effective_sort,
-    toggle_tag_list,
+    default_sort_for_view, expiry_group_label, into_request, is_archivable_row,
+    resolve_effective_sort, toggle_tag_list, validate_staged_file_size,
 };
-use super::toolbar::{ListRoute, ListRouteSignals};
+use super::toolbar::filter_chips;
 use crate::pages::records::append_new;
-use crate::routes::ConsoleRoute;
+use crate::routes::ListFilter;
 
 fn doc_id(n: u128) -> anyhow::Result<RecordUuid> {
     Ok(RecordUuid::from_non_nil(Uuid::from_u128(n))?)
@@ -62,6 +58,9 @@ fn is_archivable_row_requires_active_owner() -> anyhow::Result<()> {
         AclRole::Owner,
         Some(Timestamp::UNIX_EPOCH),
     )?));
+    let mut file = sample_summary(AclRole::Owner, None)?;
+    file.kind = RecordKind::File;
+    assert!(is_archivable_row(&file));
     Ok(())
 }
 
@@ -246,6 +245,23 @@ fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() 
         }
     ));
 
+    // The rows only know when they changed, so this order has no groups.
+    let by_creation = build_doc_table_entries_with(
+        vec![doc_b.clone(), doc_a.clone()],
+        DocumentSortOrder::Created,
+        false,
+        8,
+        |ts| if ts == today_ts { "Today" } else { "Earlier" },
+    );
+    let ids: Vec<_> = by_creation
+        .iter()
+        .map(|entry| match entry.key() {
+            DocTableKey::Doc { id, .. } => Some(id),
+            DocTableKey::Group(_) => None,
+        })
+        .collect();
+    assert_eq!(ids, [Some(doc_b.id), Some(doc_a.id)]);
+
     let by_date = build_doc_table_entries_with(
         vec![doc_b, doc_a],
         DocumentSortOrder::Updated,
@@ -330,47 +346,82 @@ fn a_page_adds_only_new_records() -> anyhow::Result<()> {
 }
 
 #[test]
-fn a_list_keeps_its_prefix_only_in_the_same_space() -> anyhow::Result<()> {
-    let space = SpaceName::try_new("alice")?;
-    let prefix = RecordPrefix::try_new("Travel")?;
-    let plugin_prefix = PluginPrefix::try_new("0123abcd")?;
-    let documents = |space: &SpaceName, prefix: Option<&RecordPrefix>| ConsoleRoute::Documents {
-        space: Some(space.clone()),
-        prefix: prefix.cloned(),
-        query: Some("trip".to_string()),
-        tags: vec!["home".to_string()],
-        origin: Some(OriginFilter::Note),
-        plugin_prefix: Some(plugin_prefix.clone()),
-        sort: Some(DocumentSortOrder::Title),
-        expiring: false,
-        archived: true,
+fn a_list_asks_for_what_its_address_shows() {
+    let filter = ListFilter {
+        kind: Some(RecordKind::File),
+        unattached: true,
+        sensitive: true,
+        tags: vec!["home".to_string(), "heating, water".to_string()],
+        expiring: true,
+        ..ListFilter::default()
     };
+    let request = into_request(filter.clone(), None);
+    assert_eq!(request.kind, Some(RecordKind::File));
+    assert_eq!(request.attached, Some(false));
+    assert_eq!(request.sensitive, Some(true));
+    assert_eq!(request.archived, None);
+    assert_eq!(request.tags.as_deref(), Some("home\nheating, water"));
+    assert_eq!(request.expiring_within_days, Some(90));
+    assert_eq!(request.sort, Some(DocumentSortOrder::Expiring));
+
+    let all = into_request(ListFilter::default(), None);
+    assert_eq!((all.kind, all.attached, all.sensitive), (None, None, None));
+
+    // Each chip removes one filter, and the kind takes along what needs it.
+    let chips = filter_chips(&filter);
+    let labels: Vec<_> = chips.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Files",
+            "On no document",
+            "Sensitive",
+            "Expiring soon",
+            "#home",
+            "#heating, water"
+        ]
+    );
+    assert!(!chips[0].1.unattached);
+    assert_eq!(chips[4].1.tags, ["heating, water"]);
+}
+
+#[test]
+fn another_space_keeps_the_filters_but_not_the_prefix() -> anyhow::Result<()> {
     let family = SpaceName::try_new("family")?;
-    Owner::new().with(|| {
-        let list = ListRouteSignals {
-            space: Signal::stored(Some(space.clone())),
-            prefix: Signal::stored(Some(prefix.clone())),
-            query: Signal::stored(Some("trip".to_string())),
-            tags: Signal::stored(vec!["home".to_string()]),
-            origin: Signal::stored(Some(OriginFilter::Note)),
-            plugin_prefix: Signal::stored(Some(plugin_prefix.clone())),
-            sort: Signal::stored(Some(DocumentSortOrder::Title)),
-            expiring: Signal::stored(false),
-            archived: Signal::stored(true),
-            searching: Memo::new(|_| true),
-            effective_sort: Memo::new(|_| DocumentSortOrder::Title),
-        };
-        assert_eq!(
-            list.build_route(list.current()),
-            documents(&space, Some(&prefix))
-        );
-        assert_eq!(
-            list.build_route(ListRoute {
-                space: Some(family.clone()),
-                ..list.current()
-            }),
-            documents(&family, None)
-        );
-    });
+    let filter = ListFilter {
+        kind: Some(RecordKind::File),
+        sensitive: true,
+        query: Some("lease".to_string()),
+        space: Some(SpaceName::try_new("alice")?),
+        prefix: Some(RecordPrefix::try_new("Home")?),
+        ..ListFilter::default()
+    };
+    let moved = filter.clone().with_space(Some(family.clone()));
+    assert_eq!(
+        moved,
+        ListFilter {
+            space: Some(family),
+            prefix: None,
+            ..filter
+        }
+    );
     Ok(())
+}
+
+#[test]
+fn validate_staged_file_size_rejects_empty_and_oversized_files() {
+    assert_eq!(
+        validate_staged_file_size(0, 1024).as_deref(),
+        Some("Choose a non-empty file up to 1.0 KB.")
+    );
+    assert_eq!(
+        validate_staged_file_size(0, 0).as_deref(),
+        Some("Choose a non-empty file within the upload limit.")
+    );
+    assert_eq!(validate_staged_file_size(1024, 1024), None);
+    assert_eq!(
+        validate_staged_file_size(1025, 1024).as_deref(),
+        Some("Choose a non-empty file up to 1.0 KB.")
+    );
+    assert_eq!(validate_staged_file_size(500, 0), None);
 }

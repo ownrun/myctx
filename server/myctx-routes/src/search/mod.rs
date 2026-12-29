@@ -9,15 +9,14 @@ use axum::http::StatusCode;
 use myctx_caller::ServiceError;
 use myctx_console_api::endpoints;
 use myctx_console_api::search::{
-    ContentDocumentSummary, OverviewQuery, PrefixesQuery, PrefixesResponse, RecordsQuery,
-    RecordsResponse, SnippetSegment,
+    ContentDocumentSummary, OverviewQuery, RecordsQuery, RecordsResponse, SnippetSegment,
 };
 use myctx_search::documents::{DocumentListRow, catalog, relations};
 use myctx_search::lists::list_with_tags;
 use myctx_types::{AclRole, SpaceName};
 
 use self::parsing::{clean_browse_snippet, list_query, parse_tags_filter, strip_bold};
-use self::views::{overview_view, prefix_summary, relations_view, tag_summary};
+use self::views::{overview_view, relations_view, tag_summary};
 use crate::ConsoleState;
 use crate::http::{
     ApiErr, ApiResult, api_error, api_json, bad_request, parse_document_id, parse_query,
@@ -29,7 +28,6 @@ use crate::session::Session;
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
         .on(endpoints::GET_OVERVIEW, get_api_content_overview)
-        .on(endpoints::LIST_PREFIXES, get_prefixes)
         .on(endpoints::LIST_RECORDS, get_records)
         .on(
             endpoints::LIST_RELATIONS,
@@ -58,26 +56,6 @@ async fn get_api_content_overview(
     )
     .await?;
     Ok(api_json(StatusCode::OK, &overview_view(overview)))
-}
-
-async fn get_prefixes(
-    State(state): State<Arc<ConsoleState>>,
-    query: Result<Query<PrefixesQuery>, QueryRejection>,
-    Session(session): Session,
-) -> ApiResult {
-    let space = parse_query(query)?.space;
-    let prefixes = catalog::load_prefixes(
-        &state.search,
-        &session.caller(),
-        space.as_ref().map(SpaceName::as_str),
-    )
-    .await?;
-    Ok(api_json(
-        StatusCode::OK,
-        &PrefixesResponse {
-            prefixes: prefixes.into_iter().map(prefix_summary).collect(),
-        },
-    ))
 }
 
 fn plain_text(segments: &[SnippetSegment]) -> String {

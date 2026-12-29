@@ -12,11 +12,11 @@ use myctx_browser_tests::fixtures::{
 use myctx_browser_tests::{NameMatch, Page, PageGuard, RouteAction, WasmTestEnv};
 use myctx_console_api::OkResponse;
 use myctx_console_api::records::OverdueTrashView;
-use myctx_console_api::search::{
-    ContentDocumentSummary, PrefixSummary, PrefixesResponse, RecordsResponse,
-};
+use myctx_console_api::search::{ContentDocumentSummary, PrefixSummary, RecordsResponse};
 use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
 use serde_json::json;
+
+const FILTER: &str = "Filter documents and files";
 
 fn prefix(space: &str, prefix: &str, documents: i64, files: i64) -> Result<PrefixSummary> {
     Ok(PrefixSummary {
@@ -55,22 +55,16 @@ async fn sign_in(page: &Page) -> Result<()> {
         2,
     )?];
     overview.total_documents = 9;
+    overview.prefixes = vec![
+        prefix("alice", "Home", 2, 0)?,
+        prefix("alice", "Receipts", 0, 4)?,
+        prefix("alice", "Travel/2026/Rome", 2, 1)?,
+        prefix("alice", "Travel/2025", 1, 0)?,
+        prefix("family", "Home/Insurance", 2, 0)?,
+        prefix("mom", "Recipes", 1, 0)?,
+    ];
     page.route_json("**/api/content/overview*", overview)
         .await?;
-    page.route_json(
-        "**/api/content/prefixes*",
-        PrefixesResponse {
-            prefixes: vec![
-                prefix("alice", "Home", 2, 0)?,
-                prefix("alice", "Receipts", 0, 4)?,
-                prefix("alice", "Travel/2026/Rome", 2, 1)?,
-                prefix("alice", "Travel/2025", 1, 0)?,
-                prefix("family", "Home/Insurance", 2, 0)?,
-                prefix("mom", "Recipes", 1, 0)?,
-            ],
-        },
-    )
-    .await?;
     let mut documents = empty_records_response();
     documents.records = vec![
         summary(
@@ -144,20 +138,19 @@ async fn the_tree_of_prefixes_leads_through_a_space() -> Result<()> {
         .await?;
     page.screenshots("documents-prefix").await?;
 
-    // The same place for files, and the tree stays with files.
-    page.get_by_role("link", Some(NameMatch::exact("Files with this prefix")))
+    // The same place with only its files.
+    page.get_by_role("button", Some(NameMatch::contains(FILTER)))
+        .click()
+        .await?;
+    page.get_by_role("menuitem", Some(NameMatch::exact("Files")))
         .click()
         .await?;
     page.get_by_text("ticket.pdf").wait_for().await?;
-    address(&page, "/?tab=files&space=alice&prefix=Travel%2F2026%2FRome").await?;
+    address(&page, "/?kind=file&space=alice&prefix=Travel%2F2026%2FRome").await?;
     page.screenshots("files-prefix").await?;
-    travel.click().await?;
-    address(&page, "/?tab=files&space=alice&prefix=Travel").await?;
-    // There are only files with this one, and only documents with the other.
-    rail("Home").click().await?;
-    address(&page, "/?space=alice&prefix=Home").await?;
+    // The tree shows both kinds again.
     rail("Receipts").click().await?;
-    address(&page, "/?tab=files&space=alice&prefix=Receipts").await?;
+    address(&page, "/?space=alice&prefix=Receipts").await?;
     page.close().await
 }
 
@@ -178,6 +171,23 @@ async fn on_a_phone_the_tree_is_in_the_drawer() -> Result<()> {
         .wait_for()
         .await?;
     rome.wait_for_detached().await?;
+
+    // The columns are gone on a phone. A screen reader still finds the place of a row.
+    page.get_by_role(
+        "cell",
+        Some(NameMatch::contains("alice / Travel/2026/Rome")),
+    )
+    .first()
+    .wait_for()
+    .await?;
+    // The drawer has no space of somebody who shared single records.
+    page.get_by_role("button", Some(NameMatch::contains("Switch space scope")))
+        .click()
+        .await?;
+    page.get_by_role("menuitem", Some(NameMatch::regex("^mom")))
+        .click()
+        .await?;
+    address(&page, "/?space=mom").await?;
     page.close().await
 }
 
@@ -192,10 +202,7 @@ async fn the_filter_menu_and_an_address_choose_a_prefix() -> Result<()> {
     let chip = page.get_by_text("Prefix: Travel/2026");
     chip.wait_for().await?;
 
-    let filter = page.get_by_role(
-        "button",
-        Some(NameMatch::contains("Filter documents by keyword")),
-    );
+    let filter = page.get_by_role("button", Some(NameMatch::contains(FILTER)));
     filter.click().await?;
     let choice = |name: &str| page.get_by_role("menuitem", Some(NameMatch::exact(name)));
     choice("Home").click().await?;
@@ -225,25 +232,17 @@ async fn the_filter_menu_and_an_address_choose_a_prefix() -> Result<()> {
     assert_eq!(choice("Receipts").count().await?, 0);
     page.keyboard().press("Escape").await?;
 
-    page.goto(&env.url("/?tab=files&prefix=Travel")).await?;
-    page.get_by_role(
-        "button",
-        Some(NameMatch::contains("Filter files by type or prefix")),
-    )
-    .click()
-    .await?;
+    // A menu keeps the other filters.
+    page.goto(&env.url("/?kind=file&prefix=Travel")).await?;
+    filter.click().await?;
     choice("Receipts").click().await?;
-    address(&page, "/?tab=files&prefix=Receipts").await?;
-    page.get_by_role("link", Some(NameMatch::exact("Documents with this prefix")))
-        .click()
-        .await?;
-    address(&page, "/?prefix=Receipts").await?;
+    address(&page, "/?kind=file&prefix=Receipts").await?;
     page.close().await
 }
 
 #[tokio::test]
 async fn a_filter_changes_only_its_part_of_the_address() -> Result<()> {
-    let all = "/?space=alice&prefix=Travel&q=trip&tags=home%2Cinsurance&origin=note&src=0123abcd&sort=title";
+    let all = "/?space=alice&prefix=Travel&q=trip&tags=home%0Ainsurance&origin=note&src=0123abcd&sort=title";
     let (env, page) = open(all).await?;
     let choose = async |menu: &str, name: &str| {
         page.get_by_role("button", Some(NameMatch::contains(menu)))
@@ -253,7 +252,7 @@ async fn a_filter_changes_only_its_part_of_the_address() -> Result<()> {
             .click()
             .await
     };
-    let filter = "Filter documents by keyword";
+    let filter = FILTER;
     let remove = async |chip: &str| {
         page.locator(".active-filter-pill")
             .filter_has_text(chip)
@@ -268,7 +267,7 @@ async fn a_filter_changes_only_its_part_of_the_address() -> Result<()> {
     };
 
     choose(filter, "Archived").await?;
-    let archived = "/?space=alice&prefix=Travel&q=trip&tags=home%2Cinsurance&origin=note&src=0123abcd&sort=title&archived=1";
+    let archived = "/?space=alice&prefix=Travel&q=trip&tags=home%0Ainsurance&origin=note&src=0123abcd&sort=title&archived=only";
     address(&page, archived).await?;
     remove("Archived").await?;
     address(&page, all).await?;
@@ -334,17 +333,18 @@ async fn a_filter_changes_only_its_part_of_the_address() -> Result<()> {
         .await?;
     address(
         &page,
-        "/?space=alice&prefix=Travel&tags=home%2Cinsurance&origin=note&src=0123abcd",
+        "/?space=alice&prefix=Travel&tags=home%0Ainsurance&origin=note&src=0123abcd",
     )
     .await?;
 
-    // The same space again removes the filters, but not the search and its order.
-    page.goto(&env.url(all)).await?;
-    choose("Switch space scope", "alice").await?;
-    address(&page, "/?space=alice&q=trip&sort=title").await?;
+    // Another space has other prefixes. The rest stays.
     page.goto(&env.url(all)).await?;
     choose("Switch space scope", "family").await?;
-    address(&page, "/?space=family").await?;
+    address(
+        &page,
+        "/?space=family&q=trip&tags=home%0Ainsurance&origin=note&src=0123abcd&sort=title",
+    )
+    .await?;
     page.close().await
 }
 

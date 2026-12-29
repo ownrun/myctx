@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, api_error_with_code, changed, empty_records_response,
-    file_list_entry, in_version, signed_in_me_builder, uploaded_file, utc_ts,
+    DEFAULT_TIMESTAMP, api_error, api_error_with_code, changed, document_summary,
+    empty_records_response, file_list_entry, in_version, signed_in_me_builder, uploaded_file,
+    utc_ts,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::OkResponse;
@@ -190,6 +191,11 @@ async fn archiving_offers_the_files() -> Result<()> {
     let page = env.new_page().await?;
     let doc = insurance()?;
     open_document(&env, &page, &doc, "reader").await?;
+    let mut records = empty_records_response();
+    records.records = vec![document_summary(doc.id, "alice", &doc.title)?];
+    // The quick search asks without a filter, so its address can end here.
+    let list = "**/api/content/records{,?*}";
+    page.route_json(list, records).await?;
     page.route_json(
         format!("**/api/content/records/{DOC}/attached"),
         attached()?,
@@ -204,6 +210,13 @@ async fn archiving_offers_the_files() -> Result<()> {
         .await?;
     button(&page, "Archive document").click().await?;
     let bar = page.get_by_role("region", Some(NameMatch::exact("Confirm archive")));
+    // The quick search keeps what it loaded, until the archive.
+    let recent = page.get_by_role("option", Some(NameMatch::contains(doc.title.as_str())));
+    page.keyboard().press("Control+k").await?;
+    recent.wait_for().await?;
+    page.keyboard().press("Escape").await?;
+    recent.wait_for_detached().await?;
+    page.route_json(list, empty_records_response()).await?;
     bar.get_by_label("policy.pdf").check().await?;
     page.screenshots("reader-archive").await?;
     bar.get_by_role("button", Some(NameMatch::exact("Archive")))
@@ -214,6 +227,13 @@ async fn archiving_offers_the_files() -> Result<()> {
         archived.lock().await[0]["expected_revisions"],
         shown_with(&doc, POLICY)
     );
+    let reloaded = page.watch_response(|url, _| url.path() == "/api/content/records");
+    page.keyboard().press("Control+k").await?;
+    drop(reloaded.await?);
+    page.get_by_role("option", Some(NameMatch::contains("All records")))
+        .wait_for()
+        .await?;
+    assert_eq!(recent.count().await?, 0);
     page.close().await
 }
 

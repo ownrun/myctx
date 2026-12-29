@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use url::{Url, form_urlencoded};
+use url::Url;
 
 const MAX_NESTING_DEPTH: usize = 8;
 const MAX_INLINE_SCAN: usize = 2048;
@@ -92,162 +92,12 @@ impl InlineScanState {
 
 pub type InternalLinkCanonicalizer = fn(&str) -> Option<String>;
 
-fn is_uuid_like(s: &str) -> bool {
-    let b = s.as_bytes();
-    if b.len() != 36 {
-        return false;
-    }
-    b.iter().enumerate().all(|(i, ch)| match i {
-        8 | 13 | 18 | 23 => *ch == b'-',
-        _ => ch.is_ascii_hexdigit(),
-    })
-}
-
-fn sanitize_internal_query(query: &str) -> Option<String> {
-    let mut tab: Option<String> = None;
-    let mut document: Option<String> = None;
-    let mut legacy_item: Option<String> = None;
-    let mut space: Option<String> = None;
-    let mut q: Option<String> = None;
-    let mut kind: Option<String> = None;
-    let mut tags: Vec<String> = Vec::new();
-    let mut view: Option<String> = None;
-    let mut hmode: Option<String> = None;
-    let mut version: Option<i32> = None;
-    let mut compare_from: Option<i32> = None;
-
-    form_urlencoded::parse(query.as_bytes()).for_each(|(key, value)| {
-        let trimmed = value.trim();
-        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
-            return;
-        }
-        match key.as_ref() {
-            "tab" => tab = Some(trimmed.to_string()),
-            "document" => document = Some(trimmed.to_string()),
-            "item" => legacy_item = Some(trimmed.to_string()),
-            "space" => space = Some(trimmed.to_string()),
-            "q" => q = Some(trimmed.to_string()),
-            "kind" => kind = Some(trimmed.to_string()),
-            "tag" => {
-                let norm = trimmed.to_ascii_lowercase();
-                if tags.len() < 10 && !tags.contains(&norm) {
-                    tags.push(norm);
-                }
-            }
-            "tags" => {
-                trimmed.split(',').for_each(|part| {
-                    let clean = part.trim().to_ascii_lowercase();
-                    if !clean.is_empty() && tags.len() < 10 && !tags.contains(&clean) {
-                        tags.push(clean);
-                    }
-                });
-            }
-            "view" => {
-                let lower = trimmed.to_ascii_lowercase();
-                view = match lower.as_str() {
-                    "history" | "files" | "access" | "secret" => Some(lower),
-                    "links" | "relations" => Some("links".to_string()),
-                    _ => None,
-                };
-            }
-            "hmode" => {
-                if trimmed.eq_ignore_ascii_case("snapshot") {
-                    hmode = Some("snapshot".to_string());
-                }
-            }
-            "v" => {
-                version = trimmed
-                    .parse::<i32>()
-                    .ok()
-                    .filter(|n| (1..=100_000).contains(n));
-            }
-            "cmp" => {
-                compare_from = trimmed
-                    .parse::<i32>()
-                    .ok()
-                    .filter(|n| (1..=100_000).contains(n));
-            }
-            _ => {}
-        }
-    });
-
-    let mut ser = form_urlencoded::Serializer::new(String::new());
-    if let Some(id) = document.or(legacy_item) {
-        if is_uuid_like(&id) {
-            ser.append_pair("document", &id.to_ascii_lowercase());
-            if let Some(v) = view.as_deref() {
-                ser.append_pair("view", v);
-                if v == "history" {
-                    let is_snapshot = hmode.as_deref() == Some("snapshot");
-                    if is_snapshot {
-                        ser.append_pair("hmode", "snapshot");
-                    }
-                    if let Some(ver) = version {
-                        ser.append_pair("v", &ver.to_string());
-                    }
-                    if !is_snapshot && let Some(cmp) = compare_from {
-                        ser.append_pair("cmp", &cmp.to_string());
-                    }
-                }
-            }
-            return Some(format!("/?{}", ser.finish()));
-        }
-        return None;
-    }
-
-    match tab.as_deref() {
-        Some("files") => {
-            ser.append_pair("tab", "files");
-            if let Some(k) = kind.as_deref()
-                && matches!(k, "pdf" | "image" | "text" | "other")
-            {
-                ser.append_pair("kind", k);
-            }
-            if let Some(sp) = space.as_deref() {
-                ser.append_pair("space", sp);
-            }
-            if let Some(qv) = q.as_deref() {
-                ser.append_pair("q", qv);
-            }
-        }
-        Some("circles") => {
-            ser.append_pair("tab", "circles");
-        }
-        Some("auth" | "settings") => {
-            ser.append_pair("tab", "auth");
-        }
-        None => {
-            if let Some(sp) = space.as_deref() {
-                ser.append_pair("space", sp);
-            }
-            if let Some(qv) = q.as_deref() {
-                ser.append_pair("q", qv);
-            }
-            if tags.len() == 1 {
-                ser.append_pair("tag", &tags[0]);
-            } else if tags.len() > 1 {
-                ser.append_pair("tags", &tags.join(","));
-            }
-        }
-        Some(_) => return None,
-    }
-
-    let encoded = ser.finish();
-    (!encoded.is_empty()).then(|| format!("/?{encoded}"))
-}
-
 /// Sanitize a Markdown link target.
-/// Allows only `https:`, `http:`, `mailto:`, and canonical internal Console permalinks (`/?...`).
-/// Rejects `javascript:`, `data:`, protocol-relative `//`, backslashes, control characters,
-/// and never preserves one-shot `?draft=` tokens.
-#[cfg(test)]
-fn sanitize_link(raw: &str) -> Option<SanitizedLink> {
-    sanitize_link_with(raw, None)
-}
-
+/// Allows only `https:`, `http:`, `mailto:`, and internal links (`/?...`) that `canonicalize_internal` knows.
+/// Rejects `javascript:`, `data:`, protocol-relative `//`, backslashes and control characters.
 fn sanitize_link_with(
     raw: &str,
-    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    canonicalize_internal: InternalLinkCanonicalizer,
 ) -> Option<SanitizedLink> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -264,10 +114,7 @@ fn sanitize_link_with(
             return None;
         }
         let query = parsed.query().unwrap_or_default();
-        let href = match canonicalize_internal {
-            Some(canon) => canon(query).filter(|h| h.starts_with("/?"))?,
-            None => sanitize_internal_query(query)?,
-        };
+        let href = canonicalize_internal(query).filter(|href| href.starts_with("/?"))?;
         return Some(SanitizedLink {
             href,
             internal: true,
@@ -359,14 +206,9 @@ fn bounded_find(
     found.map(|rel| from + rel)
 }
 
-#[cfg(test)]
-fn parse_inlines(src: &str) -> Vec<InlineNode> {
-    parse_inlines_with(src, None)
-}
-
 fn parse_inlines_with(
     src: &str,
-    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    canonicalize_internal: InternalLinkCanonicalizer,
 ) -> Vec<InlineNode> {
     let mut state = InlineScanState::new(src.len());
     parse_inlines_inner(src, 0, false, canonicalize_internal, &mut state)
@@ -376,7 +218,7 @@ fn parse_inlines_inner(
     src: &str,
     depth: usize,
     in_link: bool,
-    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    canonicalize_internal: InternalLinkCanonicalizer,
     state: &mut InlineScanState,
 ) -> Vec<InlineNode> {
     let mut out = Vec::new();
@@ -785,14 +627,9 @@ fn is_block_start(lines: &[&str], idx: usize) -> bool {
     idx + 1 < lines.len() && line.contains('|') && is_table_separator(lines[idx + 1])
 }
 
-#[cfg(test)]
-fn parse_markdown(src: &str) -> ParsedMarkdown {
-    parse_markdown_with(src, None)
-}
-
 pub fn parse_markdown_with(
     src: &str,
-    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    canonicalize_internal: InternalLinkCanonicalizer,
 ) -> ParsedMarkdown {
     let normalized = src.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
@@ -811,7 +648,7 @@ pub fn parse_markdown_with(
 fn parse_blocks(
     lines: &[&str],
     depth: usize,
-    canonicalize_internal: Option<InternalLinkCanonicalizer>,
+    canonicalize_internal: InternalLinkCanonicalizer,
     headings: &mut Vec<HeadingEntry>,
     used_slugs: &mut HashMap<String, usize>,
 ) -> Vec<BlockNode> {
@@ -1009,6 +846,24 @@ fn parse_blocks(
 mod tests {
     use super::*;
 
+    /// Stands for the reader of addresses of the console. It knows only spaces.
+    fn only_space(query: &str) -> Option<String> {
+        let space = query.split('&').find(|pair| pair.starts_with("space="))?;
+        Some(format!("/?{space}"))
+    }
+
+    fn sanitize_link(raw: &str) -> Option<SanitizedLink> {
+        sanitize_link_with(raw, only_space)
+    }
+
+    fn parse_inlines(src: &str) -> Vec<InlineNode> {
+        parse_inlines_with(src, only_space)
+    }
+
+    fn parse_markdown(src: &str) -> ParsedMarkdown {
+        parse_markdown_with(src, only_space)
+    }
+
     #[test]
     fn parses_headings_lists_code_and_tables() {
         let md = "\
@@ -1049,9 +904,6 @@ let x = 1;
         assert!(sanitize_link("data:text/html,<script>").is_none());
         assert!(sanitize_link("//evil.example/path").is_none());
         assert!(sanitize_link("/?draft=secret-token").is_none());
-        assert!(sanitize_link("/?document=invalid").is_none());
-        assert!(sanitize_link("/?kind=pdf").is_none());
-        assert!(sanitize_link("/?tab=unknown").is_none());
 
         let ext = sanitize_link("https://example.com/docs");
         assert_eq!(
@@ -1062,20 +914,11 @@ let x = 1;
             })
         );
 
-        let internal = sanitize_link("/?tab=files&kind=pdf&draft=ignored");
+        let internal = sanitize_link("/?space=family&draft=ignored");
         assert_eq!(
             internal,
             Some(SanitizedLink {
-                href: "/?tab=files&kind=pdf".to_string(),
-                internal: true
-            })
-        );
-
-        let legacy_item = sanitize_link("/?item=01960000-0000-7000-8000-000000000001");
-        assert_eq!(
-            legacy_item,
-            Some(SanitizedLink {
-                href: "/?document=01960000-0000-7000-8000-000000000001".to_string(),
+                href: "/?space=family".to_string(),
                 internal: true
             })
         );
@@ -1137,34 +980,10 @@ let x = 1;
     }
 
     #[test]
-    fn strips_unsafe_link_targets_to_label_and_preserves_internal_query_params() {
+    fn strips_unsafe_link_targets_to_label() {
         assert_eq!(
             parse_inlines("[Click me](javascript:alert(1))"),
             vec![InlineNode::Text("Click me".to_string())]
-        );
-        assert_eq!(
-            sanitize_link("/?space=family&tags=travel"),
-            Some(SanitizedLink {
-                href: "/?space=family&tag=travel".to_string(),
-                internal: true,
-            })
-        );
-        assert_eq!(
-            sanitize_link(
-                "/?item=01960000-0000-7000-8000-000000000001&view=history&hmode=snapshot&v=3&cmp=2"
-            ),
-            Some(SanitizedLink {
-                href: "/?document=01960000-0000-7000-8000-000000000001&view=history&hmode=snapshot&v=3".to_string(),
-                internal: true,
-            })
-        );
-        assert_eq!(
-            sanitize_link("/?item=01960000-0000-7000-8000-000000000001&view=history&v=4&cmp=2"),
-            Some(SanitizedLink {
-                href: "/?document=01960000-0000-7000-8000-000000000001&view=history&v=4&cmp=2"
-                    .to_string(),
-                internal: true,
-            })
         );
     }
 
@@ -1259,10 +1078,7 @@ print(1)
         fn only_docs(query: &str) -> Option<String> {
             (query == "tab=docs").then(|| "/?tab=docs".to_string())
         }
-        let parsed = parse_markdown_with(
-            "[ok](/?tab=docs) and [blocked](/?tab=other)",
-            Some(only_docs),
-        );
+        let parsed = parse_markdown_with("[ok](/?tab=docs) and [blocked](/?tab=other)", only_docs);
         assert!(matches!(
             parsed.blocks.first(),
             Some(BlockNode::Paragraph(inlines))

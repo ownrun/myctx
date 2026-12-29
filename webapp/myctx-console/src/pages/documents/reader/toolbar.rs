@@ -47,6 +47,7 @@ pub(super) fn ReaderTopbarAndConfirm(
     on_toggle_inspector: Callback<()>,
     on_back: Callback<Option<SpaceName>>,
     on_reload_doc: Callback<()>,
+    on_changed: Callback<()>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
@@ -141,6 +142,9 @@ pub(super) fn ReaderTopbarAndConfirm(
                 client.archive_records(&req)
             }
             .await;
+            if res.is_ok() {
+                let _ = on_changed.try_run(());
+            }
             if !alive_tok.load(Ordering::Acquire) {
                 if let Err(err) = res {
                     if err.requires_auth_redirect() {
@@ -209,7 +213,7 @@ pub(super) fn ReaderTopbarAndConfirm(
                             }
                         >
                             <Icon name=IconName::ArrowLeft size=IconSize::Sm />
-                            <span>"Documents"</span>
+                            <span>"All records"</span>
                         </button>
                     </Show>
                 </div>

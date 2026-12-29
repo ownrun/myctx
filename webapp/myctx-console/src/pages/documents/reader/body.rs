@@ -7,7 +7,6 @@ use myctx_console_api::records::ContentDocumentDetailResponse;
 use myctx_types::{RecordUuid, SpaceName, Username};
 
 use super::edit::EditorController;
-use super::model::documents_at;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::RouteLink;
 use crate::editor::SaveBanner;
@@ -59,7 +58,7 @@ pub(super) fn ReaderDocActionBar(
                             .get()
                             .and_then(Result::ok)
                             .filter(|d| !d.prefix.as_str().is_empty())
-                            .map(|d| (d.prefix.to_string(), documents_at(&d)));
+                            .map(|d| (d.prefix.to_string(), ConsoleRoute::records_in(Some(d.space), Some(d.prefix))));
                         let cur_space_label = cur_space
                             .map(SpaceName::into_inner)
                             .unwrap_or_default();
@@ -72,7 +71,7 @@ pub(super) fn ReaderDocActionBar(
                                         let _ = on_back.try_run(None);
                                     }
                                 >
-                                    "Documents"
+                                    "All records"
                                 </button>
                                 <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
                                 <button

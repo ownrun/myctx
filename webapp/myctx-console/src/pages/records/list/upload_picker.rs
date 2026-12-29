@@ -95,15 +95,13 @@ impl UploadPickerState {
         self.upload.can_upload()
     }
 
-    pub(super) fn picking_upload(self) -> ReadSignal<bool> {
-        self.picking_upload
-    }
-
-    pub(super) fn uploading(self) -> Signal<bool> {
-        Signal::derive(move || self.upload.upload_state.get().phase.is_busy())
-    }
-
     fn clear_staged(self) {
+        self.doc_picker_timer.clear();
+        self.doc_search_gen.bump();
+        self.set_attach_doc_loading.set(false);
+        self.set_attach_doc_query.set(String::new());
+        self.set_attach_doc_results.set(Vec::new());
+        self.set_upload_mode.set(UploadTargetMode::Alone);
         self.pending_file.set_value(None);
         self.set_pending_meta.set(None);
         self.upload.new_file.reset(String::new());
@@ -120,7 +118,7 @@ impl UploadPickerState {
         self.attach_to.set(document);
     }
 
-    pub(super) fn toggle_picking(self) {
+    fn toggle_picking(self) {
         let next = !self.picking_upload.get_untracked();
         if !next {
             self.clear_staged();
@@ -138,6 +136,10 @@ impl UploadPickerState {
         };
         self.set_attach_doc_loading.set(true);
         let alive_tok = self.upload.alive.token();
+        // From here on, an answer to the words before is too late.
+        let Some((req_gen, gen_arc)) = self.doc_search_gen.next_token() else {
+            return;
+        };
         self.doc_picker_timer.schedule(delay, move || {
             if alive_tok
                 .as_ref()
@@ -149,9 +151,6 @@ impl UploadPickerState {
                 return;
             };
             let Some(alive_tok) = self.upload.alive.token() else {
-                return;
-            };
-            let Some((req_gen, gen_arc)) = self.doc_search_gen.next_token() else {
                 return;
             };
             spawn_local(async move {
@@ -225,7 +224,31 @@ impl UploadPickerState {
 }
 
 #[component]
-pub(super) fn FilesUploadPicker(
+pub(super) fn UploadToggleButton(state: UploadPickerState) -> impl IntoView {
+    let picking_upload = state.picking_upload;
+    view! {
+        <Show when=move || state.can_upload()>
+            <button
+                type="button"
+                class="btn btn-sm"
+                class:btn-primary=move || !picking_upload.get()
+                aria-expanded=move || if picking_upload.get() { "true" } else { "false" }
+                disabled=move || state.upload.upload_state.get().phase.is_busy()
+                on:click=move |_| state.toggle_picking()
+            >
+                {move || if picking_upload.get() {
+                    view! { <Icon name=IconName::Close size=IconSize::Sm /> }.into_any()
+                } else {
+                    view! { <Icon name=IconName::Upload size=IconSize::Sm /> }.into_any()
+                }}
+                <span>{move || if picking_upload.get() { "Cancel" } else { "Upload" }}</span>
+            </button>
+        </Show>
+    }
+}
+
+#[component]
+pub(super) fn UploadPicker(
     state: UploadPickerState,
     spaces: Signal<Vec<SpaceName>>,
     drag_over: ReadSignal<bool>,

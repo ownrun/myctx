@@ -20,7 +20,7 @@ pub enum PreviewFetchState {
 /// Shared handle for a Command Palette live-search preview (`GET /api/content/records?query=...`).
 ///
 /// Uses an `ArcRwSignal` so the reactive state outlives `CommandPalette` unmounting when handed
-/// off to `DocumentsView` for "Show all results".
+/// off to `RecordsView` for "Show all results".
 #[derive(Clone)]
 pub struct SearchPreviewHandle {
     pub id: u64,
@@ -67,10 +67,10 @@ impl SearchPreviewHandle {
     }
 }
 
-/// `Copy` thread-local handoff slot passed from `CommandPalette` -> `App` -> `DocumentsView`.
+/// `Copy` thread-local handoff slot passed from `CommandPalette` -> `App` -> `RecordsView`.
 ///
 /// Pairs the non-Send `AbortController` handle with a reactive sequence counter so even
-/// same-query "Show all results" actions wake `DocumentsView` to consume the accepted preview.
+/// same-query "Show all results" actions wake `RecordsView` to consume the accepted preview.
 #[derive(Clone, Copy)]
 pub struct PreviewHandoffSlot {
     handle: StoredValue<Option<SearchPreviewHandle>, LocalStorage>,
@@ -95,7 +95,7 @@ impl PreviewHandoffSlot {
         self.seq.update(|n| *n = n.saturating_add(1));
     }
 
-    /// Reactive sequence counter tracked by `DocumentsView` so same-query handoffs are consumed.
+    /// Reactive sequence counter tracked by `RecordsView` so same-query handoffs are consumed.
     pub fn seq(self) -> ReadSignal<u64> {
         self.seq.read_only()
     }

@@ -1,12 +1,11 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error, attached_to, circle_summary, content_file_view, document_summary, empty_overview,
-    empty_records_response, file_list_entry, signed_in_me, signed_in_me_builder, space_summary,
-    uploaded_file,
+    DEFAULT_TIMESTAMP, api_error, attached_to, circle_summary, content_file_view, document_summary,
+    empty_overview, empty_records_response, file_list_entry, signed_in_me, signed_in_me_builder,
+    space_summary, uploaded_file,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_console_api::access::CannotSee;
@@ -21,6 +20,8 @@ use myctx_types::{
 };
 use tokio::sync::{Mutex, Notify};
 
+const FILTER: &str = "Filter documents and files";
+
 #[tokio::test]
 async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_and_2_step_dropzone_upload_flow()
 -> Result<()> {
@@ -29,8 +30,9 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
     let doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f801")?;
     let file_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f802")?;
     let second_file_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f803")?;
+    let third_file_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f804")?;
     let uploaded_file_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f809")?;
-    let uploaded_count = Arc::new(AtomicUsize::new(0));
+    let uploaded = Arc::new(Mutex::new(Vec::new()));
 
     let me = signed_in_me_builder()
         .with_uploads(UploadCapabilitiesView {
@@ -59,15 +61,15 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
     page.route_json("**/api/content/overview*", overview)
         .await?;
 
-    let uploaded_count_route = Arc::clone(&uploaded_count);
+    let uploads = Arc::clone(&uploaded);
     page.route("**/api/content/{files*,records?*kind=file*}", move |req| {
-        let uploaded_count_route = Arc::clone(&uploaded_count_route);
+        let uploads = Arc::clone(&uploads);
         async move {
             if req.method == "POST" {
                 if !req.has_csrf("fixture") {
                     return RouteAction::json_status(403, api_error("Missing CSRF token"));
                 }
-                uploaded_count_route.fetch_add(1, Ordering::AcqRel);
+                uploads.lock().await.push(req.query_param("space"));
                 return RouteAction::from_result((|| -> Result<RouteAction> {
                     Ok(RouteAction::json_status(
                         201,
@@ -100,15 +102,21 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
                 };
                 entry.page = PageNumber::try_new(1).ok();
                 entry.excerpt = Some("Policy declarations".to_string());
-                resp.records.push(entry);
+                let file = |id, name| {
+                    let file = content_file_view(id, name, "application/pdf");
+                    file_list_entry(file, "household", Vec::new())
+                };
+                let (Ok(second), Ok(third)) = (
+                    file(second_file_id, "second.pdf"),
+                    file(third_file_id, "third.pdf"),
+                ) else {
+                    return RouteAction::Abort;
+                };
                 // A search can repeat a file on the next page.
                 if req.query_param("cursor").as_deref() == Some("2") {
-                    let next = content_file_view(second_file_id, "second.pdf", "application/pdf");
-                    let Ok(next) = file_list_entry(next, "household", Vec::new()) else {
-                        return RouteAction::Abort;
-                    };
-                    resp.records.push(next);
+                    resp.records = vec![second, third];
                 } else {
+                    resp.records = vec![entry, second];
                     resp.next_cursor = Some("2".to_string());
                 }
             }
@@ -125,14 +133,21 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
     page.route_json("**/api/content/records?*kind=document*", docs_resp)
         .await?;
 
+    // The page of a match stands behind the name. An older link still leads to the files.
+    let policy = page.get_by_role(
+        "link",
+        Some(NameMatch::regex(r"^home-policy-2026\.pdf . p\. 1$")),
+    );
     page.goto(&env.url("/?tab=files")).await?;
-    page.get_by_text(NameMatch::exact("home-policy-2026.pdf"))
-        .wait_for()
-        .await?;
+    policy.wait_for().await?;
     page.get_by_role("button", Some(NameMatch::exact("Load more")))
         .click()
         .await?;
-    page.get_by_text("2 files").wait_for().await?;
+    page.get_by_text("3 files").wait_for().await?;
+    for name in ["second.pdf", "third.pdf"] {
+        let link = page.get_by_role("link", Some(NameMatch::exact(name)));
+        assert_eq!(link.count().await?, 1, "{name}");
+    }
 
     // 1. Space menu shows Personal / Circle details.
     page.get_by_role("button", Some(NameMatch::contains("Switch space scope")))
@@ -142,12 +157,13 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
         .wait_for()
         .await?;
     page.get_by_role("menuitem", Some(NameMatch::regex("household.*Circle")))
-        .wait_for()
+        .click()
         .await?;
-    page.keyboard().press("Escape").await?;
+    page.wait_for_url(|url| url.query() == Some("kind=file&space=household"))
+        .await?;
 
-    // 2. Type menu filters and renders active chip with Clear all inside collection-canvas.
-    page.get_by_role("button", Some(NameMatch::contains("Filter files by type")))
+    // 2. Type menu filters and renders an active chip inside collection-canvas.
+    page.get_by_role("button", Some(NameMatch::contains(FILTER)))
         .click()
         .await?;
     page.get_by_role("menuitem", Some(NameMatch::exact("Images")))
@@ -157,16 +173,12 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
         .filter_has_text("Images")
         .wait_for()
         .await?;
-    page.get_by_text(NameMatch::exact("home-policy-2026.pdf"))
-        .wait_for_detached()
-        .await?;
-    page.locator(".collection-active-chips")
-        .get_by_role("button", Some(NameMatch::exact("Clear all")))
+    policy.wait_for_detached().await?;
+    page.locator(".active-filter-pill")
+        .filter_has_text("Images")
         .click()
         .await?;
-    page.get_by_text(NameMatch::exact("home-policy-2026.pdf"))
-        .wait_for()
-        .await?;
+    policy.wait_for().await?;
 
     // 3. Clicking Upload shows the dashed dropzone first (NOT destination tabs before choosing a file).
     page.get_by_role("button", Some(NameMatch::exact("Upload")))
@@ -182,15 +194,21 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
         0
     );
 
-    // 4. Selecting a file stages it with picked-file-bar + destination tabs and submits it on its own.
-    let file_input = page.locator(r#"input[aria-label="Choose a file to upload"]"#);
-    file_input
-        .set_input_files(&[FilePayload::new(
-            "receipt.pdf",
-            "application/pdf",
-            b"%PDF-1.4\ntest".to_vec(),
-        )])
+    // 4. A file dropped on the list is staged with picked-file-bar + destination tabs, and goes up on its own.
+    page.get_by_role("button", Some(NameMatch::exact("Cancel")))
+        .click()
         .await?;
+    page.locator(".upload-picker").wait_for_detached().await?;
+    page.eval_json(
+        "(() => {
+            const dataTransfer = new DataTransfer();
+            dataTransfer.items.add(new File(['%PDF-1.4'], 'receipt.pdf', { type: 'application/pdf' }));
+            const list = document.querySelector('.doc-table');
+            return ['dragenter', 'dragover', 'drop'].map((kind) => list.dispatchEvent(
+                new DragEvent(kind, { bubbles: true, cancelable: true, dataTransfer })));
+        })()",
+    )
+    .await?;
     page.locator(".picked-file-name")
         .filter_has_text("receipt.pdf")
         .wait_for()
@@ -201,121 +219,19 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
     page.get_by_role("tab", Some(NameMatch::contains("Attach to document")))
         .wait_for()
         .await?;
+    // The list shows the circle, but nobody shares a file by accident.
+    page.get_by_text("Only you see it until you share it.")
+        .wait_for()
+        .await?;
+    let counts = page.watch_response(|url, _| url.path() == "/api/content/overview");
     page.get_by_role("button", Some(NameMatch::exact("Upload file")))
         .click()
         .await?;
     page.get_by_text(NameMatch::exact("Uploaded receipt.pdf to alice."))
         .wait_for()
         .await?;
-    assert_eq!(uploaded_count.load(Ordering::Acquire), 1);
-
-    page.close().await
-}
-
-#[tokio::test]
-async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error() -> Result<()> {
-    let env = WasmTestEnv::shared().await?;
-    let page = env.new_page().await?;
-    let doc_id = RecordUuid::parse("cccccccc-cccc-4ccc-8ccc-cccccccccccc")?;
-    let file_id = RecordUuid::parse("dddddddd-dddd-4ddd-8ddd-dddddddddddd")?;
-    let seed_id = RecordUuid::parse("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")?;
-
-    page.route_json("**/api/me", signed_in_me()?).await?;
-    page.route_json("**/api/content/overview*", empty_overview()?)
-        .await?;
-    page.route_json(
-        "**/api/content/records?*kind=document*",
-        empty_records_response(),
-    )
-    .await?;
-
-    let files_fail_once = Arc::new(AtomicBool::new(true));
-    let file_queries: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
-    let file_queries_route = Arc::clone(&file_queries);
-    page.route("**/api/content/{files*,records?*kind=file*}", move |req| {
-        let file_queries_route = Arc::clone(&file_queries_route);
-        let files_fail_once_route = Arc::clone(&files_fail_once);
-        async move {
-            if req.method != "GET" {
-                return RouteAction::method_not_allowed(&req.method);
-            }
-            let q = req.query_param("query");
-            file_queries_route.lock().await.push(q.clone());
-            if q.as_deref() == Some("invoice")
-                && files_fail_once_route.swap(false, Ordering::AcqRel)
-            {
-                return RouteAction::json_status(503, api_error("Files index busy"));
-            }
-            let mut resp = empty_records_response();
-            if q.is_none() {
-                let mut seed = content_file_view(seed_id, "notes-2026.pdf", "application/pdf");
-                seed.preview_kind = Some(myctx_console_api::records::PreviewKind::Pdf);
-                seed.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-                let attached_to = vec![attached_to(doc_id, "Notes Doc")];
-                let Ok(entry) = file_list_entry(seed, "alice", attached_to) else {
-                    return RouteAction::Abort;
-                };
-                resp.records.push(entry);
-            } else if q.as_deref() == Some("invoice") {
-                let mut file = content_file_view(file_id, "invoice-2026.pdf", "application/pdf");
-                file.preview_kind = Some(myctx_console_api::records::PreviewKind::Pdf);
-                file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-                let attached_to = vec![attached_to(doc_id, "Invoice Doc")];
-                let Ok(entry) = file_list_entry(file, "alice", attached_to) else {
-                    return RouteAction::Abort;
-                };
-                resp.records.push(entry);
-            }
-            RouteAction::json(resp)
-        }
-    })
-    .await?;
-
-    page.clock().install(None).await?;
-    page.goto(&env.url("/")).await?;
-    page.get_by_text("No documents saved yet")
-        .wait_for()
-        .await?;
-
-    // Navigate to Files: verify type-and-revert debounce cancellation, failure hides empty card, Retry recovers!
-    page.get_by_role("button", Some(NameMatch::exact("Files")))
-        .click()
-        .await?;
-    page.get_by_text("notes-2026.pdf").wait_for().await?;
-    file_queries.lock().await.clear();
-
-    let files_filter = page.locator(r#"input[data-inline-filter="true"]"#);
-    files_filter.fill("tmp").await?;
-    files_filter.fill("").await?;
-    page.clock().run_for(260).await?;
-    let recorded_file_queries = file_queries.lock().await.clone();
-    assert!(recorded_file_queries.is_empty());
-
-    files_filter.fill("invoice").await?;
-    page.clock().run_for(200).await?;
-    page.get_by_text("Files index busy").wait_for().await?;
-    assert_eq!(page.get_by_text("No matching files").count().await?, 0);
-    page.get_by_role("button", Some(NameMatch::exact("Retry")))
-        .click()
-        .await?;
-    page.get_by_text(NameMatch::exact("invoice-2026.pdf"))
-        .wait_for()
-        .await?;
-
-    // Clearing the filter reloads the list. The text box must survive the reload with its focus.
-    files_filter.focus().await?;
-    page.eval_json("(window.filterBox = document.activeElement).tagName")
-        .await?;
-    files_filter.fill("").await?;
-    page.clock().run_for(200).await?;
-    page.get_by_text("notes-2026.pdf").wait_for().await?;
-    assert_eq!(
-        page.eval_json(
-            "window.filterBox.isConnected && document.activeElement === window.filterBox"
-        )
-        .await?,
-        true
-    );
+    assert_eq!(*uploaded.lock().await, [Some("alice".to_string())]);
+    drop(counts.await?);
 
     page.close().await
 }
@@ -325,7 +241,6 @@ async fn space_menus_offer_spaces_of_directly_shared_documents() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f811")?;
-    let file_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f812")?;
 
     // Alice is in no circle. Mom shared one document with her.
     page.route_json("**/api/me", signed_in_me()?).await?;
@@ -337,25 +252,13 @@ async fn space_menus_offer_spaces_of_directly_shared_documents() -> Result<()> {
         .await?;
     let mut documents = empty_records_response();
     documents.records = vec![document_summary(doc_id, "mom", "Home insurance")?];
-    page.route_json("**/api/content/records?*kind=document*", documents)
-        .await?;
-    let mut files = empty_records_response();
-    files.records = vec![file_list_entry(
-        content_file_view(file_id, "home-policy.pdf", "application/pdf"),
-        "mom",
-        vec![attached_to(doc_id, "Home insurance")],
-    )?];
-    page.route_json("**/api/content/records?*kind=file*", files)
+    page.route_json("**/api/content/records?*", documents)
         .await?;
 
     page.goto(&env.url("/")).await?;
     let space_menu = page.get_by_role("button", Some(NameMatch::contains("Switch space scope")));
     space_menu.click().await?;
     let mom = page.get_by_role("menuitem", Some(NameMatch::regex("mom.*Shared with me")));
-    mom.wait_for().await?;
-
-    page.goto(&env.url("/?tab=files")).await?;
-    space_menu.click().await?;
     mom.wait_for().await?;
 
     page.close().await
@@ -440,7 +343,7 @@ async fn an_upload_shows_where_it_goes_and_attaching_moves_it_nowhere() -> Resul
     .await?;
 
     // Another name, a circle, a prefix, and sensitive.
-    page.goto(&env.url("/?tab=files")).await?;
+    page.goto(&env.url("/?kind=file")).await?;
     choose_file(&page, "IMG_1.txt", "lease").await?;
     page.get_by_text("Only you see it until you share it.")
         .wait_for()
@@ -473,10 +376,11 @@ async fn an_upload_shows_where_it_goes_and_attaching_moves_it_nowhere() -> Resul
     page.get_by_text("Uploaded lease.txt").wait_for().await?;
 
     // Attaching shares nothing. The place of the document is only offered.
+    let to_document = page.get_by_role("tab", Some(NameMatch::exact("Attach to document")));
+    let words = page.locator(r#"input[placeholder="Search documents..."]"#);
     choose_file(&page, "ticket.txt", "x").await?;
-    page.get_by_role("tab", Some(NameMatch::exact("Attach to document")))
-        .click()
-        .await?;
+    to_document.click().await?;
+    words.fill("trip").await?;
     page.get_by_role("option", Some(NameMatch::contains("Summer trip")))
         .click()
         .await?;
@@ -491,7 +395,13 @@ async fn an_upload_shows_where_it_goes_and_attaching_moves_it_nowhere() -> Resul
     let attach = page.get_by_role("button", Some(NameMatch::exact("Attach file")));
     attach.click().await?;
     page.get_by_text("Attached lease.txt").wait_for().await?;
+    // The next file starts without the choices of the one before.
     choose_file(&page, "ticket.txt", "x").await?;
+    page.get_by_role("button", Some(NameMatch::exact("Upload file")))
+        .wait_for()
+        .await?;
+    to_document.click().await?;
+    assert_eq!(words.input_value().await?, "");
     page.get_by_role("option", Some(NameMatch::contains("Summer trip")))
         .click()
         .await?;
@@ -612,7 +522,7 @@ async fn a_large_file_goes_up_in_parts_and_old_unfinished_uploads_are_gone() -> 
         r#"{{"userId":"{user}","documentId":"{upload_id}","isSecret":true,"uploadId":"{upload_id}",
             "filename":"passport.txt","size":10,"lastModified":0,"partSizeBytes":6,"totalParts":2}}"#
     );
-    page.goto(&env.url("/?tab=files")).await?;
+    page.goto(&env.url("/?kind=file")).await?;
     let sessions = format!("[{old},{}]", stored("film.txt")).replace('\n', "");
     page.eval_json(&format!(
         "['v1','v2'].forEach(v => sessionStorage.setItem('myctx.multipart.uploads.' + v, `{sessions}`))"
@@ -668,33 +578,35 @@ async fn only_archived_files_are_found_with_the_filter() -> Result<()> {
     overview.archived_file_count = 1;
     page.route_json("**/api/content/overview*", overview)
         .await?;
-    page.route(
-        "**/api/content/{files*,records?*kind=file*}",
-        |req| async move {
-            let archived = req.url.contains("archived=only");
-            RouteAction::from_result(entry("old-lease.pdf", "household", "").map(|file| {
-                RouteAction::json(RecordsResponse {
-                    records: if archived { vec![file] } else { Vec::new() },
-                    ..RecordsResponse::default()
-                })
-            }))
-        },
-    )
+    page.route("**/api/content/records?*", |req| async move {
+        let archived = req.url.contains("archived=only");
+        RouteAction::from_result(entry("old-lease.pdf", "household", "").map(|mut file| {
+            file.archived_at = Some(DEFAULT_TIMESTAMP);
+            RouteAction::json(RecordsResponse {
+                records: if archived { vec![file] } else { Vec::new() },
+                ..RecordsResponse::default()
+            })
+        }))
+    })
     .await?;
 
-    page.goto(&env.url("/?tab=files")).await?;
-    page.get_by_role(
-        "button",
-        Some(NameMatch::contains("Choose which files to show")),
-    )
-    .click()
-    .await?;
+    page.goto(&env.url("/")).await?;
+    page.get_by_text("Nothing saved yet").wait_for().await?;
+    page.get_by_role("button", Some(NameMatch::contains(FILTER)))
+        .click()
+        .await?;
     page.get_by_role("menuitem", Some(NameMatch::exact("Archived")))
         .click()
         .await?;
     page.get_by_role("link", Some(NameMatch::exact("old-lease.pdf")))
         .wait_for()
         .await?;
+    page.locator(".doc-table .archived-badge")
+        .wait_for()
+        .await?;
+    // It is archived already.
+    let select = page.get_by_role("button", Some(NameMatch::exact("Select")));
+    assert_eq!(select.count().await?, 0);
     page.close().await
 }
 
@@ -712,8 +624,8 @@ async fn the_list_narrows_to_a_prefix_and_to_kinds_of_files() -> Result<()> {
             asks.lock().await.push(query.to_owned());
             let name = match query {
                 q if q.contains("archived=only") => "old-lease.pdf",
-                q if q.contains("attached=0") => "loose.pdf",
                 q if q.contains("sensitive=1") => "passport.pdf",
+                q if q.contains("attached=0") => "loose.pdf",
                 _ => "lease.pdf",
             };
             RouteAction::from_result(entry(name, "household", "House/Lease").map(|file| {
@@ -726,7 +638,7 @@ async fn the_list_narrows_to_a_prefix_and_to_kinds_of_files() -> Result<()> {
     })
     .await?;
 
-    page.goto(&env.url("/?tab=files")).await?;
+    page.goto(&env.url("/?kind=file")).await?;
     page.get_by_role("button", Some(NameMatch::exact("House/Lease")))
         .click()
         .await?;
@@ -735,16 +647,13 @@ async fn the_list_narrows_to_a_prefix_and_to_kinds_of_files() -> Result<()> {
         .wait_for()
         .await?;
     for (label, name) in [
-        ("On no document", "loose.pdf"),
+        ("Files on no document", "loose.pdf"),
         ("Sensitive", "passport.pdf"),
         ("Archived", "old-lease.pdf"),
     ] {
-        page.get_by_role(
-            "button",
-            Some(NameMatch::contains("Choose which files to show")),
-        )
-        .click()
-        .await?;
+        page.get_by_role("button", Some(NameMatch::contains(FILTER)))
+            .click()
+            .await?;
         page.get_by_role("menuitem", Some(NameMatch::exact(label)))
             .click()
             .await?;
@@ -757,7 +666,7 @@ async fn the_list_narrows_to_a_prefix_and_to_kinds_of_files() -> Result<()> {
     let last = asked.lock().await.last().cloned().unwrap_or_default();
     assert_eq!(
         last,
-        "kind=file&space=household&prefix=House%2FLease&archived=only"
+        "kind=file&space=household&prefix=House%2FLease&archived=only&attached=0&sensitive=1&sort=updated"
     );
     page.close().await
 }
@@ -773,6 +682,8 @@ async fn a_file_for_a_sensitive_document_starts_sensitive_and_leaving_does_not_s
     passports.sensitive = true;
     let mut documents = empty_records_response();
     documents.records = vec![passports];
+    page.route_json("**/api/content/records?*", empty_records_response())
+        .await?;
     // With words, the picker asks for the best matches and not for the newest.
     page.route("**/api/content/records?*kind=document*", move |req| {
         let answer = match (req.query_param("query").as_deref(), req.query_param("sort")) {
@@ -810,7 +721,7 @@ async fn a_file_for_a_sensitive_document_starts_sensitive_and_leaving_does_not_s
     })
     .await?;
 
-    page.goto(&env.url("/?tab=files&prefix=Travel")).await?;
+    page.goto(&env.url("/?kind=file&prefix=Travel")).await?;
     choose_file(&page, "scan.txt", "scan").await?;
     page.get_by_role("tab", Some(NameMatch::exact("Attach to document")))
         .click()
@@ -835,13 +746,12 @@ async fn a_file_for_a_sensitive_document_starts_sensitive_and_leaving_does_not_s
     page.get_by_text("before leaving this page.")
         .wait_for()
         .await?;
-    assert!(page.url().await?.contains("tab=files"));
+    assert!(page.url().await?.contains("kind=file"));
     page.get_by_role("button", Some(NameMatch::exact("Clear all")))
         .first()
         .click()
         .await?;
-    page.wait_for_url(|url| url.query() == Some("tab=files"))
-        .await?;
+    page.wait_for_url(|url| url.query().is_none()).await?;
     release.notify_one();
     page.get_by_role("dialog", Some(NameMatch::exact("Share scan.txt too?")))
         .get_by_text("not this sensitive file")

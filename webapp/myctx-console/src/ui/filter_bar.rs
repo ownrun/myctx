@@ -60,7 +60,7 @@ pub fn InlineFilterInput(
             type=input_type
             class=input_class
             data-inline-filter="true"
-            maxlength="200"
+            maxlength=crate::routes::MAX_QUERY_LEN.to_string()
             placeholder=move || placeholder.get()
             aria-label=move || aria_label.get()
             prop:value=move || value.get()
