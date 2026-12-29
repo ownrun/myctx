@@ -15,6 +15,7 @@ use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::archive::{check_edit, lock_record};
+use crate::is_sensitive;
 use crate::sharing::check_assistant;
 use crate::{MemberOrder, VersionedMutationError, load_document_acl_rows};
 
@@ -236,6 +237,22 @@ async fn set_document_key(
         .map_err(AppError::from_sqlx)
 }
 
+/// Say why an assistant may not change the key of an import. More rights for the assistant help only with an ordinary
+/// document.
+async fn check_import_key(
+    tx: &mut Transaction<'_, Postgres>,
+    id: RecordUuid,
+) -> Result<(), AppError> {
+    let checked = check_assistant(tx, id, false).await;
+    if let Err(err) = &checked
+        && err.code() == ErrorCode::WriteAccessDenied
+        && is_sensitive(tx, id).await?
+    {
+        return Err(AppError::person_required());
+    }
+    checked
+}
+
 /// Update an active document or file at the revision that the caller has seen.
 pub async fn update_document(
     pools: &DbPools,
@@ -259,14 +276,8 @@ pub async fn update_document(
                     && let Some(key) = &external_key
                     && changes_import_key(tx, id, key.as_ref()).await?
                 {
-                    // An approval to edit does not cover this key, so do not send the assistant to ask for one. More
-                    // rights for the assistant would not help either.
-                    match check_assistant(tx, id, false).await {
-                        Err(err) if err.code() == ErrorCode::WriteAccessDenied => {
-                            return Err(AppError::person_required());
-                        }
-                        checked => checked?,
-                    }
+                    // An approval to edit does not cover this key, so do not send the assistant to ask for one.
+                    check_import_key(tx, id).await?;
                 }
                 let before = before?;
                 if external_key.is_some()
@@ -284,7 +295,7 @@ pub async fn update_document(
                     let (import_key, own_key) = split_key(key.as_ref());
                     if changes_import_key(tx, id, key.as_ref()).await? {
                         // An approval does not cover this key. PostgreSQL would only skip the row.
-                        check_assistant(tx, id, false).await?;
+                        check_import_key(tx, id).await?;
                         sqlx::query("UPDATE context.records SET external_key = $2 WHERE id = $1")
                             .bind(id.as_uuid())
                             .bind(import_key)

@@ -671,8 +671,18 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
     assert_eq!(upserted["id"], replacement["id"]);
     assert_eq!(upserted["outcome"], "updated");
 
-    // The person must allow a save under the key of a sensitive document too.
+    // More rights for the assistant would help with an ordinary document.
     let id = json_str(&replacement, "id")?;
+    let detach = json!({
+        "id": id, "expected_revision": upserted["revision"], "clear_fields": ["external_key"],
+        "reason": "test"
+    });
+    set_levels(&alice, "read", "edit").await?;
+    env.tool_err(&alice_jwt, "save_record", detach, "WRITE_ACCESS_DENIED")
+        .await?;
+    set_levels(&alice, "edit", "edit").await?;
+
+    // The person must allow a save under the key of a sensitive document too.
     alice.set_sensitive(id, true).await?;
     let again = json!({ "title": "Replacement", "external_key": thread_key, "reason": "test" });
     env.tool_err(&alice_jwt, "save_record", again, "APPROVAL_REQUIRED")
@@ -708,8 +718,11 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
         .tool_ok(&alice_jwt, "create_approval_link", args)
         .await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
-    env.tool_err(&alice_jwt, "save_record", detach.clone(), "PERSON_REQUIRED")
-        .await?;
+    for level in ["read", "edit"] {
+        set_levels(&alice, level, "edit").await?;
+        env.tool_err(&alice_jwt, "save_record", detach.clone(), "PERSON_REQUIRED")
+            .await?;
+    }
     detach["clear_fields"] = json!(["ends_on"]);
     env.tool_ok(&alice_jwt, "save_record", detach).await?;
     Ok(())
