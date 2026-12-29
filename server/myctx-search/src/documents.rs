@@ -375,12 +375,7 @@ async fn search_rows(
         .bind(q.sort.as_str())
         .bind(filter.expiring_within_days)
         .bind(filter.origin.map(OriginFilter::as_str))
-        .bind(
-            filter
-                .plugin_prefix
-                .as_ref()
-                .map(PluginPrefix::email_external_key_prefix),
-        )
+        .bind(filter.plugin_prefix.as_ref().map(PluginPrefix::as_str))
         .bind(myctx_types::FILE_EXTRACTOR_VERSION)
         .bind(file_type)
         .bind(filter.document_id.map(RecordUuid::into_uuid))

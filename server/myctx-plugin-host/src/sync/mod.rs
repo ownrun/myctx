@@ -206,13 +206,19 @@ impl PluginSyncEngine {
             .ok_or_else(|| service_error(PluginError::NotFound))
     }
 
-    /// The plugin, its system and its login, if the person may use it now.
-    async fn open_plugin(
+    /// For a plugin that the person chose, not one that an item names.
+    async fn own_plugin(
         &self,
         auth: &AuthUser,
         plugin_id: PluginUuid,
-    ) -> Result<(PluginRecord, &dyn Plugin, Login), ServiceError> {
-        let plugin = self.plugin_of_item(auth, plugin_id).await?;
+    ) -> Result<PluginRecord, ServiceError> {
+        get_user_plugin(&self.connections, &auth.caller, plugin_id)
+            .await?
+            .ok_or_else(|| ServiceError::NotFound("Plugin not found.".into()))
+    }
+
+    /// Its system and its login, if the person may use it now.
+    fn open_plugin(&self, plugin: &PluginRecord) -> Result<(&dyn Plugin, Login), ServiceError> {
         let system = self.system(plugin.kind)?;
         if !plugin.enabled {
             return Err(ServiceError::tool(
@@ -221,6 +227,6 @@ impl PluginSyncEngine {
             ));
         }
         let login = plugin.open_login(self.pools.keys())?;
-        Ok((plugin, system, login))
+        Ok((system, login))
     }
 }

@@ -364,7 +364,10 @@ pub async fn plugins_ui_and_sync(
             StatusCode::BAD_REQUEST,
         )
         .await?;
-    assert!(refused.to_string().contains("automatic sync"), "{refused}");
+    assert!(
+        refused.to_string().contains("does not sync by itself"),
+        "{refused}"
+    );
     sync_by_itself(&alice_web, &plugin_id.to_string()).await?;
     let queued = get_user_plugin(
         &Connections::new(env.pools.clone(), mock_plugins()),
@@ -373,6 +376,47 @@ pub async fn plugins_ui_and_sync(
     )
     .await?
     .context("mailbox before sync")?;
+    // Neither a running sync nor a paused mailbox looks like a failure of the mail server.
+    let sync_now = format!("/api/plugins/{plugin_id}/sync");
+    let ask = json!({ "action": "sync", "plugin_id": plugin_id.to_string() });
+    // As `advisory_lock_key`, also in servers of another version.
+    let lock = "SELECT pg_advisory_lock(('x' || left(encode(sha256(
+        'myctx:plugin_sync:'::bytea || uuid_send($1)), 'hex'), 16))::bit(64)::bigint)";
+    let mut other_server = env.ephemeral_admin_pool.acquire().await?;
+    sqlx::query(lock)
+        .bind(plugin_id)
+        .execute(&mut *other_server)
+        .await?;
+    let running = alice_web
+        .post_json(&sync_now, json!({}), StatusCode::TOO_MANY_REQUESTS)
+        .await?;
+    assert!(
+        running.to_string().contains("is syncing already"),
+        "{running}"
+    );
+    env.tool_err(&alice_jwt, "manage_plugin", ask.clone(), "LOCK_TIMEOUT")
+        .await?;
+    sqlx::query("SELECT pg_advisory_unlock_all()")
+        .execute(&mut *other_server)
+        .await?;
+    drop(other_server);
+    let enable = "UPDATE ingest.plugins SET enabled = $2 WHERE id = $1";
+    sqlx::query(enable)
+        .bind(plugin_id)
+        .bind(false)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    let paused = alice_web
+        .post_json(&sync_now, json!({}), StatusCode::BAD_REQUEST)
+        .await?;
+    assert!(paused.to_string().contains("is paused"), "{paused}");
+    env.tool_err(&alice_jwt, "manage_plugin", ask, "INVALID_INPUT")
+        .await?;
+    sqlx::query(enable)
+        .bind(plugin_id)
+        .bind(true)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
     // Alice triggers Sync Now -> imports school email + PDF attachment into alice's userspace
     let sync_body = alice_web
         .post_json(
@@ -617,8 +661,7 @@ pub async fn plugins_ui_and_sync(
         .as_str()
         .unwrap_or_default();
     assert!(
-        refused_msg.contains("configured for on-demand (manual) mode")
-            && refused_msg.contains("search_plugin_items"),
+        refused_msg.contains("A person can turn that on in Settings"),
         "expected clear manual-mode refusal message, got: {refused_msg}"
     );
 

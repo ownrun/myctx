@@ -11,7 +11,7 @@ use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage, PluginError, Rea
 use myctx_types::mime::enforce_mime_extension;
 use myctx_types::{
     BoxFuture, DocumentTitle, ExternalKey, PaperlessDocId, PaperlessLogin, PaperlessSettings,
-    PluginUuid, Tag, UploadFilename, ValidationError,
+    PluginKind, PluginUuid, Tag, UploadFilename, ValidationError,
 };
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, HeaderValue};
 use serde::{Deserialize, Serialize};
@@ -859,7 +859,7 @@ pub fn prepare_paperless_document_for_import(
             .chain(&doc.tags)
             .chain(extra_tags)
             .map(String::as_str)
-            .chain(["paperless"]),
+            .chain(PluginKind::Paperless.own_tag()),
         Tag::MAX_PER_DOCUMENT,
     )?;
 

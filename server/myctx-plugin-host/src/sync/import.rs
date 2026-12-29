@@ -66,7 +66,8 @@ impl PluginSyncEngine {
                 "`attachment_indices` is only for a single mail.",
             ));
         }
-        let (plugin, system, login) = self.open_plugin(auth, plugin_id).await?;
+        let plugin = self.plugin_of_item(auth, plugin_id).await?;
+        let (system, login) = self.open_plugin(&plugin)?;
         let items = items_of(system)?;
         let kind = plugin.kind;
         let connection = self.connection(&plugin, &login);

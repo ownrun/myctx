@@ -16,7 +16,7 @@ use crate::access::{
 use crate::auth::{ConsoleFlashError, LinkIdentityPayload, MeResponse, UploadCapabilitiesView};
 use crate::plugins::{EmailImportStatusWire, ImapTlsModeWire, PluginPayload, SyncModeWire};
 use crate::records::{CreateDocumentLinkRequest, UpdateContentDocumentRequest};
-use crate::search::RecordsQuery;
+use crate::search::{RecordsQuery, is_mail_key};
 use crate::transfers::{FileStorageKind, MultipartInitRequest, UploadFileQuery, UploadedFileView};
 use crate::{ApiErrorBody, ApiErrorEnvelope, DeletedResponse, OkResponse, endpoints};
 
@@ -212,12 +212,6 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
             assert!(serde_json::from_value::<crate::plugins::ItemsPayload>(bad).is_err());
         });
 
-    let prefix = myctx_types::PluginPrefix::from_email_external_key("email:0194F0A01111:42");
-    assert_eq!(prefix.as_ref().map(|p| p.as_str()), Some("0194f0a01111"));
-    assert_eq!(
-        prefix.map(|p| p.email_external_key_prefix()).as_deref(),
-        Some("email:0194f0a01111:")
-    );
     assert!(myctx_types::PluginPrefix::try_new("xyz").is_err());
 
     let renamed: AgentNameRequest = serde_json::from_value(serde_json::json!({
@@ -610,6 +604,13 @@ fn an_import_key_marks_an_email() -> TestResult {
     }))?;
 
     assert!(doc.is_email_document());
+    [
+        ("email:1", true),
+        ("thread:1", true),
+        ("paperless:1", false),
+    ]
+    .into_iter()
+    .for_each(|(key, mail)| assert_eq!(is_mail_key(Some(key)), mail, "{key}"));
     Ok(())
 }
 

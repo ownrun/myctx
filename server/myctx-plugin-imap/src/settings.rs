@@ -4,7 +4,8 @@ use std::time::Duration;
 use anyhow::Context as _;
 use myctx_plugin_api::{MAX_TAGS, PluginError, Settings};
 use myctx_types::{
-    ImapFolder, ImapUid, ImapUidValidity, MailSettings, SenderRule, Tag, ValidationError,
+    ImapFolder, ImapUid, ImapUidValidity, MailSettings, PluginKind, SenderRule, Tag,
+    ValidationError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -84,7 +85,7 @@ pub fn validate_and_normalize(mail: &mut MailSettings) -> Result<(), PluginError
         mail.default_tags
             .iter()
             .map(String::as_str)
-            .chain(["email"]),
+            .chain(PluginKind::Imap.own_tag()),
         MAX_TAGS,
     )?;
 

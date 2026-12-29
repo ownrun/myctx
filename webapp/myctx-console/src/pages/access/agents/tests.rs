@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use myctx_console_api::access::{AclRole, AgentRecordView, RecordKind, RecordLevel};
+use myctx_console_api::access::{AgentRecordView, RecordKind, RecordLevel};
 use myctx_types::{AuthScope, RecordPrefix, SpaceName, StoredOidcIssuer};
 use uuid::Uuid;
 
@@ -24,20 +24,16 @@ fn sample_agent(selected: bool) -> anyhow::Result<AgentView> {
     })
 }
 
-fn sample_record(
-    kind: RecordKind,
-    role: AclRole,
-    sensitive: bool,
-) -> anyhow::Result<AgentRecordView> {
+fn sample_record(kind: RecordKind, most: RecordLevel) -> anyhow::Result<AgentRecordView> {
     Ok(AgentRecordView {
         id: RecordUuid::from_non_nil(Uuid::from_u128(1))?,
         kind,
         title: "Taxes".to_string(),
         prefix: RecordPrefix::default(),
         space: SpaceName::try_new("personal")?,
-        role,
         archived: false,
-        sensitive,
+        sensitive: false,
+        most,
         circles: Vec::new(),
     })
 }
@@ -63,7 +59,7 @@ fn validates_agent_names_and_toggles_selection_items() -> anyhow::Result<()> {
 }
 
 #[test]
-fn access_to_a_record_is_the_least_of_level_role_and_scopes() -> anyhow::Result<()> {
+fn access_to_a_record_is_the_least_of_level_record_and_scopes() -> anyhow::Result<()> {
     let agent = sample_agent(false)?;
     let mut reader = agent.clone();
     reader.level = RecordLevel::Read;
@@ -76,10 +72,10 @@ fn access_to_a_record_is_the_least_of_level_role_and_scopes() -> anyhow::Result<
     .into_iter()
     .collect();
     let documents_only: HashSet<AuthScope> = [AuthScope::ContextRead].into_iter().collect();
-    let owned = sample_record(RecordKind::Document, AclRole::Owner, false)?;
-    let read = sample_record(RecordKind::Document, AclRole::Read, false)?;
-    let sensitive = sample_record(RecordKind::Document, AclRole::Owner, true)?;
-    let file = sample_record(RecordKind::File, AclRole::Owner, false)?;
+    let owned = sample_record(RecordKind::Document, RecordLevel::Edit)?;
+    let read = sample_record(RecordKind::Document, RecordLevel::Read)?;
+    let sensitive = sample_record(RecordKind::Document, RecordLevel::Find)?;
+    let file = sample_record(RecordKind::File, RecordLevel::Edit)?;
 
     assert_eq!(format_record_access(&agent, &all, &owned, true), "Edit");
     assert_eq!(format_record_access(&agent, &all, &read, true), "Read");

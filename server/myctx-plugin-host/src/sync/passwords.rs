@@ -160,7 +160,8 @@ impl PluginSyncEngine {
         auth: &AuthUser,
         plugin_id: PluginUuid,
     ) -> Result<(PluginRecord, &dyn Passwords, Login), ServiceError> {
-        let (plugin, system, login) = self.open_plugin(auth, plugin_id).await?;
+        let plugin = self.own_plugin(auth, plugin_id).await?;
+        let (system, login) = self.open_plugin(&plugin)?;
         let passwords = system.passwords().ok_or_else(|| {
             ServiceError::tool(
                 ErrorCode::InvalidInput,
@@ -176,7 +177,7 @@ impl PluginSyncEngine {
         auth: &AuthUser,
         plugin_id: PluginUuid,
     ) -> Result<Option<SavedPasswordList>, ServiceError> {
-        let plugin = self.plugin_of_item(auth, plugin_id).await?;
+        let plugin = self.own_plugin(auth, plugin_id).await?;
         self.saved_list(auth, &plugin).await
     }
 

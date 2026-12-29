@@ -312,7 +312,7 @@ fn kept_login(
         .map(|accounts| (accounts, account.unwrap_or_default().trim()));
     if account.as_ref().is_some_and(|(_, name)| name.is_empty()) {
         return Err(ServiceError::Invalid(
-            "Username must not be empty.".to_string(),
+            "Enter the name of the account.".to_string(),
         ));
     }
     let login = binding

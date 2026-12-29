@@ -73,7 +73,7 @@ fn travel_dossier_doc(
         "## Section A\n\nIntro A.\n\n### Sub A1\n\nDeep detail text.\n\n## Section B\n\nIntro B.\n",
     )?;
     doc.tags = vec!["travel".to_string()];
-    doc.external_key = Some("email:0194F0A01111:42".to_string());
+    doc.external_key = Some("paperless:0194f0a0111170008000000000000001:42".to_string());
     doc.created_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     doc.updated_at = myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     doc.sensitive = true;
@@ -848,14 +848,14 @@ async fn reader_filters_by_the_plugin_of_a_synced_email() -> Result<()> {
 
     page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
 
-    // Clicking Synced email provenance navigates with normalized lowercase hex plugin_prefix.
+    // The list shows what the same plugin imported, here a Paperless server.
     let wait_filtered_docs = page.watch_response(|url, _| url.path() == "/api/content/records");
-    page.get_by_role("button", Some(NameMatch::regex("Synced email")))
+    page.get_by_role("button", Some(NameMatch::regex("All from this plugin")))
         .click()
         .await?;
     drop(
         page.wait_for_function(
-            "() => new URL(location.href).searchParams.get('src') === '0194f0a01111'",
+            "() => new URL(location.href).searchParams.get('src') === '0194f0a0111170008000000000000001'",
             Duration::from_millis(25),
             None,
         )
@@ -865,7 +865,7 @@ async fn reader_filters_by_the_plugin_of_a_synced_email() -> Result<()> {
     let recorded_prefixes = doc_list_requests.lock().await.clone();
     assert_eq!(
         recorded_prefixes.last().and_then(|v| v.as_deref()),
-        Some("0194f0a01111")
+        Some("0194f0a0111170008000000000000001")
     );
 
     page.close().await

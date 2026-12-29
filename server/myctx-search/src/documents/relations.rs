@@ -10,7 +10,8 @@ use myctx_db::tx::UserTx;
 use myctx_db::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_records::documents::links::load_document_links_by_dir;
 use myctx_types::{
-    DocumentLinkDirection, LinkRelation, RecordKind, RecordUuid, RelatedDocumentKind, SpaceName,
+    DocumentLinkDirection, LinkRelation, PluginKind, RecordKind, RecordUuid, RelatedDocumentKind,
+    SpaceName,
 };
 use sqlx::Row;
 use uuid::Uuid;
@@ -286,11 +287,13 @@ pub async fn load_in_tx(
         )?;
     }
 
-    // Priority 3: Shared meaningful tags (excluding generic `"email"`).
+    // Priority 3: Shared meaningful tags, without those that everything from one kind of plugin has.
     if related.len() < MAX_RELATED_DOCUMENTS {
         let meaningful_tags: Vec<String> = target_tags
             .into_iter()
-            .filter(|t| t != "email" && t != "(untagged)")
+            .filter(|t| {
+                t != "(untagged)" && !PluginKind::VARIANTS.iter().any(|k| k.own_tag() == Some(t))
+            })
             .collect();
         if !meaningful_tags.is_empty() {
             let tag_rows = sqlx::query(

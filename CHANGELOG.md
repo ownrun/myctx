@@ -88,6 +88,11 @@
 - **The server remembers which mails, scans and files a document was imported from.** Before, the text of a conversation listed its mails in the line `Message-Keys`. You can now edit the text, remove the import key or detach a file, and the next import still adds no copy and finds new replies. If no saved version of an old conversation lists its mails any more, an import says so, and you import each new reply alone. Before, an import without that line did nothing and said nothing. The sync no longer adds a mail that is saved as a part of a conversation. To import one mail of a saved conversation answers with that conversation. New documents no longer have the lines `Message-Keys`, `Thread-ID` and `Source-ID`. Documents from before keep their text.
 - **You can edit the text of an imported mail, and the console still shows who sent it and when.** Both come from the database now and not from the text.
 - **An assistant can detach a sensitive file and change an import key like anything else in a record.** It needs an approval if the document is sensitive. Before, it had to ask you to do it. The original mail or scan stays protected.
+- **The filter "From plugins" now also finds conversations and documents from Paperless.** Before, it found only single mails, and the others counted as **Notes & docs**. The page of an imported record has a button for all that came from the same plugin, also for these.
+- Documents from Paperless are no longer shown as similar only because both have the tag `paperless`.
+- **Sync now** says when a sync is running already or the plugin is paused, in the console and to an assistant. Before, it looked as if the mail server had failed.
+- The page of an assistant now says **Read** for an archived record that you do not own, as the record itself does. What the assistant may do did not change.
+- A password manager that was removed answers "Plugin not found."
 
 ### Upgrade from v0.2.0
 

@@ -21,6 +21,7 @@ use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum OriginFilter {
+    /// All that a plugin imported.
     Email,
     Note,
 }

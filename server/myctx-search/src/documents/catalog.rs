@@ -74,7 +74,6 @@ pub async fn overview(
              WHERE kind = 'document'
                AND archived_at IS NULL
                AND external_key IS NOT NULL
-               AND starts_with(external_key, 'email:')
            )::bigint AS email_count,
            COUNT(*) FILTER (WHERE kind = 'document' AND archived_at IS NOT NULL)::bigint AS archived_count,
            COUNT(*) FILTER (WHERE kind = 'file' AND archived_at IS NOT NULL)::bigint AS archived_file_count,

@@ -8,13 +8,14 @@ use myctx_db::db::DbPools;
 use myctx_db::tx::UserTx;
 use myctx_db::{from_sqlx, to_raw_uuids};
 use myctx_types::{
-    AclRole, AgentClientIdentity, AgentId, AuthScope, CircleName, EffectiveScopes, RecordKind,
-    RecordLevel, RecordPrefix, RecordUuid, SpaceName, StoredOidcIssuer,
+    AgentClientIdentity, AgentId, AuthScope, CircleName, EffectiveScopes, RecordKind, RecordLevel,
+    RecordPrefix, RecordUuid, SpaceName, StoredOidcIssuer,
 };
 use serde::Deserialize;
 use sqlx::types::Json;
 
 use crate::Access;
+use crate::approvals::level_of_person;
 
 /// Notes that this assistant signed in for the person. Returns the scopes that its limits leave, with its ID.
 pub async fn observe_agent(
@@ -93,9 +94,10 @@ pub struct AgentRecordEntry {
     pub title: String,
     pub space: SpaceName,
     pub prefix: RecordPrefix,
-    pub role: AclRole,
     pub archived: bool,
     pub sensitive: bool,
+    /// The most that an assistant of the person can do with it without asking.
+    pub most: RecordLevel,
     pub circles: Vec<CircleName>,
 }
 
@@ -230,18 +232,18 @@ pub async fn records(
         sqlx::query("SELECT set_config('myctx.keyword_search','on',true)")
             .execute(&mut **tx).await.map_err(from_sqlx)?;
         let row: Option<Json<AgentRecordsPage>> = sqlx::query_scalar(
-            "SELECT jsonb_build_object(
+            concat!("SELECT jsonb_build_object(
               'revision',g.access_revision,
               'circles', ARRAY(SELECT circle FROM context.my_circles()),
               'records', ARRAY(
-                SELECT jsonb_build_object('id',i.id,'kind',i.kind,'title',i.title,'space',i.space,'prefix',i.prefix,
-                  'archived',i.archived_at IS NOT NULL,'role',context.my_record_access_name(i.id),
-                  'sensitive',i.sensitive,
-                  'circles',ARRAY(SELECT ic.circle FROM context.record_circles ic WHERE ic.record_id=i.id))
-                FROM context.records i WHERE ($2 OR context.agent_includes(g.agent_id,i.id))
-                  AND ($3='' OR strpos(lower(i.title),lower($3))>0 OR strpos(lower(i.space),lower($3))>0)
-                ORDER BY i.title,i.id OFFSET $4 LIMIT 51))
-             FROM context.agents g WHERE g.agent_id=$1 AND g.last_seen IS NOT NULL"
+                SELECT jsonb_build_object('id',r.id,'kind',r.kind,'title',r.title,'space',r.space,'prefix',r.prefix,
+                  'archived',r.archived_at IS NOT NULL,'sensitive',r.sensitive,
+                  'most',CASE WHEN r.sensitive THEN 'find' WHEN ", level_of_person!(), " = 3 THEN 'edit' ELSE 'read' END,
+                  'circles',ARRAY(SELECT ic.circle FROM context.record_circles ic WHERE ic.record_id=r.id))
+                FROM context.records r WHERE ($2 OR context.agent_includes(g.agent_id,r.id))
+                  AND ($3='' OR strpos(lower(r.title),lower($3))>0 OR strpos(lower(r.space),lower($3))>0)
+                ORDER BY r.title,r.id OFFSET $4 LIMIT 51))
+             FROM context.agents g WHERE g.agent_id=$1 AND g.last_seen IS NOT NULL")
         ).bind(id.as_str()).bind(page.edit).bind(page.q.trim()).bind(i64::from(page.offset))
         .fetch_optional(&mut **tx).await.map_err(from_sqlx)?;
         row.map(|r| r.0)
@@ -308,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_documents_page_decodes_roles_circles_and_rejects_invalid_role() -> anyhow::Result<()> {
+    fn agent_documents_page_decodes_circles_and_rejects_an_unknown_level() -> anyhow::Result<()> {
         let mut json = json!({
             "revision": 2,
             "circles": ["family", "taxes"],
@@ -319,19 +321,19 @@ mod tests {
                 "space": "family",
                 "prefix": "Insurance",
                 "archived": false,
-                "role": "owner",
                 "sensitive": true,
+                "most": "find",
                 "circles": ["family"]
             }]
         });
         let page: AgentRecordsPage = serde_json::from_value(json.clone())?;
         assert_eq!(page.revision, 2);
         assert_eq!(page.circles.len(), 2);
-        assert_eq!(page.records[0].role, AclRole::Owner);
+        assert_eq!(page.records[0].most, RecordLevel::Find);
         assert_all_required::<AgentRecordsPage>(&json);
         assert_all_required::<AgentRecordEntry>(&json["records"][0]);
 
-        json["records"][0]["role"] = json!("superuser");
+        json["records"][0]["most"] = json!("everything");
         assert!(serde_json::from_value::<AgentRecordsPage>(json).is_err());
         Ok(())
     }

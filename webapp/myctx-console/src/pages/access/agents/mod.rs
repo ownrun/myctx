@@ -1243,7 +1243,7 @@ pub fn AgentsSettingsView(
                                                                         row.title.clone(),
                                                                         row.space.clone(),
                                                                         row.archived,
-                                                                        row.role,
+                                                                        row.most,
                                                                         row.sensitive,
                                                                         row.kind,
                                                                         *is_edit,

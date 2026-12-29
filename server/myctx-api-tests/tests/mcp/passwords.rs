@@ -122,7 +122,9 @@ pub async fn the_list_of_a_password_manager(env: &TestServer) -> Result<()> {
 
     // Nobody else reaches it, and an assistant does not even see that it is there.
     let bob = env.bob_web().await?;
-    bob.get_status(passwords, StatusCode::NOT_FOUND).await?;
+    let gone = bob.get_status(passwords, StatusCode::NOT_FOUND).await?;
+    let gone: Value = gone.json().await?;
+    assert_eq!(gone["error"]["message"], "Plugin not found.");
     for call in ["request", "check"] {
         let path = format!("{passwords}/{call}");
         bob.req_status(Method::POST, &path, Some(json!({})), StatusCode::NOT_FOUND)

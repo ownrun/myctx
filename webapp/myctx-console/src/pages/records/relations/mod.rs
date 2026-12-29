@@ -13,7 +13,7 @@ use myctx_console_api::records::{
 };
 use myctx_console_api::search::{
     ContentDocumentRelationsResponse, ContentDocumentSummary, RecordsQuery, RelatedDocumentKind,
-    RelatedDocumentView,
+    RelatedDocumentView, is_mail_key,
 };
 use myctx_types::{DocumentSortOrder, RecordKind, RecordUuid, ShortDescription};
 use strum::VariantArray;
@@ -567,11 +567,7 @@ pub fn RelationsPanel(
                                                 );
                                                 let dir = link.direction;
                                                 let is_outgoing = link.direction == DocumentLinkDirection::Outgoing;
-                                                let is_email = link
-                                                    .document
-                                                    .external_key
-                                                    .as_deref()
-                                                    .is_some_and(|k| k.starts_with("email:"));
+                                                let is_email = is_mail_key(link.document.external_key.as_deref());
                                                 let is_archived = link.document.archived_at.is_some();
                                                 let updated_rel =
                                                     format_relative_past_ts(link.document.updated_at);
@@ -703,10 +699,7 @@ fn render_related_group(
                     let rid = r.id;
                     let title = r.title.clone();
                     let title_aria = r.title;
-                    let is_email = r
-                        .external_key
-                        .as_deref()
-                        .is_some_and(|k| k.starts_with("email:"));
+                    let is_email = is_mail_key(r.external_key.as_deref());
                     let is_archived = r.archived_at.is_some();
                     let dir_label = if r.relation_kind == RelatedDocumentKind::Reference {
                         match r.direction {

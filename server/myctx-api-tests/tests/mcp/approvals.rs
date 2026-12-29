@@ -455,6 +455,15 @@ pub async fn assistants_of_a_record(env: &TestServer) -> Result<()> {
     env.tool_ok(&env.bob_jwt()?, "orient", json!({})).await?;
     let path = format!("/api/content/records/{id}/agents");
     assert_eq!(bob.get_json(&path).await?[0]["level"], "edit");
+    // The page of the assistant says the same.
+    let agent = json_str(&bob.get_json(&path).await?[0], "id")?.to_string();
+    let most = async |title| {
+        let page = bob
+            .get_json(&format!("/api/agents/{agent}?edit=true&q={title}"))
+            .await?;
+        anyhow::Ok(page["records"][0]["most"].clone())
+    };
+    assert_eq!(most("Old%20notes").await?, "edit");
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     sqlx::query("UPDATE context.records SET archived_at = now() WHERE id = $1::uuid")
         .bind(id.to_string())
@@ -462,6 +471,11 @@ pub async fn assistants_of_a_record(env: &TestServer) -> Result<()> {
         .await?;
     tx.commit().await?;
     assert_eq!(bob.get_json(&path).await?[0]["level"], "read");
+    assert_eq!(most("Old%20notes").await?, "read");
+    // Without an approval, nobody's assistant opens a sensitive record, not even that of the owner.
+    env.add_document(env.bob_id, &env.bob_role, "Diary", true)
+        .await?;
+    assert_eq!(most("Diary").await?, "find");
     Ok(())
 }
 
