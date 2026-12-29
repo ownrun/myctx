@@ -93,20 +93,14 @@ pub(crate) mod serde_duration_secs {
 pub(crate) mod serde_opt_duration_secs {
     use std::time::Duration;
 
-    use serde::{Deserialize, Deserializer, Serializer};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    #[expect(
-        clippy::ref_option,
-        reason = "serde `with` attribute passes &Option<T> to serialize"
-    )]
-    pub fn serialize<S>(value: &Option<Duration>, serializer: S) -> Result<S::Ok, S::Error>
+    pub fn serialize<S, T>(value: &T, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
+        T: Copy + Into<Option<Duration>>,
     {
-        match value {
-            Some(d) => serializer.serialize_some(&d.as_secs()),
-            None => serializer.serialize_none(),
-        }
+        (*value).into().map(|d| d.as_secs()).serialize(serializer)
     }
 
     pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Duration>, D::Error>
