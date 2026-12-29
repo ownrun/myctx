@@ -7,12 +7,12 @@ use myctx_auth::options::{
 };
 use myctx_auth::{OAuthState, SignIns};
 use myctx_blobs::BlobStore;
-use myctx_config::{Config, RuntimeSecrets};
 use myctx_db::db::DbPools;
 use myctx_records::Records;
 use myctx_requests::Requests;
 use myctx_search::Search;
 use myctx_sources::Connections;
+use myctx_sources::options::SyncOptions;
 use myctx_transfers::FileTransfers;
 use myctx_types::{EffectiveScopes, OidcIssuer, OidcProviderId, ProviderRegistrationMode};
 use sqlx::postgres::PgPoolOptions;
@@ -145,26 +145,14 @@ pub fn test_state_with(oauth: OAuthOptions, db_url: &str) -> anyhow::Result<Cons
     })
 }
 
-/// For the sync, which still reads the settings.
-pub fn test_config() -> anyhow::Result<Config> {
-    let toml = r#"
-[server]
-public_base_url = "https://ctx.example.com"
-
-[auth.provider]
-id = "rauthy"
-issuer = "https://id.ts.example.com/auth/v1"
-client_id = "myctx-console"
-
-[files]
-blob_dir = "/tmp/myctx-routes-test-blobs"
-
-[sources]
-enabled = true
-"#;
-    let mut secrets = RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1/context");
-    secrets.server_key = Some(myctx_sealing::new_identity()?.0);
-    Config::from_toml_and_secrets(toml, secrets)
+pub fn test_sync_options() -> SyncOptions {
+    SyncOptions {
+        poll_tick: Duration::from_secs(11),
+        max_message_bytes: 100_000,
+        max_blob_bytes: 1_000_000,
+        max_sources_per_user: 2,
+        allowed_private_hosts: Vec::new(),
+    }
 }
 
 pub struct TestBlobStore<F>(pub F);

@@ -8,15 +8,20 @@ use axum::{Form, Json, Router};
 use http::{HeaderMap, StatusCode, header};
 use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use myctx_caller::ServiceError;
-use myctx_sources::{
+use myctx_plugin_api::PluginError;
+use myctx_plugin_imap::{
     FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCredentials, ImapCursor,
     ImapMessageFetchRef, ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapSourceConfig,
-    ImapTransport, PaperlessCredentials, PaperlessDocumentDetail, PaperlessDocumentSummary,
+    ImapTransport,
+};
+use myctx_plugin_paperless::{
+    PaperlessCredentials, PaperlessDocumentDetail, PaperlessDocumentSummary,
     PaperlessDownloadedPdf, PaperlessListResult, PaperlessSourceConfig, PaperlessTestResult,
     PaperlessTransport,
 };
-use myctx_types::{BoxFuture, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId};
+use myctx_types::{
+    BoxFuture, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId, ValidationError,
+};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
@@ -56,8 +61,12 @@ pub fn ed25519_test_key(seed: [u8; 32], kid: &str) -> Result<(EncodingKey, Jwk)>
 
 pub struct MockImapTransport;
 
-fn check_mock_imap_creds(creds: &ImapCredentials) -> bool {
-    creds.username == "alice@gmail.com" && creds.password == "super-secret-app-pw"
+fn check_mock_imap_creds(creds: &ImapCredentials) -> Result<()> {
+    anyhow::ensure!(
+        creds.username == "alice@gmail.com" && creds.password == "super-secret-app-pw",
+        "unexpected mock IMAP credentials"
+    );
+    Ok(())
 }
 
 /// What a sync of the folder finds.
@@ -89,12 +98,9 @@ impl ImapTransport for MockImapTransport {
         _cfg: &'a ImapSourceConfig,
         creds: &'a ImapCredentials,
         _allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<Vec<String>>> {
+    ) -> BoxFuture<'a, Result<Vec<String>, PluginError>> {
         Box::pin(async move {
-            anyhow::ensure!(
-                check_mock_imap_creds(creds),
-                "unexpected mock IMAP credentials"
-            );
+            check_mock_imap_creds(creds)?;
             Ok(vec!["INBOX".to_string(), "School".to_string()])
         })
     }
@@ -107,14 +113,11 @@ impl ImapTransport for MockImapTransport {
         cursor: Option<&'a ImapCursor>,
         _max_message_bytes: usize,
         _allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<FolderFetchResult>> {
+    ) -> BoxFuture<'a, Result<FolderFetchResult, PluginError>> {
         Box::pin(async move {
-            anyhow::ensure!(
-                check_mock_imap_creds(creds),
-                "unexpected mock IMAP credentials"
-            );
-            let uidvalidity = ImapUidValidity::try_new(9001)?;
-            let uid_101 = ImapUid::try_new(101)?;
+            check_mock_imap_creds(creds)?;
+            let uidvalidity = ImapUidValidity::try_new(9001).map_err(ValidationError::from)?;
+            let uid_101 = ImapUid::try_new(101).map_err(ValidationError::from)?;
             let already_synced = cursor
                 .is_some_and(|c| c.uidvalidity == Some(uidvalidity) && c.last_uid >= Some(uid_101));
             if already_synced {
@@ -143,16 +146,12 @@ impl ImapTransport for MockImapTransport {
         creds: &'a ImapCredentials,
         req: &'a ImapSearchRequest,
         _allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<ImapSearchResult, ServiceError>> {
+    ) -> BoxFuture<'a, Result<ImapSearchResult, PluginError>> {
         Box::pin(async move {
-            if !check_mock_imap_creds(creds) {
-                return Err(ServiceError::Internal(anyhow::anyhow!(
-                    "unexpected mock IMAP credentials"
-                )));
-            }
+            check_mock_imap_creds(creds)?;
             let folder = match &req.folder {
                 Some(folder) => folder.clone(),
-                None => ImapFolder::parse_or_inbox("")?,
+                None => ImapFolder::parse_or_inbox("").map_err(ValidationError::from)?,
             };
             let from = "USCIS <no-reply@uscis.dhs.gov>";
             let subject = "I-485 Receipt Notice";
@@ -176,7 +175,7 @@ impl ImapTransport for MockImapTransport {
             let mut messages = Vec::new();
             if matches_query && matches_from && matches_subject {
                 messages.push(ImapSearchHit {
-                    uid: ImapUid::try_new(202)?,
+                    uid: ImapUid::try_new(202).map_err(ValidationError::from)?,
                     from: from.to_string(),
                     to: "Alice <alice@gmail.com>".to_string(),
                     subject: subject.to_string(),
@@ -218,7 +217,7 @@ impl ImapTransport for MockImapTransport {
             }
             Ok(ImapSearchResult {
                 folder,
-                uidvalidity: Some(ImapUidValidity::try_new(9001)?),
+                uidvalidity: Some(ImapUidValidity::try_new(9001).map_err(ValidationError::from)?),
                 total_matches,
                 messages,
             })
@@ -232,16 +231,13 @@ impl ImapTransport for MockImapTransport {
         message: &'a ImapMessageFetchRef,
         _max_message_bytes: usize,
         _allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<FetchedSingleMessage, ServiceError>> {
+    ) -> BoxFuture<'a, Result<FetchedSingleMessage, PluginError>> {
         Box::pin(async move {
-            if !check_mock_imap_creds(creds) {
-                return Err(ServiceError::Internal(anyhow::anyhow!(
-                    "unexpected mock IMAP credentials"
-                )));
-            }
-            let server_uidvalidity = ImapUidValidity::try_new(9001)?;
+            check_mock_imap_creds(creds)?;
+            let server_uidvalidity =
+                ImapUidValidity::try_new(9001).map_err(ValidationError::from)?;
             if message.uidvalidity != server_uidvalidity {
-                return Err(ServiceError::Conflict(format!(
+                return Err(PluginError::Changed(format!(
                     "IMAP mailbox UIDVALIDITY changed (expected {}, server {server_uidvalidity}). Re-run search_emails.",
                     message.uidvalidity
                 )));
@@ -343,7 +339,7 @@ impl ImapTransport for MockImapTransport {
                     "--TWOFILES--\r\n"
                 ),
                 _ => {
-                    return Err(ServiceError::NotFound(format!(
+                    return Err(PluginError::NotFound(format!(
                         "Message UID {} not found.",
                         message.uid
                     )));
@@ -364,26 +360,26 @@ impl ImapTransport for MockImapTransport {
 
 pub struct MockPaperlessTransport;
 
-fn check_paperless_token(creds: &PaperlessCredentials) -> Result<(), ServiceError> {
+fn check_paperless_token(creds: &PaperlessCredentials) -> Result<(), PluginError> {
     if creds.api_token != "pl-test-token-secret" {
-        return Err(ServiceError::Unauthorized(
+        return Err(PluginError::Unavailable(
             "Invalid Paperless API token.".to_string(),
         ));
     }
     Ok(())
 }
 
-fn check_paperless_doc_id(doc_id: PaperlessDocId) -> Result<(), ServiceError> {
+fn check_paperless_doc_id(doc_id: PaperlessDocId) -> Result<(), PluginError> {
     if doc_id.get() != 418 {
-        return Err(ServiceError::NotFound(format!(
+        return Err(PluginError::NotFound(format!(
             "Paperless document {doc_id} not found."
         )));
     }
     Ok(())
 }
 
-fn mock_paperless_doc_id() -> Result<PaperlessDocId, ServiceError> {
-    PaperlessDocId::try_new(418).map_err(|err| ServiceError::Internal(err.into()))
+fn mock_paperless_doc_id() -> Result<PaperlessDocId, PluginError> {
+    PaperlessDocId::try_new(418).map_err(|err| PluginError::Other(err.into()))
 }
 
 impl PaperlessTransport for MockPaperlessTransport {
@@ -392,7 +388,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         _cfg: &'a PaperlessSourceConfig,
         creds: &'a PaperlessCredentials,
         _allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<PaperlessTestResult, ServiceError>> {
+    ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>> {
         Box::pin(async move {
             check_paperless_token(creds)?;
             Ok(PaperlessTestResult {
@@ -409,7 +405,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         query: Option<&'a str>,
         limit: usize,
         _allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<PaperlessListResult, ServiceError>> {
+    ) -> BoxFuture<'a, Result<PaperlessListResult, PluginError>> {
         Box::pin(async move {
             check_paperless_token(creds)?;
             let title = "2026 Lease Agreement";
@@ -447,7 +443,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         creds: &'a PaperlessCredentials,
         doc_id: PaperlessDocId,
         _allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, ServiceError>> {
+    ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, PluginError>> {
         Box::pin(async move {
             check_paperless_token(creds)?;
             check_paperless_doc_id(doc_id)?;
@@ -472,7 +468,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         creds: &'a PaperlessCredentials,
         doc_id: PaperlessDocId,
         _allowed_private_hosts: &'a [String],
-    ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, ServiceError>> {
+    ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, PluginError>> {
         Box::pin(async move {
             check_paperless_token(creds)?;
             check_paperless_doc_id(doc_id)?;

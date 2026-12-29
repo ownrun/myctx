@@ -80,7 +80,7 @@ async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
 fn sources_handle(state: &ConsoleState) -> anyhow::Result<myctx_sources::SourcesHandle> {
     Ok(myctx_sources::SourcesHandle {
         sync: Arc::new(SourceSyncEngine::new(
-            Arc::new(test_config()?),
+            test_sync_options(),
             lazy_pools(TEST_DB_URL)?,
             state.blobs.clone(),
         )),

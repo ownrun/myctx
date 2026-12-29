@@ -1,0 +1,32 @@
+[package]
+name = "myctx-plugin-imap"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "The IMAP mailboxes of myctx: settings, login, protocol, and the document that an email becomes"
+
+[dependencies]
+anyhow = { workspace = true }
+async-imap = { workspace = true }
+futures-util = { workspace = true }
+hex = { workspace = true }
+jiff = { workspace = true }
+log = { workspace = true }
+myctx-email = { workspace = true }
+myctx-outbound = { workspace = true }
+myctx-plugin-api = { workspace = true }
+myctx-types = { workspace = true }
+serde = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "net", "time"] }
+tokio-rustls = { workspace = true }
+tracing = { workspace = true }
+webpki-roots = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+rstest = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

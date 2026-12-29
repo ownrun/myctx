@@ -29,9 +29,7 @@ tokio = { workspace = true, features = ["io-util", "sync"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
-myctx-config = { workspace = true }
 myctx-db = { workspace = true }
-myctx-sealing = { workspace = true }
 myctx-transfers = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
 sqlx = { workspace = true }

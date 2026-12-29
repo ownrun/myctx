@@ -11,7 +11,7 @@ use myctx_sources::sync::{
 use myctx_sources::{
     EmailFeedHit, EmailFeedRequest, EmailImportStatus, EmailThreadMember, ImapMessageFetchRef,
     ImapSearchRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportPaperlessRequest,
-    SourceDraft, SourcesHandle, SyncAuditContext, validate_and_normalize_base_url,
+    SourceDraft, SourcesHandle, SyncAuditContext, service_error, validate_and_normalize_base_url,
 };
 use myctx_types::{
     AuditReason, AuthScope, DocumentTitle, ImapFolder, MAX_QUERY_CHARS, RecordPrefix, SourceName,
@@ -800,9 +800,10 @@ async fn manage_source_setup_link(
     };
 
     let (host, base_url) = match (effective_kind, raw_host_or_url) {
-        (Some(SourceKind::Paperless), Some(ep)) => {
-            (None, Some(validate_and_normalize_base_url(ep)?))
-        }
+        (Some(SourceKind::Paperless), Some(ep)) => (
+            None,
+            Some(validate_and_normalize_base_url(ep).map_err(service_error)?),
+        ),
         (_, Some(ep)) => {
             let norm = ep.to_ascii_lowercase();
             if norm.len() > 253

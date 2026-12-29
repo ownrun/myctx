@@ -18,8 +18,9 @@ pub use import::query_source_import_stats;
 pub use management::ConnectionTest;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
-use myctx_config::Config;
 use myctx_db::db::DbPools;
+use myctx_plugin_imap::{ImapCredentials, ImapTransport, LiveImapTransport};
+use myctx_plugin_paperless::{LivePaperlessTransport, PaperlessTransport};
 use myctx_records::Records;
 use myctx_types::{RecordUuid, SourceUuid, UserId};
 use tokio::sync::Notify;
@@ -37,9 +38,7 @@ use self::cache::{
 };
 use self::import::upsert_document_link_in_tx;
 use crate::Connections;
-use crate::crypto::ImapCredentials;
-use crate::imap::{ImapTransport, LiveImapTransport};
-use crate::paperless::{LivePaperlessTransport, PaperlessTransport};
+use crate::options::SyncOptions;
 use crate::store::{
     self, AuditEvent, SourceAuditAction, SourceKind, SourceRecord, get_user_source,
     insert_audit_event, undismiss_triage_key,
@@ -50,7 +49,7 @@ const SYNC_ACTOR: &str = "email-sync";
 
 /// Coordinates per-user connector syncing and on-demand feeds/imports (IMAP & Paperless-ngx).
 pub struct SourceSyncEngine {
-    config: Arc<Config>,
+    options: SyncOptions,
     pools: DbPools,
     connections: Connections,
     records: Records,
@@ -71,9 +70,9 @@ impl SourceSyncEngine {
         }
     }
 
-    pub fn new(config: Arc<Config>, pools: DbPools, blobs: Arc<dyn BlobStore>) -> Self {
+    pub fn new(options: SyncOptions, pools: DbPools, blobs: Arc<dyn BlobStore>) -> Self {
         Self::with_transports(
-            config,
+            options,
             pools,
             blobs,
             Arc::new(LiveImapTransport),
@@ -82,13 +81,13 @@ impl SourceSyncEngine {
     }
 
     pub fn with_transport(
-        config: Arc<Config>,
+        options: SyncOptions,
         pools: DbPools,
         blobs: Arc<dyn BlobStore>,
         transport: Arc<dyn ImapTransport>,
     ) -> Self {
         Self::with_transports(
-            config,
+            options,
             pools,
             blobs,
             transport,
@@ -97,14 +96,14 @@ impl SourceSyncEngine {
     }
 
     pub fn with_transports(
-        config: Arc<Config>,
+        options: SyncOptions,
         pools: DbPools,
         blobs: Arc<dyn BlobStore>,
         transport: Arc<dyn ImapTransport>,
         paperless: Arc<dyn PaperlessTransport>,
     ) -> Self {
         Self {
-            config,
+            options,
             connections: Connections::new(pools.clone()),
             records: Records::new(pools.clone()),
             pools,
@@ -145,10 +144,9 @@ impl SourceSyncEngine {
     }
 
     fn max_attachment_bytes(&self) -> u64 {
-        self.config
-            .files
+        self.options
             .max_blob_bytes
-            .min(self.config.sources.max_message_bytes as u64)
+            .min(self.options.max_message_bytes as u64)
     }
 
     async fn record_audit(

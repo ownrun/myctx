@@ -17,7 +17,7 @@ use tokio::task::JoinSet;
 
 use crate::app::{ServerComponents, build_app};
 use crate::doctor::format_zero_users_hint;
-use crate::options::{file_options, oauth_options};
+use crate::options::{file_options, oauth_options, sync_options};
 use crate::self_check::boot_self_check;
 
 // Only repeat read-only initialization. Never replay a migration or serve
@@ -103,7 +103,7 @@ impl Runtime {
         ));
         let sync = if config.sources.enabled {
             Some(Arc::new(SourceSyncEngine::new(
-                config.clone(),
+                sync_options(&config),
                 pools.clone(),
                 blobs.clone(),
             )))

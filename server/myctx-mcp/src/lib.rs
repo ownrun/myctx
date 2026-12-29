@@ -680,9 +680,9 @@ mod tests {
     use anyhow::Context as _;
     use http::{StatusCode, header};
     use myctx_blobs::BlobStore;
-    use myctx_config::{Config, RuntimeSecrets};
     use myctx_db::db::DbPools;
     use myctx_sources::SourcesHandle;
+    use myctx_sources::options::SyncOptions;
     use rstest::rstest;
     use sqlx::postgres::PgPoolOptions;
 
@@ -1058,40 +1058,14 @@ mod tests {
         let request = PaginatedRequestParams::default().with_cursor(Some("invalid".into()));
         assert!(server.tool_list(Some(&request), None).is_err());
 
-        let toml_with_sources = format!(
-            r#"
-[server]
-public_base_url = "https://ctx.example.com/"
-
-[auth.provider]
-id = "rauthy"
-display_name = "Rauthy"
-issuer = "https://id.ts.example.com/auth/v1"
-client_id = "myctx-console"
-
-[auth.external_as]
-provider = "rauthy"
-scopes_supported = ["context:read", "context:write"]
-required_scopes = ["context:read"]
-
-[files]
-blob_dir = "{blob_dir}"
-
-[sources]
-enabled = true
-"#,
-            blob_dir = blob_dir.path().display()
-        );
-        let mut secrets_with_sources =
-            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1/context");
-        secrets_with_sources.server_key = Some(myctx_sealing::new_identity()?.0);
-        let cfg_with_sources = Arc::new(Config::from_toml_and_secrets(
-            &toml_with_sources,
-            secrets_with_sources,
-        )?);
-        cfg_with_sources.verify_runtime_prereqs()?;
         let sync = Arc::new(myctx_sources::SourceSyncEngine::new(
-            cfg_with_sources,
+            SyncOptions {
+                poll_tick: std::time::Duration::from_secs(11),
+                max_message_bytes: 100_000,
+                max_blob_bytes: 1_000_000,
+                max_sources_per_user: 2,
+                allowed_private_hosts: Vec::new(),
+            },
             pools,
             blobs,
         ));

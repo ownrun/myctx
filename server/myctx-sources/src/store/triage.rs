@@ -4,6 +4,7 @@ use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::RowValidated as _;
 use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
+use myctx_plugin_paperless::format_paperless_external_key;
 use myctx_types::{ExternalKey, PaperlessDocId, SourceUuid};
 use sqlx::Row;
 
@@ -49,16 +50,6 @@ pub fn validate_paperless_doc_id(doc_id: u64) -> Result<PaperlessDocId, ServiceE
             "Invalid `doc_id`: must be between 1 and 999999999999.".to_string(),
         )
     })
-}
-
-/// Format the canonical source-bound Paperless `external_key`: `paperless:<source32>:<doc_id>`.
-pub fn format_paperless_external_key(source_id: SourceUuid, doc_id: PaperlessDocId) -> String {
-    format!("paperless:{}:{doc_id}", source_id.as_uuid().simple())
-}
-
-/// Format the canonical Paperless `context.record_versions.external_uri`: `paperless:doc/<doc_id>`.
-pub fn format_paperless_external_uri(doc_id: PaperlessDocId) -> String {
-    format!("paperless:doc/{doc_id}")
 }
 
 /// Validate that `external_key` strictly matches `paperless:<source32>:<doc_id>` (`1..=12` ASCII digits,

@@ -80,10 +80,6 @@ async fn with_database(
     )
 }
 
-#[expect(
-    clippy::print_stderr,
-    reason = "tests using this crate have no log subscriber"
-)]
 fn finish(outcome: std::thread::Result<Result<()>>, cleanup: Result<()>) -> Result<()> {
     match outcome {
         Ok(Ok(())) => cleanup,
@@ -93,7 +89,7 @@ fn finish(outcome: std::thread::Result<Result<()>>, cleanup: Result<()>) -> Resu
         },
         Err(panic) => {
             if let Err(error) = cleanup {
-                eprintln!("cleanup also failed: {error:#}");
+                println!("cleanup also failed: {error:#}");
             }
             std::panic::resume_unwind(panic)
         }
