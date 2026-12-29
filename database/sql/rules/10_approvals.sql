@@ -29,6 +29,83 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
   FROM context.agents a WHERE a.user_id = q.user_id AND a.agent_id = q.agent_id
 $$;
 
+-- The username in an action. A space can be one too, and no person has the name of a circle.
+CREATE FUNCTION context._named_person(p_action jsonb) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT coalesce(p_action ->> 'member', p_action #>> '{with,member,0}', p_action #>> '{with,member}', p_action ->> 'space')
+$$;
+
+-- The same action with another name for the person, or with null.
+CREATE FUNCTION context._name_person(p_action jsonb, p_name jsonb) RETURNS jsonb
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT jsonb_set(p_action, CASE WHEN p_action ? 'member' THEN '{member}'::text[] WHEN p_action ? 'space' THEN '{space}'
+    WHEN jsonb_typeof(p_action #> '{with,member}') = 'array' THEN '{with,member,0}' ELSE '{with,member}' END, p_name, false)
+$$;
+
+-- What the assistant asked for, with the name that the person has now.
+CREATE FUNCTION context.request_action(q context.action_requests) RETURNS jsonb
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT CASE WHEN q.person IS NULL THEN q.action
+    ELSE context._name_person(q.action, to_jsonb(context.person_name(q.person))) END
+$$;
+
+-- Whether the person can still answer it. Making a record ordinary cannot be undone for whoever reads it then, so it
+-- must be the record that the assistant asked about, and the person must still own it. This has only the rights of the
+-- caller, because anybody can call it with a row that they made up. For a real one everybody gets the same answer.
+CREATE FUNCTION context.request_open(q context.action_requests) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT num_nonnulls(q.denied_at, q.done_at) = 0 AND q.answer_until > clock_timestamp() AND EXISTS (
+    SELECT FROM context.agents a
+    WHERE a.user_id = q.user_id AND a.agent_id = q.agent_id AND a.access_revision = q.access_revision)
+    AND (q.action ->> 'do' <> 'mark_ordinary' OR NOT EXISTS (
+      SELECT FROM unnest(q.records, q.revisions) x (id, revision) WHERE NOT EXISTS (
+        SELECT FROM context.records r JOIN context.record_members m ON m.record_id = r.id
+        WHERE r.id = x.id AND r.revision = x.revision AND r.deleted_at IS NULL AND m.user_id = q.user_id AND m.role = 'owner')))
+$$;
+
+-- Whether 5 links of an assistant wait for the person, no matter if for an approval or a click.
+CREATE FUNCTION context._too_many_wait(p_agent text) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT 5 <= (SELECT count(*) FROM context.action_requests q
+      WHERE q.user_id = context.acting_user_id() AND q.agent_id = p_agent AND context.request_open(q))
+    + (SELECT count(DISTINCT g.question_id) FROM context.record_grants g
+      WHERE g.user_id = context.acting_user_id() AND g.agent_id = p_agent
+        AND num_nonnulls(g.level, g.denied_at) = 0 AND NOT context.grant_ended(g))
+$$;
+
+-- Until when an assistant cannot ask for anything, because the person denied 5 of its requests in a day.
+CREATE FUNCTION context.agent_paused_until(a context.agents) RETURNS timestamptz
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT CASE WHEN a.denials[1] > a.denials[5] - interval '1 day' AND a.denials[5] > clock_timestamp() - interval '1 day'
+    THEN a.denials[5] + interval '1 day' END
+$$;
+
+-- Until when an assistant cannot ask about any of these records, or about this circle, no matter if for an approval or
+-- a click. With neither it is about requests of the same kind. NULL if it can ask.
+CREATE FUNCTION context._denied_until(p_agent text, p_records uuid[], p_circle text, p_do text) RETURNS timestamptz
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT max(d.until) FROM (
+    SELECT g.answer_until FROM context.record_grants g
+      WHERE g.user_id = context.acting_user_id() AND g.agent_id = p_agent AND g.denied_at IS NOT NULL AND g.record_id = ANY(p_records)
+    UNION ALL
+    SELECT q.answer_until FROM context.action_requests q
+      WHERE q.user_id = context.acting_user_id() AND q.agent_id = p_agent AND q.denied_at IS NOT NULL
+        AND (q.records && p_records OR q.circle = p_circle
+          OR cardinality(p_records) = 0 AND p_circle IS NULL AND q.action ->> 'do' = p_do)
+    UNION ALL
+    SELECT context.agent_paused_until(a) FROM context.agents a
+      WHERE a.user_id = context.acting_user_id() AND a.agent_id = p_agent
+  ) d (until) WHERE d.until > clock_timestamp()
+$$;
+
+-- Remember the last 5 denials. A page with several records is one, and only if the person allowed nothing on it. During
+-- a pause this counts nothing, because a later denial would push out the first one and end the pause early.
+CREATE FUNCTION context._count_denial(p_agent text) RETURNS void
+LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+  UPDATE context.agents a SET denials = (a.denials || clock_timestamp())[greatest(cardinality(a.denials) - 3, 1):]
+  WHERE a.user_id = context.acting_user_id() AND a.agent_id = p_agent AND context.agent_paused_until(a) IS NULL
+$$;
+
 -- What the calling assistant learns when it asks for a record: ask means that it can.
 CREATE FUNCTION context._ask_status(p_record uuid, p_level text, p_agent text, p_binding text) RETURNS text
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
@@ -42,12 +119,12 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
       CASE r.kind WHEN 'file' THEN 'vault:' ELSE 'context:' END || CASE p_level WHEN 'edit' THEN 'write' ELSE 'read' END)
       THEN 'not_allowed'
     -- Apps that cannot be identified share their denials, or a new token would be a way around them.
-    WHEN bool_or(g.denied_at IS NOT NULL) THEN 'denied'
+    WHEN context._denied_until(p_agent, ARRAY[x.id], NULL, NULL) IS NOT NULL THEN 'denied'
     WHEN bool_or(g.binding IS NOT DISTINCT FROM p_binding AND (g.asked = 'edit' OR g.asked = p_level)) THEN 'pending'
     ELSE 'ask' END
   FROM (SELECT p_record AS id) x LEFT JOIN context.records r ON r.id = x.id
   LEFT JOIN context.record_grants g ON g.record_id = x.id AND g.user_id = context.acting_user_id() AND g.agent_id = p_agent
-    AND g.level IS NULL AND NOT context.grant_ended(g)
+    AND num_nonnulls(g.level, g.denied_at) = 0 AND NOT context.grant_ended(g)
   GROUP BY x.id, r.id
 $$;
 
@@ -57,7 +134,7 @@ $$;
 --   denied: it cannot ask again before ends_at.
 --   not_allowed: the sign-in or the person has too few rights for this level.
 --   archived, or not_found, also if the record exists but the person or the assistant cannot see it.
---   rate_limited: it asked too often.
+--   rate_limited: it asked too often, or 5 of its links wait for an answer.
 CREATE FUNCTION context.ask_access(p_read uuid[], p_edit uuid[], p_why text DEFAULT null) RETURNS TABLE (
   record_id uuid, status text, level text, ends_at timestamp with time zone, question_id uuid
 )
@@ -99,7 +176,7 @@ BEGIN
     LEFT JOIN context.record_grants g ON g.record_id = w.id AND g.user_id = uid AND g.agent_id = aid
       AND g.level IS NULL AND g.binding IS NOT DISTINCT FROM token
     WHERE w.status IN ('ask', 'pending');
-  IF is_new AND (
+  IF is_new AND NOT context._too_many_wait(aid) AND (
     SELECT count(DISTINCT l.details ->> 'question_id') FROM mcp.auth_audit_log l
     WHERE l.user_id = uid AND l.action = 'approval.ask' AND l.details ->> 'agent_id' = aid
       AND l.occurred_at > clock_timestamp() - interval '10 minutes') < 20
@@ -121,7 +198,8 @@ BEGIN
 
   RETURN QUERY
     SELECT w.id, CASE w.status WHEN 'ask' THEN 'rate_limited' ELSE w.status END, w.level,
-      CASE w.status WHEN 'approved' THEN g.ends_at ELSE g.answer_until END,
+      CASE w.status WHEN 'approved' THEN g.ends_at WHEN 'denied' THEN context._denied_until(aid, ARRAY[w.id], NULL, NULL)
+        ELSE g.answer_until END,
       CASE w.status WHEN 'pending' THEN g.question_id END
     FROM (SELECT x.id, x.level, context._ask_status(x.id, x.level, aid, token) AS status FROM unnest(ids, levels) x (id, level)) w
     LEFT JOIN LATERAL (
@@ -129,8 +207,7 @@ BEGIN
       WHERE x.record_id = w.id AND x.user_id = uid AND x.agent_id = aid AND NOT context.grant_ended(x)
         AND CASE w.status
           WHEN 'approved' THEN x.level IS NOT NULL AND x.binding IS NOT DISTINCT FROM token
-          WHEN 'pending' THEN x.level IS NULL AND x.binding IS NOT DISTINCT FROM token
-          WHEN 'denied' THEN x.denied_at IS NOT NULL END
+          WHEN 'pending' THEN x.level IS NULL AND x.binding IS NOT DISTINCT FROM token END
       ORDER BY x.answer_until DESC LIMIT 1
     ) g ON true
     ORDER BY w.id;
@@ -201,6 +278,7 @@ BEGIN
   WHERE q.id = g.id AND g.question_id = p_question AND g.user_id = uid;
   PERFORM context._log_approval(g, CASE WHEN g.level IS NULL THEN 'deny' ELSE 'allow' END, 'console')
     FROM context.record_grants g WHERE g.question_id = p_question AND g.user_id = uid;
+  IF p_records = '{}' THEN PERFORM context._count_denial(aid); END IF;
   RETURN ARRAY(SELECT g.record_id FROM context.record_grants g
     WHERE g.question_id = p_question AND g.user_id = uid AND g.level IS NOT NULL ORDER BY 1);
 END;
@@ -213,15 +291,13 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
     AND coalesce(b -> 'ids', '[]') @> coalesce(a -> 'ids', '[]')
 $$;
 
--- An assistant asks the person to let the server do something with sensitive records that it may not do itself. The
--- server tries the change as the person first and undoes it, so the person is asked only for what can work. To know
--- whether it has to, it first calls this without p_create.
+-- An assistant asks the person to let the server do something that it may not do itself. The server tries the change as
+-- the person first and undoes it, so the person is asked only for what can work. To know whether it has to, it first
+-- calls this without p_create.
 --   new: nobody asked yet, and nothing is saved. Only without p_create.
 --   pending: the person can answer the request request_id until ends_at.
---   done: the person allowed the same request in the last 10 minutes.
---   denied: it cannot ask for anything about one of these records or this circle before ends_at. If the request names
---     neither, for nothing of the same kind.
---   rate_limited: 5 other requests wait for an answer.
+--   denied: it cannot ask about one of these records, or this circle, before ends_at. See context._denied_until.
+--   rate_limited: 5 other links wait for an answer.
 --   link: an app that cannot be identified never gets this. The person does it on the page, and nothing is saved.
 CREATE FUNCTION context.ask_action(
   p_action jsonb, p_records uuid[], p_circle text, p_why text, p_create boolean DEFAULT true
@@ -236,6 +312,8 @@ DECLARE
   about_assistants boolean := what IN ('list_assistants', 'set_assistant_access', 'end_approvals', 'list_reads', 'list_sign_ins');
   agent context.agents;
   request context.action_requests;
+  denied timestamptz;
+  named uuid;
 BEGIN
   -- First, so that the settings are still true when the request is saved.
   PERFORM pg_advisory_xact_lock(hashtextextended(uid::text, 507));
@@ -256,6 +334,11 @@ BEGIN
        WHERE context.my_record_access(x.id) < 1 OR context.my_level(r.kind) < 3 AND what <> 'list_reads') THEN
     RAISE EXCEPTION 'This assistant cannot ask for this change' USING ERRCODE = '42501', DETAIL = 'assistant_cannot_ask';
   END IF;
+  -- It can find a file with a sign-in for documents, but would not get the list. See context.request_result.
+  IF what = 'list_reads' AND NOT context.has_scope('vault:read')
+     AND EXISTS (SELECT FROM context.records r WHERE r.id = ANY(p_records) AND r.kind = 'file') THEN
+    RAISE EXCEPTION 'This sign-in cannot read files' USING ERRCODE = '42501', DETAIL = 'file_scope_required';
+  END IF;
   -- Apps that cannot be identified share one entry, so nobody knows which one would get this. An ordinary record even
   -- stays open to all of them.
   IF agent.client_id = 'external-as' AND (about_assistants OR what = 'mark_ordinary') THEN
@@ -263,28 +346,17 @@ BEGIN
     RETURN;
   END IF;
 
-  -- The server looks up these names with the rights of the person. So the answer is the same for what does not exist and
-  -- for what only the person can see.
-  IF EXISTS (SELECT FROM jsonb_path_query(p_action, '$.limits.circles[*] ? (@.type() == "string")') x (name)
-      WHERE (context.has_scope('context:read') AND context.agent_allows_circle(x.name #>> '{}')
-        AND context.my_circle_member_exists(x.name #>> '{}')) IS NOT TRUE)
-    OR EXISTS (SELECT FROM jsonb_path_query(p_action, '$.limits.records[*] ? (@.type() == "string")') x (id)
-      WHERE context.my_record_access((x.id #>> '{}')::uuid) < 1) THEN
-    RAISE EXCEPTION 'Not found' USING ERRCODE = 'P0002';
-  END IF;
-
   DELETE FROM context.action_requests q WHERE q.user_id = uid AND q.answer_until <= clock_timestamp();
+  denied := context._denied_until(agent.agent_id, p_records, p_circle, what);
+  IF denied IS NOT NULL THEN
+    RETURN QUERY SELECT 'denied', denied, NULL::uuid;
+    RETURN;
+  END IF;
   SELECT q.* INTO request FROM context.action_requests q
-    WHERE q.user_id = uid AND q.agent_id = agent.agent_id AND CASE WHEN q.denied_at IS NOT NULL
-      THEN q.records && p_records OR q.circle = p_circle
-        OR cardinality(p_records) = 0 AND p_circle IS NULL AND q.action ->> 'do' = what
-      -- A change of its own settings is done, although it ends the requests that wait.
-      ELSE context._same_request(q.action, p_action) AND (q.access_revision = agent.access_revision
-        OR what = 'set_assistant_access' AND q.done_at IS NOT NULL) END
-    ORDER BY q.denied_at DESC NULLS LAST, q.asked_at DESC LIMIT 1;
+    WHERE q.user_id = uid AND q.agent_id = agent.agent_id AND context.request_open(q)
+      AND context._same_request(context.request_action(q), p_action);
   IF NOT FOUND THEN
-    IF (SELECT count(*) FROM context.action_requests q WHERE q.user_id = uid AND q.agent_id = agent.agent_id
-      AND q.access_revision = agent.access_revision AND num_nonnulls(q.denied_at, q.done_at) = 0) >= 5 THEN
+    IF context._too_many_wait(agent.agent_id) THEN
       RETURN QUERY SELECT 'rate_limited', NULL::timestamptz, NULL::uuid;
       RETURN;
     END IF;
@@ -292,30 +364,32 @@ BEGIN
       RETURN QUERY SELECT 'new', NULL::timestamptz, NULL::uuid;
       RETURN;
     END IF;
-    INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records, circle, why, reported_name)
-      VALUES (uid, agent.agent_id, agent.access_revision, p_action, p_records, p_circle, nullif(btrim(p_why), ''), (
+    SELECT u.id INTO named FROM context.users u WHERE u.username = context._named_person(p_action);
+    -- A name without an account could belong to somebody else tomorrow.
+    IF named IS NULL AND context._named_person(p_action) IS NOT NULL
+       AND NOT EXISTS (SELECT FROM context.circles c WHERE c.name = p_action ->> 'space') THEN
+      RAISE EXCEPTION 'Nobody has this name' USING ERRCODE = '23514', DETAIL = 'member_not_found';
+    END IF;
+    INSERT INTO context.action_requests (
+      user_id, agent_id, access_revision, action, person, records, revisions, circle, why, reported_name)
+      VALUES (uid, agent.agent_id, agent.access_revision,
+        CASE WHEN named IS NULL THEN p_action ELSE context._name_person(p_action, 'null') END, named, p_records,
+        ARRAY(SELECT r.revision FROM unnest(p_records) WITH ORDINALITY x (id, position)
+          LEFT JOIN context.records r ON r.id = x.id ORDER BY x.position),
+        p_circle, nullif(btrim(p_why), ''), (
         SELECT h.reported_name FROM context.agent_hints h
         WHERE h.user_id = uid AND h.agent_id = context.secret_agent_id(uid, client) AND h.binding = client ->> 'binding'
           AND h.seen_at > now() - interval '1 day'))
       RETURNING * INTO request;
     PERFORM context._log_request(request, 'ask', 'mcp');
   END IF;
-  RETURN QUERY SELECT
-    CASE WHEN request.denied_at IS NOT NULL THEN 'denied' WHEN request.done_at IS NOT NULL THEN 'done' ELSE 'pending' END,
-    request.answer_until, request.id;
+  RETURN QUERY SELECT 'pending', request.answer_until, request.id;
 END;
 $$;
 
--- Whether the person can still answer it.
-CREATE FUNCTION context.request_open(q context.action_requests) RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT num_nonnulls(q.denied_at, q.done_at) = 0 AND q.answer_until > clock_timestamp() AND EXISTS (
-    SELECT FROM context.agents a
-    WHERE a.user_id = q.user_id AND a.agent_id = q.agent_id AND a.access_revision = q.access_revision)
-$$;
-
 -- The person answers a request once. Returns the change that the server makes now, in the same transaction, or
--- NULL if there is no such open request. The history says who asked for the change.
+-- NULL if there is no such open request. The history says who asked for the change. The assistant can get the result
+-- for a day, but what it asked to read only for 10 minutes.
 CREATE FUNCTION context.answer_request(p_request uuid, p_allow boolean) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -326,38 +400,73 @@ BEGIN
     RAISE EXCEPTION 'Only a person in the console can answer' USING ERRCODE = '42501';
   END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(uid::text, 507));
+  -- The server finds the person of the request by name. Renaming them waits, so that nobody else gets the name now.
+  PERFORM FROM context.users u WHERE u.id = (
+    SELECT q.person FROM context.action_requests q WHERE q.id = p_request AND q.user_id = uid) FOR KEY SHARE;
+  -- Editing and sharing these waits, so what the next statement and the person see is still true when they change.
+  PERFORM FROM context.records r WHERE p_allow AND r.id = ANY(ARRAY(
+    SELECT unnest(q.records) FROM context.action_requests q
+    WHERE q.id = p_request AND q.user_id = uid AND q.action ->> 'do' = 'mark_ordinary')) ORDER BY r.id FOR UPDATE;
   UPDATE context.action_requests q SET
     done_at = CASE WHEN p_allow THEN clock_timestamp() END,
     denied_at = CASE WHEN NOT p_allow THEN clock_timestamp() END,
-    answer_until = clock_timestamp() + CASE WHEN p_allow THEN interval '10 minutes' ELSE interval '1 day' END
+    answer_until = clock_timestamp() + CASE WHEN p_allow AND q.action ->> 'do' IN ('list_assistants', 'list_reads', 'list_sign_ins')
+      THEN interval '10 minutes' ELSE interval '1 day' END
   WHERE q.id = p_request AND q.user_id = uid AND context.request_open(q)
   RETURNING * INTO request;
   IF NOT FOUND THEN RETURN NULL; END IF;
+  IF NOT p_allow THEN PERFORM context._count_denial(request.agent_id); END IF;
   PERFORM context._log_request(request, CASE WHEN p_allow THEN 'allow' ELSE 'deny' END, 'console');
   PERFORM set_config('myctx.reason', (
     SELECT btrim(left(concat_ws(': ', 'Asked by ' || coalesce(a.default_name, 'an unidentified app'), request.why), 500))
     FROM context.agents a WHERE a.user_id = uid AND a.agent_id = request.agent_id), true);
-  RETURN request.action;
+  RETURN context.request_action(request);
 END;
 $$;
 
--- The assistant learns that the person allowed this request, or takes what it allowed to read, once. After that the
--- same is a new request, because the person can have undone the change since. This needs no access to the record, which
--- the change can have ended. Returns whether there was one.
-CREATE FUNCTION context.take_request(p_action jsonb) RETURNS boolean
+-- Keep the result of a change that the person just allowed, in the same transaction. It holds only IDs and revisions.
+-- The titles come with the question for the result, because the assistant can have lost a record by then.
+CREATE FUNCTION context.finish_request(p_request uuid, p_unchanged uuid[], p_files_left_out uuid[]) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  WITH taken AS (
-    DELETE FROM context.action_requests q USING context.agents a
-    WHERE context._same_request(q.action, p_action) AND q.user_id = context._acting_enabled_user_id()
-      AND q.agent_id = nullif(current_setting('myctx.agent_id', true), '') AND q.done_at IS NOT NULL
-      AND q.answer_until > clock_timestamp() AND a.user_id = q.user_id AND a.agent_id = q.agent_id
-      -- A change of its own settings is done, although it counts as new settings.
-      AND (a.access_revision = q.access_revision OR p_action ->> 'do' = 'set_assistant_access')
-    RETURNING q.id)
-  SELECT EXISTS (SELECT FROM taken)
+  UPDATE context.action_requests q SET unchanged = p_unchanged, files_left_out = p_files_left_out,
+    revisions = ARRAY(SELECT r.revision FROM unnest(q.records) WITH ORDINALITY x (id, position)
+      LEFT JOIN context.records r ON r.id = x.id ORDER BY x.position)
+  WHERE q.id = p_request AND q.user_id = context._acting_enabled_user_id() AND context.is_console()
+    AND q.done_at >= transaction_timestamp()
 $$;
 
--- End approvals and open questions. A denial stays, unless the person takes it back.
+-- What became of a request, only for the assistant that asked, also after its limits changed. Everybody else gets no
+-- row, and so does the assistant if the request ended or never existed, or if its sign-in cannot find what the request
+-- is about: a token for files learns nothing about documents. It changes nothing.
+--   pending: the person can answer until ends_at.
+--   denied: it cannot ask about the same before ends_at.
+--   done: the person allowed it. A record that the assistant cannot find any more has only its ID.
+CREATE FUNCTION context.request_result(p_request uuid) RETURNS TABLE (
+  status text, ends_at timestamp with time zone, action jsonb, records jsonb, files_left_out jsonb
+)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT CASE WHEN q.denied_at IS NOT NULL THEN 'denied' WHEN q.done_at IS NOT NULL THEN 'done' ELSE 'pending' END,
+    q.answer_until, context.request_action(q),
+    (SELECT coalesce(jsonb_agg(CASE WHEN r.id IS NULL THEN jsonb_build_object('id', x.id) ELSE jsonb_build_object(
+        'id', r.id, 'kind', r.kind, 'title', r.title, 'revision', x.revision, 'changed', r.id <> ALL(q.unchanged)) END
+        ORDER BY x.position), '[]')
+      FROM unnest(q.records, q.revisions) WITH ORDINALITY x (id, revision, position)
+      LEFT JOIN context.records r ON r.id = x.id AND context.my_record_access(r.id) >= 1),
+    (SELECT coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'title', r.title, 'sensitive', r.sensitive)
+        ORDER BY lower(r.title), r.id), '[]')
+      FROM context.records r WHERE r.id = ANY(q.files_left_out) AND context.my_record_access(r.id) >= 1)
+  FROM context.action_requests q JOIN context.agents a USING (user_id, agent_id)
+  WHERE q.id = p_request AND q.user_id = context._acting_enabled_user_id()
+    AND q.agent_id = nullif(current_setting('myctx.agent_id', true), '') AND q.answer_until > clock_timestamp()
+    AND (context.has_scope('context:read') OR context.has_scope('vault:read') AND q.circle IS NULL)
+    AND NOT EXISTS (SELECT FROM context.records r WHERE r.id = ANY(q.records)
+      AND NOT context.has_scope(CASE r.kind WHEN 'file' THEN 'vault:read' ELSE 'context:read' END))
+    AND (q.denied_at IS NOT NULL OR context.request_open(q) OR q.done_at IS NOT NULL
+      -- The server reads these when the assistant asks for the result, so the limits must be those that the person knew.
+      AND (q.action ->> 'do' NOT IN ('list_assistants', 'list_reads', 'list_sign_ins') OR a.access_revision = q.access_revision))
+$$;
+
+-- End approvals and open questions. A denial stays, unless the person ends it.
 CREATE FUNCTION context.end_grants(p_ids uuid[], p_actor text DEFAULT 'system') RETURNS integer
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -386,8 +495,7 @@ BEGIN
 END;
 $$;
 
--- The person ends approvals, or lets an assistant ask again after a denial. Returns how many there were.
--- To deny an open question, answer it.
+-- The person ends approvals. Returns how many there were. To deny an open question, answer it.
 CREATE FUNCTION context.end_approvals(p_ids uuid[]) RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -397,7 +505,31 @@ BEGIN
   -- An answer replaces approvals, so do not run at the same time.
   PERFORM pg_advisory_xact_lock(hashtextextended(context.acting_user_id()::text, 507));
   RETURN context.end_grants(ARRAY(SELECT g.id FROM context.record_grants g
-    WHERE g.id = ANY(p_ids) AND g.user_id = context.acting_user_id() AND num_nonnulls(g.level, g.denied_at) = 1), 'console');
+    WHERE g.id = ANY(p_ids) AND g.user_id = context.acting_user_id() AND g.level IS NOT NULL), 'console');
+END;
+$$;
+
+-- The person lets an assistant ask again: all its denials end, and its pause. Returns how many denials there were.
+CREATE FUNCTION context.end_denials(p_agent text) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  uid uuid := context._acting_enabled_user_id();
+  ended integer;
+BEGIN
+  IF NOT context.is_console() THEN
+    RAISE EXCEPTION 'Only a person in the console can end a denial' USING ERRCODE = '42501';
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended(uid::text, 507));
+  UPDATE context.agents SET denials = '{}' WHERE user_id = uid AND agent_id = p_agent;
+  ended := context.end_grants(ARRAY(SELECT g.id FROM context.record_grants g
+    WHERE g.user_id = uid AND g.agent_id = p_agent AND g.denied_at IS NOT NULL AND NOT context.grant_ended(g)), 'console');
+  PERFORM context._log_request(q, 'ask_again', 'console') FROM context.action_requests q
+    WHERE q.user_id = uid AND q.agent_id = p_agent AND q.denied_at IS NOT NULL AND q.answer_until > clock_timestamp();
+  WITH gone AS (
+    DELETE FROM context.action_requests q WHERE q.user_id = uid AND q.agent_id = p_agent AND q.denied_at IS NOT NULL
+      AND q.answer_until > clock_timestamp() RETURNING q.id)
+  SELECT ended + count(*) INTO ended FROM gone;
+  RETURN ended;
 END;
 $$;
 
@@ -523,10 +655,11 @@ $$;
 GRANT EXECUTE ON FUNCTION context.ask_access(uuid[], uuid[], text),
 context.answer_question(uuid, uuid[], text[], text[]),
 context.ask_action(jsonb, uuid[], text, text, boolean),
-context.request_open(context.action_requests),
+context.request_open(context.action_requests), context.request_action(context.action_requests),
+context.agent_paused_until(context.agents),
 context.answer_request(uuid, boolean),
-context.take_request(jsonb),
-context.end_approvals(uuid[]), context.lock_approvals(uuid[], text),
+context.finish_request(uuid, uuid[], uuid[]), context.request_result(uuid),
+context.end_approvals(uuid[]), context.end_denials(text), context.lock_approvals(uuid[], text),
 context.read_approved(uuid, integer), context.read_approved_pages(uuid),
 context.log_opened(uuid), context.record_reads(uuid) TO myctx_user;
 
@@ -537,8 +670,12 @@ USING ((SELECT context.is_console()) AND user_id = context.acting_user_id() AND 
 
 -- context.action_requests
 GRANT SELECT ON context.action_requests TO myctx_user;
+-- Those that the person can answer, and those that they denied.
 CREATE POLICY own ON context.action_requests FOR SELECT
-USING ((SELECT context.is_console()) AND user_id = context.acting_user_id() AND context.request_open(action_requests));
+USING (
+  (SELECT context.is_console()) AND user_id = context.acting_user_id()
+  AND (context.request_open(action_requests) OR denied_at IS NOT null AND answer_until > clock_timestamp())
+);
 
 -- mcp.approval_binding_key
 GRANT SELECT ON mcp.approval_binding_key TO myctx_mcp;

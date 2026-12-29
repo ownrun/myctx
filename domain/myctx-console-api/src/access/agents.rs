@@ -147,9 +147,14 @@ pub struct QuestionView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeView {
     pub title: String,
+    /// Why only the person can allow it. Missing if it cannot be done any more.
+    pub reason: Option<String>,
+    /// The sensitive ones first. For a circle those that make it sensitive.
     pub records: Vec<ChangedRecordView>,
     /// Who can do more or less afterwards, as sentences.
     pub effects: Vec<String>,
+    /// What the person cannot take back, as sentences.
+    pub lasting: Vec<String>,
     /// Stands for all of this in the answer. Missing if it cannot be done any more, so it can only be denied.
     pub seen: Option<Sha256Hex>,
 }
@@ -159,6 +164,13 @@ pub struct ChangedRecordView {
     pub id: RecordUuid,
     pub kind: RecordKind,
     pub title: String,
+    pub sensitive: bool,
+    /// When an assistant last changed it.
+    pub by_assistant: Option<Timestamp>,
+    /// The title from before, if an assistant changed it a short time ago.
+    pub title_before: Option<String>,
+    /// The earlier version that it goes back to.
+    pub version: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +225,17 @@ pub struct AgentApprovalsResponse {
     pub approvals: Vec<AgentApprovalView>,
     pub total: i64,
     pub denied: Vec<AgentApprovalView>,
+    pub denied_requests: Vec<DeniedRequestView>,
+    /// It cannot ask for anything until then, because too much was denied in one day.
+    pub paused_until: Option<Timestamp>,
+}
+
+/// A change that the person denied. The assistant can ask about the same again at `ends_at`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeniedRequestView {
+    /// Which records or circle, or what else it was about, for the person.
+    pub about: String,
+    pub ends_at: Timestamp,
 }
 
 /// How many approvals ended, or denials if the assistant may ask again.

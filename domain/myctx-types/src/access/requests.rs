@@ -22,7 +22,7 @@ pub enum UnshareWith {
     Circle(CircleName),
 }
 
-/// A change to sensitive records that an assistant may only ask for. The server makes it after the person allows it.
+/// A change that an assistant may only ask for, mostly of something sensitive. The server makes it after the person allows it.
 /// PostgreSQL keeps it as JSON until then. Nothing here deletes, and nothing holds the text of a record. Changes to
 /// assistants and reading the logs are asked for in the same way.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,7 +76,14 @@ pub enum AssistantAction {
     RestoreCircle {
         circle: CircleName,
     },
-    /// The assistant then reads this once.
+    RemoveCircleMember {
+        circle: CircleName,
+        member: Username,
+    },
+    LeaveCircle {
+        circle: CircleName,
+    },
+    /// The assistant then reads this with the ID of the request.
     ListAssistants,
     SetAssistantAccess {
         assistant: AgentId,
@@ -87,11 +94,11 @@ pub enum AssistantAction {
         assistant: AgentId,
         record: Option<RecordUuid>,
     },
-    /// The assistant then reads once who opened this sensitive record.
+    /// The assistant then reads who opened this sensitive record.
     ListReads {
         ids: [RecordUuid; 1],
     },
-    /// The assistant then reads this once.
+    /// The assistant then reads this.
     ListSignIns,
 }
 
@@ -122,6 +129,8 @@ impl AssistantAction {
             Self::AddCircleMember { .. }
             | Self::SetCircleMemberRole { .. }
             | Self::RestoreCircle { .. }
+            | Self::RemoveCircleMember { .. }
+            | Self::LeaveCircle { .. }
             | Self::ListAssistants
             | Self::SetAssistantAccess { .. }
             | Self::EndApprovals { .. }
@@ -134,7 +143,9 @@ impl AssistantAction {
         match self {
             Self::AddCircleMember { circle, .. }
             | Self::SetCircleMemberRole { circle, .. }
-            | Self::RestoreCircle { circle } => Some(circle),
+            | Self::RestoreCircle { circle }
+            | Self::RemoveCircleMember { circle, .. }
+            | Self::LeaveCircle { circle } => Some(circle),
             _ => None,
         }
     }
@@ -163,7 +174,7 @@ pub enum RequestStatus {
     New,
     /// The person can answer.
     Pending,
-    /// The person allowed it a moment ago, and the server did it.
+    /// The person allowed it, and the server did it.
     Done,
     /// The person said no. It cannot ask about the same record or circle for a day.
     Denied,

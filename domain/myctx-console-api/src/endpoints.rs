@@ -108,9 +108,9 @@ endpoints! {
     pub const END_APPROVAL:
         Endpoint<(AgentId, RecordUuid), (), EmptyJson, EndedApprovalsResponse> =
         Endpoint::delete("/api/agents/{agent}/approvals/{record}");
-    pub const END_DENIAL:
-        Endpoint<(AgentId, RecordUuid), (), EmptyJson, EndedApprovalsResponse> =
-        Endpoint::delete("/api/agents/{agent}/denials/{record}");
+    pub const END_DENIALS:
+        Endpoint<AgentId, (), EmptyJson, EndedApprovalsResponse> =
+        Endpoint::delete("/api/agents/{agent}/denials");
     pub const LIST_QUESTIONS:
         Endpoint<(), (), NoBody, Vec<OpenQuestionView>> =
         Endpoint::get("/api/questions");

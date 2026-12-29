@@ -302,7 +302,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_record",
-        description = "Archive, restore, move a document or file across spaces (`move_space`), go back to an earlier `version`, or change if it is sensitive. Attached files are records of their own: name them in `ids` to change them too. Only the person can delete. For something sensitive the person may first have to allow it (`approval_url`).",
+        description = "Archive, restore, move a document or file across spaces (`move_space`), go back to an earlier `version`, or change if it is sensitive. Attached files are records of their own: name them in `ids` to change them too. Only the person can delete. They may first have to allow it (`approval_url`).",
         annotations(
             title = "Manage Record",
             read_only_hint = false,
@@ -554,7 +554,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_record_access",
-        description = "Manage direct user ACLs or circle links on a document or file when asked. Attached files do not follow (see `files_not_shared`). For a sensitive one the person has to allow it first (`approval_url`).",
+        description = "Manage direct user ACLs or circle links on a document or file when asked. Attached files do not follow (see `files_not_shared`). The person may first have to allow it (`approval_url`).",
         annotations(
             title = "Manage Record Access",
             read_only_hint = false,

@@ -1,11 +1,13 @@
 //! Share records or stop it, several at once, all or none, and find the files that somebody cannot see.
+use std::collections::BTreeSet;
+
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
     CircleAccess, CircleName, RecordUuid, ShareWith, SpaceName, UnshareWith, UserId, Username,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::Row;
 
@@ -57,7 +59,7 @@ pub async fn has_readers_outside(
 }
 
 /// A document or file by name, where the rest does not matter.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordName {
     pub id: RecordUuid,
     pub title: String,
@@ -143,6 +145,23 @@ pub(crate) async fn files_by_share(
     let mut files = files_to_share(tx, document, member, circle).await?;
     files.retain(|found| found.shared == shared);
     Ok(files)
+}
+
+/// Files on several records that the same change did not name, each once.
+pub async fn files_left_out(
+    tx: &mut UserTx,
+    ids: &[RecordUuid],
+    member: Option<&Username>,
+    circle: Option<&CircleName>,
+    shared: bool,
+) -> Result<Vec<RecordUuid>, ServiceError> {
+    let mut files = BTreeSet::new();
+    for id in ids {
+        let found = files_by_share(tx, *id, member, circle, shared).await?;
+        files.extend(found.into_iter().map(|found| found.file.id));
+    }
+    files.retain(|id| !ids.contains(id));
+    Ok(files.into_iter().collect())
 }
 
 fn in_lock_order(mut ids: Vec<RecordUuid>) -> Vec<RecordUuid> {

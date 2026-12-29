@@ -57,7 +57,7 @@ impl<'a> WebClient<'a> {
         Ok(id)
     }
 
-    /// Allow or deny a change that an assistant asked for, and get what the person saw.
+    /// Allow or deny a change that an assistant asked for with this `PERSON_REQUIRED`, and get what the person saw.
     pub async fn answer_change(&self, refused: &Value, allow: bool) -> Result<Value> {
         let url = json_str(&refused["error"]["details"], "approval_url")?;
         let path = format!("/api/questions/{}", Self::approval_id_from_url(url)?);

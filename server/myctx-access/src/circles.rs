@@ -4,7 +4,9 @@ use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
-use myctx_types::{AclRole, CircleAccess, CircleName, RecordUuid, SpaceName, UserId, Username};
+use myctx_types::{
+    AclRole, CircleAccess, CircleName, RecordKind, RecordUuid, SpaceName, UserId, Username,
+};
 use serde_json::{Value, json};
 use sqlx::Row;
 
@@ -307,30 +309,51 @@ pub async fn load_circle_detail(
     })
 }
 
-async fn count_detached_for_departure(
+/// The records that leave a circle with a member, because no other member owns them, the sensitive ones first. Without
+/// `member`, with the caller. This locks the circle, so that the list is still true when the member leaves.
+pub async fn records_that_leave(
     tx: &mut UserTx,
     circle: &CircleName,
-    departing_user_id: UserId,
-) -> Result<RecordCounts, ServiceError> {
+    member: Option<&Username>,
+) -> Result<Vec<(RecordUuid, RecordKind)>, ServiceError> {
+    sqlx::query("SELECT context.lock_circle_to_leave($1)")
+        .bind(circle.as_str())
+        .execute(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
     check_access_once(tx).await?;
-    let row = sqlx::query(
-        "SELECT count(*) FILTER (WHERE i.kind = 'document') AS documents,
-                count(*) FILTER (WHERE i.kind = 'file') AS files
+    // Not context.resolve_user_id, because a disabled account can still be a member.
+    let records = sqlx::query(
+        "SELECT i.id, i.kind
          FROM context.record_circles ic JOIN context.records i ON i.id = ic.record_id
          WHERE ic.circle = $1
            AND NOT EXISTS (
              SELECT 1 FROM context.record_members im
              JOIN context.circle_members cm ON cm.circle = $1 AND cm.user_id = im.user_id
-             WHERE im.record_id = ic.record_id AND im.role = 'owner' AND im.user_id <> $2
-           )",
+             WHERE im.record_id = ic.record_id AND im.role = 'owner'
+               AND im.user_id <> CASE WHEN $2::text IS NULL THEN context.acting_user_id()
+                 ELSE (SELECT u.id FROM context.user_directory u WHERE u.username = $2) END
+           )
+         ORDER BY i.sensitive DESC, lower(i.title), i.id",
     )
     .bind(circle.as_str())
-    .bind(departing_user_id.as_uuid())
-    .fetch_one(&mut **tx)
+    .bind(member.map(Username::as_str))
+    .fetch_all(&mut **tx)
     .await
-    .map_err(from_sqlx)?;
+    .map_err(from_sqlx)?
+    .into_iter()
+    .map(|row| Ok((row.entity_uuid("id")?, row.validated("kind")?)))
+    .collect::<Result<_, ServiceError>>()?;
     check_access_each(tx).await?;
-    Ok(RecordCounts::from_row(&row))
+    Ok(records)
+}
+
+fn counts(records: &[(RecordUuid, RecordKind)]) -> RecordCounts {
+    let of = |wanted| records.iter().filter(|(_, kind)| *kind == wanted).count() as i64;
+    RecordCounts {
+        documents: of(RecordKind::Document),
+        files: of(RecordKind::File),
+    }
 }
 
 async fn require_circle_owner(
@@ -471,7 +494,7 @@ async fn mutate_scoped_member_role(
     new_role: AclRole,
     co_owner_msg: &'static str,
     owner_msg: &'static str,
-) -> Result<(), ServiceError> {
+) -> Result<bool, ServiceError> {
     let (target_user_id, current_role) = load_scoped_member(tx, scope, member).await?;
     if current_role.is_owner() && target_user_id != caller_user_id && !new_role.is_owner() {
         return Err(ServiceError::tool(
@@ -512,7 +535,7 @@ async fn mutate_scoped_member_role(
             .await);
         }
     }
-    Ok(())
+    Ok(current_role != new_role)
 }
 
 /// List circles visible to the caller, with member rosters and active document counts.
@@ -904,45 +927,7 @@ pub async fn remove_circle_member(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                lock_active_circle_as_owner(
-                    tx,
-                    &circle,
-                    "Only a circle owner can remove members.",
-                    archived_err_code,
-                    "Cannot remove members from an archived circle; restore it first.",
-                )
-                .await?;
-
-                let scope = MemberScope::Circle(&circle);
-                let (target_user_id, current_role) = load_scoped_member(tx, scope, &member).await?;
-                if current_role.is_owner() {
-                    return Err(ServiceError::tool(
-                        ErrorCode::CannotModifyCoOwner,
-                        "Cannot remove another circle owner; owners can only leave voluntarily.",
-                    ));
-                }
-
-                let detached = count_detached_for_departure(tx, &circle, target_user_id).await?;
-                let del = sqlx::query(
-                    "DELETE FROM context.circle_members WHERE circle = $1 AND user_id = $2",
-                )
-                .bind(circle.as_str())
-                .bind(target_user_id.as_uuid())
-                .execute(&mut **tx)
-                .await
-                .map_err(from_sqlx)?;
-                if del.rows_affected() == 0 {
-                    return Err(scoped_member_recheck_err(
-                        tx,
-                        scope,
-                        target_user_id,
-                        None,
-                        "Cannot remove another circle owner; owners can only leave voluntarily.",
-                        "Only an owner of an active circle can remove members.",
-                    )
-                    .await);
-                }
-
+                let detached = remove_from_circle(tx, &circle, &member, archived_err_code).await?;
                 let detail =
                     load_circle_detail(tx, &circle, caller_user_id, detail_options).await?;
                 Ok(RemoveCircleMemberResult {
@@ -954,59 +939,107 @@ pub async fn remove_circle_member(
         .await
 }
 
+pub async fn remove_from_circle(
+    tx: &mut UserTx,
+    circle: &CircleName,
+    member: &Username,
+    archived_err_code: ErrorCode,
+) -> Result<RecordCounts, ServiceError> {
+    lock_active_circle_as_owner(
+        tx,
+        circle,
+        "Only a circle owner can remove members.",
+        archived_err_code,
+        "Cannot remove members from an archived circle; restore it first.",
+    )
+    .await?;
+
+    let scope = MemberScope::Circle(circle);
+    let (target_user_id, current_role) = load_scoped_member(tx, scope, member).await?;
+    if current_role.is_owner() {
+        return Err(ServiceError::tool(
+            ErrorCode::CannotModifyCoOwner,
+            "Cannot remove another circle owner; owners can only leave voluntarily.",
+        ));
+    }
+
+    let detached = counts(&records_that_leave(tx, circle, Some(member)).await?);
+    let del = sqlx::query("DELETE FROM context.circle_members WHERE circle = $1 AND user_id = $2")
+        .bind(circle.as_str())
+        .bind(target_user_id.as_uuid())
+        .execute(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    if del.rows_affected() == 0 {
+        return Err(scoped_member_recheck_err(
+            tx,
+            scope,
+            target_user_id,
+            None,
+            "Cannot remove another circle owner; owners can only leave voluntarily.",
+            "Only an owner of an active circle can remove members.",
+        )
+        .await);
+    }
+    Ok(detached)
+}
+
 pub async fn leave_circle(
     Access { pools }: &Access,
     caller: &Caller,
     circle: CircleName,
 ) -> Result<LeaveCircleResult, ServiceError> {
-    let caller_user_id = caller.user_id();
     pools
         .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                let circle_row = sqlx::query(
-                    "SELECT description, auto_co_own, archived_at FROM context.circles WHERE name = $1",
-                )
-                .bind(circle.as_str())
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(from_sqlx)?
-                .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Circle not found."))?;
-
-                let may_change: bool = sqlx::query_scalar("SELECT context.agent_level() >= 3")
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                if !may_change {
-                    return Err(needs_level_edit());
-                }
-
-                // The trigger of the delete locks the circle. The lock here would need the right to change it.
-                let detached = count_detached_for_departure(tx, &circle, caller_user_id).await?;
-                let del = sqlx::query(
-                    "DELETE FROM context.circle_members
-                     WHERE circle = $1 AND user_id = context.acting_user_id()",
-                )
-                .bind(circle.as_str())
-                .execute(&mut **tx)
-                .await
-                .map_err(from_sqlx)?;
-                if del.rows_affected() == 0 {
-                    return Err(ServiceError::tool(
-                        ErrorCode::NotFound,
-                        "You are not a member of this circle.",
-                    ));
-                }
-
-                Ok(LeaveCircleResult {
-                    name: circle,
-                    description: circle_row.get("description"),
-                    auto_co_own: circle_row.get("auto_co_own"),
-                    archived_at: circle_row.opt_timestamp("archived_at"),
-                    detached,
-                })
-            })
+            Box::pin(async move { leave_circle_in_tx(tx, circle).await })
         })
         .await
+}
+
+pub async fn leave_circle_in_tx(
+    tx: &mut UserTx,
+    circle: CircleName,
+) -> Result<LeaveCircleResult, ServiceError> {
+    let circle_row = sqlx::query(
+        "SELECT description, auto_co_own, archived_at FROM context.circles WHERE name = $1",
+    )
+    .bind(circle.as_str())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(from_sqlx)?
+    .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Circle not found."))?;
+
+    let may_change: bool = sqlx::query_scalar("SELECT context.agent_level() >= 3")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    if !may_change {
+        return Err(needs_level_edit());
+    }
+
+    let detached = counts(&records_that_leave(tx, &circle, None).await?);
+    let del = sqlx::query(
+        "DELETE FROM context.circle_members
+         WHERE circle = $1 AND user_id = context.acting_user_id()",
+    )
+    .bind(circle.as_str())
+    .execute(&mut **tx)
+    .await
+    .map_err(from_sqlx)?;
+    if del.rows_affected() == 0 {
+        return Err(ServiceError::tool(
+            ErrorCode::NotFound,
+            "You are not a member of this circle.",
+        ));
+    }
+
+    Ok(LeaveCircleResult {
+        name: circle,
+        description: circle_row.get("description"),
+        auto_co_own: circle_row.get("auto_co_own"),
+        archived_at: circle_row.opt_timestamp("archived_at"),
+        detached,
+    })
 }
 
 // ============================================================================
@@ -1214,13 +1247,14 @@ pub async fn add_document_member(
         .await
 }
 
+/// Returns whether they had another role.
 pub async fn change_member_role(
     tx: &mut UserTx,
     caller_user_id: UserId,
     document_id: RecordUuid,
     member: &Username,
     new_role: AclRole,
-) -> Result<(), ServiceError> {
+) -> Result<bool, ServiceError> {
     require_document_owner(
         tx,
         document_id,
@@ -1237,8 +1271,7 @@ pub async fn change_member_role(
         "Cannot demote another document owner; owners can only self-demote.",
         "Only a document owner can change document member roles.",
     )
-    .await?;
-    Ok(())
+    .await
 }
 
 pub async fn set_document_member_role(
@@ -1473,12 +1506,13 @@ pub async fn link_document_circle(
         .await
 }
 
+/// Returns whether the circle had another level.
 pub async fn change_circle_access(
     tx: &mut UserTx,
     document_id: RecordUuid,
     circle: &CircleName,
     access: CircleAccess,
-) -> Result<(), ServiceError> {
+) -> Result<bool, ServiceError> {
     require_document_owner(
         tx,
         document_id,
@@ -1487,17 +1521,18 @@ pub async fn change_circle_access(
     )
     .await?;
 
-    let upd = sqlx::query(
-        "UPDATE context.record_circles SET access = $3 WHERE record_id = $1::uuid AND circle = $2",
+    let changed: Option<bool> = sqlx::query_scalar(
+        "UPDATE context.record_circles SET access = $3 WHERE record_id = $1::uuid AND circle = $2
+         RETURNING old.access IS DISTINCT FROM new.access",
     )
     .bind(document_id.as_uuid())
     .bind(circle.as_str())
     .bind(access.as_str())
-    .execute(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(from_sqlx)?;
 
-    if upd.rows_affected() == 0 {
+    let Some(changed) = changed else {
         return if document_circle_exists(tx, document_id, circle).await? {
             Err(ServiceError::tool(
                 ErrorCode::OwnerAccessRequired,
@@ -1509,9 +1544,9 @@ pub async fn change_circle_access(
                 format!("Document is not linked to circle `{circle}`."),
             ))
         };
-    }
+    };
 
-    Ok(())
+    Ok(changed)
 }
 
 pub async fn set_document_circle_access(

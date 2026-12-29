@@ -1,6 +1,6 @@
 use myctx_access::circles::{
     AddDocumentMemberParams, CircleDetail, CircleDetailOptions, InviteCircleMemberParams,
-    LinkDocumentCircleParams, RecordCounts,
+    LinkDocumentCircleParams,
 };
 use myctx_access::sharing::{share_records, unshare_records};
 use myctx_access::{MemberOrder, circles as circles_domain};
@@ -18,7 +18,8 @@ use crate::schema::access::sharing::{
 };
 use crate::schema::{normalize_member_role, parse_ids, parse_uuid};
 use crate::tools::{
-    ToolDeps, invalid_input, json_success, or_ask, reject_if, require_field, require_scopes,
+    ToolDeps, invalid_input, json_success, or_ask, reject_if, request_result, require_field,
+    require_scopes,
 };
 
 /// Assistants are not asked to confirm, because PostgreSQL never lets them share something sensitive. The person is.
@@ -27,11 +28,7 @@ pub(crate) const SENSITIVE_IS_REFUSED: bool = true;
 const MCP_CIRCLE_DETAIL: CircleDetailOptions =
     CircleDetailOptions::new(MemberOrder::UsernameAsc, false);
 
-fn circle_detail_to_output(
-    c: CircleDetail,
-    action: &'static str,
-    detached: Option<RecordCounts>,
-) -> ManageCircleOutput {
+fn circle_detail_to_output(c: CircleDetail, action: &'static str) -> ManageCircleOutput {
     ManageCircleOutput {
         circle: c.name.into_inner(),
         action,
@@ -47,18 +44,21 @@ fn circle_detail_to_output(
                 role: m.role,
             })
             .collect(),
-        detached_document_count: detached.map(|counts| counts.documents),
-        detached_file_count: detached.map(|counts| counts.files),
     }
 }
 
-/// What to ask the person for if the circle holds something sensitive.
+/// What to ask the person for if the circle holds something sensitive, or if a member leaves.
 fn circle_to_ask(input: &ManageCircleInput) -> Option<AssistantAction> {
     let circle = CircleName::try_new(&input.circle).ok()?;
-    if input.action == ManageCircleAction::Restore {
-        return Some(AssistantAction::RestoreCircle { circle });
+    match input.action {
+        ManageCircleAction::Restore => return Some(AssistantAction::RestoreCircle { circle }),
+        ManageCircleAction::Leave => return Some(AssistantAction::LeaveCircle { circle }),
+        _ => {}
     }
     let member = normalize_member_role(input.member.as_deref()?, "member").ok()?;
+    if input.action == ManageCircleAction::RemoveMember {
+        return Some(AssistantAction::RemoveCircleMember { circle, member });
+    }
     let role = input.role?;
     match input.action {
         ManageCircleAction::AddMember => Some(AssistantAction::AddCircleMember {
@@ -80,6 +80,9 @@ pub async fn manage_circle(
     auth: &AuthUser,
     input: ManageCircleInput,
 ) -> Result<CallToolResult, ServiceError> {
+    if let Some(id) = &input.request_id {
+        return request_result(deps, auth, id).await;
+    }
     let (action, reason) = (circle_to_ask(&input), input.reason.clone());
     let result = change_circle(deps, auth, input).await;
     or_ask(deps, auth, &reason, None, action, result).await
@@ -151,7 +154,7 @@ async fn change_circle(
                 MCP_CIRCLE_DETAIL,
             )
             .await?;
-            circle_detail_to_output(detail, act, None)
+            circle_detail_to_output(detail, act)
         }
         ManageCircleAction::Update => {
             reject_if(
@@ -172,7 +175,7 @@ async fn change_circle(
                 MCP_CIRCLE_DETAIL,
             )
             .await?;
-            circle_detail_to_output(detail, act, None)
+            circle_detail_to_output(detail, act)
         }
         ManageCircleAction::Archive | ManageCircleAction::Restore => {
             reject_if(
@@ -193,7 +196,7 @@ async fn change_circle(
                 MCP_CIRCLE_DETAIL,
             )
             .await?;
-            circle_detail_to_output(detail, act, None)
+            circle_detail_to_output(detail, act)
         }
         ManageCircleAction::AddMember | ManageCircleAction::SetMemberRole => {
             reject_if(
@@ -231,7 +234,7 @@ async fn change_circle(
                 )
                 .await?
             };
-            circle_detail_to_output(detail, act, None)
+            circle_detail_to_output(detail, act)
         }
         ManageCircleAction::RemoveMember => {
             reject_if(
@@ -255,7 +258,7 @@ async fn change_circle(
                 MCP_CIRCLE_DETAIL,
             )
             .await?;
-            circle_detail_to_output(removed.circle, act, Some(removed.detached))
+            circle_detail_to_output(removed.circle, act)
         }
         ManageCircleAction::Leave => {
             reject_if(
@@ -274,8 +277,6 @@ async fn change_circle(
                 archived_at: left.archived_at,
                 my_role: None,
                 members: Vec::new(),
-                detached_document_count: Some(left.detached.documents),
-                detached_file_count: Some(left.detached.files),
             }
         }
     };
@@ -369,6 +370,9 @@ pub async fn manage_record_access(
     auth: &AuthUser,
     input: ManageRecordAccessInput,
 ) -> Result<CallToolResult, ServiceError> {
+    if let Some(id) = &input.request_id {
+        return request_result(deps, auth, id).await;
+    }
     let (action, reason) = (access_to_ask(&input), input.reason.clone());
     let result = change_access(deps, auth, input).await;
     or_ask(deps, auth, &reason, None, action, result).await

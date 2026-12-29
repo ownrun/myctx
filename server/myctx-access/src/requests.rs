@@ -1,13 +1,18 @@
-//! Changes that an assistant asks the person for: the request, the answer, and that an answer counts once.
+//! Changes that an assistant asks the person for: the request, the answer, and the result for the assistant.
 //! `myctx-requests` shows what would change and makes the change.
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
-use myctx_types::{AssistantAction, AuditReason, CircleName, QuestionUuid, RequestStatus};
+use myctx_types::{
+    AssistantAction, AuditReason, CircleName, QuestionUuid, RecordKind, RecordUuid, RequestStatus,
+};
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
 use sqlx::types::Json;
 
 use crate::Access;
+use crate::sharing::RecordName;
 
 /// What the assistant learns.
 #[derive(Debug, Clone)]
@@ -58,23 +63,81 @@ pub async fn answer(
     Ok(action.map(|Json(action)| action))
 }
 
-/// Whether the person allowed exactly this a moment ago. The assistant learns that once, also if it cannot find the
-/// record any more.
-pub async fn take_request(
+/// Keep the result of the change that the person just allowed, in the same transaction. The database adds the
+/// revisions of the records.
+pub async fn finish(
+    tx: &mut UserTx,
+    id: QuestionUuid,
+    unchanged: &[RecordUuid],
+    files_left_out: &[RecordUuid],
+) -> Result<(), ServiceError> {
+    sqlx::query("SELECT context.finish_request($1, $2, $3)")
+        .bind(id.as_uuid())
+        .bind(to_raw_uuids(unchanged))
+        .bind(to_raw_uuids(files_left_out))
+        .execute(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    Ok(())
+}
+
+/// What became of a request.
+#[derive(Debug, Clone)]
+pub struct RequestResult {
+    /// Pending, done or denied.
+    pub status: RequestStatus,
+    /// The end of the request, of the denial or of this result.
+    pub ends_at: Timestamp,
+    pub action: AssistantAction,
+    pub records: Vec<RequestedRecord>,
+    /// Attached files that the call did not name.
+    pub files_left_out: Vec<RecordName>,
+}
+
+/// A record of a request. If the assistant cannot find it any more, it learns only the ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestedRecord {
+    pub id: RecordUuid,
+    #[serde(flatten)]
+    pub found: Option<FoundRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundRecord {
+    pub kind: RecordKind,
+    pub title: String,
+    /// The one from right after the change. Missing if the person lost the record with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<i32>,
+    /// False if it was like this already.
+    pub changed: bool,
+}
+
+/// The result of a request for the assistant that made it. `None` for everybody else, and if it ended or never existed.
+pub async fn result(
     Access { pools }: &Access,
     caller: &Caller,
-    action: &AssistantAction,
-) -> Result<bool, ServiceError> {
-    let action = action.clone();
-    pools
-        .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                sqlx::query_scalar("SELECT context.take_request($1)")
-                    .bind(Json(&action))
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)
-            })
-        })
+    id: QuestionUuid,
+) -> Result<Option<RequestResult>, ServiceError> {
+    let tx = &mut pools.begin_read_tx(caller).await?;
+    let row = sqlx::query("SELECT * FROM context.request_result($1)")
+        .bind(id.as_uuid())
+        .fetch_optional(&mut **tx)
         .await
+        .map_err(from_sqlx)?;
+    row.map(|row| {
+        let (Json(action), Json(records), Json(files_left_out)) = (
+            row.get("action"),
+            row.get("records"),
+            row.get("files_left_out"),
+        );
+        Ok(RequestResult {
+            status: row.validated("status")?,
+            ends_at: row.timestamp("ends_at"),
+            action,
+            records,
+            files_left_out,
+        })
+    })
+    .transpose()
 }

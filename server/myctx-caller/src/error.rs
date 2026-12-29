@@ -50,6 +50,10 @@ pub enum ErrorCode {
     ApprovalRequired,
     /// The person must allow it, and then the server does it. An assistant gets the link with this error.
     PersonRequired,
+    /// The person said no, so the assistant cannot ask about the same for a day.
+    RequestDenied,
+    /// Too many requests of this assistant wait for the person.
+    TooManyRequests,
     InvalidInput,
     QueryTimeout,
     LockTimeout,
@@ -592,6 +596,12 @@ mod tests {
                 ErrorCode::PersonRequired,
                 "person_required",
                 "PERSON_REQUIRED",
+            ),
+            (ErrorCode::RequestDenied, "request_denied", "REQUEST_DENIED"),
+            (
+                ErrorCode::TooManyRequests,
+                "too_many_requests",
+                "TOO_MANY_REQUESTS",
             ),
             (ErrorCode::InvalidInput, "invalid_input", "INVALID_INPUT"),
             (ErrorCode::QueryTimeout, "query_timeout", "QUERY_TIMEOUT"),

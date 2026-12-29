@@ -1,11 +1,15 @@
 //! `manage_assistant`: what the person can also do under Assistants and Account in the console. Changes and data need
 //! their click. Another assistant is named only by its ID, so nobody can guess which ones there are.
+use std::collections::BTreeSet;
+
 use myctx_access::agents::{AgentDirectoryEntry, calling_assistant};
 use myctx_access::approvals::{Approval, Approvals, RecordRead};
 use myctx_auth::audit::list_user_sign_ins;
-use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_requests::{take_assistants, take_reads};
-use myctx_types::{AUDIT_ACTOR_UI, AgentId, AssistantAction, AuthScope, CircleName, NewLimits};
+use myctx_caller::{AuthUser, ServiceError};
+use myctx_types::{
+    AUDIT_ACTOR_UI, AgentId, AssistantAction, AuthScope, CircleName, MAX_BULK_ARCHIVE_IDS,
+    NewLimits,
+};
 use rmcp::model::CallToolResult;
 
 use crate::schema::access::assistants::{
@@ -14,12 +18,9 @@ use crate::schema::access::assistants::{
 };
 use crate::schema::{parse_ids, parse_uuid};
 use crate::tools::{
-    ToolDeps, already_done, ask_person, invalid_input, json_success, reject_if, require_scopes,
-    taken,
+    ToolDeps, ask_person, invalid_input, json_success, reject_if, request_result, require_scopes,
 };
 
-/// Per assistant.
-const SHOWN_APPROVALS: u32 = 20;
 const SHOWN_SIGN_INS: i64 = 50;
 
 pub async fn manage_assistant(
@@ -27,6 +28,9 @@ pub async fn manage_assistant(
     auth: &AuthUser,
     input: ManageAssistantInput,
 ) -> Result<CallToolResult, ServiceError> {
+    if let Some(id) = &input.request_id {
+        return request_result(deps, auth, id).await;
+    }
     if !auth.caller.scopes().has(AuthScope::VaultRead) {
         require_scopes(auth, &[AuthScope::ContextRead])?;
     }
@@ -37,6 +41,18 @@ pub async fn manage_assistant(
     reject_if(
         sets != (input.action == ManageAssistantAction::SetAccess),
         "`set_access` needs one of `level`, `selected_only`, `circles` and `record_ids`. No other action takes them.",
+    )?;
+    reject_if(
+        input.selected_only == Some(false)
+            && (input.circles.is_some() || input.record_ids.is_some()),
+        "`circles` and `record_ids` are the selection, so they do not go with `selected_only: false`.",
+    )?;
+    reject_if(
+        input
+            .circles
+            .as_ref()
+            .is_some_and(|names| names.len() > MAX_BULK_ARCHIVE_IDS),
+        format!("Name up to {MAX_BULK_ARCHIVE_IDS} circles."),
     )?;
     if input.action == ManageAssistantAction::SignOut {
         // This ends the session of the person too, and needs a new sign-in. So they do it there.
@@ -77,16 +93,18 @@ pub async fn manage_assistant(
         )),
         Some(id) => AgentId::try_new(id).map_err(ServiceError::from),
     };
+    let circles: Option<BTreeSet<CircleName>> = input
+        .circles
+        .map(|names| names.iter().map(CircleName::try_new).collect())
+        .transpose()?;
     let action = match input.action {
         ManageAssistantAction::SetAccess => AssistantAction::SetAssistantAccess {
             assistant: target()?,
             limits: NewLimits {
                 level: input.level,
                 selected: input.selected_only,
-                circles: input
-                    .circles
-                    .map(|names| names.iter().map(CircleName::try_new).collect())
-                    .transpose()?,
+                // Sorted, so that another order is the same request.
+                circles: circles.map(Vec::from_iter),
                 records: match input.record_ids {
                     Some(ids) if ids.is_empty() => Some(Vec::new()),
                     ids => ids.map(|ids| parse_ids(&ids)).transpose()?,
@@ -105,47 +123,17 @@ pub async fn manage_assistant(
             AssistantAction::ListAssistants
         }
     };
-    ask_person(deps, auth, &input.reason, None, &action).await?;
-    let caller = auth.caller.with_reason(input.reason.clone());
-    // `None` if this answer was used already.
-    let data = match &action {
-        AssistantAction::ListReads { ids: [id] } => take_reads(&deps.requests, &caller, *id)
-            .await?
-            .map(reads)
-            .transpose()?,
-        AssistantAction::ListAssistants => {
-            take_assistants(&deps.requests, &caller, SHOWN_APPROVALS)
-                .await?
-                .map(|found| list(found, &own))
-                .transpose()?
-        }
-        _ => {
-            // The data first, so that a failed read does not use up the answer.
-            let data = match &action {
-                AssistantAction::ListSignIns => sign_ins(deps, auth).await?,
-                _ => already_done()?,
-            };
-            taken(deps, auth, &input.reason, &action)
-                .await?
-                .then_some(data)
-        }
-    };
-    data.ok_or_else(|| {
-        ServiceError::tool(
-            ErrorCode::PersonRequired,
-            "You got the answer to this already. Repeat the call to ask the person again.",
-        )
-    })
+    Err(ask_person(deps, auth, &input.reason, None, &action).await?)
 }
 
-fn list(
+pub fn list(
     found: Vec<(AgentDirectoryEntry, Approvals)>,
-    own: &AgentId,
+    own: Option<&AgentId>,
 ) -> Result<CallToolResult, ServiceError> {
     let assistants = found
         .into_iter()
         .map(|(agent, allowed)| AssistantOutput {
-            you: agent.id == *own,
+            you: Some(&agent.id) == own,
             id: agent.id,
             name: agent.name,
             last_seen: agent.seen,
@@ -171,7 +159,7 @@ impl From<Approval> for ApprovalOutput {
     }
 }
 
-fn reads(found: Vec<RecordRead>) -> Result<CallToolResult, ServiceError> {
+pub fn reads(found: Vec<RecordRead>) -> Result<CallToolResult, ServiceError> {
     let reads = found
         .into_iter()
         .map(|read| ReadOutput {
@@ -194,7 +182,7 @@ fn reader(read: RecordRead) -> Option<String> {
     }
 }
 
-async fn sign_ins(deps: &ToolDeps, auth: &AuthUser) -> Result<CallToolResult, ServiceError> {
+pub async fn sign_ins(deps: &ToolDeps, auth: &AuthUser) -> Result<CallToolResult, ServiceError> {
     let sign_ins = list_user_sign_ins(&deps.sign_ins, auth.caller.user_id(), SHOWN_SIGN_INS)
         .await?
         .into_iter()

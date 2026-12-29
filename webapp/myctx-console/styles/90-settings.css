@@ -557,6 +557,7 @@
 .question-state { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
 .question-state strong { color: var(--warn); font-weight: 600; }
 .question-why { padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-subtle); }
+.question-lasting { padding: 12px 14px; border: 1px solid var(--warn); border-radius: var(--radius-sm); }
 .question-records { border: 1px solid var(--border-input); border-radius: var(--radius-sm); }
 .question-record { padding: 14px 16px; }
 .question-record + .question-record { border-top: 1px solid var(--border-input); }

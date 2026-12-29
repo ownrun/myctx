@@ -629,6 +629,8 @@ pub fn approvals_response(approvals: Vec<AgentApprovalView>) -> AgentApprovalsRe
         total: i64::try_from(approvals.len()).unwrap_or(0),
         approvals,
         denied: Vec::new(),
+        denied_requests: Vec::new(),
+        paused_until: None,
     }
 }
 

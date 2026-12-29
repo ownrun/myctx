@@ -163,25 +163,36 @@ pub async fn questions_and_approvals(env: &TestServer) -> Result<()> {
     assert_eq!(asked["records"][0]["status"], "denied");
     let list = alice.get_json(&approvals).await?;
     assert_eq!(json_arr(&list, "denied")?.len(), 3);
-    // Ending all approvals keeps the denials. The person takes back one, for this record only.
+    // The same day counts for a change of the record.
+    let share = json!({
+        "action": "link_circle", "id": records.alone, "circle": "family", "reason": "test"
+    });
+    let access = "manage_record_access";
+    env.tool_err(&jwt, access, share.clone(), "REQUEST_DENIED")
+        .await?;
+    // Ending all approvals keeps the denials. One button of the person ends them all, for requests too.
     let ended = alice.delete_json(&approvals, None, StatusCode::OK).await?;
     assert_eq!(ended["ended"], 0);
-    let denial = format!(
-        "/api/agents/{}/denials/{}",
-        json_str(&agent, "id")?,
-        records.alone
-    );
+    let denials = format!("/api/agents/{}/denials", json_str(&agent, "id")?);
+    let end = async |web: &WebClient| -> Result<Value> {
+        Ok(web.delete_json(&denials, None, StatusCode::OK).await?["ended"].clone())
+    };
+    assert_eq!(end(&bob).await?, 0);
+    assert_eq!(end(&alice).await?, 3);
+    let refused = env.tool_err(&jwt, access, share, "PERSON_REQUIRED").await?;
+    alice.answer_change(&refused, false).await?;
+    let list = alice.get_json(&approvals).await?;
+    assert_eq!(list["denied"], json!([]));
     assert_eq!(
-        bob.delete_json(&denial, None, StatusCode::OK).await?["ended"],
-        0
+        list["denied_requests"][0]["about"], "passport.txt",
+        "{list}"
     );
-    assert_eq!(
-        alice.delete_json(&denial, None, StatusCode::OK).await?["ended"],
-        1
-    );
+    let asked = ask(env, &jwt, &[records.alone], &[]).await?;
+    assert_eq!(status(&asked, records.alone)?, "denied");
+    assert_eq!(end(&alice).await?, 1);
     let asked = ask(env, &jwt, &[records.document, records.alone], &[]).await?;
     assert_eq!(status(&asked, records.alone)?, "pending");
-    assert_eq!(status(&asked, records.document)?, "denied");
+    assert_eq!(status(&asked, records.document)?, "pending");
 
     // The log has IDs. The list of the person shows names, and only what the person can still see.
     let entries = alice.get_json("/api/auth/activity").await?;
@@ -354,7 +365,7 @@ pub async fn unidentified_apps(env: &TestServer) -> Result<()> {
         let refused = env.tool_err(&first, tool, args, "PERSON_REQUIRED").await?;
         assert_eq!(
             refused["error"]["details"],
-            json!({ "status": "link", "approval_url": env.url(page), "ends_at": null })
+            json!({ "approval_url": env.url(page) })
         );
     }
     let requests: i64 = sqlx::query_scalar("SELECT count(*) FROM context.action_requests")
@@ -372,7 +383,7 @@ pub async fn unidentified_apps(env: &TestServer) -> Result<()> {
     let refused = env
         .tool_err(&first, "manage_record_access", share, "PERSON_REQUIRED")
         .await?;
-    assert_eq!(refused["error"]["details"]["status"], "pending");
+    assert!(refused["error"]["details"]["request_id"].is_string());
     Ok(())
 }
 
@@ -593,7 +604,10 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
             .await?;
     }
     set(3, "edit").await?;
-    env.tool_ok(&jwt, "manage_circle", circle("leave")).await?;
+    let refused = env
+        .tool_err(&jwt, "manage_circle", circle("leave"), "PERSON_REQUIRED")
+        .await?;
+    alice.answer_change(&refused, true).await?;
     set(4, "find").await?;
 
     // The question still holds the document from when it was needed.
@@ -756,11 +770,9 @@ pub async fn editing_below_its_level(env: &TestServer) -> Result<()> {
         // It can still ask for a higher level.
         let more = json!({ "action": "set_access", "level": "edit", "reason": "test" });
         let asked = env
-            .tool_err(&jwt, "manage_assistant", more.clone(), "PERSON_REQUIRED")
+            .tool_err(&jwt, "manage_assistant", more, "PERSON_REQUIRED")
             .await?;
-        assert_eq!(asked["error"]["details"]["status"], "pending");
         alice.answer_change(&asked, true).await?;
-        env.tool_ok(&jwt, "manage_assistant", more).await?;
         let now = env.tool_ok(&jwt, "orient", json!({})).await?;
         assert_eq!(now["level"], "edit");
     }
@@ -909,8 +921,6 @@ pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
         )
         .await?;
     alice.answer_change(&asked, true).await?;
-    env.tool_ok(&jwt, "manage_record", change("mark_ordinary"))
-        .await?;
     let mut outside = change("mark_ordinary");
     outside["ids"] = json!([hidden]);
     env.tool_err(&jwt, "manage_record", outside, "NOT_FOUND")

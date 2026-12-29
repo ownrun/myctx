@@ -9,9 +9,9 @@ use myctx_db::{
     RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
 };
 use myctx_types::{
-    AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, QuestionUuid, RecordKind,
-    RecordLevel, RecordOrVersionUuid, RecordPrefix, RecordUuid, SealedValue, Sha256Hex, SpaceName,
-    StoredOidcIssuer, Username, VersionUuid,
+    AgentId, AgentName, ApprovalTime, AskStatus, AssistantAction, AuditReason, AuthScope,
+    QuestionUuid, RecordKind, RecordLevel, RecordOrVersionUuid, RecordPrefix, RecordUuid,
+    SealedValue, Sha256Hex, SpaceName, StoredOidcIssuer, Username, VersionUuid,
 };
 use serde::Deserialize;
 use sqlx::Row;
@@ -338,6 +338,7 @@ pub async fn open_questions(
          UNION ALL
          SELECT q.id, g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app'), NULL, q.asked_at, q.answer_until
          FROM context.action_requests q JOIN context.agents g USING (user_id, agent_id)
+         WHERE context.request_open(q)
          ORDER BY asked_at DESC, question_id",
     )
     .fetch_all(&mut **tx)
@@ -471,6 +472,18 @@ pub struct Approvals {
     /// Without the limit.
     pub total: i64,
     pub denied: Vec<Approval>,
+    pub denied_requests: Vec<DeniedRequest>,
+    /// It cannot ask for anything until then, because the person denied too much.
+    pub paused_until: Option<Timestamp>,
+}
+
+/// A change that the person denied.
+#[derive(Debug, Clone)]
+pub struct DeniedRequest {
+    pub action: AssistantAction,
+    /// Those that the person can still see.
+    pub titles: Vec<String>,
+    pub ends_at: Timestamp,
 }
 
 /// Like [`approvals`], for several assistants in their order.
@@ -516,6 +529,34 @@ pub async fn approvals_in_tx(
     .fetch_all(&mut **tx)
     .await
     .map_err(from_sqlx)?;
+    let denied_requests = sqlx::query(
+        "SELECT context.request_action(q) AS action, q.answer_until, ARRAY(
+           SELECT r.title::text FROM unnest(q.records) WITH ORDINALITY x (id, position)
+           JOIN context.records r ON r.id = x.id ORDER BY x.position) AS titles
+         FROM context.action_requests q WHERE q.agent_id = $1 AND q.denied_at IS NOT NULL ORDER BY q.denied_at DESC",
+    )
+    .bind(agent.as_str())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(from_sqlx)?
+    .into_iter()
+    .map(|row| {
+        let Json(action) = row.get("action");
+        DeniedRequest {
+            action,
+            titles: row.get("titles"),
+            ends_at: row.timestamp("answer_until"),
+        }
+    })
+    .collect();
+    let paused_until = sqlx::query(
+        "SELECT context.agent_paused_until(a) AS until FROM context.agents a WHERE a.agent_id = $1",
+    )
+    .bind(agent.as_str())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(from_sqlx)?
+    .and_then(|row| row.opt_timestamp("until"));
     let (denied, approved): (Vec<_>, Vec<_>) = rows.iter().partition(|row| row.get("denied"));
     let map = |row: &sqlx::postgres::PgRow| {
         Ok(Approval {
@@ -542,51 +583,59 @@ pub async fn approvals_in_tx(
             .into_iter()
             .map(map)
             .collect::<Result<_, ServiceError>>()?,
+        denied_requests,
+        paused_until,
     })
 }
 
-/// Which decisions about an assistant to end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Decided {
-    /// It has to ask for these records again.
-    Approvals,
-    /// It may ask for these records again.
-    Denials,
-}
-
-/// End the decisions about an assistant for one record or for all. Returns how many there were.
-pub async fn end_decisions(
+/// End what the person allowed an assistant, for one record or for all. Returns how many approvals there were.
+pub async fn end_approvals(
     Access { pools }: &Access,
     caller: &Caller,
     agent: AgentId,
-    decided: Decided,
     record: Option<RecordUuid>,
 ) -> Result<i32, ServiceError> {
     pools
         .with_write_tx(caller, move |tx| {
-            Box::pin(async move { end(tx, &agent, decided, record).await })
+            Box::pin(async move { end_approvals_in_tx(tx, &agent, record).await })
         })
         .await
 }
 
-pub async fn end(
+pub async fn end_approvals_in_tx(
     tx: &mut UserTx,
     agent: &AgentId,
-    decided: Decided,
     record: Option<RecordUuid>,
 ) -> Result<i32, ServiceError> {
     sqlx::query_scalar(
         "SELECT context.end_approvals(ARRAY(
            SELECT id FROM context.record_grants
-           WHERE agent_id = $1 AND ($2::uuid IS NULL OR record_id = $2)
-             AND CASE WHEN $3 THEN denied_at IS NOT NULL ELSE level IS NOT NULL END))",
+           WHERE agent_id = $1 AND ($2::uuid IS NULL OR record_id = $2) AND level IS NOT NULL))",
     )
     .bind(agent.as_str())
     .bind(record.map(RecordUuid::into_uuid))
-    .bind(decided == Decided::Denials)
     .fetch_one(&mut **tx)
     .await
     .map_err(from_sqlx)
+}
+
+/// Let an assistant ask again for everything that the person denied. Returns how many denials there were.
+pub async fn end_denials(
+    Access { pools }: &Access,
+    caller: &Caller,
+    agent: AgentId,
+) -> Result<i32, ServiceError> {
+    pools
+        .with_write_tx(caller, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar("SELECT context.end_denials($1)")
+                    .bind(agent.as_str())
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(from_sqlx)
+            })
+        })
+        .await
 }
 
 /// One of the person's assistants that can open a record.

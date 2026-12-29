@@ -38,6 +38,7 @@ INSERT INTO open VALUES
   ('context.agent_scope_subset(text[],boolean)'), ('context.caller_role()'), ('context.embedding_access(text)'),
   ('context.embedding_cutoff(text)'), ('context.file_embedding_access(text)'),
   ('context.grant_ended(context.record_grants)'), ('context.request_open(context.action_requests)'),
+  ('context.request_action(context.action_requests)'), ('context.agent_paused_until(context.agents)'),
   ('context.has_scope(text)'),
   ('context.is_assistant()'), ('context.is_console()'), ('context.is_operator()'), ('context.my_circle_access(text)'),
   ('context.my_circle_access_any(text)'), ('context.my_circle_member_exists(text)'), ('context.my_circles()'),
@@ -57,7 +58,8 @@ INSERT INTO open VALUES
   ('context.search_norm(text)'), ('context.search_vector(text,text[],text)'), ('context.secret_agent_id(uuid,jsonb)'),
   ('context.valid_tags(text[])'), ('context.whoami()'),
   -- These only lock what the person can change, and return nothing.
-  ('context.lock_approvals(uuid[],text)'), ('context.lock_circle(text)'), ('context.lock_to_delete(uuid[])'),
+  ('context.lock_approvals(uuid[],text)'), ('context.lock_circle(text)'), ('context.lock_circle_to_leave(text)'),
+  ('context.lock_to_delete(uuid[])'),
   -- These work on documents, or read files only through the tables above.
   ('context.embedding_work_record(uuid)'), ('context.find_record_by_key(text,text)'),
   ('context.later_match(uuid,tsquery)'),
@@ -87,6 +89,7 @@ DECLARE
   gone_on   timestamptz;
   sha       text;
   approval  uuid;
+  request   uuid;
   item      record;
   got       text;
   n         bigint;
@@ -117,7 +120,8 @@ BEGIN
   INSERT INTO context.record_grants (user_id, record_id, agent_id, asked, binding)
     VALUES (mom, file, repeat('a', 64), 'read', 'token') RETURNING id INTO approval;
   INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records)
-    SELECT mom, agent_id, access_revision, '{"do":"leave"}', ARRAY[file] FROM context.agents WHERE user_id = mom;
+    SELECT mom, agent_id, access_revision, '{"do":"leave"}', ARRAY[file] FROM context.agents WHERE user_id = mom
+    RETURNING id INTO request;
 
   INSERT INTO attempts VALUES
     ('context.record_pages', format('INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
@@ -167,7 +171,9 @@ BEGIN
     ('context.answer_question(uuid,uuid[],text[],text[])', format('SELECT context.answer_question(question_id) FROM context.record_grants WHERE id = %L', approval)),
     ('context.ask_action(jsonb,uuid[],text,text,boolean)', format('SELECT status FROM context.ask_action(''{"do":"leave"}'', ARRAY[%L::uuid], NULL, NULL)', secret)),
     ('context.answer_request(uuid,boolean)', 'SELECT context.answer_request(uuidv7(), true)'),
-    ('context.take_request(jsonb)', 'SELECT context.take_request(''{}'')'),
+    ('context.finish_request(uuid,uuid[],uuid[])', 'SELECT context.finish_request(uuidv7(), ''{}'', ''{}'')'),
+    ('context.request_result(uuid)', format('SELECT status FROM context.request_result(%L)', request)),
+    ('context.end_denials(text)', 'SELECT context.end_denials(repeat(''a'', 64))'),
     ('context.end_approvals(uuid[])', format('SELECT context.end_approvals(ARRAY[%L::uuid])', approval)),
     ('context.ask_access(uuid[],uuid[],text)', format('SELECT status FROM context.ask_access(ARRAY[%L::uuid], NULL)', file)),
     ('context.read_approved(uuid,integer)', format('SELECT body FROM context.read_approved(%L)', secret)),
@@ -223,6 +229,15 @@ BEGIN
     END;
     IF got NOT IN ('false', 'denied') THEN problems := problems || format(E'\na token for notes got %s from %s', got, item.name); END IF;
   END LOOP;
+  -- Only the assistant that asked gets a result, so try as that one too.
+  PERFORM set_config('myctx.agent_id', repeat('a', 64), true);
+  IF EXISTS (SELECT FROM context.request_result(request)) THEN
+    problems := problems || E'\na token for notes got the result about a file';
+  END IF;
+  PERFORM set_config('myctx.scopes', 'vault:read', true);
+  IF NOT EXISTS (SELECT FROM context.request_result(request)) THEN
+    problems := problems || E'\nthere is no result to hide, add one';
+  END IF;
   IF problems <> '' THEN RAISE EXCEPTION 'FAIL:%', problems; END IF;
 END $$;
 

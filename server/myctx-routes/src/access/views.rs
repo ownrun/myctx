@@ -4,11 +4,11 @@ use myctx_caller::ServiceError;
 use myctx_console_api::access as wire;
 use myctx_console_api::access::{
     AgentApprovalView, AgentApprovalsResponse, AgentRecordView, AgentRecordsView, AgentTokenView,
-    AgentView, ChangeView, ChangedRecordView, DocumentAccessSummary, DocumentCircleView,
-    DocumentMemberView, InactiveAgentView, OpenQuestionView, QuestionRecordView, QuestionView,
-    RecordAgentView, RecordReadView, RecordReader, RecordRef,
+    AgentView, ChangeView, ChangedRecordView, DeniedRequestView, DocumentAccessSummary,
+    DocumentCircleView, DocumentMemberView, InactiveAgentView, OpenQuestionView,
+    QuestionRecordView, QuestionView, RecordAgentView, RecordReadView, RecordReader, RecordRef,
 };
-use myctx_types::AUDIT_ACTOR_UI;
+use myctx_types::{AUDIT_ACTOR_UI, AssistantAction};
 
 pub fn document_member_view(row: DocumentMemberRow) -> DocumentMemberView {
     DocumentMemberView {
@@ -136,13 +136,38 @@ pub fn request_view(row: myctx_requests::Request) -> Result<QuestionView, Servic
         .as_ref()
         .map(myctx_requests::Change::digest)
         .transpose()?;
-    let change = row.change.unwrap_or_else(|| myctx_requests::Change {
-        title: "This cannot be done any more".into(),
-        records: Vec::new(),
-        effects: vec![
-            "Something changed since the assistant asked. Maybe it is done already. Deny it to close it.".into(),
-        ],
- settings: None, });
+    let change = match row.change {
+        Some(change) => ChangeView {
+            title: change.title,
+            reason: Some(change.reason.into()),
+            records: change
+                .records
+                .into_iter()
+                .map(|record| ChangedRecordView {
+                    id: record.id,
+                    kind: record.kind,
+                    title: record.title,
+                    sensitive: record.sensitive,
+                    by_assistant: record.by_assistant,
+                    title_before: record.title_before,
+                    version: record.version,
+                })
+                .collect(),
+            effects: change.effects,
+            lasting: change.lasting,
+            seen,
+        },
+        None => ChangeView {
+            title: "This cannot be done any more".into(),
+            reason: None,
+            records: Vec::new(),
+            effects: vec![row.problem.unwrap_or_else(|| {
+                "Something changed since the assistant asked. Maybe it is done already. Deny it to close it.".into()
+            })],
+            lasting: Vec::new(),
+            seen: None,
+        },
+    };
     Ok(QuestionView {
         id: row.id,
         agent_id: row.agent_id,
@@ -155,20 +180,7 @@ pub fn request_view(row: myctx_requests::Request) -> Result<QuestionView, Servic
         asked_at: row.asked_at,
         answer_until: row.answer_until,
         records: Vec::new(),
-        change: Some(ChangeView {
-            title: change.title,
-            records: change
-                .records
-                .into_iter()
-                .map(|record| ChangedRecordView {
-                    id: record.id,
-                    kind: record.kind,
-                    title: record.title,
-                })
-                .collect(),
-            effects: change.effects,
-            seen,
-        }),
+        change: Some(change),
     })
 }
 
@@ -177,6 +189,31 @@ pub fn approvals_view(row: approvals::Approvals) -> AgentApprovalsResponse {
         approvals: row.approvals.into_iter().map(approval_view).collect(),
         total: row.total,
         denied: row.denied.into_iter().map(approval_view).collect(),
+        denied_requests: row
+            .denied_requests
+            .into_iter()
+            .map(denied_request_view)
+            .collect(),
+        paused_until: row.paused_until,
+    }
+}
+
+fn denied_request_view(row: approvals::DeniedRequest) -> DeniedRequestView {
+    let about = match (row.titles.as_slice(), &row.action) {
+        ([], AssistantAction::SetAssistantAccess { .. }) => "What an assistant may do".into(),
+        ([], AssistantAction::ListSignIns) => "Your sign-ins".into(),
+        ([], AssistantAction::ListAssistants | AssistantAction::EndApprovals { .. }) => {
+            "Your assistants".into()
+        }
+        ([], action) => action.circle().map_or_else(
+            || "Something that you can no longer see".into(),
+            |circle| format!("The circle {circle}"),
+        ),
+        (titles, _) => titles.join(", "),
+    };
+    DeniedRequestView {
+        about,
+        ends_at: row.ends_at,
     }
 }
 

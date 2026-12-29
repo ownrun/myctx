@@ -249,6 +249,30 @@ fn activity_says_what_happened_to_a_record_and_hides_what_is_gone() -> anyhow::R
         assert_eq!(sentence(action, named.clone())?, expected);
         anyhow::Ok(())
     })?;
+    [
+        (
+            "request.ask",
+            "remove_circle_member",
+            "Research Bot asked to remove someone from the circle family",
+        ),
+        (
+            "request.allow",
+            "leave_circle",
+            "Allowed Research Bot to leave the circle family",
+        ),
+        (
+            "request.ask_again",
+            "restore_circle",
+            "Let Research Bot ask again to restore the circle family",
+        ),
+    ]
+    .into_iter()
+    .try_for_each(|(action, what, expected)| {
+        let details =
+            serde_json::json!({"agent_name": "Research Bot", "do": what, "circle": "family"});
+        assert_eq!(sentence(action, details)?, expected);
+        anyhow::Ok(())
+    })?;
     assert_eq!(
         sentence("approval.ask", unnamed.clone())?,
         "An assistant asked to read a record"

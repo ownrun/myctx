@@ -41,6 +41,8 @@ pub struct ManageCircleInput {
     pub member: Option<String>,
     pub role: Option<AclRole>,
     pub reason: String,
+    /// Only get the result.
+    pub request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema, IntoStaticStr)]
@@ -77,6 +79,8 @@ pub struct ManageRecordAccessInput {
     /// Of `circle`. `link_circle` without it gives `write`.
     pub access: Option<CircleLinkAccess>,
     pub reason: String,
+    /// Only get the result.
+    pub request_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -110,10 +114,6 @@ pub struct ManageCircleOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub my_role: Option<AclRole>,
     pub members: Vec<CircleMemberSummary>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub detached_document_count: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub detached_file_count: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]

@@ -59,7 +59,7 @@ BEGIN
   PERFORM pg_temp.console(mom);
   PERFORM pg_temp.same('the name with this token', (SELECT reported_name::text FROM context.record_grants), 'pi');
   PERFORM context.answer_question((SELECT question_id FROM context.record_grants));
-  PERFORM context.end_approvals(ARRAY(SELECT id FROM context.record_grants));
+  PERFORM context.end_denials(one);
   PERFORM pg_temp.assistant(mom, 'dyn$one', 'context:read', 'refreshed');
   PERFORM context.ask_access(ARRAY[doc], NULL);
   PERFORM pg_temp.console(mom);
@@ -78,7 +78,7 @@ BEGIN
 
   -- Forgetting an assistant forgets what it reported.
   PERFORM context.answer_question((SELECT question_id FROM context.record_grants));
-  PERFORM context.end_approvals(ARRAY(SELECT id FROM context.record_grants));
+  PERFORM context.end_denials(one);
   RESET ROLE;
   UPDATE context.agent_scopes SET expires_at = now() - interval '1 second';
   SET LOCAL ROLE myctx_user;

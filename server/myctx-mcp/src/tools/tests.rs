@@ -211,6 +211,42 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("save_record with co_owners must require sharing:write")?;
     assert_insufficient_scope(err, &["context:read", "context:write", "sharing:write"])?;
 
+    // A result needs a scope for reading too, whichever tool asks for it.
+    let sources = auth_with_scopes(&[AuthScope::SourcesRead])?;
+    let result = |action: &str| json!({ "action": action, "circle": "family", "reason": "test", "request_id": Uuid::now_v7() });
+    let without = |action: &str, field: &str| {
+        let mut call = result(action);
+        call.as_object_mut().and_then(|call| call.remove(field));
+        call
+    };
+    let refused = [
+        manage_record(
+            &deps,
+            &sources,
+            serde_json::from_value(without("archive", "circle"))?,
+        )
+        .await,
+        manage_circle(&deps, &sources, serde_json::from_value(result("archive"))?).await,
+        manage_record_access(
+            &deps,
+            &sources,
+            serde_json::from_value(without("leave", "circle"))?,
+        )
+        .await,
+        manage_assistant(
+            &deps,
+            &sources,
+            serde_json::from_value(without("list", "circle"))?,
+        )
+        .await,
+    ];
+    refused.into_iter().try_for_each(|refused| {
+        let err = refused
+            .err()
+            .context("a result must require a scope for reading")?;
+        assert_insufficient_scope(err, &["context:read"])
+    })?;
+
     // 3. manage_record & manage_record_links
     let err = manage_record(
         &deps,
@@ -223,6 +259,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             version: None,
             target_space: None,
             reason: "test".to_string(),
+            request_id: None,
         },
     )
     .await
@@ -247,6 +284,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
                 version: None,
                 target_space: Some("family".to_string()),
                 reason: "test".to_string(),
+                request_id: None,
             },
         )
         .await
@@ -269,6 +307,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             version: None,
             target_space: Some("family".to_string()),
             reason: "test".to_string(),
+            request_id: None,
         },
     )
     .await
@@ -305,6 +344,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             member: None,
             role: None,
             reason: "test".to_string(),
+            request_id: None,
         },
     )
     .await
@@ -329,6 +369,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
                 member: None,
                 role: None,
                 reason: "test".to_string(),
+                request_id: None,
             },
         )
         .await
@@ -358,6 +399,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             circle: None,
             access: None,
             reason: "test".to_string(),
+            request_id: None,
         },
     )
     .await

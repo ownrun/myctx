@@ -142,8 +142,16 @@ async fn selection(
         .map(ToString::to_string)
         .chain(records.iter().map(ToString::to_string))
         .collect();
-    if found.len() != asked.len() {
-        return Err(ServiceError::tool(ErrorCode::NotFound, "Not found."));
+    let missing: Vec<String> = asked
+        .into_iter()
+        .filter(|name| !found.contains_key(name))
+        .collect();
+    if !missing.is_empty() {
+        let message = format!(
+            "There is no circle, document or file {} that you can see.",
+            all(&missing)
+        );
+        return Err(ServiceError::tool(ErrorCode::NotFound, message));
     }
     Ok(found)
 }

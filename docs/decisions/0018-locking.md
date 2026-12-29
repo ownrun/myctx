@@ -46,12 +46,13 @@ A transaction takes only the locks it needs, and skips the rest:
 | 1 | The upload link that is being used | |
 | 2 | Stored contents | By checksum |
 | 3 | What one person allows their assistants: questions, requests, answers and settings | |
-| 4 | Circles | By name |
-| 5 | Records | By ID |
-| 6 | Versions of a record | |
-| 7 | Approvals | By ID |
-| 8 | The counter for stored bytes. One lock for the whole server | |
-| 9 | Jobs for search by meaning | By model, then record |
+| 4 | The account that an answered request names | |
+| 5 | Circles | By name |
+| 6 | Records | By ID |
+| 7 | Versions of a record | |
+| 8 | Approvals | By ID |
+| 9 | The counter for stored bytes. One lock for the whole server | |
+| 10 | Jobs for search by meaning | By model, then record |
 
 - **After saving a record, a transaction does nothing slow.** From then on it holds the counter, and every
   other save on the server waits for it. So contents are written to the file store before.

@@ -919,7 +919,7 @@ async fn an_assistant_never_gets_more_with_one_level() -> Result<()> {
         .execute(&owner)
         .await?;
 
-        cmd_migrate(&owner, &Default::default()).await?;
+        MIGRATOR.run_to(20270105000002, &owner).await?;
         let levels = "SELECT string_agg(default_name || ': ' || level, ', ' ORDER BY default_name) FROM context.agents";
         let lower = "edit edit: edit, edit find: find, edit read: read, find edit: find, find find: find, \
                      find read: find, read edit: read, read find: find, read read: read";
@@ -940,7 +940,7 @@ async fn an_assistant_never_gets_more_with_one_level() -> Result<()> {
         ];
         let requests: Vec<String> = sqlx::query_scalar(asked).fetch_all(&owner).await?;
         assert_eq!(requests, one_level);
-        // The requests and approvals still count.
+        // The requests and approvals still count. Only the next migration ends them.
         let open = "SELECT (SELECT count(*) FROM context.action_requests q JOIN context.agents a USING (user_id, agent_id, access_revision)),
                            (SELECT count(*) FROM context.record_grants WHERE level = 'edit')";
         let kept: (i64, i64) = sqlx::query_as(open).fetch_one(&owner).await?;
@@ -970,13 +970,29 @@ async fn an_assistant_never_gets_more_with_one_level() -> Result<()> {
             ]
         );
 
-        cmd_migrate(&owner, &Default::default()).await?;
+        MIGRATOR.run_to(20270105000002, &owner).await?;
         let again: String = sqlx::query_scalar(levels).fetch_one(&owner).await?;
         assert_eq!(again, lower);
         let requests: Vec<String> = sqlx::query_scalar(asked).fetch_all(&owner).await?;
         assert_eq!(requests, one_level);
         let kept: (i64, i64) = sqlx::query_as(open).fetch_one(&owner).await?;
         assert_eq!(kept, (9, 1));
+
+        // A denial stays.
+        sqlx::raw_sql(
+            "UPDATE context.action_requests SET denied_at = now(), answer_until = now() + interval '1 day'
+               WHERE action ->> 'do' = 'list_sign_ins';
+             INSERT INTO context.record_grants (user_id, agent_id, record_id, asked, denied_at)
+               SELECT user_id, agent_id, '00000000-0000-7000-8000-000000000001', 'edit', now()
+               FROM context.agents WHERE default_name = 'find edit'",
+        )
+        .execute(&owner)
+        .await?;
+        cmd_migrate(&owner, &Default::default()).await?;
+        let denied = "SELECT (SELECT count(*) FROM context.action_requests), count(*) FILTER (WHERE denied_at IS NOT NULL)
+                      FROM context.record_grants HAVING count(*) = 1";
+        let left: (i64, i64) = sqlx::query_as(denied).fetch_one(&owner).await?;
+        assert_eq!(left, (1, 1));
         owner.close().await;
         Ok(())
     })
