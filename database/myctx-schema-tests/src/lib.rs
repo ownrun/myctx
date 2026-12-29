@@ -30,13 +30,14 @@ async fn with_database(
     pool: &PgPool,
     url: &str,
     password: &str,
+    source: &str,
     slot: &Arc<SemaphorePermit<'static>>,
     ready: oneshot::Sender<TestDatabase>,
     released: oneshot::Receiver<()>,
 ) -> Result<()> {
     let name = format!("lc_e2e_{}", Uuid::now_v7().simple());
     pool.execute(sqlx::AssertSqlSafe(format!(
-        "CREATE DATABASE {name} OWNER context"
+        "CREATE DATABASE {name} OWNER context TEMPLATE {source}"
     )))
     .await?;
 
@@ -68,15 +69,7 @@ async fn with_database(
     })
     .catch_unwind()
     .await;
-    let cleanup = pool
-        .execute(sqlx::AssertSqlSafe(format!(
-            "DROP DATABASE {name} WITH (FORCE)"
-        )))
-        .await;
-    finish(
-        outcome,
-        cleanup.map(|_| ()).context("dropping test database"),
-    )
+    finish(outcome, drop_database(pool, &name).await)
 }
 
 fn finish(outcome: std::thread::Result<Result<()>>, cleanup: Result<()>) -> Result<()> {
@@ -122,28 +115,73 @@ struct Roles {
     active: usize,
     owner: String,
     proxy: Option<String>,
+    migrated: Option<String>,
 }
 
 static ROLES: Mutex<Roles> = Mutex::const_new(Roles {
     active: 0,
     owner: String::new(),
     proxy: None,
+    migrated: None,
 });
 
-/// Use a private database and share cluster roles with overlapping fixtures.
-pub async fn isolated(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Result<()> {
-    run_fixture(Arc::new(SLOTS.acquire().await?), run).await
+/// Make the database that the others copy, because each migration of an empty one costs much more. Call it with the
+/// lock on the roles, which `setup.sql` changes.
+async fn create_migrated(pool: &PgPool, url: &str, password: &str) -> Result<String> {
+    let name = format!("lc_e2e_{}", Uuid::now_v7().simple());
+    pool.execute(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE {name} OWNER context"
+    )))
+    .await?;
+    let migrated = async {
+        let mut admin =
+            PgConnection::connect(&replace_db_and_creds(url, None, None, &name)?).await?;
+        admin.execute(myctx_schema::SETUP_SQL).await?;
+        admin.close().await?;
+        let owner = replace_db_and_creds(url, Some("context"), Some(password), &name)?;
+        myctx_schema::migrate(
+            PgConnection::connect(&owner).await?,
+            &myctx_schema::Secrets::default(),
+        )
+        .await
+    }
+    .await;
+    if let Err(error) = migrated {
+        finish(Ok(Err(error)), drop_database(pool, &name).await)?;
+    }
+    Ok(name)
 }
 
-/// Migration and bootstrap tests need a cluster with no other myctx roles.
+async fn drop_database(pool: &PgPool, name: &str) -> Result<()> {
+    pool.execute(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE {name} WITH (FORCE)"
+    )))
+    .await
+    .map(|_| ())
+    .context("dropping test database")
+}
+
+/// Use a private database and share cluster roles with overlapping fixtures. It has the tables and rules already, so
+/// `prepare` is quick.
+pub async fn isolated(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Result<()> {
+    run_fixture(Arc::new(SLOTS.acquire().await?), true, run).await
+}
+
+/// Migration and bootstrap tests need an empty database in a cluster with no other myctx roles.
 pub async fn exclusive(run: impl AsyncFnOnce(&TestDatabase) -> Result<()>) -> Result<()> {
-    run_fixture(Arc::new(SLOTS.acquire_many(DATABASE_SLOTS).await?), run).await
+    run_fixture(
+        Arc::new(SLOTS.acquire_many(DATABASE_SLOTS).await?),
+        false,
+        run,
+    )
+    .await
 }
 
 // The caller can cancel at any await, including during CREATE or DROP. Keep the
 // slot and SQL lifecycle on a worker that outlives cancellation and runtime shutdown.
 async fn run_fixture(
     slot: Arc<SemaphorePermit<'static>>,
+    migrated: bool,
     run: impl AsyncFnOnce(&TestDatabase) -> Result<()>,
 ) -> Result<()> {
     let (ready, database) = oneshot::channel();
@@ -152,7 +190,7 @@ async fn run_fixture(
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
-            .block_on(with_roles(slot, ready, released))
+            .block_on(with_roles(slot, migrated, ready, released))
     });
     let cleanup = async { worker.await.context("database fixture worker failed")? };
     let Ok(db) = database.await else {
@@ -167,6 +205,7 @@ async fn run_fixture(
 
 async fn with_roles(
     slot: Arc<SemaphorePermit<'static>>,
+    migrated: bool,
     ready: oneshot::Sender<TestDatabase>,
     released: oneshot::Receiver<()>,
 ) -> Result<()> {
@@ -184,22 +223,41 @@ async fn with_roles(
         if roles.active == 0 {
             roles.owner = create_owner(&pool).await?;
             roles.proxy = None;
+            roles.migrated = None;
         }
         roles.active += 1;
         roles.owner.clone()
     };
-    let result = AssertUnwindSafe(with_database(
-        &pool, &url, &password, &slot, ready, released,
-    ))
+    let result = AssertUnwindSafe(async {
+        let source = if migrated {
+            let mut roles = ROLES.lock().await;
+            match &roles.migrated {
+                Some(name) => name.clone(),
+                None => {
+                    let name = create_migrated(&pool, &url, &password).await?;
+                    roles.migrated.insert(name).clone()
+                }
+            }
+        } else {
+            "template1".to_owned()
+        };
+        with_database(&pool, &url, &password, &source, &slot, ready, released).await
+    })
     .catch_unwind()
     .await;
     let mut roles = ROLES.lock().await;
     roles.active -= 1;
     let cleanup = if roles.active == 0 {
-        pool.execute("DROP ROLE IF EXISTS myctx_mcp, myctx_user, context")
-            .await
-            .map(|_| ())
-            .context("dropping test roles")
+        async {
+            if let Some(name) = roles.migrated.take() {
+                drop_database(&pool, &name).await?;
+            }
+            pool.execute("DROP ROLE IF EXISTS myctx_mcp, myctx_user, context")
+                .await
+                .map(|_| ())
+                .context("dropping test roles")
+        }
+        .await
     } else {
         Ok(())
     };
@@ -280,7 +338,7 @@ impl TestDatabase {
             .slot
             .upgrade()
             .context("parent fixture already closed")?;
-        run_fixture(slot, run).await
+        run_fixture(slot, false, run).await
     }
 
     pub async fn create_user(&self, name: &str) -> Result<Uuid> {
