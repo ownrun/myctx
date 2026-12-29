@@ -443,7 +443,6 @@ fn triage_candidate_group_labels_paperless_keys_chains_and_thread_status() -> an
     assert!(is_email_chain(&by_members));
     assert_eq!(chain_count(&by_members), 3);
 
-
     // compute_thread_status precedence: New > Imported > all Dismissed > Archived (including empty).
     assert_eq!(compute_thread_status(&[]), EmailImportStatusWire::Archived);
     assert_eq!(
