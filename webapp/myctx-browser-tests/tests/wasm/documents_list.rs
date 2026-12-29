@@ -508,6 +508,17 @@ async fn documents_list_shows_expiry_banner_and_multi_tag_filters() -> Result<()
         "expected tags=home%2Cinsurance in URL, got {current_url}"
     );
 
+    page.goto(&env.url("/?space=alice&prefix=Home&tag=home&sort=title&archived=1"))
+        .await?;
+    page.locator(".active-filter-pill")
+        .filter_has_text("Archived")
+        .click()
+        .await?;
+    page.get_by_text("1 expiring in 30d").click().await?;
+    let _ = page
+        .wait_for_url(|url| url.query() == Some("space=alice&prefix=Home&tag=home&expiring=1"))
+        .await?;
+
     page.close().await
 }
 

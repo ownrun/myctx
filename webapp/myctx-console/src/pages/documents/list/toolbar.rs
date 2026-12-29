@@ -15,6 +15,20 @@ use crate::ui::{
     IconSize, InlineFilterInput,
 };
 
+/// What the list of documents shows, as in the address.
+#[derive(Default)]
+pub(super) struct ListRoute {
+    pub space: Option<SpaceName>,
+    pub prefix: Option<RecordPrefix>,
+    pub query: Option<String>,
+    pub tags: Vec<String>,
+    pub origin: Option<OriginFilter>,
+    pub source_prefix: Option<SourcePrefix>,
+    pub sort: Option<DocumentSortOrder>,
+    pub expiring: bool,
+    pub archived: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ListRouteSignals {
     pub space: Signal<Option<SpaceName>>,
@@ -31,54 +45,44 @@ pub(super) struct ListRouteSignals {
 }
 
 impl ListRouteSignals {
+    /// What the list shows now.
+    pub(super) fn current(&self) -> ListRoute {
+        ListRoute {
+            space: self.space.get_untracked(),
+            prefix: self.prefix.get_untracked(),
+            query: self.query.get_untracked(),
+            tags: self.tags.get_untracked(),
+            origin: self.origin.get_untracked(),
+            source_prefix: self.source_prefix.get_untracked(),
+            sort: self.sort.get_untracked(),
+            expiring: self.expiring.get_untracked(),
+            archived: self.archived.get_untracked(),
+        }
+    }
+
     /// Keeps the prefix as long as the space stays the same.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "constructs all Documents route query parameters"
-    )]
-    pub(super) fn build_route(
-        &self,
-        next_space: Option<SpaceName>,
-        next_query: Option<String>,
-        next_tags: Vec<String>,
-        next_origin: Option<OriginFilter>,
-        next_src: Option<SourcePrefix>,
-        next_sort: Option<DocumentSortOrder>,
-        next_expiring: bool,
-        next_archived: bool,
-    ) -> ConsoleRoute {
+    pub(super) fn build_route(&self, next: ListRoute) -> ConsoleRoute {
         ConsoleRoute::Documents {
-            prefix: self
+            prefix: next
                 .prefix
-                .get_untracked()
-                .filter(|_| next_space == self.space.get_untracked()),
-            space: next_space,
-            query: next_query,
-            tags: next_tags,
-            origin: next_origin,
-            source_prefix: next_src,
-            sort: next_sort,
-            expiring: next_expiring,
-            archived: next_archived,
+                .filter(|_| next.space == self.space.get_untracked()),
+            space: next.space,
+            query: next.query,
+            tags: next.tags,
+            origin: next.origin,
+            source_prefix: next.source_prefix,
+            sort: next.sort,
+            expiring: next.expiring,
+            archived: next.archived,
         }
     }
 
     /// The same list with another prefix.
-    fn with_prefix(&self, next: Option<RecordPrefix>) -> ConsoleRoute {
-        let mut route = self.build_route(
-            self.space.get_untracked(),
-            self.query.get_untracked(),
-            self.tags.get_untracked(),
-            self.origin.get_untracked(),
-            self.source_prefix.get_untracked(),
-            self.sort.get_untracked(),
-            self.expiring.get_untracked(),
-            self.archived.get_untracked(),
-        );
-        if let ConsoleRoute::Documents { prefix, .. } = &mut route {
-            *prefix = next;
-        }
-        route
+    fn with_prefix(&self, prefix: Option<RecordPrefix>) -> ConsoleRoute {
+        self.build_route(ListRoute {
+            prefix,
+            ..self.current()
+        })
     }
 }
 
@@ -96,21 +100,30 @@ pub(super) struct ListToolbarMenus {
     pub handle_filter_select: Callback<String>,
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "bundles reactive toolbar menu inputs across desktop and mobile bars"
-)]
-pub(super) fn build_toolbar_menus(
-    route: ListRouteSignals,
-    overview: Signal<Option<ContentOverviewResponse>>,
-    related_tags: ReadSignal<Vec<TagSummary>>,
-    sources_enabled: bool,
-    filter_input_ref: NodeRef<leptos::html::Input>,
-    set_keyword_filter_open: WriteSignal<bool>,
-    on_emit_route: Callback<(ConsoleRoute, bool)>,
-    on_toggle_tag: Callback<String>,
-    on_reset_inline_for_expiring: Callback<()>,
-) -> ListToolbarMenus {
+pub(super) struct ToolbarMenuInputs {
+    pub route: ListRouteSignals,
+    pub overview: Signal<Option<ContentOverviewResponse>>,
+    pub related_tags: ReadSignal<Vec<TagSummary>>,
+    pub sources_enabled: bool,
+    pub filter_input_ref: NodeRef<leptos::html::Input>,
+    pub set_keyword_filter_open: WriteSignal<bool>,
+    pub on_emit_route: Callback<(ConsoleRoute, bool)>,
+    pub on_toggle_tag: Callback<String>,
+    pub on_reset_inline_for_expiring: Callback<()>,
+}
+
+pub(super) fn build_toolbar_menus(inputs: ToolbarMenuInputs) -> ListToolbarMenus {
+    let ToolbarMenuInputs {
+        route,
+        overview,
+        related_tags,
+        sources_enabled,
+        filter_input_ref,
+        set_keyword_filter_open,
+        on_emit_route,
+        on_toggle_tag,
+        on_reset_inline_for_expiring,
+    } = inputs;
     let known_prefixes = use_context::<KnownPrefixes>();
     let scope_label = Signal::derive(move || {
         route
@@ -266,27 +279,20 @@ pub(super) fn build_toolbar_menus(
         let next_space = (!val.is_empty())
             .then(|| SpaceName::try_new(val).ok())
             .flatten();
-        if next_space == route.space.get_untracked() {
-            let _ = on_emit_route.try_run((
-                ConsoleRoute::Documents {
-                    space: next_space,
-                    prefix: None,
-                    query: route.query.get_untracked(),
-                    tags: Vec::new(),
-                    origin: None,
-                    source_prefix: None,
-                    sort: route.sort.get_untracked(),
-                    expiring: false,
-                    archived: false,
-                },
-                false,
-            ));
+        let next = if next_space == route.space.get_untracked() {
+            ListRoute {
+                space: next_space,
+                query: route.query.get_untracked(),
+                sort: route.sort.get_untracked(),
+                ..ListRoute::default()
+            }
         } else {
-            let _ = on_emit_route.try_run((
-                route.build_route(next_space, None, Vec::new(), None, None, None, false, false),
-                false,
-            ));
-        }
+            ListRoute {
+                space: next_space,
+                ..ListRoute::default()
+            }
+        };
+        let _ = on_emit_route.try_run((route.build_route(next), false));
     });
 
     let handle_filter_select = Callback::new(move |val: String| {
@@ -301,16 +307,11 @@ pub(super) fn build_toolbar_menus(
             });
         } else if val == "status:active" {
             let _ = on_emit_route.try_run((
-                route.build_route(
-                    route.space.get_untracked(),
-                    route.query.get_untracked(),
-                    route.tags.get_untracked(),
-                    route.origin.get_untracked(),
-                    route.source_prefix.get_untracked(),
-                    route.sort.get_untracked(),
-                    false,
-                    false,
-                ),
+                route.build_route(ListRoute {
+                    expiring: false,
+                    archived: false,
+                    ..route.current()
+                }),
                 true,
             ));
         } else if val == "status:expiring" {
@@ -319,50 +320,32 @@ pub(super) fn build_toolbar_menus(
                 let _ = on_reset_inline_for_expiring.try_run(());
             }
             let _ = on_emit_route.try_run((
-                route.build_route(
-                    route.space.get_untracked(),
-                    if next_exp {
-                        None
-                    } else {
-                        route.query.get_untracked()
-                    },
-                    route.tags.get_untracked(),
-                    route.origin.get_untracked(),
-                    route.source_prefix.get_untracked(),
-                    None,
-                    next_exp,
-                    false,
-                ),
+                route.build_route(ListRoute {
+                    query: route.query.get_untracked().filter(|_| !next_exp),
+                    sort: None,
+                    expiring: next_exp,
+                    archived: false,
+                    ..route.current()
+                }),
                 true,
             ));
         } else if val == "status:archived" {
             let next_arch = !route.archived.get_untracked();
             let _ = on_emit_route.try_run((
-                route.build_route(
-                    route.space.get_untracked(),
-                    route.query.get_untracked(),
-                    route.tags.get_untracked(),
-                    route.origin.get_untracked(),
-                    route.source_prefix.get_untracked(),
-                    route.sort.get_untracked(),
-                    false,
-                    next_arch,
-                ),
+                route.build_route(ListRoute {
+                    expiring: false,
+                    archived: next_arch,
+                    ..route.current()
+                }),
                 true,
             ));
         } else if let Some(orig) = val.strip_prefix("origin:") {
             let next_origin = OriginFilter::parse_case_insensitive(orig);
             let _ = on_emit_route.try_run((
-                route.build_route(
-                    route.space.get_untracked(),
-                    route.query.get_untracked(),
-                    route.tags.get_untracked(),
-                    next_origin,
-                    route.source_prefix.get_untracked(),
-                    route.sort.get_untracked(),
-                    route.expiring.get_untracked(),
-                    route.archived.get_untracked(),
-                ),
+                route.build_route(ListRoute {
+                    origin: next_origin,
+                    ..route.current()
+                }),
                 true,
             ));
         } else if let Some(prefix) = val.strip_prefix("prefix:") {
@@ -472,16 +455,10 @@ pub(super) fn ListDesktopTopbar(
                                                 }
                                                 on:click=move |_| {
                                                     let _ = on_emit_route.try_run((
-                                                        route.build_route(
-                                                            route.space.get_untracked(),
-                                                            route.query.get_untracked(),
-                                                            prefix_tags.clone(),
-                                                            route.origin.get_untracked(),
-                                                            route.source_prefix.get_untracked(),
-                                                            route.sort.get_untracked(),
-                                                            route.expiring.get_untracked(),
-                                                            route.archived.get_untracked(),
-                                                        ),
+                                                        route.build_route(ListRoute {
+                                                            tags: prefix_tags.clone(),
+                                                            ..route.current()
+                                                        }),
                                                         false,
                                                     ));
                                                 }
@@ -673,16 +650,10 @@ pub(super) fn ActiveFilterChips(
                             label=label
                             on_remove=Callback::new(move |_| {
                                 let _ = on_emit_route.try_run((
-                                    route.build_route(
-                                        route.space.get_untracked(),
-                                        route.query.get_untracked(),
-                                        route.tags.get_untracked(),
-                                        None,
-                                        route.source_prefix.get_untracked(),
-                                        route.sort.get_untracked(),
-                                        route.expiring.get_untracked(),
-                                        route.archived.get_untracked(),
-                                    ),
+                                    route.build_route(ListRoute {
+                                        origin: None,
+                                        ..route.current()
+                                    }),
                                     false,
                                 ));
                             })
@@ -694,16 +665,11 @@ pub(super) fn ActiveFilterChips(
                         label="Expiring soon"
                         on_remove=Callback::new(move |_| {
                             let _ = on_emit_route.try_run((
-                                route.build_route(
-                                    route.space.get_untracked(),
-                                    route.query.get_untracked(),
-                                    route.tags.get_untracked(),
-                                    route.origin.get_untracked(),
-                                    route.source_prefix.get_untracked(),
-                                    None,
-                                    false,
-                                    route.archived.get_untracked(),
-                                ),
+                                route.build_route(ListRoute {
+                                    sort: None,
+                                    expiring: false,
+                                    ..route.current()
+                                }),
                                 false,
                             ));
                         })
@@ -714,16 +680,10 @@ pub(super) fn ActiveFilterChips(
                         label="Archived"
                         on_remove=Callback::new(move |_| {
                             let _ = on_emit_route.try_run((
-                                route.build_route(
-                                    route.space.get_untracked(),
-                                    route.query.get_untracked(),
-                                    route.tags.get_untracked(),
-                                    route.origin.get_untracked(),
-                                    route.source_prefix.get_untracked(),
-                                    route.sort.get_untracked(),
-                                    route.expiring.get_untracked(),
-                                    false,
-                                ),
+                                route.build_route(ListRoute {
+                                    archived: false,
+                                    ..route.current()
+                                }),
                                 false,
                             ));
                         })
@@ -736,16 +696,10 @@ pub(super) fn ActiveFilterChips(
                             label=label
                             on_remove=Callback::new(move |_| {
                                 let _ = on_emit_route.try_run((
-                                    route.build_route(
-                                        route.space.get_untracked(),
-                                        route.query.get_untracked(),
-                                        route.tags.get_untracked(),
-                                        route.origin.get_untracked(),
-                                        None,
-                                        route.sort.get_untracked(),
-                                        route.expiring.get_untracked(),
-                                        route.archived.get_untracked(),
-                                    ),
+                                    route.build_route(ListRoute {
+                                        source_prefix: None,
+                                        ..route.current()
+                                    }),
                                     false,
                                 ));
                             })
@@ -795,16 +749,12 @@ pub(super) fn ExpiryNoticeBanner(
                 class="expiry-notice-strip"
                 on:click=move |_| {
                     let _ = on_emit_route.try_run((
-                        route.build_route(
-                            route.space.get_untracked(),
-                            route.query.get_untracked(),
-                            route.tags.get_untracked(),
-                            route.origin.get_untracked(),
-                            route.source_prefix.get_untracked(),
-                            None,
-                            true,
-                            false,
-                        ),
+                        route.build_route(ListRoute {
+                            sort: None,
+                            expiring: true,
+                            archived: false,
+                            ..route.current()
+                        }),
                         false,
                     ));
                 }
