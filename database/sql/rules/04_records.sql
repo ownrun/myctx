@@ -518,11 +518,11 @@ DECLARE
   new_contents boolean;
   changed text[];
 BEGIN
-  -- The new version needs its contents, and an upload locks them first too. Then comes the lock of _quota_charge, and
-  -- after that the job for the vectors.
+  -- The new version needs its contents, and an upload locks them first too. Then come the version that ends, the lock of
+  -- _quota_charge, and the job for the vectors.
   PERFORM FROM context.blobs WHERE sha256 = v.checksum FOR KEY SHARE;
+  SELECT * INTO STRICT before FROM context.record_versions WHERE record_id = old.id AND replaced_at IS NULL FOR NO KEY UPDATE;
   PERFORM pg_advisory_xact_lock(509);
-  SELECT * INTO STRICT before FROM context.record_versions WHERE record_id = old.id AND replaced_at IS NULL;
   SELECT * INTO STRICT old_text FROM context.record_texts WHERE record_id = old.id;
   new_text := v.body <> old_text.body OR v.sealed IS DISTINCT FROM old_text.sealed;
   new_contents := (v.checksum, v.external_uri, v.mime_type) IS DISTINCT FROM (before.checksum, before.external_uri, before.mime_type);
