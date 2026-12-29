@@ -1253,11 +1253,7 @@ impl FileTransfers {
         .await
         .map_err(from_sqlx)?
         .entity_uuid("version_id")?;
-        let (place, filename, at) = (
-            session.place.clone(),
-            session.filename.clone(),
-            session.updated_at,
-        );
+        let (place, at) = (session.place.clone(), session.updated_at);
         let (Some(checksum), Some(mime_type)) = (
             session.upload.computed_sha256.clone(),
             session.resolved_mime_type.clone(),
@@ -1266,6 +1262,8 @@ impl FileTransfers {
                 "published session without checksum or type"
             )));
         };
+        // Not the title of the file, which somebody can have changed since.
+        let filename = place.file_name(&session.filename, &mime_type)?;
         let size_bytes = session.upload.total_size_u64()?;
         let keys = self.pools.keys().clone();
         self.pools
@@ -1273,7 +1271,7 @@ impl FileTransfers {
                 Box::pin(async move {
                     let upload = PublishedUpload {
                         place: &place,
-                        filename: &filename,
+                        filename,
                         mime_type,
                         size_bytes,
                         checksum,

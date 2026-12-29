@@ -3001,11 +3001,10 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
     assert_eq!(status, StatusCode::CREATED, "{done}");
     assert_eq!(done["file_id"], file);
     assert_eq!(done["version_id"], started["version_id"]);
-    // It may not read the file, so it hears the name that it sent.
-    let sent = [&json!("x.pdf"), &json!(""), &json!(env.alice_role)];
     let told =
         |done: &Value| ["filename", "description", "created_by"].map(|field| done[field].clone());
-    assert_eq!(told(&done).each_ref(), sent);
+    let answer = |name: &str| [json!(name), json!(""), json!(env.alice_role)];
+    assert_eq!(told(&done), answer("Passport.pdf"));
     assert_eq!(
         alice.contents(&path).await?,
         (StatusCode::OK, second.clone())
@@ -3082,10 +3081,10 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
     let status: Value = serde_json::from_slice(&status)?;
     assert_eq!(status["version_id"], started["version_id"], "{status}");
 
-    // The link does not tell the later name, neither of a sensitive file nor after its version was deleted.
+    // Later the link does not tell the name of the file, neither of a sensitive one nor after its version was deleted.
     let (status, again) = complete().await?;
     assert_eq!(status, StatusCode::OK, "{again}");
-    assert_eq!(told(&again).each_ref(), sent);
+    assert_eq!(told(&again), answer("x.pdf"));
     let revision = async || {
         let (_, shown) = alice
             .send(reqwest::Method::GET, &record, "", "application/json")
@@ -3116,7 +3115,7 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         .await?;
     let (status, again) = complete().await?;
     assert_eq!(status, StatusCode::OK, "{again}");
-    assert_eq!(told(&again).each_ref(), sent);
+    assert_eq!(told(&again), answer("x.pdf"));
 
     // The last answer needs one connection at a time, or many of them wait for each other.
     let one = PgPoolOptions::new()

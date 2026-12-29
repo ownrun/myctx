@@ -193,7 +193,7 @@ impl UploadPlace {
     }
 
     /// The name for the uploaded contents: the title that was chosen for a new file, or the name of the uploaded file.
-    pub(crate) fn file_name(&self, uploaded: &str, mime: &str) -> Result<String, ServiceError> {
+    pub fn file_name(&self, uploaded: &str, mime: &str) -> Result<String, ServiceError> {
         Ok(match self {
             Self::New {
                 details:

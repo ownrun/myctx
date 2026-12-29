@@ -62,7 +62,7 @@ pub async fn add_contents(
         description,
         mime_type,
     } = new;
-    let version = match &place {
+    let (version, saved_title) = match &place {
         UploadPlace::New {
             space,
             prefix,
@@ -83,7 +83,7 @@ pub async fn add_contents(
                    p_id => $10, p_sealed => $11, p_tags => $12, p_starts => $13, p_ends => $14, p_aliases => $15)",
             )
             .bind(space.as_ref().map(SpaceName::as_str))
-            .bind(title)
+            .bind(&title)
             .bind(body)
             .bind(prefix.as_str())
             .bind(sensitive)
@@ -100,7 +100,7 @@ pub async fn add_contents(
             .execute(&mut **tx)
             .await
             .map_err(from_sqlx)?;
-            version
+            (version, title)
         }
         UploadPlace::Replace { version: replaced } => {
             let current = file_to_replace(tx, *replaced).await?;
@@ -124,16 +124,17 @@ pub async fn add_contents(
             .await
             .map_err(from_sqlx)?;
             // The file had the same contents and type before, so there is no new version.
-            if revision == current.revision {
+            let version = if revision == current.revision {
                 current.version
             } else {
                 version
-            }
+            };
+            (version, name.into_inner())
         }
     };
     let upload = PublishedUpload {
         place: &place,
-        filename: &filename,
+        filename: saved_title,
         mime_type,
         size_bytes,
         checksum,
@@ -145,7 +146,8 @@ pub async fn add_contents(
 /// What the server knows about an upload without reading the file.
 pub struct PublishedUpload<'a> {
     pub place: &'a UploadPlace,
-    pub filename: &'a str,
+    /// For a caller that cannot see the version.
+    pub filename: String,
     pub mime_type: String,
     pub size_bytes: u64,
     pub checksum: Sha256Hex,
@@ -179,7 +181,7 @@ pub async fn uploaded_file(
     )
     .bind(file.id.as_uuid())
     .bind(version.as_uuid())
-    .bind(place.file_name(filename, &mime_type)?)
+    .bind(filename)
     .bind(at.to_sqlx())
     .fetch_one(&mut **tx)
     .await
