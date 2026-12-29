@@ -15,7 +15,6 @@ use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::archive::{check_edit, lock_record};
-use crate::is_sensitive;
 use crate::sharing::check_assistant;
 use crate::{MemberOrder, VersionedMutationError, load_document_acl_rows};
 
@@ -237,8 +236,8 @@ async fn set_document_key(
         .map_err(AppError::from_sqlx)
 }
 
-/// Say why an assistant may not change the key of an import. More rights for the assistant help only with an ordinary
-/// document.
+/// Say why an assistant may not change the key of an import. More rights for the assistant do not help if the document
+/// or an attached file is sensitive. The assistant learns nothing here about a file that it cannot find.
 async fn check_import_key(
     tx: &mut Transaction<'_, Postgres>,
     id: RecordUuid,
@@ -246,7 +245,15 @@ async fn check_import_key(
     let checked = check_assistant(tx, id, false).await;
     if let Err(err) = &checked
         && err.code() == ErrorCode::WriteAccessDenied
-        && is_sensitive(tx, id).await?
+        && sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM context.records WHERE id = $1 AND sensitive)
+               OR EXISTS (SELECT FROM context.record_links l JOIN context.records f ON f.id = l.to_id
+                 WHERE l.from_id = $1 AND l.relation = 'attachment' AND f.sensitive)",
+        )
+        .bind(id.as_uuid())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?
     {
         return Err(AppError::person_required());
     }

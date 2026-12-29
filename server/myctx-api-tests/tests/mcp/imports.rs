@@ -511,8 +511,29 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     alice.set_sensitive(scan, false).await?;
     let revision = &record(&alice, &json!(scan)).await?["revision"];
     let clear = json!({ "id": scan, "expected_revision": revision, "clear_fields": ["external_key"], "reason": "test" });
-    for (tool, item) in [("manage_record_links", detach), ("save_record", clear)] {
+    for (tool, item) in [
+        ("manage_record_links", detach),
+        ("save_record", clear.clone()),
+    ] {
         env.tool_err(&jwt, tool, item, "PERSON_REQUIRED").await?;
+    }
+    // More rights for the assistant would not help. It does not hear of a file that it cannot find.
+    let agent = alice.get_json("/api/agents").await?;
+    let agent = format!("/api/agents/{}", json_str(&agent[0], "id")?);
+    for (selected, documents, code) in [
+        (false, "read", Some("PERSON_REQUIRED")),
+        (true, "read", Some("WRITE_ACCESS_DENIED")),
+        (false, "edit", None),
+    ] {
+        let limits = json!({
+            "revision": alice.get_json(&agent).await?["revision"], "selected": selected, "documents": documents,
+            "files": "edit", "records": if selected { json!([scan]) } else { json!([]) }, "circles": []
+        });
+        alice.put_status(&agent, limits, StatusCode::OK).await?;
+        if let Some(code) = code {
+            env.tool_err(&jwt, "save_record", clear.clone(), code)
+                .await?;
+        }
     }
     // Nobody can approve what is archived.
     let seen = json!({ "expected_revision": record(&alice, &json!(file)).await?["revision"] });
