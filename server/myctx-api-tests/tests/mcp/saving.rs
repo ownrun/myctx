@@ -588,8 +588,9 @@ pub async fn sensitive_records_need_an_approval(env: &TestServer) -> Result<()> 
             .get_json(&format!("/api/content/records/{id}/versions/2"))
             .await?;
         assert_eq!(shown["body"], "new", "{shown}");
-        let (_, withheld, _) = env.call_tool(&other, "get_record", version).await?;
-        assert_ne!(withheld["body"], "new", "{withheld}");
+        let withheld = env.tool_ok(&other, "get_record", version).await?;
+        assert_eq!(withheld["needs_approval"], true, "{withheld}");
+        assert!(withheld.get("body").is_none(), "{withheld}");
     }
     let readable: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM context.record_versions WHERE record_id = ANY($1) AND body <> ''",

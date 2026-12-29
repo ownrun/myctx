@@ -7,7 +7,7 @@ use myctx_db::tx::UserTx;
 use myctx_options::pools::pool_options;
 use myctx_test_support::fixtures::{TestServer, build_multipart_body, count_disk_blobs, json_str};
 use myctx_types::EffectiveScopes;
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub const CONFIG: &str = r#"
 [quotas]

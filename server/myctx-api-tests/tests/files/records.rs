@@ -894,7 +894,7 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
         (
             &bob,
             new(None, Some(document))?,
-            ErrorCode::SpaceAccessDenied,
+            ErrorCode::NotFound,
             "on her document",
         ),
         (

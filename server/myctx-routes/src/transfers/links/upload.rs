@@ -329,7 +329,7 @@ async fn upload_from_link(
                     mime_type,
                     description: description.map(DocumentBody::into_inner),
                     reason: None,
-                    details: None,
+                    place: None,
                     staged,
                 },
                 "Programmatic file upload",
