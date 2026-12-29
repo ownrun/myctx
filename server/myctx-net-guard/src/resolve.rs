@@ -16,7 +16,7 @@ pub enum ResolveError {
     #[error("DNS resolution for {0} returned no addresses")]
     NoAddresses(String),
     #[error(
-        "refusing to connect to private/reserved address for host {0:?}, which is not an allowed private host"
+        "refusing to connect to private/reserved address for host {0:?}. If this is intended, ask the administrator of the server to allow this host"
     )]
     NonPublic(String),
 }
@@ -91,6 +91,7 @@ mod tests {
             );
             // The names of the settings are not known here.
             assert!(!message.contains("allowed_private_hosts"), "{message}");
+            assert!(message.contains("ask the administrator"), "{message}");
         }
     }
 

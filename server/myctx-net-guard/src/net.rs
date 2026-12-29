@@ -78,33 +78,6 @@ mod tests {
     #[case::v4_rfc1918_172("172.16.0.1", true)]
     #[case::v4_rfc1918_192("192.168.1.10", true)]
     #[case::v4_link_local("169.254.169.254", true)]
-    // First and last addresses, and their public neighbours
-    #[case::v4_this_network_start("0.0.0.0", true)]
-    #[case::v4_this_network_end("0.255.255.255", true)]
-    #[case::v4_above_this_network("1.0.0.0", false)]
-    #[case::v4_below_10("9.255.255.255", false)]
-    #[case::v4_10_end("10.255.255.255", true)]
-    #[case::v4_above_10("11.0.0.0", false)]
-    #[case::v4_below_loopback("126.255.255.255", false)]
-    #[case::v4_loopback_end("127.255.255.255", true)]
-    #[case::v4_above_loopback("128.0.0.0", false)]
-    #[case::v4_below_link_local("169.253.255.255", false)]
-    #[case::v4_link_local_end("169.254.255.255", true)]
-    #[case::v4_above_link_local("169.255.0.0", false)]
-    #[case::v4_below_172("172.15.255.255", false)]
-    #[case::v4_172_end("172.31.255.255", true)]
-    #[case::v4_above_172("172.32.0.0", false)]
-    #[case::v4_below_192("192.167.255.255", false)]
-    #[case::v4_192_end("192.168.255.255", true)]
-    #[case::v4_above_192("192.169.0.0", false)]
-    #[case::v4_benchmark_end("198.19.255.255", true)]
-    #[case::v4_above_benchmark("198.20.0.0", false)]
-    #[case::v4_below_multicast("223.255.255.255", false)]
-    #[case::v4_broadcast("255.255.255.255", true)]
-    // Documentation
-    #[case::v4_documentation_1("192.0.2.1", true)]
-    #[case::v4_documentation_2("198.51.100.1", true)]
-    #[case::v4_documentation_3("203.0.113.1", true)]
     // 100.64.0.0/10 boundaries (CGNAT / Tailscale)
     #[case::v4_below_cgnat("100.63.255.255", false)]
     #[case::v4_cgnat_start("100.64.0.0", true)]
@@ -152,5 +125,109 @@ mod tests {
     #[case::v6_public_google_dns("2001:4860:4860::8888", false)]
     fn non_public_ip_cases(#[case] ip: IpAddr, #[case] expected: bool) {
         assert_eq!(is_non_public_ip(ip), expected);
+    }
+
+    /// The neighbours below and above a range are public, except where there is none or another refused range.
+    #[rstest]
+    #[case::v4_this_network(None, "0.0.0.0", "0.255.255.255", Some("1.0.0.0"))]
+    #[case::v4_10(Some("9.255.255.255"), "10.0.0.0", "10.255.255.255", Some("11.0.0.0"))]
+    #[case::v4_cgnat(
+        Some("100.63.255.255"),
+        "100.64.0.0",
+        "100.127.255.255",
+        Some("100.128.0.0")
+    )]
+    #[case::v4_loopback(
+        Some("126.255.255.255"),
+        "127.0.0.0",
+        "127.255.255.255",
+        Some("128.0.0.0")
+    )]
+    #[case::v4_link_local(
+        Some("169.253.255.255"),
+        "169.254.0.0",
+        "169.254.255.255",
+        Some("169.255.0.0")
+    )]
+    #[case::v4_172(
+        Some("172.15.255.255"),
+        "172.16.0.0",
+        "172.31.255.255",
+        Some("172.32.0.0")
+    )]
+    #[case::v4_ietf_protocol(
+        Some("191.255.255.255"),
+        "192.0.0.0",
+        "192.0.0.255",
+        Some("192.0.1.0")
+    )]
+    #[case::v4_documentation_1(Some("192.0.1.255"), "192.0.2.0", "192.0.2.255", Some("192.0.3.0"))]
+    #[case::v4_6to4_relay(
+        Some("192.88.98.255"),
+        "192.88.99.0",
+        "192.88.99.255",
+        Some("192.88.100.0")
+    )]
+    #[case::v4_192(
+        Some("192.167.255.255"),
+        "192.168.0.0",
+        "192.168.255.255",
+        Some("192.169.0.0")
+    )]
+    #[case::v4_benchmark(
+        Some("198.17.255.255"),
+        "198.18.0.0",
+        "198.19.255.255",
+        Some("198.20.0.0")
+    )]
+    #[case::v4_documentation_2(
+        Some("198.51.99.255"),
+        "198.51.100.0",
+        "198.51.100.255",
+        Some("198.51.101.0")
+    )]
+    #[case::v4_documentation_3(
+        Some("203.0.112.255"),
+        "203.0.113.0",
+        "203.0.113.255",
+        Some("203.0.114.0")
+    )]
+    #[case::v4_multicast(Some("223.255.255.255"), "224.0.0.0", "239.255.255.255", None)]
+    #[case::v4_reserved(None, "240.0.0.0", "255.255.255.255", None)]
+    #[case::v6_ietf_protocol(
+        Some("2000:ffff:ffff:ffff:ffff:ffff:ffff:ffff"),
+        "2001::",
+        "2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff",
+        Some("2001:200::")
+    )]
+    #[case::v6_documentation(
+        Some("2001:db7:ffff:ffff:ffff:ffff:ffff:ffff"),
+        "2001:db8::",
+        "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff",
+        Some("2001:db9::")
+    )]
+    #[case::v6_6to4(
+        Some("2001:ffff:ffff:ffff:ffff:ffff:ffff:ffff"),
+        "2002::",
+        "2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        Some("2003::")
+    )]
+    #[case::v6_documentation_2024(
+        Some("3ffe:ffff:ffff:ffff:ffff:ffff:ffff:ffff"),
+        "3fff::",
+        "3fff:fff:ffff:ffff:ffff:ffff:ffff:ffff",
+        Some("3fff:1000::")
+    )]
+    fn refuses_exactly_the_range(
+        #[case] below: Option<&str>,
+        #[case] first: IpAddr,
+        #[case] last: IpAddr,
+        #[case] above: Option<&str>,
+    ) -> Result<(), std::net::AddrParseError> {
+        assert!(is_non_public_ip(first) && is_non_public_ip(last));
+        [below, above].into_iter().flatten().try_for_each(|ip| {
+            assert!(!is_non_public_ip(ip.parse()?), "{ip}");
+            Ok(())
+        })
     }
 }
