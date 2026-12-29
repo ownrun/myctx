@@ -1,5 +1,6 @@
 //! Search in documents and files, and the lists of documents.
 pub mod catalog;
+pub mod relations;
 
 use std::collections::HashMap;
 use std::ops::Range;

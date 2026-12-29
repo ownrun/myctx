@@ -1,7 +1,6 @@
 pub mod archive;
 pub mod history;
 pub mod links;
-pub mod relations;
 pub mod save;
 
 use std::ops::Range;
