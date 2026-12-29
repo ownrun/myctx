@@ -24,6 +24,12 @@ pub(super) fn VersionsSection(
     let change = RwSignal::new(Option::<VersionChange>::None);
     // Deleting an earlier version does not change the revision of the file.
     let deleted = RwSignal::new(0u32);
+    // The version whose description is on its way. If the person opens or closes a preview meanwhile, it comes too late.
+    let awaited = StoredValue::new(Option::<i32>::None);
+    Effect::new(move |_| {
+        preview.track();
+        awaited.set_value(None);
+    });
     let current = Memo::new(move |_| file.record.with(|record| (record.id, record.revision)));
     let ask = Callback::new(move |(version, delete)| {
         let (record_id, revision) = current.get_untracked();
@@ -51,7 +57,7 @@ pub(super) fn VersionsSection(
                     view! {
                         <div class="flush-list">
                             {history.versions.into_iter().map(|version| view! {
-                                <VersionRow file version latest preview ask />
+                                <VersionRow file version latest preview awaited ask />
                             }).collect_view()}
                             {history.hidden_earlier_versions.then(|| view! {
                                 <div class="flush-note">
@@ -118,6 +124,7 @@ fn VersionRow(
     version: ContentVersionSummary,
     latest: i32,
     preview: RwSignal<Option<PreviewTarget>>,
+    awaited: StoredValue<Option<i32>>,
     /// Asks before it goes back to a version, or deletes it if that is `true`.
     ask: Callback<(i32, bool)>,
 ) -> impl IntoView {
@@ -152,20 +159,26 @@ fn VersionRow(
                 })
         });
     let shown = StoredValue::new(shown);
+    // Somebody can have changed the file since the page loaded it.
+    let loaded = file.record.with_untracked(|record| {
+        let now = record.contents.as_ref();
+        now.is_some_and(|now| now.version_id == version.version_id)
+    });
     let alive = AliveGuard::new();
     let open = move |_| {
         let (Some(mut target), Some(alive_tok)) = (shown.get_value(), alive.token()) else {
             return;
         };
-        if !earlier {
+        if loaded {
             preview.set(Some(target));
             return;
         }
         // The list has no descriptions, and the one of today can say something else.
         let client = file.api.get_value();
+        awaited.set_value(Some(number));
         spawn_local(async move {
             let then = client.document_version_full(id, number).await;
-            if !alive_tok.load(Ordering::Acquire) {
+            if !alive_tok.load(Ordering::Acquire) || awaited.get_value() != Some(number) {
                 return;
             }
             match then {

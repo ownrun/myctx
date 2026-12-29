@@ -34,6 +34,8 @@ struct Server {
     deleted: Option<i32>,
     /// The file is like the version that comes back.
     same: bool,
+    /// Version 1 arrives only after this.
+    late: Option<Arc<Notify>>,
 }
 
 type Shared = Arc<Mutex<Server>>;
@@ -77,8 +79,14 @@ fn version(number: i32, name: &str) -> ContentVersionSummary {
 }
 
 async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
-    let mut server = server.lock().await;
     let url = req.parsed_url()?;
+    if url.path().ends_with("/versions/1") {
+        let late = server.lock().await.late.clone();
+        if let Some(late) = late {
+            late.notified().await;
+        }
+    }
+    let mut server = server.lock().await;
     let id = server.file.id;
     // Several records can be archived or deleted at once, so these paths have no ID.
     let action = url
@@ -104,20 +112,26 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
                     .map(|number| version(number, "lease.pdf"))
                     .collect(),
             }),
-            "/versions/1" => {
-                let version = version(1, "lease.pdf");
+            "/versions/1" | "/versions/3" => {
+                let number = if action.ends_with('1') { 1 } else { 3 };
+                let version = version(number, "lease.pdf");
+                let body = if number == 1 {
+                    "The unsigned lease"
+                } else {
+                    "Bob: it ended"
+                };
                 RouteAction::json(ContentVersionDetailResponse {
                     record_id: id,
                     version_id: version.version_id,
-                    version: 1,
+                    version: number,
                     changed_at: version.changed_at,
                     changed_by: version.changed_by,
                     actor_app: None,
                     change_reason: None,
                     changed_fields: version.changed_fields,
                     title: version.title,
-                    body: "The unsigned lease".to_string(),
-                    body_total_chars: 18,
+                    body: body.to_string(),
+                    body_total_chars: i64::try_from(body.len())?,
                     body_offset: 0,
                     body_truncated: false,
                     next_body_offset: None,
@@ -224,6 +238,7 @@ async fn open(page: &Page, file: ContentDocumentDetailResponse) -> Result<Shared
         changed_by_bob: None,
         deleted: None,
         same: false,
+        late: None,
     }));
     let me = signed_in_me_builder()
         .with_uploads(UploadCapabilitiesView {
@@ -410,6 +425,10 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
     page.route("**/api/content/files*", move |req| {
         let (seen, shared) = (Arc::clone(&seen), Arc::clone(&shared));
         async move {
+            // The preview asks for the contents.
+            if req.method == "GET" {
+                return RouteAction::json_status(404, json!({}));
+            }
             seen.lock().await.push(
                 req.url
                     .split_once('?')
@@ -465,8 +484,9 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
         download.get_attribute("href").await?,
         Some(format!("/api/content/files/{id}?version=1"))
     );
-    // Each version has its own description, also if the contents are the same.
-    for (number, description) in [(1, "The unsigned lease"), (3, "The signed lease")] {
+    // Each version has its own description, also if the contents are the same. Bob made version 3 after the page had
+    // loaded the file.
+    for (number, description) in [(1, "The unsigned lease"), (3, "Bob: it ended")] {
         page.get_by_role("button", button(&format!("Preview version {number}")))
             .click()
             .await?;
@@ -478,6 +498,31 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
             .click()
             .await?;
     }
+    // An answer that comes late opens nothing.
+    let late = Arc::new(Notify::new());
+    server.lock().await.late = Some(Arc::clone(&late));
+    let asked = page.watch_request(|url, _| url.path().ends_with("/versions/1"));
+    let arrived = page.watch_response(|url, _| url.path().ends_with("/versions/1"));
+    page.get_by_role("button", button("Preview version 1"))
+        .click()
+        .await?;
+    asked.await?;
+    page.get_by_role("button", button("Preview version 3"))
+        .click()
+        .await?;
+    page.get_by_role("dialog", None)
+        .get_by_text("Bob: it ended")
+        .wait_for()
+        .await?;
+    page.get_by_role("button", button("Close preview"))
+        .click()
+        .await?;
+    late.notify_one();
+    arrived.await?;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(page.get_by_role("dialog", None).count().await?, 0);
+    server.lock().await.late = None;
+
     page.get_by_role("button", button("Restore version 1"))
         .click()
         .await?;

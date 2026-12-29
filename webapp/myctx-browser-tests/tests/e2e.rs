@@ -428,9 +428,7 @@ async fn file_on_its_own(env: &TestServer) -> Result<()> {
 
     exact_button(&page, "Delete").click().await?;
     confirm("Delete").await?;
-    page.get_by_text("You can restore it until")
-        .wait_for()
-        .await?;
+    page.get_by_text("Moved to the trash.").wait_for().await?;
     web.get_status(&format!("/api/content/records/{id}"), StatusCode::NOT_FOUND)
         .await?;
     page.close().await
