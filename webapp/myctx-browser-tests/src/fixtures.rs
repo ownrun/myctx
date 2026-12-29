@@ -798,6 +798,14 @@ pub fn imap_plugin_view(id: PluginUuid, name: impl Into<String>, folders: Vec<&s
     }
 }
 
+pub fn bitwarden_plugin_view(id: PluginUuid, name: impl Into<String>) -> PluginView {
+    PluginView {
+        kind: PluginKindWire::Bitwarden,
+        base_url: Some("https://vault.example.com".to_string()),
+        ..imap_plugin_view(id, name, Vec::new())
+    }
+}
+
 pub fn paperless_plugin_view(
     id: PluginUuid,
     name: impl Into<String>,

@@ -337,6 +337,14 @@ impl PluginView {
     pub fn is_paperless(&self) -> bool {
         self.kind == PluginKindWire::Paperless
     }
+
+    /// Whether it has mails or documents for the feed. A password manager has none.
+    pub fn has_items(&self) -> bool {
+        match self.kind {
+            PluginKindWire::Imap | PluginKindWire::Paperless => true,
+            PluginKindWire::Bitwarden => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

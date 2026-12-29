@@ -3,8 +3,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
-    api_error, circle_summary, empty_overview, imap_plugin_view, paperless_plugin_view,
-    signed_in_me_builder, space_summary,
+    api_error, bitwarden_plugin_view, circle_summary, empty_overview, imap_plugin_view,
+    paperless_plugin_view, signed_in_me_builder, space_summary,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::plugins::{
@@ -1762,6 +1762,54 @@ async fn narrow_paperless_feed_reader_uses_single_topbar_2_radio_attachment_mode
     assert_eq!(payloads.len(), 1);
     assert_eq!(payloads[0].save_files, Some(false));
     assert_eq!(payloads[0].items, [item(99)?]);
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn the_id_of_a_password_manager_shows_the_whole_feed() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mail = PluginUuid::parse("01950000-0000-7000-8000-00000000e301")?;
+    let vault = PluginUuid::parse("01950000-0000-7000-8000-00000000e302")?;
+    let me = signed_in_me_builder()
+        .with_plugins(vec![
+            imap_plugin_view(mail, "Personal Mail", vec!["INBOX"]),
+            bitwarden_plugin_view(vault, "Bitwarden"),
+        ])
+        .build()?;
+    page.route_json("**/api/me", me).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
+        .await?;
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let asked_route = asked.clone();
+    page.route("**/api/plugins/items/search", move |req| {
+        let asked = asked_route.clone();
+        async move {
+            let Ok(payload) = req.post_data_as::<ItemSearchPayload>() else {
+                return RouteAction::json_status(400, api_error("Invalid ItemSearchPayload"));
+            };
+            asked.lock().await.push(payload.plugin_id);
+            RouteAction::json(EmailFeedResponse {
+                cached: false,
+                plugins: Vec::new(),
+                counts: EmailFeedCountsView::default(),
+                messages: Vec::new(),
+                next_cursor: None,
+            })
+        }
+    })
+    .await?;
+
+    page.goto(&env.url(&format!("/?tab=feed&plugin={vault}")))
+        .await?;
+    page.get_by_text("All caught up").wait_for().await?;
+    let rail = page.locator(".rail-child-item");
+    rail.filter_has_text("Personal Mail").wait_for().await?;
+    assert_eq!(rail.filter_has_text("Bitwarden").count().await?, 0);
+    let asked = asked.lock().await;
+    assert!(!asked.is_empty());
+    assert!(asked.iter().all(Option::is_none));
 
     page.close().await
 }

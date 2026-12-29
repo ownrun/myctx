@@ -203,14 +203,13 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
             .collect()
     });
     let plugins_enabled = session.plugins_enabled;
-    let can_import = Signal::derive(move || plugins_enabled && !state.plugins.get().is_empty());
+    let can_import = Signal::derive(move || plugins_enabled && !state.feed_plugins().is_empty());
     let has_plugin_errors =
         Signal::derive(move || state.plugins.get().iter().any(|s| s.last_error.is_some()));
     let is_settings_rail = Memo::new(move |_| state.route.get().is_settings_rail_route());
     let has_non_imap_plugin = Signal::derive(move || {
         state
-            .plugins
-            .get()
+            .feed_plugins()
             .iter()
             .any(|s| s.kind != PluginKindWire::Imap)
     });

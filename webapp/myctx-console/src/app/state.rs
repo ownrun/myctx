@@ -592,6 +592,13 @@ impl AppState {
         self.set_shortcuts_open.set(true);
     }
 
+    /// The plugins that have something for the feed.
+    pub(super) fn feed_plugins(self) -> Vec<PluginView> {
+        let mut plugins = self.plugins.get();
+        plugins.retain(PluginView::has_items);
+        plugins
+    }
+
     pub(super) fn navigate_checked(self, next: ConsoleRoute) -> bool {
         if self.editor_unsaved.get_untracked() {
             self.show_flash(

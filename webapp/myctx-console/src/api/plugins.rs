@@ -2,7 +2,8 @@ use myctx_console_api::endpoint::EmptyJson;
 use myctx_console_api::plugins::{
     DraftEnvelope, EmailFeedResponse, ImportEmailOutcomeView, ItemImportPayload,
     ItemPreviewPayload, ItemPreviewView, ItemSearchPayload, ItemsPayload, ItemsStatusResponse,
-    PluginEnvelope, PluginPayload, PluginTestResponse, PluginToggleResponse, SyncResponse,
+    PasswordAnswerView, PasswordListResponse, PasswordRequestView, PluginEnvelope, PluginPayload,
+    PluginTestResponse, PluginToggleResponse, SyncResponse,
 };
 use myctx_console_api::{DeletedResponse, endpoints};
 use myctx_types::PluginUuid;
@@ -62,6 +63,28 @@ impl ConsoleApi {
     pub fn sync_plugin(&self, plugin_id: PluginUuid) -> ApiCall<SyncResponse> {
         self.call(
             ApiRequest::send(endpoints::SYNC_PLUGIN, plugin_id, &EmptyJson {})
+                .route_group(RouteGroup::Slow),
+        )
+    }
+
+    pub fn password_list(&self, plugin_id: PluginUuid) -> ApiCall<PasswordListResponse> {
+        self.call(ApiRequest::get(
+            endpoints::GET_PASSWORD_LIST,
+            plugin_id,
+            &(),
+        ))
+    }
+
+    pub fn request_password_list(&self, plugin_id: PluginUuid) -> ApiCall<PasswordRequestView> {
+        self.call(
+            ApiRequest::send(endpoints::REQUEST_PASSWORD_LIST, plugin_id, &EmptyJson {})
+                .route_group(RouteGroup::Slow),
+        )
+    }
+
+    pub fn check_password_request(&self, plugin_id: PluginUuid) -> ApiCall<PasswordAnswerView> {
+        self.call(
+            ApiRequest::send(endpoints::CHECK_PASSWORD_REQUEST, plugin_id, &EmptyJson {})
                 .route_group(RouteGroup::Slow),
         )
     }

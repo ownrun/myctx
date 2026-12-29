@@ -246,7 +246,7 @@ pub(super) fn MobileSettingsDirectory(
                                                 {move || {
                                                     let list = state.plugins.get();
                                                     if list.is_empty() {
-                                                        "Connect email or Paperless-ngx".to_string()
+                                                        "Connect email, Paperless-ngx or Bitwarden".to_string()
                                                     } else {
                                                         list.into_iter().map(|s| s.name).collect::<Vec<_>>().join(", ")
                                                     }

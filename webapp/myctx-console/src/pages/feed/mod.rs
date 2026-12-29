@@ -27,7 +27,7 @@ use crate::ui::{EmptyState, Icon, IconName, IconSize};
 #[component]
 pub fn FeedView(
     api: ConsoleApi,
-    plugins: ReadSignal<Vec<PluginView>>,
+    plugins: Signal<Vec<PluginView>>,
     selected_plugin_id: Signal<Option<PluginUuid>>,
     status_filter: Signal<FeedStatusFilter>,
     route_query: Signal<Option<String>>,
