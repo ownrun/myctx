@@ -2943,6 +2943,7 @@ dependencies = [
  "myctx-store",
  "myctx-test-support",
  "myctx-types",
+ "myctx-wire",
  "reqwest",
  "rmcp",
  "rstest",
@@ -3515,6 +3516,7 @@ dependencies = [
  "serde_json",
  "strum",
  "thiserror 2.0.24",
+ "url",
  "uuid",
  "zeroize",
 ]

@@ -7,7 +7,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 [`crates.toml`](crates.toml) says for each crate which question it answers, what must stay out of it, which of our crates it may use and which SQL topics only it may change. A [test](domain/myctx-types/tests/crates.rs) compares it with the code.
 
 - `domain/myctx-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers.
-- `domain/myctx-wire/` - portable JSON request, response, and error wire contracts shared between the server and web console (no server or browser framework dependencies).
+- `domain/myctx-wire/` - what the server and the web console send each other: the list of all endpoints in [`endpoints.rs`](domain/myctx-wire/src/endpoints.rs) and the JSON types of their requests, answers and errors (no server or browser framework dependencies).
 - `server/myctx/` - unified `myctx` binary (`myctx --help`).
 - `server/myctx-admin/` - all commands that work as the database owner `context` and so bypass the access rules. Only `myctx` and tests may use it.
 - `server/myctx-api-tests/` - HTTP and MCP contract tests.

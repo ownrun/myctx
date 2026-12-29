@@ -4,12 +4,13 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use axum::routing::{get, post};
+use axum::handler::Handler as _;
 use myctx_caller::Caller;
 use myctx_oauth::WebSessionUser;
 use myctx_store::trash;
 use myctx_types::AuditReason;
 use myctx_wire::OkResponse;
+use myctx_wire::endpoints;
 
 use super::dto::{
     DeleteNowRequest, DeleteRecordRequest, DeleteRecordResponse, RestoreFromTrashRequest,
@@ -17,6 +18,7 @@ use super::dto::{
 };
 use super::mutations::{parse_version, reason_or_default};
 use crate::ConsoleState;
+use crate::http::EndpointRouter as _;
 use crate::http::{
     ApiResult, ConsoleRouter, many_ids, no_cache_json, parse_document_id, parse_json,
 };
@@ -24,17 +26,11 @@ use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
-        .route("/api/trash", get(get_trash))
-        .route("/api/trash/{id}/restore", post(restore))
-        .route("/api/trash/{id}/delete-now", post(delete_now))
-        .route(
-            "/api/content/records/{id}/delete",
-            post(delete_record).layer(many_ids()),
-        )
-        .route(
-            "/api/content/records/{id}/versions/{version}/delete",
-            post(delete_version),
-        )
+        .on(endpoints::LIST_TRASH, get_trash)
+        .on(endpoints::RESTORE_FROM_TRASH, restore)
+        .on(endpoints::DELETE_NOW, delete_now)
+        .on(endpoints::DELETE_RECORD, delete_record.layer(many_ids()))
+        .on(endpoints::DELETE_VERSION, delete_version)
 }
 
 async fn get_trash(State(state): State<Arc<ConsoleState>>, Session(session): Session) -> ApiResult {
