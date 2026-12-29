@@ -14,7 +14,6 @@ members = [
   "server/myctx-config",
   "server/myctx-core",
   "server/myctx-email",
-  "server/myctx-http",
   "server/myctx-keyfiles",
   "server/myctx-mcp",
   "server/myctx-oauth",
@@ -22,6 +21,7 @@ members = [
   "server/myctx-outbound",
   "server/myctx-records",
   "server/myctx-requests",
+  "server/myctx-routes",
   "server/myctx-sealing",
   "server/myctx-search",
   "server/myctx-sources",
@@ -84,7 +84,6 @@ myctx-caller = { path = "server/myctx-caller" }
 myctx-config = { path = "server/myctx-config" }
 myctx-core = { path = "server/myctx-core" }
 myctx-email = { path = "server/myctx-email" }
-myctx-http = { path = "server/myctx-http" }
 myctx-keyfiles = { path = "server/myctx-keyfiles" }
 myctx-mcp = { path = "server/myctx-mcp" }
 myctx-oauth = { path = "server/myctx-oauth" }
@@ -92,6 +91,7 @@ myctx-options = { path = "server/myctx-options" }
 myctx-outbound = { path = "server/myctx-outbound" }
 myctx-database = { path = "database/myctx-database" }
 myctx-database-tests = { path = "database/myctx-database-tests" }
+myctx-routes = { path = "server/myctx-routes" }
 myctx-sealing = { path = "server/myctx-sealing" }
 myctx-search = { path = "server/myctx-search" }
 myctx-sources = { path = "server/myctx-sources" }

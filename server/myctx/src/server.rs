@@ -14,16 +14,21 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use myctx_blobs::{BlobStore, StoreRegistry};
+use myctx_access::Access;
+use myctx_blobs::BlobStore;
 use myctx_config::Config;
 use myctx_core::db::DbPools;
-use myctx_http::ConsoleState;
-use myctx_http::file_links;
-use myctx_http::oauth;
-use myctx_oauth::OAuthState;
+use myctx_mcp::ToolDeps;
+use myctx_oauth::{OAuthState, SignIns};
 use myctx_options::search::search_options;
-use myctx_sources::SourcesHandle;
-use myctx_transfers::FilesState;
+use myctx_records::Records;
+use myctx_requests::Requests;
+use myctx_routes::ConsoleState;
+use myctx_routes::file_links;
+use myctx_routes::oauth;
+use myctx_search::Search;
+use myctx_sources::{Connections, SourcesHandle};
+use myctx_transfers::{FileTransfers, FilesState};
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::request_id::{
@@ -61,7 +66,7 @@ pub struct ServerComponents {
 struct HealthState {
     config: Arc<Config>,
     pools: DbPools,
-    registry: Option<Arc<StoreRegistry>>,
+    transfers: Arc<FileTransfers>,
 }
 
 #[derive(Clone, Default)]
@@ -91,7 +96,12 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         sources,
     } = components;
 
-    let search = Arc::new(search_options(&config));
+    let access = Access::new(pools.clone());
+    let records = Records::new(pools.clone());
+    let requests = Requests::new(pools.clone());
+    let search = Search::new(Arc::new(search_options(&config)), pools.clone());
+    let sign_ins = SignIns::new(pools.clone());
+    let connections = Connections::new(pools.clone());
     let mcp_timeout = config.server.mcp_request_timeout;
     let file_timeout = config.server.file_request_timeout;
 
@@ -120,17 +130,19 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
             Duration::from_secs(30),
         ));
 
-    let registry = files.transfers.registry().cloned();
-
     // 2. /mcp Streamable HTTP service (Bearer auth -> concurrency/timeout -> security headers -> strict CORS).
-    let mcp_service = myctx_mcp::streamable_http_service(
-        Arc::new(mcp_options(&config)?),
-        files.transfers.options().clone(),
-        search.clone(),
-        pools.clone(),
-        blobs.clone(),
-        sources.clone(),
-    )?;
+    let mcp_service = myctx_mcp::streamable_http_service(ToolDeps {
+        options: Arc::new(mcp_options(&config)?),
+        access: access.clone(),
+        records: records.clone(),
+        requests: requests.clone(),
+        search: search.clone(),
+        sign_ins: sign_ins.clone(),
+        connections: connections.clone(),
+        transfers: files.transfers.clone(),
+        blobs: blobs.clone(),
+        sources: sources.clone(),
+    })?;
     let mcp_cors = build_mcp_cors(&config)?;
 
     let mcp_routes = Router::new()
@@ -186,8 +198,8 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     // 4. Health & readiness endpoints.
     let health_state = HealthState {
         config,
-        pools: pools.clone(),
-        registry,
+        pools,
+        transfers: transfers.clone(),
     };
     let health_routes = Router::new()
         .route("/healthz", get(healthz))
@@ -203,14 +215,18 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     // 5. Root Web Console (`/` + `/login` + `/api/*`), always mounted even when `[sources] enabled = false`.
     let console_state = Arc::new(ConsoleState {
         options: http,
+        access,
+        records,
+        requests,
         search,
-        pools,
+        sign_ins,
+        connections,
         oauth,
         sources,
         blobs,
         transfers,
     });
-    let console_routes = myctx_http::router(console_state);
+    let console_routes = myctx_routes::router(console_state);
 
     let req_id_header = HeaderName::from_static(HEADER_REQUEST_ID);
 
@@ -410,18 +426,15 @@ async fn readyz(State(state): State<HealthState>, headers: HeaderMap) -> Respons
     .and_then(|res| Ok(res?));
     let db_ok = ready_or_warn("database", db_check);
 
-    let blob_ok = match state.registry.clone() {
-        Some(registry) if !state.config.files.stores.is_empty() => {
-            let blob_check = tokio::time::timeout(
-                Duration::from_secs(2),
-                tokio::task::spawn_blocking(move || registry.verify_local_stores_health()),
-            )
-            .await
-            .map_err(anyhow::Error::from)
-            .and_then(|joined| Ok(joined??));
-            ready_or_warn("blob_store", blob_check)
-        }
-        _ => false,
+    let blob_ok = !state.config.files.stores.is_empty() && {
+        let blob_check = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::task::spawn_blocking(move || state.transfers.check_local_stores()),
+        )
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|joined| Ok(joined??));
+        ready_or_warn("blob_store", blob_check)
     };
 
     let (status, overall) = if db_ok && blob_ok {
@@ -452,8 +465,8 @@ mod tests {
     use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_config::{Config, RuntimeSecrets};
     use myctx_core::db::DbPools;
-    use myctx_http::oauth::www_authenticate_header;
     use myctx_oauth::OAuthState;
+    use myctx_routes::oauth::www_authenticate_header;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt as _;
 

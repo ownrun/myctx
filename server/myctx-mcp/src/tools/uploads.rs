@@ -81,7 +81,7 @@ pub async fn create_upload_link(
     let replace_file_id = request.replace_file_id;
 
     let (place, cannot_see) = request
-        .resolve_for_link(&deps.pools, &auth.caller, auth.db_role.as_str())
+        .resolve_for_link(&deps.records, &auth.caller, auth.db_role.as_str())
         .await?;
     let document_id = place.attach_to();
     let (space, prefix) = match &place {
@@ -97,7 +97,10 @@ pub async fn create_upload_link(
         UploadPlace::Replace { .. } => (None, None),
     };
 
-    let (token, expires_at) = myctx_transfers::FileLinks::new(&deps.pools, &deps.files)
+    let files = deps.transfers.options();
+    let (token, expires_at) = deps
+        .transfers
+        .links()
         .mint_upload(MintUploadRequest {
             place,
             caller: auth.caller.clone(),
@@ -112,13 +115,13 @@ pub async fn create_upload_link(
         upload_url: format!("{base}/u/{token}"),
         raw_upload_url: format!("{base}/u/{token}/raw"),
         expires_at,
-        ttl_secs: deps.files.upload_ttl.as_secs(),
+        ttl_secs: files.upload_ttl.as_secs(),
         document_id,
         replace_file_id,
         space,
         prefix,
         cannot_see: CannotSeeOutput::new(cannot_see),
-        max_bytes: deps.files.max_blob_bytes,
+        max_bytes: files.max_blob_bytes,
     })
 }
 
@@ -149,8 +152,9 @@ pub async fn upload_file(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let max_blob_usize = usize::try_from(deps.files.max_blob_bytes).unwrap_or(usize::MAX);
-    let max_direct_bytes = deps.files.max_direct_upload_bytes.min(max_blob_usize);
+    let files = deps.transfers.options();
+    let max_blob_usize = usize::try_from(files.max_blob_bytes).unwrap_or(usize::MAX);
+    let max_direct_bytes = files.max_direct_upload_bytes.min(max_blob_usize);
 
     let (bytes, is_text) = decode_upload_content(
         input.content_text.as_deref(),
@@ -159,9 +163,8 @@ pub async fn upload_file(
     )?;
 
     let uploaded = store_direct_upload(
-        &deps.pools,
+        &deps.transfers,
         &deps.blobs,
-        &deps.files,
         auth,
         DirectUploadRequest {
             place,

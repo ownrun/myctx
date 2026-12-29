@@ -144,6 +144,7 @@ uses = [
   "myctx-core",
   "myctx-email",
   "myctx-outbound",
+  "myctx-records",
   "myctx-sealing",
   "myctx-transfers",
   "myctx-types",
@@ -158,7 +159,7 @@ sql_exceptions."context.save_record" = "Updates what it imported. It should ask 
 sql_exceptions."mcp.issue_setup_draft" = "Starts a new connection. The drafts belong in 14_sources.sql"
 sql_exceptions."mcp.take_setup_draft" = "Finishes a new connection. The drafts belong in 14_sources.sql"
 
-[crates.myctx-http]
+[crates.myctx-routes]
 layer = "surface"
 question = "What does the server do for each web address, except `/mcp`?"
 never_knows = "SQL, keys and stored secrets"
@@ -175,7 +176,6 @@ uses = [
   "myctx-types",
   "myctx-wire",
 ]
-exceptions.myctx-core = "Hands the pools and upload budgets to the services, until issue 400 changes that, and formats times"
 
 [crates.myctx-mcp]
 layer = "surface"
@@ -193,7 +193,6 @@ uses = [
   "myctx-transfers",
   "myctx-types",
 ]
-exceptions.myctx-core = "Hands the pools to the services, until issue 400 changes that"
 
 [crates.myctx-config]
 layer = "assembly"
@@ -232,17 +231,20 @@ layer = "program"
 question = "What runs, and with which settings?"
 never_knows = "Which records a person may see"
 uses = [
+  "myctx-access",
   "myctx-admin",
   "myctx-blobs",
   "myctx-caller",
   "myctx-config",
   "myctx-core",
   "myctx-database",
-  "myctx-http",
   "myctx-keyfiles",
   "myctx-mcp",
   "myctx-oauth",
   "myctx-options",
+  "myctx-records",
+  "myctx-requests",
+  "myctx-routes",
   "myctx-search",
   "myctx-sources",
   "myctx-transfers",

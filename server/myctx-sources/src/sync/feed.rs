@@ -320,7 +320,8 @@ impl SourceSyncEngine {
     ) -> Result<FeedSourceSelection, ServiceError> {
         // Verify ownership BEFORE checking cache when `source_id` is provided (uniform 404).
         let selected_sources: Vec<SourceRecord> = if let Some(source_id) = req.source_id {
-            let Some(src) = get_user_source(&self.pools, &auth.caller, source_id).await? else {
+            let Some(src) = get_user_source(&self.connections, &auth.caller, source_id).await?
+            else {
                 return Err(ServiceError::tool(ErrorCode::NotFound, "Source not found."));
             };
             if req.kind.is_some_and(|k| k != src.kind) {
@@ -345,7 +346,7 @@ impl SourceSyncEngine {
                 vec![src]
             }
         } else {
-            list_user_sources(&self.pools, &auth.caller)
+            list_user_sources(&self.connections, &auth.caller)
                 .await?
                 .into_iter()
                 .filter(|s| s.enabled && req.kind.is_none_or(|k| s.kind == k))

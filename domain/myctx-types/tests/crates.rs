@@ -65,7 +65,25 @@ struct FoundCrate {
     source: String,
     /// The tables that it changes and the functions it calls that change something, each with a file that does it.
     changes: BTreeMap<String, PathBuf>,
+    /// Its public items that hand out the database, each with its file.
+    gives_database: Vec<(String, PathBuf)>,
 }
+
+/// Whoever holds one of these can use the database or its keys, also without a dependency on `myctx-core`. The keys of
+/// the file stores count too.
+const DATABASE: [&str; 11] = [
+    "DbPools",
+    "Keys",
+    "PgConnection",
+    "PgPool",
+    "Pool",
+    "PoolConnection",
+    "StoreKeyRuntime",
+    "StoreRegistry",
+    "SystemTx",
+    "Transaction",
+    "UserTx",
+];
 
 /// Runs with the rights of the owner of the database, and its commands work across topics.
 const MAY_CHANGE_ALL: &str = "myctx-admin";
@@ -245,6 +263,70 @@ fn without_tests(source: &str) -> String {
         .collect()
 }
 
+/// The public fields, types and functions that hand out the database or its keys. To take them is fine, because routes
+/// and tools have none to give. This finds mistakes, not code that hides them, for example in an enum or behind an
+/// alias.
+fn gives_database(code: &str) -> Vec<String> {
+    let lines: Vec<_> = code.lines().map(str::trim).collect();
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| {
+            let is_item = ["pub ", "type ", "impl ", "impl<"]
+                .iter()
+                .any(|start| line.starts_with(start));
+            is_item && !line.starts_with("pub trait ")
+        })
+        .filter_map(|(start, line)| {
+            let is_function = line.split('(').next()?.contains("fn ");
+            let is_impl = line.starts_with("impl");
+            let ends: &[char] = if is_function || is_impl {
+                &['{', '}', ';']
+            } else {
+                &['{', ';', ',']
+            };
+            // A wrapped pattern of a parameter has a brace too.
+            let mut open = 0_isize;
+            let length = lines[start..].iter().position(|line| {
+                if is_function {
+                    open += line.matches('(').count() as isize;
+                    open -= line.matches(')').count() as isize;
+                }
+                open == 0 && line.ends_with(ends)
+            })?;
+            let item = lines[start..=start + length].join(" ");
+            let given = if is_function {
+                // A closure among the parameters gets what it takes.
+                let given = [item.find("->"), item.find("Fn")]
+                    .into_iter()
+                    .flatten()
+                    .min()?;
+                &item[given..]
+            } else if is_impl {
+                // `From` gives the type that has it. All other traits give what they name.
+                let (gives, receiver) = item.split_once(" for ")?;
+                if gives.contains("From<") {
+                    receiver
+                } else {
+                    gives
+                }
+            } else if item.starts_with("pub use ")
+                && ["myctx_core", "sqlx"].iter().any(|all| item.contains(all))
+            {
+                return Some(item);
+            } else if item.starts_with("pub struct ") {
+                item[4..].split_once("pub ")?.1
+            } else {
+                &item[..]
+            };
+            given
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|word| DATABASE.contains(&word))
+                .then_some(item)
+        })
+        .collect()
+}
+
 fn changes_of_crate(root: &Path, sql: &Sql) -> Result<BTreeMap<String, PathBuf>> {
     let folder = root.parent().context("a crate has a folder")?;
     let changes: Vec<_> = files_in(folder)?
@@ -256,6 +338,19 @@ fn changes_of_crate(root: &Path, sql: &Sql) -> Result<BTreeMap<String, PathBuf>>
         })
         .collect::<Result<Vec<Vec<_>>>>()?;
     Ok(changes.into_iter().flatten().collect())
+}
+
+fn given_by_crate(root: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let folder = root.parent().context("a crate has a folder")?;
+    let given: Vec<_> = files_in(folder)?
+        .into_iter()
+        .map(|path| {
+            let code = without_tests(&fs::read_to_string(&path)?);
+            let items = gives_database(&code).into_iter();
+            Ok(items.map(|item| (item, path.clone())).collect())
+        })
+        .collect::<Result<Vec<Vec<_>>>>()?;
+    Ok(given.concat())
 }
 
 #[derive(Deserialize)]
@@ -301,6 +396,7 @@ fn found_crates(metadata: Metadata, sql: &Sql) -> Result<Vec<FoundCrate>> {
                 source: fs::read_to_string(&root)
                     .with_context(|| format!("reading {}", root.display()))?,
                 changes: changes_of_crate(&root, sql)?,
+                gives_database: given_by_crate(&root)?,
                 root,
                 uses: package
                     .dependencies
@@ -337,6 +433,15 @@ fn problems(plan: &Plan, sql: &Sql, found: &[FoundCrate]) -> Vec<String> {
                 );
                 let mut problems = dependency_problems(plan, planned, c);
                 problems.extend(change_problems(plan, sql, planned, c));
+                if planned.layer == Layer::Service {
+                    problems.extend(c.gives_database.iter().map(|(item, file)| {
+                        format!(
+                            "{} gives the database or its keys to routes and tools in {}: {item}. Keep it private.",
+                            c.name,
+                            file.display()
+                        )
+                    }));
+                }
                 problems.extend(start_problem(c, &start));
                 problems
             } else if let Some(question) = plan.tests.get(&c.name) {
@@ -587,6 +692,7 @@ fn example_crates() -> Vec<FoundCrate> {
             .iter()
             .map(|&change| (change.to_owned(), format!("{name}/db.rs").into()))
             .collect(),
+        gives_database: vec![("pub pools: DbPools,".to_owned(), "lib.rs".into())],
         source: format!("//! {question}\n//!\n//! Never knows: {never_knows}.\n\nmod a;\n"),
     })
     .into()
@@ -687,6 +793,11 @@ fn a_correct_plan_has_no_problems() -> Result<()> {
     r#"" ""#,
     "The exception of files for app.add_person has no reason"
 )]
+#[case::service_gives_database(
+    r#""engine""#,
+    r#""service""#,
+    "files gives the database or its keys to routes and tools in lib.rs: pub pools: DbPools,"
+)]
 #[case::no_owner(r#"["01_files"]"#, "[]", "01_files.sql has no owner")]
 #[case::two_owners(
     r#"["01_files"]"#,
@@ -738,4 +849,57 @@ fn a_wrong_plan_is_reported(
 fn changes_are_found(#[case] code: &str, #[case] expected: &[&str]) {
     let found = example_sql().changes_in(&without_tests(code));
     assert_eq!(found.iter().collect::<Vec<_>>(), expected);
+}
+
+#[rstest]
+#[case::field("pub struct Files {\n    pub pools: DbPools,\n}", true)]
+#[case::field_of_a_tuple("pub struct Files(pub Arc<DbPools>);", true)]
+#[case::result("pub fn keys(&self) -> &myctx_core::Keys {", true)]
+#[case::result_on_its_own_line(
+    "pub async fn begin(\n    pools: &DbPools,\n) -> Result<UserTx, ServiceError> {",
+    true
+)]
+#[case::closure(
+    "pub async fn run<F>(files: &Files, f: F)\nwhere\n    F: FnOnce(&mut UserTx),\n{",
+    true
+)]
+#[case::reference_to_the_field("type Target = DbPools;", true)]
+#[case::other_name("pub use myctx_core::db::DbPools;", true)]
+#[case::pattern_on_several_lines(
+    "pub async fn begin(\n    FileTransfers {\n        pools,\n        ..\n    }: &FileTransfers,\n) -> Result<UserTx, ServiceError> {",
+    true
+)]
+#[case::connection("pub async fn connection(&self) -> PoolConnection<Postgres> {", true)]
+#[case::stores("pub fn registry(&self) -> Option<&Arc<StoreRegistry>> {", true)]
+#[case::keys_of_a_store("pub keys: Arc<StoreKeyRuntime>,", true)]
+#[case::whole_crate("pub use sqlx;", true)]
+#[case::glob("pub use myctx_core::*;", true)]
+#[case::module("pub use myctx_core::db;", true)]
+#[case::as_ref("impl AsRef<DbPools> for Records {", true)]
+#[case::borrow(
+    "impl<T> Borrow<DbPools>\n    for Files<T>\nwhere\n    T: Copy,\n{",
+    true
+)]
+#[case::deref("impl Deref for Records {\n    type Target = DbPools;\n}", true)]
+#[case::from_a_service("impl From<Records> for DbPools {", true)]
+#[case::from_the_database("impl From<DbPools> for Records {", false)]
+#[case::trait_of_a_transaction("impl UploadTx for UserTx {}", false)]
+#[case::own_methods("impl Records {\n    fn pools(&self) -> &DbPools {", false)]
+#[case::private_field(
+    "pub struct Files {\n    pools: DbPools,\n    pub(crate) keys: Keys,\n}",
+    false
+)]
+#[case::private_field_of_a_tuple("pub struct Files(DbPools);", false)]
+#[case::parameter("pub fn new(pools: DbPools) -> Self {", false)]
+#[case::pattern(
+    "pub async fn list(\n    Files { pools }: &Files,\n    tx: &mut UserTx,\n) -> Result<(), ServiceError> {",
+    false
+)]
+#[case::private_function("fn begin(&self) -> UserTx {", false)]
+#[case::part_of_a_word("pub keys: KeysView,", false)]
+#[case::bound("pub trait Tx: DerefMut<Target = PgConnection> {}", false)]
+#[case::in_tests("#[cfg(test)]\npub fn pools() -> DbPools {\n}", false)]
+fn items_that_give_the_database_are_found(#[case] code: &str, #[case] expected: bool) {
+    let found = gives_database(&without_tests(code));
+    assert_eq!(!found.is_empty(), expected, "{found:?}");
 }

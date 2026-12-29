@@ -769,7 +769,8 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
     let expected_in_store = in_store + refusals.len();
     for (caller, place, code, text) in refusals {
         let stored = store(text).await?;
-        let refused = commit_direct_upload(&env.pools, caller, contents(place), stored).await;
+        let refused =
+            commit_direct_upload(&env.files.transfers, caller, contents(place), stored).await;
         assert_eq!(refused.err().map(|err| err.code()), Some(code), "{text}");
         assert_eq!(saved().await?, in_database, "{text}");
     }

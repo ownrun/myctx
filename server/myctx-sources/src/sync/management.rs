@@ -110,7 +110,7 @@ impl SourceSyncEngine {
         source_id: SourceUuid,
         audit: SourceAuditMeta<'_>,
     ) -> Result<ConnectionTest, ServiceError> {
-        let source = store::get_user_source(&self.pools, &auth.caller, source_id)
+        let source = store::get_user_source(&self.connections, &auth.caller, source_id)
             .await?
             .ok_or_else(|| ServiceError::NotFound("Source not found.".into()))?;
         let result = match &source.config {
@@ -145,7 +145,7 @@ impl SourceSyncEngine {
             Err(_) => serde_json::json!({"ok":false,"kind":source.kind.as_str()}),
         };
         store::insert_audit_event(
-            &self.pools,
+            &self.connections,
             &auth.caller,
             &AuditEvent {
                 owner_user_id: Some(auth.caller.user_id()),

@@ -1202,8 +1202,14 @@ async fn verify_successive_edits(
     path: &str,
     version: i64,
 ) -> Result<()> {
+    use myctx_access::Access;
     use myctx_core::db::DbPools;
-    use myctx_http::ConsoleState;
+    use myctx_oauth::SignIns;
+    use myctx_records::Records;
+    use myctx_requests::Requests;
+    use myctx_routes::ConsoleState;
+    use myctx_search::Search;
+    use myctx_sources::Connections;
     use myctx_transfers::FileTransfers;
     use sqlx::postgres::PgPoolOptions;
     use tokio::sync::{Notify, Semaphore};
@@ -1233,18 +1239,22 @@ async fn verify_successive_edits(
         std::time::Duration::from_secs(5),
         std::time::Duration::from_secs(30),
     );
-    let app = myctx_http::router(Arc::new(ConsoleState {
+    let app = myctx_routes::router(Arc::new(ConsoleState {
         options: Arc::new(myctx::options::http_options(&env.config)),
-        search: Arc::default(),
+        access: Access::new(pools.clone()),
+        records: Records::new(pools.clone()),
+        requests: Requests::new(pools.clone()),
+        search: Search::new(Arc::default(), pools.clone()),
+        sign_ins: SignIns::new(pools.clone()),
+        connections: Connections::new(pools.clone()),
         oauth: env.oauth.clone(),
         sources: None,
         blobs: Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?),
         transfers: Arc::new(FileTransfers::new(
             env.files.transfers.options().clone(),
-            pools.clone(),
+            pools,
             None,
         )),
-        pools,
     }));
     let first = app.oneshot(
         http::Request::patch(path)

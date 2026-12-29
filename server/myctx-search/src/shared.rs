@@ -3,16 +3,16 @@ use std::collections::HashMap;
 
 use myctx_access::check_access_once;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
 use myctx_types::{RecordUuid, SpaceName, Username};
 
+use crate::Search;
 use crate::documents::{DocumentListRow, load_file_counts, map_document_list_row};
 
 /// The records of [`shared_with`] for one person, or `None` for the caller.
 pub async fn shared_with_person(
-    pools: &DbPools,
+    Search { pools, .. }: &Search,
     caller: &Caller,
     person: Option<&Username>,
     limit: i64,
@@ -43,7 +43,7 @@ pub async fn shared_with_person(
 /// The records of a person or circle that the caller can see too, also archived ones, newest first, and how many
 /// files are on each. Without a name, the records that others share with the caller from spaces that are not theirs.
 pub async fn shared_with(
-    pools: &DbPools,
+    Search { pools, .. }: &Search,
     caller: &Caller,
     with: Option<&SpaceName>,
     limit: i64,

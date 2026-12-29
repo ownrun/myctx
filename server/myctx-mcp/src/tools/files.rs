@@ -61,7 +61,7 @@ pub async fn search_files(
         input.limit.unwrap_or(10),
     )
     .map_err(|msg| ServiceError::tool(ErrorCode::InvalidInput, msg.to_string()))?;
-    let page = browse_files(&deps.pools, &auth.caller, search).await?;
+    let page = browse_files(&deps.search, &auth.caller, search).await?;
     json_success(&SearchFilesOutput {
         files: page
             .files
@@ -87,12 +87,12 @@ pub async fn get_file(
     let id: RecordOrVersionUuid = parse_uuid(&input.id, "id")?;
     let version = input.version;
     let caller = &auth.caller;
-    let found = load_file(&deps.pools, caller, id, version).await?;
+    let found = load_file(&deps.records, caller, id, version).await?;
     let found = if found.as_ref().is_some_and(|file| file.contents.is_some()) {
         found
     } else {
         let caller = auth.caller.with_reason("Read an approved file");
-        open_approved_file(&deps.pools, &caller, id, version)
+        open_approved_file(&deps.records, &caller, id, version)
             .await?
             .or(found)
     };

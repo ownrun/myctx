@@ -8,12 +8,13 @@ use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
 use myctx_records::files::contents::{NewContents, UploadedFileResult, add_contents};
 use myctx_records::files::place::PlaceRequest;
+use myctx_records::quotas::check_file_size;
 use myctx_types::{AuditReason, BlobPutResult, DocumentBody, UploadFilename, VersionUuid};
 use uuid::Uuid;
 
+use crate::FileTransfers;
 use crate::error::{UploadError, UploadErrorCode};
 use crate::multipart::acquire_upload_advisory_lock;
-use crate::options::FileOptions;
 use crate::security::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
 
 /// A file for the MCP `upload_file` tool, with its contents in memory.
@@ -34,7 +35,7 @@ pub struct DirectUploadRequest {
 /// An upload in parts has reserved the ID of the version (`reserved`). Its lock keeps the sweeper from deleting the
 /// contents while they are published.
 pub async fn commit_direct_upload(
-    pools: &DbPools,
+    FileTransfers { pools, .. }: &FileTransfers,
     caller: &Caller,
     new: NewContents,
     staged: BlobPutResult,
@@ -154,12 +155,12 @@ async fn publish_version(
 
 /// Store a direct (in-memory) file upload for the MCP `upload_file` tool.
 pub async fn store_direct_upload(
-    pools: &DbPools,
+    transfers: &FileTransfers,
     blobs: &Arc<dyn BlobStore>,
-    options: &FileOptions,
     auth: &AuthUser,
     req: DirectUploadRequest,
 ) -> Result<UploadedFileResult, ServiceError> {
+    let options = transfers.options();
     let effective_max = (options.max_direct_upload_bytes as u64).min(options.max_blob_bytes);
     if req.bytes.is_empty() {
         return Err(ServiceError::BadRequest(
@@ -181,15 +182,15 @@ pub async fn store_direct_upload(
     let reason = AuditReason::parse_or_default(Some(&req.reason), "MCP file upload")?;
 
     // Pre-flight RLS & privilege check BEFORE writing to BlobStore (zero orphan blobs)
-    let place = req.place.resolve(pools, &auth.caller).await?;
+    let place = req.place.resolve(&transfers.records, &auth.caller).await?;
 
-    pools.check_file_size(&auth.caller, size_bytes).await?;
+    check_file_size(&transfers.records, &auth.caller, size_bytes).await?;
     let staged = blobs
         .put(Box::pin(std::io::Cursor::new(req.bytes)), effective_max)
         .await?;
 
     let result = commit_direct_upload(
-        pools,
+        transfers,
         &auth.caller.with_reason(reason.into_inner()),
         NewContents {
             place,
@@ -221,12 +222,12 @@ mod tests {
     use sqlx::postgres::PgPoolOptions;
 
     use super::*;
+    use crate::options::FileOptions;
     use crate::test_support::test_options;
 
     type DummyUploadEnv = (
-        DbPools,
+        FileTransfers,
         Arc<LocalPlaintextBlobStore>,
-        FileOptions,
         AuthUser,
         myctx_blobs::test_helpers::TestTempDir,
     );
@@ -257,20 +258,20 @@ mod tests {
             ),
             db_role: DbRole::parse("alice")?,
         };
-        Ok((pools, blobs, options, auth, root))
+        let transfers = FileTransfers::new(Arc::new(options), pools, None);
+        Ok((transfers, blobs, auth, root))
     }
 
     #[tokio::test]
     async fn store_direct_upload_validates_inputs_before_touching_db_or_blobs() -> anyhow::Result<()>
     {
-        let (pools, local_blobs, options, auth, _root) = dummy_env()?;
+        let (transfers, local_blobs, auth, _root) = dummy_env()?;
         let blobs: Arc<dyn BlobStore> = local_blobs.clone();
 
         // 1. Empty bytes -> 400 BadRequest
         let err = store_direct_upload(
-            &pools,
+            &transfers,
             &blobs,
-            &options,
             &auth,
             DirectUploadRequest {
                 place: PlaceRequest::default(),
@@ -289,9 +290,8 @@ mod tests {
 
         // 2. Oversized bytes (> max_direct_upload_bytes) -> 413 PayloadTooLarge
         let err = store_direct_upload(
-            &pools,
+            &transfers,
             &blobs,
-            &options,
             &auth,
             DirectUploadRequest {
                 place: PlaceRequest::default(),
@@ -310,9 +310,8 @@ mod tests {
 
         // 3. Traversal-only / empty filename -> 400 BadRequest
         let err = store_direct_upload(
-            &pools,
+            &transfers,
             &blobs,
-            &options,
             &auth,
             DirectUploadRequest {
                 place: PlaceRequest::default(),
@@ -331,9 +330,8 @@ mod tests {
 
         // 4. Invalid explicit MIME type -> 400 BadRequest
         let err = store_direct_upload(
-            &pools,
+            &transfers,
             &blobs,
-            &options,
             &auth,
             DirectUploadRequest {
                 place: PlaceRequest::default(),
@@ -351,9 +349,8 @@ mod tests {
         assert!(matches!(err, ServiceError::BadRequest(_)));
 
         let result = store_direct_upload(
-            &pools,
+            &transfers,
             &blobs,
-            &options,
             &auth,
             DirectUploadRequest {
                 place: PlaceRequest::default(),

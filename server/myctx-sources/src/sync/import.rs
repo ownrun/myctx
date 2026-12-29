@@ -4,12 +4,12 @@ use std::io::Cursor;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
-use myctx_core::db::{DbPools, UploadTarget};
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_email::{
     AttachmentSelection, ParseEmailWithSelectionError, ParsedEmail, parse_rfc5322_with_selection,
 };
+use myctx_records::quotas::{UploadTarget, upload_budget};
 use myctx_transfers::upload::add_blob;
 use myctx_types::{
     AuditReason, AuthScope, BlobPutResult, EffectiveScopes, ExternalKey, ImapFolder, ImapUid,
@@ -25,6 +25,7 @@ use super::types::{
     SourceImportedEmailSummary, SyncAuditContext,
 };
 use super::{SYNC_ACTOR, SourceSyncEngine};
+use crate::Connections;
 use crate::email::{
     EmailSource, PreparedEmailDocument, parse_thread_message_keys_from_header,
     prepare_email_document_for_import, prepare_email_thread_document_for_import,
@@ -769,7 +770,7 @@ pub async fn stage_attachments_for_import(
         return Ok(Vec::new());
     }
     let bytes = attachments.iter().map(|a| a.bytes.len() as u64).sum();
-    let budget = engine.pools.upload_budget(caller, target).await?;
+    let budget = upload_budget(&engine.records, caller, target).await?;
     budget.check_content(&document.title, &document.body)?;
     budget.check_size(bytes)?;
     let mut staged = Vec::with_capacity(attachments.len());
@@ -799,7 +800,7 @@ pub struct StagedAttachment {
 /// Query imported-document counts and up to 5 most recent active imported documents per source
 /// across all caller-visible spaces (`email:<src32>:%` and `paperless:<src32>:%`), respecting full RLS.
 pub async fn query_source_import_stats(
-    pools: &DbPools,
+    Connections { pools }: &Connections,
     auth: &AuthUser,
     source_ids: &[SourceUuid],
 ) -> Result<HashMap<SourceUuid, SourceImportStats>, ServiceError> {

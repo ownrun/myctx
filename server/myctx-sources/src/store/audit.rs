@@ -1,8 +1,9 @@
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
 use myctx_types::{AUDIT_ACTOR_UI, SourceUuid, UserId};
+
+use crate::Connections;
 
 pub const AUDIT_ACTOR_SCHEDULER: &str = "sync-scheduler";
 pub const AUDIT_ACTOR_CLI: &str = "sync-cli";
@@ -157,7 +158,11 @@ pub async fn insert_audit_event_in_tx(
 
 /// Emit a structured `tracing::info!(audit = true, ...)` log and append a row to `ingest.audit_log`.
 /// Never breaks auth or sync on DB write failures (logs a warning instead).
-pub async fn insert_audit_event(pools: &DbPools, caller: &Caller, event: &AuditEvent<'_>) {
+pub async fn insert_audit_event(
+    Connections { pools }: &Connections,
+    caller: &Caller,
+    event: &AuditEvent<'_>,
+) {
     let details = normalized_audit_details(&event.details);
     log_audit_event(event, &details);
 

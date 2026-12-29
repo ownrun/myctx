@@ -15,6 +15,7 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use super::session::{AuthPruneCounts, WebSessionUser};
+use crate::SignIns;
 use crate::audit::{AuthAuditAction, NewAuthAuditEvent, insert_auth_audit_event};
 use crate::db::{
     self, AuthTransactionRecord, IdentityLookupStatus, NewAuthTransaction, NewWebSession,
@@ -362,10 +363,11 @@ impl AuthRepoBackend for PgAuthRepo {
             .with_credential_id(Some(session.session_id.to_string()))
             .with_reason("user requested logout-all");
 
-        let active_before = db::list_user_web_sessions(&self.pools, session.user_id)
-            .await
-            .map(|v| v.len() as u64)
-            .unwrap_or(0);
+        let active_before =
+            db::list_user_web_sessions(&SignIns::new(self.pools.clone()), session.user_id)
+                .await
+                .map(|v| v.len() as u64)
+                .unwrap_or(0);
 
         let cutoff: Timestamp = self
             .pools

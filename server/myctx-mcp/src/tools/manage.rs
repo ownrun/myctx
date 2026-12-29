@@ -102,7 +102,7 @@ async fn change_record(
         reject_if(expected_revision < 1, "`expected_revision` must be >= 1.")?;
         let id = parse_uuid(&id, "id")?;
         let revision =
-            restore_version(&deps.pools, &caller, id, expected_revision, version).await?;
+            restore_version(&deps.records, &caller, id, expected_revision, version).await?;
         return json_success(&RestoreVersionOutput {
             id,
             revision,
@@ -129,7 +129,7 @@ async fn change_record(
                 confirm_share_sensitive: SENSITIVE_IS_REFUSED,
                 skip_confirm_space: None,
             };
-            let moved = move_records(&deps.pools, &caller, params).await?;
+            let moved = move_records(&deps.access, &caller, params).await?;
             ChangedRecordsOutput {
                 records: changed(moved.records),
                 files_not_shared: AttachedFilesOutput::new(moved.files_left_out),
@@ -138,7 +138,7 @@ async fn change_record(
         }
         ManageRecordAction::MarkSensitive | ManageRecordAction::MarkOrdinary => {
             let sensitive = input.action == ManageRecordAction::MarkSensitive;
-            let marked = set_sensitive(&deps.pools, &caller, &records, sensitive).await?;
+            let marked = set_sensitive(&deps.records, &caller, &records, sensitive).await?;
             ChangedRecordsOutput {
                 records: changed(marked.records),
                 files_not_sensitive: AttachedFilesOutput::new(marked.files_left_out),
@@ -147,7 +147,7 @@ async fn change_record(
         }
         action => {
             let archive = action == ManageRecordAction::Archive;
-            let done = archive_records(&deps.pools, &caller, records, archive).await?;
+            let done = archive_records(&deps.records, &caller, records, archive).await?;
             let left = AttachedFilesOutput::new(done.files_left_out);
             let (files_not_archived, files_archived) =
                 if archive { (left, None) } else { (None, left) };

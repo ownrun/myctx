@@ -23,7 +23,7 @@ flowchart LR
 
 One Rust binary serves:
 
-- **HTTP API & Web console** ([`server/myctx-http/`](../server/myctx-http/)): console API, authentication routes, file links and embedded Leptos WebAssembly UI ([`webapp/`](../webapp/)).
+- **HTTP API & Web console** ([`server/myctx-routes/`](../server/myctx-routes/)): console API, authentication routes, file links and embedded Leptos WebAssembly UI ([`webapp/`](../webapp/)).
 - **MCP endpoint** ([`server/myctx-mcp/`](../server/myctx-mcp/)): stateless Streamable HTTP `/mcp` tools.
 - **File services** ([`server/myctx-transfers/`](../server/myctx-transfers/)): file storage, transfer limits and redemption of short-lived capabilities.
 

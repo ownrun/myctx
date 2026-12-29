@@ -6,12 +6,12 @@ multiple-versions = "allow"
 # Only the listed crates may use these four directly. The crates for the browser need no rule:
 # neither axum, sqlx nor the server crates that use them compile for it.
 deny = [
-  { crate = "axum", reason = "HTTP belongs in myctx-http. myctx-blobs and myctx-search use axum only in tests", wrappers = [
+  { crate = "axum", reason = "HTTP belongs in myctx-routes. myctx-blobs and myctx-search use axum only in tests", wrappers = [
     "myctx",
     "myctx-api-tests",
     "myctx-blobs",
     "myctx-browser-tests",
-    "myctx-http",
+    "myctx-routes",
     "myctx-search",
     "myctx-test-support",
   ] },
@@ -24,11 +24,11 @@ deny = [
     "myctx-core",
     "myctx-database",
     "myctx-database-tests",
-    "myctx-http",
     "myctx-mcp",
     "myctx-oauth",
     "myctx-records",
     "myctx-requests",
+    "myctx-routes",
     "myctx-search",
     "myctx-sources",
     "myctx-test-support",
@@ -39,12 +39,12 @@ deny = [
     "myctx-access",
     "myctx-admin",
     "myctx-api-tests",
-    "myctx-http",
     "myctx-mcp",
     "myctx-oauth",
     "myctx-options",
     "myctx-records",
     "myctx-requests",
+    "myctx-routes",
     "myctx-search",
     "myctx-sources",
     "myctx-test-support",

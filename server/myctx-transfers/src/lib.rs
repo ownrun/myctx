@@ -23,10 +23,11 @@ pub use multipart::{
     MultipartCaller, MultipartInitInput, MultipartInitResponse, MultipartPartResponse,
     MultipartStatusResponse, MultipartSweepStats, UploadCompletion,
 };
-use myctx_blobs::StoreRegistry;
-use myctx_caller::ServiceError;
+use myctx_blobs::{BlobError, BlobStore, StoreRegistry};
+use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
-use myctx_types::UploadUuid;
+use myctx_records::Records;
+use myctx_types::{UploadUuid, VersionUuid};
 use options::FileOptions;
 pub use security::{
     INLINE_PREVIEW_MIMES, SniffedMime, enforce_upload_mime_policy, extract_and_validate_filename,
@@ -39,6 +40,8 @@ pub use upload::{
     DirectUploadRequest, commit_direct_upload, commit_multipart_upload, store_direct_upload,
 };
 
+use crate::download::StoredFile;
+
 /// Holds capacity until the transfer finishes or is cancelled.
 #[must_use = "keep the slot for the duration of the transfer"]
 pub struct TransferSlot {
@@ -47,9 +50,13 @@ pub struct TransferSlot {
 
 /// Shared transfer budget, store registry and resumable upload locks for the
 /// file gateway, web console and background sweeper.
+///
+/// Routes and tools hold it and cannot reach the database in it. So they can only call its methods and the functions
+/// that take it.
 pub struct FileTransfers {
     options: Arc<FileOptions>,
     pools: DbPools,
+    records: Records,
     registry: Option<Arc<StoreRegistry>>,
     transfer_semaphore: Arc<Semaphore>,
     in_process_locks: Mutex<HashMap<UploadUuid, Weak<tokio::sync::Mutex<()>>>>,
@@ -78,6 +85,7 @@ impl FileTransfers {
         let transfer_semaphore = Arc::new(Semaphore::new(options.max_concurrent_transfers.max(1)));
         Self {
             options,
+            records: Records::new(pools.clone()),
             pools,
             registry,
             transfer_semaphore,
@@ -89,9 +97,31 @@ impl FileTransfers {
         &self.options
     }
 
-    /// Optional [`StoreRegistry`] backing this multipart service.
-    pub fn registry(&self) -> Option<&Arc<StoreRegistry>> {
-        self.registry.as_ref()
+    pub fn links(&self) -> FileLinks<'_> {
+        FileLinks::new(&self.pools, &self.options)
+    }
+
+    /// For the place and the limits of an upload.
+    pub fn records(&self) -> &Records {
+        &self.records
+    }
+
+    /// [`download::find_contents`] for routes and tools.
+    pub async fn find_contents(
+        &self,
+        blobs: &Arc<dyn BlobStore>,
+        caller: &Caller,
+        file_id: VersionUuid,
+    ) -> Result<Option<StoredFile>, ServiceError> {
+        download::find_contents(&self.pools, blobs, caller, file_id).await
+    }
+
+    /// Whether the stores on this machine work. Nobody gets the stores themselves, because they hold their keys.
+    pub fn check_local_stores(&self) -> Result<(), BlobError> {
+        self.registry
+            .as_ref()
+            .ok_or_else(|| BlobError::Internal(anyhow::anyhow!("no stores are open")))?
+            .verify_local_stores_health()
     }
 
     /// Acquire a bounded transfer concurrency semaphore permit, mapping shutdown and timeout

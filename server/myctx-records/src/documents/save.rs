@@ -19,6 +19,7 @@ use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
 use super::archive::{check_edit, lock_record};
+use crate::Records;
 
 /// Fields a save under a key may leave out. An omitted field keeps its stored value.
 #[derive(Debug, Default)]
@@ -287,7 +288,7 @@ async fn check_import_key(tx: &mut UserTx, id: RecordUuid) -> Result<(), Service
 
 /// Update an active document or file at the revision that the caller has seen.
 pub async fn update_document(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     params: UpdateDocumentParams,
 ) -> Result<SavedDocument, VersionedMutationError> {
@@ -447,7 +448,7 @@ async fn document_to_update(
 
 /// Create a document, or update the active one that `external_key` already names in the space.
 pub async fn upsert_document(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     params: UpsertDocumentParams,
 ) -> Result<SavedDocument, ServiceError> {

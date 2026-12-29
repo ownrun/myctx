@@ -2,11 +2,12 @@
 use jiff::Timestamp;
 use myctx_access::sharing::{CannotSee, cannot_see};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{AuthScope, LinkRelation, RecordKind, RecordLevel, RecordUuid, SpaceName};
 use sqlx::Row;
+
+use crate::Records;
 
 /// Typed directional link row joined with its target/source document metadata.
 #[derive(Debug, Clone)]
@@ -212,7 +213,7 @@ async fn check_link_rights(
 
 /// Create or update an explicit typed directional link in `context.record_links`.
 pub async fn upsert_document_link(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     from_id: RecordUuid,
     to_id: RecordUuid,
@@ -317,7 +318,7 @@ async fn is_sensitive_attachment(
 
 /// Remove an explicit typed directional link from `context.record_links`.
 pub async fn delete_document_link(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     from_id: RecordUuid,
     to_id: RecordUuid,

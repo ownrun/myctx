@@ -4,18 +4,18 @@ use myctx_access::rights::{
     lock_owned,
 };
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, from_sqlx, keys, to_raw_uuids};
 use myctx_types::RecordUuid;
 use sqlx::Row;
 
+use crate::Records;
 use crate::files::{AttachedRecord, own_attached_in_tx};
 
 /// Make records sensitive or ordinary, all or none, as an owner of each. An assistant can only make them sensitive.
 /// The files that are left out are those on the records that stay ordinary.
 pub async fn set_sensitive(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     records: &RecordsToChange,
     sensitive: bool,

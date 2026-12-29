@@ -1,11 +1,12 @@
 //! Version list metadata. Historical bodies are read separately.
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{RecordKind, RecordUuid, Sha256Hex, VersionUuid};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
+
+use crate::Records;
 
 #[derive(Debug)]
 pub struct DocumentHistory {
@@ -65,7 +66,7 @@ impl VersionContents {
 const MAX_VERSIONS_LIST_LIMIT: usize = 100;
 
 pub async fn list(
-    pools: &DbPools,
+    Records { pools }: &Records,
     caller: &Caller,
     document_id: RecordUuid,
 ) -> Result<Option<DocumentHistory>, ServiceError> {

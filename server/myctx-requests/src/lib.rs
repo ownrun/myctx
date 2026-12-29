@@ -7,6 +7,7 @@ mod limits;
 mod perform;
 
 use jiff::Timestamp;
+use myctx_access::Access;
 use myctx_access::agents::{AgentDirectoryEntry, directory};
 use myctx_access::approvals::{Approvals, RecordRead, approvals_by_agent, record_reads};
 use myctx_access::requests::{AskedAction, answer, ask, take_request};
@@ -25,10 +26,28 @@ use sqlx::types::Json;
 use crate::change::run;
 pub use crate::change::{Change, ChangedRecord};
 
+/// What the person allows with one click.
+///
+/// Routes and tools hold it and cannot reach the database in it. So they can only call the functions that take it.
+#[derive(Clone)]
+pub struct Requests {
+    pools: DbPools,
+    access: Access,
+}
+
+impl Requests {
+    pub fn new(pools: DbPools) -> Self {
+        Self {
+            access: Access::new(pools.clone()),
+            pools,
+        }
+    }
+}
+
 /// Ask the person to let the server do something. It tries that first and undoes it, so that the person gets no
 /// question about something that cannot work.
 pub async fn ask_action(
-    pools: &DbPools,
+    Requests { pools, .. }: &Requests,
     caller: &Caller,
     action: &AssistantAction,
     expected_revision: Option<i32>,
@@ -85,29 +104,29 @@ fn as_person(caller: &Caller) -> Caller {
 /// The assistants of the person with their approvals, once after the person allowed [`AssistantAction::ListAssistants`].
 /// `None` if they did not, or if the assistant got the answer already.
 pub async fn take_assistants(
-    pools: &DbPools,
+    Requests { access, .. }: &Requests,
     caller: &Caller,
     only: Option<&AgentId>,
     approvals: u32,
 ) -> Result<Option<Vec<(AgentDirectoryEntry, Approvals)>>, ServiceError> {
     let person = as_person(caller);
-    let mut agents = directory(pools, &person).await?;
+    let mut agents = directory(access, &person).await?;
     agents.retain(|agent| only.is_none_or(|id| agent.id == *id));
     let ids: Vec<AgentId> = agents.iter().map(|agent| agent.id.clone()).collect();
-    let allowed = approvals_by_agent(pools, &person, &ids, Some(approvals)).await?;
+    let allowed = approvals_by_agent(access, &person, &ids, Some(approvals)).await?;
     // Last, so that a failed read does not use up the answer.
-    let taken = take_request(pools, caller, &AssistantAction::ListAssistants).await?;
+    let taken = take_request(access, caller, &AssistantAction::ListAssistants).await?;
     Ok(taken.then(|| agents.into_iter().zip(allowed).collect()))
 }
 
 /// Who opened a record, once after the person allowed [`AssistantAction::ListReads`]. `None` as in [`take_assistants`].
 pub async fn take_reads(
-    pools: &DbPools,
+    Requests { access, .. }: &Requests,
     caller: &Caller,
     id: RecordUuid,
 ) -> Result<Option<Vec<RecordRead>>, ServiceError> {
-    let reads = record_reads(pools, &as_person(caller), id).await?;
-    let taken = take_request(pools, caller, &AssistantAction::ListReads { ids: [id] }).await?;
+    let reads = record_reads(access, &as_person(caller), id).await?;
+    let taken = take_request(access, caller, &AssistantAction::ListReads { ids: [id] }).await?;
     Ok(taken.then_some(reads))
 }
 
@@ -131,7 +150,7 @@ pub struct Request {
 /// A request with what it would change now. `None` once it is answered, its time is over, or it belongs to somebody
 /// else. This makes the change and undoes it.
 pub async fn open_request(
-    pools: &DbPools,
+    Requests { pools, .. }: &Requests,
     caller: &Caller,
     id: QuestionUuid,
 ) -> Result<Option<Request>, ServiceError> {
@@ -169,7 +188,7 @@ pub async fn open_request(
 /// Deny a request, or allow it with the digest of the change that the person saw, and make that change. `false` if there
 /// is no such open request.
 pub async fn answer_request(
-    pools: &DbPools,
+    Requests { pools, .. }: &Requests,
     caller: &Caller,
     id: QuestionUuid,
     seen: Option<Sha256Hex>,

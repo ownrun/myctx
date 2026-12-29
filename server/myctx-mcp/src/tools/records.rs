@@ -65,7 +65,7 @@ pub async fn orient(
     let effective_scopes = auth.caller.scopes().to_strings();
     let caller = &auth.caller;
 
-    let known_users = list_known_users(&deps.pools)
+    let known_users = list_known_users(&deps.access)
         .await?
         .into_iter()
         .map(|user| KnownUserEntry {
@@ -73,14 +73,15 @@ pub async fn orient(
             name: user.display_name,
         })
         .collect();
-    let archived_circles = list_circles(&deps.pools, caller, true, false, MemberOrder::UsernameAsc)
-        .await?
-        .into_iter()
-        .filter(|circle| circle.archived_at.is_some())
-        .map(|circle| circle.name)
-        .collect();
+    let archived_circles =
+        list_circles(&deps.access, caller, true, false, MemberOrder::UsernameAsc)
+            .await?
+            .into_iter()
+            .filter(|circle| circle.archived_at.is_some())
+            .map(|circle| circle.name)
+            .collect();
     let found = orientation(
-        &deps.pools,
+        &deps.search,
         caller,
         space.as_deref(),
         tag_limit,
@@ -200,12 +201,12 @@ pub async fn orient(
     };
 
     if auth.caller.scopes().has(AuthScope::SourcesRead) && deps.sources.is_some() {
-        let records = list_user_sources(&deps.pools, &auth.caller).await?;
+        let records = list_user_sources(&deps.connections, &auth.caller).await?;
         let source_ids: Vec<SourceUuid> = records.iter().map(|s| s.id).collect();
         let mut stats_by_source = if source_ids.is_empty() {
             HashMap::new()
         } else {
-            query_source_import_stats(&deps.pools, auth, &source_ids).await?
+            query_source_import_stats(&deps.connections, auth, &source_ids).await?
         };
         let summaries = records
             .into_iter()
@@ -346,7 +347,7 @@ pub async fn search_records(
     let rows = if let Some(person) = shared_with {
         let person = (person != auth.db_role).then_some(person);
         shared_with_person(
-            &deps.pools,
+            &deps.search,
             caller,
             person.as_ref(),
             i64::from(end - offset) + 1,
@@ -359,7 +360,7 @@ pub async fn search_records(
         && input.include_overdue != Some(true)
     {
         query_expiring_documents(
-            &deps.pools,
+            &deps.search,
             caller,
             &ExpiringDocumentsQuery {
                 kind: input.kind,
@@ -379,9 +380,8 @@ pub async fn search_records(
         .await?
     } else {
         Box::pin(query_search_documents(
-            &deps.pools,
-            caller,
             &deps.search,
+            caller,
             SearchDocumentsQuery {
                 // Files would fill a list of a whole space.
                 kind: input.kind.or((query.is_none()
@@ -525,7 +525,7 @@ pub async fn get_record(
     let caller = &auth.caller;
 
     let mut rec = documents_domain::get_document_detail(
-        &deps.pools,
+        &deps.records,
         caller,
         GetDocumentParams {
             lookup,
@@ -540,7 +540,7 @@ pub async fn get_record(
     if rec.text.is_none() {
         let id = RecordOrVersionUuid::from(rec.id);
         let caller = auth.caller.with_reason("Read an approved record");
-        let approved = open_approved(&deps.pools, &caller, id, requested_version).await?;
+        let approved = open_approved(&deps.records, &caller, id, requested_version).await?;
         if let Some(approved) = approved {
             let start = body_offset as usize;
             let page = start..start + max_body_chars as usize;
@@ -549,7 +549,7 @@ pub async fn get_record(
     }
 
     let versions = if input.include_versions.unwrap_or(false) {
-        history::list(&deps.pools, caller, rec.id)
+        history::list(&deps.records, caller, rec.id)
             .await?
             .map(|history| Versions {
                 versions_has_more: history.has_more,

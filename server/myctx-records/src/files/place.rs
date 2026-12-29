@@ -1,7 +1,6 @@
 //! Where a file may go, and who will see it there.
 use myctx_access::sharing::{CannotSee, cannot_see_new};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowEntityUuid, RowValidated, from_sqlx};
 use myctx_types::{
@@ -11,6 +10,8 @@ use myctx_types::{
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
+
+use crate::Records;
 
 /// Where an upload goes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,7 +45,7 @@ impl PlaceRequest {
     /// the prefix of its document if both are in the same space.
     pub async fn resolve(
         self,
-        pools: &DbPools,
+        Records { pools }: &Records,
         caller: &Caller,
     ) -> Result<UploadPlace, ServiceError> {
         self.resolve_in_tx(&mut pools.begin_read_tx(caller).await?)
@@ -55,7 +56,7 @@ impl PlaceRequest {
     /// `own_space`.
     pub async fn resolve_for_link(
         self,
-        pools: &DbPools,
+        Records { pools }: &Records,
         caller: &Caller,
         own_space: &str,
     ) -> Result<(UploadPlace, CannotSee), ServiceError> {
@@ -164,7 +165,7 @@ impl UploadPlace {
     /// Who can open the file afterwards, for the person who is about to choose one.
     pub async fn readers(
         &self,
-        pools: &DbPools,
+        Records { pools }: &Records,
         caller: &Caller,
     ) -> Result<UploadReaders, ServiceError> {
         let (space, sensitive) = match self {
@@ -198,7 +199,11 @@ impl UploadPlace {
     }
 
     /// Check again that the caller may still upload there. Publishing it checks too, but then all bytes are stored.
-    pub async fn preflight(&self, pools: &DbPools, caller: &Caller) -> Result<(), ServiceError> {
+    pub async fn preflight(
+        &self,
+        Records { pools }: &Records,
+        caller: &Caller,
+    ) -> Result<(), ServiceError> {
         let place = self.clone();
         pools
             .with_read_tx(caller, move |tx| {

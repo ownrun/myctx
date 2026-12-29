@@ -2,11 +2,12 @@
 //! `myctx-requests` shows what would change and makes the change.
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{AssistantAction, AuditReason, CircleName, QuestionUuid, RequestStatus};
 use sqlx::types::Json;
+
+use crate::Access;
 
 /// What the assistant learns.
 #[derive(Debug, Clone)]
@@ -60,7 +61,7 @@ pub async fn answer(
 /// Whether the person allowed exactly this a moment ago. The assistant learns that once, also if it cannot find the
 /// record any more.
 pub async fn take_request(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     action: &AssistantAction,
 ) -> Result<bool, ServiceError> {

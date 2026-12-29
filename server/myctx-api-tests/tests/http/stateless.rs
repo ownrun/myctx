@@ -9,9 +9,9 @@ use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_caller::Caller;
 use myctx_config::DbRole;
 use myctx_core::db::DbPools;
-use myctx_http::file_links::router;
 use myctx_options::pools::pool_options;
 use myctx_records::files::place::UploadPlace;
+use myctx_routes::file_links::router;
 use myctx_test_support::fixtures::{TestServer, with_fixture};
 use myctx_transfers::{FilesState, MintUploadRequest, UploadState};
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, TokenHash};
@@ -24,14 +24,17 @@ fn alice_with(env: &TestServer, scopes: EffectiveScopes) -> Caller {
     Caller::new(env.alice_id, scopes, "claude-mcp")
 }
 
-async fn replica(env: &TestServer) -> anyhow::Result<Arc<FilesState>> {
+/// Another server for the same data, and its connections to the database.
+async fn replica(env: &TestServer) -> anyhow::Result<(Arc<FilesState>, DbPools)> {
     let mut options = (**env.files.transfers.options()).clone();
     options.max_concurrent_transfers = 1;
-    Ok(Arc::new(FilesState::new(
+    let pools = DbPools::connect(&pool_options(&env.config)?).await?;
+    let state = FilesState::new(
         Arc::new(options),
-        DbPools::connect(&pool_options(&env.config)?).await?,
+        pools.clone(),
         Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?),
-    )))
+    );
+    Ok((Arc::new(state), pools))
 }
 
 #[rstest]
@@ -45,7 +48,7 @@ where
     F: AsyncFnOnce(&TestServer, &Arc<FilesState>) -> anyhow::Result<()>,
 {
     with_fixture("", Default::default(), None, async |env| {
-        let state = replica(env).await?;
+        let (state, _) = replica(env).await?;
         scenario(env, &state).await
     })
     .await
@@ -54,8 +57,8 @@ where
 #[tokio::test]
 async fn file_links_survive_replica_and_connection_failures() -> anyhow::Result<()> {
     with_server(async |env| {
-        let state = replica(env).await?;
-        Box::pin(shared_state(env, &state)).await
+        let (state, pools) = replica(env).await?;
+        Box::pin(shared_state(env, &state, &pools)).await
     })
     .await
 }
@@ -338,7 +341,11 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
 }
 
 #[expect(clippy::disallowed_methods, reason = "link cleanup runs in mcp.*")]
-async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Result<()> {
+async fn shared_state(
+    env: &TestServer,
+    peer: &Arc<FilesState>,
+    peer_pools: &DbPools,
+) -> anyhow::Result<()> {
     use myctx_test_support::fixtures::{json_str, json_uuid};
     use serde_json::json;
 
@@ -604,7 +611,7 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
         app.clone().oneshot(fetch()?).await?.status(),
         StatusCode::OK
     );
-    peer.pools.close().await;
+    peer_pools.close().await;
     assert_eq!(
         router(peer.clone(), base_url)
             .oneshot(upload()?)

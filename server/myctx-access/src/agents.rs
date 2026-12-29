@@ -2,7 +2,6 @@
 //! evaluate the same eligibility predicate used for the agent's requests.
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{
@@ -11,6 +10,8 @@ use myctx_types::{
 };
 use serde::Deserialize;
 use sqlx::types::Json;
+
+use crate::Access;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentLimits {
@@ -75,7 +76,7 @@ pub struct AgentRecordsPage {
 }
 
 pub async fn save(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     id: AgentId,
     limits: AgentLimits,
@@ -115,7 +116,7 @@ pub async fn set_access(
 }
 
 pub async fn directory(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
 ) -> Result<Vec<AgentDirectoryEntry>, ServiceError> {
     pools.with_read_tx(caller, |tx| Box::pin(all(tx))).await
@@ -147,7 +148,7 @@ pub async fn all(tx: &mut UserTx) -> Result<Vec<AgentDirectoryEntry>, ServiceErr
 
 /// The ID of the assistant that calls, and whether the person limited it to a selection.
 pub async fn calling_assistant(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
 ) -> Result<(AgentId, bool), ServiceError> {
     pools
@@ -163,7 +164,10 @@ pub async fn calling_assistant(
         .await
 }
 
-pub async fn new_agents_limited(pools: &DbPools, caller: &Caller) -> Result<bool, ServiceError> {
+pub async fn new_agents_limited(
+    Access { pools }: &Access,
+    caller: &Caller,
+) -> Result<bool, ServiceError> {
     pools
         .with_read_tx(caller, |tx| {
             Box::pin(async move {
@@ -177,7 +181,7 @@ pub async fn new_agents_limited(pools: &DbPools, caller: &Caller) -> Result<bool
 }
 
 pub async fn limit_new_agents(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     limited: bool,
 ) -> Result<(), ServiceError> {
@@ -199,7 +203,7 @@ pub async fn limit_new_agents(
 }
 
 pub async fn records(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     id: AgentId,
     page: AgentRecordsFilter,

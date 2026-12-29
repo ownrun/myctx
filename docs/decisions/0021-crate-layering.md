@@ -338,6 +338,11 @@ A small public API shows that a border is right. Everything else is private.
 transaction. Those for other services take a `UserTx`. A surface cannot create one, so it cannot
 call them.
 
+**A surface holds one value for each service**, such as `Records`, and passes it to the functions of that
+service. The connection to the database is a private field of it. Rust lets anybody call the methods of a value
+that they hold, also without a dependency on its crate, so a private field is what stops a surface. The test
+of `crates.toml` refuses a service with a public field or function that hands the connection out.
+
 ## 3. Where does it go?
 
 | Change | Crate |

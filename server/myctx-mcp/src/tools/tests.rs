@@ -21,6 +21,25 @@ use crate::schema::sharing::{
 };
 use crate::schema::uploads::{CreateUploadLinkInput, UploadFileInput};
 
+pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
+    ToolDeps {
+        options: Arc::new(test_options()),
+        access: Access::new(pools.clone()),
+        records: Records::new(pools.clone()),
+        requests: Requests::new(pools.clone()),
+        search: Search::new(Arc::default(), pools.clone()),
+        sign_ins: SignIns::new(pools.clone()),
+        connections: Connections::new(pools.clone()),
+        transfers: Arc::new(FileTransfers::new(
+            Arc::new(myctx_transfers::test_support::test_options()),
+            pools.clone(),
+            None,
+        )),
+        blobs,
+        sources: None,
+    }
+}
+
 fn test_deps() -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {
     let blob_dir = tempfile::Builder::new()
         .prefix("lc-mcp-tools-test-")
@@ -38,17 +57,7 @@ fn test_deps() -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {
     let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
         blob_dir.path().to_path_buf(),
     )?);
-    Ok((
-        ToolDeps {
-            files: Arc::new(myctx_transfers::test_support::test_options()),
-            search: Arc::default(),
-            options: Arc::new(test_options()),
-            pools,
-            blobs,
-            sources: None,
-        },
-        blob_dir,
-    ))
+    Ok((deps_with(&pools, blobs), blob_dir))
 }
 
 #[expect(clippy::disallowed_methods, reason = "a caller of the tests")]

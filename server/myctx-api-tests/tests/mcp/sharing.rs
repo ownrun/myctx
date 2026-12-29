@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use http::{Method, StatusCode};
 use myctx_caller::Caller;
-use myctx_requests::{take_assistants, take_reads};
+use myctx_requests::{Requests, take_assistants, take_reads};
 use myctx_test_support::fixtures::{TestServer, WebClient, json_arr, json_str, shown};
 use myctx_types::{AgentId, ApprovalTime, EffectiveScopes, RecordKind, RecordUuid};
 use serde_json::{Value, json};
@@ -486,13 +486,14 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
     let scopes = EffectiveScopes::console_full().with_agent(Some(agent));
     #[expect(clippy::disallowed_methods, reason = "a test")]
     let caller = Caller::new(env.alice_id, scopes, "test");
-    let unasked = take_reads(&env.pools, &caller, id).await?;
+    let requests = Requests::new(env.pools.clone());
+    let unasked = take_reads(&requests, &caller, id).await?;
     assert!(unasked.is_none(), "{unasked:?}");
     alice
         .answer_change(&ask(&call("list")).await?, true)
         .await?;
     for allowed in [true, false] {
-        let list = take_assistants(&env.pools, &caller, None, 1).await?;
+        let list = take_assistants(&requests, &caller, None, 1).await?;
         assert_eq!(list.is_some(), allowed);
     }
 

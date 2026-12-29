@@ -21,14 +21,14 @@ use crate::{
 /// File services shared by link redemption and uploads.
 #[derive(Clone)]
 pub struct FilesState {
-    pub pools: DbPools,
+    pools: DbPools,
     pub blobs: Arc<dyn BlobStore>,
     pub transfers: Arc<FileTransfers>,
 }
 
 impl FilesState {
     pub fn links(&self) -> FileLinks<'_> {
-        FileLinks::new(&self.pools, self.transfers.options())
+        self.transfers.links()
     }
 
     pub fn new(options: Arc<FileOptions>, pools: DbPools, blobs: Arc<dyn BlobStore>) -> Self {

@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::Result;
 use myctx_core::db::DbPools;
 use myctx_database_tests::isolated;
-use myctx_sources::SourceDraft;
+use myctx_sources::{Connections, SourceDraft};
 use myctx_types::UserId;
 use sqlx::PgPool;
 
@@ -18,8 +18,8 @@ async fn connect(url: &str) -> Result<DbPools> {
 async fn only_the_owner_can_consume_a_draft_once_across_replicas() -> Result<()> {
     isolated(async |db| {
         let url = db.prepare().await?;
-        let first = connect(&url).await?;
-        let second = connect(&url).await?;
+        let pools = [connect(&url).await?, connect(&url).await?];
+        let [first, second] = pools.clone().map(Connections::new);
         let owner = UserId::from_non_nil(db.create_user("alice").await?)?;
         let other = UserId::from_non_nil(db.create_user("bob").await?)?;
         let (draft, _) = SourceDraft {
@@ -43,6 +43,7 @@ async fn only_the_owner_can_consume_a_draft_once_across_replicas() -> Result<()>
             Some("Shared draft")
         );
 
+        let [first, second] = pools;
         first.close().await;
         second.close().await;
         Ok(())

@@ -6,6 +6,8 @@ use myctx_types::{AuditAction, SessionUuid, UserId};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
+use crate::SignIns;
+
 /// Always-on authentication & account lifecycle audit actions (`mcp.auth_audit_log`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -107,7 +109,7 @@ pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<
 
 /// List recent always-on `mcp.auth_audit_log` entries for a single user (newest first).
 pub async fn list_user_auth_audit_log(
-    pools: &DbPools,
+    SignIns { pools }: &SignIns,
     user_id: UserId,
     limit: i64,
 ) -> Result<Vec<AuthAuditRow>, ServiceError> {
@@ -116,7 +118,7 @@ pub async fn list_user_auth_audit_log(
 
 /// Only sign-ins, sign-outs and linked sign-ins, not what assistants asked for.
 pub async fn list_user_sign_ins(
-    pools: &DbPools,
+    SignIns { pools }: &SignIns,
     user_id: UserId,
     limit: i64,
 ) -> Result<Vec<AuthAuditRow>, ServiceError> {

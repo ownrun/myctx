@@ -1,6 +1,5 @@
 //! Share records or stop it, several at once, all or none, and find the files that somebody cannot see.
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_core::{RowEntityUuid, RowValidated, from_sqlx, to_raw_uuids};
 use myctx_types::{CircleAccess, CircleName, RecordUuid, ShareWith, UnshareWith, UserId, Username};
@@ -8,6 +7,7 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
 
+use crate::Access;
 use crate::circles::{self, AddDocumentMemberParams, LinkDocumentCircleParams};
 use crate::{MemberOrder, check_access_once, is_sensitive};
 
@@ -89,7 +89,7 @@ pub(crate) async fn files_to_share(
 /// Those that the caller can share, for a dialog. It checks the access once, because a document can have thousands of
 /// files.
 pub async fn list_files_to_share(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     document: RecordUuid,
     member: Option<&Username>,
@@ -123,7 +123,7 @@ fn in_lock_order(mut ids: Vec<RecordUuid>) -> Vec<RecordUuid> {
 
 /// Share records with one person or circle. What they have already keeps its role, and is the answer.
 pub async fn share_records(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     ids: Vec<RecordUuid>,
     with: ShareWith,
@@ -242,7 +242,7 @@ pub async fn share_new(
 
 /// Take records away from one person or circle. The answer is those that they do not have directly.
 pub async fn unshare_records(
-    pools: &DbPools,
+    Access { pools }: &Access,
     caller: &Caller,
     ids: Vec<RecordUuid>,
     with: UnshareWith,

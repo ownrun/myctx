@@ -13,7 +13,6 @@ jiff = { workspace = true }
 myctx-access = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
-myctx-core = { workspace = true }
 myctx-oauth = { workspace = true }
 myctx-records = { workspace = true }
 myctx-requests = { workspace = true }
@@ -30,6 +29,7 @@ tokio = { workspace = true, features = ["io-util", "sync"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+myctx-core = { workspace = true }
 myctx-config = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-transfers = { workspace = true, features = ["test-util"] }
