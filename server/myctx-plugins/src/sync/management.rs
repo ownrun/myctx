@@ -7,7 +7,7 @@ use myctx_types::{ExternalKey, PluginItem, PluginKind, PluginUuid, SyncMode};
 
 use super::feed::{classify_email_status, resolve_email_statuses};
 use super::item::open_item;
-use super::{EmailImportStatus, PluginSyncEngine};
+use super::{EmailImportStatus, PluginSyncEngine, items_of};
 use crate::error::service_error;
 use crate::store::{
     self, AuditEvent, PluginAuditAction, PluginAuditMeta, PluginChange, PluginOwner, PluginRecord,
@@ -25,7 +25,7 @@ pub struct TestFailure {
 }
 
 impl PluginSyncEngine {
-    fn can_sync(&self, kind: PluginKind) -> bool {
+    pub(super) fn can_sync(&self, kind: PluginKind) -> bool {
         self.system(kind)
             .is_ok_and(|system| system.finds_new().is_some())
     }
@@ -198,7 +198,7 @@ impl PluginSyncEngine {
         }
         // A paused plugin too, if the list knew the import keys.
         let plugin = self.plugin_of_item(auth, plugin_id).await?;
-        let system = self.system(plugin.kind)?;
+        let system = items_of(self.system(plugin.kind)?)?;
         let mut keys = opened
             .iter()
             .map(|(_, reference)| system.key(plugin_id, reference).map_err(service_error))

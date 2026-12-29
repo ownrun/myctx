@@ -49,7 +49,7 @@ async fn sign_in_as_owner(
     let owner: Owner = session
         .get("/api/accounts/profile", MAX_ANSWER_BYTES)
         .await?;
-    if owner.email.to_lowercase() != login.email {
+    if owner.email.to_lowercase() != login.key.email {
         return Err(Error::LoginRefused);
     }
     Ok(session)
@@ -97,7 +97,7 @@ pub async fn start(
     }
 
     let keys = run_blocking(|| Ok(NewKeyPair::generate()?)).await?;
-    let phrase = fingerprint(&login.email, &keys.public_key)?;
+    let phrase = fingerprint(&login.key.email, &keys.public_key)?;
     let access_code =
         Zeroizing::new(Alphanumeric.sample_string(&mut rand::rng(), ACCESS_CODE_LENGTH));
     let request = session
@@ -105,8 +105,8 @@ pub async fn start(
         .post("/api/auth-requests")
         .json(&Request {
             r#type: REQUEST_TYPE,
-            email: &login.email,
-            device_identifier: login.device,
+            email: &login.key.email,
+            device_identifier: login.key.device,
             public_key: BASE64.encode(&keys.public_key),
             access_code: &access_code,
         });
@@ -117,7 +117,7 @@ pub async fn start(
     Ok(Started {
         sign_in: SignIn(Saved {
             server: login.server.clone(),
-            email: login.email.clone(),
+            email: login.key.email.clone(),
             request: created.id,
             access_code: access_code.to_string(),
             private_key: keys.private_key.to_string(),
@@ -162,7 +162,7 @@ pub enum Answer {
 }
 
 /// The key of the vault, still sealed for the [`SignIn`]. There is no way to save it.
-pub struct ApprovedKey(Zeroizing<String>);
+pub struct ApprovedKey(pub(crate) Zeroizing<String>);
 
 impl SignIn {
     /// Save these bytes encrypted.
@@ -228,7 +228,7 @@ impl SignIn {
         if self.is_expired() {
             return Err(Error::Expired);
         }
-        if (&self.0.server, &self.0.email) != (&login.server, &login.email) {
+        if (&self.0.server, &self.0.email) != (&login.server, &login.key.email) {
             return Err(Error::OtherApproval);
         }
         let connection = Connection::open(&self.0.server, allowed_private_hosts).await?;

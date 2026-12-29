@@ -164,6 +164,13 @@ An assistant can do these only if the person turned on [**Use plugins**](permiss
 | Show it again | No | No | `POST /api/plugins/items/undismiss` | `manage_plugin: undismiss` |
 | Delete a plugin | Dialog | It gives a link to the page | `DELETE /api/plugins/{id}` | `orient` |
 
+An assistant sees nothing of a [password manager](permissions.md#password-managers).
+
+| Action | Console | Assistant | Server | MCP |
+| --- | --- | --- | --- | --- |
+| See when the list was read, and how many items it has | No | Never | `GET /api/plugins/{id}/passwords` | - |
+| Update the list | The person approves on their phone | Never | `POST /api/plugins/{id}/passwords/request`, `POST /api/plugins/{id}/passwords/check` | - |
+
 ### 2.7 Assistants, approvals and logs
 
 | Action | Console | Assistant | Server | MCP |

@@ -233,9 +233,8 @@ BEGIN
 
   -- The switch is only for mail and Paperless. A new kind stays closed to assistants, but not to the person.
   RESET ROLE;
-  ALTER DOMAIN context.plugin_kind DROP CONSTRAINT plugin_kind_check;
   INSERT INTO ingest.plugins(owner_user_id,name,kind,config,login)
-    VALUES (owner,'Passwords','vault','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id INTO passwords;
+    VALUES (owner,'Passwords','bitwarden','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id INTO passwords;
   INSERT INTO ingest.sync_places(plugin_id,part,place) VALUES (passwords,'all','{}');
   SET LOCAL ROLE myctx_user;
   ASSERT NOT EXISTS (SELECT FROM ingest.plugins WHERE id = passwords), 'read a new kind';

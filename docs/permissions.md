@@ -9,7 +9,7 @@ The words used here:
 - A **scope** is a permission on an assistant's token.
 - A **circle** is a group of people. A document or file lives in one **space**: a person's own space or one circle, its home circle. It can be shared with more circles.
 - A **record** is a document or a file. A **sensitive** record is one that an assistant can find, but not open without asking.
-- A **plugin** is a mailbox or Paperless server that a person connected.
+- A **plugin** is a mailbox, Paperless server or password manager that a person connected.
 
 <a name="the-whole-path"></a>
 
@@ -710,6 +710,10 @@ An import that you or an assistant start uses the caller's own scopes, levels an
 If a mail or Paperless document is saved as a sensitive record, an assistant needs an approval to read that record before it opens or imports the original. If only a file on the record is sensitive, that counts for importing the mail and for the Paperless document, but not for the text of the mail. A function finds the record. If the assistant cannot find it, the original does not exist for it either. Each approved read is logged. That works for an archived record too. Importing the original of an archived record again changes nothing, so it needs no approval. Adding replies to a conversation does not ask because of its own files, because they stay as they are. The search in a plugin still finds the original, also by a word in its text, and shows sender, subject or title, and date.
 
 **While a record is in the trash, an assistant does not see what it was imported from.** The mail or document is in no list, and to open, import or dismiss it gives the same answer as for one that never existed. One deleted mail hides its whole conversation, and a deleted file hides its Paperless document. To you the feed shows what you deleted as skipped. If you imported something again, the new record counts, unless the deleted one is sensitive. A function finds these items, because row rules hide the trash.
+
+<a name="password-managers"></a>
+
+**A password manager is only for the person, in the console.** Row rules hide the plugin, its list and the request to the phone from every assistant and from background work. The server reads the vault only after the person approved it on their phone, and each approval works once. A pause, another server, login or owner, or deleting the plugin ends an open request at once, and all but the pause remove the list too. A trigger does that. Nothing saves the five words that the person compares, or the key of the vault. The log of the plugins says when the list was read and how many items it has, but no names.
 
 The server remembers which mails, Paperless documents and files a record was imported from. Only an import of the owner of the plugin changes that, not an edit of the text or of the import key. PostgreSQL shows these rows, with the sender and date of a mail, only to who may read the text of the record. Anybody else who finds the record can ask whether a mail they name is in it. This has limits:
 

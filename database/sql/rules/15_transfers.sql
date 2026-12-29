@@ -141,6 +141,8 @@ BEGIN
         ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED);
     DELETE FROM mcp.setup_drafts WHERE digest IN (SELECT digest FROM mcp.setup_drafts
         WHERE expires_at<=statement_timestamp() ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED);
+    -- Never more than one for each plugin.
+    DELETE FROM ingest.password_sign_ins WHERE ends_at<=statement_timestamp();
     DELETE FROM mcp.link_issues WHERE ctid IN (SELECT ctid FROM mcp.link_issues
         WHERE issued_at<=statement_timestamp()-interval '1 minute' ORDER BY issued_at LIMIT 1000 FOR UPDATE SKIP LOCKED);
 END;

@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 
+use myctx_plugin_api::{PasswordItem, PasswordItemKind, PasswordList, SecretInfo};
+use serde::Deserialize;
 use serde::de::IgnoredAny;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -21,68 +22,13 @@ const MAX_ORGANIZATIONS: usize = 200;
 /// The number that Bitwarden gives an address that is a regular expression.
 const REGULAR_EXPRESSION: u8 = 4;
 
-/// The items that the account can read. They hold no secrets, but names and user names are private too. So it has no
-/// `Debug`, and belongs encrypted into a database.
-#[derive(Serialize, Deserialize)]
-pub struct ItemList {
-    pub items: Vec<Item>,
-    /// Items that are there but cannot be read, for example because they are of a new kind or encrypted in a new way.
-    pub unreadable: usize,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct Item {
-    pub id: Uuid,
-    pub kind: ItemKind,
-    pub name: String,
-    /// Only of a login. The user name in the personal details of somebody is a secret.
-    pub username: Option<String>,
-    /// Only the scheme, host and port of each address, because the rest can hold secrets.
-    pub websites: Vec<String>,
-    pub folder: Option<String>,
-    pub collections: Vec<String>,
-    /// The person wants their password to be asked for again before anybody sees a secret of this item.
-    pub reprompt: bool,
-    /// Changes with every change of the item.
-    pub revision: String,
-    /// What [`crate::reveal`] can show. Empty if the organization hides the passwords from this account.
-    pub secrets: Vec<SecretInfo>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ItemKind {
-    Login,
-    Note,
-    Card,
-    Identity,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct SecretInfo {
-    /// Such as `password`, `totp`, `notes`, `card.number`, `identity.passportNumber` or `custom.1`.
-    pub key: String,
-    /// The name that the person gave a field of their own. Two fields can have the same one.
-    pub label: Option<String>,
-}
-
-impl ItemList {
-    pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
-        serde_json::to_vec(self).map_err(|_not_json| Error::InvalidSavedData)
-    }
-
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-        serde_json::from_slice(bytes).map_err(|_may_quote_names| Error::InvalidSavedData)
-    }
-}
-
 /// Reads the list of items with an approval that was started without a target.
 pub async fn list_items(
     login: &Login,
     sign_in: SignIn,
     key: ApprovedKey,
     allowed_private_hosts: &[String],
-) -> Result<ItemList, Error> {
+) -> Result<PasswordList, Error> {
     if sign_in.target().is_some() {
         return Err(Error::OtherApproval);
     }
@@ -302,12 +248,12 @@ impl RawItem {
             .collect()
     }
 
-    fn open(&self, keys: &Keys, groups: &Groups) -> Result<Item, CryptoError> {
+    fn open(&self, keys: &Keys, groups: &Groups) -> Result<PasswordItem, CryptoError> {
         let kind = match self.kind {
-            1 => ItemKind::Login,
-            2 => ItemKind::Note,
-            3 => ItemKind::Card,
-            4 => ItemKind::Identity,
+            1 => PasswordItemKind::Login,
+            2 => PasswordItemKind::Note,
+            3 => PasswordItemKind::Card,
+            4 => PasswordItemKind::Identity,
             _ => return Err(CryptoError::UnsupportedType),
         };
         let key = keys.of_item(self)?;
@@ -328,7 +274,7 @@ impl RawItem {
             .filter(|uri| !uri.is_empty())
             .map(|uri| Ok(website(&key.open_text(uri)?)))
             .collect::<Result<Vec<_>, CryptoError>>()?;
-        Ok(Item {
+        Ok(PasswordItem {
             id: self.id,
             kind,
             // Items in the new format have no name here.
@@ -375,7 +321,7 @@ fn details<'a>(
 type Groups = HashMap<Uuid, String>;
 
 impl RawVault {
-    fn open(&self, keys: &Keys) -> ItemList {
+    fn open(&self, keys: &Keys) -> PasswordList {
         let groups = [&self.folders, &self.collections]
             .into_iter()
             .flatten()
@@ -405,7 +351,7 @@ impl RawVault {
                     .ok()
             })
             .collect();
-        ItemList {
+        PasswordList {
             unreadable: present.len() - items.len(),
             items,
         }

@@ -314,6 +314,16 @@ endpoints! {
     pub const SYNC_PLUGIN:
         Endpoint<PluginUuid, (), EmptyJson, SyncResponse> =
         Endpoint::post("/api/plugins/{id}/sync");
+    pub const GET_PASSWORD_LIST:
+        Endpoint<PluginUuid, (), NoBody, PasswordListResponse> =
+        Endpoint::get("/api/plugins/{id}/passwords");
+    /// Asks the phone of the person.
+    pub const REQUEST_PASSWORD_LIST:
+        Endpoint<PluginUuid, (), EmptyJson, PasswordRequestView> =
+        Endpoint::post("/api/plugins/{id}/passwords/request");
+    pub const CHECK_PASSWORD_REQUEST:
+        Endpoint<PluginUuid, (), EmptyJson, PasswordAnswerView> =
+        Endpoint::post("/api/plugins/{id}/passwords/check");
     /// Works only once for each draft.
     pub const TAKE_PLUGIN_DRAFT:
         Endpoint<String, (), NoBody, DraftEnvelope> =

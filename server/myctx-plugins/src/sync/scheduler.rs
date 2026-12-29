@@ -6,7 +6,7 @@ use jiff_sqlx::ToSqlx;
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
-use myctx_plugin_api::{Draft, FIND_NEW_TIMEOUT, Found};
+use myctx_plugin_api::{Draft, FIND_NEW_TIMEOUT, FindsNew, Found};
 use myctx_records::imports::{add_import, may_add_files};
 use myctx_records::quotas::UploadTarget;
 use myctx_types::{
@@ -187,7 +187,7 @@ impl PluginSyncEngine {
         Ok(outcomes)
     }
 
-    /// Sync all enabled plugins (used by `myctx sync-plugins`). Also returns how many could not be
+    /// Sync all enabled plugins that find new items (used by `myctx sync-plugins`). Also returns how many could not be
     /// loaded.
     pub async fn sync_all_enabled(
         &self,
@@ -201,7 +201,7 @@ impl PluginSyncEngine {
                 targets
                     .into_iter()
                     .filter(|t| owner_filter.is_none_or(|owner| t.owner_user_id == owner)),
-                |_, plugin| plugin.enabled,
+                |_, plugin| plugin.enabled && self.can_sync(plugin.kind),
             )
             .await?;
 
@@ -226,7 +226,9 @@ impl PluginSyncEngine {
         let plugin = get_user_plugin(&self.connections, &caller, plugin_id)
             .await
             .with_context(|| format!("failed loading plugin {plugin_id}"))?
-            .with_context(|| format!("plugin {plugin_id} is gone"))?;
+            .with_context(|| {
+                format!("plugin {plugin_id} is gone, or only the console can use it")
+            })?;
         self.sync_plugin_record(&plugin).await
     }
 
@@ -309,6 +311,13 @@ impl PluginSyncEngine {
             return Err(anyhow::anyhow!("Plugin is configured for on-demand access"));
         }
         let plugin = &current;
+        let Some(finder) = self.system(plugin.kind)?.finds_new() else {
+            return Err(anyhow::anyhow!(
+                "plugin {:?} ({}) finds nothing on its own, so it has no sync",
+                plugin.name,
+                plugin.kind.as_str()
+            ));
+        };
         let owner_user = self
             .pools
             .lookup_user_by_id(plugin.owner_user_id)
@@ -326,7 +335,7 @@ impl PluginSyncEngine {
 
         let res = match owner_user {
             Some(ref u) => {
-                self.sync_plugin_inner(&caller, plugin, &u.username, shutdown)
+                self.sync_plugin_inner(&caller, plugin, finder, &u.username, shutdown)
                     .await
             }
             None => Err(anyhow::anyhow!(
@@ -395,18 +404,10 @@ impl PluginSyncEngine {
         &self,
         caller: &Caller,
         plugin: &PluginRecord,
+        finder: &dyn FindsNew,
         owner_username: &Username,
         shutdown: Option<&watch::Receiver<bool>>,
     ) -> Result<(SyncOutcome, bool)> {
-        let system = self.system(plugin.kind)?;
-        let Some(finder) = system.finds_new() else {
-            return Err(anyhow::anyhow!(
-                "plugin {:?} ({}) operates on-demand and does not support background IMAP sync",
-                plugin.name,
-                plugin.kind.as_str()
-            ));
-        };
-
         let login = plugin.open_login(self.pools.keys())?;
         let connection = self.connection(plugin, &login);
 

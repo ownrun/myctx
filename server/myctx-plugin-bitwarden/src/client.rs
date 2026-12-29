@@ -7,8 +7,8 @@ use myctx_outbound::resolve_public_host;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder, Response};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use url::{Host, Url, form_urlencoded};
 use uuid::Uuid;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -28,50 +28,62 @@ const DEVICE_NAME: &str = "myctx";
 /// support for what the newer apps can read.
 const CLIENT_VERSION: &str = "2026.10.0";
 
-/// Where the vault is, and the personal API key of its owner. It has no `Debug`, and the secret is wiped.
+/// Where the vault is, and the personal API key of its owner.
 pub struct Login {
     pub(crate) server: String,
-    pub(crate) email: String,
-    client_id: String,
-    client_secret: Zeroizing<String>,
-    pub(crate) device: Uuid,
+    pub(crate) key: ApiKey,
 }
 
-impl Login {
-    /// `email` must come from the person: [`crate::start`] says why. `device` is a random ID that stays the same for
-    /// a connection, because the server lists each one as a device of the account.
-    pub fn new(
-        server: &str,
-        email: &str,
-        client_id: &str,
-        client_secret: Zeroizing<String>,
-        device: Uuid,
-    ) -> Result<Self, Error> {
-        let email = email.trim().to_lowercase();
-        let is_email = email.contains('@') && email.len() <= MAX_TEXT;
-        if !is_email || email.contains(|c: char| c.is_control() || c.is_whitespace()) {
+/// The personal API key of an account. It has no `Debug`, and is wiped.
+#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct ApiKey {
+    /// It must come from the person: [`crate::start`] says why.
+    pub email: String,
+    pub client_id: String,
+    pub client_secret: String,
+    /// A random ID that stays the same for a key, because the server lists each one as a device of the account.
+    #[serde(default = "Uuid::now_v7")]
+    #[zeroize(skip)]
+    pub device: Uuid,
+}
+
+impl ApiKey {
+    pub(crate) fn checked(mut self) -> Result<Self, Error> {
+        self.email = self.email.trim().to_lowercase();
+        let is_email = self.email.contains('@') && self.email.len() <= MAX_TEXT;
+        if !is_email
+            || self
+                .email
+                .contains(|c: char| c.is_control() || c.is_whitespace())
+        {
             return Err(Error::InvalidEmail);
         }
         // The key of an organization starts with "organization." and opens no vault.
-        let client_id = client_id.trim();
-        let is_personal = client_id
+        self.client_id = self.client_id.trim().to_owned();
+        let is_personal = self
+            .client_id
             .strip_prefix("user.")
             .is_some_and(|user| Uuid::parse_str(user).is_ok());
-        let client_secret = Zeroizing::new(client_secret.trim().to_owned());
-        if !is_personal || client_secret.is_empty() || client_secret.len() > MAX_TEXT {
+        let secret = Zeroizing::new(self.client_secret.trim().to_owned());
+        if !is_personal || secret.is_empty() || secret.len() > MAX_TEXT {
             return Err(Error::InvalidApiKey);
         }
+        self.client_secret.zeroize();
+        self.client_secret.push_str(&secret);
+        Ok(self)
+    }
+}
+
+impl Login {
+    pub fn new(server: &str, key: ApiKey) -> Result<Self, Error> {
         Ok(Self {
             server: normalize(server)?,
-            email,
-            client_id: client_id.to_owned(),
-            client_secret,
-            device,
+            key: key.checked()?,
         })
     }
 }
 
-fn normalize(server: &str) -> Result<String, Error> {
+pub(crate) fn normalize(server: &str) -> Result<String, Error> {
     let server = server.trim();
     let url = Url::parse(server).map_err(|_not_an_address| Error::InvalidAddress)?;
     let is_plain = matches!(url.scheme(), "http" | "https")
@@ -133,13 +145,13 @@ impl Connection {
         }
 
         // Vaultwarden also takes names with underscores, the server of Bitwarden only these.
-        let device = login.device.to_string();
+        let device = login.key.device.to_string();
         let form = form_urlencoded::Serializer::new(String::new())
             .extend_pairs([
                 ("grant_type", "client_credentials"),
                 ("scope", "api"),
-                ("client_id", login.client_id.as_str()),
-                ("client_secret", login.client_secret.as_str()),
+                ("client_id", login.key.client_id.as_str()),
+                ("client_secret", login.key.client_secret.as_str()),
                 ("deviceType", DEVICE_TYPE),
                 ("deviceIdentifier", device.as_str()),
                 ("deviceName", DEVICE_NAME),
@@ -276,8 +288,13 @@ mod tests {
     const CLIENT_ID: &str = "user.00000000-0000-4000-8000-000000000001";
 
     fn login(server: &str, email: &str, client_id: &str, secret: &str) -> Result<Login, Error> {
-        let secret = Zeroizing::new(secret.to_owned());
-        Login::new(server, email, client_id, secret, Uuid::nil())
+        let key = ApiKey {
+            email: email.to_owned(),
+            client_id: client_id.to_owned(),
+            client_secret: secret.to_owned(),
+            device: Uuid::nil(),
+        };
+        Login::new(server, key)
     }
 
     #[rstest]
@@ -286,7 +303,7 @@ mod tests {
     fn keeps_plain_addresses(#[case] server: &str, #[case] expected: &str) -> anyhow::Result<()> {
         let login = login(server, " Alice@Example.com ", CLIENT_ID, "secret")?;
         assert_eq!(
-            (login.server.as_str(), login.email.as_str()),
+            (login.server.as_str(), login.key.email.as_str()),
             (expected, "alice@example.com")
         );
         Ok(())

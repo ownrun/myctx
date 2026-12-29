@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::Result;
 use axum::routing::{get, post};
@@ -8,7 +9,11 @@ use axum::{Form, Json, Router};
 use http::{HeaderMap, StatusCode, header};
 use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use myctx_plugin_api::{PluginError, Reason};
+use myctx_plugin_api::{
+    Accounts, Answer, Approval, Connection, Login, PasswordItem, PasswordItemKind, PasswordList,
+    Passwords, Plugin, PluginError, Reason, SecretInfo, Settings, SignIn, Started, Tested, Wording,
+};
+use myctx_plugin_bitwarden::BitwardenPlugin;
 use myctx_plugin_imap::{
     FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCredentials, ImapCursor,
     ImapPluginConfig, ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapTransport,
@@ -22,18 +27,139 @@ use myctx_plugin_paperless::{
 use myctx_plugins::Plugins;
 use myctx_types::{
     BoxFuture, ImapFolder, ImapMessageFetchRef, ImapUid, ImapUidValidity, PaperlessDocId,
-    ValidationError,
+    PluginKind, ValidationError,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 /// The plugins of the server, without a network.
 pub fn mock_plugins() -> Plugins {
     Plugins::new([
         Arc::new(MailPlugin::new(Arc::new(MockImapTransport))) as _,
         Arc::new(PaperlessPlugin::new(Arc::new(MockPaperlessTransport))) as _,
+        Arc::new(MockBitwarden(BitwardenPlugin)) as _,
     ])
+}
+
+/// Bitwarden without a network. The email address of the account says what the person answers on the phone: `waiting`,
+/// `denied`, or else yes. For `slow` the answer comes only after [`SLOW`], and for `slow-list` the first list.
+struct MockBitwarden(BitwardenPlugin);
+
+/// How often somebody looked for the answer of a phone, in all tests of this program.
+pub static PHONE_POLLS: AtomicUsize = AtomicUsize::new(0);
+
+/// A slow call has begun, and it may go on.
+pub static SLOW: (Notify, Notify) = (Notify::const_new(), Notify::const_new());
+
+async fn wait_in_slow_call() {
+    SLOW.0.notify_one();
+    SLOW.1.notified().await;
+}
+
+impl Plugin for MockBitwarden {
+    fn kind(&self) -> PluginKind {
+        self.0.kind()
+    }
+
+    fn wording(&self) -> &'static Wording {
+        self.0.wording()
+    }
+
+    fn check_settings(&self, entered: Value) -> Result<Settings, PluginError> {
+        self.0.check_settings(entered)
+    }
+
+    fn read_settings(&self, saved: Value) -> Result<Settings, PluginError> {
+        self.0.read_settings(saved)
+    }
+
+    fn check_login(&self, entered: &Login) -> Result<Login, PluginError> {
+        self.0.check_login(entered)
+    }
+
+    fn test<'a>(&'a self, _: &'a Connection<'a>) -> BoxFuture<'a, Result<Tested, PluginError>> {
+        Box::pin(async { Ok(Tested::default()) })
+    }
+
+    fn explain(&self, err: &PluginError) -> &'static str {
+        self.0.explain(err)
+    }
+
+    fn accounts(&self) -> Option<&dyn Accounts> {
+        self.0.accounts()
+    }
+
+    fn passwords(&self) -> Option<&dyn Passwords> {
+        Some(self)
+    }
+}
+
+impl Passwords for MockBitwarden {
+    fn start<'a>(&'a self, _: &'a Connection<'a>) -> BoxFuture<'a, Result<Started, PluginError>> {
+        Box::pin(async {
+            Ok(Started {
+                sign_in: SignIn::from_bytes(b"KEY-FOR-THE-ANSWER".to_vec().into()),
+                words: "alpha-bravo-charlie-delta-echo".to_owned(),
+                ends_at: jiff::Timestamp::now() + jiff::SignedDuration::from_mins(15),
+            })
+        })
+    }
+
+    fn poll<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        sign_in: &'a SignIn,
+    ) -> BoxFuture<'a, Result<Answer, PluginError>> {
+        Box::pin(async move {
+            PHONE_POLLS.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(sign_in.as_bytes(), b"KEY-FOR-THE-ANSWER");
+            let account = self.0.name(connection.login)?;
+            if account == "slow@example.com" {
+                wait_in_slow_call().await;
+            }
+            Ok(match account.as_str() {
+                "waiting@example.com" => Answer::Waiting,
+                "denied@example.com" => Answer::Denied,
+                _ => Answer::Approved(Approval::new("KEY-OF-THE-VAULT".to_owned().into())),
+            })
+        })
+    }
+
+    fn list<'a>(
+        &'a self,
+        connection: &'a Connection<'a>,
+        _: SignIn,
+        approval: Approval,
+    ) -> BoxFuture<'a, Result<PasswordList, PluginError>> {
+        Box::pin(async move {
+            static FIRST_LIST: AtomicBool = AtomicBool::new(true);
+            if self.0.name(connection.login)? == "slow-list@example.com"
+                && FIRST_LIST.swap(false, Ordering::Relaxed)
+            {
+                wait_in_slow_call().await;
+            }
+            assert_eq!(approval.into_key().as_str(), "KEY-OF-THE-VAULT");
+            Ok(PasswordList {
+                items: vec![PasswordItem {
+                    id: uuid::Uuid::from_u128(1),
+                    kind: PasswordItemKind::Login,
+                    name: "Example shop".to_owned(),
+                    username: Some("alice@example.com".to_owned()),
+                    websites: vec!["https://shop.example.com".to_owned()],
+                    folder: None,
+                    collections: Vec::new(),
+                    reprompt: false,
+                    revision: "1".to_owned(),
+                    secrets: vec![SecretInfo {
+                        key: "password".to_owned(),
+                        label: None,
+                    }],
+                }],
+                unreadable: 2,
+            })
+        })
+    }
 }
 
 // Minimal valid 1x1 PNG bytes for `file_as: image` of `get_record`.

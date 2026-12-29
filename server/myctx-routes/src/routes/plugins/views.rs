@@ -94,6 +94,11 @@ pub fn preview_view(row: PreviewOutcome) -> Result<ItemPreviewView, ServiceError
     Ok(match row.kind {
         PluginKind::Imap => ItemPreviewView::Imap(email_view(row)),
         PluginKind::Paperless => ItemPreviewView::Paperless(paperless_view(row)?),
+        PluginKind::Bitwarden => {
+            return Err(ServiceError::Internal(anyhow::anyhow!(
+                "a password manager has no mails or documents"
+            )));
+        }
     })
 }
 

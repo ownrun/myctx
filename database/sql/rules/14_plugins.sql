@@ -138,10 +138,10 @@ GRANT EXECUTE ON FUNCTION mcp.take_setup_draft(bytea, uuid) TO myctx_mcp;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.plugins TO myctx_user;
 -- An assistant only reads them. The person adds, changes and deletes them in the console.
 -- "Use plugins" is only about these kinds. Another one, such as a password manager, needs a permission of its own.
--- So an assistant cannot use it before somebody decides about it. The other tables follow this one, or have only
--- these keys.
+-- So neither an assistant nor background work can use it before somebody decides about it. The other tables follow this
+-- one, or have only these keys.
 CREATE POLICY covered_kinds ON ingest.plugins AS RESTRICTIVE
-USING (kind IN ('imap', 'paperless') OR NOT context.is_assistant());
+USING (kind IN ('imap', 'paperless') OR context.is_console());
 CREATE POLICY own_read ON ingest.plugins FOR SELECT
 USING (owner_user_id = context.acting_user_id() AND (SELECT context.may_use_plugins()));
 CREATE POLICY own_insert ON ingest.plugins FOR INSERT
@@ -163,6 +163,26 @@ USING (
   AND EXISTS (
     SELECT FROM ingest.plugins s
     WHERE s.id = sync_places.plugin_id
+  )
+);
+
+-- ingest.password_lists
+GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.password_lists TO myctx_user;
+CREATE POLICY own_plugin ON ingest.password_lists
+USING (
+  context.is_console() AND EXISTS (
+    SELECT FROM ingest.plugins s
+    WHERE s.id = password_lists.plugin_id
+  )
+);
+
+-- ingest.password_sign_ins
+GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.password_sign_ins TO myctx_user;
+CREATE POLICY own_plugin ON ingest.password_sign_ins
+USING (
+  context.is_console() AND EXISTS (
+    SELECT FROM ingest.plugins s
+    WHERE s.id = password_sign_ins.plugin_id
   )
 );
 
@@ -203,3 +223,24 @@ END;
 $$;
 CREATE TRIGGER bump_plugin_revision BEFORE UPDATE ON ingest.plugins
 FOR EACH ROW EXECUTE FUNCTION ingest.bump_plugin_revision();
+
+-- A paused plugin opens no vault, also if the person approves afterwards. Another server, login or owner makes the
+-- list worthless too.
+CREATE FUNCTION ingest.end_password_sign_in() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    -- An UPDATE names these columns also when only the name of the plugin changes.
+    other_vault boolean := (NEW.config, NEW.login, NEW.owner_user_id)
+        IS DISTINCT FROM (OLD.config, OLD.login, OLD.owner_user_id);
+BEGIN
+    IF other_vault OR NEW.enabled IS DISTINCT FROM OLD.enabled THEN
+        DELETE FROM ingest.password_sign_ins WHERE plugin_id = NEW.id;
+    END IF;
+    IF other_vault THEN
+        DELETE FROM ingest.password_lists WHERE plugin_id = NEW.id;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER end_password_sign_in AFTER UPDATE OF enabled, config, login, owner_user_id ON ingest.plugins
+FOR EACH ROW EXECUTE FUNCTION ingest.end_password_sign_in();

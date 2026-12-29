@@ -75,3 +75,19 @@ fn a_login_opens_only_for_its_plugin_owner_and_server() -> anyhow::Result<()> {
     assert!(binding.open(&Keys::default(), &login).is_err());
     Ok(())
 }
+
+#[test]
+fn a_part_of_a_plugin_opens_only_as_itself() -> anyhow::Result<()> {
+    let keys = Keys::from(DatabaseKey::new(&[7; 32])?);
+    let (plugin, owner) = (PluginUuid::now_v7(), UserId::from_non_nil(Uuid::now_v7())?);
+    let binding = LoginBinding::new(plugin, owner, "bitwarden:https://vault.example.com");
+    let list = binding.seal_part(&keys, "list", b"{}")?;
+    assert_eq!(binding.open_part(&keys, "list", &list)?.as_slice(), b"{}");
+    assert!(binding.open_part(&keys, "other", &list).is_err());
+    assert!(binding.open(&keys, &list).is_err());
+    let login = binding.seal(&keys, &Login::of(&serde_json::json!({}))?)?;
+    assert!(binding.open_part(&keys, "list", &login).is_err());
+    let moved = LoginBinding::new(plugin, owner, "bitwarden:https://evil.example.com");
+    assert!(moved.open_part(&keys, "list", &list).is_err());
+    Ok(())
+}

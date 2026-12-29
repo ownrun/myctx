@@ -3301,6 +3301,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.24",
+ "uuid",
  "zeroize",
 ]
 
@@ -3317,6 +3318,8 @@ dependencies = [
  "hmac",
  "jiff",
  "myctx-outbound",
+ "myctx-plugin-api",
+ "myctx-types",
  "rand 0.10.5",
  "reqwest",
  "rsa",
@@ -3404,6 +3407,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -3608,6 +3612,7 @@ dependencies = [
  "myctx-keyfiles",
  "myctx-mcp",
  "myctx-options",
+ "myctx-plugin-bitwarden",
  "myctx-plugin-imap",
  "myctx-plugin-paperless",
  "myctx-plugins",
@@ -3654,6 +3659,7 @@ dependencies = [
  "myctx-mcp",
  "myctx-options",
  "myctx-plugin-api",
+ "myctx-plugin-bitwarden",
  "myctx-plugin-imap",
  "myctx-plugin-paperless",
  "myctx-plugins",

@@ -1,4 +1,4 @@
--- Mailboxes and Paperless servers that people connected.
+-- Mailboxes, Paperless servers and password managers that people connected.
 
 -- The server works on plugins as the person who owns them. Its own login has no direct access.
 CREATE TABLE ingest.plugins (
@@ -23,7 +23,7 @@ CREATE INDEX idx_ingest_plugins_due ON ingest.plugins (next_sync_at NULLS FIRST)
 CREATE UNIQUE INDEX uq_ingest_plugins_owner_name ON ingest.plugins (owner_user_id, lower(name));
 ALTER TABLE ingest.plugins ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE ingest.plugins IS
-'Mailboxes and Paperless servers of a person. Row rules limit access to the owner.';
+'Mailboxes, Paperless servers and password managers of a person. Row rules limit access to the owner.';
 
 CREATE TABLE ingest.sync_places (
   plugin_id uuid NOT NULL REFERENCES ingest.plugins (id) ON DELETE CASCADE,
@@ -35,6 +35,28 @@ CREATE TABLE ingest.sync_places (
 ALTER TABLE ingest.sync_places ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE ingest.sync_places IS
 'How far the sync came in each part of a plugin, such as a folder. Only the crate of its system reads the place.';
+
+CREATE TABLE ingest.password_lists (
+  plugin_id uuid PRIMARY KEY REFERENCES ingest.plugins (id) ON DELETE CASCADE,
+  -- Encrypted for this plugin, its owner and its server, like the login.
+  list context.sealed_value NOT NULL,
+  read_at timestamptz DEFAULT now() NOT NULL
+);
+ALTER TABLE ingest.password_lists ENABLE ROW LEVEL SECURITY;
+COMMENT ON TABLE ingest.password_lists IS
+'What the items of a password manager are called, encrypted. It holds no secrets of the items.';
+
+-- It can open the vault together with the answer of the phone, so it must not get into the write-ahead log and its
+-- backups. After a crash the table is empty, and the person is asked again.
+CREATE UNLOGGED TABLE ingest.password_sign_ins (
+  plugin_id uuid PRIMARY KEY REFERENCES ingest.plugins (id) ON DELETE CASCADE,
+  sign_in context.sealed_value NOT NULL,
+  ends_at timestamptz NOT NULL,
+  polled_at timestamptz
+);
+ALTER TABLE ingest.password_sign_ins ENABLE ROW LEVEL SECURITY;
+COMMENT ON TABLE ingest.password_sign_ins IS
+'A password manager that waits until the person approves on their phone. It stays out of the write-ahead log.';
 
 CREATE TABLE ingest.email_triage (
   plugin_id uuid NOT NULL REFERENCES ingest.plugins (id) ON DELETE CASCADE,

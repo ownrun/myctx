@@ -35,6 +35,11 @@ pub struct PaperlessSettings {
     pub sync_mode: SyncMode,
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BitwardenSettings {
+    pub base_url: String,
+}
+
 #[derive(Serialize)]
 pub struct MailLogin<'a> {
     pub username: &'a str,
@@ -44,6 +49,13 @@ pub struct MailLogin<'a> {
 #[derive(Serialize)]
 pub struct PaperlessLogin<'a> {
     pub api_token: &'a str,
+}
+
+#[derive(Serialize)]
+pub struct BitwardenLogin<'a> {
+    pub email: &'a str,
+    pub client_id: &'a str,
+    pub client_secret: &'a str,
 }
 
 /// Rules as lines that a person can edit (`from_contains[|subject_contains]=tag1,tag2`).

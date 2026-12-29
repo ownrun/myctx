@@ -5,6 +5,7 @@ use myctx_db::Keys;
 use myctx_plugin_api::Login;
 use myctx_sealing::LoginPlace;
 use myctx_types::{PluginUuid, SealedValue, UserId};
+use zeroize::Zeroizing;
 
 /// Whose login it is and where it is sent. A login opens only for the same plugin, owner and server, so a changed row
 /// cannot send a password elsewhere.
@@ -39,5 +40,31 @@ impl LoginBinding {
 
     pub fn open(&self, keys: &Keys, sealed: &SealedValue) -> Result<Login, ServiceError> {
         keys.open_login(&self.place(), sealed).map(Login::from_json)
+    }
+    /// Something else that belongs to the plugin. It never opens as the login or as a part with another name, because
+    /// no address starts with a space.
+    fn part(&self, name: &str) -> Self {
+        Self {
+            endpoint: format!(" {name} {}", self.endpoint),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn seal_part(
+        &self,
+        keys: &Keys,
+        name: &str,
+        data: &[u8],
+    ) -> Result<SealedValue, ServiceError> {
+        keys.seal_login(&self.part(name).place(), data)
+    }
+
+    pub(crate) fn open_part(
+        &self,
+        keys: &Keys,
+        name: &str,
+        sealed: &SealedValue,
+    ) -> Result<Zeroizing<Vec<u8>>, ServiceError> {
+        keys.open_login(&self.part(name).place(), sealed)
     }
 }

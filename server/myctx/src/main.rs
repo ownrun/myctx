@@ -304,7 +304,7 @@ async fn cmd_sync_plugins(args: SyncPluginsArgs) -> Result<()> {
                 "[FAIL] {not_loaded} plugin(s) could not be loaded, see the log"
             )?;
         } else if results.is_empty() {
-            println!("No enabled plugins found.");
+            println!("No enabled plugins to sync.");
         }
         results.into_iter().try_for_each(|(src, res)| match res {
             Ok(outcome) => writeln!(

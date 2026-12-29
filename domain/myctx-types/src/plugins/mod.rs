@@ -16,7 +16,8 @@ pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
 // Plugin & Sync Enums
 // ============================================================================
 
-// Kind of a plugin (`imap` or `paperless`).
+// Kind of a plugin (`imap`, `paperless` or `bitwarden`).
+// Assistants cannot use a password manager yet, so the schemas of their tools do not name it.
 // Kept as a non-doc comment so `schemars` does not repeat descriptions in MCP tool schemas.
 #[derive(
     Debug,
@@ -34,13 +35,18 @@ pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
     EnumString,
     VariantArray,
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema), schemars(inline))]
+#[cfg_attr(
+    feature = "schemars",
+    derive(schemars::JsonSchema),
+    schemars(inline, extend("enum" = ["imap", "paperless"]))
+)]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase", ascii_case_insensitive)]
 pub enum PluginKind {
     #[default]
     Imap,
     Paperless,
+    Bitwarden,
 }
 
 impl PluginKind {

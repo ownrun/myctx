@@ -7,6 +7,7 @@ mod core_flows;
 mod email_and_archive;
 mod file_text;
 mod imports;
+mod passwords;
 mod plugin_costs;
 mod plugins_and_preview;
 mod protocol;
@@ -90,6 +91,11 @@ async fn earlier_versions_come_back() -> Result<()> {
 #[tokio::test]
 async fn notebooks_are_a_plugin_too() -> Result<()> {
     with_server(async |env| another_system::notebooks(env).await).await
+}
+
+#[tokio::test]
+async fn the_list_of_a_password_manager() -> Result<()> {
+    with_server(async |env| passwords::the_list_of_a_password_manager(env).await).await
 }
 
 #[tokio::test]

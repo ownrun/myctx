@@ -96,10 +96,11 @@ fn parse_items(items: Vec<String>) -> Result<Vec<PluginItem>, ServiceError> {
 fn map_feed_hit(h: EmailFeedHit) -> PluginSearchHit {
     let date = h.date;
     match h.kind {
-        PluginKind::Imap => PluginSearchHit {
+        // Nothing is found in a password manager.
+        PluginKind::Imap | PluginKind::Bitwarden => PluginSearchHit {
             plugin_id: h.plugin_id,
             plugin_name: h.plugin_name,
-            kind: PluginKind::Imap,
+            kind: h.kind,
             item: h.item,
             import_status: h.import_status,
             existing_document_id: h.existing_document_id,
@@ -262,7 +263,8 @@ pub async fn get_plugin_item(
         default_save_files: None,
     };
     json_success(&match outcome.kind {
-        PluginKind::Imap => GetPluginItemOutput {
+        // Nothing opens in a password manager.
+        PluginKind::Imap | PluginKind::Bitwarden => GetPluginItemOutput {
             from: Some(preview.from),
             subject: Some(preview.title),
             date: preview.date,
@@ -427,6 +429,10 @@ async fn manage_plugin_setup_link(
     };
 
     let explicit_kind = input.kind;
+    reject_if(
+        explicit_kind == Some(PluginKind::Bitwarden),
+        "The person connects a password manager on the page `plugins` of `orient.console_pages`.",
+    )?;
     let raw_host_or_url = input
         .host_or_url
         .as_deref()

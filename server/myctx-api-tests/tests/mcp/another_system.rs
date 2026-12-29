@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use myctx_caller::{AuthUser, Caller};
 use myctx_plugin_api::{
-    Asked, Connection, Content, Draft, DraftFile, DraftMessage, FindsNew, Found, ItemRef,
+    Asked, Connection, Content, Draft, DraftFile, DraftMessage, FindsNew, Found, ItemRef, Items,
     ListedItem, Login, NewItem, News, Page, Plugin, PluginError, Preview, Query, Settings, Tested,
     Wish, Wording,
 };
@@ -135,13 +135,8 @@ impl Plugin for Notebooks {
             login_locked: "The PIN does not open.",
             login_lost: "Enter the PIN again.",
             login_for_other_server: "Enter the PIN for the new address.",
-            imported_twice: "This note was just imported.",
             login_changed_field: "pin_changed",
         }
-    }
-
-    fn key_prefixes(&self) -> &'static [&'static str] {
-        &["email"]
     }
 
     fn check_settings(&self, entered: Value) -> Result<Settings, PluginError> {
@@ -168,6 +163,28 @@ impl Plugin for Notebooks {
                 ..Tested::default()
             })
         })
+    }
+
+    fn explain(&self, _err: &PluginError) -> &'static str {
+        "The notebooks do not open."
+    }
+
+    fn items(&self) -> Option<&dyn Items> {
+        Some(self)
+    }
+
+    fn finds_new(&self) -> Option<&dyn FindsNew> {
+        Some(self)
+    }
+}
+
+impl Items for Notebooks {
+    fn key_prefixes(&self) -> &'static [&'static str] {
+        &["email"]
+    }
+
+    fn imported_twice(&self) -> &'static str {
+        "This note was just imported."
     }
 
     fn list<'a>(
@@ -261,14 +278,6 @@ impl Plugin for Notebooks {
 
     fn key(&self, plugin: PluginUuid, item: &ItemRef) -> Result<Option<ExternalKey>, PluginError> {
         note_key(plugin, item.read::<Note>()?.number).map(Some)
-    }
-
-    fn explain(&self, _err: &PluginError) -> &'static str {
-        "The notebooks do not open."
-    }
-
-    fn finds_new(&self) -> Option<&dyn FindsNew> {
-        Some(self)
     }
 }
 

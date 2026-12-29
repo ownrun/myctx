@@ -18,6 +18,7 @@ myctx-db = { workspace = true }
 myctx-keyfiles = { workspace = true }
 myctx-mcp = { workspace = true }
 myctx-options = { workspace = true }
+myctx-plugin-bitwarden = { workspace = true }
 myctx-plugin-imap = { workspace = true }
 myctx-plugin-paperless = { workspace = true }
 myctx-plugins = { workspace = true }

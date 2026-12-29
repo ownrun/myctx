@@ -6,7 +6,7 @@ use myctx_email::{
     parse_rfc5322_with_selection, parse_rfc5322_with_summary,
 };
 use myctx_plugin_api::{
-    Accounts, Asked, Connection, Draft, Failure, FileInfo, FindsNew, Found, ItemRef, Login,
+    Accounts, Asked, Connection, Draft, Failure, FileInfo, FindsNew, Found, ItemRef, Items, Login,
     NewItem, News, Page, Plugin, PluginError, Preview, Query, Reason, Settings, Tested, Wish,
     Wording,
 };
@@ -33,7 +33,6 @@ static WORDING: Wording = Wording {
     login_locked: "Unable to unlock saved mailbox credentials.",
     login_lost: "Unable to decrypt existing credentials; please enter a new password.",
     login_for_other_server: "Password must be re-entered when changing IMAP host, port, or TLS mode.",
-    imported_twice: "Email was concurrently imported in this space; retry to inspect the existing document.",
     login_changed_field: "password_rotated",
 };
 
@@ -74,10 +73,6 @@ impl Plugin for MailPlugin {
 
     fn wording(&self) -> &'static Wording {
         &WORDING
-    }
-
-    fn key_prefixes(&self) -> &'static [&'static str] {
-        &["email", "thread"]
     }
 
     fn check_settings(&self, entered: Value) -> Result<Settings, PluginError> {
@@ -129,6 +124,32 @@ impl Plugin for MailPlugin {
                 ..Tested::default()
             })
         })
+    }
+
+    fn explain(&self, err: &PluginError) -> &'static str {
+        crate::explain::explain(err)
+    }
+
+    fn items(&self) -> Option<&dyn Items> {
+        Some(self)
+    }
+
+    fn accounts(&self) -> Option<&dyn Accounts> {
+        Some(self)
+    }
+
+    fn finds_new(&self) -> Option<&dyn FindsNew> {
+        Some(self)
+    }
+}
+
+impl Items for MailPlugin {
+    fn key_prefixes(&self) -> &'static [&'static str] {
+        &["email", "thread"]
+    }
+
+    fn imported_twice(&self) -> &'static str {
+        "Email was concurrently imported in this space; retry to inspect the existing document."
     }
 
     fn list<'a>(
@@ -353,18 +374,6 @@ impl Plugin for MailPlugin {
         Ok(Some(
             ExternalKey::try_new(key).context("the import key of a mail is wrong")?,
         ))
-    }
-
-    fn explain(&self, err: &PluginError) -> &'static str {
-        crate::explain::explain(err)
-    }
-
-    fn accounts(&self) -> Option<&dyn Accounts> {
-        Some(self)
-    }
-
-    fn finds_new(&self) -> Option<&dyn FindsNew> {
-        Some(self)
     }
 }
 
