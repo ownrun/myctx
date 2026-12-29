@@ -10,12 +10,12 @@
 pub mod auth;
 pub mod blobs;
 pub mod database;
-pub mod database_key;
+mod database_key;
 pub mod embedding_models;
 pub mod embeddings;
 pub mod gc;
 mod owner;
-pub mod provision;
+mod provision;
 mod secret_fields;
 mod trash;
 pub mod users;

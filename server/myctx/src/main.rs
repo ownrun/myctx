@@ -12,14 +12,9 @@ use myctx_admin::blobs::{
     S3QualifyArgs, VerifyBlobsArgs, cmd_backup_manifest, cmd_keys, cmd_local_qualify,
     cmd_migrate_blobs, cmd_recover_blob, cmd_s3_qualify, cmd_verify_blobs,
 };
-use myctx_admin::database::{
-    self, DatabaseUrlArg, MigrateArgs, RevertArgs, SearchLanguagesArgs, connect,
-    resolve_owner_database_url,
-};
-use myctx_admin::database_key::{KeyArgs, cmd_key};
-use myctx_admin::embeddings::{EmbeddingsArgs, cmd_embeddings};
+use myctx_admin::database::{DbCommand, SearchLanguagesArgs, run_search_languages_cmd};
+use myctx_admin::embeddings::{EmbeddingsArgs, run_embeddings_cmd};
 use myctx_admin::gc::{GcArgs, GcBlobsArgs, cmd_gc, cmd_gc_blobs};
-use myctx_admin::provision::{BootstrapArgs, cmd_bootstrap};
 use myctx_admin::users::{OwnershipArgs, UsersArgs, run_ownership_cmd, run_users_cmd};
 use myctx_server::{ImapSource, UpsertedSource, run_doctor};
 use tracing_subscriber::EnvFilter;
@@ -107,80 +102,6 @@ fn hide_legacy_db_command(command: clap::Command) -> clap::Command {
     }
 }
 
-#[derive(Subcommand)]
-enum DbCommand {
-    /// Prepare a dedicated PostgreSQL database, migrate it and verify it, then exit.
-    ///
-    /// Run as a one-shot job on a dedicated PostgreSQL 18 cluster with an existing
-    /// context database. If the login as its owner context works, only migrate
-    /// and check. If it is refused, first set up the database as postgres. That
-    /// needs an empty database owned by postgres.
-    ///
-    /// Supply CONTEXT_OWNER_PASSWORD, MYCTX_MCP_PASSWORD and, for the first
-    /// setup, POSTGRES_PASSWORD through the environment or matching _FILE variables.
-    /// Use distinct random URL-safe values (at least 24 characters each).
-    /// Never give the server the administrator or owner credentials.
-    Bootstrap(BootstrapArgs),
-    /// Apply all pending sqlx migrations (must run as DB owner `context`)
-    ///
-    /// Take a backup first. The upgrade from a version with secret fields adds them to the text of
-    /// their documents, makes these sensitive and needs the key. Without it, nothing changes.
-    Migrate(MigrateArgs),
-    /// Revert applied sqlx migrations (must run as DB owner `context`; requires --yes)
-    Revert(RevertArgs),
-    /// Print the SQL that an administrator runs to prepare an empty database
-    #[command(alias = "roles-sql")]
-    SetupSql,
-    /// Show applied and pending sqlx migrations
-    Status(DatabaseUrlArg),
-    /// Make, show, test or reseal the key for sensitive records and logins
-    Key(KeyArgs),
-    /// Check database setup and exit nonzero on missing roles, missing users table or identity issues
-    Check(DatabaseUrlArg),
-}
-
-impl DbCommand {
-    async fn run(self) -> Result<()> {
-        match self {
-            Self::Bootstrap(args) => cmd_bootstrap(args).await,
-            Self::SetupSql => {
-                print!("{}", myctx_schema::SETUP_SQL);
-                Ok(())
-            }
-            Self::Migrate(args) => {
-                with_owner_pool(args.database.database_url.as_deref(), async |pool| {
-                    database::cmd_migrate(pool, &args.keys).await
-                })
-                .await
-            }
-            Self::Key(args) => cmd_key(args).await,
-            Self::Status(arg) => {
-                with_owner_pool(arg.database_url.as_deref(), database::cmd_status).await
-            }
-            Self::Check(arg) => {
-                with_owner_pool(arg.database_url.as_deref(), database::cmd_check).await
-            }
-            Self::Revert(args) => {
-                with_owner_pool(args.database_url.as_deref(), async |pool| {
-                    database::cmd_revert(pool, &args).await
-                })
-                .await
-            }
-        }
-    }
-}
-
-async fn with_owner_pool(
-    database_url: Option<&str>,
-    run: impl AsyncFnOnce(&sqlx::PgPool) -> Result<()>,
-) -> Result<()> {
-    let url = resolve_owner_database_url(database_url)?;
-    let pool = connect(&url).await?;
-    let result = run(&pool).await;
-    pool.close().await;
-    result
-}
-
 #[derive(Args)]
 struct UpsertSourceArgs {
     /// Username owning this source (must be enabled in `context.users`)
@@ -253,20 +174,8 @@ async fn main() -> Result<()> {
             myctx_server::worker(startup.wait_for_db(), shutdown_signal()).await
         }
         Command::Db(command) | Command::LegacyDb(command) => command.run().await,
-        Command::Embeddings(args) => {
-            with_owner_pool(args.database.database_url.as_deref(), async |pool| {
-                myctx_schema::check_version(pool).await?;
-                cmd_embeddings(pool, &args).await
-            })
-            .await
-        }
-        Command::SearchLanguages(args) => {
-            with_owner_pool(args.database_url.as_deref(), async |pool| {
-                myctx_schema::check_version(pool).await?;
-                database::cmd_search_languages(pool, &args).await
-            })
-            .await
-        }
+        Command::Embeddings(args) => run_embeddings_cmd(args).await,
+        Command::SearchLanguages(args) => run_search_languages_cmd(args).await,
         Command::Users(args) => run_users_cmd(args).await,
         Command::Ownership(args) => run_ownership_cmd(args).await,
         Command::Gc(args) => cmd_gc(&args, shutdown_signal()).await,
