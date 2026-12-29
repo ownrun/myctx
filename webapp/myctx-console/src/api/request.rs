@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use myctx_console_api::QueryValues;
-use myctx_console_api::content::UploadedFileView;
 use myctx_console_api::endpoint::{Address, Endpoint, Method, NoBody, PathValues, RawBytes};
+use myctx_console_api::transfers::UploadedFileView;
 use myctx_types::RecordUuid;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -286,7 +286,7 @@ impl<T> ApiRequest<T> {
 
 #[cfg(test)]
 mod tests {
-    use myctx_console_api::circles::{CirclesListQuery, UpdateCircleRequest};
+    use myctx_console_api::access::{CirclesListQuery, UpdateCircleRequest};
     use myctx_console_api::endpoint::EmptyJson;
     use myctx_console_api::endpoints;
     use myctx_types::{CircleName, ShortDescription, UploadUuid};

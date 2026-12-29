@@ -1,5 +1,5 @@
 use myctx_console_api::Timestamp;
-use myctx_console_api::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
+use myctx_console_api::records::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 use myctx_types::{AuditReason, DocumentBody, RecordPrefix, RecordTitle, Tag, ValidationError};
 use serde::{Deserialize, Serialize};
 
@@ -716,7 +716,7 @@ mod tests {
             updated_at: Timestamp::UNIX_EPOCH,
             archived_at: None,
             sensitive: false,
-            my_access: myctx_console_api::content::AclRole::Owner,
+            my_access: myctx_console_api::access::AclRole::Owner,
             members: Vec::new(),
             circles: Vec::new(),
             files: Vec::new(),

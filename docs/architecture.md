@@ -175,7 +175,7 @@ documents and files as results of their own. An assistant finds each record by t
 prefix and tags, and by its text only if it may read it. [Decision 0006](decisions/0006-search-execution.md)
 explains [what can match](decisions/0006-search-execution.md#21-what-can-match)
 and [whose permissions apply](decisions/0006-search-execution.md#22-who-can-search-each-source).
-The [MCP handler](../server/myctx-mcp/src/tools/records.rs) applies
+The [MCP handler](../server/myctx-mcp/src/tools/search.rs) applies
 `expiring_within_days` as a document filter.
 
 <a name="semantic-search"></a>

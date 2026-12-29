@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use myctx_console_api::Timestamp;
-use myctx_console_api::content::ContentDocumentSummary;
+use myctx_console_api::search::ContentDocumentSummary;
 use myctx_types::{DocumentSortOrder, RecordKind, RecordUuid, Tag};
 
 pub(super) const INLINE_DEBOUNCE: Duration = Duration::from_millis(180);

@@ -4,7 +4,7 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::content::{
+use myctx_console_api::records::{
     ContentDocumentDetailResponse, DocumentDetailQuery, UpdateContentDocumentRequest,
 };
 use myctx_types::{RecordTitle, RecordUuid, Tag, UserId};
@@ -15,7 +15,7 @@ use super::model::{
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{KnownPrefixes, PrefixField};
 use crate::editor::{EditorState, LocalDraftBackup, PlaceAndDates, SaveBanner};
-use crate::pages::documents::history::HistoryMode;
+use crate::pages::records::history::HistoryMode;
 use crate::routes::FlashMessage;
 use crate::ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, FlashError, GenCounter, Icon, IconName, IconSize,

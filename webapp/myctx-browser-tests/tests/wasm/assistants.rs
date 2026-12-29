@@ -7,12 +7,13 @@ use myctx_browser_tests::fixtures::{
     empty_overview, open_question, question_view, signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_console_api::agents::{
+use myctx_console_api::OkResponse;
+use myctx_console_api::access::{
     AgentApprovalsResponse, AgentLimitsRequest, AgentRecordsView, AgentView, AllowedRecord,
     AnswerQuestionRequest, AnswerQuestionResponse, ChangeView, ChangedRecordView,
-    EndedApprovalsResponse, InactiveAgentView, NewAgentDefaults, OpenQuestionView, QuestionView,
+    DocumentMemberView, EndedApprovalsResponse, InactiveAgentView, NewAgentDefaults,
+    OpenQuestionView, QuestionView,
 };
-use myctx_console_api::{DocumentMemberView, OkResponse};
 use myctx_types::{
     AclRole, ApprovalTime, QuestionUuid, RecordKind, RecordLevel, RecordUuid, Sha256Hex, Username,
 };

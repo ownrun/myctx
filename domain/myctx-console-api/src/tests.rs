@@ -8,21 +8,17 @@ use myctx_types::{
 };
 use uuid::Uuid;
 
-use crate::agents::{
-    AgentLimitsRequest, AgentRecordsQuery, AgentView, AnswerQuestionRequest, ApprovalTime,
-    QuestionView, RecordLevel,
-};
-use crate::auth::{ConsoleFlashError, LinkIdentityPayload, MeResponse, UploadCapabilitiesView};
-use crate::circles::{
-    AclRole, CircleAccess, CreateCircleRequest, InviteCircleMemberRequest, MoveRecordsRequest,
+use crate::access::{
+    AclRole, AgentLimitsRequest, AgentNameRequest, AgentRecordsQuery, AgentView,
+    AnswerQuestionRequest, ApprovalTime, CircleAccess, CreateCircleRequest,
+    InviteCircleMemberRequest, MoveRecordsRequest, QuestionView, RecordLevel, RecordReadView,
     SetCircleAccessRequest,
 };
-use crate::content::{
-    AgentNameRequest, CreateDocumentLinkRequest, DocumentsQuery, FileStorageKind,
-    MultipartInitRequest, RecordReadView, UpdateContentDocumentRequest, UploadFileQuery,
-    UploadedFileView,
-};
+use crate::auth::{ConsoleFlashError, LinkIdentityPayload, MeResponse, UploadCapabilitiesView};
+use crate::records::{CreateDocumentLinkRequest, UpdateContentDocumentRequest};
+use crate::search::DocumentsQuery;
 use crate::sources::{EmailImportStatusWire, ImapTlsModeWire, SourcePayload, SyncModeWire};
+use crate::transfers::{FileStorageKind, MultipartInitRequest, UploadFileQuery, UploadedFileView};
 use crate::{ApiErrorBody, ApiErrorEnvelope, DeletedResponse, OkResponse, endpoints};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -159,7 +155,7 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
     }))?;
     assert_eq!(moved.space, SpaceName::try_new("family")?);
 
-    let del_link: crate::content::DeleteDocumentLinkRequest =
+    let del_link: crate::records::DeleteDocumentLinkRequest =
         serde_json::from_value(serde_json::json!({
             "to_id": Uuid::now_v7(),
             "relation": "  Related_To ",
@@ -167,10 +163,10 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
         }))?;
     assert_eq!(
         del_link.direction,
-        Some(crate::content::DocumentLinkDirection::Incoming)
+        Some(crate::records::DocumentLinkDirection::Incoming)
     );
     assert!(
-        serde_json::from_value::<crate::content::DeleteDocumentLinkRequest>(serde_json::json!({
+        serde_json::from_value::<crate::records::DeleteDocumentLinkRequest>(serde_json::json!({
             "to_id": Uuid::now_v7(),
             "relation": "related_to",
             "direction": "sideways"
@@ -501,7 +497,7 @@ fn enum_string_and_serde_representations_stay_in_lockstep() -> Result<(), Box<dy
     use serde::Serialize;
     use serde::de::DeserializeOwned;
 
-    use crate::content::ListingMode;
+    use crate::search::ListingMode;
     use crate::sources::{ImportEmailStatusWire, SourceKindWire};
 
     fn assert_lockstep_variants<T>(variants: &[T]) -> Result<(), Box<dyn std::error::Error>>
@@ -562,7 +558,7 @@ fn enum_string_and_serde_representations_stay_in_lockstep() -> Result<(), Box<dy
 
 #[test]
 fn an_import_key_marks_an_email() -> TestResult {
-    use crate::content::ContentDocumentSummary;
+    use crate::search::ContentDocumentSummary;
 
     let doc: ContentDocumentSummary = serde_json::from_value(serde_json::json!({
         "id": RecordUuid::now_v7(),
@@ -593,10 +589,10 @@ fn an_import_key_marks_an_email() -> TestResult {
 
 #[test]
 fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResult {
+    use crate::access::{DocumentCircleView, DocumentMemberView};
     use crate::auth::{AuthProviderView, ProviderRegistrationMode};
-    use crate::content::{MultipartStatusResponse, MultipartUploadStatus};
     use crate::sources::{SourceKindWire, SourceView};
-    use crate::{DocumentCircleView, DocumentMemberView};
+    use crate::transfers::{MultipartStatusResponse, MultipartUploadStatus};
 
     let member: DocumentMemberView = serde_json::from_value(serde_json::json!({
         "member": "alice",
@@ -735,7 +731,7 @@ fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResul
 
 #[test]
 fn multipart_responses_validate_store_name_and_computed_sha256() -> TestResult {
-    use crate::content::{MultipartInitResponse, MultipartStatusResponse};
+    use crate::transfers::{MultipartInitResponse, MultipartStatusResponse};
 
     let id = Uuid::now_v7();
     let digest = "a".repeat(64);
@@ -1000,8 +996,9 @@ fn auth_wire_views_validate_typed_oidc_and_display_fields() -> TestResult {
 #[test]
 fn entity_uuid_wire_fields_reject_nil_and_invalid_uuids() -> TestResult {
     use crate::auth::WebSessionView;
-    use crate::content::{ChangeRecordsRequest, MultipartInitResponse};
+    use crate::records::ChangeRecordsRequest;
     use crate::sources::PaperlessTriageResponse;
+    use crate::transfers::MultipartInitResponse;
 
     let nil = Uuid::nil();
     let valid = Uuid::now_v7();
@@ -1078,16 +1075,15 @@ fn entity_uuid_wire_fields_reject_nil_and_invalid_uuids() -> TestResult {
 
 #[test]
 fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
-    use crate::circles::{CircleView, CirclesListResponse};
-    use crate::content::{
-        CircleSummary, ContentDocumentLinkMutationResponse, ContentDocumentLinkView, SpaceSummary,
-    };
+    use crate::access::{CircleView, CirclesListResponse};
+    use crate::access::{DocumentCircleView, DocumentMemberView};
+    use crate::records::ContentDocumentLinkMutationResponse;
+    use crate::search::{CircleSummary, ContentDocumentLinkView, SpaceSummary};
     use crate::sources::{
         EmailFeedHitView, EmailImportPayload, EmailPreviewPayload, EmailThreadImportPayload,
         PaperlessImportPayload, PaperlessPreviewPayload, SourceDefaultsView, SourceDraftView,
         SourceView, SyncOutcomeView,
     };
-    use crate::{DocumentCircleView, DocumentMemberView};
 
     // Identity handles on circle and ACL views.
     let member: DocumentMemberView = serde_json::from_value(serde_json::json!({
@@ -1413,17 +1409,16 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
         OriginFilter, SourceName, SourcePrefix, Tag,
     };
 
-    use crate::agents::AgentTokenView;
+    use crate::access::AgentTokenView;
+    use crate::access::{CirclesListQuery, OptionalReasonRequest};
     use crate::auth::{LoginQuery, WebSessionView};
-    use crate::circles::{CirclesListQuery, OptionalReasonRequest};
-    use crate::content::{
-        DocumentDetailQuery, DocumentsQuery, FileDownloadQuery, FilesQuery, OverviewQuery,
-        VersionDetailQuery,
-    };
+    use crate::records::{DocumentDetailQuery, VersionDetailQuery};
+    use crate::search::{DocumentsQuery, FilesQuery, OverviewQuery};
     use crate::sources::{
         EmailFeedPayload, EmailFeedSourceStatusView, EmailImportPayload, EmailPreviewPayload,
         EmailSearchPayload, EmailThreadImportPayload, PaperlessImportPayload,
     };
+    use crate::transfers::FileDownloadQuery;
 
     // EmailFeedSourceStatusView.uidvalidity treats 0 and null/omitted as None.
     let src_id = Uuid::now_v7();

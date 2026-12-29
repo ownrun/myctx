@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::content::{
+use myctx_console_api::search::{
     ContentDocumentSummary, SharedRecordsQuery, SharedRecordsResponse,
 };
 use myctx_types::{RecordKind, SpaceName};

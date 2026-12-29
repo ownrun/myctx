@@ -9,7 +9,7 @@ use myctx_oauth::{ConsoleSessionError, WebSessionUser};
 
 use crate::ConsoleState;
 use crate::cookies::AuthCookie;
-use crate::files::headers::verify_same_origin;
+use crate::headers::verify_same_origin;
 use crate::http::{ConsoleRouter, api_error, api_reauth_error};
 
 pub fn protected(routes: ConsoleRouter, state: &Arc<ConsoleState>) -> ConsoleRouter {

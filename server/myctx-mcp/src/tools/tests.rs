@@ -10,16 +10,18 @@ use uuid::Uuid;
 
 use super::*;
 use crate::options::test_options;
-use crate::schema::approvals::CreateApprovalLinkInput;
-use crate::schema::files::{GetFileInput, SearchFilesInput};
-use crate::schema::manage::{ManageRecordAction, ManageRecordInput};
-use crate::schema::records::{GetRecordInput, OrientInput, SearchRecordsInput};
-use crate::schema::save::SaveRecordInput;
-use crate::schema::sharing::{
+use crate::schema::access::approvals::CreateApprovalLinkInput;
+use crate::schema::access::sharing::{
     AclRole, ManageCircleAction, ManageCircleInput, ManageRecordAccessAction,
-    ManageRecordAccessInput, ManageRecordLinksAction, ManageRecordLinksInput,
+    ManageRecordAccessInput,
 };
-use crate::schema::uploads::{CreateUploadLinkInput, UploadFileInput};
+use crate::schema::records::files::GetFileInput;
+use crate::schema::records::links::{ManageRecordLinksAction, ManageRecordLinksInput};
+use crate::schema::records::manage::{ManageRecordAction, ManageRecordInput};
+use crate::schema::records::read::GetRecordInput;
+use crate::schema::records::save::SaveRecordInput;
+use crate::schema::search::{OrientInput, SearchFilesInput, SearchRecordsInput};
+use crate::schema::transfers::{CreateUploadLinkInput, UploadFileInput};
 
 pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
     ToolDeps {

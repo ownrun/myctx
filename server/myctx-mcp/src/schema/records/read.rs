@@ -1,0 +1,152 @@
+use jiff::Timestamp;
+use myctx_access::{DocumentCircleRow, DocumentMemberRow};
+use myctx_caller::{ErrorCode, ServiceError};
+use myctx_records::documents::RecordChange;
+use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordUuid};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::files::{FileContentsInfo, FileLinkInfo};
+
+pub const DEFAULT_GET_BODY_CHARS: u32 = 12_000;
+
+pub const MIN_GET_BODY_CHARS: u32 = 200;
+
+pub const MAX_GET_BODY_CHARS: u32 = 40_000;
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetRecordInput {
+    /// Pass `id`, or `space` + `external_key`.
+    pub id: Option<String>,
+    pub space: Option<String>,
+    pub external_key: Option<String>,
+    pub body_offset: Option<u32>,
+    /// 200..=40000 (default 12000).
+    pub max_body_chars: Option<u32>,
+    pub version: Option<i32>,
+    pub include_versions: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecordLinkEntry {
+    pub id: RecordUuid,
+    pub kind: RecordKind,
+    pub title: String,
+    pub space: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_key: Option<String>,
+    pub archived: bool,
+    pub relation: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecordLinks {
+    pub outgoing: Vec<RecordLinkEntry>,
+    pub incoming: Vec<RecordLinkEntry>,
+}
+
+/// The text of a document. Withheld from an assistant that must ask first.
+#[derive(Debug, Serialize)]
+pub struct DocumentText {
+    pub body: String,
+    pub body_offset: u32,
+    pub body_total_chars: i32,
+    pub body_truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_body_offset: Option<u32>,
+    pub version: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_version: Option<i32>,
+    pub is_historical: bool,
+    /// Only for the current version, and not after an approval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_aliases: Option<Vec<String>>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub change: Option<RecordChange>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VersionEntry {
+    pub version: i32,
+    pub title: String,
+    pub changed_at: Timestamp,
+    pub changed_by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor_app: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change_reason: Option<String>,
+    pub changed_fields: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Versions {
+    pub versions: Vec<VersionEntry>,
+    pub versions_has_more: bool,
+    /// There are versions from before the person got access.
+    pub hidden_earlier_versions: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GetRecordOutput {
+    pub id: RecordUuid,
+    /// The page for the person.
+    pub console_url: String,
+    pub kind: RecordKind,
+    pub space: String,
+    pub prefix: RecordPrefix,
+    pub my_access: AclRole,
+    pub title: String,
+    pub sensitive: bool,
+    /// True without `body` and the rest of the text.
+    pub needs_approval: bool,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub text: Option<DocumentText>,
+    /// What a file holds. Its `body` is the description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contents: Option<FileContentsInfo>,
+    pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starts_on: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends_on: Option<Timestamp>,
+    pub revision: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<Timestamp>,
+    pub created_by: String,
+    pub updated_by: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub files: Vec<FileLinkInfo>,
+    /// Get all with `search_files` and `document_id`.
+    pub files_has_more: bool,
+    /// Newest first. Missing if the assistant may not read the record without an approval.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub versions: Option<Versions>,
+    pub members: Vec<DocumentMemberRow>,
+    pub circles: Vec<DocumentCircleRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub links: Option<RecordLinks>,
+}
+
+/// Convert `get_record.body_offset` to a PostgreSQL `INTEGER`. One less than the largest leaves room for the
+/// first character, which PostgreSQL counts as 1.
+pub fn validate_body_offset(body_offset: u32) -> Result<i32, ServiceError> {
+    i32::try_from(body_offset)
+        .ok()
+        .filter(|offset| *offset < i32::MAX)
+        .ok_or_else(|| {
+            ServiceError::tool(
+                ErrorCode::InvalidInput,
+                format!("`body_offset` must be between 0 and {}.", i32::MAX - 1),
+            )
+        })
+}

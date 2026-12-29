@@ -1,7 +1,7 @@
 use std::fmt;
 
 use myctx_console_api::ApiErrorEnvelope;
-use myctx_console_api::content::UploadedFileView;
+use myctx_console_api::transfers::UploadedFileView;
 use myctx_types::RecordUuid;
 
 /// Whether an HTTP endpoint is a pure read or can mutate server state.

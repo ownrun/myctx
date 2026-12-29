@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::content::{
+use myctx_console_api::search::{
     ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, TagSummary,
 };
 use myctx_types::{

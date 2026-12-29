@@ -1,4 +1,4 @@
-use myctx_console_api::content::FilesQuery;
+use myctx_console_api::search::FilesQuery;
 use myctx_types::{RecordPrefix, SpaceName};
 
 use crate::routes::{ConsoleRoute, FileKindFilter, FileShow};

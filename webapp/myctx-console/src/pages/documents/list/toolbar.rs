@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use leptos::prelude::*;
-use myctx_console_api::content::{ContentOverviewResponse, TagSummary};
+use myctx_console_api::search::{ContentOverviewResponse, TagSummary};
 use myctx_types::{DocumentSortOrder, OriginFilter, RecordPrefix, SourcePrefix, SpaceName, Tag};
 
 use super::bulk::BulkSelectState;

@@ -1,0 +1,223 @@
+use jiff::Timestamp;
+use myctx_types::{
+    AclRole, AgentId, AgentName, CircleName, QuestionUuid, RecordPrefix, RecordUuid, Sha256Hex,
+    SpaceName, StoredOidcIssuer,
+};
+pub use myctx_types::{ApprovalTime, AuthScope, RecordKind, RecordLevel};
+use serde::{Deserialize, Serialize};
+
+use super::DocumentAccessSummary;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTokenView {
+    pub until: Timestamp,
+    pub scopes: Vec<AuthScope>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentView {
+    pub id: AgentId,
+    pub name: String,
+    pub client: String,
+    pub issuer: StoredOidcIssuer,
+    pub seen: Timestamp,
+    pub revision: i64,
+    pub selected: bool,
+    /// What it may do with ordinary documents and files without asking.
+    pub documents: RecordLevel,
+    pub files: RecordLevel,
+    #[serde(default)]
+    pub records: Vec<RecordUuid>,
+    #[serde(default)]
+    pub circles: Vec<CircleName>,
+    #[serde(default)]
+    pub tokens: Vec<AgentTokenView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRecordView {
+    pub id: RecordUuid,
+    pub kind: RecordKind,
+    pub title: String,
+    pub space: SpaceName,
+    pub prefix: RecordPrefix,
+    pub role: AclRole,
+    pub archived: bool,
+    pub sensitive: bool,
+    #[serde(default)]
+    pub circles: Vec<CircleName>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRecordsView {
+    pub revision: i64,
+    #[serde(default)]
+    pub circles: Vec<CircleName>,
+    #[serde(default)]
+    pub records: Vec<AgentRecordView>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentRecordsQuery {
+    pub q: String,
+    pub offset: u32,
+    pub edit: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentNameRequest {
+    pub name: AgentName,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentLimitsRequest {
+    pub revision: i64,
+    pub selected: bool,
+    pub documents: RecordLevel,
+    pub files: RecordLevel,
+    pub records: Vec<RecordUuid>,
+    pub circles: Vec<CircleName>,
+}
+
+/// Whether agents that connect for the first time start without access to any record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewAgentDefaults {
+    pub limited: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InactiveAgentView {
+    pub agent_id: AgentId,
+    pub name: String,
+}
+
+/// A question that waits for the person, for lists and the badge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenQuestionView {
+    pub id: QuestionUuid,
+    pub agent_id: AgentId,
+    pub agent_name: String,
+    /// How many records it is still about. Missing if it asks for a change that the person allows only once.
+    pub records: Option<i64>,
+    pub asked_at: Timestamp,
+    pub answer_until: Timestamp,
+}
+
+/// A record in a question, for the person who decides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionRecordView {
+    pub id: RecordUuid,
+    pub kind: RecordKind,
+    pub title: String,
+    pub space: SpaceName,
+    pub prefix: RecordPrefix,
+    pub sensitive: bool,
+    pub asked: RecordLevel,
+    /// Read if nothing more would have an effect, because the person or the sign-in may not change it.
+    pub most: RecordLevel,
+    /// Who else can see it.
+    pub access: DocumentAccessSummary,
+}
+
+/// What an assistant asked for, at `/a/{id}`. Without open records, somebody answered it or its time is over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionView {
+    pub id: QuestionUuid,
+    pub agent_id: AgentId,
+    pub agent_name: String,
+    /// The name that the app gave itself. Only a hint.
+    pub reported_name: Option<String>,
+    pub client: String,
+    pub issuer: StoredOidcIssuer,
+    /// Nobody can tell this app apart from others, so it gets no more than ten minutes.
+    pub unidentified: bool,
+    /// The words of the assistant.
+    pub why: Option<String>,
+    pub asked_at: Timestamp,
+    pub answer_until: Timestamp,
+    pub records: Vec<QuestionRecordView>,
+    /// Then it does not ask to read or edit, and `records` is empty.
+    pub change: Option<ChangeView>,
+}
+
+/// A change that the server makes once if the person allows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeView {
+    pub title: String,
+    pub records: Vec<ChangedRecordView>,
+    /// Who can do more or less afterwards, as sentences.
+    pub effects: Vec<String>,
+    /// Stands for all of this in the answer. Missing if it cannot be done any more, so it can only be denied.
+    pub seen: Option<Sha256Hex>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedRecordView {
+    pub id: RecordUuid,
+    pub kind: RecordKind,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowedRecord {
+    pub id: RecordUuid,
+    pub level: RecordLevel,
+    pub time: ApprovalTime,
+}
+
+/// Every record of the question that is not listed is denied for a day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerQuestionRequest {
+    #[serde(default)]
+    pub allow: Vec<AllowedRecord>,
+    /// Allows a change, if it still is what the person saw.
+    #[serde(default)]
+    pub seen: Option<Sha256Hex>,
+}
+
+/// The records that were allowed. One that the person or the assistant lost in the meantime is missing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerQuestionResponse {
+    pub allowed: Vec<RecordUuid>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentApprovalsQuery {
+    pub limit: Option<u32>,
+}
+
+/// What a person allowed or denied an assistant for one record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentApprovalView {
+    pub record_id: RecordUuid,
+    pub kind: RecordKind,
+    pub title: String,
+    pub space: SpaceName,
+    pub sensitive: bool,
+    /// What it asked for if this is a denial.
+    pub level: RecordLevel,
+    /// Missing if the approval lasts until the person ends it. After a denial, the assistant can ask again then.
+    pub ends_at: Option<Timestamp>,
+    pub decided_at: Timestamp,
+    pub last_read_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentApprovalsResponse {
+    pub approvals: Vec<AgentApprovalView>,
+    pub total: i64,
+    pub denied: Vec<AgentApprovalView>,
+}
+
+/// How many approvals ended, or denials if the assistant may ask again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndedApprovalsResponse {
+    pub ended: i64,
+}

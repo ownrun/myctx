@@ -10,9 +10,10 @@ use myctx_browser_tests::fixtures::{
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_console_api::OkResponse;
+use myctx_console_api::access::CannotSee;
 use myctx_console_api::auth::UploadCapabilitiesView;
-use myctx_console_api::content::{
-    CannotSee, ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
+use myctx_console_api::records::{
+    ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionSummary,
     DeleteDocumentLinkResponse, DeleteRecordResponse, PreviewKind, VersionContentsView,
 };

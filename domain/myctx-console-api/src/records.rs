@@ -1,0 +1,343 @@
+use std::collections::BTreeMap;
+
+use jiff::Timestamp;
+use myctx_types::{
+    AclRole, AuditReason, DocumentBody, LinkRelation, RecordPrefix, RecordTitle, RecordUuid,
+    ShortDescription, SpaceName, VersionUuid,
+};
+pub use myctx_types::{DocumentLinkDirection, PreviewKind, RecordKind};
+use serde::{Deserialize, Serialize};
+
+use crate::access::{CannotSee, DocumentCircleView, DocumentMemberView, RecordRef};
+use crate::{
+    deserialize_opt_blank_as_none, deserialize_opt_query_bool, deserialize_opt_query_i64,
+    deserialize_present,
+};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentDetailQuery {
+    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
+    pub body_offset: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
+    pub max_body_chars: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_query_bool")]
+    pub include_archived: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionDetailQuery {
+    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
+    pub body_offset: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
+    pub max_body_chars: Option<i64>,
+}
+
+/// One document or file. For a file, the title is its name and the body its description.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentDocumentDetailResponse {
+    pub id: RecordUuid,
+    pub kind: RecordKind,
+    pub space: SpaceName,
+    pub prefix: RecordPrefix,
+    pub title: String,
+    pub body: String,
+    pub body_total_chars: i64,
+    pub body_offset: i64,
+    pub body_truncated: bool,
+    pub next_body_offset: Option<i64>,
+    pub tags: Vec<String>,
+    pub external_key: Option<String>,
+    pub starts_on: Option<Timestamp>,
+    pub ends_on: Option<Timestamp>,
+    pub days_left: Option<i32>,
+    /// Counts the saved texts or contents, for people.
+    pub version: i32,
+    /// Counts every change. A save names the revision that it is based on.
+    pub revision: i32,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
+    pub sensitive: bool,
+    pub my_access: AclRole,
+    pub members: Vec<DocumentMemberView>,
+    pub circles: Vec<DocumentCircleView>,
+    /// The attached files of a document that the person can see.
+    pub files: Vec<ContentFileView>,
+    /// The contents of a file.
+    pub contents: Option<ContentFileView>,
+    /// The documents that a file is attached to and that the person can see.
+    pub attached_to: Vec<RecordRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateContentDocumentRequest {
+    pub expected_revision: i32,
+    #[serde(default)]
+    pub title: Option<RecordTitle>,
+    #[serde(default)]
+    pub body: Option<DocumentBody>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    /// An empty one removes it.
+    #[serde(default)]
+    pub prefix: Option<RecordPrefix>,
+    /// `null` removes a date. Without the key it stays.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present"
+    )]
+    pub starts_on: Option<Option<Timestamp>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present"
+    )]
+    pub ends_on: Option<Option<Timestamp>>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
+}
+
+/// Archive, restore or delete records, all or none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeRecordsRequest {
+    pub ids: Vec<RecordUuid>,
+    /// The revisions that the page showed. If a record has another one now, nothing changes. Deleting needs all of them.
+    #[serde(default)]
+    pub expected_revisions: BTreeMap<RecordUuid, i32>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
+}
+
+/// The records of one call that archived, restored, moved or marked them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedRecordsResponse {
+    pub records: Vec<RecordChangeView>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordChangeView {
+    pub id: RecordUuid,
+    pub revision: i32,
+    /// False if it was like this already.
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentDocumentMutationResponse {
+    pub id: RecordUuid,
+    pub revision: i32,
+    pub archived_at: Option<Timestamp>,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateDocumentLinkRequest {
+    pub to_id: RecordUuid,
+    pub relation: LinkRelation,
+    #[serde(default)]
+    pub note: Option<ShortDescription>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentDocumentLinkMutationResponse {
+    pub from_id: RecordUuid,
+    pub to_id: RecordUuid,
+    pub relation: LinkRelation,
+    pub note: String,
+    pub created_by: String,
+    pub created_at: Timestamp,
+    /// After attaching a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cannot_see: Option<CannotSee>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteDocumentLinkRequest {
+    pub to_id: RecordUuid,
+    pub relation: LinkRelation,
+    #[serde(default)]
+    pub direction: Option<DocumentLinkDirection>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteDocumentLinkResponse {
+    pub deleted: bool,
+}
+
+/// One version of a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentFileView {
+    pub id: RecordUuid,
+    pub version_id: VersionUuid,
+    pub version: i32,
+    pub revision: i32,
+    pub sensitive: bool,
+    /// Of the person for the file, which can differ from the document that it is on.
+    pub my_access: AclRole,
+    pub filename: String,
+    pub description: String,
+    pub mime_type: String,
+    pub external_uri: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub downloadable: bool,
+    pub preview_kind: Option<PreviewKind>,
+    pub created_at: Timestamp,
+}
+
+/// A change of one version: restore it as a new one, or move it to the trash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VersionMutationRequest {
+    pub expected_revision: i32,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetSensitiveRequest {
+    pub ids: Vec<RecordUuid>,
+    /// As in [`ChangeRecordsRequest`]. Making records ordinary needs all of them.
+    #[serde(default)]
+    pub expected_revisions: BTreeMap<RecordUuid, i32>,
+    pub sensitive: bool,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
+}
+
+/// A file on a document that the person owns, so the console offers to change it too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachedRecordView {
+    #[serde(flatten)]
+    pub record: RecordRef,
+    pub revision: i32,
+    pub archived: bool,
+    /// The titles of the other documents that it is on and that the person can see.
+    pub also_on: Vec<String>,
+    /// The other people and the circles that it is shared with.
+    pub shared_with: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteRecordResponse {
+    /// Until then, an owner can restore what was deleted.
+    pub purge_at: Timestamp,
+}
+
+/// A record in the trash, or one earlier version of a record that is not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrashEntryView {
+    pub id: RecordUuid,
+    pub version_id: Option<VersionUuid>,
+    pub version: Option<i32>,
+    pub kind: RecordKind,
+    pub title: String,
+    pub space: SpaceName,
+    pub prefix: RecordPrefix,
+    pub deleted_at: Option<Timestamp>,
+    pub deleted_by: String,
+    pub purge_at: Timestamp,
+    /// Somebody else owns it too, so it cannot be deleted for good before that.
+    pub other_owners: bool,
+}
+
+/// What should be gone already, because the clean-up did not run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverdueTrashView {
+    pub records: i64,
+    pub versions: i64,
+    pub since: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrashResponse {
+    pub entries: Vec<TrashEntryView>,
+    pub overdue: OverdueTrashView,
+}
+
+/// Without a version, the whole record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RestoreFromTrashRequest {
+    pub version_id: Option<VersionUuid>,
+}
+
+/// Delete for good what the person saw in the trash. Without a version, the whole record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteNowRequest {
+    #[serde(default)]
+    pub version_id: Option<VersionUuid>,
+    /// As in the list. It differs if somebody restored it and deleted it again in the meantime.
+    pub purge_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentDocumentVersionsResponse {
+    pub record_id: RecordUuid,
+    pub current_version: i32,
+    /// For the next change of the record.
+    pub revision: i32,
+    pub hidden_earlier_versions: bool,
+    pub versions: Vec<ContentVersionSummary>,
+}
+
+/// The contents of one version of a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionContentsView {
+    pub mime_type: String,
+    pub size_bytes: Option<u64>,
+    pub external_uri: Option<String>,
+    pub downloadable: bool,
+    pub preview_kind: Option<PreviewKind>,
+}
+
+/// A version keeps its title and text, or name, description and contents. A document also keeps tags and dates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentVersionSummary {
+    pub version_id: VersionUuid,
+    pub version: i32,
+    pub changed_at: Timestamp,
+    pub changed_by: String,
+    pub actor_app: Option<String>,
+    pub change_reason: Option<String>,
+    pub changed_fields: Vec<String>,
+    pub title: String,
+    pub tags: Vec<String>,
+    pub starts_on: Option<Timestamp>,
+    pub ends_on: Option<Timestamp>,
+    /// Zero for a sensitive text, because PostgreSQL cannot count its characters.
+    pub body_chars: i32,
+    pub contents: Option<VersionContentsView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentVersionDetailResponse {
+    pub record_id: RecordUuid,
+    pub version_id: VersionUuid,
+    pub version: i32,
+    pub changed_at: Timestamp,
+    pub changed_by: String,
+    pub actor_app: Option<String>,
+    pub change_reason: Option<String>,
+    pub changed_fields: Vec<String>,
+    pub title: String,
+    pub body: String,
+    pub body_total_chars: i64,
+    pub body_offset: i64,
+    pub body_truncated: bool,
+    pub next_body_offset: Option<i64>,
+    pub tags: Vec<String>,
+    pub starts_on: Option<Timestamp>,
+    pub ends_on: Option<Timestamp>,
+    pub contents: Option<VersionContentsView>,
+}
