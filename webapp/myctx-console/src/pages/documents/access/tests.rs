@@ -1,8 +1,8 @@
+use myctx_console_api::Timestamp;
+use myctx_console_api::circles::{AclRole, CircleAccess, CircleMemberView, CircleView};
+use myctx_console_api::content::ContentDocumentDetailResponse;
+use myctx_console_api::{DocumentCircleView, DocumentMemberView};
 use myctx_types::{CircleName, RecordKind, RecordPrefix, RecordUuid, SpaceName, Username};
-use myctx_wire::Timestamp;
-use myctx_wire::circles::{AclRole, CircleAccess, CircleMemberView, CircleView};
-use myctx_wire::content::ContentDocumentDetailResponse;
-use myctx_wire::{DocumentCircleView, DocumentMemberView};
 use uuid::Uuid;
 
 use super::model::merge_effective_people;

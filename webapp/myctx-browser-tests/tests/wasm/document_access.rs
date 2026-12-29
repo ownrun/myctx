@@ -7,13 +7,13 @@ use myctx_browser_tests::fixtures::{
     record_ref, shared_household_doc, signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_types::{AclRole, AgentId, AgentName, RecordLevel, RecordPrefix, RecordUuid, Username};
-use myctx_wire::circles::{CirclesListResponse, DocumentAclMutationResponse};
-use myctx_wire::content::{
+use myctx_console_api::circles::{CirclesListResponse, DocumentAclMutationResponse};
+use myctx_console_api::content::{
     AttachedRecordView, ContentDocumentDetailResponse, RecordAgentView, RecordReadView,
     RecordReader, RecordRef, UnsharedFileView, UnsharedFilesResponse,
 };
-use myctx_wire::{DocumentMemberView, OkResponse};
+use myctx_console_api::{DocumentMemberView, OkResponse};
+use myctx_types::{AclRole, AgentId, AgentName, RecordLevel, RecordPrefix, RecordUuid, Username};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 

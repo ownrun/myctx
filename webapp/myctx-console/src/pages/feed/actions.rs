@@ -3,14 +3,14 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{
-    AuditReason, ImapFolder, MAX_THREAD_IMPORT_MESSAGES, RecordUuid, SourceUuid, SpaceName,
-};
-use myctx_wire::sources::{
+use myctx_console_api::sources::{
     EmailFeedHitView, EmailFeedPayload, EmailImportPayload, EmailImportStatusWire,
     EmailPreviewPayload, EmailThreadImportPayload, EmailThreadMemberView, EmailTriagePayload,
     ImportEmailOutcomeView, ImportEmailStatusWire, PaperlessImportPayload, PaperlessPreviewPayload,
     PaperlessTriagePayload, SourceKindWire, ThreadMessageInput,
+};
+use myctx_types::{
+    AuditReason, ImapFolder, MAX_THREAD_IMPORT_MESSAGES, RecordUuid, SourceUuid, SpaceName,
 };
 
 use super::model::{

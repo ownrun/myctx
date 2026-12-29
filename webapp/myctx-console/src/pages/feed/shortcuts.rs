@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_wire::sources::{EmailImportStatusWire, SourceKindWire};
+use myctx_console_api::sources::{EmailImportStatusWire, SourceKindWire};
 
 use super::model::{email_preview_key, hit_key, paperless_preview_key};
 use super::state::{FeedState, check_wide_split};

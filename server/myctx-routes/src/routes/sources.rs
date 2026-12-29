@@ -12,6 +12,14 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::post;
 use myctx_caller::AuthUser;
+use myctx_console_api::DeletedResponse;
+use myctx_console_api::endpoints;
+use myctx_console_api::sources::{
+    DraftEnvelope, EmailTriageResponse, ImapTestResponse, PaperlessTestResponse,
+    PaperlessTriageResponse, SourceDraftView, SourceEnvelope, SourceToggleResponse,
+    SourcesListEnvelope, SyncOutcomeView, SyncResponse,
+};
+pub use myctx_console_api::sources::{SourceDefaultsView, SourceView};
 use myctx_oauth::WebSessionUser;
 use myctx_sources::draft::SourceDraft;
 use myctx_sources::store::{
@@ -21,14 +29,6 @@ use myctx_sources::store::{
 };
 use myctx_sources::sync::{ConnectionTest, SourceSyncEngine, SyncAuditContext, SyncOutcome};
 use myctx_types::UserId;
-use myctx_wire::DeletedResponse;
-use myctx_wire::endpoints;
-use myctx_wire::sources::{
-    DraftEnvelope, EmailTriageResponse, ImapTestResponse, PaperlessTestResponse,
-    PaperlessTriageResponse, SourceDraftView, SourceEnvelope, SourceToggleResponse,
-    SourcesListEnvelope, SyncOutcomeView, SyncResponse,
-};
-pub use myctx_wire::sources::{SourceDefaultsView, SourceView};
 
 use self::input::{
     EmailFeedPayload, EmailImportPayload, EmailPreviewPayload, EmailSearchPayload,

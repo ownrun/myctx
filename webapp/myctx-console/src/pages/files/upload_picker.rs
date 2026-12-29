@@ -4,8 +4,8 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::content::{ContentDocumentSummary, DocumentsQuery};
 use myctx_types::{RecordUuid, SpaceName, UploadFilename};
-use myctx_wire::content::{ContentDocumentSummary, DocumentsQuery};
 use wasm_bindgen::JsCast;
 
 use super::model::{UploadTargetMode, validate_staged_file_size};
@@ -164,7 +164,7 @@ impl UploadPickerState {
                     .documents(&DocumentsQuery {
                         q: (!trimmed.is_empty()).then_some(trimmed),
                         limit: Some(8),
-                        sort: Some(myctx_wire::content::DocumentSortOrder::Updated),
+                        sort: Some(myctx_console_api::content::DocumentSortOrder::Updated),
                         ..DocumentsQuery::default()
                     })
                     .await;

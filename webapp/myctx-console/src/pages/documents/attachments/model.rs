@@ -1,5 +1,5 @@
+use myctx_console_api::content::{ContentFileView, PreviewKind};
 use myctx_types::{RecordUuid, UserId};
-use myctx_wire::content::{ContentFileView, PreviewKind};
 
 use crate::api::upload::{
     PendingInitAction, SessionIdentity, StoredMultipartSession, UploadPhase, UploadTarget,

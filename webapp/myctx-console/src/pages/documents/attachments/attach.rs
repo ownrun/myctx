@@ -2,10 +2,10 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{LinkRelation, RecordKind, RecordUuid};
-use myctx_wire::content::{
+use myctx_console_api::content::{
     ContentFileView, CreateDocumentLinkRequest, DeleteDocumentLinkRequest, RecordRef,
 };
+use myctx_types::{LinkRelation, RecordKind, RecordUuid};
 
 use super::super::access::SharingOffer;
 use crate::api::{ApiClientError, ConsoleApi};

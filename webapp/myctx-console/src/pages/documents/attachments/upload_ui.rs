@@ -1,7 +1,7 @@
 use leptos::ev;
 use leptos::prelude::*;
+use myctx_console_api::content::ContentFileView;
 use myctx_types::SpaceName;
-use myctx_wire::content::ContentFileView;
 use wasm_bindgen::JsCast;
 
 use super::engine::UploadController;

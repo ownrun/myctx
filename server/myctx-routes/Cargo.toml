@@ -19,6 +19,7 @@ jiff = { workspace = true }
 myctx-access = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
+myctx-console-api = { workspace = true }
 myctx-oauth = { workspace = true }
 myctx-records = { workspace = true }
 myctx-requests = { workspace = true }
@@ -26,7 +27,6 @@ myctx-search = { workspace = true }
 myctx-sources = { workspace = true }
 myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }
-myctx-wire = { workspace = true }
 percent-encoding = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

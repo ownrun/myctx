@@ -1,10 +1,10 @@
 use std::time::Duration;
 
+use myctx_console_api::auth::UploadCapabilitiesView;
+use myctx_console_api::content::MultipartInitRequest;
 use myctx_types::{
     RecordPrefix, RecordUuid, ShortDescription, SpaceName, UploadFilename, UploadUuid, UserId,
 };
-use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::MultipartInitRequest;
 use serde::{Deserialize, Serialize};
 
 use crate::components::Place;

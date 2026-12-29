@@ -3,8 +3,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use leptos::prelude::*;
+use myctx_console_api::content::MultipartStatusResponse;
 use myctx_types::UploadUuid;
-use myctx_wire::content::MultipartStatusResponse;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::JsFuture;

@@ -4,10 +4,10 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{QuestionUuid, RecordLevel, RecordUuid, Username};
-use myctx_wire::agents::{
+use myctx_console_api::agents::{
     AllowedRecord, AnswerQuestionRequest, ApprovalTime, ChangeView, QuestionRecordView,
 };
+use myctx_types::{QuestionUuid, RecordLevel, RecordUuid, Username};
 
 use self::model::{TIMES, allow_label, count_of_records, describe_record, level_choices};
 use crate::api::{ApiClientError, ConsoleApi};
@@ -78,7 +78,7 @@ enum Outcome {
 #[component]
 fn QuestionForm(
     api: ConsoleApi,
-    question: myctx_wire::agents::QuestionView,
+    question: myctx_console_api::agents::QuestionView,
     username: Username,
     on_navigate: Callback<ConsoleRoute>,
     on_pending_count: Callback<usize>,
@@ -259,7 +259,7 @@ struct AppNames {
 }
 
 impl AppNames {
-    fn of(question: &myctx_wire::agents::QuestionView) -> Self {
+    fn of(question: &myctx_console_api::agents::QuestionView) -> Self {
         Self {
             reported: question.reported_name.clone(),
             client: (!question.unidentified).then(|| question.client.clone()),
@@ -294,7 +294,7 @@ async fn count_open(client: &ConsoleApi, on_pending_count: Callback<usize>) {
 #[component]
 fn ChangeForm(
     api: ConsoleApi,
-    question: myctx_wire::agents::QuestionView,
+    question: myctx_console_api::agents::QuestionView,
     change: ChangeView,
     on_navigate: Callback<ConsoleRoute>,
     on_pending_count: Callback<usize>,

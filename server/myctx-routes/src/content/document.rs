@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use jiff::Timestamp;
 use myctx_access::MemberOrder;
 use myctx_caller::{ErrorCode, ServiceError};
+use myctx_console_api::endpoints;
 use myctx_records::documents as documents_domain;
 use myctx_records::documents::compute_body_pagination;
 use myctx_records::documents::save::RecordPatch;
@@ -17,7 +18,6 @@ use myctx_records::documents::{
     DocumentDetailRecord, DocumentLookup, GetDocumentParams, RecordText,
 };
 use myctx_types::{AuditReason, DocumentBody, RecordPrefix, RecordTitle, RecordUuid, Tag};
-use myctx_wire::endpoints;
 use serde::{Deserialize, Deserializer};
 
 use super::dto::{

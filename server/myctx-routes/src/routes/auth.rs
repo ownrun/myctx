@@ -8,19 +8,19 @@ use axum::response::Response;
 use axum::routing::{any, get, post};
 use myctx_access::approvals::activity_names;
 use myctx_caller::ServiceError;
+use myctx_console_api::auth::{
+    AuthActivityResponse, AuthAuditEntryView, AuthIdentitiesResponse, AuthInfoResponse,
+    AuthProviderView, AuthProvidersResponse, AuthSessionsResponse, ConsoleFlashError,
+    LinkIdentityPayload, LoginQuery, LogoutResponse, MeResponse, UploadCapabilitiesView,
+    UserIdentityView, WebSessionView,
+};
+use myctx_console_api::endpoints;
 use myctx_oauth::audit::{AuthAuditRow, list_user_auth_audit_log};
 use myctx_oauth::db::{
     ActiveWebSession, OidcIdentityRecord, list_user_identities, list_user_web_sessions,
 };
 use myctx_oauth::{ConsoleSessionError, WebSessionUser, encode_identity_id};
 use myctx_types::{AgentId, RecordUuid, SessionUuid, SpaceName};
-use myctx_wire::auth::{
-    AuthActivityResponse, AuthAuditEntryView, AuthIdentitiesResponse, AuthInfoResponse,
-    AuthProviderView, AuthProvidersResponse, AuthSessionsResponse, ConsoleFlashError,
-    LinkIdentityPayload, LoginQuery, LogoutResponse, MeResponse, UploadCapabilitiesView,
-    UserIdentityView, WebSessionView,
-};
-use myctx_wire::endpoints;
 
 use super::sources::{SourceDefaultsView, invalidate_feed_cache, load_source_views};
 use crate::ConsoleState;

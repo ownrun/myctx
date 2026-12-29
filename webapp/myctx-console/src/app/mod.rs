@@ -6,9 +6,9 @@ mod route_view;
 mod state;
 
 use leptos::prelude::*;
+use myctx_console_api::auth::MeResponse;
+use myctx_console_api::sources::{SourceDefaultsView, SourceKindWire};
 use myctx_types::SpaceName;
-use myctx_wire::auth::MeResponse;
-use myctx_wire::sources::{SourceDefaultsView, SourceKindWire};
 
 use self::auth_views::{AuthErrorShell, AuthLoadingShell, FlashBanner, SignedOutShell};
 pub use self::browser::apply_saved_theme_sync;

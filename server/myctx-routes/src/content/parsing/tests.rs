@@ -383,8 +383,8 @@ fn version_detail_query_clamping() {
 fn axum_query_extractors_preserve_empty_string_and_truthy_bool_semantics() -> anyhow::Result<()> {
     use axum::extract::Query;
     use axum::http::Uri;
+    use myctx_console_api::circles::CirclesListQuery;
     use myctx_types::{DocumentSortOrder, FileKind, OriginFilter, SourcePrefix, SpaceName};
-    use myctx_wire::circles::CirclesListQuery;
 
     let uri = |s: &str| -> anyhow::Result<Uri> { Ok(s.parse::<Uri>()?) };
 

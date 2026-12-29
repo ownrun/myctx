@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gloo_net::http::Request;
-use myctx_wire::endpoint::Method;
+use myctx_console_api::endpoint::Method;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{AbortController, AbortSignal, FormData, RequestCredentials, RequestMode};

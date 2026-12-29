@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use leptos::prelude::*;
+use myctx_console_api::content::PrefixSummary;
 use myctx_types::{RecordPrefix, SpaceName};
-use myctx_wire::content::PrefixSummary;
 
 use crate::ui::DropdownOption;
 

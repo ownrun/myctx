@@ -3,8 +3,8 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::content::ContentDocumentDetailResponse;
 use myctx_types::{RecordUuid, SpaceName, Username};
-use myctx_wire::content::ContentDocumentDetailResponse;
 
 use super::edit::EditorController;
 use super::email::ParsedEmailBody;

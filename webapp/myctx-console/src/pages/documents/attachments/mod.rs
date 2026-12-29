@@ -9,9 +9,9 @@ mod upload_ui;
 
 use leptos::ev;
 use leptos::prelude::*;
+use myctx_console_api::auth::UploadCapabilitiesView;
+use myctx_console_api::content::{ContentFileView, RecordRef};
 use myctx_types::{RecordUuid, SpaceName, UserId};
-use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::{ContentFileView, RecordRef};
 
 use self::attach::{AttachExisting, DetachDialog};
 pub(crate) use self::engine::UploadController;

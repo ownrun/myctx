@@ -6,10 +6,10 @@ use axum::extract::{Path, Query, State};
 use myctx_access::agents;
 use myctx_access::agents::{AgentLimits, AgentRecordsFilter};
 use myctx_access::approvals;
+use myctx_console_api::OkResponse;
+use myctx_console_api::agents::{AgentLimitsRequest, AgentRecordsQuery, NewAgentDefaults};
+use myctx_console_api::endpoints;
 use myctx_types::AgentId;
-use myctx_wire::OkResponse;
-use myctx_wire::agents::{AgentLimitsRequest, AgentRecordsQuery, NewAgentDefaults};
-use myctx_wire::endpoints;
 
 use super::dto::{AgentNameRequest, agent_records_view, agent_view, inactive_agent_view};
 use crate::ConsoleState;

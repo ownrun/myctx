@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use leptos::prelude::*;
+use myctx_console_api::sources::{EmailFeedSourceStatusView, SourceKindWire, SyncModeWire};
 use myctx_types::{SourceUuid, SpaceName};
-use myctx_wire::sources::{EmailFeedSourceStatusView, SourceKindWire, SyncModeWire};
 use strum::VariantArray;
 
 use super::model::{FeedItemKey, FeedRouteParams, MAX_BATCH_SELECT, hit_key, is_batch_selectable};
@@ -440,14 +440,14 @@ pub(super) fn FeedTopbar(
                                 <DropdownMenu
                                     label=menus.scope_label
                                     aria_label=Signal::derive(move || {
-                                        if state.sources.get().iter().any(myctx_wire::sources::SourceView::is_paperless) {
+                                        if state.sources.get().iter().any(myctx_console_api::sources::SourceView::is_paperless) {
                                             "Select source".to_string()
                                         } else {
                                             "Select mailbox".to_string()
                                         }
                                     })
                                     sheet_title=Signal::derive(move || {
-                                        if state.sources.get().iter().any(myctx_wire::sources::SourceView::is_paperless) {
+                                        if state.sources.get().iter().any(myctx_console_api::sources::SourceView::is_paperless) {
                                             "Sources".to_string()
                                         } else {
                                             "Mailbox".to_string()
@@ -633,14 +633,14 @@ pub(super) fn FeedMobileFilterbar(
                     <DropdownMenu
                         label=menus.scope_label
                         aria_label=Signal::derive(move || {
-                            if state.sources.get().iter().any(myctx_wire::sources::SourceView::is_paperless) {
+                            if state.sources.get().iter().any(myctx_console_api::sources::SourceView::is_paperless) {
                                 "Select source".to_string()
                             } else {
                                 "Select mailbox".to_string()
                             }
                         })
                         sheet_title=Signal::derive(move || {
-                            if state.sources.get().iter().any(myctx_wire::sources::SourceView::is_paperless) {
+                            if state.sources.get().iter().any(myctx_console_api::sources::SourceView::is_paperless) {
                                 "Sources".to_string()
                             } else {
                                 "Mailbox".to_string()

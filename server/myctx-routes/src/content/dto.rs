@@ -1,16 +1,16 @@
 use myctx_access::{DocumentCircleRow, DocumentMemberRow, MyCircleRow, agents, approvals};
 use myctx_caller::ServiceError;
-use myctx_records::documents::history;
-use myctx_records::trash;
-use myctx_search::documents::{catalog, relations};
-use myctx_types::AUDIT_ACTOR_UI;
-use myctx_wire::agents::{
+use myctx_console_api::agents::{
     AgentApprovalView, AgentApprovalsResponse, AgentRecordView, AgentRecordsView, AgentTokenView,
     AgentView, ChangeView, ChangedRecordView, InactiveAgentView, OpenQuestionView,
     QuestionRecordView, QuestionView,
 };
-pub use myctx_wire::content::*;
-pub use myctx_wire::{DocumentCircleView, DocumentMemberView};
+pub use myctx_console_api::content::*;
+pub use myctx_console_api::{DocumentCircleView, DocumentMemberView};
+use myctx_records::documents::history;
+use myctx_records::trash;
+use myctx_search::documents::{catalog, relations};
+use myctx_types::AUDIT_ACTOR_UI;
 
 use super::parsing::classify_preview_kind;
 

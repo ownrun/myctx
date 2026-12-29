@@ -9,10 +9,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodFilter, on};
 use axum::{Json, Router};
 use myctx_caller::{ErrorCode, ServiceError};
+use myctx_console_api::auth::ConsoleFlashError;
+use myctx_console_api::endpoint::{Endpoint, Method};
+use myctx_console_api::{ApiErrorBody, ApiErrorEnvelope};
 use myctx_types::{BlobError, RecordUuid};
-use myctx_wire::auth::ConsoleFlashError;
-use myctx_wire::endpoint::{Endpoint, Method};
-use myctx_wire::{ApiErrorBody, ApiErrorEnvelope};
 use serde::Serialize;
 use tower::limit::GlobalConcurrencyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -24,7 +24,7 @@ use crate::http_util::{apply_json_security_headers, redirect_with_status};
 
 pub type ConsoleRouter = Router<Arc<ConsoleState>>;
 
-/// Serve an endpoint of [`myctx_wire::endpoints`] at its method and path.
+/// Serve an endpoint of [`myctx_console_api::endpoints`] at its method and path.
 ///
 /// The compiler does not compare the types of the endpoint with the handler: handlers read some requests
 /// with types of their own, for better messages, and answer with a finished [`Response`].

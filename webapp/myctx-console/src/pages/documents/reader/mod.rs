@@ -12,9 +12,9 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::auth::UploadCapabilitiesView;
+use myctx_console_api::content::{ContentDocumentDetailResponse, DocumentDetailQuery};
 use myctx_types::{RecordKind, RecordUuid, SpaceName, UserId, Username};
-use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::{ContentDocumentDetailResponse, DocumentDetailQuery};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 

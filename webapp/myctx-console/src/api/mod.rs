@@ -9,27 +9,23 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::time::Duration;
 
-use myctx_types::{
-    AgentId, AgentName, AuditReason, CircleName, OidcProviderId, QuestionUuid, RecordUuid,
-    SessionUuid, SourceUuid, SpaceName, UploadFilename, UploadUuid, Username,
-};
-use myctx_wire::agents::{
+use myctx_console_api::agents::{
     AgentApprovalsQuery, AgentApprovalsResponse, AgentLimitsRequest, AgentRecordsQuery,
     AgentRecordsView, AgentView, AnswerQuestionRequest, AnswerQuestionResponse,
     EndedApprovalsResponse, InactiveAgentView, NewAgentDefaults, OpenQuestionView, QuestionView,
 };
-use myctx_wire::auth::{
+use myctx_console_api::auth::{
     AuthInfoResponse, AuthProvidersResponse, LinkIdentityPayload, LinkIdentityResponse,
     LogoutAllResponse, LogoutResponse, MeResponse,
 };
-use myctx_wire::circles::{
+use myctx_console_api::circles::{
     AddDocumentMemberRequest, CircleEnvelope, CirclesListQuery, CirclesListResponse,
     CreateCircleRequest, DocumentAclMutationResponse, InviteCircleMemberRequest,
     LinkDocumentCircleRequest, MoveRecordsRequest, OptionalReasonRequest,
     RemoveCircleMemberResponse, RestoreCircleRequest, SetCircleAccessRequest, SetRoleRequest,
     UpdateCircleRequest,
 };
-use myctx_wire::content::{
+use myctx_console_api::content::{
     AgentNameRequest, AttachedRecordView, ChangeRecordsRequest, ChangedRecordsResponse,
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationResponse, ContentDocumentRelationsResponse,
@@ -44,16 +40,20 @@ use myctx_wire::content::{
     UnsharedFilesResponse, UpdateContentDocumentRequest, UploadFileQuery, UploadedFileView,
     VersionDetailQuery, VersionMutationRequest,
 };
-use myctx_wire::endpoint::EmptyJson;
-use myctx_wire::endpoints;
-use myctx_wire::sources::{
+use myctx_console_api::endpoint::EmptyJson;
+use myctx_console_api::endpoints;
+use myctx_console_api::sources::{
     DraftEnvelope, EmailFeedPayload, EmailFeedResponse, EmailImportPayload, EmailPreviewPayload,
     EmailThreadImportPayload, EmailTriagePayload, EmailTriageResponse, GetEmailOutcomeView,
     ImportEmailOutcomeView, PaperlessImportPayload, PaperlessPreviewOutcomeView,
     PaperlessPreviewPayload, PaperlessTriagePayload, PaperlessTriageResponse, SourceEnvelope,
     SourcePayload, SourceTestResponse, SourceToggleResponse, SyncResponse,
 };
-use myctx_wire::{DeletedResponse, OkResponse};
+use myctx_console_api::{DeletedResponse, OkResponse};
+use myctx_types::{
+    AgentId, AgentName, AuditReason, CircleName, OidcProviderId, QuestionUuid, RecordUuid,
+    SessionUuid, SourceUuid, SpaceName, UploadFilename, UploadUuid, Username,
+};
 use web_sys::{AbortSignal, Blob};
 
 pub(crate) use crate::api::error::{ApiClientError, Effect};
@@ -1125,11 +1125,11 @@ fn upload_query(target: &UploadTarget) -> UploadFileQuery {
 
 #[cfg(test)]
 mod tests {
+    use myctx_console_api::endpoint::Method;
     use myctx_types::{
         DocumentSortOrder, FileKind, ImapFolder, OriginFilter, RecordKind, RecordPrefix,
         SourceName, SourcePrefix, SpaceName,
     };
-    use myctx_wire::endpoint::Method;
 
     use super::*;
 

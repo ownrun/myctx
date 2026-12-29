@@ -1,13 +1,13 @@
+use myctx_console_api::sources::{
+    EmailAttachmentMetaView, EmailFeedCountsView, EmailFeedHitView, EmailFeedResponse,
+    EmailFeedSourceStatusView, EmailThreadMemberView, GetEmailOutcomeView, ImportEmailOutcomeView,
+    PaperlessPreviewOutcomeView,
+};
 use myctx_sources::sync::{
     EmailFeedHit, EmailFeedOutcome, EmailFeedSourceStatus, EmailThreadMember, GetEmailOutcome,
     ImportEmailOutcome, ImportEmailThreadOutcome, ImportPaperlessOutcome, PaperlessPreviewOutcome,
 };
 use myctx_types::RecordUuid;
-use myctx_wire::sources::{
-    EmailAttachmentMetaView, EmailFeedCountsView, EmailFeedHitView, EmailFeedResponse,
-    EmailFeedSourceStatusView, EmailThreadMemberView, GetEmailOutcomeView, ImportEmailOutcomeView,
-    PaperlessPreviewOutcomeView,
-};
 
 pub fn feed_view(row: EmailFeedOutcome) -> EmailFeedResponse {
     EmailFeedResponse {

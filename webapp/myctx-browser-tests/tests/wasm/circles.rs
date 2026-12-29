@@ -7,7 +7,7 @@ use myctx_browser_tests::fixtures::{
     empty_overview, signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_wire::circles::{
+use myctx_console_api::circles::{
     CircleEnvelope, CircleView, CirclesListResponse, CreateCircleRequest,
     InviteCircleMemberRequest, RestoreCircleRequest,
 };

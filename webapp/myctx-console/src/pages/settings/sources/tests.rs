@@ -1,4 +1,4 @@
-use myctx_wire::sources::{ImapTlsModeWire, SourceDraftView};
+use myctx_console_api::sources::{ImapTlsModeWire, SourceDraftView};
 use uuid::Uuid;
 
 use super::*;
@@ -251,7 +251,10 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     assert!(pl_dbg.contains("[REDACTED]"));
 
     let p = build_paperless_payload(&valid_pl)?;
-    assert_eq!(p.kind, Some(myctx_wire::sources::SourceKindWire::Paperless));
+    assert_eq!(
+        p.kind,
+        Some(myctx_console_api::sources::SourceKindWire::Paperless)
+    );
     assert_eq!(p.base_url, "https://paperless.example.com");
     assert_eq!(p.include_tags, vec!["tax", "medical"]);
     assert!(p.save_pdf);

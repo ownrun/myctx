@@ -5,6 +5,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use myctx_access::approvals;
 use myctx_caller::ServiceError;
+use myctx_console_api::endpoints;
 use myctx_oauth::WebSessionUser;
 use myctx_records::documents::compute_body_pagination;
 use myctx_records::documents::{history, open_document_version};
@@ -12,7 +13,6 @@ use myctx_search::documents::catalog::ListingParams;
 use myctx_search::documents::{DocumentListRow, catalog, relations};
 use myctx_search::files::{FileFilter, FileSearch, browse_files};
 use myctx_types::{AclRole, SpaceName};
-use myctx_wire::endpoints;
 
 use super::dto::{
     ContentDocumentSummary, ContentDocumentsResponse, ContentVersionDetailResponse, FileListEntry,

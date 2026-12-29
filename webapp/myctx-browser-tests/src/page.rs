@@ -39,7 +39,7 @@ impl RouteRequest {
         serde_json::from_str(raw).with_context(|| format!("parse JSON body from {}", self.url))
     }
 
-    /// Deserialize the request body into a typed `myctx-wire` request payload.
+    /// Deserialize the request body into a typed `myctx-console-api` request payload.
     pub fn post_data_as<T: serde::de::DeserializeOwned>(&self) -> Result<T> {
         let raw = self.post_data.as_deref().unwrap_or("");
         serde_json::from_str(raw)

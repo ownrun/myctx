@@ -1,5 +1,5 @@
+use myctx_console_api::content::FilesQuery;
 use myctx_types::{RecordPrefix, SpaceName};
-use myctx_wire::content::FilesQuery;
 
 use crate::routes::{ConsoleRoute, FileKindFilter, FileShow};
 use crate::ui::format_bytes;

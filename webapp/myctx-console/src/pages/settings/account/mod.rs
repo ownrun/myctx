@@ -7,8 +7,10 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_console_api::auth::{
+    AuthAuditEntryView, AuthInfoResponse, AuthProviderView, WebSessionView,
+};
 use myctx_types::{OidcProviderId, SessionUuid, SpaceName, Username};
-use myctx_wire::auth::{AuthAuditEntryView, AuthInfoResponse, AuthProviderView, WebSessionView};
 use strum::VariantArray;
 
 use self::model::*;

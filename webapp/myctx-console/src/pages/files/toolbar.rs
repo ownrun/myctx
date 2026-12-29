@@ -1,6 +1,6 @@
 use leptos::prelude::*;
+use myctx_console_api::content::ContentOverviewResponse;
 use myctx_types::SpaceName;
-use myctx_wire::content::ContentOverviewResponse;
 
 use super::model::FilesFilter;
 use crate::components::{

@@ -1,4 +1,11 @@
 use myctx_caller::ServiceError;
+#[cfg(test)]
+pub use myctx_console_api::sources::ThreadMessageInput;
+pub use myctx_console_api::sources::{
+    EmailFeedPayload, EmailImportPayload, EmailPreviewPayload, EmailSearchPayload,
+    EmailThreadImportPayload, EmailTriagePayload, PaperlessImportPayload, PaperlessPreviewPayload,
+    PaperlessTriagePayload, SourcePayload,
+};
 use myctx_sources::ImapMessageFetchRef;
 use myctx_sources::crypto::{ImapCredentials, PaperlessCredentials};
 use myctx_sources::imap::ImapSearchRequest;
@@ -12,13 +19,6 @@ use myctx_sources::sync::{
 };
 use myctx_types::{
     AuditReason, DocumentTitle, PaperlessDocId, RecordPrefix, SourceUuid, SpaceName, Tag,
-};
-#[cfg(test)]
-pub use myctx_wire::sources::ThreadMessageInput;
-pub use myctx_wire::sources::{
-    EmailFeedPayload, EmailImportPayload, EmailPreviewPayload, EmailSearchPayload,
-    EmailThreadImportPayload, EmailTriagePayload, PaperlessImportPayload, PaperlessPreviewPayload,
-    PaperlessTriagePayload, SourcePayload,
 };
 
 use crate::options::SourceDefaults;

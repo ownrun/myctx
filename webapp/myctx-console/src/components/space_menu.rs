@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
+use myctx_console_api::content::ContentOverviewResponse;
 use myctx_types::CircleName;
-use myctx_wire::content::ContentOverviewResponse;
 
 use crate::ui::{DropdownOption, IconName};
 

@@ -6,14 +6,14 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use myctx_access::rights::{ChangedRecords, RecordsToChange};
+use myctx_console_api::content::DocumentLinkDirection;
+use myctx_console_api::endpoints;
 use myctx_oauth::WebSessionUser;
 use myctx_records::documents::archive::archive_records;
 use myctx_records::documents::links::{delete_document_link, upsert_document_link};
 use myctx_records::files::restore_version;
 use myctx_records::sensitive::set_sensitive;
 use myctx_types::{AuditReason, RecordUuid};
-use myctx_wire::content::DocumentLinkDirection;
-use myctx_wire::endpoints;
 
 use super::document::reload_first;
 use super::dto::{

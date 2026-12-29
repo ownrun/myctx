@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use leptos::prelude::*;
-use myctx_types::{CircleName, ShortDescription, Username};
-use myctx_wire::circles::{
+use myctx_console_api::circles::{
     AclRole, CircleMemberView, CircleView, CirclesListResponse, UpdateCircleRequest,
 };
+use myctx_types::{CircleName, ShortDescription, Username};
 
 use crate::routes::CircleRouteTarget;
 use crate::ui::DropdownOption;
@@ -238,7 +238,7 @@ pub(super) fn member_controls(
     is_archived: bool,
     owner_count: usize,
     is_self: bool,
-    target_role: myctx_wire::circles::AclRole,
+    target_role: myctx_console_api::circles::AclRole,
 ) -> MemberControls {
     if !is_selected_owner || is_archived {
         return MemberControls {
