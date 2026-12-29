@@ -40,6 +40,7 @@ age = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-sealing = { workspace = true }
+rstest = { workspace = true }
 tower = { workspace = true }
 url = { workspace = true }
 

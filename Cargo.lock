@@ -3615,6 +3615,7 @@ dependencies = [
  "myctx-transfers",
  "myctx-types",
  "reqwest",
+ "rstest",
  "secrecy",
  "serde_json",
  "sqlx",

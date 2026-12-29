@@ -16,7 +16,6 @@ use myctx_auth::{OAuthState, generate_random_token};
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, encode_hex_lower};
 use myctx_caller::Caller;
-use myctx_config::options::search::search_options;
 use myctx_config::options::stores::open_registry;
 use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, S3Credentials, StoreSecrets};
 use myctx_db::Keys;
