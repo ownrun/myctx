@@ -105,9 +105,7 @@ async fn asset_routes_serve_immutable_etags_304_and_404_for_mismatched_hashes() 
 
 #[tokio::test]
 async fn approval_redirect_validates_uuid_and_sets_no_store_headers() -> Result<()> {
-    let state = Arc::new(crate::test_support::test_state(
-        crate::test_support::test_config()?,
-    )?);
+    let state = Arc::new(crate::test_support::test_state()?);
     let app = router().with_state(state);
     let review_id = myctx_types::QuestionUuid::now_v7();
 

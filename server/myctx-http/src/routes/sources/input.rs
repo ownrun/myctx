@@ -1,5 +1,4 @@
 use myctx_caller::ServiceError;
-use myctx_config::Config;
 use myctx_sources::ImapMessageFetchRef;
 use myctx_sources::crypto::{ImapCredentials, PaperlessCredentials};
 use myctx_sources::imap::ImapSearchRequest;
@@ -21,6 +20,8 @@ pub use myctx_wire::sources::{
     EmailThreadImportPayload, EmailTriagePayload, PaperlessImportPayload, PaperlessPreviewPayload,
     PaperlessTriagePayload, SourcePayload,
 };
+
+use crate::options::SourceDefaults;
 
 const MAX_EMAIL_SEARCH_TERM_CHARS: usize = 200;
 const DEFAULT_EMAIL_SEARCH_LIMIT: usize = 20;
@@ -272,7 +273,7 @@ pub fn parse_paperless_import_payload(
 
 pub fn parse_source_payload(
     payload: &SourcePayload,
-    config: &Config,
+    defaults: &SourceDefaults,
     require_secret: bool,
     default_sync_mode: SyncMode,
 ) -> Result<SourceChange, ServiceError> {
@@ -287,10 +288,8 @@ pub fn parse_source_payload(
 
             let max_initial_messages = payload
                 .max_initial_messages
-                .unwrap_or(config.sources.max_initial_messages);
-            let poll_interval = payload
-                .poll_interval
-                .unwrap_or(config.sources.default_poll_interval);
+                .unwrap_or(defaults.max_initial_messages);
+            let poll_interval = payload.poll_interval.unwrap_or(defaults.poll_interval);
 
             let mut cfg = ImapSourceConfig {
                 host: payload.host.clone(),
@@ -309,7 +308,7 @@ pub fn parse_source_payload(
                 poll_interval,
                 sync_mode,
             };
-            cfg.validate_and_normalize(config.sources.max_initial_messages)?;
+            cfg.validate_and_normalize(defaults.max_initial_messages)?;
 
             let creds = if !payload.password.is_empty() || require_secret {
                 let c = ImapCredentials {

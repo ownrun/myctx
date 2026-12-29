@@ -1,5 +1,3 @@
-//! Fills in the options of `myctx-files` from the settings.
-
 use myctx_config::Config;
 use myctx_files::options::FileOptions;
 

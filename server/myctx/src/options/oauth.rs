@@ -1,5 +1,3 @@
-//! Fills in the options of `myctx-oauth` from the settings.
-
 use myctx_config::{ClientAuthMethod, Config, OidcProviderConfig};
 use myctx_oauth::options::{
     self, ExternalAsOptions, OAuthOptions, ProviderOptions, SessionOptions,

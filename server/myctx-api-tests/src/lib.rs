@@ -3,18 +3,24 @@
 //! Run contract tests against the same router as the application.
 use std::collections::BTreeMap;
 use std::ops::AsyncFnOnce;
+use std::sync::Arc;
 
 use anyhow::Result;
 use axum::Router;
 use myctx::server::{ServerComponents, build_app};
-use myctx_config::EmbeddingBackend;
+use myctx_config::{Config, EmbeddingBackend};
 use myctx_sources::SourcesHandle;
 use myctx_test_support::fixtures::{TestServer, with_fixture};
 use myctx_types::EmbeddingProfile;
 
 fn app(env: &TestServer) -> Result<Router> {
+    app_with(env, env.config.clone())
+}
+
+/// The same server with other settings for the web addresses and tools.
+pub fn app_with(env: &TestServer, config: Arc<Config>) -> Result<Router> {
     build_app(ServerComponents {
-        config: env.config.clone(),
+        config,
         pools: env.pools.clone(),
         oauth: env.oauth.clone(),
         files: env.files.clone(),

@@ -72,7 +72,7 @@ async fn delete_record(
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
-    let days = state.config.server.trash_days;
+    let days = state.options.trash_days;
     let caller = delete_caller(&session, req.reason);
     let also = seen_by_caller(req.also);
     let purge_at = trash::delete(
@@ -96,7 +96,7 @@ async fn delete_version(
     let id = parse_document_id(&raw_id)?;
     let version = parse_version(&raw_version)?;
     let req = parse_json(payload)?;
-    let days = state.config.server.trash_days;
+    let days = state.options.trash_days;
     let caller = delete_caller(&session, req.reason);
     let purge_at = trash::delete_version(
         &state.pools,

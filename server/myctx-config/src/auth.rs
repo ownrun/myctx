@@ -148,11 +148,6 @@ impl ExternalAsConfig {
     pub fn scopes_supported_param(&self) -> String {
         self.scopes_supported.join(" ")
     }
-
-    /// Space-delimited initial/required scopes for `401 WWW-Authenticate` challenges.
-    pub fn required_scopes_param(&self) -> String {
-        self.required_scopes.join(" ")
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -267,19 +262,6 @@ impl AuthConfig {
     pub fn provider(&self, id: &str) -> Option<&OidcProviderConfig> {
         let needle = id.trim().to_ascii_lowercase();
         self.providers.iter().find(|p| p.id.as_str() == needle)
-    }
-
-    /// Look up an OIDC provider by its canonical issuer URL (trailing `/` ignored).
-    pub fn provider_by_issuer(&self, issuer: &str) -> Option<&OidcProviderConfig> {
-        let canonical = issuer.trim().trim_end_matches('/');
-        self.providers
-            .iter()
-            .find(|p| p.issuer_trimmed() == canonical)
-    }
-
-    /// Primary / default OIDC provider (first entry in `providers`).
-    pub fn default_provider(&self) -> &OidcProviderConfig {
-        &self.providers[0]
     }
 
     /// Return the configured external-AS `OidcProviderConfig`.

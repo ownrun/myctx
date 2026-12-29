@@ -23,9 +23,7 @@ pub fn router(state: Arc<ConsoleState>) -> Router {
         .layer(DefaultBodyLimit::max(16 * 1024));
     let api = auth::router()
         .merge(circles::router())
-        .merge(content::router(
-            state.config.server.mcp_max_request_body_bytes,
-        ));
+        .merge(content::router(state.options.max_save_request_bytes));
     let api = protected(api, &state).layer(DefaultBodyLimit::max(64 * 1024));
 
     limited(public, 16, timeout)

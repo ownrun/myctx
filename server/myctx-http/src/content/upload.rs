@@ -434,12 +434,7 @@ async fn post_api_content_file_upload(
         Ok(place) => place,
         Err(err) => return Ok(console_multipart_err(err)),
     };
-    if !state
-        .config
-        .files
-        .default_store_config()
-        .is_some_and(|s| s.is_writable())
-    {
+    if !state.options.accepts_files {
         return Ok(console_multipart_err(ServiceError::Forbidden(
             "Attachment uploads are disabled because the default blob store is read-only."
                 .to_string(),

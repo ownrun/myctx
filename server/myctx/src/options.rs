@@ -2,6 +2,12 @@
 //!
 //! What the commands of the owner need too is in `myctx-options`.
 
+mod files;
+mod http;
 mod mcp;
+mod oauth;
 
+pub use self::files::file_options;
+pub use self::http::http_options;
 pub use self::mcp::mcp_options;
+pub use self::oauth::oauth_options;

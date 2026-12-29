@@ -1230,7 +1230,7 @@ async fn verify_successive_edits(
         std::time::Duration::from_secs(30),
     );
     let app = myctx_http::router(Arc::new(ConsoleState {
-        config: env.config.clone(),
+        options: Arc::new(myctx::options::http_options(&env.config)),
         search: Arc::default(),
         oauth: env.oauth.clone(),
         sources: None,
