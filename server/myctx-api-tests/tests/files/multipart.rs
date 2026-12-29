@@ -18,6 +18,7 @@ use myctx_files::{
     CommitUploadParams, FileTransfers, FilesState, MultipartCaller, UploadError, UploadErrorCode,
     commit_multipart_upload,
 };
+use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
 use myctx_test_support::fixtures::with_fixture;
@@ -189,7 +190,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let config = Arc::new(cfg_mut);
 
     let blobs: Arc<dyn BlobStore> = registry.clone();
-    let oauth = Arc::new(OAuthState::new(config.clone(), env.pools.clone())?);
+    let oauth = Arc::new(OAuthState::new(oauth_options(&config), env.pools.clone())?);
     let files = Arc::new(FilesState::with_registry(
         config.clone(),
         env.pools.clone(),

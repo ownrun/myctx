@@ -20,6 +20,7 @@ use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_database_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_files::FilesState;
+use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::db::{NewWebSession, create_web_session};
 use myctx_oauth::{OAuthState, generate_random_token};
@@ -375,7 +376,7 @@ max_initial_messages = 25
         let pools = DbPools::connect(&config).await?;
         let registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
         let blobs: Arc<dyn BlobStore> = registry.clone();
-        let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
+        let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let files = Arc::new(FilesState::with_registry(
             config.clone(),
             pools.clone(),
@@ -686,9 +687,9 @@ max_initial_messages = 25
     }
 
     fn mcp_router_with(&self, config: Arc<Config>) -> Result<Router> {
-        let oauth = Arc::new(OAuthState::new(config.clone(), self.pools.clone())?);
+        let oauth = Arc::new(OAuthState::new(oauth_options(&config), self.pools.clone())?);
         let mcp = myctx_mcp::streamable_http_service(
-            config,
+            config.clone(),
             self.pools.clone(),
             Arc::new(LocalPlaintextBlobStore::open(self.blob_dir.clone())?),
             None,
@@ -697,7 +698,7 @@ max_initial_messages = 25
             Router::new()
                 .route_service("/mcp", mcp)
                 .route_layer(middleware::from_fn_with_state(
-                    oauth,
+                    myctx_http::oauth::SignInState { config, oauth },
                     myctx_http::oauth::bearer_auth_middleware,
                 ));
         Ok(app)

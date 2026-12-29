@@ -78,7 +78,6 @@ layer = "service"
 question = "Who is calling?"
 never_knows = "Records"
 uses = ["myctx-caller", "myctx-core", "myctx-outbound", "myctx-types"]
-exceptions.myctx-config = "Reads the settings of sign-in. It needs options of its own"
 
 [crates.myctx-store]
 layer = "service"

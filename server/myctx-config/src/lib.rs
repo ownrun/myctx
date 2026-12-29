@@ -49,9 +49,7 @@ pub use secrets::{
     load_server_key, normalize_database_url, parse_32_byte_key,
 };
 use serde::Deserialize;
-pub use server::{
-    DEFAULT_ALLOWED_ORIGINS, OriginsBase, ServerConfig, ServerOriginsConfig, sanitize_actor,
-};
+pub use server::{DEFAULT_ALLOWED_ORIGINS, OriginsBase, ServerConfig, ServerOriginsConfig};
 
 use crate::auth::{RawAuthConfig, resolve_raw_auth};
 use crate::defaults::{

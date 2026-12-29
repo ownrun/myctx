@@ -6,11 +6,9 @@ mod repo;
 mod session;
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 use anyhow::{Context, Result};
-use myctx_config::Config;
 use myctx_core::db::DbPools;
 use tokio::sync::{Mutex, RwLock};
 
@@ -21,10 +19,7 @@ pub use self::invite::{InviteError, PendingInvite};
 pub use self::logout::{Backchannel, LogoutError};
 pub use self::oidc::{AccessTokenVerifyError, verify_access_token_detailed};
 use self::oidc::{DiscoveryCache, JwksCache, OidcProviderRuntime};
-pub use self::oidc::{
-    OidcDiscoveryDoc, OidcProbeSummary, probe_oidc_discovery_and_jwks,
-    probe_oidc_provider_discovery_and_jwks,
-};
+pub use self::oidc::{OidcDiscoveryDoc, OidcProbeSummary, probe_oidc_provider_discovery_and_jwks};
 #[cfg(any(test, feature = "test-util"))]
 pub use self::oidc::{
     find_matching_jwk_for_algorithm, validate_jwk_for_algorithm, validate_oidc_endpoint_url,
@@ -40,10 +35,14 @@ pub use self::session::{
 };
 #[cfg(any(test, feature = "test-util"))]
 use crate::db::UserIdentity;
+use crate::options::{ExternalAsOptions, OAuthOptions, SessionOptions};
 
 /// Shared external-AS Resource Server, OIDC RP BFF, Back-Channel Logout, and Invite state.
 pub struct OAuthState {
-    config: Arc<Config>,
+    public_base_url: String,
+    mcp_resource: String,
+    external_as: ExternalAsOptions,
+    sessions: SessionOptions,
     repo: AuthRepo,
     http_client: reqwest::Client,
     providers: Vec<OidcProviderRuntime>,
@@ -51,43 +50,43 @@ pub struct OAuthState {
 }
 
 impl OAuthState {
-    pub fn new(config: Arc<Config>, pools: DbPools) -> Result<Self> {
-        Self::with_repo(config, AuthRepo::pg(pools))
+    pub fn new(options: OAuthOptions, pools: DbPools) -> Result<Self> {
+        Self::with_repo(options, AuthRepo::pg(pools))
     }
 
-    fn with_repo(config: Arc<Config>, repo: AuthRepo) -> Result<Self> {
+    fn with_repo(options: OAuthOptions, repo: AuthRepo) -> Result<Self> {
         let http_client = reqwest::Client::builder()
             .timeout(StdDuration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .context("failed to build reqwest client for OIDC")?;
 
-        let raw_providers = config.auth.providers();
-        if raw_providers.is_empty() {
+        if options.providers.is_empty() {
             anyhow::bail!("at least one OIDC provider must be configured");
         }
-        let providers: Vec<_> = raw_providers
+        let providers_by_id = options
+            .providers
             .iter()
-            .map(|provider_cfg| OidcProviderRuntime {
-                config: provider_cfg.clone(),
-                client_secret: config
-                    .secrets
-                    .oidc_client_secret(provider_cfg.id.as_str())
-                    .cloned(),
+            .enumerate()
+            .map(|(idx, provider)| (provider.id.as_str().to_string(), idx))
+            .collect();
+        let providers = options
+            .providers
+            .into_iter()
+            .map(|options| OidcProviderRuntime {
+                options,
                 discovery: RwLock::new(DiscoveryCache::default()),
                 discovery_refresh_lock: Mutex::new(()),
                 jwks: RwLock::new(JwksCache::default()),
                 jwks_refresh_lock: Mutex::new(()),
             })
             .collect();
-        let providers_by_id = raw_providers
-            .iter()
-            .enumerate()
-            .map(|(idx, provider_cfg)| (provider_cfg.id.as_str().to_string(), idx))
-            .collect();
 
         Ok(Self {
-            config,
+            public_base_url: options.public_base_url,
+            mcp_resource: options.mcp_resource,
+            external_as: options.external_as,
+            sessions: options.sessions,
             repo,
             http_client,
             providers,
@@ -97,11 +96,11 @@ impl OAuthState {
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn with_test_users(
-        config: Arc<Config>,
+        options: OAuthOptions,
         _pools: DbPools,
         users: Vec<UserIdentity>,
     ) -> Result<Self> {
-        Self::with_repo(config, AuthRepo::in_memory(users))
+        Self::with_repo(options, AuthRepo::in_memory(users))
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -134,13 +133,9 @@ impl OAuthState {
         }
     }
 
-    pub fn config(&self) -> &Config {
-        &self.config
-    }
-
     /// RFC 8414 section 3.3 requires the exact issuer from discovery.
     pub async fn authorization_server_issuer(&self) -> Result<Option<String>> {
-        let id = self.config.auth.external_as.provider_id.as_str();
+        let id = self.external_as.provider_id.as_str();
         let Some(provider) = self.resolve_provider(id) else {
             return Ok(None);
         };
@@ -166,7 +161,7 @@ impl OAuthState {
         let canonical = issuer.trim().trim_end_matches('/');
         self.providers
             .iter()
-            .find(|p| p.config.issuer_trimmed() == canonical)
+            .find(|p| p.options.issuer.as_str() == canonical)
     }
 
     fn default_provider(&self) -> &OidcProviderRuntime {

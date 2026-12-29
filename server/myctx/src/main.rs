@@ -43,6 +43,7 @@ use myctx_caller::Caller;
 use myctx_config::{Config, DbRole, resolve_config_path};
 use myctx_core::db::DbPools;
 use myctx_files::FilesState;
+use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
 use myctx_sources::store::{
@@ -743,7 +744,7 @@ impl Runtime {
             );
         }
         let config = Arc::new(config);
-        let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
+        let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let files = Arc::new(FilesState::with_registry(
             config.clone(),
             pools.clone(),
