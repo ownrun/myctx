@@ -1,3 +1,6 @@
+-- The old version looks for a version with the reserved ID, and deletes the contents if there is none.
+UPDATE mcp.blob_uploads SET status = 'published', encrypted_dek = null
+WHERE status = 'object_committed' AND published_version_id IS NOT null;
 DO $$
 BEGIN
   IF EXISTS (SELECT FROM context.record_versions

@@ -839,8 +839,21 @@ async fn the_present_state_of_each_file_becomes_a_version() -> Result<()> {
              server content_bytes 35, server documents 3, server file_bytes 9; 6"
         );
 
+        // The server stopped before it noted that this upload is finished. The file had the same contents before.
+        owner
+            .execute(
+                "INSERT INTO mcp.blob_uploads (user_id, actor, store_name, store_id, blob_id, s3_key, s3_upload_id, chunks_per_part, gen_id,
+                   gen_commitment, encrypted_dek, filename, reason, total_size_bytes, part_size_bytes, total_parts, status, expires_at,
+                   published_version_id, details, next_part_number, computed_sha256, resolved_mime_type)
+                 SELECT created_by, 'console', 'store', uuidv7(), uuidv7(), 'k', 'u', 5, 1, repeat('a', 64), decode(repeat('00', 72), 'hex'),
+                   'new.txt', 'test', 3, 5242880, 1, 'object_committed', now(), id, '{\"tags\": [\"a\"]}', 2, checksum, mime_type
+                 FROM context.record_versions WHERE version = 3",
+            )
+            .await?;
+
         // Going back keeps the versions. Each one counts again, for the person who made it.
         MIGRATOR.undo(&owner, BEFORE).await?;
+        assert_eq!(text("SELECT status::text FROM mcp.blob_uploads").await?, "published");
         assert_eq!(text(FILES).await?, files);
         assert_eq!(text(QUOTA).await?, "dad file_bytes 6, mom file_bytes 9, server file_bytes 15; 5");
         MIGRATOR.run_to(AFTER, &owner).await?;

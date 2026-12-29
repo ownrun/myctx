@@ -2,6 +2,7 @@
 BEGIN;
 \ir ../../helpers/records.sql
 \ir ../../helpers/blob.sql
+\ir ../../helpers/assistants.sql
 INSERT INTO context.users (username) VALUES ('p_mom'), ('p_dad');
 CREATE FUNCTION pg_temp.upload(p_file uuid, p_replace uuid, p_sha256 text) RETURNS void
 LANGUAGE sql AS $$
@@ -19,13 +20,14 @@ DECLARE
   dad uuid := context.resolve_user_id('p_dad');
   same uuid := gen_random_uuid();
   failed uuid := gen_random_uuid();
-  file uuid; version uuid; other uuid;
+  file uuid; version uuid; other uuid; twin uuid; later uuid;
 BEGIN
   PERFORM set_config('myctx.user_id', mom::text, true), set_config('myctx.scopes', 'console:full', true);
   SET LOCAL ROLE myctx_user;
   file := context.add_record('file', 'p_mom', 'a.pdf', p_mime => 'application/pdf', p_checksum => pg_temp.blob('one'));
   version := pg_temp.current_version(file);
   other := pg_temp.current_version(context.add_record('file', 'p_mom', 'b.pdf', p_mime => 'application/pdf', p_checksum => pg_temp.blob('two')));
+  twin := pg_temp.current_version(context.add_record('file', 'p_mom', 'c.pdf', p_mime => 'application/pdf', p_checksum => pg_temp.blob('one')));
   RESET ROLE;
   PERFORM pg_temp.upload(same, version, encode(sha256('one'), 'hex')), pg_temp.upload(failed, version, encode(sha256('one'), 'hex'));
 
@@ -36,17 +38,23 @@ BEGIN
   ASSERT NOT mcp.check_file_published(failed), 'an upload that failed after it stored the contents';
 
   SET LOCAL ROLE myctx_user;
-  -- Neither another person nor other contents count.
+  -- Neither another person, nor other contents, nor another file with the same contents count.
   PERFORM set_config('myctx.user_id', dad::text, true);
   PERFORM context.note_upload_published(same, version);
   PERFORM set_config('myctx.user_id', mom::text, true);
-  PERFORM context.note_upload_published(same, other);
+  PERFORM context.note_upload_published(same, other), context.note_upload_published(same, twin);
   SET LOCAL ROLE myctx_mcp;
   ASSERT NOT mcp.check_file_published(same), 'not published yet';
 
   -- Another upload of the same contents has changed their address already.
   SET LOCAL ROLE myctx_user;
+  ASSERT context.assert_upload_publishable(same, 'store:store/v1/' || same), 'the first request';
   PERFORM context.note_upload_published(same, version);
+  -- A second request to finish the upload comes after somebody renamed the file.
+  PERFORM context.save_record(file, 1, NULL, NULL, p_title => 'd.pdf');
+  later := pg_temp.current_version(file);
+  ASSERT later <> version AND NOT context.assert_upload_publishable(same, 'store:store/v1/' || same), 'the second request';
+  PERFORM context.note_upload_published(same, later);
   SET LOCAL ROLE myctx_mcp;
   ASSERT mcp.check_file_published(same) AND (SELECT published_version_id FROM mcp.blob_uploads WHERE file_id = same) = version, 'published';
   RESET ROLE;
@@ -58,14 +66,14 @@ DECLARE
   mom uuid := context.resolve_user_id('p_mom');
   doc uuid; refused boolean := false;
 BEGIN
-  INSERT INTO context.agents (user_id, agent_id, default_name) VALUES (mom, repeat('a', 64), 'Helper');
-  PERFORM set_config('myctx.user_id', mom::text, true), set_config('myctx.scopes', 'console:full', true);
+  PERFORM pg_temp.console(mom);
   SET LOCAL ROLE myctx_user;
   doc := context.add_record('document', 'p_mom', 'Passport', p_sensitive => true, p_sealed => pg_temp.seal('text'));
   PERFORM pg_temp.file(doc, 'person.pdf', 'application/pdf', pg_temp.blob('one'));
   RESET ROLE;
-  INSERT INTO context.record_grants (user_id, agent_id, record_id, asked, level, granted_at) VALUES (mom, repeat('a', 64), doc, 'edit', 'edit', now());
-  PERFORM set_config('myctx.scopes', 'context:read,context:write,vault:read,vault:write', true), set_config('myctx.agent_id', repeat('a', 64), true);
+  PERFORM pg_temp.assistant(mom, 'app');
+  INSERT INTO context.record_grants (user_id, agent_id, record_id, asked, level, granted_at)
+    VALUES (mom, current_setting('myctx.agent_id'), doc, 'edit', 'edit', now());
   SET LOCAL ROLE myctx_user;
   PERFORM pg_temp.file(doc, 'sensitive.pdf', 'application/pdf', pg_temp.blob('one'), true);
   BEGIN
