@@ -208,10 +208,10 @@ impl SignIn {
         let key = request.key.filter(|key| !key.is_empty());
         match (request.request_approved, key) {
             (Some(true), Some(key)) => Ok(Answer::Approved(ApprovedKey(Zeroizing::new(key)))),
-            (Some(true), None) => Err(Error::UnexpectedAnswer),
-            // Bitwarden also says `false` while it waits, but then without a date.
-            _ if request.response_date.is_some() => Ok(Answer::Denied),
-            _ => Ok(Answer::Waiting),
+            // Both servers also say `false` while they wait. Only an answer has a date.
+            (Some(false) | None, _) if request.response_date.is_none() => Ok(Answer::Waiting),
+            (Some(false), _) => Ok(Answer::Denied),
+            _ => Err(Error::UnexpectedAnswer),
         }
     }
 

@@ -29,10 +29,12 @@ fn without_scheme(raw: &str) -> Option<Url> {
     let is_host = match url.host()? {
         Host::Domain(name) => name.trim_matches('.').contains('.'),
         // The parser also makes an IP address from a number.
-        Host::Ipv4(ip) => raw.contains(&ip.to_string()),
+        Host::Ipv4(ip) => raw.split(['/', '\\', '?', '#', ':']).next()? == ip.to_string(),
         Host::Ipv6(_) => true,
     };
-    is_host.then_some(url)
+    // An `@` is more likely from an email address or a password.
+    let has_user = !url.username().is_empty() || url.password().is_some();
+    (is_host && !has_user).then_some(url)
 }
 
 #[cfg(test)]
@@ -46,8 +48,7 @@ mod tests {
         "https://bob:SECRET@login.example.com/reset/SECRET?code=SECRET#SECRET",
         "https://login.example.com"
     )]
-    #[case("bob:SECRET@example.com/SECRET", "https://example.com")]
-    #[case("bob:SE@CRET@example.com", "https://example.com")]
+    #[case("https://bob:SE@CRET@example.com", "https://example.com")]
     #[case("example.com:8443/SECRET", "https://example.com:8443")]
     #[case("http://192.0.2.10:8080/SECRET", "http://192.0.2.10:8080")]
     #[case("http://[2001:db8::1]:8080", "http://[2001:db8::1]:8080")]
@@ -76,6 +77,10 @@ mod tests {
     #[case("sk_live_SECRET")]
     #[case("alice:12345")]
     #[case("12345678")]
+    #[case("3221225994/192.0.2.10")]
+    #[case("word@SECRET.word")]
+    #[case(":word@SECRET.word")]
+    #[case("mailto:alice@example.com")]
     fn leaves_out_what_is_no_address(#[case] raw: &str) {
         assert_eq!(website(raw), None);
     }

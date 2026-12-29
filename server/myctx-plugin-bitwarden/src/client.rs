@@ -80,10 +80,12 @@ fn normalize(server: &str) -> Result<String, Error> {
         && url.password().is_none()
         && url.query().is_none()
         && url.fragment().is_none();
-    if !is_plain || server.len() > MAX_TEXT || server.contains(char::is_control) {
+    // Not the length that was entered: `Url` writes some characters with more bytes.
+    let server_url = url.as_str().trim_end_matches('/');
+    if !is_plain || server_url.len() > MAX_TEXT || server.contains(char::is_control) {
         return Err(Error::InvalidAddress);
     }
-    Ok(url.as_str().trim_end_matches('/').to_owned())
+    Ok(server_url.to_owned())
 }
 
 /// Connects only to the addresses that were checked, without redirects and without the proxy of the environment.
@@ -299,6 +301,13 @@ mod tests {
     #[case("https://vault.example.com/\r\nX-Other: 1")]
     fn refuses_other_addresses(#[case] server: &str) {
         let refused = login(server, "alice@example.com", CLIENT_ID, "secret");
+        assert!(matches!(refused, Err(Error::InvalidAddress)));
+    }
+
+    #[test]
+    fn limits_the_length_that_it_saves() {
+        let server = format!("https://vault.example.com/{}", "\u{e9}".repeat(90));
+        let refused = login(&server, "alice@example.com", CLIENT_ID, "secret");
         assert!(matches!(refused, Err(Error::InvalidAddress)));
     }
 

@@ -534,6 +534,7 @@ async fn understands_waiting_denied_and_gone() -> anyhow::Result<()> {
 #[rstest]
 #[case::unrelated(json!({}))]
 #[case::other_request(json!({"id": id(901), "requestApproved": false, "responseDate": REVISION}))]
+#[case::no_decision(json!({"id": id(900), "responseDate": REVISION, "key": "4.AAAA"}))]
 #[case::no_key(json!({"id": id(900), "requestApproved": true, "responseDate": REVISION, "key": null}))]
 #[case::empty_key(json!({"id": id(900), "requestApproved": true, "responseDate": REVISION, "key": ""}))]
 #[tokio::test]
@@ -631,6 +632,22 @@ async fn opens_only_the_keys_of_organizations_that_it_needs() -> anyhow::Result<
     let names: Vec<_> = list.items.iter().map(|item| item.name.as_str()).collect();
     assert_eq!(names, ["Example shop", "Card", "Passport", "Alarm"]);
     assert_eq!(list.unreadable, 6);
+    Ok(())
+}
+
+#[tokio::test]
+async fn tries_only_one_key_for_an_organization() -> anyhow::Result<()> {
+    let fake = Fake::new().await?;
+    fake.change(|state| {
+        let organizations = &mut state.vault["profile"]["organizations"];
+        let broken = json!({"id": organizations[0]["id"], "key": "4.AAAA"});
+        *organizations = json!([broken, organizations[0]]);
+    });
+    let refused = error(fake.reveal(target(2, "password")).await);
+    assert!(matches!(
+        refused,
+        Some(Error::Crypto(CryptoError::WrongKey))
+    ));
     Ok(())
 }
 
