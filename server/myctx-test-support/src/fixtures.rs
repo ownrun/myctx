@@ -703,11 +703,11 @@ max_initial_messages = 25
             Router::new()
                 .route_service("/mcp", mcp)
                 .route_layer(middleware::from_fn_with_state(
-                    myctx_http::oauth::SignInState {
+                    myctx_routes::oauth::SignInState {
                         options: Arc::new(http_options(&config)),
                         oauth,
                     },
-                    myctx_http::oauth::bearer_auth_middleware,
+                    myctx_routes::oauth::bearer_auth_middleware,
                 ));
         Ok(app)
     }

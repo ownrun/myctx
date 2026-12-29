@@ -158,7 +158,7 @@ sql_exceptions."context.save_record" = "Updates what it imported. It should ask 
 sql_exceptions."mcp.issue_setup_draft" = "Starts a new connection. The drafts belong in 14_sources.sql"
 sql_exceptions."mcp.take_setup_draft" = "Finishes a new connection. The drafts belong in 14_sources.sql"
 
-[crates.myctx-http]
+[crates.myctx-routes]
 layer = "surface"
 question = "What does the server do for each web address, except `/mcp`?"
 never_knows = "SQL, keys and stored secrets"
@@ -238,11 +238,11 @@ uses = [
   "myctx-config",
   "myctx-core",
   "myctx-database",
-  "myctx-http",
   "myctx-keyfiles",
   "myctx-mcp",
   "myctx-oauth",
   "myctx-options",
+  "myctx-routes",
   "myctx-search",
   "myctx-sources",
   "myctx-transfers",

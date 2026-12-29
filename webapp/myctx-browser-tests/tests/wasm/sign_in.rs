@@ -41,7 +41,7 @@ fn fingerprint_asset(prefix: &str, ext: &str, bytes: Vec<u8>) -> FingerprintedAs
     }
 }
 
-/// Mirror `server/myctx-http/src/routes/assets.rs` single-module SRI bootstrap using the real
+/// Mirror `server/myctx-routes/src/routes/assets.rs` single-module SRI bootstrap using the real
 /// `webapp/myctx-console/dist/` build artifacts.
 fn build_single_module_assets(env: &WasmTestEnv) -> Result<SingleModuleAssets> {
     let dist = env.dist_dir();

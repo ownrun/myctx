@@ -17,11 +17,11 @@ use axum::{Json, Router};
 use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_config::Config;
 use myctx_core::db::DbPools;
-use myctx_http::ConsoleState;
-use myctx_http::file_links;
-use myctx_http::oauth;
 use myctx_oauth::OAuthState;
 use myctx_options::search::search_options;
+use myctx_routes::ConsoleState;
+use myctx_routes::file_links;
+use myctx_routes::oauth;
 use myctx_sources::SourcesHandle;
 use myctx_transfers::FilesState;
 use tower::limit::ConcurrencyLimitLayer;
@@ -210,7 +210,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         blobs,
         transfers,
     });
-    let console_routes = myctx_http::router(console_state);
+    let console_routes = myctx_routes::router(console_state);
 
     let req_id_header = HeaderName::from_static(HEADER_REQUEST_ID);
 
@@ -452,8 +452,8 @@ mod tests {
     use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_config::{Config, RuntimeSecrets};
     use myctx_core::db::DbPools;
-    use myctx_http::oauth::www_authenticate_header;
     use myctx_oauth::OAuthState;
+    use myctx_routes::oauth::www_authenticate_header;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt as _;
 

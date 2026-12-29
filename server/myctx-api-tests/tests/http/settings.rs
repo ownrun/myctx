@@ -9,8 +9,8 @@ use http::{Method, StatusCode, header};
 use jiff::{SignedDuration, Timestamp};
 use myctx::options::http_options;
 use myctx_api_tests::app_with;
-use myctx_http::ConsoleState;
-use myctx_http::options::HttpOptions;
+use myctx_routes::ConsoleState;
+use myctx_routes::options::HttpOptions;
 use myctx_test_support::fixtures::{TestServer, WebClient, build_multipart_body, json_str};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
@@ -98,7 +98,7 @@ async fn uploads_need_a_store_that_accepts_files(
     person: &WebClient<'_>,
 ) -> Result<()> {
     for (accepts_files, expected) in [(false, StatusCode::FORBIDDEN), (true, StatusCode::CREATED)] {
-        let app = myctx_http::router(Arc::new(ConsoleState {
+        let app = myctx_routes::router(Arc::new(ConsoleState {
             options: Arc::new(HttpOptions {
                 accepts_files,
                 ..http_options(&env.config)

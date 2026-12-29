@@ -1203,7 +1203,7 @@ async fn verify_successive_edits(
     version: i64,
 ) -> Result<()> {
     use myctx_core::db::DbPools;
-    use myctx_http::ConsoleState;
+    use myctx_routes::ConsoleState;
     use myctx_transfers::FileTransfers;
     use sqlx::postgres::PgPoolOptions;
     use tokio::sync::{Notify, Semaphore};
@@ -1233,7 +1233,7 @@ async fn verify_successive_edits(
         std::time::Duration::from_secs(5),
         std::time::Duration::from_secs(30),
     );
-    let app = myctx_http::router(Arc::new(ConsoleState {
+    let app = myctx_routes::router(Arc::new(ConsoleState {
         options: Arc::new(myctx::options::http_options(&env.config)),
         search: Arc::default(),
         oauth: env.oauth.clone(),
