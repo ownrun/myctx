@@ -133,7 +133,8 @@ pub async fn add_contents(
 }
 
 /// The file of an upload that has published this version. If the file had the same contents and type before, there is no
-/// new version, and its current one has them. An assistant with an approval, or one that adds a
+/// new version, and its current one has them. The title and description are those of the version, because whoever has only
+/// an upload link must not read what somebody wrote later. An assistant with an approval, or one that adds a
 /// sensitive file, may not read all of it.
 pub async fn uploaded_file(
     tx: &mut UserTx,
@@ -153,11 +154,10 @@ pub async fn uploaded_file(
         (file, _) => (file?, version),
     };
     let row = sqlx::query(
-        "SELECT r.space, r.prefix, r.sensitive, r.title, r.revision, v.version, t.body, t.sealed,
+        "SELECT r.space, r.prefix, r.sensitive, r.revision, v.version, coalesce(v.title, r.title) AS title, v.body, v.sealed,
                 coalesce(v.created_at, r.updated_at) AS saved_at,
                 context.person_name(coalesce(v.created_by, r.updated_by)) AS saved_by
          FROM context.records r LEFT JOIN context.record_versions v ON v.id = $2
-         LEFT JOIN context.record_texts t ON t.record_id = r.id
          WHERE r.id = $1",
     )
     .bind(file.id.as_uuid())

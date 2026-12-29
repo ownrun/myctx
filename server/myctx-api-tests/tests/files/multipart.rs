@@ -3049,10 +3049,26 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         .await?;
     let third = alice.complete(third, StatusCode::CREATED).await?;
     assert_eq!(third["version"], 3, "{third}");
+    // Whoever has only the link does not read what was written later.
+    let edit = json!({"expected_revision": 3, "title": "Later.pdf", "body": "Written later"});
+    let record = format!("/api/content/records/{path}");
+    let (status, edited) = alice
+        .send(
+            reqwest::Method::PATCH,
+            &record,
+            edit.to_string(),
+            "application/json",
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{edited:?}");
     let done = alice.complete(same, StatusCode::OK).await?;
     assert_eq!(
         (&done["version_id"], &done["version"]),
         (&started["version_id"], &json!(2))
+    );
+    assert_eq!(
+        (&done["filename"], &done["description"]),
+        (&json!("Passport.pdf"), &json!(""))
     );
     let status = format!("/api/content/files/multipart/{same}/status");
     let (_, status) = alice
