@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode};
-use myctx_test_support::fixtures::{RECORD_ACCESS, TestServer, json_arr, json_str, named, shown};
+use myctx_test_server::fixtures::{RECORD_ACCESS, TestServer, json_arr, json_str, named, shown};
 use myctx_types::{RecordKind, RecordUuid};
 use serde_json::{Value, json};
 

@@ -3,8 +3,8 @@
 use myctx_access::Switch;
 use myctx_access::requests::{RequestAnswer, request_answer};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_plugins::PluginSyncEngine;
-use myctx_plugins::sync::PasswordForAssistant;
+use myctx_plugin_host::PluginSyncEngine;
+use myctx_plugin_host::sync::PasswordForAssistant;
 use myctx_types::{AskedSecret, AssistantAction, AuthScope, MAX_QUERY_CHARS, QuestionUuid};
 use rmcp::model::CallToolResult;
 use serde_json::json;

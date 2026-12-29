@@ -4,7 +4,7 @@ use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::{StatusCode, header};
 use myctx_admin::database::connect;
 use myctx_admin::users::{UsersUpdateArgs, update_user};
-use myctx_test_support::fixtures::{TestServer, json_arr, json_str, json_uuid};
+use myctx_test_server::fixtures::{TestServer, json_arr, json_str, json_uuid};
 use serde_json::json;
 
 pub async fn user_rename(env: &TestServer) -> Result<()> {

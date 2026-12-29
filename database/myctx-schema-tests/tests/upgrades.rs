@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use myctx_admin::database::{
     RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages, connect,
 };
-use myctx_plugins::Plugins;
+use myctx_plugin_host::Plugins;
 use myctx_schema::{MIGRATOR, Secrets, check_version};
 use myctx_schema_tests::{TestDatabase, begin_role_tx, describe, exclusive, isolated};
 use myctx_sealing::DatabaseKey;

@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use clap::Args;
 use myctx_blobs::{S3Client, run_local_filesystem_qualification, run_s3_provider_qualification};
 use myctx_config::Config;
-use myctx_config::options::stores;
+use myctx_config::stores;
 use myctx_types::{S3Prefix, StoreName};
 
 #[derive(Args)]

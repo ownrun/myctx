@@ -3,8 +3,8 @@ use std::io::Cursor;
 
 use anyhow::{Context as _, Result};
 use myctx_blobs::{BlobStore as _, StoreOptions, StoreRegistry};
-use myctx_blobs_test_support::TestS3Fixture;
 use myctx_test_basics::TestTempDir;
+use myctx_test_stores::TestS3Fixture;
 use myctx_types::{BlobRef, StoreName};
 use tokio::io::AsyncReadExt as _;
 
@@ -93,7 +93,7 @@ async fn registry_remote_only_never_opens_or_creates_local_blob_dir() -> Result<
 #[tokio::test]
 async fn registry_three_store_coexistence_and_mount_health() -> Result<()> {
     use myctx_blobs::RecipientPolicy;
-    use myctx_blobs_test_support::TestLocalEncFixture;
+    use myctx_test_stores::TestLocalEncFixture;
 
     let s3_fx = TestS3Fixture::open_default("reg-3store", "my_s3").await?;
     let enc_fx =

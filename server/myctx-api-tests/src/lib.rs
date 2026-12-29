@@ -8,9 +8,9 @@ use std::sync::Arc;
 use anyhow::Result;
 use axum::Router;
 use myctx_config::{Config, EmbeddingBackend};
-use myctx_plugins::PluginsHandle;
+use myctx_plugin_host::PluginsHandle;
 use myctx_server::{ServerComponents, build_app};
-use myctx_test_support::fixtures::{TestServer, with_fixture};
+use myctx_test_server::fixtures::{TestServer, with_fixture};
 use myctx_types::EmbeddingProfile;
 
 fn app(env: &TestServer) -> Result<Router> {

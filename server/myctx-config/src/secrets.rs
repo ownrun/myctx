@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use base64::Engine as _;
-use myctx_keyfiles::MAX_IDENTITIES_BYTES;
+use myctx_age_keys::MAX_IDENTITIES_BYTES;
 use myctx_types::{EmbeddingProfile, StoreName};
 use secrecy::{ExposeSecret, SecretString};
 use zeroize::Zeroizing;

@@ -5,7 +5,7 @@ use myctx_blobs::{
     PutCondition, S3Client, S3Connection, S3Credentials, S3Error, S3SseMode,
     run_s3_provider_qualification,
 };
-use myctx_blobs_test_support::{MockS3Server, test_s3_connection, test_s3_credentials};
+use myctx_test_stores::{MockS3Server, test_s3_connection, test_s3_credentials};
 use secrecy::SecretString;
 
 fn make_client_for_mock(

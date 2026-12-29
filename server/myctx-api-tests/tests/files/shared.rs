@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::Result;
 use http::StatusCode;
 use myctx_admin::blobs::{GcBlobsOptions, run_gc_blobs_with_options};
-use myctx_test_support::fixtures::{TestServer, count_disk_blobs, json_uuid, sha256_hex};
+use myctx_test_server::fixtures::{TestServer, count_disk_blobs, json_uuid, sha256_hex};
 use serde_json::json;
 use uuid::Uuid;
 

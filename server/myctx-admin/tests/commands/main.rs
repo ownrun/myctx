@@ -6,7 +6,7 @@ mod s3_stores;
 mod users_and_ownership;
 
 use anyhow::Result;
-use myctx_test_support::fixtures::{TestServer, with_fixture};
+use myctx_test_server::fixtures::{TestServer, with_fixture};
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]

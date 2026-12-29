@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use axum::http::StatusCode;
 use myctx_api_tests::with_server;
 use myctx_console_tests::{FilePayload, Locator, NameMatch, Page, PageGuard, WasmTestEnv};
-use myctx_test_support::fixtures::{NewFile, TestServer, json_str, shown};
+use myctx_test_server::fixtures::{NewFile, TestServer, json_str, shown};
 use myctx_types::UserId;
 use serde_json::{Value, json};
 

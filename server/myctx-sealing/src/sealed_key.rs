@@ -8,7 +8,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use jiff::Timestamp;
-use myctx_keyfiles::{AgeRecipient, ParsedIdentities};
+use myctx_age_keys::{AgeRecipient, ParsedIdentities};
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;

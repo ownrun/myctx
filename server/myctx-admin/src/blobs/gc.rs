@@ -7,7 +7,7 @@ use myctx_blobs::blob_store::{BlobStoreGc, LocalPlaintextBlobStore};
 use myctx_blobs::local_encrypted_store::{LocalEncryptedGcStore, TmpSweepStats};
 use myctx_blobs::s3_store::S3EncryptedGcStore;
 use myctx_blobs::safe_fs::validate_local_store_dirfd_overlaps;
-use myctx_config::options::stores::{s3_connection, s3_credentials};
+use myctx_config::stores::{s3_connection, s3_credentials};
 use myctx_config::{Config, FilesConfig, StoreConfig, normalize_database_url};
 use myctx_db::RowEntityUuid;
 use myctx_types::{BlobId, BlobListEntry, BlobRef, StoreId, StoreKind, StoreName};
@@ -754,15 +754,15 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use age::secrecy::ExposeSecret as _;
+    use myctx_age_keys::AgeRecipient;
     use myctx_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
     use myctx_blobs::s3_store::S3EncryptedBlobStore;
     use myctx_blobs::{BlobStore, RecipientPolicy};
-    use myctx_blobs_test_support::{
+    use myctx_config::{RuntimeSecrets, StoreConfig};
+    use myctx_test_stores::{
         MockS3Server, test_encryption_options, test_s3_connection, test_s3_credentials,
         test_s3_store_options,
     };
-    use myctx_config::{RuntimeSecrets, StoreConfig};
-    use myctx_keyfiles::AgeRecipient;
     use myctx_types::{
         BlobDeleteBatchResult, BlobError, BlobListPage, BoxFuture, StoreId, StoreName,
     };
@@ -1467,7 +1467,7 @@ required_scopes = ["context:read"]
 
     #[tokio::test]
     async fn local_encrypted_gc_sweep_keeps_new_contents() -> Result<()> {
-        let fx = myctx_blobs_test_support::TestLocalEncFixture::open_new(
+        let fx = myctx_test_stores::TestLocalEncFixture::open_new(
             "gc-lenc",
             "local_enc",
             RecipientPolicy::PqRequired,
@@ -1569,7 +1569,7 @@ required_scopes = ["context:read"]
         {
             use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
-            let fx = myctx_blobs_test_support::TestLocalEncFixture::open_new(
+            let fx = myctx_test_stores::TestLocalEncFixture::open_new(
                 "gc-tmp-fail",
                 "local_enc",
                 RecipientPolicy::PqRequired,

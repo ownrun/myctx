@@ -7,24 +7,24 @@ use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_admin::blobs::{VerifyBlobsOptions, run_keys_drain_uploads, run_verify_blobs_encrypted};
-use myctx_auth::OAuthState;
+use myctx_age_keys::ParsedIdentities;
 use myctx_blobs::StoreRegistry;
 use myctx_blobs::maintenance::run_keys_init_encrypted;
-use myctx_blobs_test_support::MockS3Server;
 use myctx_caller::{Caller, ServiceError};
-use myctx_config::options::stores;
+use myctx_config::stores;
 use myctx_config::{Config, S3Credentials, S3StoreCliConfig, StoreSecrets};
 use myctx_db::db::DbPools;
-use myctx_keyfiles::ParsedIdentities;
+use myctx_identity::OAuthState;
 use myctx_records::files::contents::NewContents;
 use myctx_records::files::place::UploadPlace;
 use myctx_server::options::{file_options, oauth_options};
 use myctx_server::{ServerComponents, build_app};
-use myctx_test_support::fixtures::{
+use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, RECORD_ACCESS, TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets,
     mint_web_cookie, sha256_hex,
 };
-use myctx_test_support::fixtures::{shown, with_fixture};
+use myctx_test_server::fixtures::{shown, with_fixture};
+use myctx_test_stores::MockS3Server;
 use myctx_transfers::{
     FileTransfers, FilesState, MultipartCaller, MultipartInitInput, UploadError, UploadErrorCode,
     commit_multipart_upload,

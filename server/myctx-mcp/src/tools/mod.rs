@@ -14,7 +14,7 @@ use myctx_access::Access;
 use myctx_access::only_selected;
 use myctx_access::requests::{RequestAnswer, request_answer};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_plugins::{Connections, PluginsHandle};
+use myctx_plugin_host::{Connections, PluginsHandle};
 use myctx_records::Records;
 use myctx_records::changes::{Changes, ask_action};
 use myctx_search::Search;

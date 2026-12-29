@@ -19,7 +19,7 @@ hkdf = { workspace = true }
 http = { workspace = true }
 httpdate = { workspace = true }
 jiff = { workspace = true }
-myctx-keyfiles = { workspace = true }
+myctx-age-keys = { workspace = true }
 myctx-types = { workspace = true }
 md-5 = { workspace = true }
 percent-encoding = { workspace = true }
@@ -43,8 +43,8 @@ zeroize = { workspace = true }
 rustix = { workspace = true }
 
 [dev-dependencies]
-myctx-blobs-test-support = { workspace = true }
 myctx-test-basics = { workspace = true }
+myctx-test-stores = { workspace = true }
 rstest = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
 

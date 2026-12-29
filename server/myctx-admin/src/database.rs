@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use myctx_config::{load_old_secrets_key, load_old_sources_key, normalize_database_url};
-use myctx_plugins::{LoginBinding, Plugins};
+use myctx_plugin_host::{LoginBinding, Plugins};
 use myctx_schema::{
     MIGRATOR, OldLogin, SETUP_SQL, SecretField, Secrets, applied_migrations, check_access,
     check_version, up_migrations,

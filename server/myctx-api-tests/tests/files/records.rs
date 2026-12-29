@@ -7,7 +7,7 @@ use myctx_records::files::contents::NewContents;
 use myctx_records::files::place::UploadPlace;
 use myctx_schema_tests::enroll_embeddings;
 use myctx_search::text::{Extractor, UnreadableFiles};
-use myctx_test_support::fixtures::{
+use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, build_multipart_body, count_disk_blobs,
     json_str, protect, shown,
 };

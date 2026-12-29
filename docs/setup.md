@@ -83,7 +83,7 @@ The [configuration template](../self-hosting/config.toml) allows members of the 
 
 See the [Rauthy client](../self-hosting/rauthy/client.json), [Pocket ID browser setup](../self-hosting/pocket-id/README.md) and [authorization design](decisions/0002-external-authorization.md).
 
-If your provider issues only standard OIDC scopes, set `scopes_supported` and `required_scopes` to those scopes. Set `default_scopes` to the minimum myctx permissions needed by all such clients. These grants [apply only to tokens without myctx scopes](../server/myctx-auth/src/broker/oidc.rs).
+If your provider issues only standard OIDC scopes, set `scopes_supported` and `required_scopes` to those scopes. Set `default_scopes` to the minimum myctx permissions needed by all such clients. These grants [apply only to tokens without myctx scopes](../server/myctx-identity/src/broker/oidc.rs).
 
 A token needs all of `required_scopes`, so by default an assistant with only `vault:read` cannot connect. To allow assistants that see only files, set `required_scopes` to a scope that all your tokens have. They then have to ask for every other scope themselves.
 

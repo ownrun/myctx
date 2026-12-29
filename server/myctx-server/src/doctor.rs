@@ -3,19 +3,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use myctx_auth::probe_oidc_provider_discovery_and_jwks;
+use myctx_age_keys::ParsedIdentities;
 use myctx_blobs::{
     KeyEnvelopeBackend, LocalEncryptedDirs, LocalKeyEnvelopeBackend, LocalPlaintextBlobStore,
     S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope, validate_local_store_dirfd_overlaps,
 };
-use myctx_config::options::stores;
+use myctx_config::stores;
 use myctx_config::{
     ClientAuthMethod, Config, LocalEncryptedConfig, LocalPlaintextConfig, ProviderRegistrationMode,
     RecipientPolicy, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
     verify_s3_credentials_file_modes,
 };
 use myctx_db::db::DbPools;
-use myctx_keyfiles::ParsedIdentities;
+use myctx_identity::probe_oidc_provider_discovery_and_jwks;
 use myctx_types::StoreName;
 use secrecy::ExposeSecret as _;
 
@@ -1010,9 +1010,9 @@ enabled = {enabled}
         use std::os::unix::fs::PermissionsExt as _;
 
         use age::secrecy::ExposeSecret as _;
+        use myctx_age_keys::AgeRecipient;
         use myctx_blobs::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
         use myctx_config::StoreSecrets;
-        use myctx_keyfiles::AgeRecipient;
         use myctx_types::StoreId;
 
         let base = myctx_test_basics::TestTempDir::new("doc-ro")?;

@@ -11,13 +11,13 @@ use myctx_admin::users::{
     ownership_transfer_circle, ownership_transfer_document, update_user,
 };
 use myctx_caller::{Caller, ServiceError};
-use myctx_plugins::store::{
+use myctx_plugin_host::store::{
     PluginChange, PluginOwner, create_plugin_with_limit, list_user_plugins, update_plugin_tx,
 };
-use myctx_plugins::{Connections, Login, LoginChange, PluginAuditActor, PluginAuditMeta};
+use myctx_plugin_host::{Connections, Login, LoginChange, PluginAuditActor, PluginAuditMeta};
 use myctx_schema_tests::begin_role_tx;
-use myctx_test_support::fixtures::TestServer;
-use myctx_test_support::mocks::mock_plugins;
+use myctx_test_server::fixtures::TestServer;
+use myctx_test_server::mocks::mock_plugins;
 use myctx_types::{EffectiveScopes, PluginKind, RecordKind, TokenHash, UserId};
 use sqlx::PgConnection;
 use uuid::Uuid;

@@ -9,7 +9,7 @@ use myctx_search::documents::{
     DocumentSortOrder, SearchDocumentsQuery, catalog, query_search_documents,
 };
 use myctx_search::lists::{ListQuery, RecordFilter, browse_in_tx, list_records};
-use myctx_test_support::fixtures::{NewFile, TestServer, json_arr, json_str, protect, shown};
+use myctx_test_server::fixtures::{NewFile, TestServer, json_arr, json_str, protect, shown};
 use myctx_types::{
     AgentId, ApprovalTime, AuthScope, EffectiveScopes, FILE_EXTRACTOR_VERSION, FileKind,
     RecordKind, RecordUuid, UserId,

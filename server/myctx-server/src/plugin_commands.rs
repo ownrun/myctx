@@ -3,17 +3,17 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use myctx_caller::Caller;
-use myctx_config::options::stores;
+use myctx_config::stores;
 use myctx_config::{Config, DbRole};
 use myctx_db::db::DbPools;
-use myctx_plugin_imap::{ImapCredentials, ImapPluginConfig, ImapTransport as _, LiveImapTransport};
-use myctx_plugins::store::{
+use myctx_plugin_host::store::{
     PluginChange, PluginOwner, create_plugin_with_limit, list_user_plugins, update_plugin_tx,
 };
-use myctx_plugins::{
+use myctx_plugin_host::{
     Connections, Login, LoginChange, PluginAuditActor, PluginAuditMeta, PluginRecord,
     PluginSyncEngine, SyncOutcome,
 };
+use myctx_plugin_imap::{ImapCredentials, ImapPluginConfig, ImapTransport as _, LiveImapTransport};
 use myctx_transfers::FileStore;
 use myctx_types::{
     EffectiveScopes, ImapTlsMode, PluginKind, PluginName, PluginUuid, SyncMode, UserId, Username,

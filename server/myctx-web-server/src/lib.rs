@@ -1,0 +1,73 @@
+//! What does the server do for each web address?
+//!
+//! Never knows: SQL, keys and stored secrets.
+
+mod access;
+mod app;
+mod assets;
+mod auth;
+mod console;
+mod cookies;
+mod error;
+mod headers;
+mod health;
+mod http;
+mod http_util;
+mod icons;
+mod log;
+mod mcp;
+pub mod options;
+mod plugins;
+mod records;
+mod search;
+mod session;
+#[cfg(test)]
+mod test_support;
+mod transfers;
+
+use std::sync::Arc;
+
+use myctx_access::Access;
+use myctx_identity::{OAuthState, SignIns};
+use myctx_plugin_host::{Connections, PluginsHandle};
+use myctx_records::Records;
+use myctx_records::changes::Changes;
+use myctx_search::Search;
+use myctx_transfers::{FileTransfers, FilesState};
+
+pub use self::app::router;
+pub use self::health::{Readiness, ReadyCheck};
+use crate::options::HttpOptions;
+
+/// What the web server needs. [`router`] turns it into all addresses.
+pub struct WebServer<M> {
+    pub options: Arc<HttpOptions>,
+    pub access: Access,
+    pub records: Records,
+    pub changes: Changes,
+    pub search: Search,
+    pub sign_ins: SignIns,
+    pub connections: Connections,
+    pub oauth: Arc<OAuthState>,
+    pub files: Arc<FilesState>,
+    /// Without it, plugins are off.
+    pub plugins: Option<PluginsHandle>,
+    /// Answers assistants at `/mcp`. Requests without a token only get this far if the list of tools is public.
+    pub mcp: M,
+    pub ready: ReadyCheck,
+}
+
+/// What the addresses of the console need.
+#[derive(Clone)]
+struct ConsoleState {
+    options: Arc<HttpOptions>,
+    access: Access,
+    records: Records,
+    changes: Changes,
+    search: Search,
+    sign_ins: SignIns,
+    connections: Connections,
+    oauth: Arc<OAuthState>,
+    plugins: Option<PluginsHandle>,
+    transfers: Arc<FileTransfers>,
+}

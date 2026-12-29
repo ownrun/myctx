@@ -1,7 +1,7 @@
 //! Assistants read the text of files, page by page.
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
-use myctx_test_support::fixtures::{
+use myctx_test_server::fixtures::{
     NewFile, StoredBlob, TestServer, header_str, json_arr, json_str,
 };
 use myctx_types::{ApprovalTime, RecordUuid};

@@ -12,14 +12,14 @@ use myctx_admin::blobs::{
     run_verify_blobs_encrypted,
 };
 use myctx_admin::database::connect;
+use myctx_age_keys::ParsedIdentities;
 use myctx_blobs::maintenance::{run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted};
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
-use myctx_config::options::stores;
+use myctx_config::stores;
 use myctx_config::{Config, EncryptedStoreCliConfig, EncryptedStoreCliTarget};
-use myctx_keyfiles::ParsedIdentities;
 use myctx_schema_tests::{begin_role_tx, isolated, replace_db_and_creds};
 use myctx_test_basics::TestTempDir;
-use myctx_test_support::fixtures::{
+use myctx_test_server::fixtures::{
     StoredBlob, attach_stored_file, check_attachment, encryption_toml_block, sha256_hex,
 };
 use myctx_types::{StoreId, StoreName};

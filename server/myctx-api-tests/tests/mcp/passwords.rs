@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context as _, Result};
 use http::StatusCode;
-use myctx_test_support::fixtures::{FULL_MCP_SCOPES, TestServer, WebClient, json_arr, json_str};
-use myctx_test_support::mocks::{LIBRARY_CHANGED, PHONE_POLLS, PHONE_REQUESTS, SECRETS_READ, SLOW};
+use myctx_test_server::fixtures::{FULL_MCP_SCOPES, TestServer, WebClient, json_arr, json_str};
+use myctx_test_server::mocks::{LIBRARY_CHANGED, PHONE_POLLS, PHONE_REQUESTS, SECRETS_READ, SLOW};
 use myctx_types::PluginUuid;
 use reqwest::Method;
 use serde_json::{Value, json};

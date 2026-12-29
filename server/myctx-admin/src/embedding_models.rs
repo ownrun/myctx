@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 use clap::Subcommand;
-use myctx_config::options::search::embedding_profiles;
+use myctx_config::search::embedding_profiles;
 use myctx_search::embeddings::model_identity;
 use myctx_search::options::EmbeddingBackend;
 use myctx_types::{

@@ -56,7 +56,7 @@ document and vault permissions inside the existing user transaction.
 | Approved file links | Store the approval ID and the verified agent identity and connection binding captured when MCP issued the link. |
 | [Upload reservations](../../server/myctx-transfers/src/capability.rs) | Persist the caller, target document and replacement, description, audit reason, retry count, claim and expiry. Apply the same rules to forms, raw uploads and multipart initialization. |
 | [Issuance windows and capacity](../../server/myctx-transfers/src/capability.rs) | Serialize issuance per owner in a short transaction. Keep timestamped issuance records through the rate window even after redemption, eviction or expiry. Count active links across replicas. |
-| [Connector setup drafts](../../server/myctx-plugins/src/draft.rs) | Store non-secret fields, owner, digest and expiry. Delete and return the draft in one owner-checked statement. A wrong account cannot consume it. |
+| [Connector setup drafts](../../server/myctx-plugin-host/src/draft.rs) | Store non-secret fields, owner, digest and expiry. Delete and return the draft in one owner-checked statement. A wrong account cannot consume it. |
 
 Use database time for expiry and limits. Lock the owner first and check
 their budget. Then take a transaction-scoped lock for the shared capacity
@@ -208,9 +208,9 @@ before reusing headers. Reject stale sync updates after a mailbox reset.
 
 | Previous dependency | Decision |
 | --- | --- |
-| [IMAP search](../../server/myctx-plugins/src/sync/feed.rs) can add thread members from a previous unfiltered request. | Build filtered groups from the same bounded query on cold and warm servers. Remove the sibling cache and its merge step. This may show fewer unrelated messages. |
-| [Feed summaries](../../server/myctx-plugins/src/sync/cache.rs) are invalidated only on the replica that sees the change. | Read the current source selection and configuration revisions on each request. Include them and the owner in the cache key. Bypass the cache if a revision is unavailable. Keep import and dismissal checks live. |
-| [Source sync](../../server/myctx-plugins/src/sync/scheduler.rs) can outlive its advisory lock connection. | Reload the source after locking and skip superseded scheduled work. Check the source revision in the same transaction as the write. Advance a folder cursor only if the previous mailbox generation and UID still match. Reject stale inserts after a reset. Stop on conflict. Existing external-key uniqueness prevents duplicate active documents. |
+| [IMAP search](../../server/myctx-plugin-host/src/sync/feed.rs) can add thread members from a previous unfiltered request. | Build filtered groups from the same bounded query on cold and warm servers. Remove the sibling cache and its merge step. This may show fewer unrelated messages. |
+| [Feed summaries](../../server/myctx-plugin-host/src/sync/cache.rs) are invalidated only on the replica that sees the change. | Read the current source selection and configuration revisions on each request. Include them and the owner in the cache key. Bypass the cache if a revision is unavailable. Keep import and dismissal checks live. |
+| [Source sync](../../server/myctx-plugin-host/src/sync/scheduler.rs) can outlive its advisory lock connection. | Reload the source after locking and skip superseded scheduled work. Check the source revision in the same transaction as the write. Advance a folder cursor only if the previous mailbox generation and UID still match. Reject stale inserts after a reset. Stop on conflict. Existing external-key uniqueness prevents duplicate active documents. |
 
 </details>
 
@@ -226,9 +226,9 @@ work, the decision belongs in PostgreSQL.
 | Resource | Why it can stay |
 | --- | --- |
 | Sign-in transactions, web sessions, logout replay records, grants, audit, source schedules and cursors | Already in PostgreSQL. Keep the existing authorities. |
-| [OIDC metadata and public keys](../../server/myctx-auth/src/broker/oidc.rs) | Refresh locally with bounded lifetimes. A cold start reloads public data. Continue verifying each token. |
-| [Upload locks](../../server/myctx-transfers/src/multipart/upload.rs) and [sync locks](../../server/myctx-plugins/src/sync/locks.rs) | Local guards reject redundant work early. Database claims or advisory locks coordinate processes. Local guards cannot be required for correctness. |
-| [Multipart cleanup](../../server/myctx-transfers/src/multipart/sweeper.rs) and [auth pruning](../../server/myctx-auth/src/broker/session.rs) | Each worker may schedule cleanup. Coordinate destructive operations in PostgreSQL and tolerate repeated cleanup. |
+| [OIDC metadata and public keys](../../server/myctx-identity/src/broker/oidc.rs) | Refresh locally with bounded lifetimes. A cold start reloads public data. Continue verifying each token. |
+| [Upload locks](../../server/myctx-transfers/src/multipart/upload.rs) and [sync locks](../../server/myctx-plugin-host/src/sync/locks.rs) | Local guards reject redundant work early. Database claims or advisory locks coordinate processes. Local guards cannot be required for correctness. |
+| [Multipart cleanup](../../server/myctx-transfers/src/multipart/sweeper.rs) and [auth pruning](../../server/myctx-identity/src/broker/session.rs) | Each worker may schedule cleanup. Coordinate destructive operations in PostgreSQL and tolerate repeated cleanup. |
 | Pools, HTTP clients, stream buffers, transfer slots and inference limits | Recreate on restart. Each process protects its own resources. |
 | [S3 conditional write support](../../server/myctx-blobs/src/s3_store.rs) | A replica can rediscover provider capabilities on its first write. Every staging attempt still needs its own object key. |
 | [Blob storage](../operations/storage.md) | Use shared S3 across hosts. Local stores require a common persistent root on one host. Never put local encrypted stores on a network share. |

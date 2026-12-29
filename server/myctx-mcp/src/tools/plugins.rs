@@ -1,12 +1,12 @@
 use anyhow::Context as _;
 use myctx_access::{NoPlugins, Switch, no_plugins};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_plugins::store::{
+use myctx_plugin_host::store::{
     AuditEvent, PluginAuditAction, PluginAuditActor, PluginAuditMeta, get_user_plugin,
     insert_audit_event,
 };
-use myctx_plugins::sync::{ImportOptions, ImportOutcome, ImportRequest, TestFailure};
-use myctx_plugins::{
+use myctx_plugin_host::sync::{ImportOptions, ImportOutcome, ImportRequest, TestFailure};
+use myctx_plugin_host::{
     EmailFeedHit, EmailFeedRequest, EmailThreadMember, PluginDraft, PluginRecord, PluginsHandle,
     SyncAuditContext,
 };

@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context as _, Result};
 use http::StatusCode;
-use myctx_test_support::fixtures::{TestServer, json_str};
+use myctx_test_server::fixtures::{TestServer, json_str};
 use serde_json::{Value, json};
 use tracing::dispatcher::DefaultGuard;
 use tracing::field::Field;

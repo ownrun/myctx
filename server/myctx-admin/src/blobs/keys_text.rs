@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
+use myctx_age_keys::{AgeRecipient, ParsedIdentities};
 use myctx_blobs::maintenance::{KeysInitOutcome, KeysInspectOutcome, KeysRecoverExistingOutcome};
-use myctx_keyfiles::{AgeRecipient, ParsedIdentities};
 use myctx_types::{GenerationCommitment, StoreId, StoreName};
 use zeroize::Zeroizing;
 

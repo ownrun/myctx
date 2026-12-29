@@ -1,9 +1,9 @@
 //! `myctx keys drain-uploads` when the file store refuses a request.
 use anyhow::Result;
 use http::StatusCode;
-use myctx_blobs_test_support::MockS3Server;
 use myctx_schema_tests::isolated;
-use myctx_test_support::fixtures::encryption_toml_block;
+use myctx_test_server::fixtures::encryption_toml_block;
+use myctx_test_stores::MockS3Server;
 use myctx_types::StoreId;
 use tokio::process::Command;
 use uuid::Uuid;

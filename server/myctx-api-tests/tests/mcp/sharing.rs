@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode};
-use myctx_test_support::fixtures::{
+use myctx_test_server::fixtures::{
     NewFile, RECORD_ACCESS, TestServer, WebClient, json_arr, json_str, named, shown,
 };
 use myctx_types::{ApprovalTime, RecordKind, RecordUuid};

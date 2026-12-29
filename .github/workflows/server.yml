@@ -95,7 +95,7 @@ jobs:
       - name: Test the server with PostgreSQL
         env:
           MYCTX_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: cargo test --locked -p myctx -p myctx-admin -p myctx-api-tests -p myctx-db -p myctx-transfers -p myctx-search -p myctx-plugins --test '*' -- --include-ignored --nocapture
+        run: cargo test --locked -p myctx -p myctx-admin -p myctx-api-tests -p myctx-db -p myctx-transfers -p myctx-search -p myctx-plugin-host --test '*' -- --include-ignored --nocapture
 
       - name: Test private parts of the server with PostgreSQL
-        run: cargo test --locked -p myctx-routes -p myctx-plugins --lib -- --ignored --nocapture
+        run: cargo test --locked -p myctx-web-server -p myctx-plugin-host --lib -- --ignored --nocapture

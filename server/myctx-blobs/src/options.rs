@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use myctx_keyfiles::AgeRecipient;
+use myctx_age_keys::AgeRecipient;
 use myctx_types::{BlobId, GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
 use secrecy::SecretString;
 use url::Url;

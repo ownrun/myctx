@@ -1604,7 +1604,7 @@ async fn administrator_never_runs_owner_code() -> Result<()> {
         myctx_admin::database::cmd_migrate(
             &owner,
             &Default::default(),
-            &myctx_plugins::Plugins::new([]),
+            &myctx_plugin_host::Plugins::new([]),
         )
         .await?;
         owner

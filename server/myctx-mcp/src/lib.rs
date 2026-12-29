@@ -692,8 +692,8 @@ mod tests {
     use http::{StatusCode, header};
     use myctx_blobs::BlobStore;
     use myctx_db::db::DbPools;
-    use myctx_plugins::PluginsHandle;
-    use myctx_plugins::options::SyncOptions;
+    use myctx_plugin_host::PluginsHandle;
+    use myctx_plugin_host::options::SyncOptions;
     use rstest::rstest;
     use sqlx::postgres::PgPoolOptions;
 
@@ -1060,7 +1060,7 @@ mod tests {
         let request = PaginatedRequestParams::default().with_cursor(Some("invalid".into()));
         assert!(server.tool_list(Some(&request), None).is_err());
 
-        let sync = Arc::new(myctx_plugins::PluginSyncEngine::new(
+        let sync = Arc::new(myctx_plugin_host::PluginSyncEngine::new(
             SyncOptions {
                 poll_tick: std::time::Duration::from_secs(11),
                 max_message_bytes: 100_000,
@@ -1070,7 +1070,7 @@ mod tests {
             },
             pools,
             deps.transfers.store().clone(),
-            myctx_plugins::Plugins::new([]),
+            myctx_plugin_host::Plugins::new([]),
         ));
 
         let server_all = MyctxMcpServer::new(ToolDeps {

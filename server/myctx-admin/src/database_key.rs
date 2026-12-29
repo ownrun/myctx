@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
+use myctx_age_keys::{AgeRecipient, ParsedIdentities};
 use myctx_config::load_server_key;
-use myctx_keyfiles::{AgeRecipient, ParsedIdentities};
 use myctx_sealing::{DatabaseKey, SealedKey, SealedKeyInfo, new_identity};
 use secrecy::ExposeSecret as _;
 use sqlx::{PgExecutor, PgPool};

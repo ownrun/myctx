@@ -3,11 +3,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use http::{StatusCode, header};
 use myctx_schema_tests::begin_role_tx;
-use myctx_test_support::fixtures::{
+use myctx_test_server::fixtures::{
     TestServer, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str, json_uuid,
     shown,
 };
-use myctx_test_support::mocks::TINY_PNG;
+use myctx_test_server::mocks::TINY_PNG;
 use myctx_types::UserId;
 use serde_json::json;
 use sqlx::PgPool;

@@ -4,17 +4,17 @@ use std::time::Duration;
 use anyhow::Result;
 use axum::Router;
 use myctx_access::Access;
-use myctx_auth::{OAuthState, SignIns};
 use myctx_config::Config;
-use myctx_config::options::search::search_options;
+use myctx_config::search::search_options;
 use myctx_db::db::DbPools;
+use myctx_identity::{OAuthState, SignIns};
 use myctx_mcp::ToolDeps;
-use myctx_plugins::{Connections, PluginsHandle};
+use myctx_plugin_host::{Connections, PluginsHandle};
 use myctx_records::Records;
 use myctx_records::changes::Changes;
-use myctx_routes::{Readiness, WebServer};
 use myctx_search::Search;
 use myctx_transfers::{FileTransfers, FilesState};
+use myctx_web_server::{Readiness, WebServer};
 
 use crate::options::{http_options, mcp_options};
 
@@ -55,7 +55,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     })?;
     let transfers = files.transfers.clone();
     let has_stores = !config.files.stores.is_empty();
-    myctx_routes::router(WebServer {
+    myctx_web_server::router(WebServer {
         options: Arc::new(http_options(&config)),
         access,
         records,
@@ -115,10 +115,10 @@ mod tests {
     use axum::body::{Body, to_bytes};
     use axum::http::{Method, Request, StatusCode, header};
     use axum::routing::get;
-    use myctx_auth::OAuthState;
     use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_config::{Config, RuntimeSecrets};
     use myctx_db::db::DbPools;
+    use myctx_identity::OAuthState;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt as _;
 
@@ -800,11 +800,11 @@ blob_dir = "{}"
         use std::os::unix::fs::PermissionsExt as _;
 
         use age::secrecy::ExposeSecret as _;
+        use myctx_age_keys::AgeRecipient;
         use myctx_blobs::{
             GenKekEnvelope, RecipientPolicy, encrypt_gen_kek_envelope, init_local_encrypted_store,
         };
         use myctx_config::StoreSecrets;
-        use myctx_keyfiles::AgeRecipient;
         use myctx_types::{StoreId, StoreName};
 
         let base = myctx_test_basics::TestTempDir::new("readyz-multi")?;
@@ -884,7 +884,7 @@ recipients = ["{pub_rec}"]
             RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:1/context");
         secrets.store_secrets = store_secrets;
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
-        let registry = Arc::new(myctx_config::options::stores::open_registry(&config).await?);
+        let registry = Arc::new(myctx_config::stores::open_registry(&config).await?);
 
         // Lazy pool pointing to unreachable port 1 so DB is deterministically "error",
         // isolating `blob_store` health field in `/readyz` response JSON.

@@ -9,24 +9,24 @@ use http::{StatusCode, header};
 use myctx_admin::blobs::{
     VerifyBlobsOptions, render_keys_init_snippet, run_verify_blobs_encrypted,
 };
-use myctx_auth::OAuthState;
+use myctx_age_keys::ParsedIdentities;
 use myctx_blobs::maintenance::{
     RecoverBlobOfflineOptions, run_keys_init_encrypted, run_keys_rewrap_encrypted,
     run_recover_blob_offline,
 };
 use myctx_blobs::{BlobStore, EncryptedStore, S3EncryptedBlobStore};
-use myctx_blobs_test_support::MockS3Server;
-use myctx_config::options::stores;
+use myctx_config::stores;
 use myctx_config::{Config, S3Credentials, StoreSecrets};
-use myctx_keyfiles::ParsedIdentities;
+use myctx_identity::OAuthState;
 use myctx_server::check_blob_stores;
 use myctx_server::options::{file_options, oauth_options};
 use myctx_server::{ServerComponents, build_app};
 use myctx_test_basics::TestTempDir;
-use myctx_test_support::fixtures::{
+use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, build_multipart_body,
     default_test_runtime_secrets, mint_web_cookie,
 };
+use myctx_test_stores::MockS3Server;
 use myctx_transfers::FilesState;
 use myctx_types::{BlobRef, StoreName};
 use secrecy::SecretString;

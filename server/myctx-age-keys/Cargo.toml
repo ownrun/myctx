@@ -1,0 +1,25 @@
+[package]
+name = "myctx-age-keys"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Reads and checks the age key files of myctx"
+
+[dependencies]
+age = { workspace = true }
+anyhow = { workspace = true }
+bech32 = { workspace = true }
+nutype = { workspace = true }
+secrecy = { workspace = true }
+serde = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+myctx-test-basics = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

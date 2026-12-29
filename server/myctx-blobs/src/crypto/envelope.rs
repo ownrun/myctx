@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use jiff::Timestamp;
-use myctx_keyfiles::{AgeRecipient, ParsedIdentities};
+use myctx_age_keys::{AgeRecipient, ParsedIdentities};
 use myctx_types::blob::MAX_STORE_RECIPIENTS;
 use myctx_types::{GenerationCommitment, GenerationCommitmentError, StoreId};
 use rand::Rng as _;

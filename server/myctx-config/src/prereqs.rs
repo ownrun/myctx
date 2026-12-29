@@ -1,5 +1,5 @@
 use anyhow::Result;
-use myctx_keyfiles::check_owner_only_file_mode;
+use myctx_age_keys::check_owner_only_file_mode;
 use myctx_types::StoreName;
 use secrecy::ExposeSecret;
 
