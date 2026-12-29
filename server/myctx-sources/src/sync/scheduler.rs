@@ -3,10 +3,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff_sqlx::ToSqlx;
-use myctx_core::Keys;
-use myctx_core::db::TxContext;
-use myctx_core::error::AppError;
+use myctx_caller::{Caller, ServiceError};
 use myctx_core::tx::UserTx;
+use myctx_core::{Keys, from_sqlx};
 use myctx_email::parse_rfc5322;
 use myctx_types::{
     AuthScope, EffectiveScopes, ExternalKey, ImapFolder, RecordUuid, SourceUuid, SpaceName, UserId,
@@ -21,7 +20,7 @@ use super::import::{
 };
 use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
 use super::types::{SyncAuditContext, SyncOutcome};
-use super::{SourceSyncEngine, SyncActor};
+use super::{SYNC_ACTOR, SourceSyncEngine};
 use crate::crypto::ImapCredentials;
 use crate::email::{EmailSource, PreparedEmailDocument, prepare_email_document};
 use crate::store::{
@@ -45,6 +44,12 @@ fn background_sync_scopes() -> Result<EffectiveScopes> {
     .for_background())
 }
 
+/// A sync acts for the owner of the source, whoever started it.
+#[expect(clippy::disallowed_methods, reason = "a sync acts for the owner")]
+fn sync_caller(owner: UserId) -> Result<Caller> {
+    Ok(Caller::new(owner, background_sync_scopes()?, SYNC_ACTOR))
+}
+
 enum EmailPreflight {
     AlreadyExists,
     ReadyToInsert { can_add_files: bool },
@@ -56,17 +61,6 @@ struct UpsertEmailResult {
 }
 
 impl SourceSyncEngine {
-    /// A sync acts for the owner of the source, whoever started it.
-    fn sync_ctx(&self, owner: UserId) -> Result<TxContext> {
-        Ok(TxContext::read_write(
-            owner,
-            background_sync_scopes()?,
-            "email-sync".to_string(),
-            None,
-            self.pools.default_statement_timeout(),
-        ))
-    }
-
     /// The server's login cannot read sources, so each one is loaded as its owner. One that cannot
     /// be loaded does not hold up the others. Also returns how many those were.
     async fn load_sources(
@@ -77,8 +71,8 @@ impl SourceSyncEngine {
         let mut sources = Vec::new();
         let mut failed = 0;
         for target in targets {
-            let ctx = self.sync_ctx(target.owner_user_id)?;
-            match get_user_source(&self.pools, &ctx, target.source_id).await {
+            let caller = sync_caller(target.owner_user_id)?;
+            match get_user_source(&self.pools, &caller, target.source_id).await {
                 Ok(source) => sources.extend(source.filter(|s| keep(&target, s))),
                 Err(error) => {
                     failed += 1;
@@ -191,9 +185,9 @@ impl SourceSyncEngine {
                         );
                         // The dropped future never reached its own error arm.
                         let recorded = async {
-                            let ctx = self.sync_ctx(source.owner_user_id)?;
+                            let caller = sync_caller(source.owner_user_id)?;
                             let message = "sync exceeded the per-source deadline";
-                            record_sync_error(&self.pools, &ctx, &source, message).await?;
+                            record_sync_error(&self.pools, &caller, &source, message).await?;
                             anyhow::Ok(())
                         };
                         if let Err(error) = recorded.await {
@@ -246,8 +240,8 @@ impl SourceSyncEngine {
             .into_iter()
             .find(|t| t.source_id == source_id)
             .with_context(|| format!("source {source_id} not found or owner is disabled"))?;
-        let ctx = self.sync_ctx(target.owner_user_id)?;
-        let source = get_user_source(&self.pools, &ctx, source_id)
+        let caller = sync_caller(target.owner_user_id)?;
+        let source = get_user_source(&self.pools, &caller, source_id)
             .await
             .with_context(|| format!("failed loading source {source_id}"))?
             .with_context(|| format!("source {source_id} is gone"))?;
@@ -317,8 +311,8 @@ impl SourceSyncEngine {
         // A queued request can wait behind a sync or a configuration edit.
         // Scheduled work must still be the due revision. An explicit request
         // can use the latest settings. After an ownership change the row rules hide the source.
-        let ctx = self.sync_ctx(listed.owner_user_id)?;
-        let Some(current) = get_user_source(&self.pools, &ctx, listed.id)
+        let caller = sync_caller(listed.owner_user_id)?;
+        let Some(current) = get_user_source(&self.pools, &caller, listed.id)
             .await?
             .filter(|s| s.enabled)
         else {
@@ -350,7 +344,7 @@ impl SourceSyncEngine {
 
         let res = match owner_user {
             Some(ref u) => {
-                self.sync_source_inner(&ctx, source, &u.username, shutdown)
+                self.sync_source_inner(&caller, source, &u.username, shutdown)
                     .await
             }
             None => Err(anyhow::anyhow!(
@@ -363,11 +357,11 @@ impl SourceSyncEngine {
         match res {
             Ok((outcome, completed)) => {
                 if completed {
-                    record_sync_success(&self.pools, &ctx, source, outcome.imported_documents)
+                    record_sync_success(&self.pools, &caller, source, outcome.imported_documents)
                         .await?;
                 }
                 self.record_audit(
-                    &ctx,
+                    &caller,
                     owner_username.as_str(),
                     source.id,
                     SourceAuditAction::SourceSynced,
@@ -386,17 +380,23 @@ impl SourceSyncEngine {
                 Ok(Some(outcome))
             }
             // Another sync advanced the mailbox. Do not overwrite its status.
-            Err(err) if matches!(err.downcast_ref::<AppError>(), Some(AppError::Conflict(_))) => {
+            Err(err)
+                if matches!(
+                    err.downcast_ref::<ServiceError>(),
+                    Some(ServiceError::Conflict(_))
+                ) =>
+            {
                 Err(err)
             }
             Err(err) => {
                 let full_err = format!("{err:#}");
-                if let Err(error) = record_sync_error(&self.pools, &ctx, source, &full_err).await {
+                if let Err(error) = record_sync_error(&self.pools, &caller, source, &full_err).await
+                {
                     tracing::warn!(%error, "could not record sync failure");
                 }
                 let bounded_err: String = full_err.chars().take(200).collect();
                 self.record_audit(
-                    &ctx,
+                    &caller,
                     owner_username.as_str(),
                     source.id,
                     SourceAuditAction::SourceSyncFailed,
@@ -411,7 +411,7 @@ impl SourceSyncEngine {
 
     async fn sync_source_inner(
         &self,
-        ctx: &TxContext,
+        caller: &Caller,
         source: &SourceRecord,
         owner_username: &Username,
         shutdown: Option<&watch::Receiver<bool>>,
@@ -452,7 +452,7 @@ impl SourceSyncEngine {
                 break;
             }
 
-            let mut cursor = get_imap_cursor(&self.pools, ctx, source.id, folder)
+            let mut cursor = get_imap_cursor(&self.pools, caller, source.id, folder)
                 .await
                 .map_err(|e| anyhow::anyhow!("failed reading cursor for folder {folder:?}: {e}"))?;
 
@@ -514,7 +514,7 @@ impl SourceSyncEngine {
                     )? {
                         let upsert = self
                             .upsert_email_document(
-                                ctx,
+                                caller,
                                 source,
                                 owner_username,
                                 folder,
@@ -553,7 +553,7 @@ impl SourceSyncEngine {
                 cursor = Some(
                     advance_imap_cursor(
                         &self.pools,
-                        ctx,
+                        caller,
                         source,
                         folder,
                         cursor.as_ref(),
@@ -575,7 +575,7 @@ impl SourceSyncEngine {
             if fetched.highest_seen_uid > last_committed_uid || validity_changed {
                 advance_imap_cursor(
                     &self.pools,
-                    ctx,
+                    caller,
                     source,
                     folder,
                     cursor.as_ref(),
@@ -612,7 +612,7 @@ impl SourceSyncEngine {
     ///   spoofed `Message-ID` attachment poisoning AND mid-sync crash attachment loss).
     async fn upsert_email_document(
         &self,
-        ctx: &TxContext,
+        caller: &Caller,
         source: &SourceRecord,
         owner_username: &Username,
         folder: &ImapFolder,
@@ -623,13 +623,6 @@ impl SourceSyncEngine {
             SpaceName::try_new(owner_username.as_str()).map_err(|err| anyhow::anyhow!(err))?;
         let reason = format!("Synced email from {} ({folder})", source.name);
 
-        let sync_scopes = background_sync_scopes()?;
-        let preflight_ctx = TxContext::read_only(
-            source.owner_user_id,
-            sync_scopes.clone(),
-            "email-sync".to_string(),
-            self.pools.default_statement_timeout(),
-        );
         document.saved_keys = self
             .with_conversations(source.owner_user_id, document.saved_keys)
             .await
@@ -638,7 +631,7 @@ impl SourceSyncEngine {
         let preflight_keys = document.saved_keys.clone();
         let preflight = self
             .pools
-            .with_user_tx(&preflight_ctx, move |tx| {
+            .with_read_tx(caller, move |tx| {
                 Box::pin(async move {
                     if is_known(tx, &preflight_keys).await? {
                         return Ok(EmailPreflight::AlreadyExists);
@@ -666,7 +659,7 @@ impl SourceSyncEngine {
         // orphan blobs in `blob_dir`.
         let staged = stage_attachments_for_import(
             self,
-            &preflight_ctx,
+            caller,
             &mut document,
             myctx_core::db::UploadTarget::NewDocument,
             can_add_files,
@@ -697,37 +690,34 @@ impl SourceSyncEngine {
             )
         });
         let outcome = self
-            .run_write_tx(
-                SyncActor::Scheduler {
-                    owner: source.owner_user_id,
-                    scopes: sync_scopes,
-                },
-                reason,
-                move |tx| {
-                    Box::pin(async move {
-                        let current: bool =
-                            sqlx::query_scalar("SELECT context.lock_sync_source($1,$2,$3,$4,$5)")
-                                .bind(source_id.as_uuid())
-                                .bind(revision.to_sqlx())
-                                .bind(folder)
-                                .bind(previous.map(|p| p.0))
-                                .bind(previous.map(|p| p.1))
-                                .fetch_one(&mut **tx)
-                                .await?;
-                        if !current {
-                            return Err(AppError::Conflict("Mailbox changed during sync.".into()));
-                        }
-                        insert_email_and_attachments_in_tx(tx, payload).await
-                    })
-                },
-            )
+            .pools
+            .with_write_tx(&caller.with_reason(reason), move |tx| {
+                Box::pin(async move {
+                    let current: bool =
+                        sqlx::query_scalar("SELECT context.lock_sync_source($1,$2,$3,$4,$5)")
+                            .bind(source_id.as_uuid())
+                            .bind(revision.to_sqlx())
+                            .bind(folder)
+                            .bind(previous.map(|p| p.0))
+                            .bind(previous.map(|p| p.1))
+                            .fetch_one(&mut **tx)
+                            .await
+                            .map_err(from_sqlx)?;
+                    if !current {
+                        return Err(ServiceError::Conflict(
+                            "Mailbox changed during sync.".into(),
+                        ));
+                    }
+                    insert_email_and_attachments_in_tx(tx, payload).await
+                })
+            })
             .await
             .context("database atomic email upsert failed")?;
 
         if outcome.inserted {
             self.wake_after_import(outcome.attached_files > 0);
             self.clear_dismissed_triage_keys(
-                ctx,
+                caller,
                 source.id,
                 std::slice::from_ref(&triage_clear_key),
                 "failed auto-clearing dismissed triage row after background email sync",
@@ -752,18 +742,18 @@ struct AtomicEmailInsert {
 
 /// Whether the person has this mail already, also archived, in another space or in the trash. A mail of a sensitive
 /// conversation counts too, so that no ordinary copy appears without the person.
-async fn is_known(tx: &mut UserTx, saved_keys: &[String]) -> Result<bool, AppError> {
+async fn is_known(tx: &mut UserTx, saved_keys: &[String]) -> Result<bool, ServiceError> {
     sqlx::query_scalar("SELECT context.mail_is_known($1)")
         .bind(saved_keys)
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)
+        .map_err(from_sqlx)
 }
 
 async fn insert_email_and_attachments_in_tx(
     tx: &mut UserTx,
     payload: AtomicEmailInsert,
-) -> Result<UpsertEmailResult, AppError> {
+) -> Result<UpsertEmailResult, ServiceError> {
     // Ask again, because an import on demand may have been faster.
     if is_known(tx, &payload.saved_keys).await? {
         return Ok(UpsertEmailResult {
@@ -784,7 +774,7 @@ async fn insert_email_and_attachments_in_tx(
     .bind(payload.external_key.as_str())
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
 
     let Some(document) = inserted else {
         // Concurrent sync already inserted this `(space, external_key)`; skip attachments.
@@ -794,7 +784,7 @@ async fn insert_email_and_attachments_in_tx(
         });
     };
     let document_id =
-        RecordUuid::try_from(document).map_err(|err| AppError::Internal(err.into()))?;
+        RecordUuid::try_from(document).map_err(|err| ServiceError::Internal(err.into()))?;
     let files =
         insert_staged_attachments_in_tx(tx, document_id, payload.attachments, &payload.keys)
             .await?;

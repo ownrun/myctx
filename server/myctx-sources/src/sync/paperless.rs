@@ -1,16 +1,17 @@
 use std::io::Cursor;
 
 use jiff::Timestamp;
+use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_core::db::add_blob;
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
-use myctx_core::types::AuthUser;
 use myctx_types::{
     BlobPutResult, ExternalKey, IMPORTED_OCR_VERSION, PaperlessDocId, RecordPrefix, RecordUuid,
     SourceUuid, SpaceName, VersionUuid,
 };
 use sqlx::types::Uuid;
 
+use super::SourceSyncEngine;
 use super::feed::{classify_email_status, resolve_email_statuses, truncate_preview_body};
 use super::import::{
     CommonImportParams, ImportPreflight, OnDemandDocumentMeta, OnDemandDocumentUpsert,
@@ -20,7 +21,6 @@ use super::types::{
     ImportEmailStatus, ImportLink, ImportOptions, ImportPaperlessOutcome, ImportPaperlessRequest,
     PaperlessPreviewOutcome, SyncAuditContext,
 };
-use super::{SourceSyncEngine, SyncActor};
 use crate::crypto::PaperlessCredentials;
 use crate::paperless::prepare_paperless_document_for_import;
 use crate::store::{
@@ -33,7 +33,7 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         source_id: SourceUuid,
-    ) -> Result<(SourceRecord, PaperlessSourceConfig, PaperlessCredentials), AppError> {
+    ) -> Result<(SourceRecord, PaperlessSourceConfig, PaperlessCredentials), ServiceError> {
         let source = self
             .load_user_source_of_kind(
                 auth,
@@ -47,7 +47,7 @@ impl SourceSyncEngine {
             )
             .await?;
         let Some(pl_cfg) = source.paperless_config().cloned() else {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
                 "Source is not a Paperless-ngx connector.",
             ));
@@ -63,7 +63,7 @@ impl SourceSyncEngine {
         source_id: SourceUuid,
         doc_id: PaperlessDocId,
         max_body_chars: usize,
-    ) -> Result<PaperlessPreviewOutcome, AppError> {
+    ) -> Result<PaperlessPreviewOutcome, ServiceError> {
         let (source, pl_cfg, creds) = self.load_enabled_paperless_source(auth, source_id).await?;
         let doc = self
             .paperless
@@ -77,7 +77,7 @@ impl SourceSyncEngine {
 
         let external_key =
             ExternalKey::try_new(format_paperless_external_key(source.id, doc.doc_id))
-                .map_err(|err| AppError::Internal(err.into()))?;
+                .map_err(|err| ServiceError::Internal(err.into()))?;
         let external_uri = format_paperless_external_uri(doc.doc_id);
         let keys = [external_key.as_str().to_owned()];
         // The text comes from the file.
@@ -122,7 +122,7 @@ impl SourceSyncEngine {
         auth: &AuthUser,
         req: ImportPaperlessRequest,
         audit: SyncAuditContext<'_>,
-    ) -> Result<ImportPaperlessOutcome, AppError> {
+    ) -> Result<ImportPaperlessOutcome, ServiceError> {
         let ImportOptions {
             space,
             prefix,
@@ -190,7 +190,7 @@ impl SourceSyncEngine {
                     )
                     .await?;
                 self.clear_dismissed_triage_keys(
-                    &self.write_ctx(auth),
+                    &auth.caller,
                     source.id,
                     std::slice::from_ref(&prepared.external_key),
                     "failed auto-clearing dismissed triage row on existing Paperless import",
@@ -250,9 +250,9 @@ impl SourceSyncEngine {
                 };
 
                 let outcome = self
-                    .run_write_tx(
-                        SyncActor::User(auth),
-                        common.reason.into_inner(),
+                    .pools
+                    .with_write_tx(
+                        &auth.caller.with_reason(common.reason.into_inner()),
                         move |tx| Box::pin(insert_on_demand_paperless_in_tx(tx, payload)),
                     )
                     .await?;
@@ -262,7 +262,7 @@ impl SourceSyncEngine {
                     ImportEmailStatus::Created | ImportEmailStatus::Existing
                 ) {
                     self.clear_dismissed_triage_keys(
-                        &self.write_ctx(auth),
+                        &auth.caller,
                         source.id,
                         std::slice::from_ref(&outcome.external_key),
                         "failed auto-clearing dismissed triage row after Paperless import",
@@ -273,7 +273,7 @@ impl SourceSyncEngine {
                 if outcome.outcome == ImportEmailStatus::Created {
                     self.wake_after_import(!outcome.file_ids.is_empty());
                     self.record_audit(
-                        &self.write_ctx(auth),
+                        &auth.caller,
                         auth.db_role.as_str(),
                         source.id,
                         SourceAuditAction::EmailImported,
@@ -316,7 +316,7 @@ struct OnDemandPaperlessInsert {
 async fn insert_on_demand_paperless_in_tx(
     tx: &mut UserTx,
     payload: OnDemandPaperlessInsert,
-) -> Result<ImportPaperlessOutcome, AppError> {
+) -> Result<ImportPaperlessOutcome, ServiceError> {
     // Before the document, as in an upload. See `add_attachment_blobs`.
     if let Some(pdf) = payload.pdf.as_ref().filter(|_| payload.can_add_files) {
         add_blob(tx, pdf).await?;
@@ -393,7 +393,7 @@ async fn insert_on_demand_paperless_in_tx(
         .bind(version.as_uuid())
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
         // Page text belongs to stored contents, and a reference has none.
         if checksum.is_some() && !payload.ocr.is_empty() {
             sqlx::query(
@@ -406,9 +406,10 @@ async fn insert_on_demand_paperless_in_tx(
             .bind(payload.ocr)
             .execute(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
         }
-        file_ids.push(RecordUuid::try_from(file).map_err(|err| AppError::Internal(err.into()))?);
+        file_ids
+            .push(RecordUuid::try_from(file).map_err(|err| ServiceError::Internal(err.into()))?);
         pdf_saved = payload.pdf.is_some();
     }
 

@@ -9,8 +9,8 @@ use axum::response::{Html, IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use myctx_blobs::BlobStore;
+use myctx_caller::ServiceError;
 use myctx_core::db::{UploadBudget, UploadTarget};
-use myctx_core::error::AppError;
 use myctx_files::ReservedUpload;
 use myctx_files::upload::UploadedFileResult;
 use myctx_files::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
@@ -41,7 +41,7 @@ pub async fn parse_and_stage_gateway_multipart(
     multipart: Multipart,
     budget: UploadBudget,
     max_bytes: u64,
-) -> Result<ParsedUpload, AppError> {
+) -> Result<ParsedUpload, ServiceError> {
     let opts = MultipartUploadOpts {
         blobs,
         budget,
@@ -98,10 +98,10 @@ pub async fn post_upload_file(
     // so unauthenticated bogus-token floods can never starve legitimate transfers.
     let reservation = match state.reserve_upload(&tok).await {
         Ok(c) => c,
-        Err(AppError::NotFound(msg)) => {
+        Err(ServiceError::NotFound(msg)) => {
             return html_error_page(StatusCode::NOT_FOUND, "Link expired", &msg);
         }
-        Err(AppError::Conflict(msg)) => {
+        Err(ServiceError::Conflict(msg)) => {
             return html_error_page(StatusCode::CONFLICT, "Upload unavailable", &msg);
         }
         Err(err) => return err.into_response(),
@@ -199,9 +199,9 @@ async fn raw_upload(
     query: RawUploadQuery,
     headers: HeaderMap,
     body: Body,
-) -> Result<Response, AppError> {
+) -> Result<Response, ServiceError> {
     if headers.contains_key(header::ORIGIN) {
-        return Err(AppError::Forbidden(
+        return Err(ServiceError::Forbidden(
             "Cross-origin browser requests are not allowed on raw upload endpoints.".to_string(),
         ));
     }
@@ -230,13 +230,15 @@ enum LinkBody {
 }
 
 impl LinkBody {
-    fn raw(headers: &HeaderMap, query: RawUploadQuery, body: Body) -> Result<Self, AppError> {
+    fn raw(headers: &HeaderMap, query: RawUploadQuery, body: Body) -> Result<Self, ServiceError> {
         let name = match headers.get("x-filename") {
             Some(value) => decode_header_filename(std::str::from_utf8(value.as_bytes()).map_err(
-                |_not_text| AppError::BadRequest("X-Filename header must be valid UTF-8.".into()),
+                |_not_text| {
+                    ServiceError::BadRequest("X-Filename header must be valid UTF-8.".into())
+                },
             )?),
             None => query.filename.ok_or_else(|| {
-                AppError::BadRequest(
+                ServiceError::BadRequest(
                     "Missing filename: provide X-Filename header or ?filename= query parameter."
                         .into(),
                 )
@@ -245,12 +247,12 @@ impl LinkBody {
         let filename = extract_and_validate_filename(&name)?;
         let description = if let Some(value) = headers.get("x-description") {
             if value.as_bytes().len() > MAX_DESCRIPTION_BYTES {
-                return Err(AppError::PayloadTooLarge(format!(
+                return Err(ServiceError::PayloadTooLarge(format!(
                     "X-Description header exceeds maximum allowed size of {MAX_DESCRIPTION_BYTES} bytes."
                 )));
             }
             let text = std::str::from_utf8(value.as_bytes()).map_err(|_not_text| {
-                AppError::BadRequest("X-Description header must be valid UTF-8.".into())
+                ServiceError::BadRequest("X-Description header must be valid UTF-8.".into())
             })?;
             Some(ShortDescription::try_truncated(text)?)
         } else {
@@ -261,14 +263,14 @@ impl LinkBody {
                 let text = value
                     .to_str()
                     .map_err(|_not_text| {
-                        AppError::BadRequest("Content-Type header must be valid ASCII.".into())
+                        ServiceError::BadRequest("Content-Type header must be valid ASCII.".into())
                     })?
                     .trim();
                 if text.is_empty() {
                     None
                 } else {
                     Some(MimeType::from_header(text).map(MimeType::into_inner).map_err(|_invalid| {
-                        AppError::BadRequest(
+                        ServiceError::BadRequest(
                             "Invalid Content-Type header (expected lowercase type/subtype such as application/pdf or text/plain).".into(),
                         )
                     })?)
@@ -291,9 +293,13 @@ async fn upload_from_link(
     state: &FilesState,
     reservation: &ReservedUpload<'_>,
     input: LinkBody,
-) -> Result<UploadedFileResult, AppError> {
-    let ctx = state.preflight_upload_link(reservation.cap()).await?;
-    let budget = state.pools.upload_budget(&ctx, UploadTarget::File).await?;
+) -> Result<UploadedFileResult, ServiceError> {
+    let cap = reservation.cap();
+    cap.place.preflight(&state.pools, &cap.caller).await?;
+    let budget = state
+        .pools
+        .upload_budget(&cap.caller, UploadTarget::File)
+        .await?;
     let maximum = state.config.files.max_blob_bytes;
     let limit = budget.file_limit(maximum);
     let (file, default_reason) = match input {
@@ -342,14 +348,14 @@ async fn upload_from_link(
 
 /// Classify an Axum body stream error, mapping `DefaultBodyLimit` / `LengthLimitError`
 /// to `413 Payload Too Large` and other transport failures to `400 Bad Request`.
-fn map_body_stream_error(err: axum::Error, max_bytes: u64) -> AppError {
+fn map_body_stream_error(err: axum::Error, max_bytes: u64) -> ServiceError {
     if crate::files::is_body_limit(&err) {
-        return AppError::PayloadTooLarge(format!(
+        return ServiceError::PayloadTooLarge(format!(
             "File exceeds maximum allowed size of {}.",
             format_bytes(max_bytes)
         ));
     }
-    AppError::BadRequest(format!("Upload stream interrupted: {err}"))
+    ServiceError::BadRequest(format!("Upload stream interrupted: {err}"))
 }
 
 /// Stream a raw HTTP request `Body` (`PUT /u/{tok}/raw`) into `BlobStore::put` (O(1) RAM)
@@ -360,7 +366,7 @@ pub async fn stage_raw_body_stream(
     filename: &str,
     explicit_mime: Option<&str>,
     max_bytes: u64,
-) -> Result<(String, String, BlobPutResult), AppError> {
+) -> Result<(String, String, BlobPutResult), ServiceError> {
     let mut stream = body.into_data_stream();
 
     // Read >= 12 bytes first to reject 0-byte uploads and sniff magic bytes cleanly.
@@ -370,7 +376,7 @@ pub async fn stage_raw_body_stream(
         match stream.next().await {
             Some(Ok(chunk)) => {
                 if (prefix.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
-                    return Err(AppError::PayloadTooLarge(format!(
+                    return Err(ServiceError::PayloadTooLarge(format!(
                         "File exceeds maximum allowed size of {}.",
                         format_bytes(max_bytes)
                     )));
@@ -388,7 +394,9 @@ pub async fn stage_raw_body_stream(
     }
 
     if prefix.is_empty() {
-        return Err(AppError::BadRequest("Uploaded file is empty.".to_string()));
+        return Err(ServiceError::BadRequest(
+            "Uploaded file is empty.".to_string(),
+        ));
     }
 
     let resolved_mime = resolve_upload_mime(explicit_mime, &prefix, false)?;
@@ -410,11 +418,11 @@ async fn spill_raw_stream_to_blob_store(
     prefix: Vec<u8>,
     stream: axum::body::BodyDataStream,
     max_bytes: u64,
-) -> Result<BlobPutResult, AppError> {
+) -> Result<BlobPutResult, ServiceError> {
     // Stream directly via StreamReader so any mid-stream transport or LengthLimitError
     // propagates as an io::Error into `blobs.put` (aborting & unlinking the `.part` file
     // immediately instead of committing a partial orphan blob on EOF).
-    let captured_err: Arc<std::sync::Mutex<Option<AppError>>> =
+    let captured_err: Arc<std::sync::Mutex<Option<ServiceError>>> =
         Arc::new(std::sync::Mutex::new(None));
     let err_slot = captured_err.clone();
 
@@ -422,7 +430,7 @@ async fn spill_raw_stream_to_blob_store(
         chunk.map_err(|axum_err| {
             let mapped = map_body_stream_error(axum_err, max_bytes);
             let kind = match &mapped {
-                AppError::PayloadTooLarge(_) => std::io::ErrorKind::InvalidData,
+                ServiceError::PayloadTooLarge(_) => std::io::ErrorKind::InvalidData,
                 _ => std::io::ErrorKind::BrokenPipe,
             };
             let msg = mapped.to_string();

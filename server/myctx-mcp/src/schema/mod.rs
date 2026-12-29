@@ -13,7 +13,7 @@ pub mod uploads;
 use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{ErrorCode, ServiceError};
 use myctx_types::{MAX_BULK_ARCHIVE_IDS, RecordUuid, Username};
 
 // ============================================================================
@@ -21,7 +21,7 @@ use myctx_types::{MAX_BULK_ARCHIVE_IDS, RecordUuid, Username};
 // ============================================================================
 
 /// Parse ISO-8601 date (`YYYY-MM-DD` -> UTC midnight `00:00:00Z`) or RFC 3339 timestamp.
-pub fn parse_iso_timestamp(raw: &str, field_name: &str) -> Result<Timestamp, AppError> {
+pub fn parse_iso_timestamp(raw: &str, field_name: &str) -> Result<Timestamp, ServiceError> {
     let trimmed = raw.trim();
     if let Ok(ts) = trimmed.parse() {
         return Ok(ts);
@@ -31,7 +31,7 @@ pub fn parse_iso_timestamp(raw: &str, field_name: &str) -> Result<Timestamp, App
     {
         return Ok(ts);
     }
-    Err(AppError::tool(
+    Err(ServiceError::tool(
         ErrorCode::InvalidInput,
         format!(
             "Invalid `{field_name}`: expected ISO-8601 date (`YYYY-MM-DD`) or RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SSZ`) before 9999-12-31. Leave it out for no date."
@@ -42,16 +42,16 @@ pub fn parse_iso_timestamp(raw: &str, field_name: &str) -> Result<Timestamp, App
 pub fn parse_opt_timestamp(
     raw: Option<&str>,
     field_name: &str,
-) -> Result<Option<Timestamp>, AppError> {
+) -> Result<Option<Timestamp>, ServiceError> {
     match raw {
         None => Ok(None),
         Some(s) => Ok(Some(parse_iso_timestamp(s, field_name)?)),
     }
 }
 
-pub fn parse_uuid<T: std::str::FromStr>(raw: &str, field_name: &str) -> Result<T, AppError> {
+pub fn parse_uuid<T: std::str::FromStr>(raw: &str, field_name: &str) -> Result<T, ServiceError> {
     raw.trim().parse::<T>().map_err(|_not_a_uuid| {
-        AppError::tool(
+        ServiceError::tool(
             ErrorCode::InvalidInput,
             format!("Invalid UUID for `{field_name}`."),
         )
@@ -59,9 +59,9 @@ pub fn parse_uuid<T: std::str::FromStr>(raw: &str, field_name: &str) -> Result<T
 }
 
 /// The list of a bulk call, sorted and without repeats.
-pub fn parse_ids(raw: &[String]) -> Result<Vec<RecordUuid>, AppError> {
+pub fn parse_ids(raw: &[String]) -> Result<Vec<RecordUuid>, ServiceError> {
     if raw.is_empty() || raw.len() > MAX_BULK_ARCHIVE_IDS {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             format!("`ids` must contain between 1 and {MAX_BULK_ARCHIVE_IDS} UUIDs."),
         ));
@@ -78,7 +78,7 @@ pub fn parse_ids(raw: &[String]) -> Result<Vec<RecordUuid>, AppError> {
 pub fn parse_opt_uuid<T: std::str::FromStr>(
     raw: Option<&str>,
     field_name: &str,
-) -> Result<Option<T>, AppError> {
+) -> Result<Option<T>, ServiceError> {
     match raw {
         None => Ok(None),
         Some(s) => Ok(Some(parse_uuid(s, field_name)?)),
@@ -86,9 +86,9 @@ pub fn parse_opt_uuid<T: std::str::FromStr>(
 }
 
 /// Normalize a target member role name (reuses `Username` rules: lowercase identifier, never system or `space_*` role).
-pub fn normalize_member_role(raw: &str, field_name: &str) -> Result<Username, AppError> {
+pub fn normalize_member_role(raw: &str, field_name: &str) -> Result<Username, ServiceError> {
     Username::parse_normalized(raw).map_err(|err| {
-        AppError::tool(
+        ServiceError::tool(
             ErrorCode::InvalidInput,
             format!("Invalid `{field_name}`: {err}."),
         )

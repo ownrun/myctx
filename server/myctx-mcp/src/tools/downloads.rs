@@ -1,9 +1,7 @@
 //! The download link, the text and the inline image of `get_file`.
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use myctx_core::db::TxContext;
-use myctx_core::error::AppError;
-use myctx_core::types::AuthUser;
+use myctx_caller::{AuthUser, Caller, ServiceError};
 use myctx_files::download::find_contents;
 use myctx_files::text::{NoText, read_text};
 use myctx_store::files::FileContents;
@@ -17,11 +15,11 @@ use crate::schema::records::DEFAULT_GET_BODY_CHARS;
 /// The part of the text of a file that starts at `offset`. The caller has checked that the assistant may read the file.
 pub(super) async fn text_page(
     deps: &ToolDeps,
-    ctx: &TxContext,
+    caller: &Caller,
     file: &FileContents,
     offset: u32,
-) -> Result<FileTextOutput, AppError> {
-    let text = match read_text(&deps.pools, &deps.blobs, ctx, file).await? {
+) -> Result<FileTextOutput, ServiceError> {
+    let text = match read_text(&deps.pools, &deps.blobs, caller, file).await? {
         Ok(text) => text,
         Err(text_skipped_reason) => {
             return Ok(FileTextOutput::Skipped {
@@ -50,23 +48,15 @@ pub(super) async fn text_page(
 pub(super) async fn download(
     deps: &ToolDeps,
     auth: &AuthUser,
-    ctx: &TxContext,
     id: RecordUuid,
     file: &FileContents,
     inline_image: bool,
-) -> Result<(DownloadInfo, Option<ContentBlock>), AppError> {
+) -> Result<(DownloadInfo, Option<ContentBlock>), ServiceError> {
     let base = deps.config.server.public_base_url_trimmed();
     let (token, download_expires_at) = match file.storage() {
         FileStorageKind::Blob => {
             let (tok, exp) = myctx_files::FileLinks::new(&deps.pools, &deps.config.files)
-                .mint_download(
-                    file.version_id,
-                    auth.user_id,
-                    auth.db_role.clone(),
-                    auth.actor.clone(),
-                    auth.scopes.clone(),
-                    auth.secret_client.as_ref(),
-                )
+                .mint_download(file.version_id, auth.db_role.clone(), &auth.caller)
                 .await?;
             (Some(tok), Some(exp))
         }
@@ -86,7 +76,8 @@ pub(super) async fn download(
             skipped_reason = Some("exceeds_inline_image_limit");
         } else {
             let bytes_opt =
-                match find_contents(&deps.pools, &deps.blobs, ctx, file.version_id).await? {
+                match find_contents(&deps.pools, &deps.blobs, &auth.caller, file.version_id).await?
+                {
                     Some(contents) => {
                         let bytes = contents.read_all(max_bytes as u64).await?;
                         if bytes.is_none() {

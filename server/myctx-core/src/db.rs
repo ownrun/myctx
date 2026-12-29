@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff::Timestamp;
+use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_config::Config;
 use myctx_types::{
-    BlobPutResult, BoxFuture, DbRole, DisplayName, EffectiveScopes, QuotaResource, RecordUuid,
-    UserId,
+    BlobPutResult, BoxFuture, DbRole, DisplayName, QuotaResource, RecordUuid, UserId,
 };
 use secrecy::ExposeSecret;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgRow};
@@ -18,8 +18,11 @@ use uuid::Uuid;
 
 use self::tx::{SystemTx, UserTx};
 use crate::RowTimestamp;
-use crate::error::{AppError, ErrorCode};
+use crate::error::from_sqlx;
 use crate::keys::Keys;
+
+const READ_ONLY: &str = "BEGIN TRANSACTION READ ONLY";
+const READ_WRITE: &str = "BEGIN TRANSACTION READ WRITE";
 
 /// Validated flat peer user record loaded from PostgreSQL `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,70 +33,6 @@ pub struct DbUser {
     pub enabled: bool,
     pub tokens_valid_after: Option<Timestamp>,
     pub merged_into_user_id: Option<UserId>,
-}
-
-/// Transaction access mode for `with_user_tx`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TxMode {
-    ReadOnly,
-    ReadWrite,
-}
-
-/// Per-request database execution context bound as transaction-local GUCs (`is_local = true`).
-#[derive(Debug, Clone)]
-pub struct TxContext {
-    pub user_id: UserId,
-    pub scopes: EffectiveScopes,
-    pub credential_id: Option<String>,
-    pub secret_client: Option<secrecy::SecretString>,
-    pub actor: String,
-    pub reason: Option<String>,
-    pub mode: TxMode,
-    pub statement_timeout: Duration,
-}
-
-impl TxContext {
-    pub fn read_only(
-        user_id: UserId,
-        scopes: EffectiveScopes,
-        actor: String,
-        statement_timeout: Duration,
-    ) -> Self {
-        Self {
-            user_id,
-            scopes,
-            credential_id: None,
-            secret_client: None,
-            actor,
-            reason: None,
-            mode: TxMode::ReadOnly,
-            statement_timeout,
-        }
-    }
-
-    pub fn read_write(
-        user_id: UserId,
-        scopes: EffectiveScopes,
-        actor: String,
-        reason: Option<String>,
-        statement_timeout: Duration,
-    ) -> Self {
-        Self {
-            user_id,
-            scopes,
-            credential_id: None,
-            secret_client: None,
-            actor,
-            reason,
-            mode: TxMode::ReadWrite,
-            statement_timeout,
-        }
-    }
-
-    pub fn with_credential_id(mut self, credential_id: Option<String>) -> Self {
-        self.credential_id = credential_id;
-        self
-    }
 }
 
 /// What an upload will publish.
@@ -120,12 +59,12 @@ impl UploadBudget {
         }
     }
 
-    pub fn check_content(&self, title: &str, body: &str) -> Result<(), AppError> {
+    pub fn check_content(&self, title: &str, body: &str) -> Result<(), ServiceError> {
         if self
             .content_bytes
             .is_some_and(|limit| title.trim_matches(' ').len() + body.len() > limit as usize)
         {
-            return Err(AppError::quota_exceeded(QuotaResource::ContentBytes));
+            return Err(ServiceError::quota_exceeded(QuotaResource::ContentBytes));
         }
         Ok(())
     }
@@ -135,9 +74,9 @@ impl UploadBudget {
             .map_or(maximum, |cap| maximum.min(cap as u64))
     }
 
-    pub fn check_size(&self, bytes: u64) -> Result<(), AppError> {
+    pub fn check_size(&self, bytes: u64) -> Result<(), ServiceError> {
         if self.file_limit(bytes) < bytes {
-            return Err(AppError::quota_exceeded(QuotaResource::FileBytes));
+            return Err(ServiceError::quota_exceeded(QuotaResource::FileBytes));
         }
         Ok(())
     }
@@ -165,7 +104,7 @@ pub struct DbPools {
     quota_policy: Arc<str>,
     limit_embeddings: bool,
     limit_files: bool,
-    default_statement_timeout: Duration,
+    statement_timeout: Duration,
     file_statement_timeout: Duration,
     keys: Keys,
 }
@@ -213,7 +152,7 @@ impl DbPools {
             quota_policy,
             limit_embeddings: quotas.any_limit(|l| l.embedding_bytes),
             limit_files: quotas.any_limit(|l| l.file_bytes),
-            default_statement_timeout: config.server.db_statement_timeout,
+            statement_timeout: config.server.db_statement_timeout,
             file_statement_timeout: config.server.db_file_statement_timeout,
             keys,
         })
@@ -223,7 +162,7 @@ impl DbPools {
     pub fn from_pools(
         main: PgPool,
         file: PgPool,
-        default_statement_timeout: Duration,
+        statement_timeout: Duration,
         file_statement_timeout: Duration,
     ) -> Self {
         Self {
@@ -234,7 +173,7 @@ impl DbPools {
             quota_policy: Arc::from(""),
             limit_embeddings: false,
             limit_files: false,
-            default_statement_timeout,
+            statement_timeout,
             file_statement_timeout,
             keys: Keys::default(),
         }
@@ -270,7 +209,8 @@ impl DbPools {
     }
 
     /// Raw main pool - ONLY for `mcp.*` queries, `ingest.sources_to_sync()` and `/readyz`.
-    /// Never use this directly for `context.*` or `ingest.*` tables; use `with_user_tx`.
+    /// Never use this directly for `context.*` or `ingest.*` tables; use `with_read_tx` or
+    /// `with_write_tx`.
     pub fn main_pool(&self) -> &PgPool {
         &self.main
     }
@@ -280,83 +220,159 @@ impl DbPools {
         self.main.begin().await.map(SystemTx::new)
     }
 
-    pub fn default_statement_timeout(&self) -> Duration {
-        self.default_statement_timeout
+    /// The same pools with more time for a statement, for work with the contents of files.
+    #[must_use]
+    pub fn with_file_timeout(&self) -> Self {
+        Self {
+            statement_timeout: self.file_statement_timeout,
+            ..self.clone()
+        }
     }
 
-    pub fn file_statement_timeout(&self) -> Duration {
-        self.file_statement_timeout
+    /// Read with the rights of the caller. PostgreSQL refuses every change. Nothing has to be committed.
+    pub async fn begin_read_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
+        self.begin(&self.main, caller, READ_ONLY, "").await
     }
 
-    /// Execute a closure inside an explicit RLS-isolated, scope-gated user transaction on the main pool.
-    pub fn with_user_tx<T, F>(
-        &self,
-        ctx: &TxContext,
-        f: F,
-    ) -> impl Future<Output = Result<T, AppError>>
+    /// Read and change with the rights of the caller. A read with an approval needs this too, because it is logged.
+    /// Dropping the transaction rolls back.
+    pub async fn begin_write_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
+        self.begin(&self.main, caller, READ_WRITE, &self.quota_policy)
+            .await
+    }
+
+    /// Like [`Self::begin_read_tx`], for work that owns what it needs.
+    pub async fn with_read_tx<T, F>(&self, caller: &Caller, f: F) -> Result<T, ServiceError>
     where
-        F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, AppError>>,
+        F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, ServiceError>>,
     {
-        self.with_user_tx_err(ctx, f)
+        run(self.begin_read_tx(caller).await?, f).await
     }
 
-    /// Like [`Self::with_user_tx`], allowing the transaction body to return a typed error that
-    /// converts from [`AppError`].
-    pub fn with_user_tx_err<T, E, F>(
-        &self,
-        ctx: &TxContext,
-        f: F,
-    ) -> impl Future<Output = Result<T, E>>
+    /// Like [`Self::begin_write_tx`], for work that owns what it needs. An error undoes it, and otherwise it is
+    /// committed.
+    pub async fn with_write_tx<T, F>(&self, caller: &Caller, f: F) -> Result<T, ServiceError>
     where
-        E: From<AppError>,
+        F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, ServiceError>>,
+    {
+        self.with_write_tx_err(caller, f).await
+    }
+
+    /// [`Self::with_write_tx`] for work with its own error type.
+    pub async fn with_write_tx_err<T, E, F>(&self, caller: &Caller, f: F) -> Result<T, E>
+    where
+        E: From<ServiceError>,
         F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, E>>,
     {
-        run_user_tx_err(&self.main, ctx, self.write_policy(ctx), f)
+        run(self.begin_write_tx(caller).await?, f).await
     }
 
-    /// Like `with_user_tx`, for work that borrows from its caller. Dropping the transaction rolls back.
-    pub async fn begin_user_tx(&self, ctx: &TxContext) -> Result<UserTx, AppError> {
-        begin_user_tx(&self.main, ctx, self.write_policy(ctx)).await
+    /// [`Self::begin_read_tx`] on the pool for contents that are still in the database.
+    pub async fn begin_file_read_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
+        self.begin(&self.file, caller, READ_ONLY, "").await
     }
 
-    /// Execute a closure inside an explicit RLS-isolated, scope-gated user transaction on the dedicated legacy `BYTEA` pool.
-    pub async fn with_file_user_tx<T, F>(&self, ctx: &TxContext, f: F) -> Result<T, AppError>
-    where
-        F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, AppError>>,
-    {
-        run_user_tx(&self.file, ctx, self.write_policy(ctx), f).await
+    /// [`Self::begin_write_tx`] on the pool for contents that are still in the database.
+    pub async fn begin_file_write_tx(&self, caller: &Caller) -> Result<UserTx, ServiceError> {
+        self.begin(&self.file, caller, READ_WRITE, &self.quota_policy)
+            .await
+    }
+
+    async fn begin(
+        &self,
+        pool: &PgPool,
+        caller: &Caller,
+        begin_sql: &'static str,
+        quota_policy: &str,
+    ) -> Result<UserTx, ServiceError> {
+        let mut tx = pool.begin_with(begin_sql).await.map_err(from_sqlx)?;
+        let timeout_str = format!("{}ms", self.statement_timeout.as_millis());
+        let scopes_guc = caller.scopes().to_guc_value();
+
+        // Atomically verify `mcp.users_ro.enabled = TRUE` and bind the static capability
+        // PG role for this operation plus transaction-local `myctx.{user_id,scopes,credential_id,actor,reason}` GUCs in 1 RTT.
+        // RLS inflates plan costs enough to trigger JIT, which can take longer to compile than these short queries take to run.
+        let refused = match sqlx::query(
+            "SELECT
+               pg_catalog.set_config('role', 'myctx_user', true),
+               pg_catalog.set_config('myctx.user_id', u.user_id::text, true),
+               pg_catalog.set_config('myctx.scopes', $2, true),
+               pg_catalog.set_config('myctx.credential_id', COALESCE($3, ''), true),
+               pg_catalog.set_config('search_path', 'pg_catalog, context, public', true),
+               pg_catalog.set_config('statement_timeout', $4, true),
+               pg_catalog.set_config('lock_timeout', '2s', true),
+               pg_catalog.set_config('idle_in_transaction_session_timeout', '30s', true),
+               pg_catalog.set_config('jit', 'off', true),
+               pg_catalog.set_config('myctx.actor', $5, true),
+               pg_catalog.set_config('myctx.reason', COALESCE($6, ''), true),
+               pg_catalog.set_config('myctx.quotas', $7, true) IS NOT NULL,
+               pg_catalog.set_config('myctx.secret_client', $8, true),
+               pg_catalog.set_config('myctx.agent_id', COALESCE($9, ''), true),
+               pg_catalog.set_config('myctx.caller', $10, true)
+             FROM mcp.users_ro u
+             WHERE u.user_id = $1 AND u.enabled = TRUE
+             LIMIT 1",
+        )
+        .bind(caller.user_id().as_uuid())
+        .bind(&scopes_guc)
+        .bind(caller.credential_id())
+        .bind(&timeout_str)
+        .bind(caller.actor())
+        .bind(caller.reason())
+        .bind(quota_policy)
+        .bind(
+            caller
+                .secret_client()
+                .map(|v| v.expose_secret())
+                .unwrap_or_default(),
+        )
+        .bind(caller.scopes().agent_id().map(myctx_types::AgentId::as_str))
+        .bind(if caller.scopes().is_background() {
+            "background"
+        } else {
+            ""
+        })
+        .fetch_optional(&mut *tx)
+        .await
+        {
+            Ok(Some(_)) => return Ok(UserTx::new(tx)),
+            Ok(None) => {
+                ServiceError::Forbidden("User account is disabled or does not exist.".to_string())
+            }
+            Err(err) => from_sqlx(err),
+        };
+        tx::undo(tx).await;
+        Err(refused)
     }
 
     /// Reserve the whole input before the first provider request. A failure or
     /// timeout does not establish that the provider did no work.
     pub async fn reserve_embedding_bytes(
         &self,
-        ctx: &TxContext,
+        caller: &Caller,
         record: Option<RecordUuid>,
         bytes: usize,
-    ) -> Result<bool, AppError> {
+    ) -> Result<bool, ServiceError> {
         if !self.limit_embeddings {
             return Ok(true);
         }
-        let mut charge = ctx.clone();
-        charge.mode = TxMode::ReadWrite;
         let bytes = i64::try_from(bytes)
-            .map_err(|_out_of_range| AppError::BadRequest("Invalid embedding size.".into()))?;
+            .map_err(|_out_of_range| ServiceError::BadRequest("Invalid embedding size.".into()))?;
         let result = self
-            .with_user_tx(&charge, move |tx| {
+            .with_write_tx(caller, move |tx| {
                 Box::pin(async move {
                     sqlx::query("SELECT context.reserve_embedding_bytes($1, $2)")
                         .bind(bytes)
                         .bind(record.map(RecordUuid::into_uuid))
                         .execute(&mut **tx)
                         .await
-                        .map_err(AppError::from_sqlx)?;
+                        .map_err(from_sqlx)?;
                     Ok(true)
                 })
             })
             .await;
         match result {
-            Err(AppError::Tool {
+            Err(ServiceError::Tool {
                 code: ErrorCode::QuotaExceeded,
                 ..
             }) => Ok(false),
@@ -364,18 +380,11 @@ impl DbPools {
         }
     }
 
-    fn write_policy(&self, ctx: &TxContext) -> &str {
-        match ctx.mode {
-            TxMode::ReadOnly => "",
-            TxMode::ReadWrite => &self.quota_policy,
-        }
-    }
-
     pub async fn upload_budget(
         &self,
-        ctx: &TxContext,
+        caller: &Caller,
         target: UploadTarget,
-    ) -> Result<UploadBudget, AppError> {
+    ) -> Result<UploadBudget, ServiceError> {
         if self.quota_policy.is_empty()
             || (!self.limit_files && matches!(target, UploadTarget::File))
         {
@@ -386,7 +395,10 @@ impl DbPools {
             _ => None,
         };
         // The only read-only transaction that needs the policy.
-        run_user_tx(&self.main, ctx, &self.quota_policy, move |tx| {
+        let tx = self
+            .begin(&self.main, caller, READ_ONLY, &self.quota_policy)
+            .await?;
+        run(tx, move |tx| {
             Box::pin(async move {
                 let (file_bytes, content_bytes) = sqlx::query_as(
                     "SELECT file_bytes, content_bytes FROM context.upload_budget($1, $2)",
@@ -395,9 +407,9 @@ impl DbPools {
                 .bind(edited)
                 .fetch_one(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)?;
+                .map_err(from_sqlx)?;
                 if file_bytes == Some(0) {
-                    return Err(AppError::quota_exceeded(QuotaResource::FileBytes));
+                    return Err(ServiceError::quota_exceeded(QuotaResource::FileBytes));
                 }
                 Ok(UploadBudget {
                     file_bytes,
@@ -408,14 +420,14 @@ impl DbPools {
         .await
     }
 
-    pub async fn check_file_size(&self, ctx: &TxContext, bytes: u64) -> Result<(), AppError> {
-        self.upload_budget(ctx, UploadTarget::File)
+    pub async fn check_file_size(&self, caller: &Caller, bytes: u64) -> Result<(), ServiceError> {
+        self.upload_budget(caller, UploadTarget::File)
             .await?
             .check_size(bytes)
     }
 
     /// Look up an enabled user in `mcp.users_ro` by immutable `user_id` UUID.
-    pub async fn lookup_user_by_id(&self, user_id: UserId) -> Result<Option<DbUser>, AppError> {
+    pub async fn lookup_user_by_id(&self, user_id: UserId) -> Result<Option<DbUser>, ServiceError> {
         let row = sqlx::query(
             "SELECT
                user_id,
@@ -430,7 +442,7 @@ impl DbPools {
         .bind(user_id.as_uuid())
         .fetch_optional(&self.main)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
         row.map(parse_db_user_row).transpose()
     }
@@ -439,7 +451,7 @@ impl DbPools {
     pub async fn lookup_user_by_username(
         &self,
         username: &str,
-    ) -> Result<Option<DbUser>, AppError> {
+    ) -> Result<Option<DbUser>, ServiceError> {
         let row = sqlx::query(
             "SELECT
                user_id,
@@ -454,13 +466,13 @@ impl DbPools {
         .bind(username)
         .fetch_optional(&self.main)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
         row.map(parse_db_user_row).transpose()
     }
 
     /// List all enabled users from `mcp.users_ro`, validating every `user_id` and `username`.
-    pub async fn list_enabled_users(&self) -> Result<Vec<DbUser>, AppError> {
+    pub async fn list_enabled_users(&self) -> Result<Vec<DbUser>, ServiceError> {
         let rows = sqlx::query(
             "SELECT
                user_id,
@@ -475,7 +487,7 @@ impl DbPools {
         )
         .fetch_all(&self.main)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
 
         rows.into_iter().map(parse_db_user_row).collect()
     }
@@ -488,38 +500,38 @@ impl DbPools {
 
 /// Record contents that a store has just written. Do this before anything that locks or saves a record, or two
 /// transactions can wait for each other. With several blobs, go in the order of their checksums.
-pub async fn add_blob(tx: &mut UserTx, blob: &BlobPutResult) -> Result<(), AppError> {
+pub async fn add_blob(tx: &mut UserTx, blob: &BlobPutResult) -> Result<(), ServiceError> {
     let size = i64::try_from(blob.size_bytes)
-        .map_err(|_out_of_range| AppError::PayloadTooLarge("File is too large.".into()))?;
+        .map_err(|_out_of_range| ServiceError::PayloadTooLarge("File is too large.".into()))?;
     sqlx::query("SELECT context.add_blob($1, $2, $3)")
         .bind(blob.sha256_hex.as_str())
         .bind(size)
         .bind(blob.blob_ref.to_uri())
         .execute(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     Ok(())
 }
 
 /// Parse a row that selects every `mcp.users_ro` column of `DbUser`.
-pub fn parse_db_user_row(row: PgRow) -> Result<DbUser, AppError> {
+pub fn parse_db_user_row(row: PgRow) -> Result<DbUser, ServiceError> {
     let raw_user_id: Uuid = row.get("user_id");
     let user_id = UserId::from_non_nil(raw_user_id).map_err(|err| {
         tracing::error!(user_id = %raw_user_id, "invalid user_id stored in mcp.users_ro");
-        AppError::Internal(err.into())
+        ServiceError::Internal(err.into())
     })?;
     let raw_username: String = row.get("username");
     let username = DbRole::parse(&raw_username).map_err(|err| {
         tracing::error!(username = %raw_username, "invalid username stored in mcp.users_ro");
-        AppError::Internal(err.into())
+        ServiceError::Internal(err.into())
     })?;
     let raw_merged: Option<Uuid> = row.get("merged_into_user_id");
     let merged_into_user_id = raw_merged
-        .map(|u| UserId::from_non_nil(u).map_err(|err| AppError::Internal(err.into())))
+        .map(|u| UserId::from_non_nil(u).map_err(|err| ServiceError::Internal(err.into())))
         .transpose()?;
     let display_name =
         DisplayName::try_new(row.get::<String, _>("display_name")).map_err(|err| {
-            AppError::Internal(anyhow::anyhow!(
+            ServiceError::Internal(anyhow::anyhow!(
                 "invalid display_name stored in mcp.users_ro: {err}"
             ))
         })?;
@@ -533,104 +545,14 @@ pub fn parse_db_user_row(row: PgRow) -> Result<DbUser, AppError> {
     })
 }
 
-async fn begin_user_tx(
-    pool: &PgPool,
-    ctx: &TxContext,
-    quota_policy: &str,
-) -> Result<UserTx, AppError> {
-    let begin_sql = match ctx.mode {
-        TxMode::ReadOnly => "BEGIN TRANSACTION READ ONLY",
-        TxMode::ReadWrite => "BEGIN TRANSACTION READ WRITE",
-    };
-
-    let mut tx = pool
-        .begin_with(begin_sql)
-        .await
-        .map_err(AppError::from_sqlx)?;
-    let timeout_str = format!("{}ms", ctx.statement_timeout.as_millis());
-    let scopes_guc = ctx.scopes.to_guc_value();
-
-    // Atomically verify `mcp.users_ro.enabled = TRUE` and bind the static capability
-    // PG role for this operation plus transaction-local `myctx.{user_id,scopes,credential_id,actor,reason}` GUCs in 1 RTT.
-    // RLS inflates plan costs enough to trigger JIT, which can take longer to compile than these short queries take to run.
-    let refused = match sqlx::query(
-        "SELECT
-           pg_catalog.set_config('role', 'myctx_user', true),
-           pg_catalog.set_config('myctx.user_id', u.user_id::text, true),
-           pg_catalog.set_config('myctx.scopes', $2, true),
-           pg_catalog.set_config('myctx.credential_id', COALESCE($3, ''), true),
-           pg_catalog.set_config('search_path', 'pg_catalog, context, public', true),
-           pg_catalog.set_config('statement_timeout', $4, true),
-           pg_catalog.set_config('lock_timeout', '2s', true),
-           pg_catalog.set_config('idle_in_transaction_session_timeout', '30s', true),
-           pg_catalog.set_config('jit', 'off', true),
-           pg_catalog.set_config('myctx.actor', $5, true),
-           pg_catalog.set_config('myctx.reason', COALESCE($6, ''), true),
-           pg_catalog.set_config('myctx.quotas', $7, true) IS NOT NULL,
-           pg_catalog.set_config('myctx.secret_client', $8, true),
-           pg_catalog.set_config('myctx.agent_id', COALESCE($9, ''), true),
-           pg_catalog.set_config('myctx.caller', $10, true)
-         FROM mcp.users_ro u
-         WHERE u.user_id = $1 AND u.enabled = TRUE
-         LIMIT 1",
-    )
-    .bind(ctx.user_id.as_uuid())
-    .bind(&scopes_guc)
-    .bind(ctx.credential_id.as_deref())
-    .bind(&timeout_str)
-    .bind(&ctx.actor)
-    .bind(ctx.reason.as_deref())
-    .bind(quota_policy)
-    .bind(
-        ctx.secret_client
-            .as_ref()
-            .map(|v| v.expose_secret())
-            .unwrap_or_default(),
-    )
-    .bind(ctx.scopes.agent_id().map(myctx_types::AgentId::as_str))
-    .bind(if ctx.scopes.is_background() {
-        "background"
-    } else {
-        ""
-    })
-    .fetch_optional(&mut *tx)
-    .await
-    {
-        Ok(Some(_)) => return Ok(UserTx::new(tx)),
-        Ok(None) => AppError::Forbidden("User account is disabled or does not exist.".to_string()),
-        Err(err) => AppError::from_sqlx(err),
-    };
-    tx::undo(tx).await;
-    Err(refused)
-}
-
-fn run_user_tx<T, F>(
-    pool: &PgPool,
-    ctx: &TxContext,
-    quota_policy: &str,
-    f: F,
-) -> impl Future<Output = Result<T, AppError>>
+async fn run<T, E, F>(mut tx: UserTx, f: F) -> Result<T, E>
 where
-    F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, AppError>>,
-{
-    run_user_tx_err(pool, ctx, quota_policy, f)
-}
-
-async fn run_user_tx_err<T, E, F>(
-    pool: &PgPool,
-    ctx: &TxContext,
-    quota_policy: &str,
-    f: F,
-) -> Result<T, E>
-where
-    E: From<AppError>,
+    E: From<ServiceError>,
     F: for<'c> FnOnce(&'c mut UserTx) -> BoxFuture<'c, Result<T, E>>,
 {
-    let mut tx = begin_user_tx(pool, ctx, quota_policy).await?;
-    let result = f(&mut tx).await;
-    match result {
+    match f(&mut tx).await {
         Ok(val) => {
-            tx.commit().await.map_err(AppError::from_sqlx)?;
+            tx.commit().await.map_err(from_sqlx)?;
             Ok(val)
         }
         Err(err) => {

@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use myctx_blobs::BlobStore;
-use myctx_core::db::{DbPools, TxContext, TxMode};
-use myctx_core::error::AppError;
+use myctx_caller::{Caller, ServiceError};
+use myctx_core::db::DbPools;
+use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
 use myctx_store::check_access_once;
 use myctx_store::files::FileContents;
@@ -64,9 +65,9 @@ pub enum NoText {
 pub async fn read_text(
     pools: &DbPools,
     blobs: &Arc<dyn BlobStore>,
-    ctx: &TxContext,
+    caller: &Caller,
     file: &FileContents,
-) -> Result<Result<String, NoText>, AppError> {
+) -> Result<Result<String, NoText>, ServiceError> {
     let is_text = file.mime_type.starts_with("text/")
         || file
             .mime_type
@@ -74,7 +75,7 @@ pub async fn read_text(
             .and_then(|kind| kind.rsplit('+').next())
             .is_some_and(|kind| matches!(kind, "json" | "xml" | "yaml" | "x-yaml"));
     if is_text
-        && let Some(stored) = find_contents(pools, blobs, ctx, file.version_id).await?
+        && let Some(stored) = find_contents(pools, blobs, caller, file.version_id).await?
         // With an approval, the ID of an old file means its current version, and this may be the first one.
         && file.checksum.as_ref().map(Sha256Hex::as_str) == Some(stored.checksum.as_str())
     {
@@ -84,11 +85,9 @@ pub async fn read_text(
             .and_then(|bytes| readable_text(&bytes).ok_or(NoText::NoText)));
     }
     let version = file.version_id;
-    let mut ctx = ctx.clone();
     // A read with an approval is logged.
-    ctx.mode = TxMode::ReadWrite;
     let pages: Option<String> = pools
-        .with_user_tx(&ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 sqlx::query_scalar(
                     "SELECT coalesce(
@@ -98,7 +97,7 @@ pub async fn read_text(
                 .bind(version.as_uuid())
                 .fetch_one(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)
+                .map_err(from_sqlx)
             })
         })
         .await?;
@@ -111,7 +110,7 @@ pub async fn next_candidate(
     embeddings: bool,
     after: Option<VersionUuid>,
     unreadable: &UnreadableFiles,
-) -> Result<Option<FileCandidate>, AppError> {
+) -> Result<Option<FileCandidate>, ServiceError> {
     // The worker asks for each person again and again, and mostly finds nothing.
     check_access_once(tx).await?;
     let (skip_ids, skip_checksums): (Vec<Uuid>, Vec<&str>) = unreadable
@@ -144,11 +143,15 @@ pub async fn next_candidate(
     .bind(skip_checksums)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)
+    .map_err(from_sqlx)
 }
 
 impl Extractor {
     /// Index the next file after `cursor`. Returns false at the end of the list.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a worker reads and indexes for each person"
+    )]
     pub async fn index_one(
         &self,
         pools: &DbPools,
@@ -159,15 +162,11 @@ impl Extractor {
     ) -> Result<bool> {
         let scopes = EffectiveScopes::console_full().for_background();
         let embeddings = self.embeddings;
-        let ctx = TxContext::read_only(
-            user,
-            scopes.clone(),
-            "file-worker".into(),
-            pools.file_statement_timeout(),
-        );
+        let caller = Caller::new(user, scopes, "file-worker");
+        let pools = &pools.with_file_timeout();
         let (after, skip) = (*cursor, unreadable.clone());
         let candidate = pools
-            .with_user_tx(&ctx, move |tx| {
+            .with_read_tx(&caller, move |tx| {
                 Box::pin(async move { next_candidate(tx, embeddings, after, &skip).await })
             })
             .await?;
@@ -177,7 +176,7 @@ impl Extractor {
         };
         let id = VersionUuid::from_non_nil(raw_id)?;
         *cursor = Some(id);
-        let bytes = find_contents(pools, blobs, &ctx, id)
+        let bytes = find_contents(pools, blobs, &caller, id)
             .await?
             .context("File changed")?
             .read_all(MAX_BYTES)
@@ -188,15 +187,8 @@ impl Extractor {
             unreadable.insert((id, checksum));
             return Ok(true);
         };
-        let write = TxContext::read_write(
-            user,
-            scopes,
-            "file-worker".into(),
-            Some("Index file text".into()),
-            pools.file_statement_timeout(),
-        );
         let inserted = pools
-            .with_user_tx(&write, move |tx| {
+            .with_write_tx(&caller.with_reason("Index file text"), move |tx| {
                 Box::pin(async move {
                     // Lock the file, then the version, and check again that it is current and may be read.
                     // The policy for new pages checks the access.
@@ -222,7 +214,7 @@ impl Extractor {
                     .bind(text)
                     .execute(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(from_sqlx)?;
                     Ok(result.rows_affected() > 0)
                 })
             })

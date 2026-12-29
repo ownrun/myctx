@@ -1,6 +1,4 @@
-use myctx_core::db::TxContext;
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AuthUser;
+use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_store::MemberOrder;
 use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
@@ -15,7 +13,7 @@ use myctx_types::{
 use rmcp::model::CallToolResult;
 
 use super::{
-    ToolDeps, invalid_input, json_success, or_ask, reject_if, require_field, require_scopes, rw_ctx,
+    ToolDeps, invalid_input, json_success, or_ask, reject_if, require_field, require_scopes,
 };
 use crate::schema::sharing::{
     AttachedFilesOutput, CircleLinkAccess, CircleMemberSummary, ManageCircleAction,
@@ -84,7 +82,7 @@ pub async fn manage_circle(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageCircleInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let (action, reason) = (circle_to_ask(&input), input.reason.clone());
     let result = change_circle(deps, auth, input).await;
     or_ask(deps, auth, &reason, None, action, result).await
@@ -94,7 +92,7 @@ async fn change_circle(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageCircleInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let action = input.action;
     match action {
         ManageCircleAction::Create => {
@@ -139,7 +137,7 @@ async fn change_circle(
         .as_deref()
         .map(|raw| normalize_member_role(raw, "member"))
         .transpose()?;
-    let ctx = rw_ctx(deps, auth, reason);
+    let caller = auth.caller.with_reason(reason);
 
     let output = match action {
         ManageCircleAction::Create => {
@@ -149,7 +147,7 @@ async fn change_circle(
             )?;
             let detail = circles_domain::create_circle(
                 &deps.pools,
-                &ctx,
+                &caller,
                 circle,
                 description.unwrap_or_default(),
                 auto_co_own.unwrap_or(false),
@@ -169,7 +167,7 @@ async fn change_circle(
             )?;
             let detail = circles_domain::update_circle(
                 &deps.pools,
-                &ctx,
+                &caller,
                 circle,
                 description,
                 auto_co_own,
@@ -191,7 +189,7 @@ async fn change_circle(
             )?;
             let detail = circles_domain::set_circle_archived(
                 &deps.pools,
-                &ctx,
+                &caller,
                 circle,
                 action == ManageCircleAction::Archive,
                 SENSITIVE_IS_REFUSED,
@@ -213,7 +211,7 @@ async fn change_circle(
             let detail = if action == ManageCircleAction::AddMember {
                 circles_domain::invite_circle_member(
                     &deps.pools,
-                    &ctx,
+                    &caller,
                     InviteCircleMemberParams {
                         circle,
                         member,
@@ -227,7 +225,7 @@ async fn change_circle(
             } else {
                 circles_domain::set_circle_member_role(
                     &deps.pools,
-                    &ctx,
+                    &caller,
                     circle,
                     member,
                     new_role,
@@ -253,7 +251,7 @@ async fn change_circle(
             )?;
             let removed = circles_domain::remove_circle_member(
                 &deps.pools,
-                &ctx,
+                &caller,
                 circle,
                 member,
                 ErrorCode::InvalidInput,
@@ -270,7 +268,7 @@ async fn change_circle(
                     || role.is_some(),
                 "`description`, `auto_co_own`, `member`, and `role` are not valid for `action: \"leave\"`.",
             )?;
-            let left = circles_domain::leave_circle(&deps.pools, &ctx, circle).await?;
+            let left = circles_domain::leave_circle(&deps.pools, &caller, circle).await?;
             ManageCircleOutput {
                 circle: left.name.into_inner(),
                 action: act,
@@ -290,12 +288,13 @@ async fn change_circle(
 
 async fn share_many(
     deps: &ToolDeps,
-    ctx: &TxContext,
+    caller: &Caller,
     action: &'static str,
     ids: Vec<RecordUuid>,
     with: ShareWith,
-) -> Result<ShareManyOutput, AppError> {
-    let already = share_records(&deps.pools, ctx, ids.clone(), with, SENSITIVE_IS_REFUSED).await?;
+) -> Result<ShareManyOutput, ServiceError> {
+    let already =
+        share_records(&deps.pools, caller, ids.clone(), with, SENSITIVE_IS_REFUSED).await?;
     Ok(ShareManyOutput {
         action,
         ids,
@@ -307,12 +306,12 @@ async fn share_many(
 
 async fn unshare_many(
     deps: &ToolDeps,
-    ctx: &TxContext,
+    caller: &Caller,
     action: &'static str,
     ids: Vec<RecordUuid>,
     with: UnshareWith,
-) -> Result<ShareManyOutput, AppError> {
-    let not_shared = unshare_records(&deps.pools, ctx, ids.clone(), with).await?;
+) -> Result<ShareManyOutput, ServiceError> {
+    let not_shared = unshare_records(&deps.pools, caller, ids.clone(), with).await?;
     Ok(ShareManyOutput {
         action,
         ids,
@@ -366,7 +365,7 @@ pub async fn manage_record_access(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageRecordAccessInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     let (action, reason) = (access_to_ask(&input), input.reason.clone());
     let result = change_access(deps, auth, input).await;
     or_ask(deps, auth, &reason, None, action, result).await
@@ -376,7 +375,7 @@ async fn change_access(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageRecordAccessInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::SharingWrite])?;
     let reason = AuditReason::try_new(&input.reason)?.into_inner();
     let action = input.action;
@@ -395,26 +394,26 @@ async fn change_access(
         .transpose()?;
     let role = input.role;
     let access = input.access;
-    let ctx = rw_ctx(deps, auth, reason);
+    let caller = auth.caller.with_reason(reason);
 
     if let Some(ids) = input.ids {
         reject_if(input.id.is_some(), "Pass `id` or `ids`, not both.")?;
         let ids = parse_ids(&ids)?;
         let output = match (action, target_member, role, target_circle, access) {
             (ManageRecordAccessAction::AddMember, Some(member), Some(role), None, None) => {
-                share_many(deps, &ctx, act, ids, ShareWith::Member(member, role)).await?
+                share_many(deps, &caller, act, ids, ShareWith::Member(member, role)).await?
             }
             (ManageRecordAccessAction::LinkCircle, None, None, Some(circle), access) => {
                 let with = ShareWith::Circle(circle, access.unwrap_or(CircleLinkAccess::Write));
-                share_many(deps, &ctx, act, ids, with).await?
+                share_many(deps, &caller, act, ids, with).await?
             }
             (ManageRecordAccessAction::RemoveMember, Some(member), None, None, None)
                 if &member != caller_role =>
             {
-                unshare_many(deps, &ctx, act, ids, UnshareWith::Member(member)).await?
+                unshare_many(deps, &caller, act, ids, UnshareWith::Member(member)).await?
             }
             (ManageRecordAccessAction::UnlinkCircle, None, None, Some(circle), None) => {
-                unshare_many(deps, &ctx, act, ids, UnshareWith::Circle(circle)).await?
+                unshare_many(deps, &caller, act, ids, UnshareWith::Circle(circle)).await?
             }
             _ => {
                 return Err(invalid_input(
@@ -442,7 +441,7 @@ async fn change_access(
             };
             circles_domain::add_document_member(
                 &deps.pools,
-                &ctx,
+                &caller,
                 AddDocumentMemberParams {
                     document_id,
                     member,
@@ -465,7 +464,7 @@ async fn change_access(
             };
             circles_domain::set_document_member_role(
                 &deps.pools,
-                &ctx,
+                &caller,
                 document_id,
                 member,
                 new_role,
@@ -488,7 +487,7 @@ async fn change_access(
             )?;
             circles_domain::remove_document_member(
                 &deps.pools,
-                &ctx,
+                &caller,
                 document_id,
                 member,
                 MemberOrder::UsernameAsc,
@@ -503,8 +502,13 @@ async fn change_access(
                     || access.is_some(),
                 "Omit `member`, `role`, `circle`, and `access` for `action: \"leave\"`.",
             )?;
-            circles_domain::leave_document(&deps.pools, &ctx, document_id, MemberOrder::UsernameAsc)
-                .await?
+            circles_domain::leave_document(
+                &deps.pools,
+                &caller,
+                document_id,
+                MemberOrder::UsernameAsc,
+            )
+            .await?
         }
         ManageRecordAccessAction::LinkCircle => {
             reject_if(
@@ -518,7 +522,7 @@ async fn change_access(
             let link_access = access.unwrap_or(CircleLinkAccess::Write);
             circles_domain::link_document_circle(
                 &deps.pools,
-                &ctx,
+                &caller,
                 LinkDocumentCircleParams {
                     document_id,
                     circle,
@@ -542,7 +546,7 @@ async fn change_access(
             };
             circles_domain::set_document_circle_access(
                 &deps.pools,
-                &ctx,
+                &caller,
                 document_id,
                 circle,
                 link_access,
@@ -561,7 +565,7 @@ async fn change_access(
             )?;
             circles_domain::unlink_document_circle(
                 &deps.pools,
-                &ctx,
+                &caller,
                 document_id,
                 circle,
                 MemberOrder::UsernameAsc,
@@ -587,12 +591,12 @@ pub async fn manage_record_links(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageRecordLinksInput,
-) -> Result<CallToolResult, AppError> {
+) -> Result<CallToolResult, ServiceError> {
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     let from_id = parse_uuid(&input.from_id, "from_id")?;
     let to_id = parse_uuid(&input.to_id, "to_id")?;
     if from_id == to_id {
-        return Err(AppError::tool(
+        return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
             "`from_id` and `to_id` must be different.",
         ));
@@ -607,7 +611,7 @@ pub async fn manage_record_links(
         }
         ManageRecordLinksAction::Unlink => {
             if input.note.is_some() {
-                return Err(AppError::tool(
+                return Err(ServiceError::tool(
                     ErrorCode::InvalidInput,
                     "`note` is not valid for `action: \"unlink\"`.",
                 ));
@@ -616,12 +620,12 @@ pub async fn manage_record_links(
         }
     };
 
-    let ctx = rw_ctx(deps, auth, reason);
+    let caller = auth.caller.with_reason(reason);
 
     let output = match action {
         ManageRecordLinksAction::Link => {
             let saved =
-                upsert_document_link(&deps.pools, &ctx, from_id, to_id, relation, note, false)
+                upsert_document_link(&deps.pools, &caller, from_id, to_id, relation, note, false)
                     .await?;
             ManageRecordLinksOutput {
                 action: action.as_str(),
@@ -636,7 +640,7 @@ pub async fn manage_record_links(
         ManageRecordLinksAction::Unlink => {
             delete_document_link(
                 &deps.pools,
-                &ctx,
+                &caller,
                 from_id,
                 to_id,
                 relation.clone(),

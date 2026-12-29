@@ -5,7 +5,7 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
-use myctx_core::db::TxContext;
+use myctx_caller::Caller;
 use myctx_oauth::WebSessionUser;
 use myctx_store::trash;
 use myctx_types::AuditReason;
@@ -38,7 +38,7 @@ pub fn router() -> ConsoleRouter {
 }
 
 async fn get_trash(State(state): State<Arc<ConsoleState>>, Session(session): Session) -> ApiResult {
-    let found = trash::list(&state.pools, &state.read_tx(session.user_id)).await?;
+    let found = trash::list(&state.pools, &session.caller()).await?;
     Ok(no_cache_json(&trash_view(found)))
 }
 
@@ -50,8 +50,8 @@ async fn restore(
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
     let version = parse_json(payload)?.version_id;
-    let ctx = state.write_tx(session.user_id, "Restored from the trash".into());
-    trash::restore(&state.pools, &ctx, id, version).await?;
+    let caller = session.caller().with_reason("Restored from the trash");
+    trash::restore(&state.pools, &caller, id, version).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 
@@ -63,8 +63,8 @@ async fn delete_now(
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
-    let ctx = state.write_tx(session.user_id, "Deleted for good".into());
-    trash::delete_now(&state.pools, &ctx, id, req.version_id, req.purge_at).await?;
+    let caller = session.caller().with_reason("Deleted for good");
+    trash::delete_now(&state.pools, &caller, id, req.version_id, req.purge_at).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 
@@ -77,10 +77,17 @@ async fn delete_record(
     let id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
     let days = state.config.server.trash_days;
-    let ctx = delete_ctx(&state, &session, req.reason);
+    let caller = delete_caller(&session, req.reason);
     let also = seen_by_caller(req.also);
-    let purge_at =
-        trash::delete(&state.pools, &ctx, id, req.expected_revision, days, &also).await?;
+    let purge_at = trash::delete(
+        &state.pools,
+        &caller,
+        id,
+        req.expected_revision,
+        days,
+        &also,
+    )
+    .await?;
     Ok(no_cache_json(&DeleteRecordResponse { purge_at }))
 }
 
@@ -94,17 +101,20 @@ async fn delete_version(
     let version = parse_version(&raw_version)?;
     let req = parse_json(payload)?;
     let days = state.config.server.trash_days;
-    let ctx = delete_ctx(&state, &session, req.reason);
-    let purge_at =
-        trash::delete_version(&state.pools, &ctx, id, req.expected_revision, days, version).await?;
+    let caller = delete_caller(&session, req.reason);
+    let purge_at = trash::delete_version(
+        &state.pools,
+        &caller,
+        id,
+        req.expected_revision,
+        days,
+        version,
+    )
+    .await?;
     Ok(no_cache_json(&DeleteRecordResponse { purge_at }))
 }
 
-fn delete_ctx(
-    state: &ConsoleState,
-    session: &WebSessionUser,
-    reason: Option<AuditReason>,
-) -> TxContext {
+fn delete_caller(session: &WebSessionUser, reason: Option<AuditReason>) -> Caller {
     let reason = reason_or_default(reason.as_ref(), "Moved to the trash");
-    state.write_tx(session.user_id, reason)
+    session.caller().with_reason(reason)
 }

@@ -13,7 +13,7 @@ use axum::handler::Handler;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
-use myctx_core::error::AppError;
+use myctx_caller::ServiceError;
 use myctx_files::FilesState;
 
 use self::multipart::{
@@ -136,7 +136,7 @@ p{{color:#4b5563;font-size:.95rem;line-height:1.45;margin:0}}
     resp
 }
 
-fn upload_error_response(err: AppError) -> Response {
+fn upload_error_response(err: ServiceError) -> Response {
     err.log_hidden_cause();
     let status = err.status_code();
     let title = match status {
@@ -149,7 +149,7 @@ fn upload_error_response(err: AppError) -> Response {
         _ => "Upload failed",
     };
     let msg = match &err {
-        AppError::Database(_) | AppError::Io(_) | AppError::Internal(_) => {
+        ServiceError::Database(_) | ServiceError::Io(_) | ServiceError::Internal(_) => {
             "An internal error occurred while saving your file. Please retry.".to_string()
         }
         other => other.to_string(),

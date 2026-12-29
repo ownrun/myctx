@@ -2,8 +2,8 @@
 use std::fmt;
 
 use anyhow::{Context, Result};
+use myctx_caller::ServiceError;
 use myctx_core::Keys;
-use myctx_core::error::AppError;
 use myctx_sealing::LoginPlace;
 use myctx_types::{SealedValue, SourceUuid, UserId};
 use serde::de::DeserializeOwned;
@@ -38,9 +38,10 @@ impl LoginBinding {
         }
     }
 
-    pub fn seal<T: Serialize>(&self, keys: &Keys, login: &T) -> Result<SealedValue, AppError> {
-        let json =
-            Zeroizing::new(serde_json::to_vec(login).map_err(|e| AppError::Internal(e.into()))?);
+    pub fn seal<T: Serialize>(&self, keys: &Keys, login: &T) -> Result<SealedValue, ServiceError> {
+        let json = Zeroizing::new(
+            serde_json::to_vec(login).map_err(|e| ServiceError::Internal(e.into()))?,
+        );
         keys.seal_login(&self.place(), &json)
     }
 
@@ -48,11 +49,11 @@ impl LoginBinding {
         &self,
         keys: &Keys,
         sealed: &SealedValue,
-    ) -> Result<T, AppError> {
+    ) -> Result<T, ServiceError> {
         let json = keys.open_login(&self.place(), sealed)?;
         serde_json::from_slice(&json)
             .with_context(|| format!("the login of source {} is damaged", self.source))
-            .map_err(AppError::Internal)
+            .map_err(ServiceError::Internal)
     }
 }
 

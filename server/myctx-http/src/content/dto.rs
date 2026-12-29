@@ -1,4 +1,4 @@
-use myctx_core::error::AppError;
+use myctx_caller::ServiceError;
 use myctx_store::documents::{catalog, history, relations};
 use myctx_store::{
     DocumentCircleRow, DocumentMemberRow, MyCircleRow, agents, approvals, requests, trash,
@@ -283,7 +283,7 @@ pub fn question_view(row: approvals::Question) -> QuestionView {
     }
 }
 
-pub fn request_view(row: requests::Request) -> Result<QuestionView, AppError> {
+pub fn request_view(row: requests::Request) -> Result<QuestionView, ServiceError> {
     let seen = row
         .change
         .as_ref()

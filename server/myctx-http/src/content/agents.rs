@@ -35,8 +35,8 @@ async fn get_agents(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
-    let ctx = state.read_tx(session.user_id);
-    let agents: Vec<_> = agents::directory(&state.pools, &ctx)
+    let caller = session.caller();
+    let agents: Vec<_> = agents::directory(&state.pools, &caller)
         .await?
         .into_iter()
         .map(agent_view)
@@ -48,8 +48,8 @@ async fn get_agent_defaults(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
-    let ctx = state.read_tx(session.user_id);
-    let limited = agents::new_agents_limited(&state.pools, &ctx).await?;
+    let caller = session.caller();
+    let limited = agents::new_agents_limited(&state.pools, &caller).await?;
     Ok(no_cache_json(&NewAgentDefaults { limited }))
 }
 
@@ -59,8 +59,8 @@ async fn put_agent_defaults(
     payload: Result<Json<NewAgentDefaults>, JsonRejection>,
 ) -> ApiResult {
     let limited = parse_json(payload)?.limited;
-    let ctx = state.write_tx(session.user_id, "Update access for new agents".into());
-    agents::limit_new_agents(&state.pools, &ctx, limited).await?;
+    let caller = session.caller().with_reason("Update access for new agents");
+    agents::limit_new_agents(&state.pools, &caller, limited).await?;
     Ok(no_cache_json(&NewAgentDefaults { limited }))
 }
 
@@ -78,13 +78,13 @@ async fn get_agent_records(
     Session(session): Session,
 ) -> ApiResult {
     let agent = parse_agent_id(agent)?;
-    let ctx = state.read_tx(session.user_id);
+    let caller = session.caller();
     let filter = AgentRecordsFilter {
         q: page.q,
         offset: page.offset,
         edit: page.edit,
     };
-    let page = agents::records(&state.pools, &ctx, agent, filter).await?;
+    let page = agents::records(&state.pools, &caller, agent, filter).await?;
     Ok(no_cache_json(&agent_records_view(page)))
 }
 
@@ -96,7 +96,7 @@ async fn put_agent_access(
 ) -> ApiResult {
     let agent = parse_agent_id(agent)?;
     let req = parse_json(payload)?;
-    let ctx = state.write_tx(session.user_id, "Update agent access".into());
+    let caller = session.caller().with_reason("Update agent access");
     let limits = AgentLimits {
         revision: req.revision,
         selected: req.selected,
@@ -105,7 +105,7 @@ async fn put_agent_access(
         records: Some(req.records),
         circles: Some(req.circles),
     };
-    agents::save(&state.pools, &ctx, agent, limits).await?;
+    agents::save(&state.pools, &caller, agent, limits).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 
@@ -113,8 +113,8 @@ async fn get_inactive_agents(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
-    let tx = state.read_tx(session.user_id);
-    let agents: Vec<_> = approvals::inactive_agents(&state.pools, &tx)
+    let caller = session.caller();
+    let agents: Vec<_> = approvals::inactive_agents(&state.pools, &caller)
         .await?
         .into_iter()
         .map(inactive_agent_view)
@@ -128,8 +128,8 @@ async fn forget_agent(
     Session(session): Session,
 ) -> ApiResult {
     let agent = parse_agent_id(agent)?;
-    let tx = state.write_tx(session.user_id, "Forget inactive agent".into());
-    approvals::forget_agent(&state.pools, &tx, agent).await?;
+    let caller = session.caller().with_reason("Forget inactive agent");
+    approvals::forget_agent(&state.pools, &caller, agent).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 
@@ -141,8 +141,8 @@ async fn put_agent_name(
 ) -> ApiResult {
     let agent = parse_agent_id(agent)?;
     let payload = parse_json(payload)?;
-    let tx = state.write_tx(session.user_id, "Rename agent".into());
-    approvals::name_agent(&state.pools, &tx, agent, payload.name).await?;
+    let caller = session.caller().with_reason("Rename agent");
+    approvals::name_agent(&state.pools, &caller, agent, payload.name).await?;
     Ok(no_cache_json(&OkResponse::OK))
 }
 

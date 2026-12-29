@@ -4,8 +4,8 @@ use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
+use myctx_caller::ServiceError;
 use myctx_config::load_server_key;
-use myctx_core::error::AppError;
 use myctx_core::{Keys, RowTimestamp, RowValidated, format_ts};
 use myctx_sources::LoginBinding;
 use myctx_sources::store::{SourceRecord, parse_source_row};
@@ -1501,12 +1501,12 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
                 reason,
             })
         })
-        .collect::<Result<_, AppError>>()?;
+        .collect::<Result<_, ServiceError>>()?;
 
     Ok(OrphansReport { circles, documents })
 }
 
-fn inspected(row: sqlx::postgres::PgRow) -> Result<InspectDocumentSummary, AppError> {
+fn inspected(row: sqlx::postgres::PgRow) -> Result<InspectDocumentSummary, ServiceError> {
     Ok(InspectDocumentSummary {
         id: row.get("id"),
         kind: row.validated("kind")?,
@@ -1532,7 +1532,7 @@ pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<Ownershi
     .await?
     .into_iter()
     .map(inspected)
-    .collect::<Result<_, AppError>>()?;
+    .collect::<Result<_, ServiceError>>()?;
 
     let owned_circles: Vec<String> = sqlx::query_scalar(
         "SELECT cm.circle
@@ -1558,7 +1558,7 @@ pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<Ownershi
     .await?
     .into_iter()
     .map(inspected)
-    .collect::<Result<_, AppError>>()?;
+    .collect::<Result<_, ServiceError>>()?;
 
     Ok(OwnershipInspectReport {
         user_id: user.id,

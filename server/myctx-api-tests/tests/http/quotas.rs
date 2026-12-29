@@ -1,7 +1,8 @@
 use anyhow::Result;
 use http::{StatusCode, header};
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::AppError;
+use myctx_caller::{Caller, ServiceError};
+use myctx_core::db::DbPools;
+use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
 use myctx_test_support::fixtures::{TestServer, build_multipart_body, count_disk_blobs, json_str};
 use myctx_types::EffectiveScopes;
@@ -45,19 +46,13 @@ pub async fn run(env: &TestServer) -> Result<()> {
     env.tool_err(&alice, "upload_file", file("x"), "QUOTA_EXCEEDED")
         .await?;
 
-    let ctx = |user| {
-        TxContext::read_only(
-            user,
-            EffectiveScopes::console_full(),
-            "test".into(),
-            std::time::Duration::from_secs(5),
-        )
-    };
-    let a = ctx(env.alice_id);
-    let b = ctx(env.bob_id);
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+    let caller = |user| Caller::new(user, EffectiveScopes::console_full(), "test");
+    let a = caller(env.alice_id);
+    let b = caller(env.bob_id);
     let second = DbPools::connect(&env.config).await?;
     // Both pools must reset write policy before ordinary reads.
-    fn read<'a>(tx: &'a mut UserTx) -> myctx_types::BoxFuture<'a, Result<bool, AppError>> {
+    fn read<'a>(tx: &'a mut UserTx) -> myctx_types::BoxFuture<'a, Result<bool, ServiceError>> {
         Box::pin(async move {
             sqlx::query_scalar::<_, bool>(
                 "SELECT current_setting('myctx.quotas') = ''
@@ -65,11 +60,11 @@ pub async fn run(env: &TestServer) -> Result<()> {
             )
             .fetch_one(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)
+            .map_err(from_sqlx)
         })
     }
-    assert!(env.pools.with_user_tx(&a, read).await?);
-    assert!(env.pools.with_file_user_tx(&a, read).await?);
+    assert!(env.pools.with_read_tx(&a, read).await?);
+    assert!(read(&mut env.pools.begin_file_read_tx(&a).await?).await?);
 
     // Keep a document transaction open during the race. A shared lock across
     // resources would time out here. Rollback must free both storage counters.

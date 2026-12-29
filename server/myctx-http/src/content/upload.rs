@@ -13,17 +13,15 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use myctx_blobs::BlobStore;
-use myctx_core::db::{DbPools, TxContext, UploadBudget, UploadTarget};
-use myctx_core::error::AppError;
+use myctx_caller::{Caller, ServiceError};
+use myctx_core::db::{DbPools, UploadBudget, UploadTarget};
 use myctx_files::UploadError;
 use myctx_files::multipart::{MultipartCaller, MultipartInitInput};
 use myctx_files::upload::{
     CommitUploadParams, PlaceRequest, UploadPlace, UploadedFileResult, commit_direct_upload,
 };
 use myctx_oauth::WebSessionUser;
-use myctx_types::{
-    AUDIT_ACTOR_UI, BlobPutResult, EffectiveScopes, RecordPrefix, RecordUuid, SpaceName, UploadUuid,
-};
+use myctx_types::{BlobPutResult, RecordPrefix, RecordUuid, SpaceName, UploadUuid};
 use serde::Deserialize;
 
 use crate::ConsoleState;
@@ -94,12 +92,9 @@ pub fn router(state: &Arc<ConsoleState>, file_timeout: Duration) -> ConsoleRoute
 
 fn console_multipart_caller(session: &WebSessionUser) -> MultipartCaller {
     MultipartCaller {
-        user_id: session.user_id,
+        caller: session.caller(),
         username: session.db_role.clone(),
-        actor: AUDIT_ACTOR_UI.to_string(),
-        scopes: EffectiveScopes::console_full(),
         capability_token_hash: None,
-        client: None,
     }
 }
 
@@ -116,10 +111,10 @@ fn console_multipart_err(err: impl Into<UploadError>) -> Response {
 }
 
 /// A text that is missing or blank stays out.
-fn parse_given<T, E: Into<AppError>>(
+fn parse_given<T, E: Into<ServiceError>>(
     raw: Option<String>,
     parse: impl FnOnce(String) -> Result<T, E>,
-) -> Result<Option<T>, AppError> {
+) -> Result<Option<T>, ServiceError> {
     raw.filter(|text| !text.trim().is_empty())
         .map(parse)
         .transpose()
@@ -127,7 +122,7 @@ fn parse_given<T, E: Into<AppError>>(
 }
 
 /// An empty prefix is a choice. Without one, the file gets that of its document.
-fn parse_prefix(raw: Option<String>) -> Result<Option<RecordPrefix>, AppError> {
+fn parse_prefix(raw: Option<String>) -> Result<Option<RecordPrefix>, ServiceError> {
     Ok(raw.map(RecordPrefix::try_new).transpose()?)
 }
 
@@ -135,10 +130,8 @@ async fn resolve_place(
     state: &ConsoleState,
     session: &WebSessionUser,
     place: PlaceRequest,
-) -> Result<UploadPlace, AppError> {
-    place
-        .resolve(&state.pools, &state.read_tx(session.user_id))
-        .await
+) -> Result<UploadPlace, ServiceError> {
+    place.resolve(&state.pools, &session.caller()).await
 }
 
 /// Raw HTTP body for `POST /api/content/files/multipart/init`.
@@ -193,7 +186,7 @@ async fn post_api_content_file_multipart_init(
         Some(raw) if !raw.trim().is_empty() => {
             let norm = raw.trim().to_ascii_lowercase();
             let sha = myctx_types::Sha256Hex::try_new(&norm).map_err(|_invalid| {
-                AppError::BadRequest(
+                ServiceError::BadRequest(
                     "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."
                         .to_string(),
                 )
@@ -349,11 +342,11 @@ struct SingleShotUploadQuery {
     sensitive: bool,
 }
 
-fn parse_single_shot_place(query: SingleShotUploadQuery) -> Result<PlaceRequest, AppError> {
+fn parse_single_shot_place(query: SingleShotUploadQuery) -> Result<PlaceRequest, ServiceError> {
     let id = |raw: Option<String>, name: &'static str| {
         raw.map(|raw| {
             raw.trim().parse::<RecordUuid>().map_err(|_not_a_uuid| {
-                AppError::BadRequest(format!("Invalid `{name}` query parameter."))
+                ServiceError::BadRequest(format!("Invalid `{name}` query parameter."))
             })
         })
         .transpose()
@@ -382,7 +375,7 @@ async fn parse_and_stage_single_shot_multipart(
     multipart: Multipart,
     budget: UploadBudget,
     max_bytes: u64,
-) -> Result<ParsedSingleShotUpload, AppError> {
+) -> Result<ParsedSingleShotUpload, ServiceError> {
     let opts = MultipartUploadOpts {
         blobs,
         budget,
@@ -412,10 +405,10 @@ async fn parse_and_stage_single_shot_multipart(
 
 async fn commit_single_shot_upload(
     pools: DbPools,
-    write_ctx: TxContext,
+    caller: &Caller,
     place: UploadPlace,
     parsed: ParsedSingleShotUpload,
-) -> Result<UploadedFileResult, AppError> {
+) -> Result<UploadedFileResult, ServiceError> {
     // Intentionally do NOT delete `parsed.staged` on `commit_direct_upload` errors:
     // a lost PostgreSQL commit acknowledgement returns through the same error path
     // as a rollback, so eager deletion could destroy live ciphertext referenced by a
@@ -431,7 +424,7 @@ async fn commit_single_shot_upload(
 
     commit_direct_upload(
         &pools,
-        &write_ctx,
+        caller,
         CommitUploadParams {
             place,
             filename,
@@ -461,19 +454,19 @@ async fn post_api_content_file_upload(
         .default_store_config()
         .is_some_and(|s| s.is_writable())
     {
-        return Ok(console_multipart_err(AppError::Forbidden(
+        return Ok(console_multipart_err(ServiceError::Forbidden(
             "Attachment uploads are disabled because the default blob store is read-only."
                 .to_string(),
         )));
     }
 
-    let ctx = state.read_tx(session.user_id);
+    let caller = session.caller();
     let place = match resolve_place(&state, &session, place).await {
         Ok(place) => place,
         Err(err) => return Ok(console_multipart_err(err)),
     };
     let maximum = state.config.files.max_blob_bytes;
-    let budget = match state.pools.upload_budget(&ctx, UploadTarget::File).await {
+    let budget = match state.pools.upload_budget(&caller, UploadTarget::File).await {
         Ok(budget) => budget,
         Err(err) => return Ok(console_multipart_err(err)),
     };
@@ -502,19 +495,12 @@ async fn post_api_content_file_upload(
         Err(err) => return Ok(console_multipart_err(err)),
     };
 
-    let write_ctx = TxContext::read_write(
-        session.user_id,
-        EffectiveScopes::console_full(),
-        AUDIT_ACTOR_UI.to_string(),
-        Some(parsed.reason.clone()),
-        state.pools.file_statement_timeout(),
-    );
-
-    let result =
-        match commit_single_shot_upload(state.pools.clone(), write_ctx, place, parsed).await {
-            Ok(res) => res,
-            Err(err) => return Ok(console_multipart_err(err)),
-        };
+    let caller = caller.with_reason(parsed.reason.clone());
+    let result = match commit_single_shot_upload(state.pools.clone(), &caller, place, parsed).await
+    {
+        Ok(res) => res,
+        Err(err) => return Ok(console_multipart_err(err)),
+    };
 
     tracing::info!(
         file_id = %result.file_id,

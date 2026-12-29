@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::{Json, Router, http::StatusCode, routing::post};
+use myctx_caller::Caller;
 use myctx_config::{Config, EmbeddingBackend, EmbeddingMode, RuntimeSecrets};
-use myctx_core::db::{DbPools, TxContext};
+use myctx_core::db::DbPools;
 use myctx_database_tests::enroll_embeddings;
 use myctx_store::documents::{
     DocumentListRow, DocumentSortOrder, SearchDocumentsQuery, load_search_previews,
@@ -146,17 +147,13 @@ async fn revoked_document_disappears_during_inference() -> Result<()> {
     with_search(check_revocation).await
 }
 
-fn console_context(env: &StoreFixture) -> TxContext {
-    TxContext::read_only(
-        env.alice_id,
-        EffectiveScopes::console_full(),
-        "search-test".into(),
-        env.pools.default_statement_timeout(),
-    )
+#[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+fn console_caller(env: &StoreFixture) -> Caller {
+    Caller::new(env.alice_id, EffectiveScopes::console_full(), "search-test")
 }
 
 /// An assistant of Alice that may read everything ordinary.
-async fn assistant(env: &StoreFixture) -> Result<(String, TxContext)> {
+async fn assistant(env: &StoreFixture) -> Result<(String, Caller)> {
     let scopes = "context:read vault:read";
     let mut tx = env.begin_vault_tx().await?;
     tx.execute("SET LOCAL myctx.scopes='context:read,vault:read'")
@@ -169,14 +166,14 @@ async fn assistant(env: &StoreFixture) -> Result<(String, TxContext)> {
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    let ctx = TxContext::read_only(
+    #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+    let caller = Caller::new(
         env.alice_id,
         EffectiveScopes::from_external_scope_str(scopes)?
             .with_agent(Some(AgentId::try_new(&agent)?)),
-        "search-test".into(),
-        env.pools.default_statement_timeout(),
+        "search-test",
     );
-    Ok((agent, ctx))
+    Ok((agent, caller))
 }
 
 /// Three files that only their vectors find, closest first. A sensitive one gets no vector.
@@ -232,7 +229,7 @@ async fn seed_files(env: &StoreFixture, model: &str) -> Result<[Uuid; 3]> {
 async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
     with_search(async |env, config, _, model, _| {
         let files @ [report, scan, name] = seed_files(env, model).await?;
-        let ctx = console_context(env);
+        let ctx = console_caller(env);
         let search = |text: &str| {
             query_search_documents(&env.pools, &ctx, config, search_query(text, 9), 0..9)
         };
@@ -284,7 +281,7 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
         tx.commit().await?;
         let previews = env
             .pools
-            .with_user_tx(&reader, |tx| {
+            .with_read_tx(&reader, |tx| {
                 Box::pin(async move {
                     load_search_previews(tx, &mut hits, Some("nebula")).await?;
                     Ok(hits)
@@ -415,15 +412,15 @@ async fn check_search_timing(
         .with_env_filter("off,myctx::search=debug")
         .with_writer(path.reopen()?)
         .finish();
-    let ctx = TxContext::read_only(
-        env.alice_id,
-        EffectiveScopes::console_full(),
-        "search-test".into(),
-        pools.default_statement_timeout(),
-    );
-    let hits = query_search_documents(pools, &ctx, config, search_query(text, 1), 0..1)
-        .with_subscriber(subscriber)
-        .await?;
+    let hits = query_search_documents(
+        pools,
+        &console_caller(env),
+        config,
+        search_query(text, 1),
+        0..1,
+    )
+    .with_subscriber(subscriber)
+    .await?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].id.as_uuid(), winner, "{outcome}");
     let log = std::fs::read_to_string(path.path())?;
@@ -453,8 +450,14 @@ async fn check_search_timing(
     if outcome != "ranked" {
         let mut keywords = config.clone();
         keywords.embeddings.mode = EmbeddingMode::Off;
-        let expected =
-            query_search_documents(pools, &ctx, &keywords, search_query(text, 2), 0..2).await?;
+        let expected = query_search_documents(
+            pools,
+            &console_caller(env),
+            &keywords,
+            search_query(text, 2),
+            0..2,
+        )
+        .await?;
         assert_eq!(
             expected.len(),
             2,

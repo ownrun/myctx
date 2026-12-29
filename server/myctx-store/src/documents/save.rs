@@ -2,10 +2,10 @@
 //! search aliases and first ACLs.
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, ErrorCode};
+use myctx_caller::{Caller, ErrorCode, ServiceError};
+use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
-use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
     CircleAccess, CircleName, DocumentBody, DocumentTitle, ExternalKey, RecordKind, RecordLevel,
     RecordPrefix, RecordTitle, RecordUuid, SealedValue, SpaceName, UserId, Username,
@@ -102,7 +102,7 @@ async fn load_saved(
     id: RecordUuid,
     created: bool,
     changed: bool,
-) -> Result<SavedDocument, AppError> {
+) -> Result<SavedDocument, ServiceError> {
     let row = sqlx::query(
         "SELECT r.kind, r.space, r.prefix, r.title, r.tags,
                 context.record_key(r.id, r.space, r.external_key) AS external_key,
@@ -115,7 +115,7 @@ async fn load_saved(
     .bind(id.as_uuid())
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(SavedDocument {
         id,
         kind: row.validated("kind")?,
@@ -150,7 +150,7 @@ async fn save_fields(
     patch: &RecordPatch,
     aliases: Option<&[String]>,
     keys: &Keys,
-) -> Result<Changes, AppError> {
+) -> Result<Changes, ServiceError> {
     let id: RecordUuid = before.entity_uuid("id")?;
     let revision: i32 = before.get("revision");
     let title = patch.title.as_ref().map(|title| title.as_str());
@@ -173,7 +173,7 @@ async fn save_fields(
         .bind(aliases)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?
+        .map_err(from_sqlx)?
         .unwrap_or(false),
     };
     let date = |new: Option<Option<Timestamp>>, column: &str| {
@@ -201,7 +201,7 @@ async fn save_fields(
             .bind(sealed.as_ref().map(SealedValue::as_bytes))
             .fetch_one(&mut **tx)
             .await
-            .map_err(AppError::from_sqlx)?;
+            .map_err(from_sqlx)?;
     if saved == revision {
         return Ok(Changes {
             any: new_aliases,
@@ -217,7 +217,7 @@ async fn save_fields(
     .bind(saved)
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     Ok(Changes {
         any: true,
         text: text.unwrap_or(true),
@@ -228,18 +228,18 @@ async fn set_document_key(
     tx: &mut UserTx,
     id: RecordUuid,
     key: Option<&str>,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     sqlx::query_scalar("SELECT context.set_record_key($1, $2)")
         .bind(id.as_uuid())
         .bind(key)
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)
+        .map_err(from_sqlx)
 }
 
 /// Say why an assistant may not change the key of an import. More rights for the assistant do not help if the document
 /// or an attached file is sensitive. The assistant learns nothing here about a file that it cannot find.
-async fn check_import_key(tx: &mut UserTx, id: RecordUuid) -> Result<(), AppError> {
+async fn check_import_key(tx: &mut UserTx, id: RecordUuid) -> Result<(), ServiceError> {
     let checked = check_assistant(tx, id, false).await;
     if let Err(err) = &checked
         && err.code() == ErrorCode::WriteAccessDenied
@@ -251,9 +251,9 @@ async fn check_import_key(tx: &mut UserTx, id: RecordUuid) -> Result<(), AppErro
         .bind(id.as_uuid())
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?
+        .map_err(from_sqlx)?
     {
-        return Err(AppError::person_required());
+        return Err(ServiceError::person_required());
     }
     checked
 }
@@ -261,12 +261,12 @@ async fn check_import_key(tx: &mut UserTx, id: RecordUuid) -> Result<(), AppErro
 /// Update an active document or file at the revision that the caller has seen.
 pub async fn update_document(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     params: UpdateDocumentParams,
 ) -> Result<SavedDocument, VersionedMutationError> {
     let keys = pools.keys().clone();
     let out = pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let UpdateDocumentParams {
                     document_id: id,
@@ -288,7 +288,7 @@ pub async fn update_document(
                 if external_key.is_some()
                     && before.validated::<RecordKind>("kind")? == RecordKind::File
                 {
-                    return Err(AppError::tool(
+                    return Err(ServiceError::tool(
                         ErrorCode::InvalidInput,
                         "Nothing was saved. A file has no `external_key`.",
                     ));
@@ -306,7 +306,7 @@ pub async fn update_document(
                             .bind(import_key)
                             .execute(&mut **tx)
                             .await
-                            .map_err(AppError::from_sqlx)?;
+                            .map_err(from_sqlx)?;
                         changes.any = true;
                     }
                     if key.is_none() || own_key.is_some() {
@@ -331,7 +331,7 @@ async fn changes_import_key(
     tx: &mut UserTx,
     id: RecordUuid,
     key: Option<&ExternalKey>,
-) -> Result<bool, AppError> {
+) -> Result<bool, ServiceError> {
     let (import_key, _) = split_key(key);
     if key.is_some() && import_key.is_none() {
         return Ok(false);
@@ -344,7 +344,7 @@ async fn changes_import_key(
     .bind(import_key)
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)
+    .map_err(from_sqlx)
 }
 
 /// The key of an import belongs to the document, any other to the caller.
@@ -360,17 +360,17 @@ async fn apply_create_only_acls(
     document_id: RecordUuid,
     create_co_owners: &[Username],
     create_circles: &[(CircleName, CircleAccess)],
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     for co_owner in create_co_owners {
         let co_owner_id: Option<UserId> =
             sqlx::query("SELECT context.resolve_user_id($1) AS user_id")
                 .bind(co_owner.as_str())
                 .fetch_one(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)?
+                .map_err(from_sqlx)?
                 .opt_entity_uuid("user_id")?;
         let Some(co_owner_id) = co_owner_id else {
-            return Err(AppError::tool(
+            return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
                 format!("Co-owner `{co_owner}` does not exist or is disabled."),
             ));
@@ -384,7 +384,7 @@ async fn apply_create_only_acls(
         .bind(co_owner_id.as_uuid())
         .execute(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     }
 
     for (circle_name, access) in create_circles {
@@ -400,7 +400,7 @@ async fn apply_create_only_acls(
         .bind(access.as_str())
         .execute(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(from_sqlx)?;
     }
     Ok(())
 }
@@ -410,7 +410,7 @@ async fn document_to_update(
     tx: &mut UserTx,
     space: &SpaceName,
     key: &ExternalKey,
-) -> Result<Option<RecordUuid>, AppError> {
+) -> Result<Option<RecordUuid>, ServiceError> {
     // Two first saves under one key must not create two documents, also from two members of a circle.
     sqlx::query(
         "SELECT pg_advisory_xact_lock(
@@ -420,7 +420,7 @@ async fn document_to_update(
     .bind(key.as_str())
     .execute(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let found = sqlx::query(
         "SELECT f.record_id, f.usable, d.title, d.revision,
                 context.my_record_access(d.id) >= 2 AS can_write,
@@ -433,7 +433,7 @@ async fn document_to_update(
     .bind(key.as_str())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
+    .map_err(from_sqlx)?;
     let Some(found) = found else {
         return Ok(None);
     };
@@ -443,7 +443,7 @@ async fn document_to_update(
     }
     let own_key: bool = found.get("own_key");
     if found.get("can_write") && (own_key || found.get("import_key")) {
-        return Err(AppError::approval_required(&[id], RecordLevel::Edit));
+        return Err(ServiceError::approval_required(&[id], RecordLevel::Edit));
     }
     // The caller's own key on a document they can no longer edit goes to a new document.
     if own_key {
@@ -454,7 +454,7 @@ async fn document_to_update(
     let (members, circles) = load_document_acl_rows(tx, id, MemberOrder::UsernameAsc).await?;
     let members: Vec<String> = members.into_iter().map(|m| m.member.into_inner()).collect();
     let circles: Vec<String> = circles.into_iter().map(|c| c.circle.into_inner()).collect();
-    Err(AppError::tool_with_details(
+    Err(ServiceError::tool_with_details(
         ErrorCode::ExternalKeyConflict,
         format!(
             "Nothing was saved. In `{space}`, this external_key already names document {id}, which others can read. If you can edit it and want to write there, update it by `id` and pass `external_key` to use the key yourself. Otherwise choose another key."
@@ -471,12 +471,12 @@ async fn document_to_update(
 /// Create a document, or update the active one that `external_key` already names in the space.
 pub async fn upsert_document(
     pools: &DbPools,
-    ctx: &TxContext,
+    caller: &Caller,
     params: UpsertDocumentParams,
-) -> Result<SavedDocument, AppError> {
+) -> Result<SavedDocument, ServiceError> {
     let keys = pools.keys().clone();
     let out = pools
-        .with_user_tx(ctx, move |tx| {
+        .with_write_tx(caller, move |tx| {
             Box::pin(async move {
                 let UpsertDocumentParams {
                     space,
@@ -496,7 +496,7 @@ pub async fn upsert_document(
                         return Err(key_moved());
                     }
                     if sensitive && !before.get::<bool, _>("sensitive") {
-                        return Err(AppError::tool_with_details(
+                        return Err(ServiceError::tool_with_details(
                             ErrorCode::InvalidInput,
                             "Nothing was saved. This external_key names a document that is not sensitive. Mark it first with `manage_record` (`mark_sensitive`).",
                             json!({ "document_id": id, "revision": before.get::<i32, _>("revision") }),
@@ -545,7 +545,7 @@ pub async fn upsert_document(
                 .bind(id.as_uuid())
                 .fetch_one(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)?;
+                .map_err(from_sqlx)?;
                 let id = RecordUuid::from_non_nil(id.ok_or_else(key_moved)?)?;
                 if let Some(key) = own_key {
                     set_document_key(tx, id, Some(key)).await?;
@@ -563,15 +563,15 @@ pub async fn upsert_document(
     Ok(finish_save(pools, out))
 }
 
-fn aliases_refused() -> AppError {
-    AppError::tool(
+fn aliases_refused() -> ServiceError {
+    ServiceError::tool(
         ErrorCode::InvalidInput,
         "Nothing was saved. A sensitive record cannot have `search_aliases`, because assistants can find it by them.",
     )
 }
 
-fn key_moved() -> AppError {
-    AppError::tool(
+fn key_moved() -> ServiceError {
+    ServiceError::tool(
         ErrorCode::ExternalKeyConflict,
         "The document under this external_key was moved, archived or added during the save. Retry.",
     )
@@ -596,7 +596,7 @@ pub(super) async fn patch_record_in_tx(
     expected_revision: i32,
     patch: RecordPatch,
     keys: &Keys,
-) -> Result<(), AppError> {
+) -> Result<(), ServiceError> {
     let before = check_edit(tx, id, expected_revision).await?;
     save_fields(tx, &before, &patch, None, keys).await?;
     Ok(())

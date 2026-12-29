@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
-use myctx_core::db::TxContext;
+use myctx_caller::Caller;
 use myctx_sources::store::{get_user_source, list_sources_to_sync};
 use myctx_test_support::fixtures::{
     TestServer, assert_no_store_headers, extract_location_url, extract_query_params,
@@ -363,7 +363,7 @@ pub async fn sources_ui_and_sync(
 
     let queued = get_user_source(
         &env.pools,
-        &alice_ctx(env),
+        &alice(env),
         myctx_types::SourceUuid::from_non_nil(source_id)?,
     )
     .await?
@@ -446,7 +446,7 @@ pub async fn sources_ui_and_sync(
         targets.into_iter().find(|t| t.due).context("due mailbox")
     };
     let load = async || {
-        get_user_source(&env.pools, &alice_ctx(env), source_uuid)
+        get_user_source(&env.pools, &alice(env), source_uuid)
             .await?
             .context("mailbox")
     };
@@ -796,6 +796,19 @@ pub async fn sources_ui_and_sync(
             .context("missing revoked_count in logout-all response")?
             >= 1
     );
+    let logged: (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT actor_app, change_reason FROM context.audit_log
+         WHERE table_name = 'context.users' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(
+        logged,
+        (
+            Some("console-ui".into()),
+            Some("user requested logout-all".into())
+        )
+    );
 
     // Persistent `tokens_valid_after` cutoff MUST immediately invalidate old web session & MCP JWT
     let stale_me = alice_web.get_json("/api/me").await?;
@@ -969,21 +982,16 @@ pub async fn sources_ui_and_sync(
     Ok(())
 }
 
-fn alice_ctx(env: &TestServer) -> TxContext {
-    TxContext::read_write(
-        env.alice_id,
-        EffectiveScopes::console_full(),
-        "test".into(),
-        None,
-        env.pools.default_statement_timeout(),
-    )
+#[expect(clippy::disallowed_methods, reason = "a caller of the test")]
+fn alice(env: &TestServer) -> Caller {
+    Caller::new(env.alice_id, EffectiveScopes::console_full(), "test")
 }
 
 async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()> {
     use myctx_sources::store::{advance_imap_cursor, get_imap_cursor};
     use myctx_types::{ImapFolder, ImapUid, ImapUidValidity};
     let source_uuid = myctx_types::SourceUuid::from_non_nil(source_id)?;
-    let (pools, ctx) = (&env.pools, &alice_ctx(env));
+    let (pools, ctx) = (&env.pools, &alice(env));
     let source = get_user_source(pools, ctx, source_uuid)
         .await?
         .context("new mailbox")?;

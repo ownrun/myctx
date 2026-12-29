@@ -13,9 +13,10 @@ use futures_util::FutureExt as _;
 use http::{StatusCode, header};
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, StoreRegistry, encode_hex_lower};
+use myctx_caller::Caller;
 use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
 use myctx_core::Keys;
-use myctx_core::db::{DbPools, TxContext};
+use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_database_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_files::FilesState;
@@ -511,8 +512,9 @@ max_initial_messages = 25
         let admin = &self.ephemeral_admin_pool;
         let pools = DbPools::from_pools(admin.clone(), admin.clone(), timeout, timeout);
         let scopes = EffectiveScopes::console_full().for_background();
-        let ctx = TxContext::read_write(user_id, scopes, "test".into(), None, timeout);
-        Ok(pools.begin_user_tx(&ctx).await?)
+        #[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
+        let caller = Caller::new(user_id, scopes, "test");
+        Ok(pools.begin_write_tx(&caller).await?)
     }
 
     /// Add a document through the function of the database, as the console does.

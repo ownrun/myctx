@@ -7,8 +7,9 @@ mod workload;
 use std::ops::AsyncFnOnce;
 
 use anyhow::Result;
+use myctx_caller::Caller;
 use myctx_core::Keys;
-use myctx_core::db::{DbPools, TxContext};
+use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
 use myctx_database_tests::{isolated, store_blob};
 use myctx_sealing::DatabaseKey;
@@ -32,9 +33,10 @@ async fn protect(tx: &mut UserTx, record: Uuid, revision: i32) -> Result<()> {
 /// Work for a person on a connection of the administrator, so that a test can go back to it with `RESET ROLE`.
 async fn begin_as(admin: &PgPool, user: UserId, scopes: EffectiveScopes) -> Result<UserTx> {
     let timeout = std::time::Duration::from_secs(30);
-    let ctx = TxContext::read_write(user, scopes, "test".into(), None, timeout);
+    #[expect(clippy::disallowed_methods, reason = "a caller of the tests")]
+    let caller = Caller::new(user, scopes, "test");
     let pools = DbPools::from_pools(admin.clone(), admin.clone(), timeout, timeout);
-    Ok(pools.begin_user_tx(&ctx).await?)
+    Ok(pools.begin_write_tx(&caller).await?)
 }
 
 struct StoreFixture {

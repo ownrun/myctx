@@ -4,7 +4,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use jiff::{SignedDuration, Timestamp};
-use myctx_core::error::AppError;
+use myctx_caller::ServiceError;
 use myctx_files::{UploadPlace, UploadReaders, UploadState, format_bytes};
 use myctx_oauth::generate_random_token;
 use myctx_types::ShortDescription;
@@ -128,13 +128,13 @@ pub async fn get_upload_page(
     }
 
     // Check access again before rendering. The page says who can open the file, but does not name a document or file.
-    let readers = match state.preflight_upload_link(&cap).await {
-        Ok(ctx) => cap.place.readers(&state.pools, &ctx).await,
+    let readers = match cap.place.preflight(&state.pools, &cap.caller).await {
+        Ok(()) => cap.place.readers(&state.pools, &cap.caller).await,
         Err(err) => Err(err),
     };
     let readers = match readers {
         Ok(readers) => readers,
-        Err(AppError::NotFound(_)) => {
+        Err(ServiceError::NotFound(_)) => {
             return html_error_page(
                 StatusCode::NOT_FOUND,
                 "Upload no longer possible",
