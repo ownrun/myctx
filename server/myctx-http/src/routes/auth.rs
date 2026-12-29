@@ -170,7 +170,7 @@ fn build_upload_capabilities(state: &ConsoleState) -> UploadCapabilitiesView {
         multipart_enabled: state.transfers.is_s3_default_store(),
         single_shot_enabled,
         upload_cutoff_bytes: state.transfers.default_upload_cutoff_bytes(),
-        max_blob_bytes: state.config.files.max_blob_bytes,
+        max_blob_bytes: state.transfers.options().max_blob_bytes,
     }
 }
 

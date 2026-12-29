@@ -18,6 +18,7 @@ mod test_support;
 use std::sync::Arc;
 
 pub use files::links as file_links;
+pub use files::options::file_options;
 use myctx_blobs::BlobStore;
 use myctx_config::Config;
 use myctx_core::db::DbPools;

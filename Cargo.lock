@@ -3181,7 +3181,6 @@ dependencies = [
  "jiff-sqlx",
  "myctx-blobs",
  "myctx-caller",
- "myctx-config",
  "myctx-core",
  "myctx-database-tests",
  "myctx-store",

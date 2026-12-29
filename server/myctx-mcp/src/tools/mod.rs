@@ -17,6 +17,7 @@ use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_config::Config;
 use myctx_core::db::DbPools;
+use myctx_files::options::FileOptions;
 use myctx_search::options::SearchOptions;
 use myctx_sources::SourcesHandle;
 use myctx_store::only_selected;
@@ -39,6 +40,7 @@ pub use self::uploads::{create_upload_link, upload_file};
 #[derive(Clone)]
 pub struct ToolDeps {
     pub config: Arc<Config>,
+    pub files: Arc<FileOptions>,
     pub search: Arc<SearchOptions>,
     pub pools: DbPools,
     pub blobs: Arc<dyn BlobStore>,

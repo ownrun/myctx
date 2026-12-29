@@ -6,8 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use myctx_keyfiles::AgeRecipient;
 use myctx_types::blob::{
-    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, MAX_STORE_RECIPIENTS,
-    lcb2_ciphertext_len,
+    LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, MAX_STORE_RECIPIENTS, lcb2_ciphertext_len,
 };
 use myctx_types::{GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
 use secrecy::SecretString;
@@ -430,11 +429,6 @@ pub struct FilesConfig {
 }
 
 impl FilesConfig {
-    /// Resolve the same validated defaults as an omitted files section.
-    pub fn try_default() -> Result<Self> {
-        resolve_raw_files(RawFilesConfig::default(), FilesValidationMode::Strict)
-    }
-
     /// Return the single configured legacy `LocalPlaintext` store, if any.
     pub fn legacy_cas_store(&self) -> Option<(&StoreName, &LocalPlaintextConfig)> {
         self.stores.iter().find_map(|(name, cfg)| match cfg {
@@ -517,19 +511,6 @@ impl FilesConfig {
     /// local `blob_dir` paths (Stage 1, RFC 0008 Section 3.4).
     pub fn validate_store_namespaces(&self) -> Result<()> {
         validate_store_namespaces(&self.stores)
-    }
-
-    /// Maximum plaintext byte length accepted in a single proxied multipart part request
-    /// (`max_proxied_chunks_per_part * LCB2_CHUNK_BYTES`, default `64 MiB`).
-    pub fn max_proxied_plaintext_part_bytes(&self) -> u64 {
-        u64::from(self.max_proxied_chunks_per_part) * LCB2_CHUNK_BYTES
-    }
-
-    /// Maximum outbound S3 ciphertext byte length produced by a single proxied multipart part
-    /// including the 160-byte authenticated EOF footer
-    /// (`max_proxied_chunks_per_part * LCB2_FULL_RECORD_BYTES + LCB2_FOOTER_BYTES`).
-    pub fn max_proxied_ciphertext_part_bytes(&self) -> u64 {
-        u64::from(self.max_proxied_chunks_per_part) * LCB2_FULL_RECORD_BYTES + LCB2_FOOTER_BYTES
     }
 }
 

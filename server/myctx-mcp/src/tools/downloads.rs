@@ -55,7 +55,7 @@ pub(super) async fn download(
     let base = deps.config.server.public_base_url_trimmed();
     let (token, download_expires_at) = match file.storage() {
         FileStorageKind::Blob => {
-            let (tok, exp) = myctx_files::FileLinks::new(&deps.pools, &deps.config.files)
+            let (tok, exp) = myctx_files::FileLinks::new(&deps.pools, &deps.files)
                 .mint_download(file.version_id, auth.db_role.clone(), &auth.caller)
                 .await?;
             (Some(tok), Some(exp))

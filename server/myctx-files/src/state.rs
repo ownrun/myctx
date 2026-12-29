@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_caller::ServiceError;
-use myctx_config::Config;
 use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
 use myctx_types::{BlobPutResult, TokenHash};
@@ -12,6 +11,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::error::UploadError;
+use crate::options::FileOptions;
 use crate::{
     CommitUploadParams, FileLinks, FileTransfers, MultipartCaller, MultipartInitInput,
     MultipartInitResponse, UploadCap, UploadState, UploadedFileResult,
@@ -20,7 +20,6 @@ use crate::{
 /// File services shared by link redemption and uploads.
 #[derive(Clone)]
 pub struct FilesState {
-    pub config: Arc<Config>,
     pub pools: DbPools,
     pub blobs: Arc<dyn BlobStore>,
     pub transfers: Arc<FileTransfers>,
@@ -28,13 +27,12 @@ pub struct FilesState {
 
 impl FilesState {
     pub fn links(&self) -> FileLinks<'_> {
-        FileLinks::new(&self.pools, &self.config.files)
+        FileLinks::new(&self.pools, self.transfers.options())
     }
 
-    pub fn new(config: Arc<Config>, pools: DbPools, blobs: Arc<dyn BlobStore>) -> Self {
-        let transfers = Arc::new(FileTransfers::new(config.clone(), pools.clone(), None));
+    pub fn new(options: Arc<FileOptions>, pools: DbPools, blobs: Arc<dyn BlobStore>) -> Self {
+        let transfers = Arc::new(FileTransfers::new(options, pools.clone(), None));
         Self {
-            config,
             pools,
             blobs,
             transfers,
@@ -45,17 +43,16 @@ impl FilesState {
     /// progressive chunked browser uploads, and per-operation `LocalEncrypted` write locks are
     /// enabled automatically.
     pub fn with_registry(
-        config: Arc<Config>,
+        options: Arc<FileOptions>,
         pools: DbPools,
         registry: Arc<StoreRegistry>,
     ) -> Self {
         let transfers = Arc::new(FileTransfers::new(
-            config.clone(),
+            options,
             pools.clone(),
             Some(registry.clone()),
         ));
         Self {
-            config,
             pools,
             blobs: registry,
             transfers,

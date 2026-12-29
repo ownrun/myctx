@@ -65,7 +65,7 @@ pub fn router(state: &Arc<ConsoleState>, file_timeout: Duration) -> ConsoleRoute
     let upload_timeout = file_timeout.max(Duration::from_secs(360));
     let single = protected(single, state)
         .layer(DefaultBodyLimit::max(single_shot_body_limit(
-            state.config.files.max_blob_bytes,
+            state.transfers.options().max_blob_bytes,
         )))
         .layer(GlobalConcurrencyLimitLayer::new(16))
         .layer(middleware::from_fn_with_state(
@@ -233,16 +233,7 @@ async fn put_api_content_file_multipart_part(
     let upload_id = parse_upload_id(&raw_upload_id)?;
     let caller = console_multipart_caller(&session);
 
-    match upload_part(
-        &state.transfers,
-        state.config.files.max_proxied_plaintext_part_bytes(),
-        &caller,
-        upload_id,
-        part_number,
-        body,
-    )
-    .await
-    {
+    match upload_part(&state.transfers, &caller, upload_id, part_number, body).await {
         Ok(part_resp) => Ok(api_json(StatusCode::OK, &part_view(part_resp))),
         Err(err) => Ok(console_multipart_err(err)),
     }
@@ -460,7 +451,7 @@ async fn post_api_content_file_upload(
         Ok(place) => place,
         Err(err) => return Ok(console_multipart_err(err)),
     };
-    let maximum = state.config.files.max_blob_bytes;
+    let maximum = state.transfers.options().max_blob_bytes;
     let budget = match state.pools.upload_budget(&caller, UploadTarget::File).await {
         Ok(budget) => budget,
         Err(err) => return Ok(console_multipart_err(err)),
@@ -479,7 +470,7 @@ async fn post_api_content_file_upload(
 
     let parsed = match parse_and_stage_single_shot_multipart(
         state.blobs.as_ref(),
-        state.config.files.multipart_strict_mime_allowlist,
+        state.transfers.options().multipart_strict_mime_allowlist,
         multipart,
         budget,
         maximum,

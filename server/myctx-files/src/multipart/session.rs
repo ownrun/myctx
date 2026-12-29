@@ -109,7 +109,7 @@ impl FileTransfers {
         let agent_id: Option<AgentId> = row.opt_validated("agent_id")?;
         // An approval for an app that cannot be identified holds for one sign-in, and only the link knows which.
         // It lasts no longer than a link does by default.
-        let link = FileLinks::new(&self.pools, &self.config.files)
+        let link = FileLinks::new(&self.pools, &self.options)
             .get_upload(tok)
             .await?;
         #[expect(
@@ -291,11 +291,8 @@ impl FileTransfers {
         };
         let reason = AuditReason::parse_or_default(Some(&input.reason), "Multipart file upload")?;
 
-        let framing = compute_multipart_framing(
-            input.total_size_bytes,
-            &self.config.files,
-            s3_store.options(),
-        )?;
+        let framing =
+            compute_multipart_framing(input.total_size_bytes, &self.options, s3_store.options())?;
 
         // Live preflight RLS, write permission, vault USAGE, and optional replace_file_id check.
         self.verify_live_write_authz(caller, &input.place).await?;
@@ -311,10 +308,10 @@ impl FileTransfers {
                 .store_description(description, file_id, self.pools.keys())?;
         let saved = s3_store.new_upload(&framing)?;
 
-        let ttl = jiff::SignedDuration::try_from(self.config.files.multipart_session_ttl)
+        let ttl = jiff::SignedDuration::try_from(self.options.multipart_session_ttl)
             .unwrap_or(jiff::SignedDuration::from_hours(24));
         let expires_at = Timestamp::now() + ttl;
-        let max_open = self.config.files.max_open_uploads_per_user as i64;
+        let max_open = self.options.max_open_uploads_per_user as i64;
 
         // Serialize per-user quota check + `initializing` row insert BEFORE calling S3.
         let mut init_tx = self.pools.begin_system_tx().await.map_err(from_sqlx)?;

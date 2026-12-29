@@ -38,13 +38,15 @@ pub fn multipart_error_response(err: impl Into<UploadError>) -> Response {
 /// incoming stream (since Axum 0.8 `DefaultBodyLimit` does not wrap raw `Body` extractors).
 pub async fn upload_part(
     transfers: &FileTransfers,
-    max_plaintext_bytes: u64,
     caller: &MultipartCaller,
     upload_id: UploadUuid,
     part_number: u32,
     body: Body,
 ) -> Result<MultipartPartResponse, UploadError> {
-    let max_part_bytes = max_plaintext_bytes.saturating_add(PART_BODY_LIMIT_SLACK_BYTES);
+    let max_part_bytes = transfers
+        .options()
+        .max_proxied_plaintext_part_bytes()
+        .saturating_add(PART_BODY_LIMIT_SLACK_BYTES);
     if let Some(exact) = body.size_hint().exact()
         && exact > max_part_bytes
     {

@@ -19,6 +19,7 @@ use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, EncryptedStore, S3EncryptedBlobStore};
 use myctx_config::{Config, S3Credentials, StoreSecrets};
 use myctx_files::FilesState;
+use myctx_http::file_options;
 use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
@@ -365,7 +366,7 @@ recipients = [{recipients_toml}]
         env.pools.clone(),
     )?);
     let s3_files = Arc::new(FilesState::with_registry(
-        s3_config.clone(),
+        Arc::new(file_options(&s3_config)),
         env.pools.clone(),
         registry.clone(),
     ));

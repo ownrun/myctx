@@ -4,7 +4,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
-use myctx_types::blob::{LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES};
 use myctx_types::{AuthScope, StoreId, StoreName};
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
@@ -1505,14 +1504,6 @@ blob_dir = "/tmp/lc-blobs"
     );
     assert!(!default_cfg.files.multipart_strict_mime_allowlist);
     assert_eq!(default_cfg.files.max_proxied_chunks_per_part, 64);
-    assert_eq!(
-        default_cfg.files.max_proxied_plaintext_part_bytes(),
-        67_108_864
-    );
-    assert_eq!(
-        default_cfg.files.max_proxied_ciphertext_part_bytes(),
-        67_111_584
-    );
 
     // Explicit valid boundary overrides
     let custom_cfg = Config::from_toml_and_secrets(
@@ -1527,14 +1518,6 @@ blob_dir = "/tmp/lc-blobs"
     );
     assert!(custom_cfg.files.multipart_strict_mime_allowlist);
     assert_eq!(custom_cfg.files.max_proxied_chunks_per_part, 5119);
-    assert_eq!(
-        custom_cfg.files.max_proxied_plaintext_part_bytes(),
-        5119 * LCB2_CHUNK_BYTES
-    );
-    assert_eq!(
-        custom_cfg.files.max_proxied_ciphertext_part_bytes(),
-        5119 * LCB2_FULL_RECORD_BYTES + LCB2_FOOTER_BYTES
-    );
 
     // Reject out-of-range TTL and chunk bounds
     [

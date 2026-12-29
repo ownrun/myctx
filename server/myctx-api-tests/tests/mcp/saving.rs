@@ -1235,7 +1235,11 @@ async fn verify_successive_edits(
         oauth: env.oauth.clone(),
         sources: None,
         blobs: Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?),
-        transfers: Arc::new(FileTransfers::new(env.config.clone(), pools.clone(), None)),
+        transfers: Arc::new(FileTransfers::new(
+            env.files.transfers.options().clone(),
+            pools.clone(),
+            None,
+        )),
         pools,
     }));
     let first = app.oneshot(

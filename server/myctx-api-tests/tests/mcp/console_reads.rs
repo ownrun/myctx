@@ -1547,7 +1547,7 @@ async fn verify_preview_disabled_sources_and_triage_check(
 ) -> Result<()> {
     let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
     let files = Arc::new(FilesState::new(
-        env.config.clone(),
+        env.files.transfers.options().clone(),
         env.pools.clone(),
         blobs.clone(),
     ));

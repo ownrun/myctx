@@ -18,7 +18,9 @@ use myctx_types::{BlobPutResult, MimeType, ShortDescription, UploadFilename};
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
 
-use super::{FilesState, apply_interstitial_headers, html_error_page, upload_error_response};
+use super::{
+    FilesState, LinksState, apply_interstitial_headers, html_error_page, upload_error_response,
+};
 use crate::error::HttpError;
 use crate::files::form::{
     MAX_DESCRIPTION_BYTES, MultipartUploadOpts, ParsedUpload, UploadMimePolicy,
@@ -73,14 +75,14 @@ fn track_progress(body: Body) -> (Body, impl FnMut() -> bool) {
 
 /// `POST /u/{tok}`: 2-phase locked streaming multipart upload (1 file max, O(1) RAM for `blob_dir`).
 pub async fn post_upload_file(
-    State(state): State<Arc<FilesState>>,
+    State(LinksState {
+        files: state,
+        public_base_url,
+    }): State<LinksState>,
     Path(tok): Path<String>,
     request: Request,
 ) -> Response {
-    if !verify_same_origin(
-        request.headers(),
-        state.config.server.public_base_url_trimmed(),
-    ) {
+    if !verify_same_origin(request.headers(), &public_base_url) {
         return html_error_page(
             StatusCode::FORBIDDEN,
             "Cross-origin upload blocked",
@@ -300,7 +302,7 @@ async fn upload_from_link(
         .pools
         .upload_budget(&cap.caller, UploadTarget::File)
         .await?;
-    let maximum = state.config.files.max_blob_bytes;
+    let maximum = state.transfers.options().max_blob_bytes;
     let limit = budget.file_limit(maximum);
     let (file, default_reason) = match input {
         LinkBody::Form(multipart) => (
