@@ -121,3 +121,45 @@ impl EmbeddingBackend {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Result;
+    use rstest::rstest;
+
+    use super::*;
+
+    fn own(place: EncoderPlace) -> Result<EmbeddingBackend> {
+        Ok(EmbeddingBackend::OpenAiCompatible {
+            endpoint: "http://127.0.0.1:8080/v1".parse()?,
+            place,
+            model: "green".into(),
+            dimensions: 384,
+            token_file: None,
+        })
+    }
+
+    #[rstest]
+    #[case::cloudflare(
+        Ok(EmbeddingBackend::Cloudflare { account_id: "0".into(), token_file: "/token".into() }),
+        (false, false)
+    )]
+    #[case::hosted(
+        Ok(EmbeddingBackend::BgeM3 { host: BgeM3Host::Novita, token_file: "/token".into() }),
+        (false, false)
+    )]
+    #[case::remote(own(EncoderPlace::Remote), (false, false))]
+    #[case::local(own(EncoderPlace::Local), (false, true))]
+    #[case::trusted(own(EncoderPlace::TrustedLocal), (true, true))]
+    fn protected_texts_and_the_proxy_depend_on_the_place(
+        #[case] backend: Result<EmbeddingBackend>,
+        #[case] expected: (bool, bool),
+    ) -> Result<()> {
+        let backend = backend?;
+        assert_eq!(
+            (backend.accepts_protected_inputs(), backend.is_loopback()),
+            expected
+        );
+        Ok(())
+    }
+}

@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
+use myctx_core::options::{PoolOptions, QuotaOptions};
 use myctx_core::tx::UserTx;
 use myctx_database_tests::isolated;
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, UserId};
@@ -151,6 +152,31 @@ async fn a_transaction_knows_who_asks_and_a_read_changes_nothing() -> Result<()>
             .await?;
         assert_eq!(count().await?, 1);
         pools.close().await;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn the_pools_use_both_time_limits_of_their_options() -> Result<()> {
+    isolated(async |db| {
+        let pools = DbPools::connect(&PoolOptions {
+            url: db.prepare().await?.into(),
+            max_connections: 1,
+            file_max_connections: 1,
+            statement_timeout: Duration::from_secs(11),
+            file_statement_timeout: Duration::from_secs(47),
+            server_key: None,
+            quotas: QuotaOptions::default(),
+        })
+        .await?;
+        let alice = UserId::from_non_nil(db.create_user("alice").await?)?;
+        let person = Caller::new(alice, EffectiveScopes::console_full(), "console-ui");
+        for (pools, expected) in [(pools.clone(), "11s"), (pools.with_file_timeout(), "47s")] {
+            let seen = seen(&mut pools.begin_read_tx(&person).await?).await?;
+            assert_eq!(seen.last().map(String::as_str), Some(expected));
+        }
         Ok(())
     })
     .await
