@@ -12,14 +12,11 @@ use jsonwebtoken::jwk::{
 };
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
-use myctx_config::{
-    ClientAuthMethod, Config, ExternalAsConfig, OidcProviderConfig, ProviderRegistrationMode,
-    sanitize_actor,
-};
 use myctx_outbound::is_non_public_ip;
 use myctx_types::{
     AllowedEmailError, AuthScope, DisplayName, DisplayNameError, EffectiveScopes,
-    InvalidScopeCombination, OidcEmail, OidcSubject, Username, is_loopback_url,
+    InvalidScopeCombination, OidcEmail, OidcSubject, ProviderRegistrationMode, Username,
+    is_loopback_url,
 };
 use reqwest::header;
 use secrecy::{ExposeSecret, SecretString};
@@ -33,6 +30,7 @@ use zeroize::Zeroizing;
 use super::OAuthState;
 use crate::audit::AuthAuditAction;
 use crate::db::{IdentityLookupStatus, ProvisionOidcUserParams};
+use crate::options::{ClientAuthMethod, ExternalAsOptions, ProviderOptions};
 
 pub const BCL_EVENT_URI: &str = "http://schemas.openid.net/event/backchannel-logout";
 pub const MAX_OIDC_RESPONSE_BYTES: usize = 256 * 1024;
@@ -88,8 +86,7 @@ pub struct JwksCache {
 }
 
 pub struct OidcProviderRuntime {
-    pub config: OidcProviderConfig,
-    pub client_secret: Option<SecretString>,
+    pub options: ProviderOptions,
     pub discovery: RwLock<DiscoveryCache>,
     pub discovery_refresh_lock: Mutex<()>,
     pub jwks: RwLock<JwksCache>,
@@ -254,8 +251,8 @@ impl OAuthState {
         for provider in &self.providers {
             let res = discover_oidc_provider(self, provider).await;
             out.push((
-                provider.config.id_str().to_string(),
-                provider.config.issuer_trimmed().to_string(),
+                provider.options.id.as_str().to_string(),
+                provider.options.issuer.as_str().to_string(),
                 res,
             ));
         }
@@ -267,7 +264,7 @@ pub async fn verify_access_token_detailed(
     state: &OAuthState,
     token: &str,
 ) -> std::result::Result<AuthUser, AccessTokenVerifyError> {
-    let ext = &state.config.auth.external_as;
+    let ext = &state.external_as;
     let provider = state
         .resolve_provider(ext.provider_id.as_str())
         .ok_or_else(|| {
@@ -311,9 +308,9 @@ pub async fn verify_access_token_detailed(
         .await
         .map_err(AccessTokenVerifyError::InvalidToken)?;
 
-    let issuer_no_slash = provider.config.issuer_trimmed();
+    let issuer_no_slash = provider.options.issuer.as_str();
     let issuer_with_slash = format!("{issuer_no_slash}/");
-    let mcp_resource = state.config.server.mcp_resource_uri();
+    let mcp_resource = &state.mcp_resource;
 
     let mut validation = Validation::new(header.alg);
     validation.leeway = JWT_CLOCK_SKEW.as_secs();
@@ -331,7 +328,7 @@ pub async fn verify_access_token_detailed(
         .context("invalid external AS access token sub")
         .map_err(AccessTokenVerifyError::InvalidToken)?;
     let sub = sub.as_str();
-    if !claims.aud.contains(&mcp_resource) {
+    if !claims.aud.contains(mcp_resource) {
         return Err(AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
             "external AS access token aud does not contain {mcp_resource}"
         )));
@@ -391,10 +388,11 @@ pub async fn verify_access_token_detailed(
         token_effective_scopes
     };
 
-    let group_gate_required = provider.config.registration == ProviderRegistrationMode::Group;
+    let group_gate_required = provider.options.registration == ProviderRegistrationMode::Group;
     let groups_ok = if group_gate_required {
-        let token_groups = extract_groups_from_claims(&claims.extra, &provider.config.groups_claim);
-        provider.config.matches_allowed_groups(&token_groups)
+        let token_groups =
+            extract_groups_from_claims(&claims.extra, &provider.options.groups_claim);
+        provider.options.matches_allowed_groups(&token_groups)
     } else {
         true
     };
@@ -418,7 +416,7 @@ pub async fn verify_access_token_detailed(
                     description: "Token does not satisfy required group membership.".to_string(),
                     detail: anyhow::anyhow!(
                         "external AS access token failed live group gate on claim {:?}",
-                        provider.config.groups_claim
+                        provider.options.groups_claim
                     ),
                 });
             }
@@ -432,7 +430,7 @@ pub async fn verify_access_token_detailed(
             });
         }
         IdentityLookupStatus::NotFound => {
-            if !provider.config.allows_jit_provisioning() {
+            if !provider.options.registration.allows_jit_provisioning() {
                 return Err(AccessTokenVerifyError::AccessDenied {
                     description: "Account is not registered on this server.".to_string(),
                     detail: anyhow::anyhow!(
@@ -445,7 +443,7 @@ pub async fn verify_access_token_detailed(
                     description: "Token does not satisfy required group membership.".to_string(),
                     detail: anyhow::anyhow!(
                         "external AS access token failed live group gate on claim {:?}",
-                        provider.config.groups_claim
+                        provider.options.groups_claim
                     ),
                 });
             }
@@ -514,7 +512,7 @@ pub async fn verify_access_token_detailed(
                         Some(provisioned.identity.user.user_id),
                         AuthAuditAction::UserProvisioned,
                         "mcp-jit",
-                        Some(provider.config.id_str()),
+                        Some(provider.options.id.as_str()),
                         None,
                         serde_json::json!({ "via": "mcp" }),
                     )
@@ -617,17 +615,16 @@ async fn verify_token_introspection(
     state: &OAuthState,
     provider: &OidcProviderRuntime,
     doc: &OidcDiscoveryDoc,
-    ext: &ExternalAsConfig,
+    ext: &ExternalAsOptions,
     token: &str,
 ) -> Result<()> {
     let client_id = ext
         .introspection_client_id
         .as_deref()
         .context("missing introspection_client_id")?;
-    let secret = state
-        .config
-        .secrets
-        .introspection_client_secret()
+    let secret = ext
+        .introspection_client_secret
+        .as_ref()
         .context("missing introspection client secret")?;
 
     let enc_id: String = url::form_urlencoded::byte_serialize(client_id.as_bytes()).collect();
@@ -645,7 +642,7 @@ async fn verify_token_introspection(
 
     let resp = build_introspection_request(
         &state.http_client,
-        &provider.config,
+        &provider.options,
         ext,
         doc.introspection_endpoint.as_deref(),
     )?
@@ -704,11 +701,11 @@ pub async fn discover_oidc_provider(
         cache.last_refresh_attempt = Some(Instant::now());
     }
 
-    let fetched = fetch_oidc_discovery(&state.http_client, &provider.config)
+    let fetched = fetch_oidc_discovery(&state.http_client, &provider.options)
         .await
         .inspect_err(|err| {
             tracing::warn!(
-                provider_id = %provider.config.id,
+                provider_id = %provider.options.id,
                 error = %format!("{err:#}"),
                 "OIDC discovery failed"
             );
@@ -765,7 +762,7 @@ pub async fn get_oidc_decoding_key(
 
     let resp = build_oidc_request(
         &state.http_client,
-        &provider.config,
+        &provider.options,
         reqwest::Method::GET,
         jwks_uri,
     )?
@@ -810,10 +807,10 @@ pub async fn verify_oidc_id_token(
     let mut validation = Validation::new(header.alg);
     validation.leeway = JWT_CLOCK_SKEW.as_secs();
     validation.validate_nbf = true;
-    let issuer_no_slash = provider.config.issuer_trimmed();
+    let issuer_no_slash = provider.options.issuer.as_str();
     let issuer_with_slash = format!("{issuer_no_slash}/");
     validation.set_issuer(&[issuer_no_slash, issuer_with_slash.as_str()]);
-    validation.set_audience(&[provider.config.client_id.as_str()]);
+    validation.set_audience(&[provider.options.client_id.as_str()]);
     validation.set_required_spec_claims(&["exp", "iat", "iss", "sub", "aud"]);
 
     let data = decode::<OidcIdTokenClaims>(id_token, &decoding_key, &validation)
@@ -822,7 +819,7 @@ pub async fn verify_oidc_id_token(
 
     let _ = OidcSubject::try_new(claims.sub.as_str()).context("invalid OIDC id_token sub")?;
 
-    let client_id = provider.config.client_id.as_str();
+    let client_id = provider.options.client_id.as_str();
     if !claims.aud.contains(client_id) {
         return Err(anyhow::anyhow!(
             "OIDC id_token aud does not contain client_id"
@@ -891,10 +888,10 @@ pub async fn verify_backchannel_logout_token(
     validation.validate_nbf = true;
     // OIDC Back-Channel Logout 1.0 Sec 2.4: `exp` MAY be present (validated if present) or omitted.
     validation.validate_exp = true;
-    let issuer_no_slash = provider.config.issuer_trimmed();
+    let issuer_no_slash = provider.options.issuer.as_str();
     let issuer_with_slash = format!("{issuer_no_slash}/");
     validation.set_issuer(&[issuer_no_slash, issuer_with_slash.as_str()]);
-    validation.set_audience(&[provider.config.client_id.as_str()]);
+    validation.set_audience(&[provider.options.client_id.as_str()]);
     validation.set_required_spec_claims(&["iat", "iss", "aud"]);
 
     let data = decode::<BackchannelLogoutClaims>(logout_token, &decoding_key, &validation)
@@ -929,7 +926,7 @@ pub async fn verify_backchannel_logout_token(
     if !has_sub && !has_sid {
         return Err(anyhow::anyhow!("OIDC logout_token must include sub or sid"));
     }
-    if !claims.aud.contains(&provider.config.client_id) {
+    if !claims.aud.contains(&provider.options.client_id) {
         return Err(anyhow::anyhow!(
             "OIDC logout_token aud does not contain client_id"
         ));
@@ -958,7 +955,7 @@ fn validate_logout_token_iat(iat_secs: i64, now: Timestamp) -> Result<()> {
 }
 
 fn check_required_external_scopes(
-    ext: &ExternalAsConfig,
+    ext: &ExternalAsOptions,
     token_scope: &str,
     effective_scopes: &EffectiveScopes,
 ) -> std::result::Result<(), AccessTokenVerifyError> {
@@ -973,7 +970,7 @@ fn check_required_external_scopes(
         .collect();
     if !missing.is_empty() {
         return Err(AccessTokenVerifyError::InsufficientScope {
-            required_scopes: ext.required_scopes_param(),
+            required_scopes: ext.required_scopes.join(" "),
             detail: anyhow::anyhow!(
                 "external AS access token missing required scope(s): {}",
                 missing.join(" ")
@@ -1089,6 +1086,22 @@ fn derive_external_as_actor(client_id: &str) -> String {
         return sanitize_actor(&format!("cimd-{host}"));
     }
     sanitize_actor(client_id)
+}
+
+/// Sanitize an OAuth actor string to `[a-z0-9._-]`, max 48 chars, fallback `"mcp-remote"`.
+fn sanitize_actor(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
+        .take(48)
+        .collect();
+    if cleaned.is_empty() {
+        "mcp-remote".to_string()
+    } else {
+        cleaned
+    }
 }
 
 fn is_allowed_oidc_alg(alg: Algorithm) -> bool {
@@ -1256,10 +1269,9 @@ pub fn validate_oidc_endpoint_url(
 
 fn rewrite_oidc_backend_url_for_provider(
     target_url: Url,
-    provider: &OidcProviderConfig,
+    provider: &ProviderOptions,
 ) -> Result<(Url, bool)> {
-    let issuer_url =
-        Url::parse(provider.issuer_trimmed()).context("invalid provider issuer URL")?;
+    let issuer_url = Url::parse(provider.issuer.as_str()).context("invalid provider issuer URL")?;
 
     if let Some(ref internal_url) = provider.internal_url {
         if same_origin(&target_url, &issuer_url) {
@@ -1286,12 +1298,11 @@ fn rewrite_oidc_backend_url_for_provider(
 
 pub fn build_oidc_request(
     client: &reqwest::Client,
-    provider: &OidcProviderConfig,
+    provider: &ProviderOptions,
     method: reqwest::Method,
     target_url: &str,
 ) -> Result<reqwest::RequestBuilder> {
-    let issuer_url =
-        Url::parse(provider.issuer_trimmed()).context("invalid provider issuer URL")?;
+    let issuer_url = Url::parse(provider.issuer.as_str()).context("invalid provider issuer URL")?;
     let target_url = validate_oidc_endpoint_url(
         target_url,
         "OIDC endpoint",
@@ -1305,8 +1316,8 @@ pub fn build_oidc_request(
 /// private address. A discovered endpoint gets the checks for discovered URLs.
 fn build_introspection_request(
     client: &reqwest::Client,
-    provider: &OidcProviderConfig,
-    ext: &ExternalAsConfig,
+    provider: &ProviderOptions,
+    ext: &ExternalAsOptions,
     discovered: Option<&str>,
 ) -> Result<reqwest::RequestBuilder> {
     let method = reqwest::Method::POST;
@@ -1321,7 +1332,7 @@ fn build_introspection_request(
 
 fn build_trusted_oidc_request(
     client: &reqwest::Client,
-    provider: &OidcProviderConfig,
+    provider: &ProviderOptions,
     method: reqwest::Method,
     target_url: Url,
 ) -> Result<reqwest::RequestBuilder> {
@@ -1329,7 +1340,7 @@ fn build_trusted_oidc_request(
     let mut req = client.request(method, url);
     if forward_host {
         let public_host = provider.public_host()?;
-        let issuer_scheme = Url::parse(provider.issuer_trimmed())
+        let issuer_scheme = Url::parse(provider.issuer.as_str())
             .map(|u| u.scheme().to_string())
             .unwrap_or_else(|_| "https".to_string());
         req = req
@@ -1377,11 +1388,11 @@ pub async fn read_bounded_json<T: serde::de::DeserializeOwned>(
 
 async fn fetch_oidc_discovery(
     client: &reqwest::Client,
-    provider: &OidcProviderConfig,
+    provider: &ProviderOptions,
 ) -> Result<OidcDiscoveryDoc> {
     let discovery_url = format!(
         "{}/.well-known/openid-configuration",
-        provider.issuer_trimmed()
+        provider.issuer.as_str()
     );
     let resp = build_oidc_request(client, provider, reqwest::Method::GET, &discovery_url)?
         .send()
@@ -1389,7 +1400,7 @@ async fn fetch_oidc_discovery(
         .context("failed to reach OIDC discovery endpoint")?;
     let doc: OidcDiscoveryDoc = read_bounded_json(resp, "OIDC discovery document").await?;
 
-    let expected_issuer = provider.issuer_trimmed();
+    let expected_issuer = provider.issuer.as_str();
     let discovered_issuer = doc.issuer.strip_suffix('/').unwrap_or(&doc.issuer);
     if discovered_issuer != expected_issuer {
         anyhow::bail!(
@@ -1436,15 +1447,16 @@ async fn fetch_oidc_discovery(
 pub fn apply_oidc_token_client_auth(
     mut req: reqwest::RequestBuilder,
     form: &mut url::form_urlencoded::Serializer<'_, String>,
-    provider: &OidcProviderConfig,
-    client_secret: Option<&SecretString>,
+    provider: &ProviderOptions,
 ) -> Result<reqwest::RequestBuilder> {
     match provider.client_auth {
         ClientAuthMethod::None => {
             form.append_pair("client_id", provider.client_id.as_str());
         }
         ClientAuthMethod::ClientSecretBasic => {
-            let secret = client_secret
+            let secret = provider
+                .client_secret
+                .as_ref()
                 .context("missing OIDC client secret for client_auth = \"client_secret_basic\"")?;
             let enc_id: String =
                 url::form_urlencoded::byte_serialize(provider.client_id.as_bytes()).collect();
@@ -1457,7 +1469,9 @@ pub fn apply_oidc_token_client_auth(
             req = req.header(header::AUTHORIZATION, auth_value.as_str());
         }
         ClientAuthMethod::ClientSecretPost => {
-            let secret = client_secret
+            let secret = provider
+                .client_secret
+                .as_ref()
                 .context("missing OIDC client secret for client_auth = \"client_secret_post\"")?;
             form.append_pair("client_id", provider.client_id.as_str());
             form.append_pair("client_secret", secret.expose_secret());
@@ -1466,9 +1480,9 @@ pub fn apply_oidc_token_client_auth(
     Ok(req)
 }
 
-/// Standalone OIDC Discovery & JWKS reachability probe for one `OidcProviderConfig`.
+/// Standalone OIDC Discovery & JWKS reachability probe for one provider.
 pub async fn probe_oidc_provider_discovery_and_jwks(
-    provider: &OidcProviderConfig,
+    provider: &ProviderOptions,
 ) -> Result<OidcProbeSummary> {
     let client = reqwest::Client::builder()
         .timeout(StdDuration::from_secs(10))
@@ -1510,14 +1524,9 @@ pub async fn probe_oidc_provider_discovery_and_jwks(
     })
 }
 
-/// Standalone OIDC Discovery & JWKS reachability probe for the configured external-AS provider.
-pub async fn probe_oidc_discovery_and_jwks(config: &Config) -> Result<OidcProbeSummary> {
-    probe_oidc_provider_discovery_and_jwks(config.auth.external_as_provider()).await
-}
-
 #[cfg(test)]
 mod tests {
-    use myctx_config::RuntimeSecrets;
+    use myctx_types::{OidcIssuer, OidcProviderId};
 
     use super::*;
 
@@ -1525,34 +1534,33 @@ mod tests {
     fn introspection_trusts_the_configured_url_but_checks_a_discovered_one() -> Result<()> {
         let client = reqwest::Client::new();
         let target = |configured: Option<&str>, discovered: Option<&str>| -> Result<String> {
-            let url = configured.map_or_else(String::new, |u| format!("introspection_url = {u:?}"));
-            let mut secrets = RuntimeSecrets::empty_for_db_url("postgres://127.0.0.1/context");
-            secrets.introspection_client_secret = Some(SecretString::from("test"));
-            let config = Config::from_toml_and_secrets(
-                &format!(
-                    r#"
-[server]
-public_base_url = "https://ctx.example.com"
-[auth.provider]
-id = "oidc"
-issuer = "https://id.example.com"
-internal_url = "http://login:8080"
-client_id = "myctx"
-registration = "invite_only"
-[auth.external_as]
-scopes_supported = ["context:read"]
-required_scopes = ["context:read"]
-introspect = true
-introspection_client_id = "myctx-rs"
-introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
-{url}
-"#
-                ),
-                secrets,
-            )?;
-            let provider = config.auth.external_as_provider();
-            let ext = &config.auth.external_as;
-            let request = build_introspection_request(&client, provider, ext, discovered)?;
+            let id = OidcProviderId::try_new("oidc")?;
+            let provider = ProviderOptions {
+                id: id.clone(),
+                display_name: "OIDC".into(),
+                issuer: OidcIssuer::try_new("https://id.example.com")?,
+                client_id: "myctx".into(),
+                client_auth: ClientAuthMethod::None,
+                client_secret: None,
+                scopes: vec!["openid".into()],
+                registration: ProviderRegistrationMode::InviteOnly,
+                groups_claim: "groups".into(),
+                allowed_groups: Vec::new(),
+                backchannel_logout: false,
+                rp_initiated_logout: false,
+                internal_url: Some(Url::parse("http://login:8080")?),
+                forward_public_host: false,
+            };
+            let ext = ExternalAsOptions {
+                provider_id: id,
+                required_scopes: vec!["context:read".into()],
+                default_scopes: EffectiveScopes::default(),
+                introspect: true,
+                introspection_url: configured.map(Url::parse).transpose()?,
+                introspection_client_id: Some("myctx-rs".into()),
+                introspection_client_secret: Some(SecretString::from("test")),
+            };
+            let request = build_introspection_request(&client, &provider, &ext, discovered)?;
             Ok(request.build()?.url().to_string())
         };
 

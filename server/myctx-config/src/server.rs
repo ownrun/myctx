@@ -212,22 +212,6 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
     })
 }
 
-/// Sanitize an OAuth actor string to `[a-z0-9._-]`, max 48 chars, fallback `"mcp-remote"`.
-pub fn sanitize_actor(raw: &str) -> String {
-    let cleaned: String = raw
-        .trim()
-        .to_ascii_lowercase()
-        .chars()
-        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
-        .take(48)
-        .collect();
-    if cleaned.is_empty() {
-        "mcp-remote".to_string()
-    } else {
-        cleaned
-    }
-}
-
 fn canonicalize_origin(raw: &str) -> Result<String> {
     let parsed = Url::parse(raw).with_context(|| format!("invalid origin {raw:?}"))?;
     if !matches!(parsed.scheme(), "https" | "http") {

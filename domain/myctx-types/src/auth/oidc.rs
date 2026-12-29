@@ -72,6 +72,11 @@ impl ProviderRegistrationMode {
     pub fn as_str(self) -> &'static str {
         self.into()
     }
+
+    /// Whether the first sign-in of an unknown person makes an account.
+    pub const fn allows_jit_provisioning(self) -> bool {
+        matches!(self, Self::Group | Self::Anyone)
+    }
 }
 
 // ============================================================================
