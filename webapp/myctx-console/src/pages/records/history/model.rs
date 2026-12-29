@@ -1,6 +1,9 @@
 use myctx_console_api::records::{ContentDocumentDetailResponse, ContentVersionSummary};
+use myctx_types::RecordKind;
 
+use crate::diff::MetadataChange;
 pub use crate::routes::HistoryMode;
+use crate::ui::format_bytes;
 
 #[derive(Debug, Clone)]
 pub(super) enum BaseVersionState {
@@ -17,6 +20,63 @@ pub(super) struct InitialVersionSelection {
     pub(super) force_snapshot: bool,
     pub(super) selected_version: Option<i32>,
     pub(super) compare_from: Option<i32>,
+}
+
+/// What a version changed, such as "Changed name, tags". The first one changed nothing.
+pub(super) fn changed_text(kind: RecordKind, version: &ContentVersionSummary) -> Option<String> {
+    if version.version == 1 {
+        return None;
+    }
+    let (title, body) = match kind {
+        RecordKind::Document => ("title", "text"),
+        RecordKind::File => ("name", "description"),
+    };
+    let changed: Vec<&str> = [
+        ("contents", "contents"),
+        ("title", title),
+        ("body", body),
+        ("prefix", "prefix"),
+        ("tags", "tags"),
+        ("starts_on", "start date"),
+        ("ends_on", "end date"),
+    ]
+    .into_iter()
+    .filter(|(field, _)| version.changed_fields.iter().any(|name| name == field))
+    .map(|(_, label)| label)
+    .collect();
+    (!changed.is_empty()).then(|| format!("Changed {}", changed.join(", ")))
+}
+
+/// Whether the server knows the tags and dates of these versions. For an old version of a file it answers with those of today.
+pub(super) fn knows_details(versions: &[ContentVersionSummary], numbers: &[i32]) -> bool {
+    numbers.iter().all(|number| {
+        versions
+            .iter()
+            .any(|row| row.version == *number && row.tags.is_some())
+    })
+}
+
+/// The contents of two versions of a file, if they differ. The text of both is compared on its own.
+/// Each comes with its number and its size, because the list has only the newest versions.
+pub(super) fn contents_change(
+    versions: &[ContentVersionSummary],
+    (before, size_before): (i32, Option<u64>),
+    (after, size_after): (i32, Option<u64>),
+) -> Option<MetadataChange> {
+    let row = |number: i32| versions.iter().find(|row| row.version == number);
+    let named = |number: i32, size: Option<u64>| match size.map(format_bytes) {
+        Some(size) => format!("v{number} \u{00B7} {size}"),
+        None => format!("v{number}"),
+    };
+    // A version that is deleted or hidden may have changed them.
+    let changed = (before.min(after) + 1..=before.max(after)).any(|number| {
+        row(number).is_none_or(|row| row.changed_fields.iter().any(|name| name == "contents"))
+    });
+    changed.then(|| MetadataChange {
+        field: "Contents",
+        before: named(before, size_before),
+        after: named(after, size_after),
+    })
 }
 
 /// Sort versions newest-first and resolve initial selected version and compare base.

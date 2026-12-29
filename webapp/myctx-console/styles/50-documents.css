@@ -1059,6 +1059,12 @@ input[type="text"].link-note-input {
   color: var(--muted);
 }
 
+.history-doc-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .history-doc-bar-meta {
   display: inline-flex;
   align-items: center;

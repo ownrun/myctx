@@ -229,11 +229,8 @@ fn AttachmentRow(
     let archived = file.archived_at.is_some();
     let is_ref = !file.downloadable && file.external_uri.is_some();
     let version = file.version;
-    let versions_href = ConsoleRoute::File {
-        id: fid,
-        view: DocPanel::History,
-    }
-    .to_href();
+    let versions_href =
+        ConsoleRoute::record_view(fid, RecordKind::File, DocPanel::History).to_href();
     // The page of the file has its place, who sees it and everything else.
     let details_href = ConsoleRoute::file(fid).to_href();
     let details_label = format!("Details of {}", file.filename);

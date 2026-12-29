@@ -283,34 +283,41 @@ impl ListFilter {
     }
 }
 
+/// What the page of a document or file shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DocPanel {
     #[default]
     Reader,
     History,
+    /// The files on a document, or the documents that a file is on.
     Files,
+    /// Only for a document.
     Relations,
     Access,
 }
 
 impl DocPanel {
-    pub fn from_view_query(raw: Option<&str>) -> Self {
-        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            Some("history") => Self::History,
-            Some("links" | "relations") => Self::Relations,
-            Some("files") => Self::Files,
-            Some("access") => Self::Access,
+    pub fn from_view_query(raw: Option<&str>, kind: RecordKind) -> Self {
+        let raw = raw.map(|s| s.trim().to_ascii_lowercase());
+        match (raw.as_deref(), kind) {
+            (Some("history"), _) => Self::History,
+            (Some("links" | "relations"), RecordKind::Document) => Self::Relations,
+            (Some("files"), RecordKind::Document) | (Some("documents"), RecordKind::File) => {
+                Self::Files
+            }
+            (Some("access"), _) => Self::Access,
             _ => Self::Reader,
         }
     }
 
-    pub const fn as_view_query(self) -> Option<&'static str> {
-        match self {
-            Self::Reader => None,
-            Self::History => Some("history"),
-            Self::Relations => Some("links"),
-            Self::Files => Some("files"),
-            Self::Access => Some("access"),
+    pub const fn as_view_query(self, kind: RecordKind) -> Option<&'static str> {
+        match (self, kind) {
+            (Self::Reader, _) => None,
+            (Self::History, _) => Some("history"),
+            (Self::Relations, _) => Some("links"),
+            (Self::Files, RecordKind::Document) => Some("files"),
+            (Self::Files, RecordKind::File) => Some("documents"),
+            (Self::Access, _) => Some("access"),
         }
     }
 }
@@ -343,17 +350,14 @@ impl HistoryMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsoleRoute {
     Records(ListFilter),
-    Document {
+    /// The page of one document or file.
+    Record {
         id: RecordUuid,
+        kind: RecordKind,
         view: DocPanel,
         hmode: HistoryMode,
         version: Option<i32>,
         compare_from: Option<i32>,
-    },
-    /// The page of one file. `view` is `Reader`, `History` or `Access`.
-    File {
-        id: RecordUuid,
-        view: DocPanel,
     },
     Trash,
     /// What others share with me, or what one person or circle can see.
@@ -409,26 +413,25 @@ impl ConsoleRoute {
     }
 
     pub const fn document(id: RecordUuid) -> Self {
-        Self::Document {
-            id,
-            view: DocPanel::Reader,
-            hmode: HistoryMode::Diff,
-            version: None,
-            compare_from: None,
-        }
+        Self::record(id, RecordKind::Document)
     }
 
     pub const fn file(id: RecordUuid) -> Self {
-        Self::File {
-            id,
-            view: DocPanel::Reader,
-        }
+        Self::record(id, RecordKind::File)
     }
 
     pub const fn record(id: RecordUuid, kind: RecordKind) -> Self {
-        match kind {
-            RecordKind::Document => Self::document(id),
-            RecordKind::File => Self::file(id),
+        Self::record_view(id, kind, DocPanel::Reader)
+    }
+
+    pub const fn record_view(id: RecordUuid, kind: RecordKind, view: DocPanel) -> Self {
+        Self::Record {
+            id,
+            kind,
+            view,
+            hmode: HistoryMode::Diff,
+            version: None,
+            compare_from: None,
         }
     }
 
@@ -500,15 +503,16 @@ impl ConsoleRoute {
                     ser.append_pair("archived", archived.as_str());
                 }
             }
-            Self::Document {
+            Self::Record {
                 id,
+                kind,
                 view,
                 hmode,
                 version,
                 compare_from,
             } => {
-                ser.append_pair("document", &id.to_string());
-                if let Some(v) = view.as_view_query() {
+                ser.append_pair(kind.as_str(), &id.to_string());
+                if let Some(v) = view.as_view_query(*kind) {
                     ser.append_pair("view", v);
                     if *view == DocPanel::History {
                         if let Some(hm) = hmode.as_query() {
@@ -525,12 +529,6 @@ impl ConsoleRoute {
                             ser.append_pair("cmp", &cmp.to_string());
                         }
                     }
-                }
-            }
-            Self::File { id, view } => {
-                ser.append_pair("file", &id.to_string());
-                if let Some(v) = view.as_view_query() {
-                    ser.append_pair("view", v);
                 }
             }
             Self::Trash => {
@@ -709,11 +707,12 @@ impl ConsoleRoute {
             _ => {}
         });
 
-        if let Some(id) = document
-            .or(legacy_item)
-            .and_then(|s| RecordUuid::parse(s.trim()).ok())
-        {
-            let doc_view = DocPanel::from_view_query(view.as_deref());
+        let parse_id = |raw: Option<String>| raw.and_then(|s| RecordUuid::parse(s.trim()).ok());
+        let record = parse_id(document.or(legacy_item))
+            .map(|id| (id, RecordKind::Document))
+            .or_else(|| parse_id(file).map(|id| (id, RecordKind::File)));
+        if let Some((id, kind)) = record {
+            let doc_view = DocPanel::from_view_query(view.as_deref(), kind);
             let is_hist = doc_view == DocPanel::History;
             let norm_hmode = if is_hist {
                 HistoryMode::from_query(hmode.as_deref())
@@ -721,8 +720,9 @@ impl ConsoleRoute {
                 HistoryMode::Diff
             };
             let is_snapshot = norm_hmode == HistoryMode::Snapshot;
-            return Self::Document {
+            return Self::Record {
                 id,
+                kind,
                 view: doc_view,
                 hmode: norm_hmode,
                 version: if is_hist {
@@ -740,16 +740,6 @@ impl ConsoleRoute {
                         .filter(|n| (1..=MAX_HISTORY_VERSION).contains(n))
                 } else {
                     None
-                },
-            };
-        }
-
-        if let Some(id) = file.and_then(|s| RecordUuid::parse(s.trim()).ok()) {
-            return Self::File {
-                id,
-                view: match DocPanel::from_view_query(view.as_deref()) {
-                    view @ (DocPanel::History | DocPanel::Access) => view,
-                    _ => DocPanel::Reader,
                 },
             };
         }
@@ -1184,15 +1174,17 @@ mod tests {
                 ..ListFilter::default()
             }),
             ConsoleRoute::document(doc_id),
-            ConsoleRoute::Document {
+            ConsoleRoute::Record {
                 id: doc_id,
+                kind: RecordKind::File,
                 view: DocPanel::History,
                 hmode: HistoryMode::Snapshot,
                 version: Some(3),
                 compare_from: None,
             },
-            ConsoleRoute::Document {
+            ConsoleRoute::Record {
                 id: doc_id,
+                kind: RecordKind::Document,
                 view: DocPanel::History,
                 hmode: HistoryMode::Diff,
                 version: Some(3),
@@ -1234,10 +1226,8 @@ mod tests {
                 AGENT_DIGEST,
             )?)),
             ConsoleRoute::file(doc_id),
-            ConsoleRoute::File {
-                id: doc_id,
-                view: DocPanel::History,
-            },
+            ConsoleRoute::record_view(doc_id, RecordKind::File, DocPanel::Files),
+            ConsoleRoute::record_view(doc_id, RecordKind::Document, DocPanel::Files),
             ConsoleRoute::Trash,
             ConsoleRoute::Shared { with: None },
             ConsoleRoute::Shared {
@@ -1276,9 +1266,15 @@ mod tests {
             ConsoleRoute::Settings(SettingsRoute::agents(None))
         );
         let file = RecordUuid::now_v7();
+        ["files", "links"].into_iter().for_each(|view| {
+            assert_eq!(
+                ConsoleRoute::from_search(&format!("?file={file}&view={view}")),
+                ConsoleRoute::file(file)
+            );
+        });
         assert_eq!(
-            ConsoleRoute::from_search(&format!("?file={file}&view=files")),
-            ConsoleRoute::file(file)
+            ConsoleRoute::from_search(&format!("?document={file}&view=documents")),
+            ConsoleRoute::document(file)
         );
         // Agents that are not a digest are rejected.
         assert_eq!(
@@ -1335,20 +1331,11 @@ mod tests {
             ),
             (
                 format!("?document={id}&view=access"),
-                ConsoleRoute::Document {
-                    id,
-                    view: DocPanel::Access,
-                    hmode: HistoryMode::Diff,
-                    version: None,
-                    compare_from: None,
-                },
+                ConsoleRoute::record_view(id, RecordKind::Document, DocPanel::Access),
             ),
             (
                 format!("?file={id}&view=access"),
-                ConsoleRoute::File {
-                    id,
-                    view: DocPanel::Access,
-                },
+                ConsoleRoute::record_view(id, RecordKind::File, DocPanel::Access),
             ),
         ]
         .into_iter()

@@ -6,7 +6,7 @@ use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     DEFAULT_TIMESTAMP, api_error, api_error_with_code, changed, document_summary,
     empty_records_response, file_list_entry, in_version, signed_in_me_builder, uploaded_file,
-    utc_ts,
+    utc_ts, version_conflict,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::OkResponse;
@@ -19,7 +19,7 @@ use myctx_console_api::records::{
 };
 use myctx_console_api::search::RecordsResponse;
 use myctx_types::{
-    AclRole, CircleName, LinkRelation, RecordPrefix, RecordUuid, Username, VersionUuid,
+    AclRole, CircleName, LinkRelation, RecordKind, RecordPrefix, RecordUuid, Username, VersionUuid,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
@@ -389,7 +389,7 @@ async fn serve_versions(page: &Page, numbers: &[i32]) -> Result<()> {
         format!("**/api/content/records/{DOC}/versions"),
         ContentDocumentVersionsResponse {
             record_id: RecordUuid::parse(DOC)?,
-            current_version: 3,
+            current_version: numbers[0],
             revision: 7,
             hidden_earlier_versions: false,
             versions,
@@ -417,7 +417,7 @@ async fn earlier_versions_can_be_restored_and_deleted() -> Result<()> {
         )
         .await?;
     button(&page, "Version history (v3)").click().await?;
-    let rail = page.get_by_role("list", Some(NameMatch::exact("Document revisions")));
+    let rail = page.get_by_role("list", Some(NameMatch::exact("Versions")));
     rail.get_by_text("v3").wait_for().await?;
     // The current version is the document, so it has no buttons of its own.
     assert_eq!(button(&page, "Delete version 3").count().await?, 0);
@@ -473,6 +473,80 @@ async fn earlier_versions_can_be_restored_and_deleted() -> Result<()> {
     // On a phone, choosing a version closes the list, so the buttons are there without it.
     button(&page, "Restore version 2").wait_for().await?;
     page.screenshots("history").await?;
+    page.close().await
+}
+
+#[tokio::test]
+async fn the_history_follows_what_somebody_else_saved() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.version = 2;
+    doc.revision = 6;
+    open_document(&env, &page, &doc, "reader").await?;
+    serve_versions(&page, &[2, 1]).await?;
+    page.route(
+        format!("**/api/content/records/{DOC}/versions/1/restore"),
+        |_| async { RouteAction::json_status(409, version_conflict(6, 7, "bob")) },
+    )
+    .await?;
+    button(&page, "Version history (v2)").click().await?;
+    button(&page, "Version").click().await?;
+    let rail = page.get_by_role("list", Some(NameMatch::exact("Versions")));
+    rail.get_by_text("v1").first().click().await?;
+    button(&page, "Restore version 1").click().await?;
+    // Bob saves version 3 before the person confirms.
+    serve_versions(&page, &[3, 2, 1]).await?;
+    doc.version = 3;
+    doc.revision = 7;
+    page.route_json(format!("**/api/content/records/{DOC}?text_of=*"), &doc)
+        .await?;
+    page.get_by_role("dialog", None)
+        .get_by_role("button", Some(NameMatch::exact("Restore")))
+        .click()
+        .await?;
+    page.locator(".reader-toolbar")
+        .get_by_text("v3")
+        .wait_for()
+        .await?;
+    rail.get_by_text("v3").first().click().await?;
+    page.get_by_text(VERSION_TEXTS[2]).wait_for().await?;
+    assert_eq!(button(&page, "Delete version 3").count().await?, 0);
+    rail.get_by_text("v2").first().click().await?;
+    button(&page, "Delete version 2").wait_for().await?;
+    page.close().await
+}
+
+#[tokio::test]
+async fn escape_on_a_file_leads_to_all_records() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.text = format!("[Claims](/?document={CODES})");
+    open_document(&env, &page, &doc, "reader").await?;
+    let mut claims = insurance()?;
+    claims.id = RecordUuid::parse(CODES)?;
+    claims.title = "Claims".to_string();
+    claims.text = format!("[Scan](/?file={POLICY})");
+    serve_document(&page, &claims).await?;
+    let mut scan = insurance()?;
+    scan.id = RecordUuid::parse(POLICY)?;
+    scan.kind = RecordKind::File;
+    scan.title = "scan.pdf".to_string();
+    scan.contents = scan.files.drain(..).next();
+    serve_document(&page, &scan).await?;
+    let text = page.locator(".reader-prose");
+    let link = |name: &str| text.get_by_role("link", Some(NameMatch::exact(name)));
+    link("Claims").click().await?;
+    link("Scan").click().await?;
+    page.get_by_role("heading", Some(NameMatch::contains("scan.pdf")))
+        .wait_for()
+        .await?;
+    // Not to the document before "Claims".
+    page.keyboard().press("Escape").await?;
+    page.wait_for_url(|url| !url.query().is_some_and(|query| query.contains("file=")))
+        .await?;
+    assert!(!page.url().await?.contains(DOC));
     page.close().await
 }
 

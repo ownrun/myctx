@@ -354,13 +354,14 @@ pub fn compute_line_diff(before: &str, after: &str) -> LineDiffResult {
 }
 
 pub fn compute_metadata_changes(
+    title_label: &'static str,
     before: &VersionMetaSnapshot<'_>,
     after: &VersionMetaSnapshot<'_>,
 ) -> Vec<MetadataChange> {
     let mut changes = Vec::new();
     if before.title != after.title {
         changes.push(MetadataChange {
-            field: "Title",
+            field: title_label,
             before: before.title.to_string(),
             after: after.title.to_string(),
         });
@@ -435,6 +436,7 @@ mod tests {
         let old_tags = vec!["draft".to_string()];
         let new_tags = vec!["final".to_string()];
         let changes = compute_metadata_changes(
+            "Title",
             &VersionMetaSnapshot {
                 title: "Old",
                 tags: &old_tags,
@@ -458,6 +460,7 @@ mod tests {
         let reordered_a = vec!["b".to_string(), "a".to_string()];
         let reordered_b = vec!["a".to_string(), "b".to_string()];
         let no_change = compute_metadata_changes(
+            "Title",
             &VersionMetaSnapshot {
                 title: "Same",
                 tags: &reordered_a,
@@ -498,6 +501,7 @@ mod tests {
         assert!(diff.items.is_empty());
 
         let changes = compute_metadata_changes(
+            "Title",
             &VersionMetaSnapshot {
                 title: "Doc",
                 tags: &[],

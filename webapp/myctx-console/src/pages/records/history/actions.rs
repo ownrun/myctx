@@ -2,13 +2,69 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::records::VersionMutationRequest;
-use myctx_types::RecordUuid;
+use myctx_console_api::records::{ContentDocumentDetailResponse, VersionMutationRequest};
+use myctx_types::{RecordKind, RecordUuid};
 
+use crate::api::transfers::build_file_download_url;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::pages::records::trash::kept_for;
 use crate::routes::FlashMessage;
-use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, format_short_date_ts};
+use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal, PreviewTarget, format_short_date_ts};
+
+/// Opens the contents of the version of a file, or leads back to the record as it is now.
+pub(super) fn version_buttons(
+    kind: RecordKind,
+    detail: &ContentDocumentDetailResponse,
+    on_preview: Callback<PreviewTarget>,
+    on_close: Callback<()>,
+) -> impl IntoView + use<> {
+    let (id, number) = (detail.id, detail.version);
+    let contents = detail.contents.clone().filter(|now| now.downloadable);
+    let downloadable = contents.is_some();
+    // The name and the description of this version, not of today.
+    let preview = contents
+        .filter(|contents| contents.preview_kind.is_some())
+        .map(|mut contents| {
+            contents.filename.clone_from(&detail.title);
+            contents.description.clone_from(&detail.text);
+            PreviewTarget::new(contents)
+        });
+    view! {
+        <div class="history-doc-bar-actions">
+            {preview.map(|target| view! {
+                <button
+                    type="button"
+                    class="btn btn-sm"
+                    aria-label=format!("Preview version {number}")
+                    on:click=move |_| {
+                        let _ = on_preview.try_run(target.clone());
+                    }
+                >
+                    "Preview"
+                </button>
+            })}
+            {downloadable.then(|| view! {
+                <a
+                    class="btn btn-sm"
+                    aria-label=format!("Download version {number}")
+                    href=build_file_download_url(id, false, Some(number))
+                    download=""
+                >
+                    "Download"
+                </a>
+            })}
+            <button
+                type="button"
+                class="btn btn-sm"
+                on:click=move |_| {
+                    let _ = on_close.try_run(());
+                }
+            >
+                {format!("Back to {}", kind.as_str())}
+            </button>
+        </div>
+    }
+}
 
 /// An earlier version that becomes the current one again, or that goes to the trash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,5 +1,5 @@
 use myctx_markdown::HeadingEntry;
-use myctx_types::{PluginPrefix, RecordUuid, UserId};
+use myctx_types::{PluginPrefix, RecordKind, RecordUuid, UserId};
 use uuid::Uuid;
 
 use super::*;
@@ -89,30 +89,48 @@ fn scopes_local_draft_storage_keys_by_user_id() -> anyhow::Result<()> {
 
 #[test]
 fn doc_panel_view_query_parses_aliases_unknowns_and_roundtrips() {
-    assert_eq!(DocPanel::from_view_query(None), DocPanel::Reader);
-    assert_eq!(DocPanel::from_view_query(Some("")), DocPanel::Reader);
-    assert_eq!(DocPanel::from_view_query(Some("unknown")), DocPanel::Reader);
     assert_eq!(
-        DocPanel::from_view_query(Some("History")),
+        DocPanel::from_view_query(None, RecordKind::Document),
+        DocPanel::Reader
+    );
+    assert_eq!(
+        DocPanel::from_view_query(Some(""), RecordKind::Document),
+        DocPanel::Reader
+    );
+    assert_eq!(
+        DocPanel::from_view_query(Some("unknown"), RecordKind::Document),
+        DocPanel::Reader
+    );
+    assert_eq!(
+        DocPanel::from_view_query(Some("History"), RecordKind::Document),
         DocPanel::History
     );
 
     assert_eq!(
-        DocPanel::from_view_query(Some("history")),
+        DocPanel::from_view_query(Some("history"), RecordKind::Document),
         DocPanel::History
     );
     assert_eq!(
-        DocPanel::from_view_query(Some("links")),
+        DocPanel::from_view_query(Some("links"), RecordKind::Document),
         DocPanel::Relations
     );
     assert_eq!(
-        DocPanel::from_view_query(Some("relations")),
+        DocPanel::from_view_query(Some("relations"), RecordKind::Document),
         DocPanel::Relations
     );
-    assert_eq!(DocPanel::from_view_query(Some("files")), DocPanel::Files);
-    assert_eq!(DocPanel::from_view_query(Some("access")), DocPanel::Access);
+    assert_eq!(
+        DocPanel::from_view_query(Some("files"), RecordKind::Document),
+        DocPanel::Files
+    );
+    assert_eq!(
+        DocPanel::from_view_query(Some("access"), RecordKind::Document),
+        DocPanel::Access
+    );
     // Old links to the secret fields of a document lead to its text, which has them now.
-    assert_eq!(DocPanel::from_view_query(Some("secret")), DocPanel::Reader);
+    assert_eq!(
+        DocPanel::from_view_query(Some("secret"), RecordKind::Document),
+        DocPanel::Reader
+    );
 
     let cases = [
         (DocPanel::Reader, None),
@@ -122,7 +140,15 @@ fn doc_panel_view_query_parses_aliases_unknowns_and_roundtrips() {
         (DocPanel::Access, Some("access")),
     ];
     cases.into_iter().for_each(|(panel, expected_query)| {
-        assert_eq!(panel.as_view_query(), expected_query);
-        assert_eq!(DocPanel::from_view_query(panel.as_view_query()), panel);
+        assert_eq!(panel.as_view_query(RecordKind::Document), expected_query);
+        RecordKind::VARIANTS
+            .iter()
+            .filter(|kind| (**kind, panel) != (RecordKind::File, DocPanel::Relations))
+            .for_each(|kind| {
+                assert_eq!(
+                    DocPanel::from_view_query(panel.as_view_query(*kind), *kind),
+                    panel
+                );
+            });
     });
 }

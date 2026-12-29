@@ -5,7 +5,7 @@ use myctx_types::{RecordKind, SpaceName};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{LoadMore, Loaded, PageFrame, RouteLink};
 use crate::pages::records::append_new;
-use crate::routes::{ConsoleRoute, DocPanel, HistoryMode};
+use crate::routes::{ConsoleRoute, DocPanel};
 use crate::ui::{
     EmptyState, Icon, IconName, IconSize, MascotScene, format_place, format_relative_past_ts,
     format_ts_iso,
@@ -112,19 +112,7 @@ fn SharedRow(
         RecordKind::Document => (IconName::FileText, "Document"),
         RecordKind::File => (IconName::Paperclip, "File"),
     };
-    let access = match record.kind {
-        RecordKind::Document => ConsoleRoute::Document {
-            id: record.id,
-            view: DocPanel::Access,
-            hmode: HistoryMode::Diff,
-            version: None,
-            compare_from: None,
-        },
-        RecordKind::File => ConsoleRoute::File {
-            id: record.id,
-            view: DocPanel::Access,
-        },
-    };
+    let access = ConsoleRoute::record_view(record.id, record.kind, DocPanel::Access);
     view! {
         <li class="flush-row record-row">
             <span role="img" aria-label=kind title=kind>

@@ -49,8 +49,7 @@ pub struct ShellContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ActivePage {
     Records,
-    Document { id: RecordUuid },
-    File { id: RecordUuid },
+    Record { id: RecordUuid, kind: RecordKind },
     Trash,
     Shared,
     Actions,
@@ -64,8 +63,10 @@ impl ActivePage {
     pub(super) fn from_route(route: &ConsoleRoute) -> Self {
         match route {
             ConsoleRoute::Records(_) => Self::Records,
-            ConsoleRoute::Document { id, .. } => Self::Document { id: *id },
-            ConsoleRoute::File { id, .. } => Self::File { id: *id },
+            ConsoleRoute::Record { id, kind, .. } => Self::Record {
+                id: *id,
+                kind: *kind,
+            },
             ConsoleRoute::Trash => Self::Trash,
             ConsoleRoute::Shared { .. } => Self::Shared,
             ConsoleRoute::Actions { .. } => Self::Actions,
@@ -461,7 +462,7 @@ impl AppState {
             self.forget_recent_documents();
             self.space_tags_gen.bump();
             clear_stored_sessions();
-            crate::pages::documents::reader::clear_all_local_drafts();
+            crate::pages::records::page::clear_all_local_drafts();
             self.preview_handoff.clear();
             self.set_editor_unsaved.set(false);
             self.set_overview.set(None);
@@ -491,7 +492,7 @@ impl AppState {
         self.forget_recent_documents();
         self.space_tags_gen.bump();
         clear_stored_sessions();
-        crate::pages::documents::reader::clear_all_local_drafts();
+        crate::pages::records::page::clear_all_local_drafts();
         self.set_editor_unsaved.set(false);
         self.set_overview.set(None);
         self.set_plugins.set(Vec::new());
@@ -777,7 +778,14 @@ impl AppState {
                         return;
                     }
                     match self.route.get_untracked() {
-                        ConsoleRoute::Document { .. } => {
+                        ConsoleRoute::Record {
+                            kind: RecordKind::File,
+                            ..
+                        } => {
+                            ev.prevent_default();
+                            self.navigate(ConsoleRoute::all_records());
+                        }
+                        ConsoleRoute::Record { .. } => {
                             ev.prevent_default();
                             let mut popped = None;
                             self.set_doc_traversal_stack.update(|stack| {
@@ -788,10 +796,6 @@ impl AppState {
                             } else {
                                 self.navigate(ConsoleRoute::all_records());
                             }
-                        }
-                        ConsoleRoute::File { .. } => {
-                            ev.prevent_default();
-                            self.navigate(ConsoleRoute::all_records());
                         }
                         ConsoleRoute::Circles { circle: Some(_) } => {
                             ev.prevent_default();
@@ -907,19 +911,24 @@ mod tests {
 
         let doc_a = RecordUuid::from_non_nil(uuid::Uuid::from_u128(1))?;
         let doc_b = RecordUuid::from_non_nil(uuid::Uuid::from_u128(2))?;
+        let document_a = ActivePage::Record {
+            id: doc_a,
+            kind: RecordKind::Document,
+        };
         assert_eq!(
             ActivePage::from_route(&ConsoleRoute::document(doc_a)),
-            ActivePage::Document { id: doc_a }
+            document_a
         );
         assert_eq!(
-            ActivePage::from_route(&ConsoleRoute::Document {
+            ActivePage::from_route(&ConsoleRoute::Record {
                 id: doc_a,
+                kind: RecordKind::Document,
                 view: DocPanel::History,
                 hmode: HistoryMode::Snapshot,
                 version: Some(3),
                 compare_from: None,
             }),
-            ActivePage::Document { id: doc_a }
+            document_a
         );
         assert_ne!(
             ActivePage::from_route(&ConsoleRoute::document(doc_a)),
@@ -928,7 +937,13 @@ mod tests {
 
         let question = QuestionUuid::from_non_nil(uuid::Uuid::from_u128(4))?;
         [
-            (ConsoleRoute::file(doc_a), ActivePage::File { id: doc_a }),
+            (
+                ConsoleRoute::file(doc_a),
+                ActivePage::Record {
+                    id: doc_a,
+                    kind: RecordKind::File,
+                },
+            ),
             (ConsoleRoute::Trash, ActivePage::Trash),
             (ConsoleRoute::Shared { with: None }, ActivePage::Shared),
             (

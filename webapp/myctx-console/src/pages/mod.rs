@@ -1,6 +1,5 @@
 pub mod access;
 pub(crate) mod auth;
-pub mod documents;
 pub mod feed;
 pub mod files;
 pub mod records;
