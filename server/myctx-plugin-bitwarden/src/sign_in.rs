@@ -78,6 +78,17 @@ pub async fn start(
         id: Uuid,
     }
 
+    /// Not `json!`, which would leave a copy of the access code behind.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Request<'a> {
+        r#type: u8,
+        email: &'a str,
+        device_identifier: Uuid,
+        public_key: String,
+        access_code: &'a str,
+    }
+
     // Signing in also makes this a known device of the account. The server refuses requests from others.
     let session = sign_in_as_owner(login, allowed_private_hosts).await?;
     if let Some(target) = &target {
@@ -87,17 +98,18 @@ pub async fn start(
 
     let keys = run_blocking(|| Ok(NewKeyPair::generate()?)).await?;
     let phrase = fingerprint(&login.email, &keys.public_key)?;
-    let access_code = Alphanumeric.sample_string(&mut rand::rng(), ACCESS_CODE_LENGTH);
+    let access_code =
+        Zeroizing::new(Alphanumeric.sample_string(&mut rand::rng(), ACCESS_CODE_LENGTH));
     let request = session
         .connection
         .post("/api/auth-requests")
-        .json(&serde_json::json!({
-            "type": REQUEST_TYPE,
-            "email": login.email,
-            "deviceIdentifier": login.device,
-            "publicKey": BASE64.encode(&keys.public_key),
-            "accessCode": access_code,
-        }));
+        .json(&Request {
+            r#type: REQUEST_TYPE,
+            email: &login.email,
+            device_identifier: login.device,
+            public_key: BASE64.encode(&keys.public_key),
+            access_code: &access_code,
+        });
     let expires_at = Timestamp::now()
         .checked_add(LIFETIME)
         .unwrap_or(Timestamp::MAX);
@@ -107,7 +119,7 @@ pub async fn start(
             server: login.server.clone(),
             email: login.email.clone(),
             request: created.id,
-            access_code,
+            access_code: access_code.to_string(),
             private_key: keys.private_key.to_string(),
             expires_at,
             target,
@@ -181,10 +193,10 @@ impl SignIn {
             return Ok(Answer::Gone);
         }
         let connection = Connection::open(&self.0.server, allowed_private_hosts).await?;
-        let path = format!(
+        let path = Zeroizing::new(format!(
             "/api/auth-requests/{}/response?code={}",
             self.0.request, self.0.access_code
-        );
+        ));
         let request: Request = match fetch(connection.get(&path), MAX_ANSWER_BYTES).await {
             Err(Error::Status(429)) => return Ok(Answer::Waiting),
             Err(Error::Status(400 | 404)) => return Ok(Answer::Gone),

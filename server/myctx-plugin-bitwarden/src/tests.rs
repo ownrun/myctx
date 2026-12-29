@@ -437,6 +437,17 @@ async fn refuses_items_that_are_gone_changed_or_not_the_right_one() -> anyhow::R
     assert!(matches!(other, Err(Error::UnexpectedAnswer)));
     fake.change(|state| state.replaced.clear());
 
+    let revision = "2".repeat(513);
+    fake.change(|state| state.vault["ciphers"][0]["revisionDate"] = json!(revision));
+    let long = Target {
+        item: id(1),
+        secret: "password".to_owned(),
+        revision,
+    };
+    let long = start(&fake.login, Some(long), &fake.allowed).await;
+    assert!(matches!(long, Err(Error::UnexpectedAnswer)));
+    fake.change(|state| state.vault["ciphers"][0]["revisionDate"] = json!(REVISION));
+
     let (sign_in, key) = fake.approve(target(1, "password")).await?;
     fake.change(|state| state.vault["ciphers"][0]["revisionDate"] = json!("2026-12-21T00:00:00Z"));
     let changed = reveal(&fake.login, sign_in, key, &fake.allowed).await;

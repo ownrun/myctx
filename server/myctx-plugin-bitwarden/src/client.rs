@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use url::{Host, Url, form_urlencoded};
 use uuid::Uuid;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::Error;
 
@@ -19,7 +19,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// For every answer except the whole vault.
 pub(crate) const MAX_ANSWER_BYTES: usize = 2 * 1024 * 1024;
-const MAX_TEXT: usize = 512;
+pub(crate) const MAX_TEXT: usize = 512;
 /// "Linux" in the list of devices of the account. The server wants the same type in every request.
 const DEVICE_TYPE: &str = "8";
 const DEVICE_NAME: &str = "myctx";
@@ -97,7 +97,9 @@ impl Connection {
         server: &str,
         allowed_private_hosts: &[String],
     ) -> Result<Self, Error> {
-        let url = Url::parse(server).map_err(|_not_an_address| Error::InvalidAddress)?;
+        // Again, because it can come from saved data.
+        let server = normalize(server)?;
+        let url = Url::parse(&server).map_err(|_not_an_address| Error::InvalidAddress)?;
         let host = url.host_str().ok_or(Error::InvalidAddress)?;
         let host = host.trim_matches(['[', ']']);
         let port = url.port_or_known_default().ok_or(Error::InvalidAddress)?;
@@ -112,14 +114,14 @@ impl Connection {
             resolve_public_host(host, port, allowed_private_hosts, CONNECT_TIMEOUT).await?;
         let pinned_name = matches!(url.host(), Some(Host::Domain(_))).then_some(host);
         Ok(Self {
-            server: server.to_owned(),
+            server,
             client: pinned_client(pinned_name, &addresses)?,
         })
     }
 
     /// The person made the API key for this. It gives everything the server has, but all of it is encrypted.
     pub(crate) async fn sign_in(self, login: &Login) -> Result<Session, Error> {
-        #[derive(Deserialize)]
+        #[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
         struct Token {
             access_token: String,
         }
@@ -332,6 +334,15 @@ mod tests {
         let allowed: Vec<_> = allowed.iter().map(|&host| host.to_owned()).collect();
         let refused = Connection::open(server, &allowed).await;
         assert!(matches!(refused, Err(Error::Address(_))));
+    }
+
+    #[rstest]
+    #[case("http://127.0.0.1:1?a=b")]
+    #[case("http://alice:secret@127.0.0.1:1")]
+    #[tokio::test]
+    async fn checks_the_address_again_when_it_connects(#[case] saved: &str) {
+        let refused = Connection::open(saved, &["127.0.0.1".into()]).await;
+        assert!(matches!(refused, Err(Error::InvalidAddress)));
     }
 
     #[tokio::test]

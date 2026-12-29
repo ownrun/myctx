@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::client::{Login, MAX_ANSWER_BYTES, Session};
+use crate::client::{Login, MAX_ANSWER_BYTES, MAX_TEXT, Session};
 use crate::error::Error;
 use crate::items::{Keys, RawItem, RawProfile};
 use crate::sign_in::{ApprovedKey, SignIn, run_blocking};
@@ -37,7 +37,8 @@ impl Target {
             Err(Error::Status(400 | 404)) => return Err(Error::ItemGone),
             answer => answer?,
         };
-        if item.id != self.item {
+        // The revision is saved in the `SignIn`, which has room for this much.
+        if item.id != self.item || item.revision_date.len() > MAX_TEXT {
             return Err(Error::UnexpectedAnswer);
         }
         if item.deleted_date.is_some() {
