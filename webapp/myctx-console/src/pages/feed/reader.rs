@@ -2,12 +2,12 @@ use leptos::prelude::*;
 use myctx_console_api::plugins::{EmailImportStatusWire, ItemPreviewView};
 use myctx_types::{MAX_THREAD_IMPORT_MESSAGES, SpaceName};
 
-use super::model::is_email_chain;
 use super::previews::{
     EmailThreadPreviewBody, FeedCustomizeForm, PaperlessPreviewBody, SingleEmailPreviewBody,
 };
 use super::state::FeedState;
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
+use crate::systems::is_email_chain;
 use crate::ui::{DestSplitButton, FlashError, Icon, IconName, IconSize, LoadingBox};
 
 #[component]

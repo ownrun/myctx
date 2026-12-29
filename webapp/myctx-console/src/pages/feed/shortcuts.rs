@@ -4,7 +4,7 @@ use leptos::ev;
 use leptos::prelude::*;
 use myctx_console_api::plugins::EmailImportStatusWire;
 
-use super::model::is_email_chain;
+use super::model::mails;
 use super::state::{FeedState, check_wide_split};
 use crate::app::AppOverlayState;
 use crate::ui::focus_inline_filter_input;
@@ -134,7 +134,7 @@ pub(super) fn install_feed_listeners(state: FeedState) {
                         EmailImportStatusWire::New | EmailImportStatusWire::Dismissed
                     )
                 {
-                    let ready = is_email_chain(&hit)
+                    let ready = mails(&hit).is_some()
                         || !state.preview_loading.get_untracked()
                             && state.preview.get_untracked().is_some();
                     if ready {

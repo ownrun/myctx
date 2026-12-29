@@ -12,14 +12,13 @@ use myctx_types::{ImapFolder, PluginItem, RecordUuid, SpaceName};
 use super::model::{
     CustomImportFields, CustomImportInput, DEFAULT_PREVIEW_BODY_CHARS, FeedToast, apply_statuses,
     apply_thread_import_result, build_custom_import_fields, chain_count,
-    default_attachment_selection, has_new, is_email_chain, items_to_import, items_with_status,
-    left_out_note, mails, merge_plugin_statuses, next_triage_candidate, recompute_thread_aggregate,
-    same_mails,
+    default_attachment_selection, has_new, items_to_import, items_with_status, left_out_note,
+    mails, merge_plugin_statuses, next_triage_candidate, recompute_thread_aggregate, same_mails,
 };
 use super::state::FeedState;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{FeedStatusFilter, FlashMessage, LinkRelationPreset, is_auth_redirect_error};
-use crate::systems::feed_of;
+use crate::systems::{feed_of, is_email_chain};
 
 impl FeedState {
     pub(super) fn mark_mutation_completed(self) {

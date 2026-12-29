@@ -15,6 +15,7 @@ use myctx_types::{
 
 use crate::pages::settings::plugins::parse_csv_list;
 use crate::routes::{FeedStatusFilter, LinkRelationPreset};
+use crate::systems::is_email_chain;
 
 pub const MAX_BATCH_SELECT: usize = 50;
 pub(super) const DEFAULT_PREVIEW_BODY_CHARS: usize = 20_000;
@@ -194,10 +195,6 @@ pub(super) struct FeedToast {
     /// Rows of the list, each with what was hidden there.
     pub(super) undo_items: Vec<(PluginItem, Vec<PluginItem>)>,
     pub(super) open_document_id: Option<RecordUuid>,
-}
-
-pub fn is_email_chain(hit: &EmailFeedHitView) -> bool {
-    hit.thread_count >= 2 || hit.thread_messages.len() >= 2
 }
 
 pub fn chain_count(hit: &EmailFeedHitView) -> usize {

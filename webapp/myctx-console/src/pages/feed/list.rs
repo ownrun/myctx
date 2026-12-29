@@ -4,14 +4,14 @@ use myctx_console_api::plugins::{EmailFeedHitView, EmailImportStatusWire};
 
 use super::model::{
     FeedListEntry, FeedRouteParams, MAX_BATCH_SELECT, build_feed_list_entries_with, chain_count,
-    feed_date_group_label, feed_table_group_label, is_batch_selectable, is_email_chain,
+    feed_date_group_label, feed_table_group_label, is_batch_selectable,
 };
 use super::state::FeedState;
 use super::toolbar::{
     FeedActiveChips, FeedBatchBar, FeedMobileFilterbar, FeedToolbarMenus, FeedWarningsAndError,
 };
 use crate::routes::FeedStatusFilter;
-use crate::systems::{feed_of, imports_by_itself, only_mail, sender_name, system};
+use crate::systems::{feed_of, feed_sender, imports_by_itself, is_email_chain, only_mail, system};
 use crate::ui::{
     Icon, IconName, IconSize, LoadingBox, QuietCheckbox, format_opt_relative_past_ts, format_ts_iso,
 };
@@ -271,7 +271,7 @@ fn FeedTableRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
     let hit_hover_skip = hit.clone();
     let c_count = chain_count(&hit);
     let feed = feed_of(hit.kind);
-    let sender = feed.map_or_else(|| sender_name(&hit.from), |feed| (feed.sender)(&hit));
+    let sender = feed_sender(&hit);
     let subject = if hit.subject.trim().is_empty() {
         "(No subject)".to_string()
     } else {
@@ -286,9 +286,9 @@ fn FeedTableRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
     };
     let time_label = format_opt_relative_past_ts(hit.date, "-");
     let date_title = hit.date.map(format_ts_iso).unwrap_or_default();
-    let hit_kind = hit.kind;
     let file = feed.and_then(|feed| feed.file);
-    let icon = system(hit.kind).icon;
+    let shown = system(hit.kind);
+    let icon = shown.icon;
     let src_name = hit.plugin_name.clone();
     let src_name_col = hit.plugin_name.clone();
     let has_att = hit.has_attachments;
@@ -392,7 +392,7 @@ fn FeedTableRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
                 <span class="feed-cell-attach">
                     {if let Some(file) = file {
                         view! {
-                            <span class="feed-attach-inline" title=format!("{} {file}", system(hit_kind).name)>
+                            <span class="feed-attach-inline" title=format!("{} {file}", shown.name)>
                                 <Icon name=icon size=IconSize::Sm />
                                 <span>{file}</span>
                             </span>
@@ -490,7 +490,7 @@ fn FeedSplitRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
         0
     };
     let feed = feed_of(hit.kind);
-    let sender = feed.map_or_else(|| sender_name(&hit.from), |feed| (feed.sender)(&hit));
+    let sender = feed_sender(&hit);
     let subject = if hit.subject.trim().is_empty() {
         "(No subject)".to_string()
     } else {

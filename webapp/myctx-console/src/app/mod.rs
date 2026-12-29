@@ -22,9 +22,9 @@ use crate::api::ConsoleApi;
 use crate::components::KnownPrefixes;
 use crate::pages::records::trash::TrashDays;
 use crate::routes::{ConsoleRoute, ListFilter, SettingsRoute, SettingsTab};
-use crate::systems::only_mail;
+use crate::systems::feed_icon;
 use crate::ui::{
-    IconName, capture_active_element, has_blocking_dialog, remember_focus, restore_focus_deferred,
+    capture_active_element, has_blocking_dialog, remember_focus, restore_focus_deferred,
 };
 
 #[component]
@@ -214,13 +214,7 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
     let has_plugin_errors =
         Signal::derive(move || state.plugins.get().iter().any(|s| s.last_error.is_some()));
     let is_settings_rail = Memo::new(move |_| state.route.get().is_settings_rail_route());
-    let feed_icon = Signal::derive(move || {
-        if only_mail(&state.feed_plugins()) {
-            IconName::Mail
-        } else {
-            IconName::Layers
-        }
-    });
+    let feed_icon = Signal::derive(move || feed_icon(&state.feed_plugins()));
 
     let is_desktop_rail = Signal::derive(move || !state.is_mobile.get());
     let show_rail_expand =

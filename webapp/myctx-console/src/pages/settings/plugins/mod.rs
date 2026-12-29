@@ -805,7 +805,7 @@ pub fn PluginsSettingsView(
                     match src.settings.clone() {
                         PluginSettings::Paperless(settings) => {
                             let tags_sig = Signal::derive(move || {
-                                discovered.get().get(&edit_id).cloned()
+                                discovered.with(|found| found.get(&edit_id).cloned())
                             });
                             view! {
                                 <PaperlessPluginEditor
@@ -850,7 +850,7 @@ pub fn PluginsSettingsView(
                         }).into_any(),
                         PluginSettings::Imap(settings) => {
                             let folders_sig = Signal::derive(move || {
-                                discovered.get().get(&edit_id).cloned()
+                                discovered.with(|found| found.get(&edit_id).cloned())
                             });
                             view! {
                                 <ImapPluginEditor

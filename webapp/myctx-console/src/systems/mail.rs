@@ -1,10 +1,9 @@
 use std::collections::HashSet;
 
-use myctx_console_api::plugins::{EmailFeedHitView, PluginView, SyncModeWire};
+use myctx_console_api::plugins::{EmailFeedHitView, PluginKindWire, PluginView, SyncModeWire};
 use myctx_types::PluginSettings;
 
 use super::{Feed, System};
-use crate::pages::feed::is_email_chain;
 use crate::ui::{IconName, format_relative_past_ts};
 
 pub(super) const SYSTEM: System = System {
@@ -22,6 +21,11 @@ pub(super) const SYSTEM: System = System {
         can_import_by_itself: true,
     }),
 };
+
+/// Only mails form a conversation.
+pub fn is_email_chain(hit: &EmailFeedHitView) -> bool {
+    hit.kind == PluginKindWire::Imap && (hit.thread_count >= 2 || hit.thread_messages.len() >= 2)
+}
 
 pub fn sender_name(from: &str) -> String {
     let trimmed = from.trim();

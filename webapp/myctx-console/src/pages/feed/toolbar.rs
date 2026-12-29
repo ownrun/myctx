@@ -1,9 +1,7 @@
 use std::collections::HashSet;
 
 use leptos::prelude::*;
-use myctx_console_api::plugins::{
-    EmailFeedPluginStatusView, PluginKindWire, PluginView, SyncModeWire,
-};
+use myctx_console_api::plugins::{EmailFeedPluginStatusView, PluginKindWire, PluginView};
 use myctx_types::{PluginUuid, SpaceName};
 use strum::VariantArray;
 
@@ -11,7 +9,7 @@ use super::model::{FeedRouteParams, MAX_BATCH_SELECT, has_new, is_batch_selectab
 use super::state::FeedState;
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
 use crate::routes::FeedStatusFilter;
-use crate::systems::{only_mail, system};
+use crate::systems::{feed_icon, imports_by_itself, only_mail, system};
 use crate::ui::focus_inline_filter_input;
 use crate::ui::{
     ActiveFilterChip, DestSplitButton, DropdownAlign, DropdownMenu, DropdownOption,
@@ -58,11 +56,7 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
         let cur = state.selected_plugin_id.get();
         let cur_kind = state.selected_kind.get();
         let srcs = state.plugins.get();
-        let icon = if only_mail(&srcs) {
-            IconName::Mail
-        } else {
-            IconName::Layers
-        };
+        let icon = feed_icon(&srcs);
         let mut opts = vec![
             DropdownOption::new("", all_label(&srcs))
                 .icon(icon)
@@ -88,7 +82,7 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
                 .checked(cur == Some(s.id));
             if !s.enabled {
                 opt = opt.detail("Paused");
-            } else if s.sync_mode() == SyncModeWire::Auto {
+            } else if imports_by_itself(&s) == Some(true) {
                 opt = opt.detail("Auto-import");
             }
             opts.push(opt);
