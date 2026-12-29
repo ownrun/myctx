@@ -13,19 +13,16 @@ use crate::imports::{lease, mail, mails, old_mail};
 fn manual_imap_payload(name: &str, default_tags: &[&str]) -> Value {
     json!({
         "name": name,
-        "host": "imap.gmail.com",
-        "port": 993,
-        "tls_mode": "implicit",
-        "username": "alice@gmail.com",
-        "password": "super-secret-app-pw",
-        "folders": ["INBOX"],
-        "default_tags": default_tags,
-        "sender_rules_text": "",
-        "only_matching_rules": false,
-        "save_attachments": true,
-        "max_initial_messages": 25,
-        "poll_interval_secs": 300,
-        "enabled": true
+        "enabled": true,
+        "system": { "imap": {
+            "settings": {
+                "host": "imap.gmail.com",
+                "default_tags": default_tags,
+                "max_initial_messages": 25,
+                "sync_mode": "manual"
+            },
+            "login": { "username": "alice@gmail.com", "password": "super-secret-app-pw" }
+        } }
     })
 }
 
@@ -39,7 +36,6 @@ pub async fn on_demand_email(
 ) -> Result<()> {
     let alice_web = env.alice_web().await?;
 
-    // Create plugin omitting `sync_mode` -> defaults to `"manual"`
     let manual_created = alice_web
         .post_json(
             "/api/plugins",
@@ -47,7 +43,10 @@ pub async fn on_demand_email(
             StatusCode::CREATED,
         )
         .await?;
-    assert_eq!(manual_created["plugin"]["sync_mode"], "manual");
+    assert_eq!(
+        manual_created["plugin"]["settings"]["imap"]["sync_mode"],
+        "manual"
+    );
     let manual_plugin_id = json_str(&manual_created["plugin"], "id")?.to_string();
 
     // Confirm background scheduler skips `manual` plugins completely
@@ -441,14 +440,12 @@ pub async fn on_demand_email(
         .post_json(
             "/api/plugins",
             json!({
-                "kind": "paperless",
                 "name": "Home Paperless",
-                "base_url": "https://paperless.example.com",
-                "api_token": "pl-test-token-secret",
-                "default_tags": ["paperless"],
-                "save_pdf": false,
-                "sync_mode": "manual",
-                "enabled": true
+                "enabled": true,
+                "system": { "paperless": {
+                    "settings": { "base_url": "https://paperless.example.com", "save_pdf": false },
+                    "login": { "api_token": "pl-test-token-secret" }
+                } }
             }),
             StatusCode::CREATED,
         )
@@ -540,14 +537,12 @@ pub async fn on_demand_email(
         .post_json(
             "/api/plugins",
             json!({
-                "kind": "paperless",
                 "name": "Paperless links",
-                "base_url": "https://paperless.example.com",
-                "api_token": "pl-test-token-secret",
-                "default_tags": ["paperless"],
-                "save_pdf": false,
-                "sync_mode": "manual",
-                "enabled": true
+                "enabled": true,
+                "system": { "paperless": {
+                    "settings": { "base_url": "https://paperless.example.com", "save_pdf": false },
+                    "login": { "api_token": "pl-test-token-secret" }
+                } }
             }),
             StatusCode::CREATED,
         )

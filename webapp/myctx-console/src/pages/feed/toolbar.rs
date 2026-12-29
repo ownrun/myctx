@@ -90,7 +90,7 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
         }
         srcs.into_iter().for_each(|s| {
             let is_pl = s.is_paperless();
-            let mut opt = DropdownOption::new(s.id.to_string(), s.name)
+            let mut opt = DropdownOption::new(s.id.to_string(), s.name.clone())
                 .group("Plugins")
                 .icon(if is_pl {
                     IconName::FileText
@@ -100,7 +100,7 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
                 .checked(cur == Some(s.id));
             if !s.enabled {
                 opt = opt.detail("Paused");
-            } else if s.sync_mode == SyncModeWire::Auto {
+            } else if s.sync_mode() == SyncModeWire::Auto {
                 opt = opt.detail("Auto-import");
             }
             opts.push(opt);
@@ -116,8 +116,13 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
             .plugins
             .get()
             .into_iter()
-            .find(|s| s.id == cur_id && !s.is_paperless())
-            .map(|s| s.folders)
+            .find(|s| s.id == cur_id)
+            .map(|s| {
+                s.folders()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default()
     });
     let show_folder_options = Signal::derive(move || selected_plugin_folders.get().len() > 1);

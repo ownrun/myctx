@@ -1,12 +1,15 @@
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
+use std::time::Duration;
 
 use myctx_console_api::plugins::{
-    ImapTlsModeWire, PluginDraftView, PluginKindWire, PluginPayload, PluginView, SyncModeWire,
+    ImapTlsModeWire, PluginDraftView, PluginForm, PluginKindWire, PluginPayload, PluginView,
+    SyncModeWire,
 };
 use myctx_types::{
-    ImapFolder, ImapFolderError, PluginName, PluginNameError, PluginUuid, Tag, TagError,
+    ImapFolder, ImapFolderError, MailLogin, MailSettings, PaperlessLogin, PaperlessSettings,
+    PluginName, PluginNameError, PluginSettings, PluginUuid, SenderRule, Tag, TagError,
 };
 use strum::VariantArray;
 use url::Url;
@@ -15,60 +18,58 @@ use crate::routes::PluginRouteTarget;
 use crate::ui::format_relative_past_ts;
 
 pub(super) fn format_plugin_subtitle(src: &PluginView) -> String {
-    if src.is_paperless() {
-        let raw_base = src.base_url.as_deref().unwrap_or("").trim();
-        let host = if raw_base.is_empty() {
-            "Paperless-ngx".to_string()
-        } else if let Ok(parsed) = Url::parse(raw_base)
-            && let Some(h) = parsed.host_str()
-        {
-            match parsed.port() {
-                Some(p) => format!("{h}:{p}"),
-                None => h.to_string(),
-            }
-        } else {
-            raw_base.to_string()
-        };
-        if !src.enabled {
-            return format!("{host} \u{00B7} Paused");
+    match &src.settings {
+        PluginSettings::Imap(mail) => mail_subtitle(src, mail),
+        PluginSettings::Paperless(server) => paperless_subtitle(src, server),
+        PluginSettings::Bitwarden(_) => {
+            let paused = if src.enabled { "" } else { " \u{00B7} Paused" };
+            format!("{}{paused}", src.username)
         }
-        if let Some(ts) = src.last_sync_at {
-            return format!("{host} \u{00B7} Synced {}", format_relative_past_ts(ts));
+    }
+}
+
+fn paperless_subtitle(src: &PluginView, server: &PaperlessSettings) -> String {
+    let raw_base = server.base_url.trim();
+    let host = if raw_base.is_empty() {
+        "Paperless-ngx".to_string()
+    } else if let Ok(parsed) = Url::parse(raw_base)
+        && let Some(h) = parsed.host_str()
+    {
+        match parsed.port() {
+            Some(p) => format!("{h}:{p}"),
+            None => h.to_string(),
         }
-        let mode = if src.save_pdf == Some(true) {
-            "PDF copy"
-        } else {
-            "Reference only"
-        };
-        return format!("{host} \u{00B7} {mode}");
-    }
-    let user = src.username.as_str();
-    if !src.has_items() {
-        let paused = if src.enabled { "" } else { " \u{00B7} Paused" };
-        return format!("{user}{paused}");
-    }
-    let folder_part = if src.folders.is_empty() {
-        None
-    } else if src.folders.len() <= 2 {
-        Some(src.folders.join(", "))
     } else {
-        Some(format!(
-            "{}, {} +{}",
-            src.folders[0],
-            src.folders[1],
-            src.folders.len() - 2
-        ))
+        raw_base.to_string()
     };
-    let mut parts: Vec<String> = Vec::new();
-    if !user.is_empty() {
-        parts.push(user.to_string());
+    if !src.enabled {
+        return format!("{host} \u{00B7} Paused");
     }
-    if let Some(fp) = folder_part {
-        parts.push(fp);
+    if let Some(ts) = src.last_sync_at {
+        return format!("{host} \u{00B7} Synced {}", format_relative_past_ts(ts));
+    }
+    let mode = if server.save_pdf {
+        "PDF copy"
+    } else {
+        "Reference only"
+    };
+    format!("{host} \u{00B7} {mode}")
+}
+
+fn mail_subtitle(src: &PluginView, mail: &MailSettings) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !src.username.is_empty() {
+        parts.push(src.username.clone());
+    }
+    match mail.folders.as_slice() {
+        [] => {}
+        [one] => parts.push(one.to_string()),
+        [one, two] => parts.push(format!("{one}, {two}")),
+        [one, two, more @ ..] => parts.push(format!("{one}, {two} +{}", more.len())),
     }
     if !src.enabled {
         parts.push("Paused".to_string());
-    } else if src.sync_mode == SyncModeWire::Auto {
+    } else if mail.sync_mode == SyncModeWire::Auto {
         let sync = src
             .last_sync_at
             .map(|ts| format!("Synced {}", format_relative_past_ts(ts)))
@@ -189,7 +190,7 @@ pub fn bind_plugin_draft(
         let Some(existing) = plugins.iter().find(|s| s.id == plugin_id) else {
             return Err(PluginFormError::DraftPluginNotFound(plugin_id));
         };
-        let actual_kind = existing.plugin_kind();
+        let actual_kind = existing.kind();
         if let Some(requested_kind) = draft.kind
             && requested_kind != actual_kind
         {
@@ -343,63 +344,40 @@ pub fn suggest_name_from_email(email: &str, preset: ImapPreset) -> String {
     preset.suggested_name().to_string()
 }
 
-/// Parse multi-line sender rules matching server `parse_sender_rules_lines`:
-/// supports `from=tag1,tag2`, `from|subject=tag1`, `|subject=tag1`, and matcher-only lines
-/// without `=` (e.g. `from`, `from|subject`, `|subject`).
-pub fn parse_rules_text_to_rows(text: &str) -> Vec<RuleRow> {
-    let mut rows = Vec::new();
-    let mut next_id = 1u32;
-    text.lines().for_each(|raw| {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            return;
-        }
-        let (matcher, tags) = match line.split_once('=') {
-            Some((m, t)) => (m.trim(), t.trim()),
-            None => (line, ""),
-        };
-        let (from, subject) = match matcher.split_once('|') {
-            Some((f, s)) => (f.trim().to_string(), s.trim().to_string()),
-            None => (matcher.trim().to_string(), String::new()),
-        };
-        if from.is_empty() && subject.is_empty() && tags.is_empty() {
-            return;
-        }
-        rows.push(RuleRow {
-            id: next_id,
-            from,
-            subject,
-            tags: tags.to_string(),
-        });
-        next_id = next_id.saturating_add(1);
-    });
-    rows
+/// The rules of a mailbox as the rows of the form.
+pub fn rows_of(rules: &[SenderRule]) -> Vec<RuleRow> {
+    (1..)
+        .zip(rules)
+        .map(|(id, rule)| RuleRow {
+            id,
+            from: rule.from_contains.clone(),
+            subject: rule.subject_contains.clone().unwrap_or_default(),
+            tags: rule.tags.join(", "),
+        })
+        .collect()
 }
 
-/// Serialize rule rows matching server `ImapPluginConfig::format_rules_lines` verbatim:
-/// matcher-only rules emit without `=`, subject-only rules emit `|subject`.
-pub fn serialize_rule_rows(rows: &[RuleRow]) -> String {
-    let mut lines = Vec::new();
-    rows.iter().for_each(|row| {
-        let from = row.from.trim();
-        let subject = row.subject.trim();
-        let tags = parse_csv_list(&row.tags, true).join(",");
-        if from.is_empty() && subject.is_empty() && tags.is_empty() {
-            return;
-        }
-        let matcher = match (from.is_empty(), subject.is_empty()) {
-            (false, false) => format!("{from}|{subject}"),
-            (true, false) => format!("|{subject}"),
-            (false, true) => from.to_string(),
-            (true, true) => String::new(),
-        };
-        if tags.is_empty() {
-            lines.push(matcher);
-        } else {
-            lines.push(format!("{matcher}={tags}"));
-        }
-    });
-    lines.join("\n")
+/// The rows that a person filled in. A row without a sender and a subject is left out.
+pub fn rules_of(rows: &[RuleRow]) -> Vec<SenderRule> {
+    rows.iter()
+        .map(|row| SenderRule {
+            from_contains: row.from.trim().to_owned(),
+            subject_contains: Some(row.subject.trim())
+                .filter(|subject| !subject.is_empty())
+                .map(str::to_owned),
+            tags: parse_csv_list(&row.tags, true),
+        })
+        .filter(|rule| !rule.from_contains.is_empty() || rule.subject_contains.is_some())
+        .collect()
+}
+
+/// The tags of a field, checked before they are sent.
+fn tags_of(csv: &str) -> Result<Vec<String>, PluginFormError> {
+    parse_csv_list(csv, true)
+        .into_iter()
+        .map(|tag| Tag::try_new(tag).map(Tag::into_inner))
+        .collect::<Result<_, _>>()
+        .map_err(PluginFormError::InvalidTag)
 }
 
 pub fn validate_paperless_url(raw: &str) -> Result<String, PluginFormError> {
@@ -548,30 +526,29 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<PluginPayload, Plugin
     if folders.is_empty() {
         folders.push(ImapFolder::try_new("INBOX").map_err(PluginFormError::InvalidFolder)?);
     }
-    let default_tags: Vec<Tag> = parse_csv_list(&input.default_tags_csv, true)
-        .into_iter()
-        .map(Tag::try_new)
-        .collect::<Result<_, _>>()
-        .map_err(PluginFormError::InvalidTag)?;
-    let sender_rules_text = serialize_rule_rows(&input.rules);
-
-    let mut payload = PluginPayload::new(name);
-    payload.kind = Some(PluginKindWire::Imap);
-    payload.host = host.to_string();
-    payload.port = port;
-    payload.tls_mode = input.tls_mode;
-    payload.username = username.to_string();
-    payload.password = input.password.clone();
-    payload.folders = folders;
-    payload.default_tags = default_tags;
-    payload.sender_rules_text = sender_rules_text;
-    payload.only_matching_rules = input.only_matching_rules;
-    payload.save_attachments = input.save_attachments;
-    payload.max_initial_messages = Some(max_initial);
-    payload.poll_interval = Some(std::time::Duration::from_secs(poll_interval));
-    payload.sync_mode = Some(input.sync_mode);
-    payload.enabled = input.enabled;
-    Ok(payload)
+    Ok(PluginPayload {
+        name,
+        enabled: input.enabled,
+        system: PluginForm::Imap {
+            settings: MailSettings {
+                host: host.to_string(),
+                port,
+                tls_mode: input.tls_mode,
+                folders,
+                default_tags: tags_of(&input.default_tags_csv)?,
+                sender_rules: rules_of(&input.rules),
+                only_matching_rules: input.only_matching_rules,
+                save_attachments: input.save_attachments,
+                max_initial_messages: max_initial,
+                poll_interval: Duration::from_secs(poll_interval),
+                sync_mode: input.sync_mode,
+            },
+            login: MailLogin {
+                username: username.to_string(),
+                password: input.password.clone(),
+            },
+        },
+    })
 }
 
 #[derive(Clone)]
@@ -627,27 +604,22 @@ pub fn build_paperless_payload(
         });
     }
 
-    let default_tags: Vec<Tag> = parse_csv_list(&input.default_tags_csv, true)
-        .into_iter()
-        .map(Tag::try_new)
-        .collect::<Result<_, _>>()
-        .map_err(PluginFormError::InvalidTag)?;
-    let include_tags: Vec<Tag> = parse_csv_list(&input.include_tags_csv, true)
-        .into_iter()
-        .map(Tag::try_new)
-        .collect::<Result<_, _>>()
-        .map_err(PluginFormError::InvalidTag)?;
-
-    let mut payload = PluginPayload::new(name);
-    payload.kind = Some(PluginKindWire::Paperless);
-    payload.base_url = base_url;
-    payload.api_token = api_token.to_string();
-    payload.default_tags = default_tags;
-    payload.include_tags = include_tags;
-    payload.save_pdf = input.save_pdf;
-    payload.sync_mode = Some(SyncModeWire::Manual);
-    payload.enabled = input.enabled;
-    Ok(payload)
+    Ok(PluginPayload {
+        name,
+        enabled: input.enabled,
+        system: PluginForm::Paperless {
+            settings: PaperlessSettings {
+                base_url,
+                default_tags: tags_of(&input.default_tags_csv)?,
+                include_tags: tags_of(&input.include_tags_csv)?,
+                save_pdf: input.save_pdf,
+                sync_mode: SyncModeWire::Manual,
+            },
+            login: PaperlessLogin {
+                api_token: api_token.to_string(),
+            },
+        },
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

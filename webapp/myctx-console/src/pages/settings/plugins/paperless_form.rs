@@ -1,7 +1,7 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_console_api::plugins::{PluginDraftView, PluginPayload, PluginView};
-use myctx_types::PluginUuid;
+use myctx_console_api::plugins::{PluginDraftView, PluginPayload, PluginView, SyncModeWire};
+use myctx_types::{PaperlessSettings, PluginUuid};
 
 use super::actions::PluginActions;
 use super::model::*;
@@ -10,7 +10,7 @@ use crate::ui::{FlashError, FlushRadioRow, Icon, IconName, IconSize, SectionHead
 
 #[component]
 pub(super) fn PaperlessPluginEditor(
-    initial_plugin: Option<PluginView>,
+    initial: Option<(PluginView, PaperlessSettings)>,
     live_plugin: Signal<Option<PluginView>>,
     draft: Option<PluginDraftView>,
     show_draft_banner: Signal<bool>,
@@ -28,51 +28,33 @@ pub(super) fn PaperlessPluginEditor(
     on_dismiss_draft: Callback<()>,
     on_unsaved: Callback<bool>,
 ) -> impl IntoView {
-    let is_edit = initial_plugin.is_some();
-    let edit_id = initial_plugin.as_ref().map(|s| s.id);
-    let existing_base_url = initial_plugin.as_ref().and_then(|s| s.base_url.clone());
-
-    let mut init_name = initial_plugin
-        .as_ref()
-        .map(|s| s.name.clone())
-        .unwrap_or_else(|| "Home Paperless".to_string());
-    let mut init_base_url = existing_base_url.clone().unwrap_or_default();
-    let mut init_default_tags = initial_plugin
-        .as_ref()
-        .map(|s| s.default_tags.join(", "))
-        .unwrap_or_else(|| "paperless".to_string());
-    let mut init_include_tags = initial_plugin
-        .as_ref()
-        .and_then(|s| s.include_tags.as_ref())
-        .map(|v| v.join(", "))
-        .unwrap_or_default();
-    let mut init_save_pdf = initial_plugin
-        .as_ref()
-        .and_then(|s| s.save_pdf)
-        .unwrap_or(false);
-    let mut init_enabled = initial_plugin.as_ref().map(|s| s.enabled).unwrap_or(true);
-
-    if let Some(d) = &draft {
-        if let Some(n) = d.name.as_ref().filter(|n| !n.trim().is_empty()) {
-            init_name = n.clone();
+    let is_edit = initial.is_some();
+    let edit_id = initial.as_ref().map(|(src, _)| src.id);
+    let (init_name, init_enabled, server) = match initial {
+        Some((src, server)) => (src.name, src.enabled, server),
+        // Only a new connection takes what an assistant filled in.
+        None => {
+            let draft = draft.unwrap_or_default();
+            let name = draft.name.filter(|name| !name.trim().is_empty());
+            let server = PaperlessSettings {
+                base_url: draft.base_url.unwrap_or_default(),
+                default_tags: vec!["paperless".to_string()],
+                include_tags: Vec::new(),
+                save_pdf: false,
+                sync_mode: SyncModeWire::Manual,
+            };
+            (
+                name.unwrap_or_else(|| "Home Paperless".to_string()),
+                draft.enabled.unwrap_or(true),
+                server,
+            )
         }
-        // Only apply endpoint URL from creation drafts (edit setup links cannot change endpoints).
-        if !is_edit && let Some(u) = &d.base_url {
-            init_base_url = u.clone();
-        }
-        if let Some(t) = &d.default_tags {
-            init_default_tags = t.join(", ");
-        }
-        if let Some(inc) = &d.include_tags {
-            init_include_tags = inc.join(", ");
-        }
-        if let Some(sp) = d.save_pdf {
-            init_save_pdf = sp;
-        }
-        if let Some(en) = d.enabled {
-            init_enabled = en;
-        }
-    }
+    };
+    let existing_base_url = is_edit.then(|| server.base_url.clone());
+    let init_base_url = server.base_url;
+    let init_default_tags = server.default_tags.join(", ");
+    let init_include_tags = server.include_tags.join(", ");
+    let init_save_pdf = server.save_pdf;
 
     let base_name = init_name.clone();
     let base_url_init = init_base_url.clone();

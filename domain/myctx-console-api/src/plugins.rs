@@ -4,8 +4,10 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_types::{
-    AuditReason, DocumentTitle, ExternalKey, ImapFolder, LinkRelation, PluginItem, PluginName,
-    PluginUuid, RecordPrefix, RecordUuid, ShortDescription, SpaceName, Tag, Username,
+    AuditReason, BitwardenLogin, BitwardenSettings, DocumentTitle, ExternalKey, ImapFolder,
+    LinkRelation, MailLogin, MailSettings, PaperlessLogin, PaperlessSettings, PluginItem,
+    PluginName, PluginSettings, PluginUuid, RecordPrefix, RecordUuid, ShortDescription, SpaceName,
+    Username,
 };
 pub use myctx_types::{
     EmailImportStatus as EmailImportStatusWire, ImapTlsMode as ImapTlsModeWire,
@@ -13,9 +15,8 @@ pub use myctx_types::{
     SyncMode as SyncModeWire,
 };
 use serde::{Deserialize, Deserializer, Serialize};
-use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::{deserialize_opt_blank_as_none, deserialize_vec_skip_blank};
+use crate::deserialize_opt_blank_as_none;
 
 mod serde_duration_secs {
     use std::time::Duration;
@@ -37,35 +38,6 @@ mod serde_duration_secs {
     }
 }
 
-mod serde_opt_duration_secs {
-    use std::time::Duration;
-
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    pub fn serialize<S, T>(value: &T, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-        T: Copy + Into<Option<Duration>>,
-    {
-        (*value).into().map(|d| d.as_secs()).serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Duration>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Option::<u64>::deserialize(deserializer).map(|opt| opt.map(Duration::from_secs))
-    }
-}
-
-pub fn default_imap_port() -> u16 {
-    993
-}
-
-pub fn default_true() -> bool {
-    true
-}
-
 pub fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     T: Default + Deserialize<'de>,
@@ -75,122 +47,31 @@ where
     Ok(opt.unwrap_or_default())
 }
 
-#[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+/// What a person entered to connect a system, or to change a connection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PluginPayload {
-    #[serde(default)]
-    #[zeroize(skip)]
-    pub kind: Option<PluginKindWire>,
-    #[zeroize(skip)]
     pub name: PluginName,
-    #[serde(default)]
-    pub host: String,
-    #[serde(default = "default_imap_port")]
-    pub port: u16,
-    #[serde(default)]
-    #[zeroize(skip)]
-    pub tls_mode: ImapTlsModeWire,
-    #[serde(default)]
-    pub username: String,
-    #[serde(default)]
-    pub password: String,
-    #[serde(default, deserialize_with = "deserialize_vec_skip_blank")]
-    #[zeroize(skip)]
-    pub folders: Vec<ImapFolder>,
-    #[serde(default, deserialize_with = "deserialize_vec_skip_blank")]
-    #[zeroize(skip)]
-    pub default_tags: Vec<Tag>,
-    #[serde(default)]
-    pub sender_rules_text: String,
-    #[serde(default)]
-    pub only_matching_rules: bool,
-    #[serde(default = "default_true")]
-    pub save_attachments: bool,
-    #[serde(default)]
-    pub max_initial_messages: Option<u32>,
-    #[serde(
-        rename = "poll_interval_secs",
-        default,
-        with = "serde_opt_duration_secs"
-    )]
-    #[zeroize(skip)]
-    pub poll_interval: Option<Duration>,
-    #[serde(default)]
-    #[zeroize(skip)]
-    pub sync_mode: Option<SyncModeWire>,
-    #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default)]
-    pub base_url: String,
-    #[serde(default)]
-    pub api_token: String,
-    #[serde(default, deserialize_with = "deserialize_vec_skip_blank")]
-    #[zeroize(skip)]
-    pub include_tags: Vec<Tag>,
-    #[serde(default)]
-    pub save_pdf: bool,
-    /// The personal API key of Bitwarden. Its email address is the `username`.
-    #[serde(default)]
-    pub client_id: String,
-    #[serde(default)]
-    pub client_secret: String,
+    pub system: PluginForm,
 }
 
-impl PluginPayload {
-    pub fn new(name: PluginName) -> Self {
-        Self {
-            kind: None,
-            name,
-            host: String::new(),
-            port: default_imap_port(),
-            tls_mode: ImapTlsModeWire::Implicit,
-            username: String::new(),
-            password: String::new(),
-            folders: Vec::new(),
-            default_tags: Vec::new(),
-            sender_rules_text: String::new(),
-            only_matching_rules: false,
-            save_attachments: true,
-            max_initial_messages: None,
-            poll_interval: None,
-            sync_mode: None,
-            enabled: true,
-            base_url: String::new(),
-            api_token: String::new(),
-            include_tags: Vec::new(),
-            save_pdf: false,
-            client_id: String::new(),
-            client_secret: String::new(),
-        }
-    }
-}
-
-impl fmt::Debug for PluginPayload {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PluginPayload")
-            .field("kind", &self.kind)
-            .field("name", &self.name)
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .field("tls_mode", &self.tls_mode)
-            .field("username", &self.username)
-            .field("password", &"[REDACTED]")
-            .field("base_url", &self.base_url)
-            .field("api_token", &"[REDACTED]")
-            .field("client_id", &"[REDACTED]")
-            .field("client_secret", &"[REDACTED]")
-            .field("include_tags", &self.include_tags)
-            .field("save_pdf", &self.save_pdf)
-            .field("folders", &self.folders)
-            .field("default_tags", &self.default_tags)
-            .field("sender_rules_text", &self.sender_rules_text)
-            .field("only_matching_rules", &self.only_matching_rules)
-            .field("save_attachments", &self.save_attachments)
-            .field("max_initial_messages", &self.max_initial_messages)
-            .field("poll_interval", &self.poll_interval)
-            .field("sync_mode", &self.sync_mode)
-            .field("enabled", &self.enabled)
-            .finish()
-    }
+/// The settings and the login of one system. When a connection changes, a login without its secret keeps the saved one.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginForm {
+    Imap {
+        settings: MailSettings,
+        login: MailLogin,
+    },
+    Paperless {
+        settings: PaperlessSettings,
+        login: PaperlessLogin,
+    },
+    Bitwarden {
+        settings: BitwardenSettings,
+        login: BitwardenLogin,
+    },
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,27 +180,10 @@ pub struct PluginDefaultsView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginView {
     pub id: PluginUuid,
-    pub kind: PluginKindWire,
     pub name: String,
-    pub host: String,
-    pub port: u16,
-    pub tls_mode: ImapTlsModeWire,
+    /// The account at the other system. Empty if its login has none.
     pub username: String,
-    pub folders: Vec<String>,
-    pub default_tags: Vec<String>,
-    pub sender_rules_text: String,
-    pub only_matching_rules: bool,
-    pub save_attachments: bool,
-    pub max_initial_messages: u32,
-    #[serde(rename = "poll_interval_secs", with = "serde_duration_secs")]
-    pub poll_interval: Duration,
-    pub sync_mode: SyncModeWire,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub include_tags: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub save_pdf: Option<bool>,
+    pub settings: PluginSettings,
     pub enabled: bool,
     pub last_sync_at: Option<Timestamp>,
     pub last_success_at: Option<Timestamp>,
@@ -330,23 +194,40 @@ pub struct PluginView {
 }
 
 impl PluginView {
-    pub const fn plugin_kind(&self) -> PluginKindWire {
-        self.kind
+    pub fn kind(&self) -> PluginKindWire {
+        self.settings.kind()
     }
 
     pub fn is_paperless(&self) -> bool {
-        self.kind == PluginKindWire::Paperless
+        self.kind() == PluginKindWire::Paperless
     }
 
     /// Whether it has mails or documents for the feed. A password manager has none.
     pub fn has_items(&self) -> bool {
-        match self.kind {
+        match self.kind() {
             PluginKindWire::Imap | PluginKindWire::Paperless => true,
             PluginKindWire::Bitwarden => false,
         }
     }
+
+    pub fn sync_mode(&self) -> SyncModeWire {
+        match &self.settings {
+            PluginSettings::Imap(mail) => mail.sync_mode,
+            PluginSettings::Paperless(server) => server.sync_mode,
+            PluginSettings::Bitwarden(_) => SyncModeWire::Manual,
+        }
+    }
+
+    /// The folders that a mailbox shows.
+    pub fn folders(&self) -> &[ImapFolder] {
+        match &self.settings {
+            PluginSettings::Imap(mail) => &mail.folders,
+            PluginSettings::Paperless(_) | PluginSettings::Bitwarden(_) => &[],
+        }
+    }
 }
 
+/// What an assistant filled in for the person, who finishes it. It never has a secret.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginDraftView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -358,36 +239,9 @@ pub struct PluginDraftView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub include_tags: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub save_pdf: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub port: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tls_mode: Option<ImapTlsModeWire>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub folders: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_tags: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sender_rules_text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub only_matching_rules: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub save_attachments: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_initial_messages: Option<u32>,
-    #[serde(
-        rename = "poll_interval_secs",
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "serde_opt_duration_secs"
-    )]
-    pub poll_interval: Option<Duration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_mode: Option<SyncModeWire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

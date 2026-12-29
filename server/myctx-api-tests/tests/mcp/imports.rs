@@ -12,11 +12,25 @@ use myctx_types::{ApprovalTime, PluginUuid, SealedValue};
 use reqwest::Method;
 use serde_json::{Value, json};
 
+/// What the console sends to connect a mailbox.
+pub fn mail_payload(name: &str, password: &str, sync_mode: &str) -> Value {
+    json!({ "name": name, "enabled": true, "system": { "imap": {
+        "settings": { "host": "imap.gmail.com", "folders": ["INBOX"], "sync_mode": sync_mode },
+        "login": { "username": "alice@gmail.com", "password": password }
+    } } })
+}
+
+/// What the console sends to connect Paperless.
+pub fn paperless_payload(name: &str) -> Value {
+    json!({ "name": name, "enabled": true, "system": { "paperless": {
+        "settings": { "base_url": "https://paperless.example.com", "save_pdf": true },
+        "login": { "api_token": "pl-test-token-secret" }
+    } } })
+}
+
 async fn mail_plugin(web: &WebClient<'_>, sync_mode: &str) -> Result<String> {
-    let plugin = json!({
-        "name": format!("Mail {sync_mode}"), "host": "imap.gmail.com", "username": "alice@gmail.com",
-        "password": "super-secret-app-pw", "folders": ["INBOX"], "sync_mode": sync_mode
-    });
+    let name = format!("Mail {sync_mode}");
+    let plugin = mail_payload(&name, "super-secret-app-pw", sync_mode);
     let created = web
         .post_json("/api/plugins", plugin, StatusCode::CREATED)
         .await?;
@@ -26,15 +40,21 @@ async fn mail_plugin(web: &WebClient<'_>, sync_mode: &str) -> Result<String> {
 /// Turn on automatic sync, as the person does in the console.
 pub async fn sync_by_itself(web: &WebClient<'_>, plugin: &str) -> Result<()> {
     let plugins = web.get_json("/api/plugins").await?;
-    let mut settings = json_arr(&plugins, "plugins")?
+    let known = json_arr(&plugins, "plugins")?
         .iter()
         .find(|known| known["id"] == plugin)
-        .context("plugin")?
-        .clone();
+        .context("plugin")?;
+    let mut settings = known["settings"]["imap"].clone();
     settings["sync_mode"] = json!("auto");
+    // Without a password, the saved one stays.
+    let changed = json!({
+        "name": known["name"], "enabled": known["enabled"], "system": { "imap": {
+            "settings": settings, "login": { "username": known["username"], "password": "" }
+        } }
+    });
     let path = format!("/api/plugins/{plugin}");
-    let saved = web.put_json(&path, settings, StatusCode::OK).await?;
-    assert_eq!(saved["plugin"]["sync_mode"], "auto");
+    let saved = web.put_json(&path, changed, StatusCode::OK).await?;
+    assert_eq!(saved["plugin"]["settings"]["imap"], settings);
     Ok(())
 }
 
@@ -469,10 +489,7 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     env.use_plugins(&[&jwt]).await?;
     let mailbox = mail_plugin(&alice, "manual").await?;
-    let paperless = json!({
-        "kind": "paperless", "name": "Scans", "base_url": "https://paperless.example.com",
-        "api_token": "pl-test-token-secret", "save_pdf": true, "sync_mode": "manual"
-    });
+    let paperless = paperless_payload("Scans");
     let paperless = alice
         .post_json("/api/plugins", paperless, StatusCode::CREATED)
         .await?;
@@ -820,10 +837,7 @@ pub async fn assistants_look_into_plugins(env: &TestServer) -> Result<()> {
         .await?;
     env.tool_err(&env.bob_jwt()?, "manage_plugin", test, "NOT_FOUND")
         .await?;
-    let wrong = json!({
-        "name": "Old password", "host": "imap.gmail.com", "username": "alice@gmail.com",
-        "password": "horse-battery", "folders": ["INBOX"], "sync_mode": "manual"
-    });
+    let wrong = mail_payload("Old password", "horse-battery", "manual");
     let wrong = alice
         .post_json("/api/plugins", wrong, StatusCode::CREATED)
         .await?;
@@ -845,10 +859,7 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     env.use_plugins(&[&jwt]).await?;
     let mailbox = mail_plugin(&alice, "manual").await?;
-    let paperless = json!({
-        "kind": "paperless", "name": "Scans", "base_url": "https://paperless.example.com",
-        "api_token": "pl-test-token-secret", "save_pdf": true, "sync_mode": "manual"
-    });
+    let paperless = paperless_payload("Scans");
     let paperless = alice
         .post_json("/api/plugins", paperless, StatusCode::CREATED)
         .await?;
@@ -1113,10 +1124,7 @@ pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     env.use_plugins(&[&jwt]).await?;
     let mailbox = mail_plugin(&alice, "manual").await?;
-    let paperless = json!({
-        "kind": "paperless", "name": "Scans", "base_url": "https://paperless.example.com",
-        "api_token": "pl-test-token-secret", "save_pdf": true, "sync_mode": "manual"
-    });
+    let paperless = paperless_payload("Scans");
     let paperless = alice
         .post_json("/api/plugins", paperless, StatusCode::CREATED)
         .await?;

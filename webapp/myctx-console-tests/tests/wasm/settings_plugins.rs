@@ -8,14 +8,14 @@ use myctx_console_api::DeletedResponse;
 use myctx_console_api::plugins::{
     DraftEnvelope, PaperlessTestResponse, PasswordAnswerView, PasswordListResponse,
     PasswordListView, PasswordRequestView, PluginDefaultsView, PluginDraftView, PluginEnvelope,
-    PluginKindWire, PluginPayload, PluginToggleResponse, PluginView, SyncModeWire,
+    PluginForm, PluginKindWire, PluginPayload, PluginToggleResponse, PluginView, SyncModeWire,
 };
 use myctx_console_tests::fixtures::{
-    api_error, bitwarden_plugin_view, empty_overview, imap_plugin_view, paperless_plugin_view,
+    api_error, bitwarden_plugin_view, empty_overview, mail_plugin_view, paperless_plugin_view,
     signed_in_me_builder, space_summary,
 };
 use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_types::PluginUuid;
+use myctx_types::{PluginSettings, PluginUuid};
 use serde_json::json;
 use tokio::sync::{Mutex, Notify, watch};
 use url::Url;
@@ -81,8 +81,6 @@ async fn plugins_settings_consumes_draft_setup_link_connects_paperless_ngx_and_d
                     kind: Some(PluginKindWire::Paperless),
                     name: Some("Home Paperless".to_string()),
                     base_url: Some("https://paperless.example.com".to_string()),
-                    default_tags: Some(vec!["paperless".to_string()]),
-                    save_pdf: Some(false),
                     ..PluginDraftView::default()
                 },
             })
@@ -103,27 +101,13 @@ async fn plugins_settings_consumes_draft_setup_link_connects_paperless_ngx_and_d
             let Ok(payload) = req.post_data_as::<PluginPayload>() else {
                 return RouteAction::json_status(400, api_error("Invalid PluginPayload"));
             };
-            let mut plugin = paperless_plugin_view(
-                created_id,
-                payload.name.as_str().to_string(),
-                payload.save_pdf,
-            );
-            plugin.default_tags = payload
-                .default_tags
-                .iter()
-                .map(|t| t.as_str().to_string())
-                .collect();
-            plugin.save_attachments = false;
-            plugin.max_initial_messages = 0;
-            plugin.poll_interval = std::time::Duration::ZERO;
-            plugin.base_url = Some(payload.base_url.clone());
-            plugin.include_tags = Some(
-                payload
-                    .include_tags
-                    .iter()
-                    .map(|t| t.as_str().to_string())
-                    .collect(),
-            );
+            let PluginForm::Paperless { settings, .. } = &payload.system else {
+                return RouteAction::json_status(400, api_error("Not a Paperless server"));
+            };
+            let plugin = PluginView {
+                settings: PluginSettings::Paperless(settings.clone()),
+                ..paperless_plugin_view(created_id, payload.name.as_str(), false)
+            };
             *created_payload_route.lock().await = Some(payload);
             RouteAction::json_status(201, PluginEnvelope { plugin })
         }
@@ -194,11 +178,14 @@ async fn plugins_settings_consumes_draft_setup_link_connects_paperless_ngx_and_d
     page.get_by_text("14 documents accessible (2 tags)")
         .wait_for()
         .await?;
-    let recorded_payload = created_payload.lock().await.clone();
-    assert_eq!(
-        recorded_payload.as_ref().map(|p| p.api_token.as_str()),
-        Some("pl-secret-token")
-    );
+    let payload = created_payload.lock().await.clone().context("payload")?;
+    let PluginForm::Paperless { settings, login } = payload.system else {
+        anyhow::bail!("expected a Paperless server");
+    };
+    assert_eq!(login.api_token, "pl-secret-token");
+    assert_eq!(settings.base_url, "https://paperless.example.com");
+    assert_eq!(settings.default_tags, ["paperless"]);
+    assert!(!settings.save_pdf);
     assert_eq!(test_calls.load(Ordering::Acquire), 1);
     // Discovered tag chips appear immediately after auto-test.
     page.get_by_role("button", Some(NameMatch::contains("#medical")))
@@ -287,8 +274,9 @@ async fn settings_plugins_fix_button_opens_edit_focuses_password_and_warns_on_se
     let page = env.new_page().await?;
     let src_id = PluginUuid::parse("01950000-0000-7000-8000-00000000e101")?;
 
-    let mut plugin = imap_plugin_view(src_id, "Personal Mail", vec!["INBOX"]);
-    plugin.host = "imap.gmail.com".to_string();
+    let mut plugin = mail_plugin_view(src_id, "Personal Mail", vec!["INBOX"], |mail| {
+        mail.host = "imap.gmail.com".to_string();
+    });
     plugin.last_sync_at = Some(myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0));
     plugin.consecutive_errors = 1;
     plugin.last_error = Some("Authentication failed".to_string());
@@ -328,8 +316,9 @@ async fn a_paused_mailbox_offers_no_sync() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let id = PluginUuid::parse("01950000-0000-7000-8000-00000000e102")?;
-    let mut plugin = imap_plugin_view(id, "Personal Mail", vec!["INBOX"]);
-    plugin.sync_mode = SyncModeWire::Auto;
+    let mut plugin = mail_plugin_view(id, "Personal Mail", vec!["INBOX"], |mail| {
+        mail.sync_mode = SyncModeWire::Auto;
+    });
     let sync = page.get_by_role("button", Some(NameMatch::exact("Sync now")));
     for (enabled, toggle, offers) in [(true, "Pause", 1), (false, "Resume", 0)] {
         plugin.enabled = enabled;
@@ -467,11 +456,13 @@ async fn a_password_manager_is_read_after_a_click_on_the_phone() -> Result<()> {
         .wait_for()
         .await?;
     let payload = entered.lock().await.clone().context("payload")?;
-    assert_eq!(payload.kind, Some(PluginKindWire::Bitwarden));
-    assert_eq!(payload.username, "alice@example.com");
-    assert_eq!(payload.base_url, "https://vault.example.com");
-    assert_eq!(payload.client_id, CLIENT_ID);
-    assert_eq!(payload.client_secret, "API-SECRET");
+    let PluginForm::Bitwarden { settings, login } = payload.system else {
+        anyhow::bail!("expected Bitwarden");
+    };
+    assert_eq!(settings.base_url, "https://vault.example.com");
+    assert_eq!(login.email, "alice@example.com");
+    assert_eq!(login.client_id, CLIENT_ID);
+    assert_eq!(login.client_secret, "API-SECRET");
     assert_eq!(
         page.locator("#bw-client-secret").input_value().await?,
         "",
@@ -564,8 +555,12 @@ async fn a_password_manager_is_read_after_a_click_on_the_phone() -> Result<()> {
         .wait_for()
         .await?;
     let payload = entered.lock().await.clone().context("payload")?;
-    assert_eq!(payload.client_id, CLIENT_ID);
-    assert_eq!(payload.client_secret, "NEW-SECRET");
+    let PluginForm::Bitwarden { login, .. } = payload.system else {
+        anyhow::bail!("expected Bitwarden");
+    };
+    assert_eq!(login.email, "alice@example.com");
+    assert_eq!(login.client_id, CLIENT_ID);
+    assert_eq!(login.client_secret, "NEW-SECRET");
     page.locator(".plugin-row-trigger").click().await?;
     page.get_by_text("Nothing read yet").wait_for().await?;
     for field in key {

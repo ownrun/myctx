@@ -69,7 +69,6 @@ impl PluginSyncEngine {
         auth: &AuthUser,
         plugin_id: PluginUuid,
         change: PluginChange,
-        preserve_sync_mode: bool,
         audit: PluginAuditMeta<'_>,
     ) -> Result<(PluginRecord, Option<String>), ServiceError> {
         let updated = store::update_plugin_tx(
@@ -82,7 +81,6 @@ impl PluginSyncEngine {
                 enc_key_id: self.key_id().as_deref(),
                 ..audit
             },
-            preserve_sync_mode,
         )
         .await?
         .ok_or_else(|| ServiceError::NotFound("Plugin not found.".into()))?;

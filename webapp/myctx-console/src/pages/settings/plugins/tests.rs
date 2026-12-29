@@ -1,29 +1,17 @@
-use myctx_console_api::plugins::{ImapTlsModeWire, PluginDraftView};
+use std::time::Duration;
+
+use myctx_console_api::plugins::{ImapTlsModeWire, PluginDraftView, PluginForm};
+use myctx_types::{ImapFolder, MailSettings, PaperlessSettings, SenderRule};
 use uuid::Uuid;
 
 use super::*;
 
-fn sample_plugin(id: PluginUuid, kind: PluginKindWire) -> PluginView {
+fn connected(id: PluginUuid, settings: PluginSettings) -> PluginView {
     PluginView {
         id,
-        kind,
         name: "Existing".to_string(),
-        host: "imap.example.com".to_string(),
-        port: 993,
-        tls_mode: ImapTlsModeWire::Implicit,
         username: "alice@example.com".to_string(),
-        folders: vec!["INBOX".to_string()],
-        default_tags: vec!["email".to_string()],
-        sender_rules_text: String::new(),
-        only_matching_rules: false,
-        save_attachments: true,
-        max_initial_messages: 50,
-        poll_interval: std::time::Duration::from_secs(300),
-        sync_mode: SyncModeWire::Manual,
-        base_url: (kind == PluginKindWire::Paperless)
-            .then(|| "https://paperless.example.com".to_string()),
-        include_tags: (kind == PluginKindWire::Paperless).then(Vec::new),
-        save_pdf: (kind == PluginKindWire::Paperless).then_some(false),
+        settings,
         enabled: true,
         last_sync_at: None,
         last_success_at: None,
@@ -32,6 +20,35 @@ fn sample_plugin(id: PluginUuid, kind: PluginKindWire) -> PluginView {
         consecutive_errors: 0,
         last_error: None,
     }
+}
+
+fn mailbox(folders: &[&str], sync_mode: SyncModeWire) -> anyhow::Result<PluginSettings> {
+    Ok(PluginSettings::Imap(MailSettings {
+        host: "imap.example.com".to_string(),
+        port: 993,
+        tls_mode: ImapTlsModeWire::Implicit,
+        folders: folders
+            .iter()
+            .map(|folder| ImapFolder::try_new(*folder))
+            .collect::<Result<_, _>>()?,
+        default_tags: vec!["email".to_string()],
+        sender_rules: Vec::new(),
+        only_matching_rules: false,
+        save_attachments: true,
+        max_initial_messages: 50,
+        poll_interval: Duration::from_secs(300),
+        sync_mode,
+    }))
+}
+
+fn paperless(base_url: &str, save_pdf: bool) -> PluginSettings {
+    PluginSettings::Paperless(PaperlessSettings {
+        base_url: base_url.to_string(),
+        default_tags: Vec::new(),
+        include_tags: Vec::new(),
+        save_pdf,
+        sync_mode: SyncModeWire::Manual,
+    })
 }
 
 #[test]
@@ -68,28 +85,6 @@ fn csv_presets_rules_and_url_helpers_work_cleanly() {
         ImapPreset::Fastmail
     );
 
-    // Round-trip server rule formats including matcher-only and subject-only lines.
-    let rules_text = "# comment\n\
-        billing@example.com=finance,receipts\n\
-        clinic@example.com|Lab=medical\n\
-        alerts@example.com\n\
-        |Invoice\n\
-        bank@example.com|Statement";
-    let rows = parse_rules_text_to_rows(rules_text);
-    assert_eq!(rows.len(), 5);
-    assert_eq!(rows[2].from, "alerts@example.com");
-    assert_eq!(rows[2].tags, "");
-    assert_eq!(rows[3].from, "");
-    assert_eq!(rows[3].subject, "Invoice");
-    assert_eq!(
-        serialize_rule_rows(&rows),
-        "billing@example.com=finance,receipts\n\
-         clinic@example.com|Lab=medical\n\
-         alerts@example.com\n\
-         |Invoice\n\
-         bank@example.com|Statement"
-    );
-
     assert_eq!(
         validate_paperless_url("https://paperless.example.com///"),
         Ok("https://paperless.example.com".to_string())
@@ -114,10 +109,51 @@ fn csv_presets_rules_and_url_helpers_work_cleanly() {
 }
 
 #[test]
+fn rules_become_rows_and_back() {
+    let rule = |from: &str, subject: Option<&str>, tags: &[&str]| SenderRule {
+        from_contains: from.to_string(),
+        subject_contains: subject.map(str::to_string),
+        tags: tags.iter().map(ToString::to_string).collect(),
+    };
+    let rules = [
+        rule("billing@example.com", None, &["finance", "receipts"]),
+        rule("clinic@example.com", Some("Lab"), &["medical"]),
+        rule("alerts@example.com", None, &[]),
+        rule("", Some("Invoice"), &[]),
+        // The text of older versions could not hold these.
+        rule("a=b|c@example.com", Some("1|2=3"), &["odd"]),
+    ];
+    let rows = rows_of(&rules);
+    assert_eq!(
+        rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5]
+    );
+    assert_eq!(rules_of(&rows), rules);
+
+    let row = |from: &str, subject: &str, tags: &str| RuleRow {
+        id: 9,
+        from: from.to_string(),
+        subject: subject.to_string(),
+        tags: tags.to_string(),
+    };
+    let typed = [
+        row("  bank@example.com ", "  ", " Finance, , finance"),
+        row(" ", "", ""),
+    ];
+    assert_eq!(
+        rules_of(&typed),
+        [rule("bank@example.com", None, &["finance"])]
+    );
+}
+
+#[test]
 fn draft_binding_enforces_target_isolation_and_missing_plugin_errors() -> anyhow::Result<()> {
     let existing_id = PluginUuid::from_non_nil(Uuid::from_u128(10))?;
     let missing_id = PluginUuid::from_non_nil(Uuid::from_u128(99))?;
-    let plugins = vec![sample_plugin(existing_id, PluginKindWire::Imap)];
+    let plugins = vec![connected(
+        existing_id,
+        mailbox(&["INBOX"], SyncModeWire::Manual)?,
+    )];
 
     // Creation draft binds to New.
     let create_draft = PluginDraftView {
@@ -195,13 +231,19 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
 
     let p = build_imap_payload(&valid_imap)?;
     assert_eq!(p.name, "Personal Gmail");
-    assert_eq!(p.folders, vec!["INBOX"]);
-    assert_eq!(p.default_tags, vec!["email", "work"]);
-    assert!(p.only_matching_rules && p.save_attachments);
-    assert_eq!(
-        p.sender_rules_text,
-        "bank@example.com|Statement=finance\nalerts@example.com"
-    );
+    let PluginForm::Imap { settings, login } = p.system else {
+        anyhow::bail!("expected a mailbox");
+    };
+    assert_eq!(settings.folders, vec!["INBOX"]);
+    assert_eq!(settings.default_tags, vec!["email", "work"]);
+    assert_eq!(settings.sender_rules, rules_of(&valid_imap.rules));
+    assert_eq!(settings.sender_rules.len(), 2);
+    assert!(settings.only_matching_rules && settings.save_attachments);
+    assert_eq!(settings.max_initial_messages, 50);
+    assert_eq!(settings.poll_interval, Duration::from_secs(300));
+    assert_eq!(settings.sync_mode, SyncModeWire::Manual);
+    assert_eq!(login.username, "alice@gmail.com");
+    assert_eq!(login.password, "super-secret-app-password");
 
     // Tag-only rule without matcher is rejected.
     let mut tag_only = valid_imap.clone();
@@ -252,13 +294,14 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     assert!(pl_dbg.contains("[REDACTED]"));
 
     let p = build_paperless_payload(&valid_pl)?;
-    assert_eq!(
-        p.kind,
-        Some(myctx_console_api::plugins::PluginKindWire::Paperless)
-    );
-    assert_eq!(p.base_url, "https://paperless.example.com");
-    assert_eq!(p.include_tags, vec!["tax", "medical"]);
-    assert!(p.save_pdf);
+    let PluginForm::Paperless { settings, login } = p.system else {
+        anyhow::bail!("expected a Paperless server");
+    };
+    assert_eq!(settings.base_url, "https://paperless.example.com");
+    assert_eq!(settings.default_tags, vec!["paperless"]);
+    assert_eq!(settings.include_tags, vec!["tax", "medical"]);
+    assert!(settings.save_pdf);
+    assert_eq!(login.api_token, "super-secret-pl-token");
 
     // Paperless edit with URL change requires re-entering API token.
     let pl_url_changed = PaperlessFormInput {
@@ -279,33 +322,31 @@ fn formats_paperless_and_imap_plugin_subtitles() -> anyhow::Result<()> {
     let id = PluginUuid::from_non_nil(Uuid::from_u128(1))?;
 
     // Paperless variants: PDF copy, reference only with port, empty/invalid base URL, paused, synced.
-    let mut pl = sample_plugin(id, PluginKindWire::Paperless);
-    pl.save_pdf = Some(true);
+    let mut pl = connected(id, paperless("https://paperless.example.com", true));
     assert_eq!(
         format_plugin_subtitle(&pl),
         "paperless.example.com \u{00B7} PDF copy"
     );
 
-    pl.save_pdf = Some(false);
-    pl.base_url = Some("https://paperless.example.com:8443/api".to_string());
+    pl.settings = paperless("https://paperless.example.com:8443/api", false);
     assert_eq!(
         format_plugin_subtitle(&pl),
         "paperless.example.com:8443 \u{00B7} Reference only"
     );
 
-    pl.base_url = Some("   ".to_string());
+    pl.settings = paperless("   ", false);
     assert_eq!(
         format_plugin_subtitle(&pl),
         "Paperless-ngx \u{00B7} Reference only"
     );
 
-    pl.base_url = Some("paperless.local".to_string());
+    pl.settings = paperless("paperless.local", false);
     assert_eq!(
         format_plugin_subtitle(&pl),
         "paperless.local \u{00B7} Reference only"
     );
 
-    pl.base_url = Some("https://paperless.example.com".to_string());
+    pl.settings = paperless("https://paperless.example.com", false);
     pl.last_sync_at = Some("2026-01-05T10:05:00Z".parse()?);
     assert_eq!(
         format_plugin_subtitle(&pl),
@@ -319,31 +360,28 @@ fn formats_paperless_and_imap_plugin_subtitles() -> anyhow::Result<()> {
     );
 
     // IMAP variants: manual triage, 1/2/3+ folders, auto-import pending/synced, paused without user/folders.
-    let mut imap = sample_plugin(id, PluginKindWire::Imap);
+    let mut imap = connected(id, mailbox(&["INBOX"], SyncModeWire::Manual)?);
     assert_eq!(
         format_plugin_subtitle(&imap),
         "alice@example.com \u{00B7} INBOX \u{00B7} Triage in Feed"
     );
 
-    imap.folders = vec!["INBOX".to_string(), "Receipts".to_string()];
+    imap.settings = mailbox(&["INBOX", "Receipts"], SyncModeWire::Manual)?;
     assert_eq!(
         format_plugin_subtitle(&imap),
         "alice@example.com \u{00B7} INBOX, Receipts \u{00B7} Triage in Feed"
     );
 
-    imap.folders = vec![
-        "INBOX".to_string(),
-        "Receipts".to_string(),
-        "Taxes".to_string(),
-        "Medical".to_string(),
-    ];
+    imap.settings = mailbox(
+        &["INBOX", "Receipts", "Taxes", "Medical"],
+        SyncModeWire::Manual,
+    )?;
     assert_eq!(
         format_plugin_subtitle(&imap),
         "alice@example.com \u{00B7} INBOX, Receipts +2 \u{00B7} Triage in Feed"
     );
 
-    imap.folders = vec!["INBOX".to_string()];
-    imap.sync_mode = SyncModeWire::Auto;
+    imap.settings = mailbox(&["INBOX"], SyncModeWire::Auto)?;
     assert_eq!(
         format_plugin_subtitle(&imap),
         "alice@example.com \u{00B7} INBOX \u{00B7} Auto-import pending"
@@ -356,8 +394,19 @@ fn formats_paperless_and_imap_plugin_subtitles() -> anyhow::Result<()> {
     );
 
     imap.username = String::new();
-    imap.folders.clear();
+    imap.settings = mailbox(&[], SyncModeWire::Auto)?;
     imap.enabled = false;
     assert_eq!(format_plugin_subtitle(&imap), "Paused");
+
+    let vault = PluginSettings::Bitwarden(myctx_types::BitwardenSettings {
+        base_url: "https://vault.example.com".to_string(),
+    });
+    let mut vault = connected(id, vault);
+    assert_eq!(format_plugin_subtitle(&vault), "alice@example.com");
+    vault.enabled = false;
+    assert_eq!(
+        format_plugin_subtitle(&vault),
+        "alice@example.com \u{00B7} Paused"
+    );
     Ok(())
 }

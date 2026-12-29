@@ -545,7 +545,6 @@ async fn manage_plugin_setup_link(
         username,
         sync_mode,
         enabled: input.enabled,
-        ..Default::default()
     };
 
     let (token, expires_at) = draft.mint(&deps.connections, auth.caller.user_id()).await?;

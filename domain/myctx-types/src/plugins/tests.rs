@@ -364,4 +364,11 @@ fn a_login_shows_no_secret() {
         api_token: "secret-token".to_owned(),
     };
     assert!(!format!("{paperless:?}").contains("secret-token"));
+    let bitwarden = BitwardenLogin {
+        email: "alice@example.com".to_owned(),
+        client_id: "secret-id".to_owned(),
+        client_secret: "secret-key".to_owned(),
+    };
+    let shown = format!("{bitwarden:?}");
+    assert!(shown.contains("alice@example.com") && !shown.contains("secret-"));
 }

@@ -170,8 +170,10 @@ async fn save(agent: &Agent) -> Result<(String, String)> {
     let mark = console.put(format!("{CONSOLE_URL}/api/content/records/sensitive"));
     mark.json(&sensitive).send().await?.error_for_status()?;
     let mailbox = json!({
-        "kind": "imap", "name": "Mail", "host": "mail.example.com",
-        "username": USERNAME, "password": PASSWORD, "enabled": false,
+        "name": "Mail", "enabled": false, "system": { "imap": {
+            "settings": { "host": "mail.example.com" },
+            "login": { "username": USERNAME, "password": PASSWORD },
+        } },
     });
     let connect = console.post(format!("{CONSOLE_URL}/api/plugins"));
     connect.json(&mailbox).send().await?.error_for_status()?;

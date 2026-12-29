@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -8,10 +10,21 @@ pub struct BitwardenSettings {
     pub base_url: String,
 }
 
-/// The personal API key, as a person enters it. The plugin saves more with it. It has no `Debug`, and is wiped.
+/// The personal API key, as a person enters it. The plugin saves more with it. It is wiped, and the key is
+/// never shown.
 #[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct BitwardenLogin {
     pub email: String,
     pub client_id: String,
     pub client_secret: String,
+}
+
+impl fmt::Debug for BitwardenLogin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BitwardenLogin")
+            .field("email", &self.email)
+            .field("client_id", &"[REDACTED]")
+            .field("client_secret", &"[REDACTED]")
+            .finish()
+    }
 }

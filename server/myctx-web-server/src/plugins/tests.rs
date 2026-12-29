@@ -42,21 +42,25 @@ async fn plugin_view_serializes_expected_fields_without_credentials() -> anyhow:
     let view = plugin_view(&src, Some("alice@gmail.com".to_string()))?;
     let json = serde_json::to_value(&view)?;
     assert_eq!(json["name"], "Personal Gmail");
-    assert_eq!(json["host"], "imap.gmail.com");
-    assert_eq!(json["port"], 993);
-    assert_eq!(json["tls_mode"], "implicit");
     assert_eq!(json["username"], "alice@gmail.com");
-    assert_eq!(json["folders"], serde_json::json!(["INBOX"]));
+    let mail = &json["settings"]["imap"];
+    assert_eq!(mail["host"], "imap.gmail.com");
+    assert_eq!(mail["port"], 993);
+    assert_eq!(mail["tls_mode"], "implicit");
+    assert_eq!(mail["folders"], serde_json::json!(["INBOX"]));
     assert_eq!(
-        json["default_tags"],
+        mail["default_tags"],
         serde_json::json!(["email", "personal"])
     );
-    assert_eq!(json["sender_rules_text"], "school-portal.example=school");
-    assert_eq!(json["only_matching_rules"], false);
-    assert_eq!(json["save_attachments"], true);
-    assert_eq!(json["max_initial_messages"], 50);
-    assert_eq!(json["poll_interval_secs"], 300);
-    assert_eq!(json["sync_mode"], "manual");
+    assert_eq!(
+        mail["sender_rules"],
+        serde_json::json!([{ "from_contains": "school-portal.example", "tags": ["school"] }])
+    );
+    assert_eq!(mail["only_matching_rules"], false);
+    assert_eq!(mail["save_attachments"], true);
+    assert_eq!(mail["max_initial_messages"], 50);
+    assert_eq!(mail["poll_interval_secs"], 300);
+    assert_eq!(mail["sync_mode"], "manual");
     assert_eq!(json["enabled"], true);
     assert_eq!(json["last_sync_count"], 3);
     assert_eq!(json["consecutive_errors"], 0);
@@ -114,10 +118,10 @@ async fn paperless_plugin_view_hides_credentials() -> anyhow::Result<()> {
     };
     let view = plugin_view(&pl_src, None)?;
     let view_json = serde_json::to_value(&view)?;
-    assert_eq!(view_json["kind"], "paperless");
-    assert_eq!(view_json["base_url"], "https://paperless.example.com");
-    assert_eq!(view_json["include_tags"], serde_json::json!(["taxes"]));
-    assert_eq!(view_json["save_pdf"], true);
+    let server = &view_json["settings"]["paperless"];
+    assert_eq!(server["base_url"], "https://paperless.example.com");
+    assert_eq!(server["include_tags"], serde_json::json!(["taxes"]));
+    assert_eq!(server["save_pdf"], true);
     assert!(view_json.get("api_token").is_none());
 
     Ok(())

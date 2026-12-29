@@ -1,9 +1,7 @@
 mod input;
-mod sender_rules;
 mod views;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::Json;
 use axum::extract::DefaultBodyLimit;
@@ -33,16 +31,12 @@ use myctx_plugin_host::sync::{
     SyncOutcome,
 };
 use myctx_records::changes::open_request;
-use myctx_types::{
-    AssistantAction, BitwardenSettings, ImapTlsMode, MailSettings, PaperlessSettings, PluginKind,
-    SyncMode, UserId,
-};
+use myctx_types::{AssistantAction, PluginKind, PluginSettings, SyncMode, UserId};
 use serde::de::DeserializeOwned;
 
 use self::input::{
     PluginPayload, parse_item_import, parse_item_search, parse_plugin_payload, preview_limit,
 };
-use self::sender_rules::format_sender_rules;
 use self::views::{feed_view, imported_view, preview_view};
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
@@ -98,25 +92,15 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
 }
 
 fn plugin_view(src: &PluginRecord, username: Option<String>) -> Result<PluginView, ServiceError> {
-    let shared = PluginView {
+    Ok(PluginView {
         id: src.id,
-        kind: src.kind,
         name: src.name.as_str().to_string(),
-        host: String::new(),
-        port: 0,
-        tls_mode: ImapTlsMode::Implicit,
         username: username.unwrap_or_default(),
-        folders: Vec::new(),
-        default_tags: Vec::new(),
-        sender_rules_text: String::new(),
-        only_matching_rules: false,
-        save_attachments: src.settings.saves_files,
-        max_initial_messages: 0,
-        poll_interval: Duration::ZERO,
-        sync_mode: src.settings.sync_mode,
-        base_url: None,
-        include_tags: None,
-        save_pdf: None,
+        settings: match src.kind {
+            PluginKind::Imap => PluginSettings::Imap(read_settings(&src.settings)?),
+            PluginKind::Paperless => PluginSettings::Paperless(read_settings(&src.settings)?),
+            PluginKind::Bitwarden => PluginSettings::Bitwarden(read_settings(&src.settings)?),
+        },
         enabled: src.enabled,
         last_sync_at: src.last_sync_at,
         last_success_at: src.last_success_at,
@@ -124,44 +108,6 @@ fn plugin_view(src: &PluginRecord, username: Option<String>) -> Result<PluginVie
         last_sync_count: src.last_sync_count,
         consecutive_errors: src.consecutive_errors,
         last_error: src.last_error.clone(),
-    };
-    Ok(match src.kind {
-        PluginKind::Imap => {
-            let mail: MailSettings = read_settings(&src.settings)?;
-            PluginView {
-                host: mail.host,
-                port: mail.port,
-                tls_mode: mail.tls_mode,
-                folders: mail
-                    .folders
-                    .iter()
-                    .map(|folder| folder.as_str().to_string())
-                    .collect(),
-                default_tags: mail.default_tags,
-                sender_rules_text: format_sender_rules(&mail.sender_rules),
-                only_matching_rules: mail.only_matching_rules,
-                max_initial_messages: mail.max_initial_messages,
-                poll_interval: mail.poll_interval,
-                ..shared
-            }
-        }
-        PluginKind::Paperless => {
-            let paperless: PaperlessSettings = read_settings(&src.settings)?;
-            PluginView {
-                default_tags: paperless.default_tags,
-                base_url: Some(paperless.base_url),
-                include_tags: Some(paperless.include_tags),
-                save_pdf: Some(paperless.save_pdf),
-                ..shared
-            }
-        }
-        PluginKind::Bitwarden => {
-            let bitwarden: BitwardenSettings = read_settings(&src.settings)?;
-            PluginView {
-                base_url: Some(bitwarden.base_url),
-                ..shared
-            }
-        }
     })
 }
 
@@ -175,19 +121,8 @@ fn plugin_draft_view(draft: PluginDraft) -> PluginDraftView {
         kind: draft.kind,
         name: draft.name,
         base_url: draft.base_url,
-        include_tags: draft.include_tags,
-        save_pdf: draft.save_pdf,
         host: draft.host,
-        port: draft.port,
-        tls_mode: draft.tls_mode,
         username: draft.username,
-        folders: draft.folders,
-        default_tags: draft.default_tags,
-        sender_rules_text: draft.sender_rules_text,
-        only_matching_rules: draft.only_matching_rules,
-        save_attachments: draft.save_attachments,
-        max_initial_messages: draft.max_initial_messages,
-        poll_interval: draft.poll_interval,
         sync_mode: draft.sync_mode,
         enabled: draft.enabled,
     }
@@ -325,10 +260,9 @@ async fn post_api_create_plugin(
 
     let parsed = parse_plugin_payload(
         &state.connections,
-        &payload,
+        payload,
         &state.options.plugin_defaults,
         true,
-        SyncMode::Manual,
     )?;
 
     let auth = web_session_auth_user(&session);
@@ -350,24 +284,16 @@ async fn put_api_update_plugin(
     let payload = parse_json(payload)?;
     let plugin_id = parse_uuid(&raw_id, "plugin")?;
 
-    let preserve_existing_sync_mode = payload.sync_mode.is_none();
     let parsed = parse_plugin_payload(
         &state.connections,
-        &payload,
+        payload,
         &state.options.plugin_defaults,
         false,
-        SyncMode::Manual,
     )?;
 
     let auth = web_session_auth_user(&session);
     let (updated, final_username) = sync
-        .update_plugin(
-            &auth,
-            plugin_id,
-            parsed,
-            preserve_existing_sync_mode,
-            ui_audit(&auth),
-        )
+        .update_plugin(&auth, plugin_id, parsed, ui_audit(&auth))
         .await?;
     let view = plugin_view(&updated, final_username)?;
     Ok(api_json(StatusCode::OK, &PluginEnvelope { plugin: view }))

@@ -12,11 +12,12 @@ use myctx_console_api::plugins::{
 use myctx_console_api::search::PrefixSummary;
 use myctx_console_tests::fixtures::{
     api_error, bitwarden_plugin_view, circle_summary, empty_overview, imap_plugin_view,
-    paperless_plugin_view, signed_in_me_builder, space_summary,
+    mail_plugin_view, paperless_plugin_view, signed_in_me_builder, space_summary,
 };
 use myctx_console_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
-    ExternalKey, ImapFolder, PluginItem, PluginUuid, RecordPrefix, RecordUuid, SpaceName,
+    ExternalKey, ImapFolder, PluginItem, PluginUuid, RecordPrefix, RecordUuid, SenderRule,
+    SpaceName,
 };
 use serde_json::json;
 use tokio::sync::{Mutex, Notify};
@@ -1267,8 +1268,13 @@ async fn narrow_mobile_viewports_avoid_horizontal_overflow_on_feed_and_plugin_ru
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let src_id = PluginUuid::parse("01950000-0000-7000-8000-000000000950")?;
-    let mut imap_plugin = imap_plugin_view(src_id, "Household Mail", vec!["INBOX"]);
-    imap_plugin.sender_rules_text = "billing@utility.example=bills".to_string();
+    let imap_plugin = mail_plugin_view(src_id, "Household Mail", vec!["INBOX"], |mail| {
+        mail.sender_rules = vec![SenderRule {
+            from_contains: "billing@utility.example".to_string(),
+            subject_contains: None,
+            tags: vec!["bills".to_string()],
+        }];
+    });
 
     let me = signed_in_me_builder()
         .with_defaults(default_plugin_defaults())
@@ -1319,8 +1325,9 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
     let page = env.new_page().await?;
     let src_id = PluginUuid::parse("01950000-0000-7000-8000-00000000e101")?;
 
-    let mut imap_plugin = imap_plugin_view(src_id, "Personal Mail", vec!["INBOX"]);
-    imap_plugin.host = "imap.gmail.com".to_string();
+    let mut imap_plugin = mail_plugin_view(src_id, "Personal Mail", vec!["INBOX"], |mail| {
+        mail.host = "imap.gmail.com".to_string();
+    });
     imap_plugin.last_sync_at = Some(myctx_console_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0));
     imap_plugin.consecutive_errors = 1;
     imap_plugin.last_error = Some("Authentication failed".to_string());

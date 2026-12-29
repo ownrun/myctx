@@ -2,14 +2,15 @@ use myctx_console_api::access::{AgentRecordsQuery, CirclesListResponse};
 use myctx_console_api::endpoint::Method;
 use myctx_console_api::endpoints;
 use myctx_console_api::plugins::{
-    ItemImportPayload, ItemPreviewPayload, ItemSearchPayload, ItemsPayload, PluginPayload,
+    ItemImportPayload, ItemPreviewPayload, ItemSearchPayload, ItemsPayload, PluginForm,
+    PluginPayload,
 };
 use myctx_console_api::records::DocumentDetailQuery;
 use myctx_console_api::search::{ArchivedFilter, RecordsQuery};
 use myctx_types::{
-    AgentId, AuditReason, CircleName, DocumentSortOrder, FileKind, OriginFilter, PluginItem,
-    PluginName, PluginPrefix, PluginUuid, RecordKind, RecordPrefix, RecordUuid, SpaceName, TextOf,
-    UploadUuid,
+    AgentId, AuditReason, BitwardenLogin, BitwardenSettings, CircleName, DocumentSortOrder,
+    FileKind, OriginFilter, PluginItem, PluginName, PluginPrefix, PluginUuid, RecordKind,
+    RecordPrefix, RecordUuid, SpaceName, TextOf, UploadUuid,
 };
 
 use super::error::Effect;
@@ -198,7 +199,20 @@ fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Res
     assert_eq!(draft_call.request().effect_kind(), Effect::Mutation);
     assert!(!draft_call.request().requires_csrf());
 
-    let payload = PluginPayload::new(PluginName::try_new("Inbox")?);
+    let payload = PluginPayload {
+        name: PluginName::try_new("Passwords")?,
+        enabled: true,
+        system: PluginForm::Bitwarden {
+            settings: BitwardenSettings {
+                base_url: "https://vault.example.com".to_string(),
+            },
+            login: BitwardenLogin {
+                email: "alice@example.com".to_string(),
+                client_id: String::new(),
+                client_secret: String::new(),
+            },
+        },
+    };
     let create_src = api.create_plugin(&payload);
     assert_eq!(create_src.request().method(), Method::Post);
     assert_eq!(create_src.request().path(), "/api/plugins");

@@ -270,7 +270,6 @@ pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<Upse
                 enabled: true,
             },
             audit_meta,
-            false,
         )
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?

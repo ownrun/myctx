@@ -1,7 +1,7 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_console_api::plugins::{PluginKindWire, PluginPayload, PluginView, SyncModeWire};
-use myctx_types::{PluginName, PluginUuid};
+use myctx_console_api::plugins::{PluginForm, PluginPayload, PluginView};
+use myctx_types::{BitwardenLogin, BitwardenSettings, PluginName, PluginUuid};
 
 use super::actions::PluginActions;
 use super::model::BusyAction;
@@ -15,7 +15,7 @@ pub(super) const DELETE_HINT: &str = "Removes the API key and the list. Your vau
 #[component]
 pub(super) fn BitwardenPluginEditor(
     api: ConsoleApi,
-    initial_plugin: Option<PluginView>,
+    initial: Option<(PluginView, BitwardenSettings)>,
     live_plugin: Signal<Option<PluginView>>,
     clear_secret_nonce: ReadSignal<u64>,
     focus_secret: bool,
@@ -30,10 +30,10 @@ pub(super) fn BitwardenPluginEditor(
     on_unsaved: Callback<bool>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
-    let edit_id = initial_plugin.as_ref().map(|s| s.id);
+    let edit_id = initial.as_ref().map(|(src, _)| src.id);
     let is_edit = edit_id.is_some();
-    let (first_name, first_url, first_email) = match initial_plugin {
-        Some(src) => (src.name, src.base_url.unwrap_or_default(), src.username),
+    let (first_name, first_url, first_email) = match initial {
+        Some((src, server)) => (src.name, server.base_url, src.username),
         None => ("Bitwarden".to_string(), String::new(), String::new()),
     };
     let name = RwSignal::new(first_name.clone());
@@ -82,14 +82,20 @@ pub(super) fn BitwardenPluginEditor(
         name_error.set(None);
         match PluginName::try_new(name.get().trim()) {
             Ok(plugin_name) => {
-                let mut payload = PluginPayload::new(plugin_name);
-                payload.kind = Some(PluginKindWire::Bitwarden);
-                payload.base_url = base_url.get().trim().to_string();
-                payload.username = email.get().trim().to_string();
-                payload.client_id = client_id.get().trim().to_string();
-                payload.client_secret = client_secret.get().trim().to_string();
-                payload.sync_mode = Some(SyncModeWire::Manual);
-                payload.enabled = live_plugin.get().is_none_or(|src| src.enabled);
+                let payload = PluginPayload {
+                    name: plugin_name,
+                    enabled: live_plugin.get().is_none_or(|src| src.enabled),
+                    system: PluginForm::Bitwarden {
+                        settings: BitwardenSettings {
+                            base_url: base_url.get().trim().to_string(),
+                        },
+                        login: BitwardenLogin {
+                            email: email.get().trim().to_string(),
+                            client_id: client_id.get().trim().to_string(),
+                            client_secret: client_secret.get().trim().to_string(),
+                        },
+                    },
+                };
                 let _ = on_submit.try_run((edit_id, payload));
             }
             Err(err) => name_error.set(Some(err.to_string())),

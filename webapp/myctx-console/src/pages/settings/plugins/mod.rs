@@ -15,7 +15,7 @@ use leptos::task::spawn_local;
 use myctx_console_api::plugins::{
     PluginDefaultsView, PluginKindWire, PluginPayload, PluginView, SyncModeWire,
 };
-use myctx_types::{PluginUuid, SpaceName};
+use myctx_types::{PluginSettings, PluginUuid, SpaceName};
 
 use self::bitwarden_form::BitwardenPluginEditor;
 use self::imap_form::ImapPluginEditor;
@@ -79,7 +79,7 @@ pub fn PluginsSettingsView(
         }
         Some(PluginRouteTarget::Edit(edit_id)) => {
             match plugins.get().iter().find(|s| s.id == edit_id) {
-                Some(src) => ActiveEditorView::Edit(edit_id, src.plugin_kind()),
+                Some(src) => ActiveEditorView::Edit(edit_id, src.kind()),
                 None => ActiveEditorView::MissingEdit(edit_id),
             }
         }
@@ -436,7 +436,7 @@ pub fn PluginsSettingsView(
                                     "Saved changes to \"{}\".",
                                     saved.name
                                 )));
-                            } else if saved.sync_mode == SyncModeWire::Auto {
+                            } else if saved.sync_mode() == SyncModeWire::Auto {
                                 let _ = on_flash.try_run(FlashMessage::ok(format!(
                                     "Saved \"{}\" (Auto-import to Documents).",
                                     saved.name
@@ -531,7 +531,7 @@ pub fn PluginsSettingsView(
                                     {all_plugins.into_iter().map(|src| {
                                         let src_id = src.id;
                                         let is_paperless = src.is_paperless();
-                                        let is_auto = !is_paperless && src.sync_mode == SyncModeWire::Auto;
+                                        let is_auto = !is_paperless && src.sync_mode() == SyncModeWire::Auto;
                                         let subtitle = format_plugin_subtitle(&src);
                                         let has_items = src.has_items();
                                         let kind_badge = if !has_items {
@@ -778,7 +778,7 @@ pub fn PluginsSettingsView(
                     match kind {
                         PluginKindWire::Paperless => view! {
                             <PaperlessPluginEditor
-                                initial_plugin=None
+                                initial=None
                                 live_plugin=Signal::derive(|| None)
                                 draft=matching_draft
                                 show_draft_banner=show_draft_banner
@@ -800,7 +800,7 @@ pub fn PluginsSettingsView(
                         PluginKindWire::Bitwarden => api_store.try_get_value().map(|client| view! {
                             <BitwardenPluginEditor
                                 api=client
-                                initial_plugin=None
+                                initial=None
                                 live_plugin=Signal::derive(|| None)
                                 clear_secret_nonce=clear_secret_nonce
                                 focus_secret=false
@@ -818,7 +818,7 @@ pub fn PluginsSettingsView(
                         }).into_any(),
                         PluginKindWire::Imap => view! {
                             <ImapPluginEditor
-                                initial_plugin=None
+                                initial=None
                                 live_plugin=Signal::derive(|| None)
                                 draft=matching_draft
                                 show_draft_banner=show_draft_banner
@@ -843,10 +843,13 @@ pub fn PluginsSettingsView(
                     }
                 }
                 ActiveEditorView::Edit(edit_id, kind) => {
-                    let initial_plugin = plugins
+                    let Some(src) = plugins
                         .get_untracked()
                         .into_iter()
-                        .find(|s| s.id == edit_id);
+                        .find(|s| s.id == edit_id)
+                    else {
+                        return ().into_any();
+                    };
                     let live_plugin = Signal::derive(move || {
                         plugins.get().into_iter().find(|s| s.id == edit_id)
                     });
@@ -861,14 +864,14 @@ pub fn PluginsSettingsView(
                     });
                     let busy_sig = Signal::derive(move || busy_by_plugin.get().get(&edit_id).copied());
                     let should_focus_secret = focus_secret_target.get_untracked() == Some(edit_id);
-                    match kind {
-                        PluginKindWire::Paperless => {
+                    match src.settings.clone() {
+                        PluginSettings::Paperless(settings) => {
                             let tags_sig = Signal::derive(move || {
                                 discovered_tags.get().get(&edit_id).cloned()
                             });
                             view! {
                                 <PaperlessPluginEditor
-                                    initial_plugin=initial_plugin
+                                    initial=Some((src, settings))
                                     live_plugin=live_plugin
                                     draft=matching_draft
                                     show_draft_banner=show_draft_banner
@@ -888,10 +891,10 @@ pub fn PluginsSettingsView(
                                 />
                             }.into_any()
                         }
-                        PluginKindWire::Bitwarden => api_store.try_get_value().map(|client| view! {
+                        PluginSettings::Bitwarden(settings) => api_store.try_get_value().map(|client| view! {
                             <BitwardenPluginEditor
                                 api=client
-                                initial_plugin=initial_plugin
+                                initial=Some((src, settings))
                                 live_plugin=live_plugin
                                 clear_secret_nonce=clear_secret_nonce
                                 focus_secret=should_focus_secret
@@ -907,13 +910,13 @@ pub fn PluginsSettingsView(
                                 on_auth_err=Callback::new(on_auth_err)
                             />
                         }).into_any(),
-                        PluginKindWire::Imap => {
+                        PluginSettings::Imap(settings) => {
                             let folders_sig = Signal::derive(move || {
                                 discovered_folders.get().get(&edit_id).cloned()
                             });
                             view! {
                                 <ImapPluginEditor
-                                    initial_plugin=initial_plugin
+                                    initial=Some((src, settings))
                                     live_plugin=live_plugin
                                     draft=matching_draft
                                     show_draft_banner=show_draft_banner

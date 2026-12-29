@@ -217,7 +217,7 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
         state
             .feed_plugins()
             .iter()
-            .any(|s| s.kind != PluginKindWire::Imap)
+            .any(|s| s.kind() != PluginKindWire::Imap)
     });
 
     let is_desktop_rail = Signal::derive(move || !state.is_mobile.get());
