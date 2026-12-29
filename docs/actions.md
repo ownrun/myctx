@@ -73,11 +73,50 @@ What confirms an action depends on what can go wrong:
 | --- | --- | --- | --- | --- | --- |
 | Make sensitive | Dialog | No | - | `PUT /api/content/records/{id}/sensitive` | `manage_record: mark_sensitive` |
 | Make ordinary | Dialog | - | One click | `PUT /api/content/records/{id}/sensitive` | `manage_record: mark_ordinary` |
-| Archive | Dialog | No | No | `POST /api/content/records/{id}/archive`, `POST /api/content/records/bulk-archive` | `manage_record: archive` |
-| Restore from the archive | Dialog | No | One click | `POST /api/content/records/{id}/restore` | `manage_record: restore` |
+| Archive | Dialog, but not for one file | No | No | `POST /api/content/records/{id}/archive`, `POST /api/content/records/bulk-archive` | `manage_record: archive` |
+| Restore from the archive | Dialog, but not for a file | No | One click | `POST /api/content/records/{id}/restore` | `manage_record: restore` |
 | Delete a record or an earlier version | Dialog | Only the person | Only the person | `POST /api/content/records/{id}/delete`, `POST /api/content/records/{id}/versions/{version}/delete` | - |
 | See the trash, or restore from it | No | Only the person | Only the person | `GET /api/trash`, `POST /api/trash/{id}/restore` | - |
 | Delete for good now | Dialog | Only the person | Only the person | `POST /api/trash/{id}/delete-now` | - |
+
+<a name="archived-and-deleted"></a>
+
+**Where archived and deleted records appear.** Archiving hides a record from the everyday lists, but nobody loses access. Deleting
+hides it from everybody. Only its owners still see it, in the trash.
+
+| Where in the console | Archived record | Deleted record |
+| --- | --- | --- |
+| Lists of documents, and their search | Hidden. The filter **Archived** adds it to the others | Hidden |
+| List of files | Hidden. The filter **Archived** shows only archived files | Hidden |
+| **Shared with me**, and what is shared with a person or circle | Shown | Hidden |
+| Linked records | Shown | Hidden |
+| Files on a document, and documents of a file | Hidden. An archived document still shows all its files | Hidden |
+| Its own page | Opens. Its owners can restore it | "Not found", even for its owners |
+| Feed of a source | Marked as archived | The mail looks new, or skipped |
+| **Trash** | Hidden | Shown to its owners |
+
+| MCP tool | Archived record | Deleted record |
+| --- | --- | --- |
+| `orient` | Hidden. Archived circles are shown by name | Hidden |
+| `search_records` | Hidden. `include_archived` adds it to the others. With `shared_with` it is always shown | Hidden |
+| `search_files` | Hidden. `archived` shows only archived files | Hidden |
+| `get_record`, `get_file` | Opens by ID. By `external_key` it is not found | `NOT_FOUND` |
+| `search_sources` | Marked as `archived` | The mail looks new, or dismissed |
+| `import_source_document` | Changes nothing: `archived_skip`. If it is sensitive: `DOCUMENT_ARCHIVED` | Imports it again. If it is sensitive: `DOCUMENT_ARCHIVED` |
+
+<details>
+<summary><b>Details and exceptions</b></summary>
+
+- An assistant cannot read an archived sensitive record, even with an approval. Its owner has to restore it first.
+- For an archived file, only the link for the person works. `get_file` also returns a download link for programs, but that one answers "not found".
+- Search finds an archived file by its name, tags and description, but not by its pages or its meaning.
+- Someone who got access to a file after it was archived does not see it, unless they own it.
+- A conversation with a new reply is shown as new, even if its record is archived. Without `context:read`, `search_sources` does not know what is saved.
+- The dialog to delete a document also names its archived files.
+- An earlier version that was deleted alone is only in the trash.
+- A record restored from the trash is in use, even if it was archived before.
+
+</details>
 
 ### 2.5 Circles
 
