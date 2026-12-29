@@ -419,7 +419,7 @@ A person sees the version that was current when they got access, and every later
 
 [What new members can see](sharing.md#what-new-members-can-see) explains when access starts. Removing a share and adding it again restarts its date.
 
-A version of a document keeps its title, text, tags and dates. A version of a file keeps its contents, with the name and description that the file had when they were uploaded. An old description stays readable there until an owner deletes that version. Other changes of a file make no version: the change log says that its name, description, tags, dates or prefix changed, but not what they were.
+A version of a document keeps its title, text, tags and dates. A version of a file keeps its contents, with the name and description that the file had when that version was made. An old description stays readable there until an owner deletes that version. Other changes of a file make no version: the change log says that its name, description, tags, dates or prefix changed, but not what they were.
 
 <a name="trash"></a>
 

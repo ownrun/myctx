@@ -48,7 +48,7 @@ What confirms an action depends on what can go wrong:
 | Action | Console | Assistant: ordinary | Assistant: sensitive | Server | MCP |
 | --- | --- | --- | --- | --- | --- |
 | Create a document | Not built | No | No | - | `save_record` |
-| Change text, title, tags, dates, prefix or `external_key` | No, without `external_key` | No, but it cannot remove the import key of a document with a sensitive file | Approval, but it cannot remove the import key | `PATCH /api/content/records/{id}` | `save_record` |
+| Change text, title, tags, dates, prefix or `external_key` | No, without `external_key` | No, but it cannot change the import key of a document with a sensitive file | Approval, but it cannot change the import key | `PATCH /api/content/records/{id}` | `save_record` |
 | Upload or replace a file | No | No | Approval to replace one, or to add one to a sensitive document | `POST /api/content/files`, `POST /api/content/files/multipart/init`, `PUT /api/content/files/multipart/{upload_id}/parts/{part_number}`, `GET /api/content/files/multipart/{upload_id}/status`, `POST /api/content/files/multipart/{upload_id}/complete`, `DELETE /api/content/files/multipart/{upload_id}` | `upload_file`, `create_upload_link` |
 | Link two documents, or attach a file | No | No | Approval | `POST /api/content/records/{id}/links` | `manage_record_links: link` |
 | Remove a link, or detach a file | Dialog, but not on the page of a file | No, but only the person detaches a sensitive file | Approval, but only the person detaches a sensitive file | `DELETE /api/content/records/{id}/links` | `manage_record_links: unlink` |
@@ -212,8 +212,8 @@ The [limits of requests](permissions.md#requests) are listed with the permission
 ## 4. What is left
 
 - **Not built in the console:** creating a document, changing its `external_key`, stepping down as an owner of a record, and
-  leaving a record that somebody shared with you.
-- **Not built for assistants:** renaming or forgetting an assistant, letting it ask again, limiting new assistants, and the
-  folders and rules of a source. [Decision 0020](decisions/0020-console-and-assistant-actions.md) plans a link to the console
-  for these.
+  leaving a record that you do not own.
+- **Not built for assistants:** renaming or forgetting an assistant, letting it ask again, and limiting new assistants.
+  [Decision 0020](decisions/0020-console-and-assistant-actions.md) plans a link to the console for these. For the folders and
+  rules of a source it can already make one with `manage_source: setup_link`.
 - A denied request cannot be taken back before its day is over.
