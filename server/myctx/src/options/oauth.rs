@@ -108,7 +108,7 @@ backchannel_logout = true
 [auth.external_as]
 provider = "second"
 scopes_supported = ["openid", "context:read", "vault:read"]
-required_scopes = ["context:read"]
+required_scopes = ["openid", "vault:read"]
 default_scopes = ["context:read"]
 introspect = true
 introspection_url = "https://second.example.com/introspect"
@@ -217,7 +217,7 @@ fresh_auth_ttl = "4m"
             introspection_client_secret,
         } = external_as;
         assert_eq!(provider_id.as_str(), "second");
-        assert_eq!(required_scopes, ["context:read"]);
+        assert_eq!(required_scopes, ["openid", "vault:read"]);
         assert_eq!(default_scopes.to_guc_value(), "context:read");
         assert!(introspect);
         assert_eq!(

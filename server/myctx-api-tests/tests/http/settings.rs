@@ -4,11 +4,16 @@ use std::time::Duration;
 
 use anyhow::Result;
 use axum::Router;
+use axum::body::{Body, to_bytes};
 use http::{Method, StatusCode, header};
 use jiff::{SignedDuration, Timestamp};
+use myctx::options::http_options;
 use myctx_api_tests::app_with;
-use myctx_test_support::fixtures::{TestServer, json_str};
+use myctx_http::ConsoleState;
+use myctx_http::options::HttpOptions;
+use myctx_test_support::fixtures::{TestServer, WebClient, build_multipart_body, json_str};
 use serde_json::{Value, json};
+use tower::ServiceExt as _;
 
 const MAX_SAVE_BYTES: usize = 3_000;
 
@@ -75,12 +80,56 @@ pub async fn run(env: &TestServer) -> Result<()> {
                 StatusCode::OK,
             )
             .await?;
-        let left = time(&deleted, "purge_at")?.duration_since(Timestamp::now());
-        let days = SignedDuration::from_hours(3 * 24);
-        assert!(
-            left <= days && left > days - SignedDuration::from_mins(5),
-            "{left:?}"
+        // The clock of the database, because it can differ from the one of the test.
+        let in_three_days: bool = sqlx::query_scalar(
+            "SELECT $1::timestamptz - interval '3 days'
+                    BETWEEN clock_timestamp() - interval '5 minutes' AND clock_timestamp()",
+        )
+        .bind(json_str(&deleted, "purge_at")?)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+        assert!(in_three_days, "{deleted}");
+    }
+    uploads_need_a_store_that_accepts_files(env, &alice).await
+}
+
+async fn uploads_need_a_store_that_accepts_files(
+    env: &TestServer,
+    person: &WebClient<'_>,
+) -> Result<()> {
+    for (accepts_files, expected) in [(false, StatusCode::FORBIDDEN), (true, StatusCode::CREATED)] {
+        let app = myctx_http::router(Arc::new(ConsoleState {
+            options: Arc::new(HttpOptions {
+                accepts_files,
+                ..http_options(&env.config)
+            }),
+            search: Arc::default(),
+            pools: env.pools.clone(),
+            oauth: env.oauth.clone(),
+            sources: None,
+            blobs: env.blobs.clone(),
+            transfers: env.files.transfers.clone(),
+        }));
+        let form = build_multipart_body(
+            "settings",
+            &[],
+            Some(("file", "note.txt", "text/plain", b"Boiler")),
         );
+        let request = http::Request::post("/api/content/files")
+            .header(header::ORIGIN, &env.base_url)
+            .header(header::COOKIE, &person.cookie)
+            .header("x-csrf-token", &person.csrf)
+            .header(
+                header::CONTENT_TYPE,
+                "multipart/form-data; boundary=settings",
+            )
+            .body(Body::from(form))?;
+        let response = app.oneshot(request).await?;
+        let status = response.status();
+        let answer = to_bytes(response.into_body(), 64 * 1024).await?;
+        let answer = String::from_utf8_lossy(&answer);
+        assert_eq!(status, expected, "{answer}");
+        assert_eq!(answer.contains("read-only"), !accepts_files, "{answer}");
     }
     Ok(())
 }

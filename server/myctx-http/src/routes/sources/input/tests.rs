@@ -89,6 +89,11 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
     let short = short.config.as_imap().context("expected IMAP config")?;
     assert_eq!(short.max_initial_messages, 40);
     assert_eq!(short.poll_interval, Duration::from_secs(420));
+    let mut greedy = sample_payload()?;
+    greedy.max_initial_messages = Some(41);
+    let greedy = parse_source_payload(&greedy, &defaults, true, SyncMode::Manual)?;
+    let greedy = greedy.config.as_imap().context("expected IMAP config")?;
+    assert_eq!(greedy.max_initial_messages, 40);
 
     assert!(
         serde_json::from_value::<SourcePayload>(serde_json::json!({
