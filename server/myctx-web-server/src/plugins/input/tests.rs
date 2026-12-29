@@ -119,6 +119,10 @@ async fn parse_plugin_payload_validates_fields_and_password_requirement() -> any
     let greedy: MailSettings = saved(&greedy)?;
     assert_eq!(greedy.max_initial_messages, 40);
     assert!(parse(mailbox("pw", |mail| mail.port = 0), true).is_err());
+    let bad_tag = mailbox("pw", |mail| {
+        mail.default_tags = vec!["bad\ttag".to_string()]
+    });
+    assert!(parse(bad_tag, true).is_err());
 
     // Without a secret, only a connection that exists can be saved. It keeps its login.
     [mailbox("", |_| ()), paperless(" ")]

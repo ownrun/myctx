@@ -5,7 +5,7 @@ use myctx_plugin_host::store::{LoginChange, PluginChange};
 use myctx_plugin_host::sync::{EmailFeedRequest, ImportOptions, ImportRequest};
 use myctx_plugin_host::{Connections, Login, service_error};
 use myctx_records::imports::ImportLink;
-use myctx_types::{AuditReason, PluginKind, Tag};
+use myctx_types::{AuditReason, PaperlessLogin, PluginKind, Tag};
 
 use crate::options::PluginDefaults;
 
@@ -124,9 +124,12 @@ pub fn parse_plugin_payload(
         }
         PluginForm::Paperless {
             settings,
-            mut login,
+            login: entered,
         } => {
-            login.api_token = login.api_token.trim().to_owned();
+            // A copy, so that both are wiped.
+            let login = PaperlessLogin {
+                api_token: entered.api_token.trim().to_owned(),
+            };
             (
                 PluginKind::Paperless,
                 serde_json::to_value(settings),

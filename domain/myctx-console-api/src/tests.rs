@@ -40,15 +40,28 @@ fn error_envelope_roundtrips_with_optional_fields() -> TestResult {
     Ok(())
 }
 
+/// All settings of a mailbox, as a form sends them.
+fn mail_settings(folder: &str) -> Result<serde_json::Value, serde_json::Error> {
+    let settings: myctx_types::MailSettings = serde_json::from_value(serde_json::json!({
+        "host": "imap.example.com", "sync_mode": "manual"
+    }))?;
+    let mut settings = serde_json::to_value(settings)?;
+    settings["folders"] = serde_json::json!([folder]);
+    Ok(settings)
+}
+
 #[test]
 fn plugin_debug_redacts_sensitive_fields() -> TestResult {
     [
         serde_json::json!({ "imap": {
-            "settings": { "host": "imap.example.com" },
+            "settings": mail_settings("INBOX")?,
             "login": { "username": "alice@example.com", "password": "the-secret" },
         } }),
         serde_json::json!({ "paperless": {
-            "settings": { "base_url": "https://paperless.example.com" },
+            "settings": {
+                "base_url": "https://paperless.example.com", "default_tags": [], "include_tags": [],
+                "save_pdf": false, "sync_mode": "manual"
+            },
             "login": { "api_token": "the-secret" },
         } }),
         serde_json::json!({ "bitwarden": {
@@ -1316,23 +1329,41 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
 
     // PluginPayload checks the name and the folders. An open page of an older version still sends one flat list.
     let sent = |name: &str, folder: &str| {
-        serde_json::json!({ "name": name, "enabled": true, "system": { "imap": {
-            "settings": { "host": "imap.example.com", "folders": [folder] },
-            "login": { "username": "alice@example.com", "password": "" },
-        } } })
+        Ok::<_, serde_json::Error>(
+            serde_json::json!({ "name": name, "enabled": true, "system": { "imap": {
+                "settings": mail_settings(folder)?,
+                "login": { "username": "alice@example.com", "password": "" },
+            } } }),
+        )
     };
     let read = serde_json::from_value::<PluginPayload>;
-    let payload = read(sent("  Family Inbox  ", "inbox"))?;
+    let payload = read(sent("  Family Inbox  ", "inbox")?)?;
     assert_eq!(payload.name, PluginName::try_new("Family Inbox")?);
     let crate::plugins::PluginForm::Imap { settings, .. } = payload.system else {
         return Err("expected a mailbox".into());
     };
     assert_eq!(settings.folders, [ImapFolder::try_new("INBOX")?]);
-    assert!(read(sent("   ", "INBOX")).is_err());
-    assert!(read(sent("Inbox", "bad\nfolder")).is_err());
-    let mut old = sent("Inbox", "INBOX");
+    assert!(read(sent("   ", "INBOX")?).is_err());
+    assert!(read(sent("Inbox", "bad\nfolder")?).is_err());
+    let mut old = sent("Inbox", "INBOX")?;
     old["host"] = serde_json::json!("imap.example.com");
     assert!(read(old).is_err());
+    // Without the sync mode, a mailbox would import everything by itself.
+    ["sync_mode", "max_initial_messages", "poll_interval_secs"]
+        .into_iter()
+        .try_for_each(|missing| {
+            let mut short = sent("Inbox", "INBOX")?;
+            let settings = short["system"]["imap"]["settings"].as_object_mut();
+            assert!(settings.is_some_and(|settings| settings.remove(missing).is_some()));
+            assert!(read(short).is_err(), "{missing}");
+            Ok::<_, serde_json::Error>(())
+        })?;
+    let mut unknown = sent("Inbox", "INBOX")?;
+    unknown["system"]["imap"]["settings"]["save_pdf"] = serde_json::json!(true);
+    assert!(read(unknown).is_err());
+    let mut misplaced = sent("Inbox", "INBOX")?;
+    misplaced["system"]["imap"]["sync_mode"] = serde_json::json!("manual");
+    assert!(read(misplaced).is_err());
 
     // Folder, link_note and AuditReason of plugins.
     let folder = |folder: &str| {

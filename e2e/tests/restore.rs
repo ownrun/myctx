@@ -171,7 +171,12 @@ async fn save(agent: &Agent) -> Result<(String, String)> {
     mark.json(&sensitive).send().await?.error_for_status()?;
     let mailbox = json!({
         "name": "Mail", "enabled": false, "system": { "imap": {
-            "settings": { "host": "mail.example.com" },
+            "settings": {
+                "host": "mail.example.com", "port": 993, "tls_mode": "implicit", "folders": ["INBOX"],
+                "default_tags": ["email"], "sender_rules": [], "only_matching_rules": false,
+                "save_attachments": true, "max_initial_messages": 50, "poll_interval_secs": 300,
+                "sync_mode": "manual"
+            },
             "login": { "username": USERNAME, "password": PASSWORD },
         } },
     });

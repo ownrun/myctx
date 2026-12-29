@@ -8,22 +8,21 @@ use reqwest::Method;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::imports::{lease, mail, mails, old_mail};
+use crate::imports::{lease, mail, mail_payload, mails, old_mail, paperless_payload};
 
 fn manual_imap_payload(name: &str, default_tags: &[&str]) -> Value {
-    json!({
-        "name": name,
-        "enabled": true,
-        "system": { "imap": {
-            "settings": {
-                "host": "imap.gmail.com",
-                "default_tags": default_tags,
-                "max_initial_messages": 25,
-                "sync_mode": "manual"
-            },
-            "login": { "username": "alice@gmail.com", "password": "super-secret-app-pw" }
-        } }
-    })
+    let mut payload = mail_payload(name, "super-secret-app-pw", "manual");
+    let settings = &mut payload["system"]["imap"]["settings"];
+    settings["default_tags"] = json!(default_tags);
+    settings["max_initial_messages"] = json!(25);
+    payload
+}
+
+/// Only links to the documents, without a copy of the PDF.
+fn paperless_links(name: &str) -> Value {
+    let mut payload = paperless_payload(name);
+    payload["system"]["paperless"]["settings"]["save_pdf"] = json!(false);
+    payload
 }
 
 /// On-Demand Email MCP, Paperless-ngx MCP, and Console HTTP Selective Email & Feed API
@@ -439,14 +438,7 @@ pub async fn on_demand_email(
     let pl_created = alice_web
         .post_json(
             "/api/plugins",
-            json!({
-                "name": "Home Paperless",
-                "enabled": true,
-                "system": { "paperless": {
-                    "settings": { "base_url": "https://paperless.example.com", "save_pdf": false },
-                    "login": { "api_token": "pl-test-token-secret" }
-                } }
-            }),
+            paperless_links("Home Paperless"),
             StatusCode::CREATED,
         )
         .await?;
@@ -536,14 +528,7 @@ pub async fn on_demand_email(
     let links_only = alice_web
         .post_json(
             "/api/plugins",
-            json!({
-                "name": "Paperless links",
-                "enabled": true,
-                "system": { "paperless": {
-                    "settings": { "base_url": "https://paperless.example.com", "save_pdf": false },
-                    "login": { "api_token": "pl-test-token-secret" }
-                } }
-            }),
+            paperless_links("Paperless links"),
             StatusCode::CREATED,
         )
         .await?;

@@ -82,8 +82,11 @@ async fn plugin_view_serializes_expected_fields_without_credentials() -> anyhow:
             .context("next_sync_at should be string")?
             .ends_with('Z')
     );
-    assert!(json.get("password").is_none());
-    assert!(json.get("login").is_none());
+    let sent = json.to_string();
+    assert!(
+        !sent.contains("password") && !sent.contains("login"),
+        "{sent}"
+    );
     Ok(())
 }
 
@@ -122,7 +125,11 @@ async fn paperless_plugin_view_hides_credentials() -> anyhow::Result<()> {
     assert_eq!(server["base_url"], "https://paperless.example.com");
     assert_eq!(server["include_tags"], serde_json::json!(["taxes"]));
     assert_eq!(server["save_pdf"], true);
-    assert!(view_json.get("api_token").is_none());
+    let sent = view_json.to_string();
+    assert!(
+        !sent.contains("api_token") && !sent.contains("login"),
+        "{sent}"
+    );
 
     Ok(())
 }

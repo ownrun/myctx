@@ -15,7 +15,12 @@ use serde_json::{Value, json};
 /// What the console sends to connect a mailbox.
 pub fn mail_payload(name: &str, password: &str, sync_mode: &str) -> Value {
     json!({ "name": name, "enabled": true, "system": { "imap": {
-        "settings": { "host": "imap.gmail.com", "folders": ["INBOX"], "sync_mode": sync_mode },
+        "settings": {
+            "host": "imap.gmail.com", "port": 993, "tls_mode": "implicit", "folders": ["INBOX"],
+            "default_tags": ["email"], "sender_rules": [], "only_matching_rules": false,
+            "save_attachments": true, "max_initial_messages": 50, "poll_interval_secs": 300,
+            "sync_mode": sync_mode
+        },
         "login": { "username": "alice@gmail.com", "password": password }
     } } })
 }
@@ -23,7 +28,10 @@ pub fn mail_payload(name: &str, password: &str, sync_mode: &str) -> Value {
 /// What the console sends to connect Paperless.
 pub fn paperless_payload(name: &str) -> Value {
     json!({ "name": name, "enabled": true, "system": { "paperless": {
-        "settings": { "base_url": "https://paperless.example.com", "save_pdf": true },
+        "settings": {
+            "base_url": "https://paperless.example.com", "default_tags": ["paperless"], "include_tags": [],
+            "save_pdf": true, "sync_mode": "manual"
+        },
         "login": { "api_token": "pl-test-token-secret" }
     } } })
 }

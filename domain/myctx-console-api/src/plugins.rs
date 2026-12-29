@@ -14,6 +14,7 @@ pub use myctx_types::{
     ImportEmailStatus as ImportEmailStatusWire, PluginKind as PluginKindWire,
     SyncMode as SyncModeWire,
 };
+use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::deserialize_opt_blank_as_none;
@@ -47,6 +48,26 @@ where
     Ok(opt.unwrap_or_default())
 }
 
+/// A saved setting that is missing has a default, such as automatic sync for old mailboxes. A form has to send each one,
+/// so that nothing is turned on only because it was left out.
+fn every_setting<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: DeserializeOwned + Serialize,
+    D: Deserializer<'de>,
+{
+    let sent = serde_json::Map::deserialize(deserializer)?;
+    let names: Vec<String> = sent.keys().cloned().collect();
+    let settings: T = serde_json::from_value(sent.into()).map_err(D::Error::custom)?;
+    let all = serde_json::to_value(&settings).map_err(D::Error::custom)?;
+    let complete = all.as_object().is_some_and(|all| {
+        all.len() == names.len() && names.iter().all(|name| all.contains_key(name))
+    });
+    if !complete {
+        return Err(D::Error::custom("send every setting, and no others"));
+    }
+    Ok(settings)
+}
+
 /// What a person entered to connect a system, or to change a connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,17 +79,20 @@ pub struct PluginPayload {
 
 /// The settings and the login of one system. When a connection changes, a login without its secret keeps the saved one.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub enum PluginForm {
     Imap {
+        #[serde(deserialize_with = "every_setting")]
         settings: MailSettings,
         login: MailLogin,
     },
     Paperless {
+        #[serde(deserialize_with = "every_setting")]
         settings: PaperlessSettings,
         login: PaperlessLogin,
     },
     Bitwarden {
+        #[serde(deserialize_with = "every_setting")]
         settings: BitwardenSettings,
         login: BitwardenLogin,
     },

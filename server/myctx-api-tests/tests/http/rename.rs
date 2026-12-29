@@ -36,7 +36,12 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
                 "name": "UUID AAD Mail",
                 "enabled": true,
                 "system": { "imap": {
-                    "settings": { "host": "imap.gmail.com", "sync_mode": "auto" },
+                    "settings": {
+                        "host": "imap.gmail.com", "port": 993, "tls_mode": "implicit", "folders": ["INBOX"],
+                        "default_tags": ["email"], "sender_rules": [], "only_matching_rules": false,
+                        "save_attachments": true, "max_initial_messages": 50, "poll_interval_secs": 300,
+                        "sync_mode": "auto"
+                    },
                     "login": { "username": "alice@gmail.com", "password": "app-password-uuid-1234" }
                 } }
             }),

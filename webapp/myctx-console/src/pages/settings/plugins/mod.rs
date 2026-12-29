@@ -853,10 +853,6 @@ pub fn PluginsSettingsView(
                     let live_plugin = Signal::derive(move || {
                         plugins.get().into_iter().find(|s| s.id == edit_id)
                     });
-                    let matching_draft = pending_draft
-                        .get_untracked()
-                        .filter(|b| b.target == PluginRouteTarget::Edit(edit_id) && b.kind == kind)
-                        .map(|b| b.draft);
                     let show_draft_banner = Signal::derive(move || {
                         pending_draft
                             .get()
@@ -873,7 +869,7 @@ pub fn PluginsSettingsView(
                                 <PaperlessPluginEditor
                                     initial=Some((src, settings))
                                     live_plugin=live_plugin
-                                    draft=matching_draft
+                                    draft=None
                                     show_draft_banner=show_draft_banner
                                     clear_secret_nonce=clear_secret_nonce
                                     focus_secret=should_focus_secret
@@ -918,7 +914,7 @@ pub fn PluginsSettingsView(
                                 <ImapPluginEditor
                                     initial=Some((src, settings))
                                     live_plugin=live_plugin
-                                    draft=matching_draft
+                                    draft=None
                                     show_draft_banner=show_draft_banner
                                     clear_secret_nonce=clear_secret_nonce
                                     focus_secret=should_focus_secret
