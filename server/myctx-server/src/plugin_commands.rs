@@ -7,16 +7,16 @@ use myctx_caller::Caller;
 use myctx_config::{Config, DbRole};
 use myctx_db::db::DbPools;
 use myctx_options::stores;
-use myctx_plugin_imap::{ImapCredentials, ImapSourceConfig, ImapTransport as _, LiveImapTransport};
+use myctx_plugin_imap::{ImapCredentials, ImapPluginConfig, ImapTransport as _, LiveImapTransport};
 use myctx_plugins::store::{
-    SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
+    PluginChange, PluginOwner, create_plugin_with_limit, list_user_plugins, update_plugin_tx,
 };
 use myctx_plugins::{
-    Connections, Login, LoginChange, SourceAuditActor, SourceAuditMeta, SourceRecord,
-    SourceSyncEngine, SyncOutcome,
+    Connections, Login, LoginChange, PluginAuditActor, PluginAuditMeta, PluginRecord,
+    PluginSyncEngine, SyncOutcome,
 };
 use myctx_types::{
-    EffectiveScopes, ImapTlsMode, SourceKind, SourceName, SourceUuid, SyncMode, UserId, Username,
+    EffectiveScopes, ImapTlsMode, PluginKind, PluginName, PluginUuid, SyncMode, UserId, Username,
 };
 use zeroize::Zeroizing;
 
@@ -24,7 +24,7 @@ use crate::options::sync_options;
 use crate::plugins::plugins;
 use crate::run::connect_database;
 
-async fn start_engine() -> Result<(DbPools, SourceSyncEngine)> {
+async fn start_engine() -> Result<(DbPools, PluginSyncEngine)> {
     let mut config = Config::load_from_env()?;
     config.verify_runtime_prereqs()?;
     let (pools, _enabled_users) = connect_database(&config).await?;
@@ -32,21 +32,21 @@ async fn start_engine() -> Result<(DbPools, SourceSyncEngine)> {
     let blobs: Arc<dyn BlobStore> = Arc::new(stores::open_registry(&config).await?);
     // Drop and zeroize all raw age private identities immediately after eager boot validation.
     config.secrets.drop_private_keys();
-    let engine = SourceSyncEngine::new(sync_options(&config), pools.clone(), blobs, plugins());
+    let engine = PluginSyncEngine::new(sync_options(&config), pools.clone(), blobs, plugins());
     Ok((pools, engine))
 }
 
-pub async fn sync_source(source_id: SourceUuid) -> Result<SyncOutcome> {
+pub async fn sync_plugin(plugin_id: PluginUuid) -> Result<SyncOutcome> {
     let (pools, engine) = start_engine().await?;
-    let outcome = engine.sync_source_by_id(source_id).await?;
+    let outcome = engine.sync_plugin_by_id(plugin_id).await?;
     pools.close().await;
     Ok(outcome)
 }
 
-/// Sync all enabled sources, or those of one person by ID or name. The number counts the ones that could not be loaded.
-pub async fn sync_sources(
+/// Sync all enabled plugins, or those of one person by ID or name. The number counts the ones that could not be loaded.
+pub async fn sync_plugins(
     user: Option<&str>,
-) -> Result<(Vec<(SourceRecord, Result<SyncOutcome>)>, usize)> {
+) -> Result<(Vec<(PluginRecord, Result<SyncOutcome>)>, usize)> {
     let (pools, engine) = start_engine().await?;
     let user_filter = match user {
         Some(raw) => {
@@ -75,8 +75,8 @@ pub async fn sync_sources(
     Ok(synced)
 }
 
-/// An IMAP source as a person typed it. Nothing is checked yet.
-pub struct ImapSource {
+/// An IMAP plugin as a person typed it. Nothing is checked yet.
+pub struct ImapPlugin {
     /// ID or name of the owner.
     pub user: String,
     pub name: String,
@@ -92,14 +92,14 @@ pub struct ImapSource {
     pub no_test: bool,
 }
 
-pub struct UpsertedSource {
-    pub record: SourceRecord,
+pub struct UpsertedPlugin {
+    pub record: PluginRecord,
     pub owner_role: Username,
     pub created: bool,
 }
 
-/// Create the source, or change the one of this person with the same name.
-pub async fn upsert_source(args: ImapSource, password: impl Read) -> Result<UpsertedSource> {
+/// Create the plugin, or change the one of this person with the same name.
+pub async fn upsert_plugin(args: ImapPlugin, password: impl Read) -> Result<UpsertedPlugin> {
     let raw_user = args.user.trim().to_string();
     let parsed_uid = UserId::parse(&raw_user).ok();
     let parsed_role = if parsed_uid.is_none() {
@@ -107,7 +107,7 @@ pub async fn upsert_source(args: ImapSource, password: impl Read) -> Result<Upse
     } else {
         None
     };
-    let name = SourceName::try_new(&args.name)?;
+    let name = PluginName::try_new(&args.name)?;
     let tls_mode = args
         .tls_mode
         .trim()
@@ -136,10 +136,8 @@ pub async fn upsert_source(args: ImapSource, password: impl Read) -> Result<Upse
     creds.validate()?;
 
     let config = Arc::new(Config::load_from_env()?);
-    if !config.sources.enabled {
-        anyhow::bail!(
-            "sources.enabled is false in config.toml; enable [sources] before adding sources"
-        );
+    if config.plugins.enabled == Some(false) {
+        anyhow::bail!("plugins.enabled is false in config.toml, so nobody can connect one");
     }
     config.verify_runtime_prereqs()?;
     let (pools, enabled_users) = connect_database(&config).await?;
@@ -171,7 +169,7 @@ pub async fn upsert_source(args: ImapSource, password: impl Read) -> Result<Upse
             .collect::<Result<Vec<_>, _>>()?
     };
 
-    let mut imap_cfg = ImapSourceConfig {
+    let mut imap_cfg = ImapPluginConfig {
         host: args.host,
         port: args.port,
         tls_mode,
@@ -184,8 +182,8 @@ pub async fn upsert_source(args: ImapSource, password: impl Read) -> Result<Upse
         sender_rules: Vec::new(),
         only_matching_rules: false,
         save_attachments: args.save_attachments,
-        max_initial_messages: config.sources.max_initial_messages,
-        poll_interval: config.sources.default_poll_interval,
+        max_initial_messages: config.plugins.max_initial_messages,
+        poll_interval: config.plugins.default_poll_interval,
         sync_mode,
     };
     imap_cfg
@@ -194,14 +192,14 @@ pub async fn upsert_source(args: ImapSource, password: impl Read) -> Result<Upse
 
     if !args.no_test {
         LiveImapTransport
-            .test_and_list_folders(&imap_cfg, &creds, &config.sources.allowed_private_hosts)
+            .test_and_list_folders(&imap_cfg, &creds, &config.plugins.allowed_private_hosts)
             .await
             .context("IMAP connectivity test failed (pass --no-test to skip)")?;
     }
 
     let key_id = pools.keys().id();
-    let audit_meta = SourceAuditMeta {
-        actor: SourceAuditActor::Cli,
+    let audit_meta = PluginAuditMeta {
+        actor: PluginAuditActor::Cli,
         auth_key_id: None,
         session_jti: None,
         enc_key_id: key_id.as_deref(),
@@ -212,40 +210,40 @@ pub async fn upsert_source(args: ImapSource, password: impl Read) -> Result<Upse
         reason = "the administrator acts for the owner"
     )]
     let caller = Caller::new(owner_user_id, EffectiveScopes::console_full(), "sync-cli")
-        .with_reason("myctx upsert-source");
+        .with_reason("myctx upsert-plugin");
     let connections = Connections::new(pools.clone(), plugins());
-    let existing = list_user_sources(&connections, &caller)
+    let existing = list_user_plugins(&connections, &caller)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .into_iter()
         .find(|s| s.name.eq_ignore_ascii_case(name.as_str()));
 
-    let owner = SourceOwner {
+    let owner = PluginOwner {
         id: owner_user_id,
         username: &owner_role,
     };
     let (record, created) = if let Some(prev) = existing {
-        if prev.kind != SourceKind::Imap {
+        if prev.kind != PluginKind::Imap {
             pools.close().await;
             anyhow::bail!(
-                "source {:?} already exists as a non-IMAP connector ({})",
+                "plugin {:?} already exists and is not a mailbox ({})",
                 prev.name,
                 prev.kind.as_str()
             );
         }
-        let kept: ImapSourceConfig = serde_json::from_value(prev.settings.saved)?;
+        let kept: ImapPluginConfig = serde_json::from_value(prev.settings.saved)?;
         imap_cfg.sender_rules = kept.sender_rules;
         imap_cfg.only_matching_rules = kept.only_matching_rules;
         imap_cfg.max_initial_messages = kept.max_initial_messages;
         imap_cfg.poll_interval = kept.poll_interval;
-        let updated = update_source_tx(
+        let updated = update_plugin_tx(
             &connections,
             &caller,
             owner,
             prev.id,
-            SourceChange {
+            PluginChange {
                 name,
-                kind: SourceKind::Imap,
+                kind: PluginKind::Imap,
                 settings: imap_cfg.settings()?,
                 login: LoginChange::New(Login::of(&creds)?),
                 enabled: true,
@@ -255,18 +253,18 @@ pub async fn upsert_source(args: ImapSource, password: impl Read) -> Result<Upse
         )
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?
-        .context("source disappeared during update")?
+        .context("plugin disappeared during update")?
         .0;
         (updated, false)
     } else {
-        let inserted = create_source_with_limit(
+        let inserted = create_plugin_with_limit(
             &connections,
             &caller,
             owner,
-            config.sources.max_sources_per_user,
-            SourceChange {
+            config.plugins.max_plugins_per_user,
+            PluginChange {
                 name,
-                kind: SourceKind::Imap,
+                kind: PluginKind::Imap,
                 settings: imap_cfg.settings()?,
                 login: LoginChange::New(Login::of(&creds)?),
                 enabled: true,
@@ -280,7 +278,7 @@ pub async fn upsert_source(args: ImapSource, password: impl Read) -> Result<Upse
     };
 
     pools.close().await;
-    Ok(UpsertedSource {
+    Ok(UpsertedPlugin {
         record,
         owner_role,
         created,

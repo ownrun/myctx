@@ -55,7 +55,7 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
     assert_eq!(defaults.space, None);
     assert!(defaults.tags.is_empty());
     assert_eq!(defaults.origin, None);
-    assert_eq!(defaults.source_prefix, None);
+    assert_eq!(defaults.plugin_prefix, None);
     assert_eq!(defaults.expiring_days, None);
     assert!(!defaults.include_archived);
     assert_eq!(defaults.sort, None);
@@ -71,7 +71,7 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
         tag: Some("  ".into()),
         tags: Some(" , , ".into()),
         origin: Some("  ".into()),
-        source_prefix: Some(" ".into()),
+        plugin_prefix: Some(" ".into()),
         expiring_days: Some("".into()),
         include_archived: Some("".into()),
         sort: Some("  ".into()),
@@ -89,7 +89,7 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
         tag: Some(" Travel ".into()),
         tags: Some("Школа, travel , Kid1 ".into()),
         origin: Some("EMAIL".into()),
-        source_prefix: Some("019A2B3C4D5E".into()),
+        plugin_prefix: Some("019A2B3C4D5E".into()),
         expiring_days: Some("99999".into()),
         include_archived: Some("true".into()),
         sort: Some(" TITLE ".into()),
@@ -105,14 +105,14 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
     assert_eq!(clamped_hi.tags, vec!["школа", "travel", "kid1"]);
     assert_eq!(clamped_hi.origin, Some(OriginFilter::Email));
     assert_eq!(
-        clamped_hi.source_prefix.as_ref().map(SourcePrefix::as_str),
+        clamped_hi.plugin_prefix.as_ref().map(PluginPrefix::as_str),
         Some("019a2b3c4d5e")
     );
     assert_eq!(
         clamped_hi
-            .source_prefix
+            .plugin_prefix
             .as_ref()
-            .map(SourcePrefix::email_external_key_prefix)
+            .map(PluginPrefix::email_external_key_prefix)
             .as_deref(),
         Some("email:019a2b3c4d5e:")
     );
@@ -158,7 +158,7 @@ fn search_kinds(
 }
 
 #[test]
-fn documents_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Result<()> {
+fn documents_query_rejects_invalid_tags_origin_and_plugin_prefix() -> anyhow::Result<()> {
     // More tags than a document can have
     let too_many_tags = (0..=Tag::MAX_PER_DOCUMENT)
         .map(|i| format!("t{i}"))
@@ -195,36 +195,36 @@ fn documents_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Re
         .is_err()
     );
 
-    // Invalid source_prefix: too short, too long, non-hex
+    // Invalid plugin_prefix: too short, too long, non-hex
     ["1234567", &"a".repeat(33), "zzzzzzzz", "1234-5678"]
         .into_iter()
         .for_each(|bad| {
             assert!(
                 parse_documents_params(&RawDocumentsQuery {
-                    source_prefix: Some(bad.into()),
+                    plugin_prefix: Some(bad.into()),
                     ..Default::default()
                 })
                 .is_err(),
-                "expected source_prefix `{bad}` to be rejected"
+                "expected plugin_prefix `{bad}` to be rejected"
             );
         });
     // Valid 8-char and 32-char hex prefixes accepted
-    let prefix8 = parse_source_prefix(Some("deadbeef"))?;
-    assert_eq!(prefix8.as_ref().map(SourcePrefix::as_str), Some("deadbeef"));
+    let prefix8 = parse_plugin_prefix(Some("deadbeef"))?;
+    assert_eq!(prefix8.as_ref().map(PluginPrefix::as_str), Some("deadbeef"));
     assert_eq!(
         prefix8
             .as_ref()
-            .map(SourcePrefix::email_external_key_prefix)
+            .map(PluginPrefix::email_external_key_prefix)
             .as_deref(),
         Some("email:deadbeef:")
     );
     let hex32 = "0123456789abcdef0123456789abcdef";
-    let prefix32 = parse_source_prefix(Some(hex32))?;
-    assert_eq!(prefix32.as_ref().map(SourcePrefix::as_str), Some(hex32));
+    let prefix32 = parse_plugin_prefix(Some(hex32))?;
+    assert_eq!(prefix32.as_ref().map(PluginPrefix::as_str), Some(hex32));
     assert_eq!(
         prefix32
             .as_ref()
-            .map(SourcePrefix::email_external_key_prefix)
+            .map(PluginPrefix::email_external_key_prefix)
             .as_deref(),
         Some(format!("email:{hex32}:").as_str())
     );
@@ -304,7 +304,7 @@ fn axum_query_extractors_preserve_empty_string_and_truthy_bool_semantics() -> an
     use axum::extract::Query;
     use axum::http::Uri;
     use myctx_console_api::access::CirclesListQuery;
-    use myctx_types::{DocumentSortOrder, FileKind, OriginFilter, SourcePrefix, SpaceName};
+    use myctx_types::{DocumentSortOrder, FileKind, OriginFilter, PluginPrefix, SpaceName};
 
     let uri = |s: &str| -> anyhow::Result<Uri> { Ok(s.parse::<Uri>()?) };
 
@@ -318,11 +318,11 @@ fn axum_query_extractors_preserve_empty_string_and_truthy_bool_semantics() -> an
 
     // DocumentsQuery via Axum Query<T>: empty strings, truthy flags, case-insensitive enums.
     let Query(docs_empty) = Query::<DocumentsQuery>::try_from_uri(&uri(
-        "/api/content/documents?q=&space=&origin=&source_prefix=&expiring_days=&include_archived=&sort=&limit=&offset=",
+        "/api/content/documents?q=&space=&origin=&plugin_prefix=&expiring_days=&include_archived=&sort=&limit=&offset=",
     )?)?;
     assert_eq!(docs_empty.space, None);
     assert_eq!(docs_empty.origin, None);
-    assert_eq!(docs_empty.source_prefix, None);
+    assert_eq!(docs_empty.plugin_prefix, None);
     assert_eq!(docs_empty.expiring_days, None);
     assert_eq!(docs_empty.include_archived, None);
     assert_eq!(docs_empty.sort, None);
@@ -330,13 +330,13 @@ fn axum_query_extractors_preserve_empty_string_and_truthy_bool_semantics() -> an
     assert_eq!(docs_empty.offset, None);
 
     let Query(docs_full) = Query::<DocumentsQuery>::try_from_uri(&uri(
-        "/api/content/documents?space=Family&origin=EMAIL&source_prefix=019A2B3C&expiring_days=30&include_archived=1&sort=TITLE&limit=25&offset=10",
+        "/api/content/documents?space=Family&origin=EMAIL&plugin_prefix=019A2B3C&expiring_days=30&include_archived=1&sort=TITLE&limit=25&offset=10",
     )?)?;
     assert_eq!(docs_full.space, Some(SpaceName::try_new("family")?));
     assert_eq!(docs_full.origin, Some(OriginFilter::Email));
     assert_eq!(
-        docs_full.source_prefix,
-        Some(SourcePrefix::try_new("019a2b3c")?)
+        docs_full.plugin_prefix,
+        Some(PluginPrefix::try_new("019a2b3c")?)
     );
     assert_eq!(docs_full.expiring_days, Some(30));
     assert_eq!(docs_full.include_archived, Some(true));

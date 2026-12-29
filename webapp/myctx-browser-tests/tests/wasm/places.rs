@@ -316,15 +316,15 @@ async fn a_filter_changes_only_its_part_of_the_address() -> Result<()> {
         "/?space=alice&prefix=Travel&tag=home&origin=note&src=0123abcd",
     )
     .await?;
-    choose(filter, "From connectors").await?;
+    choose(filter, "From plugins").await?;
     address(
         &page,
         "/?space=alice&prefix=Travel&tag=home&origin=email&src=0123abcd",
     )
     .await?;
-    remove("From connectors").await?;
+    remove("From plugins").await?;
     address(&page, "/?space=alice&prefix=Travel&tag=home&src=0123abcd").await?;
-    remove("Source: 0123abcd").await?;
+    remove("Plugin: 0123abcd").await?;
     address(&page, "/?space=alice&prefix=Travel&tag=home").await?;
 
     page.goto(&env.url(all)).await?;

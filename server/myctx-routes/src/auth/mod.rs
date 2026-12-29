@@ -31,7 +31,7 @@ use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
 use crate::http::{api_error, api_json, api_reauth_error, redirect_found, redirect_with_err};
 use crate::options::HttpOptions;
-use crate::routes::sources::{SourceDefaultsView, invalidate_feed_cache, load_source_views};
+use crate::routes::plugins::{PluginDefaultsView, invalidate_feed_cache, load_plugin_views};
 use crate::session::{Session, submitted_csrf_header, verify_csrf};
 
 pub fn router() -> ConsoleRouter {
@@ -339,7 +339,7 @@ async fn get_api_auth(
 }
 
 async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) -> Response {
-    let sources_enabled = state.sources.is_some();
+    let plugins_enabled = state.plugins.is_some();
     let oidc_display_name = state.options.default_provider().display_name.clone();
 
     let session = match AuthCookie::WebSession.read(&state.options, &headers) {
@@ -348,7 +348,7 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
                 StatusCode::OK,
                 &MeResponse::SignedOut {
                     authenticated: false,
-                    sources_enabled,
+                    plugins_enabled,
                     oidc_display_name,
                 },
             );
@@ -360,7 +360,7 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
                     StatusCode::OK,
                     &MeResponse::SignedOut {
                         authenticated: false,
-                        sources_enabled,
+                        plugins_enabled,
                         oidc_display_name,
                     },
                 );
@@ -388,16 +388,16 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
             );
         }
     };
-    let (defaults, sources) = if let Some(services) = &state.sources {
-        let views = match load_source_views(&state, &services.sync, &session).await {
+    let (defaults, plugins) = if let Some(services) = &state.plugins {
+        let views = match load_plugin_views(&state, &services.sync, &session).await {
             Ok(views) => views,
             Err(response) => return response,
         };
 
         (
-            Some(SourceDefaultsView {
-                max_initial_messages: state.options.source_defaults.max_initial_messages,
-                poll_interval: state.options.source_defaults.poll_interval,
+            Some(PluginDefaultsView {
+                max_initial_messages: state.options.plugin_defaults.max_initial_messages,
+                poll_interval: state.options.plugin_defaults.poll_interval,
             }),
             views,
         )
@@ -409,7 +409,7 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
         StatusCode::OK,
         &MeResponse::SignedIn {
             authenticated: true,
-            sources_enabled,
+            plugins_enabled,
             user_id: session.user_id,
             user: username,
             display_name: session.display_name,
@@ -418,7 +418,7 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
             oidc_display_name,
             uploads: build_upload_capabilities(&state),
             defaults,
-            sources,
+            plugins,
         },
     )
 }

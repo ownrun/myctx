@@ -167,14 +167,14 @@ dcr_enabled = true
 issuer = "https://auth.example.com/auth/v1"
 client_id = "lc"
 "#,
-        // sources.session_ttl_secs removed
+        // plugins.session_ttl_secs removed
         r#"
 [server]
 public_base_url = "https://ctx.example.com"
 [auth.provider]
 issuer = "https://auth.example.com/auth/v1"
 client_id = "lc"
-[sources]
+[plugins]
 session_ttl_secs = 3600
 "#,
         // auto_provision removed
@@ -2428,7 +2428,7 @@ download_ttl = "20m"
 upload_ttl = "15m"
 multipart_session_ttl = "2d"
 
-[sources]
+[plugins]
 poll_tick = "45s"
 default_poll_interval = "10m"
 "#;
@@ -2457,15 +2457,15 @@ default_poll_interval = "10m"
         cfg.files.multipart_session_ttl,
         Duration::from_secs(172_800)
     );
-    assert_eq!(cfg.sources.poll_tick, Duration::from_secs(45));
-    assert_eq!(cfg.sources.default_poll_interval, Duration::from_secs(600));
+    assert_eq!(cfg.plugins.poll_tick, Duration::from_secs(45));
+    assert_eq!(cfg.plugins.default_poll_interval, Duration::from_secs(600));
 
     // Removed legacy numeric keys must fail closed under deny_unknown_fields.
     [
         "[server]\npublic_base_url = \"https://ctx.example.com\"\ndb_statement_timeout_ms = 10000\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n",
         "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n[auth.sessions]\nidle_ttl_secs = 604800\n",
         "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n[files]\ndownload_ttl_secs = 900\n",
-        "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n[sources]\npoll_tick_secs = 30\n",
+        "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n[plugins]\npoll_tick_secs = 30\n",
     ]
     .into_iter()
     .for_each(|legacy| {
@@ -2521,4 +2521,47 @@ required_scopes = ["openid"]
         Some("http://127.0.0.1:8080/oauth/introspect")
     );
     Ok(())
+}
+
+#[test]
+fn the_old_names_of_the_plugin_settings_mean_the_new_ones() -> anyhow::Result<()> {
+    let load = |plugins: &str| {
+        let toml = format!(
+            "[server]\npublic_base_url = \"https://ctx.example.com\"\n[auth.provider]\nissuer = \"https://auth.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n{plugins}"
+        );
+        Config::from_toml_and_secrets(&toml, minimal_secrets())
+    };
+    let rest =
+        "enabled = false\npoll_tick = \"45s\"\nallowed_private_hosts = [\"mail.example.com\"]\n";
+    let new = load(&format!("[plugins]\nmax_plugins_per_user = 7\n{rest}"))?;
+    let old = load(&format!("[sources]\nmax_sources_per_user = 7\n{rest}"))?;
+    assert_eq!(new.plugins.max_plugins_per_user, 7);
+    assert_eq!(format!("{:?}", old.plugins), format!("{:?}", new.plugins));
+
+    let both = load("[plugins]\nenabled = true\n[sources]\nenabled = true\n");
+    let error = both.err().map(|err| err.to_string()).unwrap_or_default();
+    assert!(
+        error.contains("[plugins]") && error.contains("[sources]"),
+        "{error}"
+    );
+    assert!(load("[plugins]\nmax_plugins_per_user = 7\nmax_sources_per_user = 7\n").is_err());
+    Ok(())
+}
+
+#[test]
+fn plugins_are_on_with_a_key_unless_the_settings_say_otherwise() {
+    [
+        (None, true, true),
+        (None, false, false),
+        (Some(false), true, false),
+        (Some(true), false, true),
+    ]
+    .into_iter()
+    .for_each(|(enabled, database_has_key, on)| {
+        let plugins = PluginsConfig {
+            enabled,
+            ..Default::default()
+        };
+        assert_eq!(plugins.are_on(database_has_key), on, "{enabled:?}");
+    });
 }

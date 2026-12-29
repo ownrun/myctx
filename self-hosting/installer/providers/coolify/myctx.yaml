@@ -76,7 +76,7 @@ services:
       # Both turn on sensitive records.
       MYCTX_SERVER_KEY: ${MYCTX_SERVER_KEY:-}
       MYCTX_RECOVERY_RECIPIENT: ${MYCTX_RECOVERY_RECIPIENT:-}
-      # Only for the upgrade of a version that still has secret fields or its own key for connected sources.
+      # Only for the upgrade of a version that still has secret fields or its own key for plugins.
       MYCTX_SECRETS_KEY: ${MYCTX_SECRETS_KEY:-}
       MYCTX_SOURCES_KEY: ${MYCTX_SOURCES_KEY:-}
 

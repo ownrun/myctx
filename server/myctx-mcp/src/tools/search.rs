@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use myctx_access::circles::{list_circles, list_known_users};
 use myctx_access::{MemberOrder, my_level};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
-use myctx_plugins::query_source_import_stats;
-use myctx_plugins::store::list_user_sources;
+use myctx_plugins::query_plugin_import_stats;
+use myctx_plugins::store::list_user_plugins;
 use myctx_search::documents::{
     DEFAULT_EXPIRING_DAYS, DocumentSortOrder, ExpiringDocumentsQuery, ExpiringSearchFilter,
     MAX_EXPIRING_FILTER_DAYS, SEARCH_CANDIDATES, SearchDocumentsQuery, query_expiring_documents,
@@ -14,8 +14,8 @@ use myctx_search::files::{FileFilter, FileSearch, browse_files};
 use myctx_search::orientation::orientation;
 use myctx_search::shared::shared_with_person;
 use myctx_types::{
-    AuthScope, ImapFolder, MAX_QUERY_CHARS, RecordKind, RecordPrefix, SnippetSegment, SourceKind,
-    SourceUuid, SpaceName, Tag,
+    AuthScope, ImapFolder, MAX_QUERY_CHARS, PluginKind, PluginUuid, RecordKind, RecordPrefix,
+    SnippetSegment, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
@@ -25,7 +25,7 @@ use crate::schema::access::sharing::{CircleMemberSummary, CircleSummary};
 use crate::schema::records::files::FileDetails;
 use crate::schema::search::{
     ConsolePages, ExpiringDocumentSummary, FileHit, KnownUserEntry, OrientInput,
-    OrientLimitsOutput, OrientOutput, OrientSourceSummary, PrefixEntry, RecentDocumentSummary,
+    OrientLimitsOutput, OrientOutput, OrientPluginSummary, PrefixEntry, RecentDocumentSummary,
     SearchFilesInput, SearchFilesOutput, SearchHit, SearchRecordsInput, SearchRecordsOutput,
     TagEntry,
 };
@@ -35,7 +35,7 @@ fn console_pages(deps: &ToolDeps) -> ConsolePages {
     let page = |tab: &str| format!("{}/?tab={tab}", deps.options.public_base_url);
     ConsolePages {
         trash: page("trash"),
-        plugins: deps.sources.is_some().then(|| page("plugins")),
+        plugins: deps.plugins.is_some().then(|| page("plugins")),
         // The open requests are above the list of assistants.
         requests: page("agents"),
         assistants: page("agents"),
@@ -206,28 +206,28 @@ pub async fn orient(
         recent_documents,
         expiring_soon,
         expiring_has_more: found.expiring_has_more,
-        sources: None,
+        plugins: None,
         console_pages: console_pages(deps),
     };
 
-    if auth.caller.scopes().has(AuthScope::SourcesRead) && deps.sources.is_some() {
-        let records = list_user_sources(&deps.connections, &auth.caller).await?;
-        let source_ids: Vec<SourceUuid> = records.iter().map(|s| s.id).collect();
-        let mut stats_by_source = if source_ids.is_empty() {
+    if auth.caller.scopes().has(AuthScope::SourcesRead) && deps.plugins.is_some() {
+        let records = list_user_plugins(&deps.connections, &auth.caller).await?;
+        let plugin_ids: Vec<PluginUuid> = records.iter().map(|s| s.id).collect();
+        let mut stats_by_plugin = if plugin_ids.is_empty() {
             HashMap::new()
         } else {
-            query_source_import_stats(&deps.connections, auth, &source_ids).await?
+            query_plugin_import_stats(&deps.connections, auth, &plugin_ids).await?
         };
         let summaries = records
             .into_iter()
             .map(|src| {
-                let imported_count = stats_by_source
+                let imported_count = stats_by_plugin
                     .remove(&src.id)
                     .map_or(0, |st| st.imported_count);
-                OrientSourceSummary {
+                OrientPluginSummary {
                     id: src.id,
                     kind: src.kind,
-                    folders: (src.kind == SourceKind::Imap).then(|| {
+                    folders: (src.kind == PluginKind::Imap).then(|| {
                         let parts = src.settings.parts.iter();
                         parts
                             .filter_map(|part| ImapFolder::try_new(part.as_str()).ok())
@@ -243,7 +243,7 @@ pub async fn orient(
                 }
             })
             .collect();
-        output.sources = Some(summaries);
+        output.plugins = Some(summaries);
     }
 
     json_success(&output)
@@ -380,7 +380,7 @@ pub async fn search_records(
                 prefix: prefix.as_ref(),
                 tags: tags.as_deref(),
                 origin: None,
-                source_prefix: None,
+                plugin_prefix: None,
                 sort: DocumentSortOrder::Expiring,
                 limit: i64::from(end - offset) + 1,
                 offset: i64::from(offset),
@@ -417,7 +417,7 @@ pub async fn search_records(
                     include_overdue,
                 }),
                 origin: None,
-                source_prefix: None,
+                plugin_prefix: None,
             },
             offset as usize..end as usize,
         ))

@@ -16,7 +16,7 @@ pub(super) fn AgentLevels(
     agent_id: AgentId,
     agents: ReadSignal<Vec<AgentView>>,
     set_agents: WriteSignal<Vec<AgentView>>,
-    sources_enabled: bool,
+    plugins_enabled: bool,
     now_ms: ReadSignal<f64>,
     saving: ReadSignal<bool>,
     set_saving: WriteSignal<bool>,
@@ -138,8 +138,8 @@ pub(super) fn AgentLevels(
         }
         .map(|text| view! { <small>{text}</small> })
     };
-    let sources = move || {
-        let agent = agent.get().filter(|_| sources_enabled)?;
+    let plugins = move || {
+        let agent = agent.get().filter(|_| plugins_enabled)?;
         let scopes = active_agent_scopes(&agent, now_ms.get());
         scopes.contains(&AuthScope::SourcesRead).then(|| {
             if scopes.contains(&AuthScope::SourcesWrite) {
@@ -176,9 +176,9 @@ pub(super) fn AgentLevels(
                     <span>"Sensitive records"</span>
                     <span>"Only find. It always asks for more"</span>
                 </div>
-                {move || sources().map(|text| view! {
+                {move || plugins().map(|text| view! {
                     <div class="agent-level-fixed">
-                        <span>"Connectors"</span>
+                        <span>"Plugins"</span>
                         <span>{text}</span>
                     </div>
                 })}

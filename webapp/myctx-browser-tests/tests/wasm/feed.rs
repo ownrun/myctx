@@ -3,43 +3,43 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
-    api_error, circle_summary, empty_overview, imap_source_view, paperless_source_view,
+    api_error, circle_summary, empty_overview, imap_plugin_view, paperless_plugin_view,
     signed_in_me_builder, space_summary,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_console_api::search::{PrefixSummary, PrefixesResponse};
-use myctx_console_api::sources::{
-    EmailAttachmentMetaView, EmailFeedCountsView, EmailFeedHitView, EmailFeedResponse,
-    EmailFeedSourceStatusView, EmailImportPayload, EmailImportStatusWire, EmailPreviewPayload,
+use myctx_console_api::plugins::{
+    EmailAttachmentMetaView, EmailFeedCountsView, EmailFeedHitView, EmailFeedPluginStatusView,
+    EmailFeedResponse, EmailImportPayload, EmailImportStatusWire, EmailPreviewPayload,
     EmailTriagePayload, EmailTriageResponse, GetEmailOutcomeView, ImportEmailOutcomeView,
     ImportEmailStatusWire, PaperlessImportPayload, PaperlessPreviewOutcomeView,
-    PaperlessTriagePayload, PaperlessTriageResponse, SourceDefaultsView, SourceKindWire,
+    PaperlessTriagePayload, PaperlessTriageResponse, PluginDefaultsView, PluginKindWire,
 };
+use myctx_console_api::search::{PrefixSummary, PrefixesResponse};
 use myctx_types::{
-    ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId, RecordPrefix, RecordUuid,
-    SourceUuid, SpaceName,
+    ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId, PluginUuid, RecordPrefix,
+    RecordUuid, SpaceName,
 };
 use serde_json::json;
 use tokio::sync::Mutex;
 
-fn default_source_defaults() -> SourceDefaultsView {
-    SourceDefaultsView {
+fn default_plugin_defaults() -> PluginDefaultsView {
+    PluginDefaultsView {
         max_initial_messages: 50,
         poll_interval: std::time::Duration::from_secs(300),
     }
 }
 
-fn imap_source_status(
-    source_id: SourceUuid,
-    source_name: &str,
+fn imap_plugin_status(
+    plugin_id: PluginUuid,
+    plugin_name: &str,
     folder: &str,
     hit_count: usize,
     new_count: usize,
-) -> EmailFeedSourceStatusView {
-    EmailFeedSourceStatusView {
-        source_id,
-        source_name: source_name.to_string(),
-        kind: SourceKindWire::Imap,
+) -> EmailFeedPluginStatusView {
+    EmailFeedPluginStatusView {
+        plugin_id,
+        plugin_name: plugin_name.to_string(),
+        kind: PluginKindWire::Imap,
         folder: ImapFolder::try_optional(Some(folder)).ok().flatten(),
         uidvalidity: ImapUidValidity::new(7),
         ok: true,
@@ -49,17 +49,17 @@ fn imap_source_status(
     }
 }
 
-fn paperless_source_status(
-    source_id: SourceUuid,
-    source_name: &str,
+fn paperless_plugin_status(
+    plugin_id: PluginUuid,
+    plugin_name: &str,
     folder: &str,
     hit_count: usize,
     new_count: usize,
-) -> EmailFeedSourceStatusView {
-    EmailFeedSourceStatusView {
-        source_id,
-        source_name: source_name.to_string(),
-        kind: SourceKindWire::Paperless,
+) -> EmailFeedPluginStatusView {
+    EmailFeedPluginStatusView {
+        plugin_id,
+        plugin_name: plugin_name.to_string(),
+        kind: PluginKindWire::Paperless,
         folder: ImapFolder::try_optional(Some(folder)).ok().flatten(),
         uidvalidity: None,
         ok: true,
@@ -70,8 +70,8 @@ fn paperless_source_status(
 }
 
 fn imap_feed_hit(
-    source_id: SourceUuid,
-    source_name: &str,
+    plugin_id: PluginUuid,
+    plugin_name: &str,
     folder: &str,
     uid: u32,
     from: &str,
@@ -79,9 +79,9 @@ fn imap_feed_hit(
     external_key: Option<&str>,
 ) -> Result<EmailFeedHitView> {
     Ok(EmailFeedHitView {
-        source_id,
-        source_name: source_name.to_string(),
-        kind: SourceKindWire::Imap,
+        plugin_id,
+        plugin_name: plugin_name.to_string(),
+        kind: PluginKindWire::Imap,
         folder: ImapFolder::try_optional(Some(folder))?,
         uidvalidity: Some(ImapUidValidity::try_new(7)?),
         uid: Some(ImapUid::try_new(uid)?),
@@ -112,8 +112,8 @@ fn imap_feed_hit(
 }
 
 fn paperless_feed_hit(
-    source_id: SourceUuid,
-    source_name: &str,
+    plugin_id: PluginUuid,
+    plugin_name: &str,
     doc_id: u64,
     subject: &str,
     correspondent: &str,
@@ -121,9 +121,9 @@ fn paperless_feed_hit(
     tags: Vec<&str>,
 ) -> Result<EmailFeedHitView> {
     Ok(EmailFeedHitView {
-        source_id,
-        source_name: source_name.to_string(),
-        kind: SourceKindWire::Paperless,
+        plugin_id,
+        plugin_name: plugin_name.to_string(),
+        kind: PluginKindWire::Paperless,
         folder: None,
         uidvalidity: None,
         uid: u32::try_from(doc_id)
@@ -177,8 +177,8 @@ async fn assert_mobile_viewport_no_overflow(
         "feed overflowed at {width}px by {feed_overflow}px"
     );
 
-    page.goto(&env.url("/?tab=sources")).await?;
-    page.locator(".source-row-trigger")
+    page.goto(&env.url("/?tab=plugins")).await?;
+    page.locator(".plugin-row-trigger")
         .filter_has_text("Household Mail")
         .click()
         .await?;
@@ -186,32 +186,32 @@ async fn assert_mobile_viewport_no_overflow(
         .first()
         .wait_for()
         .await?;
-    let source_overflow = page
+    let plugin_overflow = page
         .eval_json("document.documentElement.scrollWidth - window.innerWidth")
         .await?
         .as_f64()
-        .context("sources overflow number")?;
+        .context("plugins overflow number")?;
     assert!(
-        source_overflow <= 1.0,
-        "sources form overflowed at {width}px by {source_overflow}px"
+        plugin_overflow <= 1.0,
+        "plugins form overflowed at {width}px by {plugin_overflow}px"
     );
     Ok(())
 }
 
 async fn setup_paperless_clinic_routes(
     page: &Page,
-    src_pl: SourceUuid,
+    src_pl: PluginUuid,
 ) -> Result<Arc<Mutex<Vec<PaperlessImportPayload>>>> {
     let imported_payloads: Arc<Mutex<Vec<PaperlessImportPayload>>> =
         Arc::new(Mutex::new(Vec::new()));
 
-    let mut pl_source = paperless_source_view(src_pl, "Home Paperless", true);
-    pl_source.last_sync_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
-    pl_source.last_success_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
-    pl_source.last_sync_count = 1;
+    let mut pl_plugin = paperless_plugin_view(src_pl, "Home Paperless", true);
+    pl_plugin.last_sync_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
+    pl_plugin.last_success_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
+    pl_plugin.last_sync_count = 1;
     let me = signed_in_me_builder()
-        .with_defaults(default_source_defaults())
-        .with_sources(vec![pl_source])
+        .with_defaults(default_plugin_defaults())
+        .with_plugins(vec![pl_plugin])
         .build()?;
     page.route_json("**/api/me", me).await?;
 
@@ -246,10 +246,10 @@ async fn setup_paperless_clinic_routes(
     pl_hit.original_file_name = Some("clinic-lab-summary.pdf".to_string());
 
     page.route_json(
-        "**/api/sources/feed*",
+        "**/api/plugins/feed*",
         EmailFeedResponse {
             cached: false,
-            sources: vec![paperless_source_status(
+            plugins: vec![paperless_plugin_status(
                 src_pl,
                 "Home Paperless",
                 "paperless",
@@ -271,10 +271,10 @@ async fn setup_paperless_clinic_routes(
     .await?;
 
     page.route_json(
-        format!("**/api/sources/{src_pl}/paperless/preview*"),
+        format!("**/api/plugins/{src_pl}/paperless/preview*"),
         PaperlessPreviewOutcomeView {
-            source_id: src_pl,
-            source_name: "Home Paperless".to_string(),
+            plugin_id: src_pl,
+            plugin_name: "Home Paperless".to_string(),
             doc_id: PaperlessDocId::try_new(99)?,
             title: "Clinic Lab Summary".to_string(),
             correspondent: Some("Riverview Clinic".to_string()),
@@ -299,7 +299,7 @@ async fn setup_paperless_clinic_routes(
     let imported_doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f699")?;
     let imported_payloads_route = Arc::clone(&imported_payloads);
     page.route(
-        format!("**/api/sources/{src_pl}/paperless/import*"),
+        format!("**/api/plugins/{src_pl}/paperless/import*"),
         move |req| {
             let imported_payloads_route = Arc::clone(&imported_payloads_route);
             async move {
@@ -340,16 +340,16 @@ async fn setup_paperless_clinic_routes(
 async fn setup_imap_and_paperless_feed_routes(
     page: &Page,
 ) -> Result<Arc<Mutex<Option<EmailImportPayload>>>> {
-    let imap_id = SourceUuid::parse("01950000-0000-7000-8000-00000000c010")?;
-    let pl_id = SourceUuid::parse("01950000-0000-7000-8000-00000000c011")?;
+    let imap_id = PluginUuid::parse("01950000-0000-7000-8000-00000000c010")?;
+    let pl_id = PluginUuid::parse("01950000-0000-7000-8000-00000000c011")?;
     let imported_doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000d099")?;
     let import_req_body: Arc<Mutex<Option<EmailImportPayload>>> = Arc::new(Mutex::new(None));
 
     let me = signed_in_me_builder()
-        .with_defaults(default_source_defaults())
-        .with_sources(vec![
-            imap_source_view(imap_id, "Personal Mail", vec!["INBOX"]),
-            paperless_source_view(pl_id, "Home Paperless", false),
+        .with_defaults(default_plugin_defaults())
+        .with_plugins(vec![
+            imap_plugin_view(imap_id, "Personal Mail", vec!["INBOX"]),
+            paperless_plugin_view(pl_id, "Home Paperless", false),
         ])
         .build()?;
     page.route_json("**/api/me", me).await?;
@@ -381,12 +381,12 @@ async fn setup_imap_and_paperless_feed_routes(
     )?;
 
     page.route_json(
-        "**/api/sources/feed*",
+        "**/api/plugins/feed*",
         EmailFeedResponse {
             cached: false,
-            sources: vec![
-                imap_source_status(imap_id, "Personal Mail", "INBOX", 1, 1),
-                paperless_source_status(pl_id, "Home Paperless", "", 1, 1),
+            plugins: vec![
+                imap_plugin_status(imap_id, "Personal Mail", "INBOX", 1, 1),
+                paperless_plugin_status(pl_id, "Home Paperless", "", 1, 1),
             ],
             counts: EmailFeedCountsView {
                 new: 2,
@@ -403,10 +403,10 @@ async fn setup_imap_and_paperless_feed_routes(
     .await?;
 
     page.route_json(
-        format!("**/api/sources/{imap_id}/emails/preview"),
+        format!("**/api/plugins/{imap_id}/emails/preview"),
         GetEmailOutcomeView {
-            source_id: imap_id,
-            source_name: "Personal Mail".to_string(),
+            plugin_id: imap_id,
+            plugin_name: "Personal Mail".to_string(),
             folder: ImapFolder::try_new("INBOX")?,
             uid: ImapUid::try_new(42)?,
             uidvalidity: ImapUidValidity::try_new(7)?,
@@ -437,7 +437,7 @@ async fn setup_imap_and_paperless_feed_routes(
 
     let import_req_body_route = Arc::clone(&import_req_body);
     page.route(
-        format!("**/api/sources/{imap_id}/emails/import"),
+        format!("**/api/plugins/{imap_id}/emails/import"),
         move |req| {
             let import_req_body_route = Arc::clone(&import_req_body_route);
             async move {
@@ -470,10 +470,10 @@ async fn setup_imap_and_paperless_feed_routes(
     .await?;
 
     page.route_json(
-        format!("**/api/sources/{pl_id}/paperless/preview"),
+        format!("**/api/plugins/{pl_id}/paperless/preview"),
         PaperlessPreviewOutcomeView {
-            source_id: pl_id,
-            source_name: "Home Paperless".to_string(),
+            plugin_id: pl_id,
+            plugin_name: "Home Paperless".to_string(),
             doc_id: PaperlessDocId::try_new(99)?,
             title: "Clinic Lab Summary".to_string(),
             correspondent: Some("City Clinic".to_string()),
@@ -499,7 +499,7 @@ async fn setup_imap_and_paperless_feed_routes(
 }
 
 #[tokio::test]
-async fn sources_feed_previews_imap_email_and_imports_selected_attachments() -> Result<()> {
+async fn plugins_feed_previews_imap_email_and_imports_selected_attachments() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let import_req_body = setup_imap_and_paperless_feed_routes(&page).await?;
@@ -556,7 +556,7 @@ async fn an_import_goes_to_the_chosen_prefix_and_names_the_attachments_left_out(
     .await?;
     let sent = page
         .record_json(
-            "**/api/sources/*/emails/import",
+            "**/api/plugins/*/emails/import",
             "POST",
             ImportEmailOutcomeView {
                 outcome: ImportEmailStatusWire::Created,
@@ -607,7 +607,7 @@ async fn an_import_goes_to_the_chosen_prefix_and_names_the_attachments_left_out(
 }
 
 #[tokio::test]
-async fn sources_feed_auto_advances_after_imap_import_to_paperless_ocr_preview() -> Result<()> {
+async fn plugins_feed_auto_advances_after_imap_import_to_paperless_ocr_preview() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let _import_req_body = setup_imap_and_paperless_feed_routes(&page).await?;
@@ -629,17 +629,17 @@ async fn sources_feed_auto_advances_after_imap_import_to_paperless_ocr_preview()
 }
 
 #[tokio::test]
-async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()> {
+async fn plugins_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
 
-    let pl_id = SourceUuid::parse("01950000-0000-7000-8000-00000000c011")?;
+    let pl_id = PluginUuid::parse("01950000-0000-7000-8000-00000000c011")?;
     let dismissed_pl = Arc::new(AtomicBool::new(false));
     let undismissed_pl = Arc::new(AtomicBool::new(false));
 
     let me = signed_in_me_builder()
-        .with_defaults(default_source_defaults())
-        .with_sources(vec![paperless_source_view(pl_id, "Home Paperless", false)])
+        .with_defaults(default_plugin_defaults())
+        .with_plugins(vec![paperless_plugin_view(pl_id, "Home Paperless", false)])
         .build()?;
     page.route_json("**/api/me", me).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
@@ -655,10 +655,10 @@ async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()>
         vec!["medical"],
     )?;
     page.route_json(
-        "**/api/sources/feed*",
+        "**/api/plugins/feed*",
         EmailFeedResponse {
             cached: false,
-            sources: vec![paperless_source_status(pl_id, "Home Paperless", "", 1, 1)],
+            plugins: vec![paperless_plugin_status(pl_id, "Home Paperless", "", 1, 1)],
             counts: EmailFeedCountsView {
                 new: 1,
                 imported: 0,
@@ -674,10 +674,10 @@ async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()>
     .await?;
 
     page.route_json(
-        format!("**/api/sources/{pl_id}/paperless/preview"),
+        format!("**/api/plugins/{pl_id}/paperless/preview"),
         PaperlessPreviewOutcomeView {
-            source_id: pl_id,
-            source_name: "Home Paperless".to_string(),
+            plugin_id: pl_id,
+            plugin_name: "Home Paperless".to_string(),
             doc_id: PaperlessDocId::try_new(99)?,
             title: "Clinic Lab Summary".to_string(),
             correspondent: Some("City Clinic".to_string()),
@@ -701,7 +701,7 @@ async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()>
 
     let dismissed_pl_route = Arc::clone(&dismissed_pl);
     page.route(
-        format!("**/api/sources/{pl_id}/paperless/dismiss"),
+        format!("**/api/plugins/{pl_id}/paperless/dismiss"),
         move |req| {
             let dismissed_pl_route = Arc::clone(&dismissed_pl_route);
             async move {
@@ -717,7 +717,7 @@ async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()>
                 dismissed_pl_route.store(true, Ordering::Release);
                 RouteAction::from_result((|| -> Result<RouteAction> {
                     Ok(RouteAction::json(PaperlessTriageResponse {
-                        source_id: pl_id,
+                        plugin_id: pl_id,
                         doc_id: payload.doc_id,
                         external_key: ExternalKey::try_new(format!(
                             "paperless:{}",
@@ -733,7 +733,7 @@ async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()>
 
     let undismissed_pl_route = Arc::clone(&undismissed_pl);
     page.route(
-        format!("**/api/sources/{pl_id}/paperless/undismiss"),
+        format!("**/api/plugins/{pl_id}/paperless/undismiss"),
         move |req| {
             let undismissed_pl_route = Arc::clone(&undismissed_pl_route);
             async move {
@@ -749,7 +749,7 @@ async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()>
                 undismissed_pl_route.store(true, Ordering::Release);
                 RouteAction::from_result((|| -> Result<RouteAction> {
                     Ok(RouteAction::json(PaperlessTriageResponse {
-                        source_id: pl_id,
+                        plugin_id: pl_id,
                         doc_id: payload.doc_id,
                         external_key: ExternalKey::try_new(format!(
                             "paperless:{}",
@@ -793,17 +793,17 @@ async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()>
 }
 
 #[tokio::test]
-async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_missing_external_key()
+async fn plugins_feed_isolates_identical_imap_uids_across_folders_and_resolves_missing_external_key()
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let imap_id = SourceUuid::parse("01950000-0000-7000-8000-00000000c020")?;
+    let imap_id = PluginUuid::parse("01950000-0000-7000-8000-00000000c020")?;
     let preview_folders: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let dismissed_keys: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
 
     let me = signed_in_me_builder()
-        .with_defaults(default_source_defaults())
-        .with_sources(vec![imap_source_view(
+        .with_defaults(default_plugin_defaults())
+        .with_plugins(vec![imap_plugin_view(
             imap_id,
             "Personal Mail",
             vec!["INBOX", "Archive"],
@@ -836,10 +836,10 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
     archive_hit.unseen = false;
 
     page.route_json(
-        "**/api/sources/feed*",
+        "**/api/plugins/feed*",
         EmailFeedResponse {
             cached: false,
-            sources: vec![imap_source_status(imap_id, "Personal Mail", "INBOX", 2, 2)],
+            plugins: vec![imap_plugin_status(imap_id, "Personal Mail", "INBOX", 2, 2)],
             counts: EmailFeedCountsView {
                 new: 2,
                 imported: 0,
@@ -856,7 +856,7 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
 
     let preview_folders_route = Arc::clone(&preview_folders);
     page.route(
-        format!("**/api/sources/{imap_id}/emails/preview"),
+        format!("**/api/plugins/{imap_id}/emails/preview"),
         move |req| {
             let preview_folders_route = Arc::clone(&preview_folders_route);
             async move {
@@ -877,8 +877,8 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
                     return RouteAction::Abort;
                 };
                 RouteAction::json(GetEmailOutcomeView {
-                    source_id: imap_id,
-                    source_name: "Personal Mail".to_string(),
+                    plugin_id: imap_id,
+                    plugin_name: "Personal Mail".to_string(),
                     folder,
                     uid: body.uid,
                     uidvalidity: body.uidvalidity,
@@ -917,7 +917,7 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
 
     let dismissed_keys_route = Arc::clone(&dismissed_keys);
     page.route(
-        format!("**/api/sources/{imap_id}/emails/dismiss"),
+        format!("**/api/plugins/{imap_id}/emails/dismiss"),
         move |req| {
             let dismissed_keys_route = Arc::clone(&dismissed_keys_route);
             async move {
@@ -933,7 +933,7 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
                     .await
                     .push(key.as_str().to_string());
                 RouteAction::json(EmailTriageResponse {
-                    source_id: imap_id,
+                    plugin_id: imap_id,
                     external_key: key,
                     import_status: EmailImportStatusWire::Dismissed,
                 })
@@ -975,15 +975,15 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
 }
 
 #[tokio::test]
-async fn sources_feed_avoids_refetch_when_switching_status_filter() -> Result<()> {
+async fn plugins_feed_avoids_refetch_when_switching_status_filter() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let imap_id = SourceUuid::parse("01950000-0000-7000-8000-00000000c021")?;
+    let imap_id = PluginUuid::parse("01950000-0000-7000-8000-00000000c021")?;
     let feed_calls = Arc::new(AtomicUsize::new(0));
 
     let me = signed_in_me_builder()
-        .with_defaults(default_source_defaults())
-        .with_sources(vec![imap_source_view(
+        .with_defaults(default_plugin_defaults())
+        .with_plugins(vec![imap_plugin_view(
             imap_id,
             "Personal Mail",
             vec!["INBOX", "Archive"],
@@ -994,7 +994,7 @@ async fn sources_feed_avoids_refetch_when_switching_status_filter() -> Result<()
         .await?;
 
     let feed_calls_route = Arc::clone(&feed_calls);
-    page.route("**/api/sources/feed*", move |_| {
+    page.route("**/api/plugins/feed*", move |_| {
         let feed_calls_route = Arc::clone(&feed_calls_route);
         async move {
             feed_calls_route.fetch_add(1, Ordering::AcqRel);
@@ -1021,7 +1021,7 @@ async fn sources_feed_avoids_refetch_when_switching_status_filter() -> Result<()
                 skipped_hit.unseen = false;
                 Ok(RouteAction::json(EmailFeedResponse {
                     cached: false,
-                    sources: vec![imap_source_status(imap_id, "Personal Mail", "INBOX", 2, 1)],
+                    plugins: vec![imap_plugin_status(imap_id, "Personal Mail", "INBOX", 2, 1)],
                     counts: EmailFeedCountsView {
                         new: 1,
                         imported: 0,
@@ -1039,10 +1039,10 @@ async fn sources_feed_avoids_refetch_when_switching_status_filter() -> Result<()
     .await?;
 
     page.route_json(
-        format!("**/api/sources/{imap_id}/emails/preview"),
+        format!("**/api/plugins/{imap_id}/emails/preview"),
         GetEmailOutcomeView {
-            source_id: imap_id,
-            source_name: "Personal Mail".to_string(),
+            plugin_id: imap_id,
+            plugin_name: "Personal Mail".to_string(),
             folder: ImapFolder::try_new("INBOX")?,
             uid: ImapUid::try_new(42)?,
             uidvalidity: ImapUidValidity::try_new(7)?,
@@ -1071,7 +1071,7 @@ async fn sources_feed_avoids_refetch_when_switching_status_filter() -> Result<()
         .wait_for()
         .await?;
 
-    // Switching status filter must NOT trigger additional /api/sources/feed fetches.
+    // Switching status filter must NOT trigger additional /api/plugins/feed fetches.
     page.get_by_role(
         "button",
         Some(NameMatch::contains(
@@ -1108,17 +1108,17 @@ async fn sources_feed_avoids_refetch_when_switching_status_filter() -> Result<()
 }
 
 #[tokio::test]
-async fn narrow_mobile_viewports_avoid_horizontal_overflow_on_feed_and_source_rule_forms()
+async fn narrow_mobile_viewports_avoid_horizontal_overflow_on_feed_and_plugin_rule_forms()
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_id = SourceUuid::parse("01950000-0000-7000-8000-000000000950")?;
-    let mut imap_source = imap_source_view(src_id, "Household Mail", vec!["INBOX"]);
-    imap_source.sender_rules_text = "billing@utility.example=bills".to_string();
+    let src_id = PluginUuid::parse("01950000-0000-7000-8000-000000000950")?;
+    let mut imap_plugin = imap_plugin_view(src_id, "Household Mail", vec!["INBOX"]);
+    imap_plugin.sender_rules_text = "billing@utility.example=bills".to_string();
 
     let me = signed_in_me_builder()
-        .with_defaults(default_source_defaults())
-        .with_sources(vec![imap_source])
+        .with_defaults(default_plugin_defaults())
+        .with_plugins(vec![imap_plugin])
         .build()?;
     page.route_json("**/api/me", me).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
@@ -1135,10 +1135,10 @@ async fn narrow_mobile_viewports_avoid_horizontal_overflow_on_feed_and_source_ru
     )?;
     bill_hit.has_attachments = true;
     page.route_json(
-        "**/api/sources/feed",
+        "**/api/plugins/feed",
         EmailFeedResponse {
             cached: false,
-            sources: vec![imap_source_status(src_id, "Household Mail", "INBOX", 1, 1)],
+            plugins: vec![imap_plugin_status(src_id, "Household Mail", "INBOX", 1, 1)],
             counts: EmailFeedCountsView {
                 new: 1,
                 imported: 0,
@@ -1165,20 +1165,20 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_id = SourceUuid::parse("01950000-0000-7000-8000-00000000e101")?;
+    let src_id = PluginUuid::parse("01950000-0000-7000-8000-00000000e101")?;
 
-    let mut imap_source = imap_source_view(src_id, "Personal Mail", vec!["INBOX"]);
-    imap_source.host = "imap.gmail.com".to_string();
-    imap_source.last_sync_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0));
-    imap_source.consecutive_errors = 1;
-    imap_source.last_error = Some("Authentication failed".to_string());
+    let mut imap_plugin = imap_plugin_view(src_id, "Personal Mail", vec!["INBOX"]);
+    imap_plugin.host = "imap.gmail.com".to_string();
+    imap_plugin.last_sync_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0));
+    imap_plugin.consecutive_errors = 1;
+    imap_plugin.last_error = Some("Authentication failed".to_string());
 
     let me = signed_in_me_builder()
-        .with_sources(vec![imap_source])
+        .with_plugins(vec![imap_plugin])
         .build()?;
 
-    let mut source_status = imap_source_status(src_id, "Personal Mail", "INBOX", 2, 2);
-    source_status.uidvalidity = ImapUidValidity::new(1);
+    let mut plugin_status = imap_plugin_status(src_id, "Personal Mail", "INBOX", 2, 2);
+    plugin_status.uidvalidity = ImapUidValidity::new(1);
 
     let mut hit_alpha = imap_feed_hit(
         src_id,
@@ -1218,10 +1218,10 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json(
-        "**/api/sources/feed",
+        "**/api/plugins/feed",
         EmailFeedResponse {
             cached: false,
-            sources: vec![source_status],
+            plugins: vec![plugin_status],
             counts: EmailFeedCountsView {
                 new: 2,
                 imported: 0,
@@ -1236,7 +1236,7 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
     )
     .await?;
     page.route(
-        format!("**/api/sources/{src_id}/emails/preview"),
+        format!("**/api/plugins/{src_id}/emails/preview"),
         move |req| async move {
             let Ok(payload) = req.post_data_as::<EmailPreviewPayload>() else {
                 return RouteAction::json_status(400, api_error("Invalid EmailPreviewPayload"));
@@ -1271,8 +1271,8 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
                 return RouteAction::Abort;
             };
             RouteAction::json(GetEmailOutcomeView {
-                source_id: src_id,
-                source_name: "Personal Mail".to_string(),
+                plugin_id: src_id,
+                plugin_name: "Personal Mail".to_string(),
                 folder: payload.folder,
                 uid,
                 uidvalidity: payload.uidvalidity,
@@ -1298,7 +1298,7 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
     )
     .await?;
     page.route(
-        format!("**/api/sources/{src_id}/emails/dismiss"),
+        format!("**/api/plugins/{src_id}/emails/dismiss"),
         move |req| async move {
             if !req.has_csrf("fixture") {
                 return RouteAction::json_status(403, api_error("Missing CSRF token"));
@@ -1307,7 +1307,7 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
                 return RouteAction::json_status(400, api_error("Invalid EmailTriagePayload"));
             };
             RouteAction::json(EmailTriageResponse {
-                source_id: src_id,
+                plugin_id: src_id,
                 external_key: payload.external_key,
                 import_status: EmailImportStatusWire::Dismissed,
             })
@@ -1343,15 +1343,15 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
 async fn mid_breakpoint_1000px_feed_hides_split_toggle_and_uses_select_mailbox() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_id = SourceUuid::parse("01950000-0000-7000-8000-00000000f501")?;
+    let src_id = PluginUuid::parse("01950000-0000-7000-8000-00000000f501")?;
 
-    let mut imap_source = imap_source_view(src_id, "Personal Mail", vec!["INBOX"]);
-    imap_source.last_sync_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
-    imap_source.last_success_at =
+    let mut imap_plugin = imap_plugin_view(src_id, "Personal Mail", vec!["INBOX"]);
+    imap_plugin.last_sync_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
+    imap_plugin.last_success_at =
         Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
-    imap_source.last_sync_count = 1;
+    imap_plugin.last_sync_count = 1;
     let me = signed_in_me_builder()
-        .with_sources(vec![imap_source])
+        .with_plugins(vec![imap_plugin])
         .build()?;
     page.route_json("**/api/me", me).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
@@ -1368,10 +1368,10 @@ async fn mid_breakpoint_1000px_feed_hides_split_toggle_and_uses_select_mailbox()
     )?;
     dental_hit.date = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 23, 9, 0, 0));
     page.route_json(
-        "**/api/sources/feed*",
+        "**/api/plugins/feed*",
         EmailFeedResponse {
             cached: false,
-            sources: vec![imap_source_status(src_id, "Personal Mail", "INBOX", 1, 1)],
+            plugins: vec![imap_plugin_status(src_id, "Personal Mail", "INBOX", 1, 1)],
             counts: EmailFeedCountsView {
                 new: 1,
                 imported: 0,
@@ -1421,15 +1421,15 @@ async fn narrow_feed_filter_menu_orders_folder_before_attachments_and_renders_ac
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_id = SourceUuid::parse("01950000-0000-7000-8000-00000000f599")?;
+    let src_id = PluginUuid::parse("01950000-0000-7000-8000-00000000f599")?;
 
-    let mut imap_source = imap_source_view(src_id, "Personal Mail", vec!["INBOX", "Receipts"]);
-    imap_source.last_sync_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
-    imap_source.last_success_at =
+    let mut imap_plugin = imap_plugin_view(src_id, "Personal Mail", vec!["INBOX", "Receipts"]);
+    imap_plugin.last_sync_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
+    imap_plugin.last_success_at =
         Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
-    imap_source.last_sync_count = 1;
+    imap_plugin.last_sync_count = 1;
     let me = signed_in_me_builder()
-        .with_sources(vec![imap_source])
+        .with_plugins(vec![imap_plugin])
         .build()?;
     page.route_json("**/api/me", me).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
@@ -1446,10 +1446,10 @@ async fn narrow_feed_filter_menu_orders_folder_before_attachments_and_renders_ac
     )?;
     dental_hit.date = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 23, 9, 0, 0));
     page.route_json(
-        "**/api/sources/feed*",
+        "**/api/plugins/feed*",
         EmailFeedResponse {
             cached: false,
-            sources: vec![imap_source_status(src_id, "Personal Mail", "INBOX", 1, 1)],
+            plugins: vec![imap_plugin_status(src_id, "Personal Mail", "INBOX", 1, 1)],
             counts: EmailFeedCountsView {
                 new: 1,
                 imported: 0,
@@ -1465,7 +1465,7 @@ async fn narrow_feed_filter_menu_orders_folder_before_attachments_and_renders_ac
     .await?;
 
     page.set_viewport_size(720, 860).await?;
-    page.goto(&env.url(&format!("/?tab=feed&source={src_id}")))
+    page.goto(&env.url(&format!("/?tab=feed&plugin={src_id}")))
         .await?;
     page.get_by_text(NameMatch::exact("Dental receipt"))
         .wait_for()
@@ -1535,7 +1535,7 @@ async fn desktop_feed_select_mode_renders_split_import_bar_and_toggles_row_selec
 {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_pl = SourceUuid::parse("01950000-0000-7000-8000-00000000f602")?;
+    let src_pl = PluginUuid::parse("01950000-0000-7000-8000-00000000f602")?;
     let _imported_payloads = setup_paperless_clinic_routes(&page, src_pl).await?;
 
     // Desktop Select mode shows quiet-checkbox and split destination Import button inside collection-canvas.
@@ -1578,7 +1578,7 @@ async fn narrow_paperless_feed_reader_uses_single_topbar_2_radio_attachment_mode
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_pl = SourceUuid::parse("01950000-0000-7000-8000-00000000f602")?;
+    let src_pl = PluginUuid::parse("01950000-0000-7000-8000-00000000f602")?;
     let imported_payloads = setup_paperless_clinic_routes(&page, src_pl).await?;
 
     // Narrow viewport (720px) focused Paperless reader: single canvas-topbar, NO mobile topbar,

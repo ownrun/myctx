@@ -236,7 +236,7 @@ impl Tag {
         Self::merge_list(tags, max_count)
     }
 
-    /// Merge independent tag sources. Only distinct normalized names count toward the limit.
+    /// Merge independent sources of tags. Only distinct normalized names count toward the limit.
     pub fn merge_list(
         tags: impl IntoIterator<Item = impl AsRef<str>>,
         max_count: usize,
@@ -291,7 +291,7 @@ impl ExternalKey {
         self.as_ref()
     }
 
-    /// `email|thread|paperless:<source id>:...` names a source record. Any other key is a
+    /// `email|thread|paperless:<plugin id>:...` names a plugin record. Any other key is a
     /// person's own. Keep in step with `records_import_key`.
     pub fn is_import(&self) -> bool {
         let mut parts = self.as_str().splitn(3, ':');

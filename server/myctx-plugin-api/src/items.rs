@@ -20,7 +20,7 @@ impl ItemRef {
 
     pub fn read<T: DeserializeOwned>(&self) -> Result<T, PluginError> {
         T::deserialize(&self.0).map_err(|err| {
-            PluginError::Invalid(format!("This is not an item of this source: {err}."))
+            PluginError::Invalid(format!("This is not an item of this plugin: {err}."))
         })
     }
 }

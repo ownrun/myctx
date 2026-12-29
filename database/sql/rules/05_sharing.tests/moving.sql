@@ -15,7 +15,7 @@ DECLARE
   import_key text;
   item record;
 BEGIN
-  INSERT INTO ingest.sources (owner_user_id, name, kind, config, login)
+  INSERT INTO ingest.plugins (owner_user_id, name, kind, config, login)
   VALUES (mom, 'Mailbox', 'imap', '{"host":"imap.example.com","port":993,"folders":["INBOX"]}',
     decode('02' || repeat('00', 48), 'hex'))
   RETURNING 'email:' || replace(id::text, '-', '') || ':0123456789abcdef01234567' INTO import_key;

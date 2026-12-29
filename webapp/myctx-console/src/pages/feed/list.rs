@@ -1,7 +1,7 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_console_api::sources::{
-    EmailFeedHitView, EmailImportStatusWire, SourceKindWire, SyncModeWire,
+use myctx_console_api::plugins::{
+    EmailFeedHitView, EmailImportStatusWire, PluginKindWire, SyncModeWire,
 };
 
 use super::model::{
@@ -34,10 +34,10 @@ pub(super) fn FeedListPane(
     });
     let has_paperless_src = Signal::derive(move || {
         state
-            .sources
+            .plugins
             .get()
             .iter()
-            .any(myctx_console_api::sources::SourceView::is_paperless)
+            .any(myctx_console_api::plugins::PluginView::is_paperless)
     });
 
     view! {
@@ -111,10 +111,10 @@ pub(super) fn FeedListPane(
                                     <span role="columnheader" aria-label="Select"></span>
                                 </Show>
                                 <span role="columnheader">
-                                    {move || if has_paperless_src.get() { "Source / Title" } else { "Sender / Subject" }}
+                                    {move || if has_paperless_src.get() { "Plugin / Title" } else { "Sender / Subject" }}
                                 </span>
                                 <span role="columnheader">
-                                    {move || if has_paperless_src.get() { "Connector" } else { "Mailbox" }}
+                                    {move || if has_paperless_src.get() { "Plugin" } else { "Mailbox" }}
                                 </span>
                                 <span role="columnheader">"Attach"</span>
                                 <span class="feed-col-right" role="columnheader">"Date"</span>
@@ -171,8 +171,8 @@ fn FeedEmptyState(state: FeedState, menus: FeedToolbarMenus) -> impl IntoView {
             let att_only = state.has_attachments_only.get();
             let cur_status = state.status_filter.get();
             let imported_count = state.status_counts.get().imported;
-            let active_auto_sources: Vec<String> = state
-                .sources
+            let active_auto_plugins: Vec<String> = state
+                .plugins
                 .get()
                 .into_iter()
                 .filter(|s| {
@@ -180,13 +180,13 @@ fn FeedEmptyState(state: FeedState, menus: FeedToolbarMenus) -> impl IntoView {
                         && !s.is_paperless()
                         && s.sync_mode == SyncModeWire::Auto
                         && state
-                            .selected_source_id
+                            .selected_plugin_id
                             .get()
                             .is_none_or(|id| id == s.id)
                 })
                 .map(|s| s.name)
                 .collect();
-            let has_auto = !active_auto_sources.is_empty();
+            let has_auto = !active_auto_plugins.is_empty();
             let (heading, body): (&str, Option<String>) = if !search_q.is_empty() {
                 ("No matches", None)
             } else if att_only {
@@ -195,7 +195,7 @@ fn FeedEmptyState(state: FeedState, menus: FeedToolbarMenus) -> impl IntoView {
                 match cur_status {
                     FeedStatusFilter::New => {
                         if has_auto && imported_count > 0 {
-                            let names = active_auto_sources.join(", ");
+                            let names = active_auto_plugins.join(", ");
                             (
                                 "Auto-imported",
                                 Some(format!("{imported_count} auto-imported from {names}.")),
@@ -235,7 +235,7 @@ fn FeedEmptyState(state: FeedState, menus: FeedToolbarMenus) -> impl IntoView {
                                     class="btn btn-sm"
                                     on:click=move |_| {
                                         let _ = state.on_update_route.try_run(FeedRouteParams {
-                                            source: state.selected_source_id.get_untracked(),
+                                            plugin: state.selected_plugin_id.get_untracked(),
                                             status: FeedStatusFilter::Imported,
                                             query: state.route_query.get_untracked(),
                                             link: state.route_link_id.get_untracked(),
@@ -249,10 +249,10 @@ fn FeedEmptyState(state: FeedState, menus: FeedToolbarMenus) -> impl IntoView {
                                         type="button"
                                         class="btn btn-sm"
                                         on:click=move |_| {
-                                            let _ = state.on_open_sources_settings.try_run(());
+                                            let _ = state.on_open_plugins_settings.try_run(());
                                         }
                                     >
-                                        "Connectors"
+                                        "Plugins"
                                     </button>
                                 })}
                             </div>
@@ -294,9 +294,9 @@ fn FeedTableRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
     };
     let time_label = format_opt_relative_past_ts(hit.date, "-");
     let date_title = hit.date.map(format_ts_iso).unwrap_or_default();
-    let is_pl = hit.kind == SourceKindWire::Paperless;
-    let src_name = hit.source_name.clone();
-    let src_name_col = hit.source_name.clone();
+    let is_pl = hit.kind == PluginKindWire::Paperless;
+    let src_name = hit.plugin_name.clone();
+    let src_name_col = hit.plugin_name.clone();
     let has_att = hit.has_attachments;
     let subject_aria = format!("Select {subject}");
     let hit_select = hit;
@@ -509,8 +509,8 @@ fn FeedSplitRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
         EmailImportStatusWire::New => format_opt_relative_past_ts(hit.date, "-"),
     };
     let date_title = hit.date.map(format_ts_iso).unwrap_or_default();
-    let is_pl = hit.kind == SourceKindWire::Paperless;
-    let src_name = hit.source_name.clone();
+    let is_pl = hit.kind == PluginKindWire::Paperless;
+    let src_name = hit.plugin_name.clone();
     let has_att = hit.has_attachments;
     let hit_select = hit;
 

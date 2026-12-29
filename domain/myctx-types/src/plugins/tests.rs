@@ -3,10 +3,10 @@ use crate::error::ValidationError;
 use crate::macros::assert_enum_roundtrip;
 
 #[test]
-fn source_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> {
-    assert_enum_roundtrip(SourceKind::VARIANTS)?;
-    assert_eq!(SourceKind::default(), SourceKind::Imap);
-    assert!("dropbox".parse::<SourceKind>().is_err());
+fn plugin_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> {
+    assert_enum_roundtrip(PluginKind::VARIANTS)?;
+    assert_eq!(PluginKind::default(), PluginKind::Imap);
+    assert!("dropbox".parse::<PluginKind>().is_err());
 
     assert_enum_roundtrip(ImapTlsMode::VARIANTS)?;
     assert_eq!(ImapTlsMode::default(), ImapTlsMode::Implicit);
@@ -19,14 +19,14 @@ fn source_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> {
     assert_enum_roundtrip(EmailImportStatus::VARIANTS)?;
     assert!("pending".parse::<EmailImportStatus>().is_err());
 
-    assert_enum_roundtrip(SourceStatusFilter::VARIANTS)?;
-    assert_eq!(SourceStatusFilter::All.into_status(), None);
+    assert_enum_roundtrip(PluginStatusFilter::VARIANTS)?;
+    assert_eq!(PluginStatusFilter::All.into_status(), None);
     assert_eq!(
-        SourceStatusFilter::New.into_status(),
+        PluginStatusFilter::New.into_status(),
         Some(EmailImportStatus::New)
     );
     assert_eq!(
-        SourceStatusFilter::Dismissed.into_status(),
+        PluginStatusFilter::Dismissed.into_status(),
         Some(EmailImportStatus::Dismissed)
     );
 
@@ -36,7 +36,7 @@ fn source_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> {
 }
 
 #[test]
-fn imap_folder_source_name_and_source_prefix_cover_all_variants() -> Result<(), ValidationError> {
+fn imap_folder_plugin_name_and_plugin_prefix_cover_all_variants() -> Result<(), ValidationError> {
     assert_eq!(ImapFolder::try_new("  inbox  ")?.as_str(), "INBOX");
     assert_eq!(ImapFolder::parse_or_inbox("  ")?.as_str(), "INBOX");
     assert_eq!(
@@ -71,29 +71,29 @@ fn imap_folder_source_name_and_source_prefix_cover_all_variants() -> Result<(), 
     );
     assert_eq!(SyncPart::try_new(" "), Err(SyncPartError::Empty));
 
-    let src = SourceName::try_new("  Personal Gmail  ")?;
+    let src = PluginName::try_new("  Personal Gmail  ")?;
     assert_eq!(src.as_str(), "Personal Gmail");
-    assert_eq!(SourceName::try_new("  "), Err(SourceNameError::Empty));
+    assert_eq!(PluginName::try_new("  "), Err(PluginNameError::Empty));
     assert_eq!(
-        SourceName::try_new("s".repeat(SourceName::MAX_CHARS + 1)),
-        Err(SourceNameError::TooLong {
-            max: SourceName::MAX_CHARS,
-            actual: SourceName::MAX_CHARS + 1
+        PluginName::try_new("s".repeat(PluginName::MAX_CHARS + 1)),
+        Err(PluginNameError::TooLong {
+            max: PluginName::MAX_CHARS,
+            actual: PluginName::MAX_CHARS + 1
         })
     );
     assert_eq!(
-        SourceName::try_new("bad\tname"),
-        Err(SourceNameError::ControlCharacters)
+        PluginName::try_new("bad\tname"),
+        Err(PluginNameError::ControlCharacters)
     );
-    assert!(SourceName::try_optional(None)?.is_none());
+    assert!(PluginName::try_optional(None)?.is_none());
 
-    let prefix = SourcePrefix::from_email_external_key("email:0194F0A01111:42")
-        .ok_or(SourcePrefixError::InvalidFormat)?;
+    let prefix = PluginPrefix::from_email_external_key("email:0194F0A01111:42")
+        .ok_or(PluginPrefixError::InvalidFormat)?;
     assert_eq!(prefix, "0194f0a01111");
     assert_eq!(prefix.email_external_key_prefix(), "email:0194f0a01111:");
     assert_eq!(
-        SourcePrefix::try_new("xyz"),
-        Err(SourcePrefixError::InvalidFormat)
+        PluginPrefix::try_new("xyz"),
+        Err(PluginPrefixError::InvalidFormat)
     );
     Ok(())
 }

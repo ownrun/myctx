@@ -10,13 +10,13 @@ use crate::content::{
 };
 use crate::embeddings::EmbeddingProfileError;
 use crate::ids::{
-    AuthTxUuidError, QuestionUuidError, RecordOrVersionUuidError, RecordUuidError,
-    SessionUuidError, SourceUuidError, UploadUuidError, UserIdError, VersionUuidError,
+    AuthTxUuidError, PluginUuidError, QuestionUuidError, RecordOrVersionUuidError, RecordUuidError,
+    SessionUuidError, UploadUuidError, UserIdError, VersionUuidError,
 };
 use crate::mime::MimeTypeError;
-use crate::sources::{
-    ImapFolderError, ImapUidError, ImapUidValidityError, PaperlessDocIdError, SourceNameError,
-    SourcePrefixError,
+use crate::plugins::{
+    ImapFolderError, ImapUidError, ImapUidValidityError, PaperlessDocIdError, PluginNameError,
+    PluginPrefixError,
 };
 use crate::storage::{
     BlobIdError, GenerationCommitmentError, S3BucketError, S3PrefixError, S3RegionError,
@@ -37,7 +37,7 @@ pub enum ValidationError {
     #[error(transparent)]
     UploadUuid(#[from] UploadUuidError),
     #[error(transparent)]
-    SourceUuid(#[from] SourceUuidError),
+    PluginUuid(#[from] PluginUuidError),
     #[error(transparent)]
     SessionUuid(#[from] SessionUuidError),
     #[error(transparent)]
@@ -95,9 +95,9 @@ pub enum ValidationError {
     #[error(transparent)]
     PaperlessDocId(#[from] PaperlessDocIdError),
     #[error(transparent)]
-    SourceName(#[from] SourceNameError),
+    PluginName(#[from] PluginNameError),
     #[error(transparent)]
-    SourcePrefix(#[from] SourcePrefixError),
+    PluginPrefix(#[from] PluginPrefixError),
     #[error(transparent)]
     UploadFilename(#[from] UploadFilenameError),
     #[error(transparent)]

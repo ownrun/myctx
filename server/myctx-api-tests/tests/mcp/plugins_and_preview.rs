@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_caller::Caller;
 use myctx_plugins::Connections;
-use myctx_plugins::store::{get_user_source, list_sources_to_sync};
+use myctx_plugins::store::{get_user_plugin, list_plugins_to_sync};
 use myctx_test_support::fixtures::{
     TestServer, assert_no_store_headers, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use url::Url;
 use uuid::Uuid;
 
-fn imap_source_payload(name: &str, host: &str, password: &str) -> Value {
+fn imap_plugin_payload(name: &str, host: &str, password: &str) -> Value {
     json!({
         "name": name,
         "host": host,
@@ -35,8 +35,8 @@ fn imap_source_payload(name: &str, host: &str, password: &str) -> Value {
     })
 }
 
-/// Per-User Self-Service IMAP Email Sources (Embedded WebAssembly UI + JSON API + Sync)
-pub async fn sources_ui_and_sync(
+/// Per-User Self-Service IMAP Email Plugins (Embedded WebAssembly UI + JSON API + Sync)
+pub async fn plugins_ui_and_sync(
     env: &TestServer,
     mut alice_jwt: String,
     bob_jwt: &str,
@@ -95,9 +95,9 @@ pub async fn sources_ui_and_sync(
     );
     assert!(index_html.contains("integrity=\"sha384-"));
 
-    // Legacy `/sources` redirects cleanly to `/?tab=sources` (and preserves `?draft=...`)
+    // The old `/sources` redirects cleanly to `/?tab=plugins` (and preserves `?draft=...`)
     for (path, expected_loc) in [
-        ("/sources", "/?tab=sources"),
+        ("/sources", "/?tab=plugins"),
         ("/sources?draft=legacy-tok", "/?draft=legacy-tok"),
     ] {
         let redir = env.get(path).await?;
@@ -152,11 +152,11 @@ pub async fn sources_ui_and_sync(
     );
     let anon_me: Value = anon_me_resp.json().await?;
     assert_eq!(anon_me["authenticated"], false);
-    assert_eq!(anon_me["sources_enabled"], true);
+    assert_eq!(anon_me["plugins_enabled"], true);
 
-    // Unauthenticated POST /api/sources -> 401
+    // Unauthenticated POST /api/plugins -> 401
     let unauth_create = env
-        .sources_api(Method::POST, "/api/sources", None, None, Some(json!({})))
+        .plugins_api(Method::POST, "/api/plugins", None, None, Some(json!({})))
         .await?;
     assert_eq!(unauth_create.status(), StatusCode::UNAUTHORIZED);
 
@@ -192,7 +192,7 @@ pub async fn sources_ui_and_sync(
     let draft_out = env
         .tool_ok(
             &alice_jwt,
-            "manage_source",
+            "manage_plugin",
             json!({
                 "action": "setup_link",
                 "kind": "imap",
@@ -285,19 +285,19 @@ pub async fn sources_ui_and_sync(
     assert_eq!(alice_me["authenticated"], true);
     assert_eq!(alice_me["user"], env.alice_role);
     assert_eq!(alice_me["target_space"], env.alice_role);
-    assert_eq!(json_arr(&alice_me, "sources")?.len(), 0);
+    assert_eq!(json_arr(&alice_me, "plugins")?.len(), 0);
     let alice_csrf = json_str(&alice_me, "csrf_token")?.to_string();
     assert!(!alice_csrf.is_empty());
     let mut alice_web = env.web_client(alice_session_cookie, alice_csrf);
 
-    // Invalid X-CSRF-Token on POST /api/sources MUST be rejected with 403
+    // Invalid X-CSRF-Token on POST /api/plugins MUST be rejected with 403
     let bad_csrf_resp = env
-        .sources_api(
+        .plugins_api(
             Method::POST,
-            "/api/sources",
+            "/api/plugins",
             Some(&alice_web.cookie),
             Some("forged-csrf-token"),
-            Some(imap_source_payload(
+            Some(imap_plugin_payload(
                 "Should Never Exist",
                 "imap.gmail.com",
                 "super-secret-app-pw",
@@ -311,11 +311,11 @@ pub async fn sources_ui_and_sync(
         "expected CSRF rejection error, got {bad_csrf_body}"
     );
 
-    // Alice connects a new IMAP email source via POST /api/sources
+    // Alice connects a new IMAP email plugin via POST /api/plugins
     let create_resp = alice_web
         .post_status(
-            "/api/sources",
-            imap_source_payload(
+            "/api/plugins",
+            imap_plugin_payload(
                 "Alice Private Inbox",
                 "imap.gmail.com",
                 "super-secret-app-pw",
@@ -328,52 +328,52 @@ pub async fn sources_ui_and_sync(
         "no-store"
     );
     let created_body: Value = create_resp.json().await?;
-    assert_eq!(created_body["source"]["name"], "Alice Private Inbox");
-    assert_eq!(created_body["source"]["username"], "alice@gmail.com");
-    assert!(created_body["source"].get("password").is_none());
-    let source_id = json_uuid(&created_body["source"], "id")?;
+    assert_eq!(created_body["plugin"]["name"], "Alice Private Inbox");
+    assert_eq!(created_body["plugin"]["username"], "alice@gmail.com");
+    assert!(created_body["plugin"].get("password").is_none());
+    let plugin_id = json_uuid(&created_body["plugin"], "id")?;
 
-    check_cursor_conflicts(env, source_id).await?;
+    check_cursor_conflicts(env, plugin_id).await?;
 
-    // GET /api/me shows username & source name but NEVER echoes the password
+    // GET /api/me shows username & plugin name but NEVER echoes the password
     let me2_text = alice_web.get("/api/me").await?.text().await?;
     assert!(me2_text.contains("Alice Private Inbox"));
     assert!(me2_text.contains("alice@gmail.com"));
     assert!(!me2_text.contains("super-secret-app-pw"));
 
-    // Bob logs in and CANNOT see or delete Alice's source
+    // Bob logs in and CANNOT see or delete Alice's plugin
     let (bob_web, bob_me) = env.web_session(env.bob_id, "rauthy-sub-bob").await?;
-    assert_eq!(json_arr(&bob_me, "sources")?.len(), 0);
+    assert_eq!(json_arr(&bob_me, "plugins")?.len(), 0);
     let bob_del_body = bob_web
         .delete_json(
-            &format!("/api/sources/{source_id}"),
+            &format!("/api/plugins/{plugin_id}"),
             None,
             StatusCode::NOT_FOUND,
         )
         .await?;
-    assert_eq!(bob_del_body["error"]["message"], "Source not found.");
+    assert_eq!(bob_del_body["error"]["message"], "Plugin not found.");
 
     // Alice tests connection & lists folders via MockImapTransport
     let test_body = alice_web
         .post_json(
-            &format!("/api/sources/{source_id}/test"),
+            &format!("/api/plugins/{plugin_id}/test"),
             json!({}),
             StatusCode::OK,
         )
         .await?;
     assert_eq!(test_body["folders"], json!(["INBOX", "School"]));
 
-    let queued = get_user_source(
+    let queued = get_user_plugin(
         &Connections::new(env.pools.clone(), mock_plugins()),
         &alice(env),
-        myctx_types::SourceUuid::from_non_nil(source_id)?,
+        myctx_types::PluginUuid::from_non_nil(plugin_id)?,
     )
     .await?
     .context("mailbox before sync")?;
     // Alice triggers Sync Now -> imports school email + PDF attachment into alice's userspace
     let sync_body = alice_web
         .post_json(
-            &format!("/api/sources/{source_id}/sync"),
+            &format!("/api/plugins/{plugin_id}/sync"),
             json!({}),
             StatusCode::OK,
         )
@@ -381,11 +381,11 @@ pub async fn sources_ui_and_sync(
     assert_eq!(sync_body["outcome"]["fetched_messages"], 1);
     assert_eq!(sync_body["outcome"]["imported_documents"], 1);
     assert_eq!(sync_body["outcome"]["attached_files"], 1);
-    assert_eq!(sync_body["source"]["last_sync_count"], 1);
-    assert!(sync_body["source"]["last_sync_at"].is_string());
-    assert!(sync_body["source"]["last_success_at"].is_string());
-    assert!(sync_body["source"]["next_sync_at"].is_string());
-    assert_eq!(sync_body["source"]["consecutive_errors"], 0);
+    assert_eq!(sync_body["plugin"]["last_sync_count"], 1);
+    assert!(sync_body["plugin"]["last_sync_at"].is_string());
+    assert!(sync_body["plugin"]["last_success_at"].is_string());
+    assert!(sync_body["plugin"]["next_sync_at"].is_string());
+    assert_eq!(sync_body["plugin"]["consecutive_errors"], 0);
 
     // Verify synced email landed in Alice's private userspace with school tag + PDF file
     let search_school = env
@@ -428,30 +428,30 @@ pub async fn sources_ui_and_sync(
 
     // A request queued before the other server completed must re-read
     // the current mailbox and cursor before it contacts IMAP.
-    let stale_retry = env.sync_engine.sync_source_record(&queued).await?;
+    let stale_retry = env.sync_engine.sync_plugin_record(&queued).await?;
     assert_eq!(stale_retry.imported_documents, 0);
     assert_eq!(stale_retry.fetched_messages, 0);
-    assert!(env.sync_engine.sync_due_sources().await?.is_empty());
+    assert!(env.sync_engine.sync_due_plugins().await?.is_empty());
 
     // The scheduler finds a due mailbox and syncs it as its owner, but not one that changed
     // after it was listed.
-    let set_mode = "UPDATE ingest.sources SET next_sync_at = NULL,
+    let set_mode = "UPDATE ingest.plugins SET next_sync_at = NULL,
          config = jsonb_set(config, '{sync_mode}', to_jsonb($2::text)) WHERE id = $1";
     sqlx::query(set_mode)
-        .bind(source_id)
+        .bind(plugin_id)
         .bind("auto")
         .execute(&env.ephemeral_admin_pool)
         .await?;
-    let source_uuid = myctx_types::SourceUuid::from_non_nil(source_id)?;
+    let plugin_uuid = myctx_types::PluginUuid::from_non_nil(plugin_id)?;
     let find_due = async || {
-        let targets = list_sources_to_sync(&env.pools).await?;
+        let targets = list_plugins_to_sync(&env.pools).await?;
         targets.into_iter().find(|t| t.due).context("due mailbox")
     };
     let load = async || {
-        get_user_source(
+        get_user_plugin(
             &Connections::new(env.pools.clone(), mock_plugins()),
             &alice(env),
-            source_uuid,
+            plugin_uuid,
         )
         .await?
         .context("mailbox")
@@ -459,21 +459,21 @@ pub async fn sources_ui_and_sync(
     let listed = find_due().await?;
     assert!(listed.is_current(&load().await?));
     sqlx::query(set_mode)
-        .bind(source_id)
+        .bind(plugin_id)
         .bind("auto")
         .execute(&env.ephemeral_admin_pool)
         .await?;
     assert!(!listed.is_current(&load().await?));
-    let synced = env.sync_engine.sync_due_sources().await?;
+    let synced = env.sync_engine.sync_due_plugins().await?;
     assert_eq!(synced.len(), 1);
-    assert_eq!(synced[0].source_id, source_uuid);
+    assert_eq!(synced[0].plugin_id, plugin_uuid);
     assert_eq!(synced[0].owner_user_id, env.alice_id);
     assert!(
-        env.sync_engine.sync_due_sources().await?.is_empty(),
+        env.sync_engine.sync_due_plugins().await?.is_empty(),
         "a finished sync must set the next time"
     );
     sqlx::query(set_mode)
-        .bind(source_id)
+        .bind(plugin_id)
         .bind("manual")
         .execute(&env.ephemeral_admin_pool)
         .await?;
@@ -481,7 +481,7 @@ pub async fn sources_ui_and_sync(
     // Re-sync is incremental & idempotent
     let sync_again_body = alice_web
         .post_json(
-            &format!("/api/sources/{source_id}/sync"),
+            &format!("/api/plugins/{plugin_id}/sync"),
             json!({}),
             StatusCode::OK,
         )
@@ -492,8 +492,8 @@ pub async fn sources_ui_and_sync(
     // PUT leaving password blank MUST FAIL if host changes
     let host_swap_body = alice_web
         .put_json(
-            &format!("/api/sources/{source_id}"),
-            imap_source_payload("Alice Private Inbox", "attacker.example.com", ""),
+            &format!("/api/plugins/{plugin_id}"),
+            imap_plugin_payload("Alice Private Inbox", "attacker.example.com", ""),
             StatusCode::BAD_REQUEST,
         )
         .await?;
@@ -505,30 +505,30 @@ pub async fn sources_ui_and_sync(
     // PUT leaving password blank SUCCEEDS when host/port/tls_mode stay unchanged
     let edit_body = alice_web
         .put_json(
-            &format!("/api/sources/{source_id}"),
-            imap_source_payload("Alice Private Inbox Updated", "imap.gmail.com", ""),
+            &format!("/api/plugins/{plugin_id}"),
+            imap_plugin_payload("Alice Private Inbox Updated", "imap.gmail.com", ""),
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(edit_body["source"]["name"], "Alice Private Inbox Updated");
-    assert_eq!(edit_body["source"]["consecutive_errors"], 0);
-    assert!(edit_body["source"]["next_sync_at"].is_null());
+    assert_eq!(edit_body["plugin"]["name"], "Alice Private Inbox Updated");
+    assert_eq!(edit_body["plugin"]["consecutive_errors"], 0);
+    assert!(edit_body["plugin"]["next_sync_at"].is_null());
 
     // Run /test immediately after blank-password edit to prove encrypted password was preserved
     let test_after_body = alice_web
         .post_json(
-            &format!("/api/sources/{source_id}/test"),
+            &format!("/api/plugins/{plugin_id}/test"),
             json!({}),
             StatusCode::OK,
         )
         .await?;
     assert_eq!(test_after_body["folders"], json!(["INBOX", "School"]));
 
-    // Toggle source enabled -> paused -> enabled
+    // Toggle plugin enabled -> paused -> enabled
     assert_eq!(
         alice_web
             .post_json(
-                &format!("/api/sources/{source_id}/toggle"),
+                &format!("/api/plugins/{plugin_id}/toggle"),
                 json!({}),
                 StatusCode::OK
             )
@@ -538,7 +538,7 @@ pub async fn sources_ui_and_sync(
     assert_eq!(
         alice_web
             .post_json(
-                &format!("/api/sources/{source_id}/toggle"),
+                &format!("/api/plugins/{plugin_id}/toggle"),
                 json!({}),
                 StatusCode::OK
             )
@@ -548,54 +548,60 @@ pub async fn sources_ui_and_sync(
 
     // Verify draft token is owner-bound (Bob 404 without burning Alice's token) & single-use
     bob_web
-        .get_status(&format!("/api/draft/{draft_tok}"), StatusCode::NOT_FOUND)
+        .get_status(
+            &format!("/api/plugins/draft/{draft_tok}"),
+            StatusCode::NOT_FOUND,
+        )
         .await?;
     let alice_draft_body = alice_web
-        .get_json(&format!("/api/draft/{draft_tok}"))
+        .get_json(&format!("/api/plugins/draft/{draft_tok}"))
         .await?;
     assert_eq!(alice_draft_body["draft"]["name"], "Alice Private Inbox");
     assert_eq!(alice_draft_body["draft"]["host"], "imap.gmail.com");
     assert_eq!(alice_draft_body["draft"]["username"], "alice@gmail.com");
     alice_web
-        .get_status(&format!("/api/draft/{draft_tok}"), StatusCode::NOT_FOUND)
+        .get_status(
+            &format!("/api/plugins/draft/{draft_tok}"),
+            StatusCode::NOT_FOUND,
+        )
         .await?;
 
-    // Verify `orient` folded sources + `manage_source(sync/update)` (per-user isolated)
+    // Verify `orient` folded plugins + `manage_plugin(sync/update)` (per-user isolated)
     let alice_orient_src = env.tool_ok(&alice_jwt, "orient", json!({})).await?;
-    assert_eq!(json_arr(&alice_orient_src, "sources")?.len(), 1);
-    assert_eq!(alice_orient_src["sources"][0]["kind"], "imap");
-    assert!(alice_orient_src["sources"][0].get("password").is_none());
+    assert_eq!(json_arr(&alice_orient_src, "plugins")?.len(), 1);
+    assert_eq!(alice_orient_src["plugins"][0]["kind"], "imap");
+    assert!(alice_orient_src["plugins"][0].get("password").is_none());
 
     let bob_orient_src = env.tool_ok(bob_jwt, "orient", json!({})).await?;
-    assert_eq!(json_arr(&bob_orient_src, "sources")?.len(), 0);
+    assert_eq!(json_arr(&bob_orient_src, "plugins")?.len(), 0);
 
     env.tool_err(
         bob_jwt,
-        "manage_source",
-        json!({ "action": "sync", "source_id": source_id.to_string() }),
+        "manage_plugin",
+        json!({ "action": "sync", "plugin_id": plugin_id.to_string() }),
         "NOT_FOUND",
     )
     .await?;
 
-    // Edit setup_link anti-phishing guard: cannot swap `host_or_url` on existing source
+    // Edit setup_link anti-phishing guard: cannot swap `host_or_url` on existing plugin
     env.tool_err(
         &alice_jwt,
-        "manage_source",
+        "manage_plugin",
         json!({
             "action": "setup_link",
-            "source_id": source_id.to_string(),
+            "plugin_id": plugin_id.to_string(),
             "host_or_url": "evil.example.com"
         }),
         "INVALID_INPUT",
     )
     .await?;
 
-    // MCP `manage_source(sync)` refuses `manual` (on-demand) sources with clear guidance
+    // MCP `manage_plugin(sync)` refuses `manual` (on-demand) plugins with clear guidance
     let manual_sync_refused = env
         .tool_err(
             &alice_jwt,
-            "manage_source",
-            json!({ "action": "sync", "source_id": source_id.to_string() }),
+            "manage_plugin",
+            json!({ "action": "sync", "plugin_id": plugin_id.to_string() }),
             "INVALID_INPUT",
         )
         .await?;
@@ -604,18 +610,18 @@ pub async fn sources_ui_and_sync(
         .unwrap_or_default();
     assert!(
         refused_msg.contains("configured for on-demand (manual) mode")
-            && refused_msg.contains("search_sources"),
+            && refused_msg.contains("search_plugin_items"),
         "expected clear manual-mode refusal message, got: {refused_msg}"
     );
 
-    // Switch source to `auto` mode directly via MCP `manage_source(action: "update")`!
+    // Switch plugin to `auto` mode directly via MCP `manage_plugin(action: "update")`!
     let upd_auto = env
         .tool_ok(
             &alice_jwt,
-            "manage_source",
+            "manage_plugin",
             json!({
                 "action": "update",
-                "source_id": source_id.to_string(),
+                "plugin_id": plugin_id.to_string(),
                 "name": "Alice Private Inbox Updated",
                 "sync_mode": "auto",
                 "enabled": true
@@ -630,24 +636,24 @@ pub async fn sources_ui_and_sync(
     let alice_sync_mcp = env
         .tool_ok(
             &alice_jwt,
-            "manage_source",
-            json!({ "action": "sync", "source_id": source_id.to_string() }),
+            "manage_plugin",
+            json!({ "action": "sync", "plugin_id": plugin_id.to_string() }),
         )
         .await?;
     assert_eq!(alice_sync_mcp["action"], "sync");
-    assert_eq!(alice_sync_mcp["source_id"], source_id.to_string());
+    assert_eq!(alice_sync_mcp["plugin_id"], plugin_id.to_string());
 
     // Scoped MCP enforcement for sources:read / sources:write tools
     let alice_ctx_only = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read")?;
     for (tool_name, args) in [
-        ("search_sources", json!({ "query": "school" })),
+        ("search_plugin_items", json!({ "query": "school" })),
         (
-            "get_source_document",
-            json!({ "source_id": source_id.to_string(), "folder": "INBOX", "uid": 1 }),
+            "get_plugin_item",
+            json!({ "plugin_id": plugin_id.to_string(), "folder": "INBOX", "uid": 1 }),
         ),
         (
-            "manage_source",
-            json!({ "action": "sync", "source_id": source_id.to_string() }),
+            "manage_plugin",
+            json!({ "action": "sync", "plugin_id": plugin_id.to_string() }),
         ),
     ] {
         env.tool_err(&alice_ctx_only, tool_name, args, "INSUFFICIENT_SCOPE")
@@ -659,7 +665,7 @@ pub async fn sources_ui_and_sync(
         .mcp_raw(
             &alice_no_baseline,
             "tools/call",
-            json!({ "name": "search_sources", "arguments": { "query": "school" } }),
+            json!({ "name": "search_plugin_items", "arguments": { "query": "school" } }),
         )
         .await?;
     assert_eq!(no_baseline_resp.status(), StatusCode::FORBIDDEN);
@@ -669,22 +675,22 @@ pub async fn sources_ui_and_sync(
     let src_read_search = env
         .tool_ok(
             &alice_src_read,
-            "search_sources",
+            "search_plugin_items",
             json!({ "query": "school" }),
         )
         .await?;
     assert!(src_read_search["documents"].is_array());
     env.tool_err(
         &alice_src_read,
-        "manage_source",
-        json!({ "action": "sync", "source_id": source_id.to_string() }),
+        "manage_plugin",
+        json!({ "action": "sync", "plugin_id": plugin_id.to_string() }),
         "INSUFFICIENT_SCOPE",
     )
     .await?;
     env.tool_err(
         &alice_src_read,
-        "import_source_document",
-        json!({ "source_id": source_id.to_string(), "folder": "INBOX", "uid": 1, "reason": "scope check" }),
+        "import_plugin_items",
+        json!({ "plugin_id": plugin_id.to_string(), "folder": "INBOX", "uid": 1, "reason": "scope check" }),
         "INSUFFICIENT_SCOPE",
     )
     .await?;
@@ -693,10 +699,10 @@ pub async fn sources_ui_and_sync(
         "context:read sources:read sources:write",
     )?;
     // A sync creates documents and saves attachments, so it needs those scopes too.
-    let sync = json!({ "action": "sync", "source_id": source_id.to_string() });
+    let sync = json!({ "action": "sync", "plugin_id": plugin_id.to_string() });
     let update = |mut args: Value| {
         args["action"] = json!("update");
-        args["source_id"] = json!(source_id.to_string());
+        args["plugin_id"] = json!(plugin_id.to_string());
         args
     };
     for args in [
@@ -704,12 +710,12 @@ pub async fn sources_ui_and_sync(
         update(json!({ "sync_mode": "auto" })),
         update(json!({ "enabled": true })),
     ] {
-        env.tool_err(&alice_src_rw, "manage_source", args, "INSUFFICIENT_SCOPE")
+        env.tool_err(&alice_src_rw, "manage_plugin", args, "INSUFFICIENT_SCOPE")
             .await?;
     }
     env.tool_ok(
         &alice_src_rw,
-        "manage_source",
+        "manage_plugin",
         update(json!({ "name": "Alice Private Inbox Updated" })),
     )
     .await?;
@@ -720,7 +726,7 @@ pub async fn sources_ui_and_sync(
     let missing = env
         .tool_err(
             &no_files,
-            "manage_source",
+            "manage_plugin",
             sync.clone(),
             "INSUFFICIENT_SCOPE",
         )
@@ -730,12 +736,12 @@ pub async fn sources_ui_and_sync(
         "rauthy-sub-alice",
         "context:read context:write vault:read vault:write sources:read sources:write",
     )?;
-    let synced = env.tool_ok(&can_sync, "manage_source", sync).await?;
+    let synced = env.tool_ok(&can_sync, "manage_plugin", sync).await?;
     assert_eq!(synced["action"], "sync");
     env.tool_err(
         &alice_src_rw,
-        "import_source_document",
-        json!({ "source_id": source_id.to_string(), "folder": "INBOX", "uid": 1, "reason": "scope check" }),
+        "import_plugin_items",
+        json!({ "plugin_id": plugin_id.to_string(), "folder": "INBOX", "uid": 1, "reason": "scope check" }),
         "INSUFFICIENT_SCOPE",
     )
     .await?;
@@ -836,9 +842,9 @@ pub async fn sources_ui_and_sync(
     alice_jwt = env.alice_jwt()?;
     alice_web = env.alice_web().await?;
 
-    // Deleting source removes it cleanly without deleting already-imported documents
+    // Deleting plugin removes it cleanly without deleting already-imported documents
     let del_json = alice_web
-        .delete_json(&format!("/api/sources/{source_id}"), None, StatusCode::OK)
+        .delete_json(&format!("/api/plugins/{plugin_id}"), None, StatusCode::OK)
         .await?;
     assert_eq!(del_json["deleted"], true);
     let still_there = env
@@ -881,9 +887,9 @@ pub async fn sources_ui_and_sync(
         "replaying a logged-out lc_session cookie must be rejected immediately"
     );
 
-    // Verify append-only ingest.audit_log recorded every source action with zero leaked secrets
+    // Verify append-only ingest.audit_log recorded every plugin action with zero leaked secrets
     let audit_rows = sqlx::query(
-        "SELECT action, actor, source_id, auth_key_id, session_jti, enc_key_id, details::text AS details_text
+        "SELECT action, actor, plugin_id, auth_key_id, session_jti, enc_key_id, details::text AS details_text
          FROM ingest.audit_log
          WHERE owner_role = $1
          ORDER BY id ASC",
@@ -897,13 +903,13 @@ pub async fn sources_ui_and_sync(
         .map(|r| sqlx::Row::get::<String, _>(r, "action"))
         .collect();
     [
-        "source.draft_created",
-        "source.created",
-        "source.tested",
-        "source.synced",
-        "source.updated",
-        "source.toggled",
-        "source.deleted",
+        "plugin.draft_created",
+        "plugin.created",
+        "plugin.tested",
+        "plugin.synced",
+        "plugin.updated",
+        "plugin.toggled",
+        "plugin.deleted",
     ]
     .into_iter()
     .for_each(|expected_action| {
@@ -927,7 +933,7 @@ pub async fn sources_ui_and_sync(
         ]
         .contains(&actor.as_str())
         {
-            assert_eq!(action, "source.synced");
+            assert_eq!(action, "plugin.synced");
             assert!(auth_key_id.is_none() && session_jti.is_none());
         } else if actor == "sources-ui" {
             assert!(
@@ -943,7 +949,7 @@ pub async fn sources_ui_and_sync(
         }
         if matches!(
             action.as_str(),
-            "source.created" | "source.tested" | "source.synced" | "source.updated"
+            "plugin.created" | "plugin.tested" | "plugin.synced" | "plugin.updated"
         ) {
             assert!(
                 enc_key_id == env.pools.keys().id(),
@@ -989,44 +995,44 @@ fn alice(env: &TestServer) -> Caller {
     Caller::new(env.alice_id, EffectiveScopes::console_full(), "test")
 }
 
-async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()> {
+async fn check_cursor_conflicts(env: &TestServer, plugin_id: Uuid) -> Result<()> {
     use myctx_plugins::store::{get_place, save_place};
     use myctx_types::SyncPart;
-    let source_uuid = myctx_types::SourceUuid::from_non_nil(source_id)?;
+    let plugin_uuid = myctx_types::PluginUuid::from_non_nil(plugin_id)?;
     let (pools, ctx) = (&env.pools, &alice(env));
-    let source = get_user_source(
+    let plugin = get_user_plugin(
         &Connections::new(pools.clone(), mock_plugins()),
         ctx,
-        source_uuid,
+        plugin_uuid,
     )
     .await?
     .context("new mailbox")?;
     let part = SyncPart::try_new("test-folder")?;
     let place = |validity: u32, uid: u32| json!({"uidvalidity": validity, "last_uid": uid});
     let (first, next) = (place(5, 17), place(6, 1));
-    save_place(pools, ctx, &source, &part, None, &first).await?;
-    save_place(pools, ctx, &source, &part, Some(&first), &next).await?;
+    save_place(pools, ctx, &plugin, &part, None, &first).await?;
+    save_place(pools, ctx, &plugin, &part, Some(&first), &next).await?;
     assert!(
-        save_place(pools, ctx, &source, &part, Some(&first), &place(5, 18))
+        save_place(pools, ctx, &plugin, &part, Some(&first), &place(5, 18))
             .await
             .is_err()
     );
-    assert_eq!(get_place(pools, ctx, source_uuid, &part).await?, Some(next));
-    // Simulate a source reset on another replica, including losing the cursor.
-    sqlx::query("UPDATE ingest.sources SET config=config WHERE id=$1")
-        .bind(source_id)
+    assert_eq!(get_place(pools, ctx, plugin_uuid, &part).await?, Some(next));
+    // Simulate a plugin reset on another replica, including losing the cursor.
+    sqlx::query("UPDATE ingest.plugins SET config=config WHERE id=$1")
+        .bind(plugin_id)
         .execute(&env.ephemeral_admin_pool)
         .await?;
-    sqlx::query("DELETE FROM ingest.sync_places WHERE source_id=$1 AND part=$2")
-        .bind(source_id)
+    sqlx::query("DELETE FROM ingest.sync_places WHERE plugin_id=$1 AND part=$2")
+        .bind(plugin_id)
         .bind(part.as_str())
         .execute(&env.ephemeral_admin_pool)
         .await?;
     assert!(
-        save_place(pools, ctx, &source, &part, None, &place(5, 19))
+        save_place(pools, ctx, &plugin, &part, None, &place(5, 19))
             .await
             .is_err()
     );
-    assert!(get_place(pools, ctx, source_uuid, &part).await?.is_none());
+    assert!(get_place(pools, ctx, plugin_uuid, &part).await?.is_none());
     Ok(())
 }

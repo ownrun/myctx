@@ -2,11 +2,11 @@
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context, Result};
-use myctx_types::SourceUuid;
+use myctx_types::PluginUuid;
 use zeroize::Zeroizing;
 
 pub struct OldLogin<'a> {
-    pub source: SourceUuid,
+    pub source: PluginUuid,
     /// The username or ID of the owner when the source was added.
     pub owner: &'a str,
     /// The server that gets the login, as in the settings that its plugin reads.
@@ -94,7 +94,7 @@ mod tests {
             )
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let login = OldLogin {
-            source: SourceUuid::parse(SOURCE)?,
+            source: PluginUuid::parse(SOURCE)?,
             owner: "alice",
             endpoint,
             version,

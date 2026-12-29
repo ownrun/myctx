@@ -7,8 +7,8 @@ use jiff::Timestamp;
 use jiff::civil::date;
 use myctx_plugin_api::{Conversation, DocumentDetails, ListedItem, Member};
 use myctx_types::{
-    ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUidValidity, PaperlessDocId, RecordUuid,
-    SourceKind, SourceName, SourceUuid, SpaceName, SyncPart, UserId,
+    ExternalKey, ImapFolder, ImapMessageFetchRef, ImapUidValidity, PaperlessDocId, PluginKind,
+    PluginName, PluginUuid, RecordUuid, SpaceName, SyncPart, UserId,
 };
 use uuid::Uuid;
 
@@ -26,7 +26,7 @@ use super::*;
 #[test]
 fn in_flight_guard_enforces_single_flight_and_releases_on_error() -> anyhow::Result<()> {
     let set = Mutex::new(HashSet::new());
-    let id = SourceUuid::now_v7();
+    let id = PluginUuid::now_v7();
 
     // 1. Acquire blocks concurrent re-entry, drop releases cleanly
     {
@@ -59,7 +59,7 @@ fn in_flight_guard_enforces_single_flight_and_releases_on_error() -> anyhow::Res
 #[tokio::test]
 async fn in_flight_guard_releases_on_async_cancellation_and_timeout() -> anyhow::Result<()> {
     let set = Arc::new(Mutex::new(HashSet::new()));
-    let id = SourceUuid::now_v7();
+    let id = PluginUuid::now_v7();
 
     let set_clone = set.clone();
     let timed_out = tokio::time::timeout(Duration::from_millis(20), async move {
@@ -78,15 +78,15 @@ async fn in_flight_guard_releases_on_async_cancellation_and_timeout() -> anyhow:
     // Guard must have been dropped synchronously on cancellation.
     assert!(
         InFlightGuard::try_acquire(&set, id).is_some(),
-        "source must not remain wedged after timeout/cancellation"
+        "plugin must not remain wedged after timeout/cancellation"
     );
     Ok(())
 }
 
 #[test]
 fn advisory_lock_key_is_deterministic_and_distinct_for_close_uuidv7s() {
-    let a = SourceUuid::now_v7();
-    let b = SourceUuid::now_v7();
+    let a = PluginUuid::now_v7();
+    let b = PluginUuid::now_v7();
     assert_eq!(advisory_lock_key(a), advisory_lock_key(a));
     assert_ne!(advisory_lock_key(a), advisory_lock_key(b));
 }
@@ -103,7 +103,7 @@ fn preview_body_truncation_and_search_folder_selection_work() -> anyhow::Result<
     assert_eq!(total_ru, 10);
     assert!(trunc_ru);
 
-    // The requested folder, else the first one of the source. A source without folders has none.
+    // The requested folder, else the first one of the plugin. A plugin without folders has none.
     let all_mail = ImapFolder::try_new("[Gmail]/All Mail")?;
     let receipts = ImapFolder::try_new("Receipts")?;
     let configured = [
@@ -129,16 +129,16 @@ fn preview_body_truncation_and_search_folder_selection_work() -> anyhow::Result<
 
 fn dummy_cached_payload(tag: &str) -> Result<CachedFeedPayload> {
     Ok(CachedFeedPayload {
-        sources: vec![EmailFeedSourceStatus::ok(
-            SourceUuid::now_v7(),
-            SourceName::try_new(tag)?,
-            SourceKind::Imap,
+        plugins: vec![EmailFeedPluginStatus::ok(
+            PluginUuid::now_v7(),
+            PluginName::try_new(tag)?,
+            PluginKind::Imap,
             Some(ImapFolder::try_new("INBOX")?),
             Some(ImapUidValidity::try_new(1)?),
             0,
         )],
         hits: Vec::new(),
-        any_source_has_more: false,
+        any_plugin_has_more: false,
         truncated_by_limit: false,
     })
 }
@@ -153,7 +153,7 @@ fn feed_key(owner: UserId, query: Option<&str>, limit: usize) -> FeedCacheKey {
     FeedCacheKey {
         revisions: vec![],
         owner_user_id: owner,
-        source_id: None,
+        plugin_id: None,
         kind: None,
         folder: None,
         query: query.map(str::to_string),
@@ -188,7 +188,7 @@ fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Re
     let mut edited = alice_k.clone();
     edited
         .revisions
-        .push((SourceUuid::now_v7(), Timestamp::now()));
+        .push((PluginUuid::now_v7(), Timestamp::now()));
     assert!(cache.get(&edited, t0).is_none());
     cache.insert(edited.clone(), dummy_cached_payload("new mailbox")?, t0);
     let later = edited.revisions[0].1 + jiff::SignedDuration::from_secs(1);
@@ -198,11 +198,11 @@ fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Re
     let alice_cached = cache
         .get(&alice_k, t0 + Duration::from_secs(10))
         .ok_or_else(|| anyhow::anyhow!("missing alice cache entry"))?;
-    assert_eq!(alice_cached.sources[0].source_name, "alice-src");
+    assert_eq!(alice_cached.plugins[0].plugin_name, "alice-src");
     let bob_cached = cache
         .get(&bob_k, t0 + Duration::from_secs(10))
         .ok_or_else(|| anyhow::anyhow!("missing bob cache entry"))?;
-    assert_eq!(bob_cached.sources[0].source_name, "bob-src");
+    assert_eq!(bob_cached.plugins[0].plugin_name, "bob-src");
 
     // 2. TTL expiry: returns None at/after 45s and removes stale entry
     assert!(cache.get(&alice_k, t0 + Duration::from_secs(45)).is_none());
@@ -368,7 +368,7 @@ fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() -
 #[test]
 fn email_feed_request_debug_redacts_query_from_and_subject() -> Result<()> {
     let req = EmailFeedRequest {
-        source_id: None,
+        plugin_id: None,
         kind: None,
         folder: Some(ImapFolder::try_new("INBOX")?),
         query: Some("secret-passport-number".to_string()),
@@ -391,21 +391,21 @@ fn email_feed_request_debug_redacts_query_from_and_subject() -> Result<()> {
 }
 
 fn make_raw_hit(
-    source_id: SourceUuid,
-    source_name: &str,
+    plugin_id: PluginUuid,
+    plugin_name: &str,
     uid: u32,
     day: u32,
     ext_key: &str,
 ) -> Result<FeedItem> {
     let dt = format!("2026-12-{day:02}T12:00:00Z").parse::<Timestamp>()?;
     Ok(FeedItem {
-        source_id,
-        source_name: SourceName::try_new(source_name)?,
-        kind: SourceKind::Imap,
+        plugin_id,
+        plugin_name: PluginName::try_new(plugin_name)?,
+        kind: PluginKind::Imap,
         item: ListedItem {
             item: mail_item(&ImapMessageFetchRef::try_new("INBOX", uid, 100)?)?,
             key: Some(ExternalKey::try_new(ext_key)?),
-            title: format!("{source_name} msg {uid}"),
+            title: format!("{plugin_name} msg {uid}"),
             from: "sender@example.com".to_string(),
             to: "alice@example.com".to_string(),
             date: Some(dt),
@@ -421,16 +421,16 @@ fn make_raw_hit(
 }
 
 #[test]
-fn fair_per_source_quota_preserves_quiet_mailbox_and_computes_accurate_new_counts() -> Result<()> {
-    let noisy_id = SourceUuid::now_v7();
-    let quiet_id = SourceUuid::now_v7();
+fn fair_per_plugin_quota_preserves_quiet_mailbox_and_computes_accurate_new_counts() -> Result<()> {
+    let noisy_id = PluginUuid::now_v7();
+    let quiet_id = PluginUuid::now_v7();
 
-    // 20 newer hits in noisy source (Dec 11..Dec 30)
+    // 20 newer hits in noisy plugin (Dec 11..Dec 30)
     let noisy_hits: Vec<FeedItem> = (11u32..=30)
         .map(|day| make_raw_hit(noisy_id, "Work", 100 + day, day, &format!("noisy-{day}")))
         .collect::<Result<Vec<_>>>()?;
 
-    // 2 older hits in quiet source (Dec 1, Dec 2) - would be starved without fair quota!
+    // 2 older hits in quiet plugin (Dec 1, Dec 2) - would be starved without fair quota!
     let quiet_hits = vec![
         make_raw_hit(quiet_id, "Family", 1, 1, "quiet-1")?,
         make_raw_hit(quiet_id, "Family", 2, 2, "quiet-2")?,
@@ -441,15 +441,15 @@ fn fair_per_source_quota_preserves_quiet_mailbox_and_computes_accurate_new_count
     assert!(truncated);
     assert_eq!(selected.len(), 10);
 
-    // Quiet source's 2 older hits MUST both be preserved; noisy gets 8 newest (Dec 23..30)
+    // Quiet plugin's 2 older hits MUST both be preserved; noisy gets 8 newest (Dec 23..30)
     let quiet_selected: Vec<u64> = selected
         .iter()
-        .filter(|h| h.source_id == quiet_id)
+        .filter(|h| h.plugin_id == quiet_id)
         .map(|h| h.item.order)
         .collect();
     let noisy_selected: Vec<u64> = selected
         .iter()
-        .filter(|h| h.source_id == noisy_id)
+        .filter(|h| h.plugin_id == noisy_id)
         .map(|h| h.item.order)
         .collect();
     assert_eq!(quiet_selected, vec![2, 1]);
@@ -477,27 +477,27 @@ fn fair_per_source_quota_preserves_quiet_mailbox_and_computes_accurate_new_count
     let mut dismissed = HashSet::new();
     dismissed.insert("noisy-29".to_string());
 
-    let initial_sources = vec![
-        EmailFeedSourceStatus::ok(
+    let initial_plugins = vec![
+        EmailFeedPluginStatus::ok(
             noisy_id,
-            SourceName::try_new("Work")?,
-            SourceKind::Imap,
+            PluginName::try_new("Work")?,
+            PluginKind::Imap,
             Some(ImapFolder::try_new("INBOX")?),
             Some(ImapUidValidity::try_new(100)?),
             20,
         ),
-        EmailFeedSourceStatus::ok(
+        EmailFeedPluginStatus::ok(
             quiet_id,
-            SourceName::try_new("Family")?,
-            SourceKind::Imap,
+            PluginName::try_new("Family")?,
+            PluginKind::Imap,
             Some(ImapFolder::try_new("INBOX")?),
             Some(ImapUidValidity::try_new(100)?),
             2,
         ),
     ];
 
-    let (sources, counts, messages) =
-        annotate_feed_payload(initial_sources, selected, &existing, &dismissed);
+    let (plugins, counts, messages) =
+        annotate_feed_payload(initial_plugins, selected, &existing, &dismissed);
     assert_eq!(messages.len(), 10);
     assert_eq!(counts.total, 10);
     assert_eq!(counts.new, 8);
@@ -505,24 +505,24 @@ fn fair_per_source_quota_preserves_quiet_mailbox_and_computes_accurate_new_count
     assert_eq!(counts.dismissed, 1);
     assert_eq!(counts.archived, 0);
 
-    let noisy_status = sources
+    let noisy_status = plugins
         .iter()
-        .find(|s| s.source_id == noisy_id)
-        .ok_or_else(|| anyhow::anyhow!("missing noisy source status"))?;
+        .find(|s| s.plugin_id == noisy_id)
+        .ok_or_else(|| anyhow::anyhow!("missing noisy plugin status"))?;
     assert_eq!(noisy_status.hit_count, 8);
     assert_eq!(noisy_status.new_count, 6);
 
-    let quiet_status = sources
+    let quiet_status = plugins
         .iter()
-        .find(|s| s.source_id == quiet_id)
-        .ok_or_else(|| anyhow::anyhow!("missing quiet source status"))?;
+        .find(|s| s.plugin_id == quiet_id)
+        .ok_or_else(|| anyhow::anyhow!("missing quiet plugin status"))?;
     assert_eq!(quiet_status.hit_count, 2);
     assert_eq!(quiet_status.new_count, 2);
 
-    // Edge case: N = 4 sources with limit = 10 (floor = 3, 4 * 3 = 12 > 10) must never exceed limit
-    let four_sources: Vec<Vec<FeedItem>> = (0..4)
+    // Edge case: N = 4 plugins with limit = 10 (floor = 3, 4 * 3 = 12 > 10) must never exceed limit
+    let four_plugins: Vec<Vec<FeedItem>> = (0..4)
         .map(|idx| {
-            let sid = SourceUuid::now_v7();
+            let sid = PluginUuid::now_v7();
             (1u32..=6)
                 .map(|d| {
                     make_raw_hit(
@@ -536,7 +536,7 @@ fn fair_per_source_quota_preserves_quiet_mailbox_and_computes_accurate_new_count
                 .collect::<Result<Vec<_>>>()
         })
         .collect::<Result<Vec<_>>>()?;
-    let (bounded, trunc4) = merge_feed_hits_with_fair_quota(four_sources, 10, true);
+    let (bounded, trunc4) = merge_feed_hits_with_fair_quota(four_plugins, 10, true);
     assert!(trunc4);
     assert_eq!(bounded.len(), 10);
     Ok(())
@@ -544,17 +544,17 @@ fn fair_per_source_quota_preserves_quiet_mailbox_and_computes_accurate_new_count
 
 #[test]
 fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
-    let imap_id = SourceUuid::now_v7();
-    let pl_id = SourceUuid::now_v7();
+    let imap_id = PluginUuid::now_v7();
+    let pl_id = PluginUuid::now_v7();
     let dt_pl = "2026-12-20T09:00:00Z".parse::<Timestamp>()?;
     let pl_doc_id = PaperlessDocId::try_new(418)?;
     let pl_key = format!("paperless:{}:418", pl_id.as_uuid().simple());
 
     let imap_hit = make_raw_hit(imap_id, "Personal Gmail", 5, 18, "imap-key-5")?;
     let pl_hit = FeedItem {
-        source_id: pl_id,
-        source_name: SourceName::try_new("Home Paperless")?,
-        kind: SourceKind::Paperless,
+        plugin_id: pl_id,
+        plugin_name: PluginName::try_new("Home Paperless")?,
+        kind: PluginKind::Paperless,
         item: ListedItem {
             item: scan_item(pl_doc_id)?,
             key: Some(ExternalKey::try_new(&pl_key)?),
@@ -580,19 +580,19 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
     };
 
     let (merged, _) = merge_feed_hits_with_fair_quota(vec![vec![imap_hit], vec![pl_hit]], 10, true);
-    let sources = vec![
-        EmailFeedSourceStatus::ok(
+    let plugins = vec![
+        EmailFeedPluginStatus::ok(
             imap_id,
-            SourceName::try_new("Personal Gmail")?,
-            SourceKind::Imap,
+            PluginName::try_new("Personal Gmail")?,
+            PluginKind::Imap,
             Some(ImapFolder::try_new("INBOX")?),
             Some(ImapUidValidity::try_new(100)?),
             1,
         ),
-        EmailFeedSourceStatus::ok(
+        EmailFeedPluginStatus::ok(
             pl_id,
-            SourceName::try_new("Home Paperless")?,
-            SourceKind::Paperless,
+            PluginName::try_new("Home Paperless")?,
+            PluginKind::Paperless,
             None,
             None,
             1,
@@ -601,14 +601,14 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
 
     let mut dismissed = HashSet::new();
     dismissed.insert(pl_key);
-    let (out_sources, counts, messages) =
-        annotate_feed_payload(sources, merged, &HashMap::new(), &dismissed);
+    let (out_plugins, counts, messages) =
+        annotate_feed_payload(plugins, merged, &HashMap::new(), &dismissed);
 
-    assert_eq!(out_sources.len(), 2);
+    assert_eq!(out_plugins.len(), 2);
     assert_eq!(counts.total, 2);
     assert_eq!(counts.new, 1);
     assert_eq!(counts.dismissed, 1);
-    assert_eq!(messages[0].kind, SourceKind::Paperless);
+    assert_eq!(messages[0].kind, PluginKind::Paperless);
     assert_eq!(messages[0].doc_id, Some(pl_doc_id));
     assert_eq!(messages[0].correspondent.as_deref(), Some("IRS"));
     assert_eq!(
@@ -619,7 +619,7 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
     assert_eq!(messages[0].subject, "2025 Federal Tax Return");
     assert!(messages[0].has_attachments);
     assert_eq!(messages[0].import_status, EmailImportStatus::Dismissed);
-    assert_eq!(messages[1].kind, SourceKind::Imap);
+    assert_eq!(messages[1].kind, PluginKind::Imap);
     assert_eq!(messages[1].import_status, EmailImportStatus::New);
     assert_eq!(messages[0].thread_count, 1);
     assert!(messages[0].thread_id.is_none());
@@ -631,10 +631,10 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
 }
 
 /// A conversation of these messages, as a plugin lists it.
-fn conversation(source_id: SourceUuid, keys: &[&str]) -> Result<Vec<FeedItem>> {
+fn conversation(plugin_id: PluginUuid, keys: &[&str]) -> Result<Vec<FeedItem>> {
     let mut items = (1u32..)
         .zip(keys)
-        .map(|(uid, key)| make_raw_hit(source_id, "Gmail", uid, uid, key))
+        .map(|(uid, key)| make_raw_hit(plugin_id, "Gmail", uid, uid, key))
         .collect::<Result<Vec<_>>>()?;
     let members = items
         .iter()
@@ -661,7 +661,7 @@ const THREAD: &str = "thread-of-the-tax-documents";
 
 #[test]
 fn a_row_of_a_conversation_shows_what_the_plugin_listed() -> Result<()> {
-    let mut listed = conversation(SourceUuid::now_v7(), &["tax-1", "tax-2", "tax-3"])?;
+    let mut listed = conversation(PluginUuid::now_v7(), &["tax-1", "tax-2", "tax-3"])?;
     let conversation = listed[0]
         .item
         .conversation
@@ -682,7 +682,7 @@ fn a_row_of_a_conversation_shows_what_the_plugin_listed() -> Result<()> {
 
 #[test]
 fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() -> Result<()> {
-    let src_id = SourceUuid::now_v7();
+    let src_id = PluginUuid::now_v7();
     let [k1, k2, k3] = ["tax-1", "tax-2", "tax-3"].map(str::to_owned);
     let grouped_two = conversation(src_id, &[&k1, &k2])?;
     let document_id = RecordUuid::now_v7();

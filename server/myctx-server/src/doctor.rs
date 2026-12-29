@@ -176,9 +176,9 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
                 None => "env var".to_string(),
             };
             parts.push(format!("server key ok ({source})"));
-        } else if config.sources.enabled {
+        } else if config.plugins.enabled == Some(true) {
             anyhow::bail!(
-                "sources.enabled = true requires MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY"
+                "plugins.enabled = true requires MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY"
             );
         }
 
@@ -946,7 +946,7 @@ required_scopes = ["context:read"]
 [files]
 blob_dir = "{}"
 
-[sources]
+[plugins]
 enabled = {enabled}
 "#,
                 dir.path().display()
@@ -967,12 +967,12 @@ enabled = {enabled}
             Config::from_toml_and_secrets(&toml, secrets)
         };
 
-        // 1. sources.enabled = true without key -> FAIL
+        // 1. plugins.enabled = true without key -> FAIL
         let c_missing = check_config_and_secrets(&make_cfg(true, None, None)?);
         assert!(!c_missing.passed);
         assert!(c_missing.detail.contains("MYCTX_SERVER_KEY"));
 
-        // 2. sources.enabled = true with 0644 key file -> FAIL
+        // 2. plugins.enabled = true with 0644 key file -> FAIL
         fs::set_permissions(&key_file, fs::Permissions::from_mode(0o644))?;
         let c_bad_perm = check_config_and_secrets(&make_cfg(
             true,
@@ -982,7 +982,7 @@ enabled = {enabled}
         assert!(!c_bad_perm.passed);
         assert!(c_bad_perm.detail.contains("server key file"));
 
-        // 3. sources.enabled = true with 0600 key file -> PASS
+        // 3. plugins.enabled = true with 0600 key file -> PASS
         fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600))?;
         let c_ok = check_config_and_secrets(&make_cfg(
             true,
@@ -992,12 +992,12 @@ enabled = {enabled}
         assert!(c_ok.passed, "expected pass, got: {}", c_ok.detail);
         assert!(c_ok.detail.contains("server key ok"));
 
-        // 4. sources.enabled = false with an invalid server key -> FAIL
+        // 4. plugins.enabled = false with an invalid server key -> FAIL
         let c_disabled_bad =
             check_config_and_secrets(&make_cfg(false, Some("not-a-valid-key".to_string()), None)?);
         assert!(!c_disabled_bad.passed);
 
-        // 5. sources.enabled = false with 0644 key file -> FAIL
+        // 5. plugins.enabled = false with 0644 key file -> FAIL
         fs::set_permissions(&key_file, fs::Permissions::from_mode(0o644))?;
         let c_disabled_perm =
             check_config_and_secrets(&make_cfg(false, Some(private), Some(key_file))?);

@@ -7,7 +7,7 @@ fn checked_settings_have_one_form() -> anyhow::Result<()> {
         subject_contains: subject.map(str::to_string),
         tags: tags.iter().map(|tag| (*tag).to_string()).collect(),
     };
-    let mut cfg = ImapSourceConfig {
+    let mut cfg = ImapPluginConfig {
         host: "IMAP.GMAIL.COM".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
@@ -41,7 +41,7 @@ fn checked_settings_have_one_form() -> anyhow::Result<()> {
 
 #[test]
 fn config_rejects_bad_host_and_empty_matching_rules() {
-    let mut bad_host = ImapSourceConfig {
+    let mut bad_host = ImapPluginConfig {
         host: "https://imap.gmail.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
@@ -56,7 +56,7 @@ fn config_rejects_bad_host_and_empty_matching_rules() {
     };
     assert!(bad_host.validate_and_normalize().is_err());
 
-    let mut bad_only = ImapSourceConfig {
+    let mut bad_only = ImapPluginConfig {
         host: "imap.gmail.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
@@ -76,7 +76,7 @@ fn config_rejects_bad_host_and_empty_matching_rules() {
 fn config_deduplicates_inbox_case_insensitively_enforces_max_tags_and_folds_unicode()
 -> anyhow::Result<()> {
     // 1. INBOX dedup + Cyrillic Unicode lowercasing
-    let mut cfg = ImapSourceConfig {
+    let mut cfg = ImapPluginConfig {
         host: "imap.example.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
@@ -132,7 +132,7 @@ fn config_deduplicates_inbox_case_insensitively_enforces_max_tags_and_folds_unic
 #[test]
 fn sync_mode_defaults_to_auto_and_roundtrips_manual_json() -> anyhow::Result<()> {
     // Legacy persisted JSON without `sync_mode` deserializes cleanly as `Auto`
-    let legacy: ImapSourceConfig = serde_json::from_value(serde_json::json!({
+    let legacy: ImapPluginConfig = serde_json::from_value(serde_json::json!({
         "host": "imap.gmail.com"
     }))?;
     assert_eq!(legacy.sync_mode, SyncMode::Auto);
@@ -142,7 +142,7 @@ fn sync_mode_defaults_to_auto_and_roundtrips_manual_json() -> anyhow::Result<()>
         "host": "mail.example.net",
         "sync_mode": "manual"
     });
-    let manual: ImapSourceConfig = serde_json::from_value(manual_json)?;
+    let manual: ImapPluginConfig = serde_json::from_value(manual_json)?;
     assert_eq!(manual.sync_mode, SyncMode::Manual);
     assert_eq!(
         serde_json::to_value(&manual)?["sync_mode"],
@@ -163,7 +163,7 @@ fn only_the_server_changes_the_endpoint() -> anyhow::Result<()> {
         let mut settings = base.clone();
         let fields = settings.as_object_mut().context("not an object")?;
         fields.extend(changes.as_object().context("not an object")?.clone());
-        let mut config: ImapSourceConfig = serde_json::from_value(settings)?;
+        let mut config: ImapPluginConfig = serde_json::from_value(settings)?;
         config.validate_and_normalize()?;
         Ok(config.settings()?.endpoint)
     };

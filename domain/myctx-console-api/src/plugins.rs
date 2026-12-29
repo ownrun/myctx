@@ -5,12 +5,12 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_types::{
     AuditReason, DocumentTitle, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
-    PaperlessDocId, RecordPrefix, RecordUuid, ShortDescription, SourceName, SourceUuid, SpaceName,
+    PaperlessDocId, PluginName, PluginUuid, RecordPrefix, RecordUuid, ShortDescription, SpaceName,
     Tag, Username,
 };
 pub use myctx_types::{
     EmailImportStatus as EmailImportStatusWire, ImapTlsMode as ImapTlsModeWire,
-    ImportEmailStatus as ImportEmailStatusWire, SourceKind as SourceKindWire,
+    ImportEmailStatus as ImportEmailStatusWire, PluginKind as PluginKindWire,
     SyncMode as SyncModeWire,
 };
 use serde::{Deserialize, Deserializer, Serialize};
@@ -113,12 +113,12 @@ pub struct ThreadMessageInput {
 }
 
 #[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
-pub struct SourcePayload {
+pub struct PluginPayload {
     #[serde(default)]
     #[zeroize(skip)]
-    pub kind: Option<SourceKindWire>,
+    pub kind: Option<PluginKindWire>,
     #[zeroize(skip)]
-    pub name: SourceName,
+    pub name: PluginName,
     #[serde(default)]
     pub host: String,
     #[serde(default = "default_imap_port")]
@@ -167,8 +167,8 @@ pub struct SourcePayload {
     pub save_pdf: bool,
 }
 
-impl SourcePayload {
-    pub fn new(name: SourceName) -> Self {
+impl PluginPayload {
+    pub fn new(name: PluginName) -> Self {
         Self {
             kind: None,
             name,
@@ -194,9 +194,9 @@ impl SourcePayload {
     }
 }
 
-impl fmt::Debug for SourcePayload {
+impl fmt::Debug for PluginPayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SourcePayload")
+        f.debug_struct("PluginPayload")
             .field("kind", &self.kind)
             .field("name", &self.name)
             .field("host", &self.host)
@@ -323,9 +323,9 @@ pub struct EmailThreadImportPayload {
 #[serde(deny_unknown_fields)]
 pub struct EmailFeedPayload {
     #[serde(default)]
-    pub source_id: Option<SourceUuid>,
+    pub plugin_id: Option<PluginUuid>,
     #[serde(default)]
-    pub kind: Option<SourceKindWire>,
+    pub kind: Option<PluginKindWire>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub folder: Option<ImapFolder>,
     #[serde(default)]
@@ -341,7 +341,7 @@ pub struct EmailFeedPayload {
 impl fmt::Debug for EmailFeedPayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EmailFeedPayload")
-            .field("source_id", &self.source_id)
+            .field("plugin_id", &self.plugin_id)
             .field("kind", &self.kind)
             .field("folder", &self.folder)
             .field("query", &self.query.as_ref().map(|_| "[REDACTED]"))
@@ -398,22 +398,22 @@ pub struct EmailTriagePayload {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailTriageResponse {
-    pub source_id: SourceUuid,
+    pub plugin_id: PluginUuid,
     pub external_key: ExternalKey,
     pub import_status: EmailImportStatusWire,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceDefaultsView {
+pub struct PluginDefaultsView {
     pub max_initial_messages: u32,
     #[serde(rename = "poll_interval_secs", with = "serde_duration_secs")]
     pub poll_interval: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceView {
-    pub id: SourceUuid,
-    pub kind: SourceKindWire,
+pub struct PluginView {
+    pub id: PluginUuid,
+    pub kind: PluginKindWire,
     pub name: String,
     pub host: String,
     pub port: u16,
@@ -443,22 +443,22 @@ pub struct SourceView {
     pub last_error: Option<String>,
 }
 
-impl SourceView {
-    pub const fn source_kind(&self) -> SourceKindWire {
+impl PluginView {
+    pub const fn plugin_kind(&self) -> PluginKindWire {
         self.kind
     }
 
     pub fn is_paperless(&self) -> bool {
-        self.kind == SourceKindWire::Paperless
+        self.kind == PluginKindWire::Paperless
     }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceDraftView {
+pub struct PluginDraftView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_id: Option<SourceUuid>,
+    pub plugin_id: Option<PluginUuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<SourceKindWire>,
+    pub kind: Option<PluginKindWire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -501,22 +501,22 @@ pub struct SourceDraftView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourcesListEnvelope {
-    pub sources: Vec<SourceView>,
+pub struct PluginsListEnvelope {
+    pub plugins: Vec<PluginView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftEnvelope {
-    pub draft: SourceDraftView,
+    pub draft: PluginDraftView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceEnvelope {
-    pub source: SourceView,
+pub struct PluginEnvelope {
+    pub plugin: PluginView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceToggleResponse {
+pub struct PluginToggleResponse {
     pub enabled: bool,
 }
 
@@ -534,7 +534,7 @@ pub struct PaperlessTestResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncOutcomeView {
-    pub source_name: String,
+    pub plugin_name: String,
     pub owner_role: Username,
     pub fetched_messages: u32,
     pub imported_documents: u32,
@@ -546,18 +546,18 @@ pub struct SyncOutcomeView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncResponse {
     pub outcome: SyncOutcomeView,
-    pub source: SourceView,
+    pub plugin: PluginView,
 }
 
-/// Union response returned by `POST /api/sources/{id}/test` across IMAP and Paperless connectors.
+/// Union response returned by `POST /api/plugins/{id}/test` for a mailbox or a Paperless server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum SourceTestResponse {
+pub enum PluginTestResponse {
     Paperless(PaperlessTestResponse),
     Imap(ImapTestResponse),
 }
 
-impl SourceTestResponse {
+impl PluginTestResponse {
     pub fn folders(&self) -> Option<&[String]> {
         match self {
             Self::Imap(res) => Some(&res.folders),
@@ -574,11 +574,11 @@ impl SourceTestResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EmailFeedSourceStatusView {
-    pub source_id: SourceUuid,
-    pub source_name: String,
+pub struct EmailFeedPluginStatusView {
+    pub plugin_id: PluginUuid,
+    pub plugin_name: String,
     #[serde(default)]
-    pub kind: SourceKindWire,
+    pub kind: PluginKindWire,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -638,10 +638,10 @@ pub struct EmailThreadMemberView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailFeedHitView {
-    pub source_id: SourceUuid,
-    pub source_name: String,
+    pub plugin_id: PluginUuid,
+    pub plugin_name: String,
     #[serde(default)]
-    pub kind: SourceKindWire,
+    pub kind: PluginKindWire,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -710,7 +710,7 @@ pub struct EmailFeedHitView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailFeedResponse {
     pub cached: bool,
-    pub sources: Vec<EmailFeedSourceStatusView>,
+    pub plugins: Vec<EmailFeedPluginStatusView>,
     pub counts: EmailFeedCountsView,
     pub messages: Vec<EmailFeedHitView>,
     #[serde(default)]
@@ -730,8 +730,8 @@ pub struct EmailAttachmentMetaView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetEmailOutcomeView {
-    pub source_id: SourceUuid,
-    pub source_name: String,
+    pub plugin_id: PluginUuid,
+    pub plugin_name: String,
     pub folder: ImapFolder,
     pub uid: ImapUid,
     pub uidvalidity: ImapUidValidity,
@@ -762,8 +762,8 @@ pub struct GetEmailOutcomeView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaperlessPreviewOutcomeView {
-    pub source_id: SourceUuid,
-    pub source_name: String,
+    pub plugin_id: PluginUuid,
+    pub plugin_name: String,
     pub doc_id: PaperlessDocId,
     pub title: String,
     #[serde(default)]
@@ -820,7 +820,7 @@ pub struct ImportEmailOutcomeView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaperlessTriageResponse {
-    pub source_id: SourceUuid,
+    pub plugin_id: PluginUuid,
     pub doc_id: PaperlessDocId,
     pub external_key: ExternalKey,
     pub import_status: EmailImportStatusWire,

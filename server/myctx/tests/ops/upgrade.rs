@@ -10,7 +10,7 @@ use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_keyfiles::ParsedIdentities;
 use myctx_schema_tests::{describe, isolated};
 use myctx_sealing::{LoginPlace, SealedKey, new_identity};
-use myctx_types::{RecordUuid, SealedValue, SourceUuid, VersionUuid};
+use myctx_types::{PluginUuid, RecordUuid, SealedValue, VersionUuid};
 use secrecy::ExposeSecret as _;
 use sqlx::Executor as _;
 
@@ -176,7 +176,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         .await?;
         assert_eq!((title.as_str(), sensitive, text.as_str()), ("Home Wi-Fi", true, ""));
         let (login, mom): (Vec<u8>, uuid::Uuid) =
-            sqlx::query_as("SELECT login, owner_user_id FROM ingest.sources")
+            sqlx::query_as("SELECT login, owner_user_id FROM ingest.plugins")
                 .fetch_one(&db.admin)
                 .await?;
         // The recovery key alone opens everything.
@@ -197,7 +197,7 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         let description = key.open_upload(VersionUuid::parse(UPLOAD)?, &SealedValue::try_new(sealed)?)?;
         assert_eq!((readable.as_str(), description.as_str()), ("", "DEMO-upload"));
         let place = LoginPlace {
-            source: SourceUuid::parse(SOURCE)?,
+            plugin: PluginUuid::parse(SOURCE)?,
             owner: &mom.to_string(),
             endpoint: "imap:imap.example.com:993:implicit",
         };

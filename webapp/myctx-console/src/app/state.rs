@@ -6,10 +6,10 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::auth::{AuthProviderView, MeResponse, UploadCapabilitiesView};
+use myctx_console_api::plugins::{PluginDefaultsView, PluginView};
 use myctx_console_api::search::{
     ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, PrefixSummary, TagSummary,
 };
-use myctx_console_api::sources::{SourceDefaultsView, SourceView};
 use myctx_types::{QuestionUuid, RecordKind, RecordUuid, SpaceName, UserId, Username};
 
 use super::browser::{
@@ -19,7 +19,7 @@ use super::browser::{
 };
 use crate::api::transfers::upload::clear_stored_sessions;
 use crate::api::{ApiClientError, ConsoleApi};
-use crate::pages::settings::sources::{BoundSourceDraft, bind_source_draft};
+use crate::pages::settings::plugins::{BoundPluginDraft, bind_plugin_draft};
 use crate::routes::{
     ConsoleRoute, FlashKind, FlashMessage, SettingsRoute, SettingsTab, ThemeMode,
     is_auth_redirect_error, is_safe_external_nav_url,
@@ -85,10 +85,10 @@ pub(super) struct SignedInSession {
     pub account_initial: String,
     pub target_space: SpaceName,
     pub csrf_token: String,
-    pub sources_enabled: bool,
+    pub plugins_enabled: bool,
     pub oidc_display_name: String,
     pub uploads: UploadCapabilitiesView,
-    pub source_defaults: SourceDefaultsView,
+    pub plugin_defaults: PluginDefaultsView,
     pub api: ConsoleApi,
 }
 
@@ -149,12 +149,12 @@ pub(super) struct AppState {
     pub set_flash_state: WriteSignal<Option<FlashMessage>>,
     pub editor_unsaved: ReadSignal<bool>,
     pub set_editor_unsaved: WriteSignal<bool>,
-    pub sources: ReadSignal<Vec<SourceView>>,
-    pub set_sources: WriteSignal<Vec<SourceView>>,
+    pub plugins: ReadSignal<Vec<PluginView>>,
+    pub set_plugins: WriteSignal<Vec<PluginView>>,
     pub pending_draft_token: ReadSignal<Option<String>>,
     pub set_pending_draft_token: WriteSignal<Option<String>>,
-    pub pending_draft: ReadSignal<Option<BoundSourceDraft>>,
-    pub set_pending_draft: WriteSignal<Option<BoundSourceDraft>>,
+    pub pending_draft: ReadSignal<Option<BoundPluginDraft>>,
+    pub set_pending_draft: WriteSignal<Option<BoundPluginDraft>>,
     pub sidebar_ref: NodeRef<leptos::html::Aside>,
     pub drawer_close_ref: NodeRef<leptos::html::Button>,
     pub mobile_menu_btn_ref: NodeRef<leptos::html::Button>,
@@ -208,9 +208,9 @@ impl AppState {
             signal(Vec::<(RecordUuid, String)>::new());
         let (flash, set_flash_state) = signal(initial_flash);
         let (editor_unsaved, set_editor_unsaved) = signal(false);
-        let (sources, set_sources) = signal(Vec::<SourceView>::new());
+        let (plugins, set_plugins) = signal(Vec::<PluginView>::new());
         let (pending_draft_token, set_pending_draft_token) = signal(initial_draft_token);
-        let (pending_draft, set_pending_draft) = signal(Option::<BoundSourceDraft>::None);
+        let (pending_draft, set_pending_draft) = signal(Option::<BoundPluginDraft>::None);
 
         let sidebar_ref = NodeRef::<leptos::html::Aside>::new();
         let drawer_close_ref = NodeRef::<leptos::html::Button>::new();
@@ -279,8 +279,8 @@ impl AppState {
             set_flash_state,
             editor_unsaved,
             set_editor_unsaved,
-            sources,
-            set_sources,
+            plugins,
+            set_plugins,
             pending_draft_token,
             set_pending_draft_token,
             pending_draft,
@@ -371,15 +371,15 @@ impl AppState {
                 Ok(MeResponse::SignedIn {
                     user,
                     csrf_token,
-                    sources_enabled,
-                    sources: initial_sources,
+                    plugins_enabled,
+                    plugins: initial_plugins,
                     ..
                 }) => {
                     set_document_title(&format!("myctx - {user}"));
                     Some((
                         csrf_token.clone(),
-                        *sources_enabled,
-                        initial_sources.clone(),
+                        *plugins_enabled,
+                        initial_plugins.clone(),
                     ))
                 }
                 Ok(MeResponse::SignedOut { .. }) => {
@@ -399,11 +399,11 @@ impl AppState {
                     None
                 }
             };
-            if let Some((_, _, initial_sources)) = &signed_in_info {
-                let _ = self.set_sources.try_set(initial_sources.clone());
+            if let Some((_, _, initial_plugins)) = &signed_in_info {
+                let _ = self.set_plugins.try_set(initial_plugins.clone());
             }
             let _ = self.set_me.try_set(Some(res));
-            if let Some((token, sources_enabled, initial_sources)) = signed_in_info {
+            if let Some((token, plugins_enabled, initial_plugins)) = signed_in_info {
                 self.load_overview(token.clone());
                 let cur_route = self.route.get_untracked();
                 if !matches!(
@@ -422,7 +422,7 @@ impl AppState {
                             .as_ref()
                             .is_some_and(|(seq, arc)| arc.load(Ordering::Acquire) == *seq)
                     };
-                    if !sources_enabled {
+                    if !plugins_enabled {
                         if nav_unchanged() {
                             let fallback = ConsoleRoute::documents_all();
                             replace_browser_route_indexed(&fallback, self.history_idx.get_value());
@@ -430,19 +430,19 @@ impl AppState {
                         }
                         self.show_flash(
                             FlashKind::Err,
-                            "Sources are not enabled on this server.".to_string(),
+                            "Plugins are not enabled on this server.".to_string(),
                         );
                     } else {
                         let authed_client = ConsoleApi::new(token);
-                        match authed_client.consume_source_draft(&draft_tok).await {
+                        match authed_client.consume_plugin_draft(&draft_tok).await {
                             Ok(env) => {
                                 if !nav_unchanged() {
                                     return;
                                 }
-                                match bind_source_draft(env.draft, &initial_sources) {
+                                match bind_plugin_draft(env.draft, &initial_plugins) {
                                     Ok(bound) => {
                                         let target = bound.target;
-                                        let next = ConsoleRoute::Settings(SettingsRoute::sources(
+                                        let next = ConsoleRoute::Settings(SettingsRoute::plugins(
                                             Some(target),
                                         ));
                                         let _ = self.set_pending_draft.try_set(Some(bound));
@@ -483,7 +483,7 @@ impl AppState {
             self.preview_handoff.clear();
             self.set_editor_unsaved.set(false);
             self.set_overview.set(None);
-            self.set_sources.set(Vec::new());
+            self.set_plugins.set(Vec::new());
             self.set_expanded_spaces.set(BTreeSet::new());
             self.set_space_tags.set(BTreeMap::new());
             self.set_loading_space_tags.set(BTreeSet::new());
@@ -503,7 +503,7 @@ impl AppState {
 
     pub(super) fn complete_sign_out(
         self,
-        sources_enabled: bool,
+        plugins_enabled: bool,
         oidc_display_name: String,
         logout_url: Option<String>,
     ) {
@@ -516,7 +516,7 @@ impl AppState {
         crate::pages::documents::reader::clear_all_local_drafts();
         self.set_editor_unsaved.set(false);
         self.set_overview.set(None);
-        self.set_sources.set(Vec::new());
+        self.set_plugins.set(Vec::new());
         self.set_expanded_spaces.set(BTreeSet::new());
         self.set_space_tags.set(BTreeMap::new());
         self.set_loading_space_tags.set(BTreeSet::new());
@@ -530,7 +530,7 @@ impl AppState {
         set_document_title("myctx");
         self.set_me.set(Some(Ok(MeResponse::SignedOut {
             authenticated: false,
-            sources_enabled,
+            plugins_enabled,
             oidc_display_name,
         })));
         // Provider navigation can fail or leave this document loaded.
@@ -812,12 +812,12 @@ impl AppState {
                             self.navigate(ConsoleRoute::Circles { circle: None });
                         }
                         ConsoleRoute::Settings(SettingsRoute {
-                            tab: SettingsTab::Sources,
-                            source: Some(_),
+                            tab: SettingsTab::Plugins,
+                            plugin: Some(_),
                             ..
                         }) => {
                             ev.prevent_default();
-                            self.navigate(ConsoleRoute::Settings(SettingsRoute::sources(None)));
+                            self.navigate(ConsoleRoute::Settings(SettingsRoute::plugins(None)));
                         }
                         r if r.is_settings_rail_route() => {
                             ev.prevent_default();
@@ -903,7 +903,7 @@ mod tests {
     use super::*;
     use crate::routes::{
         CircleRouteTarget, DocPanel, FeedStatusFilter, FileKindFilter, HistoryMode,
-        SourceRouteTarget,
+        PluginRouteTarget,
     };
 
     #[test]
@@ -919,7 +919,7 @@ mod tests {
                 query: Some("taxes".to_string()),
                 tags: vec!["finance".to_string()],
                 origin: Some(OriginFilter::Note),
-                source_prefix: None,
+                plugin_prefix: None,
                 sort: Some(DocumentSortOrder::Updated),
                 expiring: false,
                 archived: true,
@@ -974,7 +974,7 @@ mod tests {
 
         assert_eq!(
             ActivePage::from_route(&ConsoleRoute::Feed {
-                source: Some(myctx_types::SourceUuid::from_non_nil(
+                plugin: Some(myctx_types::PluginUuid::from_non_nil(
                     uuid::Uuid::from_u128(3),
                 )?),
                 status: FeedStatusFilter::New,
@@ -1000,8 +1000,8 @@ mod tests {
             ActivePage::Settings
         );
         assert_eq!(
-            ActivePage::from_route(&ConsoleRoute::Settings(SettingsRoute::sources(Some(
-                SourceRouteTarget::New
+            ActivePage::from_route(&ConsoleRoute::Settings(SettingsRoute::plugins(Some(
+                PluginRouteTarget::New
             )))),
             ActivePage::Settings
         );

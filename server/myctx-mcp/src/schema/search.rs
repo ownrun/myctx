@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AclRole, CircleName, FileKind, ImapFolder, PageNumber, RecordKind, RecordLevel, RecordPrefix,
-    RecordUuid, SourceKind, SourceUuid, SyncMode, Username,
+    AclRole, CircleName, FileKind, ImapFolder, PageNumber, PluginKind, PluginUuid, RecordKind,
+    RecordLevel, RecordPrefix, RecordUuid, SyncMode, Username,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -91,11 +91,11 @@ pub struct ExpiringDocumentSummary {
 }
 
 #[derive(Debug, Serialize)]
-pub struct OrientSourceSummary {
-    pub id: SourceUuid,
-    pub kind: SourceKind,
+pub struct OrientPluginSummary {
+    pub id: PluginUuid,
+    pub kind: PluginKind,
     pub name: String,
-    /// Those that `search_sources` can take. Only for a mailbox.
+    /// Those that `search_plugin_items` can take. Only for a mailbox.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folders: Option<Vec<ImapFolder>>,
     pub sync_mode: SyncMode,
@@ -160,7 +160,7 @@ pub struct OrientOutput {
     pub expiring_soon: Vec<ExpiringDocumentSummary>,
     pub expiring_has_more: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub sources: Option<Vec<OrientSourceSummary>>,
+    pub plugins: Option<Vec<OrientPluginSummary>>,
     pub console_pages: ConsolePages,
 }
 

@@ -401,7 +401,7 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
   INSERT INTO mcp.user_identities (issuer, subject, user_id, email, email_verified)
   VALUES ('https://id.example.com', 'sub-rename', v_rename_uid, 'rename@example.com', TRUE);
-  INSERT INTO ingest.sources (owner_user_id, name, kind, config, login)
+  INSERT INTO ingest.plugins (owner_user_id, name, kind, config, login)
   VALUES (
     v_rename_uid, 'Rename Mailbox', 'imap',
     '{"host":"imap.example.com","port":993,"folders":["INBOX"]}'::jsonb,
@@ -409,7 +409,7 @@ BEGIN
   )
   RETURNING id INTO v_rename_src_id;
   v_rename_triage := 'email:' || replace(v_rename_src_id::text, '-', '') || ':0123456789abcdef01234567';
-  INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key)
+  INSERT INTO ingest.email_triage (owner_user_id, plugin_id, external_key)
   VALUES (v_rename_uid, v_rename_src_id, v_rename_triage);
 
   -- Rename colliding with circle fails 23514/username_conflicts_with_circle
@@ -452,12 +452,12 @@ BEGIN
 
   RESET ROLE;
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
-  SELECT count(*) INTO v_cnt FROM ingest.sources WHERE id = v_rename_src_id AND owner_user_id = v_rename_uid;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: ingest.sources owner_user_id corrupted after rename'; END IF;
-  SELECT count(*) INTO v_cnt FROM ingest.email_triage WHERE owner_user_id = v_rename_uid AND source_id = v_rename_src_id;
+  SELECT count(*) INTO v_cnt FROM ingest.plugins WHERE id = v_rename_src_id AND owner_user_id = v_rename_uid;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: ingest.plugins owner_user_id corrupted after rename'; END IF;
+  SELECT count(*) INTO v_cnt FROM ingest.email_triage WHERE owner_user_id = v_rename_uid AND plugin_id = v_rename_src_id;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: ingest.email_triage row lost after rename'; END IF;
 
-  -- 4e. Importer-format external_key is reserved for the source owner (trg_records_source_key_guard).
+  -- 4e. Importer-format external_key is reserved for the plugin owner (trg_records_plugin_key_guard).
   --     Placed after the rename because the guard follows the user id, not the username.
   v_key_src32 := replace(v_rename_src_id::text, '-', '');
   v_key_thread := 'thread:' || v_key_src32 || ':0123456789abcdef01234567';
@@ -468,7 +468,7 @@ BEGIN
   INSERT INTO context.circles (name, description, auto_co_own) VALUES ('u7_key_circle', 'Shared imports', TRUE);
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('u7_key_circle', v_member_uid, 'owner');
 
-  -- The source owner sets each key form
+  -- The plugin owner sets each key form
   v_key_record := context.add_record('document', 'u7_key_circle', 'Imported thread', p_key => v_key_thread);
   v_key_email_record := context.add_record('document', 'u7_key_circle', 'Imported email', p_key => v_rename_triage);
   PERFORM context.add_record('document', 'u7_rename_dst', 'Imported paperless', p_key => 'paperless:' || v_key_src32 || ':1');
@@ -488,9 +488,9 @@ BEGIN
     format('SELECT context.add_record(''document'', ''u7_member'', ''Planted'', p_key => %L)', v_rename_triage),
     format('SELECT context.add_record(''document'', ''u7_member'', ''Planted'', p_key => %L)',
            'paperless:' || v_key_src32 || ':2'),
-    -- no such source
+    -- no such plugin
     format('SELECT context.add_record(''document'', ''u7_member'', ''Planted'', p_key => %L)',
-           'thread:' || md5('u7-no-such-source') || ':0123456789abcdef01234567'),
+           'thread:' || md5('u7-no-such-plugin') || ':0123456789abcdef01234567'),
     -- a second document under the owner's key: the guard fires before the conflict is resolved
     format('SELECT context.add_record(''document'', ''u7_key_circle'', ''Upserted'', p_key => %L)', v_key_thread),
     format('UPDATE context.records SET external_key = %L WHERE id = %L', v_rename_triage, v_key_email_record)
@@ -501,12 +501,12 @@ BEGIN
     EXCEPTION WHEN OTHERS THEN
       GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE, v_detail = PG_EXCEPTION_DETAIL;
     END;
-    IF v_sqlstate IS DISTINCT FROM '42501' OR v_detail IS DISTINCT FROM 'source_key_reserved' THEN
-      RAISE EXCEPTION 'FAIL: non-owner importer key expected 42501/source_key_reserved, got %/% for: %', v_sqlstate, v_detail, v_text;
+    IF v_sqlstate IS DISTINCT FROM '42501' OR v_detail IS DISTINCT FROM 'plugin_key_reserved' THEN
+      RAISE EXCEPTION 'FAIL: non-owner importer key expected 42501/plugin_key_reserved, got %/% for: %', v_sqlstate, v_detail, v_text;
     END IF;
   END LOOP;
 
-  -- Unlink by a circle owner who is not the source owner, while the fallback space already holds
+  -- Unlink by a circle owner who is not the plugin owner, while the fallback space already holds
   -- the same key: the ':detached:' rename is a nested trigger write and must not be refused.
   PERFORM pg_catalog.set_config('myctx.user_id', v_rename_uid::text, true);
   PERFORM context.add_record('document', 'u7_rename_dst', 'Personal twin');

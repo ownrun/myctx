@@ -3,14 +3,14 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_console_api::sources::{
+use myctx_console_api::plugins::{
     EmailFeedHitView, EmailFeedPayload, EmailImportPayload, EmailImportStatusWire,
     EmailPreviewPayload, EmailThreadImportPayload, EmailThreadMemberView, EmailTriagePayload,
     ImportEmailOutcomeView, ImportEmailStatusWire, PaperlessImportPayload, PaperlessPreviewPayload,
-    PaperlessTriagePayload, SourceKindWire, ThreadMessageInput,
+    PaperlessTriagePayload, PluginKindWire, ThreadMessageInput,
 };
 use myctx_types::{
-    AuditReason, ImapFolder, MAX_THREAD_IMPORT_MESSAGES, RecordUuid, SourceUuid, SpaceName,
+    AuditReason, ImapFolder, MAX_THREAD_IMPORT_MESSAGES, PluginUuid, RecordUuid, SpaceName,
 };
 
 use super::model::{
@@ -36,13 +36,13 @@ impl FeedState {
     }
 
     pub(super) fn fetch_feed(self, refresh: bool, append: bool) {
-        if self.sources.get_untracked().is_empty() {
+        if self.plugins.get_untracked().is_empty() {
             let _ = self.feed_gen.next_token();
             self.set_loading.set(false);
             self.set_refreshing.set(false);
             self.set_loading_more.set(false);
             self.set_all_messages.set(Vec::new());
-            self.set_source_statuses.set(Vec::new());
+            self.set_plugin_statuses.set(Vec::new());
             self.set_has_more.set(false);
             self.set_next_before.set(None);
             return;
@@ -70,7 +70,7 @@ impl FeedState {
             self.set_loading.set(true);
         }
 
-        let src_id = self.selected_source_id.get_untracked();
+        let src_id = self.selected_plugin_id.get_untracked();
         let folder = self.selected_folder.get_untracked();
         let kind = self.selected_kind.get_untracked();
         let q = self.route_query.get_untracked();
@@ -81,7 +81,7 @@ impl FeedState {
         };
 
         let payload = EmailFeedPayload {
-            source_id: src_id,
+            plugin_id: src_id,
             kind: if src_id.is_none() { kind } else { None },
             folder: if src_id.is_some() {
                 ImapFolder::try_new(&folder).ok()
@@ -95,7 +95,7 @@ impl FeedState {
         };
 
         spawn_local(async move {
-            let res = client.sources_feed(&payload).await;
+            let res = client.plugins_feed(&payload).await;
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
@@ -114,7 +114,7 @@ impl FeedState {
             }
             match res {
                 Ok(data) => {
-                    let _ = self.set_source_statuses.try_set(data.sources);
+                    let _ = self.set_plugin_statuses.try_set(data.plugins);
                     let _ = self.set_next_before.try_set(data.next_before);
                     let _ = self.set_has_more.try_set(data.has_more);
                     if append {
@@ -150,10 +150,10 @@ impl FeedState {
 
     pub(super) fn load_thread_member_preview(
         self,
-        source_id: SourceUuid,
+        plugin_id: PluginUuid,
         member: EmailThreadMemberView,
     ) {
-        let m_key = member_preview_key(source_id, &member);
+        let m_key = member_preview_key(plugin_id, &member);
         if let Some(cached) = self.email_cache.get_untracked().get(&m_key).cloned() {
             self.set_thread_previews.update(|m| {
                 m.insert(m_key, cached);
@@ -185,7 +185,7 @@ impl FeedState {
             max_body_chars: Some(DEFAULT_PREVIEW_BODY_CHARS),
         };
         spawn_local(async move {
-            let res = client.preview_source_email(source_id, &req).await;
+            let res = client.preview_plugin_email(plugin_id, &req).await;
             if !alive_tok.load(Ordering::Acquire)
                 || preview_gen_arc.load(Ordering::Acquire) != expected_seq
             {
@@ -237,7 +237,7 @@ impl FeedState {
         self.set_thread_loading.set(HashSet::new());
         self.set_thread_errors.set(HashMap::new());
 
-        if hit.kind == SourceKindWire::Paperless {
+        if hit.kind == PluginKindWire::Paperless {
             if let Some(cached) = self.paperless_cache.get_untracked().get(&key).cloned() {
                 self.set_paperless_save_pdf.set(cached.default_save_pdf);
                 self.set_paperless_preview.set(Some(cached));
@@ -262,9 +262,9 @@ impl FeedState {
                 doc_id,
                 max_body_chars: Some(DEFAULT_PREVIEW_BODY_CHARS),
             };
-            let source_id = hit.source_id;
+            let plugin_id = hit.plugin_id;
             spawn_local(async move {
-                let res = client.preview_paperless(source_id, &req).await;
+                let res = client.preview_paperless(plugin_id, &req).await;
                 if !alive_tok.load(Ordering::Acquire)
                     || preview_gen_arc.load(Ordering::Acquire) != seq
                 {
@@ -312,11 +312,11 @@ impl FeedState {
                 hit.thread_messages.last().cloned().into_iter().collect()
             };
             to_expand.into_iter().for_each(|member| {
-                let m_key = member_preview_key(hit.source_id, &member);
+                let m_key = member_preview_key(hit.plugin_id, &member);
                 self.set_expanded_members.update(|s| {
                     s.insert(m_key);
                 });
-                self.load_thread_member_preview(hit.source_id, member);
+                self.load_thread_member_preview(hit.plugin_id, member);
             });
             return;
         }
@@ -350,9 +350,9 @@ impl FeedState {
             uidvalidity,
             max_body_chars: Some(DEFAULT_PREVIEW_BODY_CHARS),
         };
-        let source_id = hit.source_id;
+        let plugin_id = hit.plugin_id;
         spawn_local(async move {
-            let res = client.preview_source_email(source_id, &req).await;
+            let res = client.preview_plugin_email(plugin_id, &req).await;
             if !alive_tok.load(Ordering::Acquire) || preview_gen_arc.load(Ordering::Acquire) != seq
             {
                 return;
@@ -433,7 +433,7 @@ impl FeedState {
         let _ = self.set_all_messages.try_update(|list| {
             list.iter_mut().for_each(|msg| {
                 if hit_key(msg) == parent_owned {
-                    let src_id = msg.source_id;
+                    let src_id = msg.plugin_id;
                     msg.thread_messages.iter_mut().for_each(|m| {
                         if member_preview_key(src_id, m) == member_owned {
                             m.import_status = next_status;
@@ -473,7 +473,7 @@ impl FeedState {
             .get_untracked()
             .filter(|p| paperless_preview_key(p) == key);
 
-        let base_title = if hit.kind == SourceKindWire::Paperless {
+        let base_title = if hit.kind == PluginKindWire::Paperless {
             active_pl_prev
                 .as_ref()
                 .map(|p| p.title.clone())
@@ -508,7 +508,7 @@ impl FeedState {
             }
         };
 
-        let is_paperless = hit.kind == SourceKindWire::Paperless;
+        let is_paperless = hit.kind == PluginKindWire::Paperless;
         let is_chain = is_email_chain(&hit) && hit.thread_messages.len() >= 2;
         let c_count = chain_count(&hit);
         // Only apply preview-specific attachment/PDF overrides when the loaded preview matches
@@ -535,7 +535,7 @@ impl FeedState {
             hit.thread_messages
                 .iter()
                 .take(MAX_THREAD_IMPORT_MESSAGES)
-                .map(|m| member_preview_key(hit.source_id, m))
+                .map(|m| member_preview_key(hit.plugin_id, m))
                 .collect()
         } else {
             HashSet::new()
@@ -574,7 +574,7 @@ impl FeedState {
                             )
                             .ok(),
                         };
-                        client.import_paperless(hit.source_id, &req).await
+                        client.import_paperless(hit.plugin_id, &req).await
                     }
                     None => Err(ApiClientError::local(
                         "Missing Paperless document ID on feed item.",
@@ -603,7 +603,7 @@ impl FeedState {
                     link_note: custom.link_note,
                     reason: AuditReason::try_new("Email chain import via web console").ok(),
                 };
-                client.import_source_email_thread(hit.source_id, &req).await
+                client.import_plugin_email_thread(hit.plugin_id, &req).await
             } else {
                 match (hit.folder.clone(), hit.uid, hit.uidvalidity) {
                     (Some(folder), Some(uid), Some(uidvalidity)) => {
@@ -627,7 +627,7 @@ impl FeedState {
                             reason: AuditReason::try_new("Selective email import via web console")
                                 .ok(),
                         };
-                        client.import_source_email(hit.source_id, &req).await
+                        client.import_plugin_email(hit.plugin_id, &req).await
                     }
                     _ => Err(ApiClientError::local(
                         "Missing IMAP message UID on feed item.",
@@ -724,7 +724,7 @@ impl FeedState {
             return;
         };
         let p_key = hit_key(&hit);
-        let m_key = member_preview_key(hit.source_id, &member);
+        let m_key = member_preview_key(hit.plugin_id, &member);
         let space = Some(self.import_space.get_untracked());
         let active_link = self.link_target_id.get_untracked();
         let req = EmailImportPayload {
@@ -747,7 +747,7 @@ impl FeedState {
         self.set_mutating.set(true);
         self.set_action_error.set(None);
         spawn_local(async move {
-            let res = client.import_source_email(hit.source_id, &req).await;
+            let res = client.import_plugin_email(hit.plugin_id, &req).await;
             if !alive_tok.load(Ordering::Acquire) {
                 return;
             }
@@ -862,7 +862,7 @@ impl FeedState {
                     let _ = self.set_feed_error.try_set(Some(err.message));
                 }
             } else if !out.undo_entries.is_empty() {
-                let skip_text = if hit.kind == SourceKindWire::Paperless {
+                let skip_text = if hit.kind == PluginKindWire::Paperless {
                     "Skipped document".to_string()
                 } else if is_email_chain(&hit) {
                     format!("Skipped chain ({} messages)", chain_count(&hit))
@@ -917,10 +917,10 @@ impl FeedState {
 
         spawn_local(async move {
             let mut mutated = false;
-            let result: Result<(), ApiClientError> = if hit.kind == SourceKindWire::Paperless {
+            let result: Result<(), ApiClientError> = if hit.kind == PluginKindWire::Paperless {
                 match hit_doc_id(&hit) {
                     Some(doc_id) => client
-                        .undismiss_paperless(hit.source_id, &PaperlessTriagePayload { doc_id })
+                        .undismiss_paperless(hit.plugin_id, &PaperlessTriagePayload { doc_id })
                         .await
                         .map(|resp| {
                             self.update_hit_status(&key, resp.import_status, None, None);
@@ -936,7 +936,7 @@ impl FeedState {
                     if m.import_status != EmailImportStatusWire::Dismissed {
                         continue;
                     }
-                    let m_key = member_preview_key(hit.source_id, m);
+                    let m_key = member_preview_key(hit.plugin_id, m);
                     let ext_key = match m.external_key.clone() {
                         Some(k) => k,
                         None => match cache_snapshot.get(&m_key).map(|p| p.external_key.clone()) {
@@ -948,7 +948,7 @@ impl FeedState {
                                     uidvalidity: m.uidvalidity,
                                     max_body_chars: Some(256),
                                 };
-                                match client.preview_source_email(hit.source_id, &prev_req).await {
+                                match client.preview_plugin_email(hit.plugin_id, &prev_req).await {
                                     Ok(prev) => {
                                         let k = prev.external_key.clone();
                                         let _ = self.set_email_cache.try_update(|c| {
@@ -965,8 +965,8 @@ impl FeedState {
                         },
                     };
                     match client
-                        .undismiss_source_email(
-                            hit.source_id,
+                        .undismiss_plugin_email(
+                            hit.plugin_id,
                             &EmailTriagePayload {
                                 external_key: ext_key,
                             },
@@ -1003,7 +1003,7 @@ impl FeedState {
                                 max_body_chars: Some(256),
                             };
                             client
-                                .preview_source_email(hit.source_id, &prev_req)
+                                .preview_plugin_email(hit.plugin_id, &prev_req)
                                 .await
                                 .map(|prev| {
                                     let k = prev.external_key.clone();
@@ -1020,8 +1020,8 @@ impl FeedState {
                 };
                 match ext_res {
                     Ok(ext_key) => client
-                        .undismiss_source_email(
-                            hit.source_id,
+                        .undismiss_plugin_email(
+                            hit.plugin_id,
                             &EmailTriagePayload {
                                 external_key: ext_key,
                             },
@@ -1090,11 +1090,11 @@ impl FeedState {
                 match entry {
                     FeedUndoEntry::Paperless {
                         hit_key,
-                        source_id,
+                        plugin_id,
                         doc_id,
                     } => {
                         match client
-                            .undismiss_paperless(source_id, &PaperlessTriagePayload { doc_id })
+                            .undismiss_paperless(plugin_id, &PaperlessTriagePayload { doc_id })
                             .await
                         {
                             Ok(resp) => {
@@ -1122,11 +1122,11 @@ impl FeedState {
                     FeedUndoEntry::Imap {
                         hit_key,
                         member_key,
-                        source_id,
+                        plugin_id,
                         external_key,
                     } => {
                         match client
-                            .undismiss_source_email(source_id, &EmailTriagePayload { external_key })
+                            .undismiss_plugin_email(plugin_id, &EmailTriagePayload { external_key })
                             .await
                         {
                             Ok(resp) => {
@@ -1240,21 +1240,21 @@ impl FeedState {
                         hit.thread_messages
                             .iter()
                             .take(MAX_THREAD_IMPORT_MESSAGES)
-                            .map(|m| member_preview_key(hit.source_id, m))
+                            .map(|m| member_preview_key(hit.plugin_id, m))
                             .collect()
                     } else {
                         HashSet::new()
                     };
                     let link_relation = active_link
                         .and_then(|_| LinkRelationPreset::EvidenceFor.to_link_relation().ok());
-                    let res = if hit.kind == SourceKindWire::Paperless {
+                    let res = if hit.kind == PluginKindWire::Paperless {
                         let Some(doc_id) = hit_doc_id(&hit) else {
                             failed += 1;
                             continue;
                         };
                         client
                             .import_paperless(
-                                hit.source_id,
+                                hit.plugin_id,
                                 &PaperlessImportPayload {
                                     doc_id,
                                     space: target_sp.clone(),
@@ -1284,8 +1284,8 @@ impl FeedState {
                             })
                             .collect();
                         client
-                            .import_source_email_thread(
-                                hit.source_id,
+                            .import_plugin_email_thread(
+                                hit.plugin_id,
                                 &EmailThreadImportPayload {
                                     messages,
                                     space: target_sp.clone(),
@@ -1311,8 +1311,8 @@ impl FeedState {
                             continue;
                         };
                         client
-                            .import_source_email(
-                                hit.source_id,
+                            .import_plugin_email(
+                                hit.plugin_id,
                                 &EmailImportPayload {
                                     folder,
                                     uid,

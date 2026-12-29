@@ -16,29 +16,29 @@ use myctx_auth::WebSessionUser;
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_console_api::DeletedResponse;
 use myctx_console_api::endpoints;
-use myctx_console_api::sources::{
+use myctx_console_api::plugins::{
     DraftEnvelope, EmailTriageResponse, ImapTestResponse, PaperlessTestResponse,
-    PaperlessTriageResponse, SourceDraftView, SourceEnvelope, SourceToggleResponse,
-    SourcesListEnvelope, SyncOutcomeView, SyncResponse,
+    PaperlessTriageResponse, PluginDraftView, PluginEnvelope, PluginToggleResponse,
+    PluginsListEnvelope, SyncOutcomeView, SyncResponse,
 };
-pub use myctx_console_api::sources::{SourceDefaultsView, SourceView};
-use myctx_plugins::draft::SourceDraft;
+pub use myctx_console_api::plugins::{PluginDefaultsView, PluginView};
+use myctx_plugins::draft::PluginDraft;
 use myctx_plugins::store::{
-    SourceAuditActor, SourceAuditMeta, SourceOwner, SourceRecord, delete_source_with_audit,
-    get_user_source, list_user_sources, toggle_source_enabled_with_audit,
+    PluginAuditActor, PluginAuditMeta, PluginOwner, PluginRecord, delete_plugin_with_audit,
+    get_user_plugin, list_user_plugins, toggle_plugin_enabled_with_audit,
 };
 use myctx_plugins::sync::old_items::scan_item;
-use myctx_plugins::sync::{SourceSyncEngine, SyncAuditContext, SyncOutcome};
+use myctx_plugins::sync::{PluginSyncEngine, SyncAuditContext, SyncOutcome};
 use myctx_plugins::{Named, Settings};
-use myctx_types::{ImapTlsMode, SourceKind, SyncMode, UserId};
+use myctx_types::{ImapTlsMode, PluginKind, SyncMode, UserId};
 use serde::de::DeserializeOwned;
 
 use self::input::{
     EmailFeedPayload, EmailImportPayload, EmailPreviewPayload, EmailSearchPayload,
     EmailThreadImportPayload, EmailTriagePayload, PaperlessImportPayload, PaperlessPreviewPayload,
-    PaperlessTriagePayload, SourcePayload, parse_email_feed_payload, parse_email_import_payload,
+    PaperlessTriagePayload, PluginPayload, parse_email_feed_payload, parse_email_import_payload,
     parse_email_preview_payload, parse_email_search_payload, parse_email_thread_import_payload,
-    parse_paperless_import_payload, parse_paperless_preview_payload, parse_source_payload,
+    parse_paperless_import_payload, parse_paperless_preview_payload, parse_plugin_payload,
 };
 use self::settings::{MailSettings, PaperlessSettings, format_sender_rules};
 use self::views::{email_view, feed_view, imported_view, paperless_view, search_view};
@@ -57,39 +57,39 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
     use crate::session::protected;
 
     let slow = ConsoleRouter::new()
-        .on(endpoints::BROWSE_EMAILS, post_api_sources_feed)
-        .on(endpoints::TEST_SOURCE, post_api_test_source)
-        .on(endpoints::SYNC_SOURCE, post_api_sync_source)
+        .on(endpoints::BROWSE_EMAILS, post_api_plugins_feed)
+        .on(endpoints::TEST_PLUGIN, post_api_test_plugin)
+        .on(endpoints::SYNC_PLUGIN, post_api_sync_plugin)
         .route(
-            "/api/sources/{id}/emails/search",
-            post(post_api_search_source_emails),
+            "/api/plugins/{id}/emails/search",
+            post(post_api_search_plugin_emails),
         )
-        .on(endpoints::PREVIEW_EMAIL, post_api_preview_source_email)
-        .on(endpoints::IMPORT_EMAIL, post_api_import_source_email)
+        .on(endpoints::PREVIEW_EMAIL, post_api_preview_plugin_email)
+        .on(endpoints::IMPORT_EMAIL, post_api_import_plugin_email)
         .on(
             endpoints::IMPORT_EMAIL_THREAD,
-            post_api_import_source_email_thread,
+            post_api_import_plugin_email_thread,
         )
         .on(endpoints::PREVIEW_PAPERLESS, post_api_preview_paperless)
         .on(endpoints::IMPORT_PAPERLESS, post_api_import_paperless);
     let management = ConsoleRouter::new()
-        .on(endpoints::TAKE_SOURCE_DRAFT, get_api_draft)
-        .on(endpoints::LIST_SOURCES, get_api_sources)
-        .on(endpoints::CREATE_SOURCE, post_api_create_source)
-        .on(endpoints::UPDATE_SOURCE, put_api_update_source)
-        .on(endpoints::DELETE_SOURCE, delete_api_source)
-        .on(endpoints::TOGGLE_SOURCE, post_api_toggle_source)
-        .on(endpoints::DISMISS_EMAIL, post_api_dismiss_source_email)
-        .on(endpoints::UNDISMISS_EMAIL, post_api_undismiss_source_email)
+        .on(endpoints::TAKE_PLUGIN_DRAFT, get_api_draft)
+        .on(endpoints::LIST_PLUGINS, get_api_plugins)
+        .on(endpoints::CREATE_PLUGIN, post_api_create_plugin)
+        .on(endpoints::UPDATE_PLUGIN, put_api_update_plugin)
+        .on(endpoints::DELETE_PLUGIN, delete_api_plugin)
+        .on(endpoints::TOGGLE_PLUGIN, post_api_toggle_plugin)
+        .on(endpoints::DISMISS_EMAIL, post_api_dismiss_plugin_email)
+        .on(endpoints::UNDISMISS_EMAIL, post_api_undismiss_plugin_email)
         .on(endpoints::DISMISS_PAPERLESS, post_api_dismiss_paperless)
         .on(endpoints::UNDISMISS_PAPERLESS, post_api_undismiss_paperless);
     let guard = |routes: ConsoleRouter| {
-        if state.sources.is_some() {
+        if state.plugins.is_some() {
             protected(routes, state).layer(DefaultBodyLimit::max(64 * 1024))
         } else {
             routes.route_layer(middleware::from_fn(
                 |_: axum::extract::Request, _: middleware::Next| async {
-                    sources_disabled_response()
+                    plugins_disabled_response()
                 },
             ))
         }
@@ -102,8 +102,8 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
     ))
 }
 
-fn source_view(src: &SourceRecord, username: Option<String>) -> Result<SourceView, ServiceError> {
-    let shared = SourceView {
+fn plugin_view(src: &PluginRecord, username: Option<String>) -> Result<PluginView, ServiceError> {
+    let shared = PluginView {
         id: src.id,
         kind: src.kind,
         name: src.name.as_str().to_string(),
@@ -131,9 +131,9 @@ fn source_view(src: &SourceRecord, username: Option<String>) -> Result<SourceVie
         last_error: src.last_error.clone(),
     };
     Ok(match src.kind {
-        SourceKind::Imap => {
+        PluginKind::Imap => {
             let mail: MailSettings = read_settings(&src.settings)?;
-            SourceView {
+            PluginView {
                 host: mail.host,
                 port: mail.port,
                 tls_mode: mail.tls_mode,
@@ -150,9 +150,9 @@ fn source_view(src: &SourceRecord, username: Option<String>) -> Result<SourceVie
                 ..shared
             }
         }
-        SourceKind::Paperless => {
+        PluginKind::Paperless => {
             let paperless: PaperlessSettings = read_settings(&src.settings)?;
-            SourceView {
+            PluginView {
                 default_tags: paperless.default_tags,
                 base_url: Some(paperless.base_url),
                 include_tags: Some(paperless.include_tags),
@@ -167,9 +167,9 @@ fn read_settings<T: DeserializeOwned>(settings: &Settings) -> Result<T, ServiceE
     T::deserialize(&settings.saved).map_err(|err| ServiceError::Internal(err.into()))
 }
 
-fn source_draft_view(draft: SourceDraft) -> SourceDraftView {
-    SourceDraftView {
-        source_id: draft.source_id,
+fn plugin_draft_view(draft: PluginDraft) -> PluginDraftView {
+    PluginDraftView {
+        plugin_id: draft.plugin_id,
         kind: draft.kind,
         name: draft.name,
         base_url: draft.base_url,
@@ -193,7 +193,7 @@ fn source_draft_view(draft: SourceDraft) -> SourceDraftView {
 
 fn sync_outcome_view(o: &SyncOutcome) -> SyncOutcomeView {
     SyncOutcomeView {
-        source_name: o.source_name.as_str().to_string(),
+        plugin_name: o.plugin_name.as_str().to_string(),
         owner_role: o.owner_role.clone(),
         fetched_messages: o.fetched_messages,
         imported_documents: o.imported_documents,
@@ -203,49 +203,49 @@ fn sync_outcome_view(o: &SyncOutcome) -> SyncOutcomeView {
     }
 }
 
-fn source_username(sync: &SourceSyncEngine, src: &SourceRecord) -> Option<String> {
-    sync.source_username(src)
+fn plugin_username(sync: &PluginSyncEngine, src: &PluginRecord) -> Option<String> {
+    sync.plugin_username(src)
         .unwrap_or_else(|_| Some("(unable to decrypt username)".to_string()))
 }
 
 fn ui_sync_audit(auth: &AuthUser) -> SyncAuditContext<'_> {
     SyncAuditContext {
-        actor: SourceAuditActor::Ui,
+        actor: PluginAuditActor::Ui,
         auth_key_id: None,
         session_jti: auth.caller.credential_id(),
     }
 }
 
-fn ui_audit(auth: &AuthUser) -> SourceAuditMeta<'_> {
-    SourceAuditMeta {
-        actor: SourceAuditActor::Ui,
+fn ui_audit(auth: &AuthUser) -> PluginAuditMeta<'_> {
+    PluginAuditMeta {
+        actor: PluginAuditActor::Ui,
         auth_key_id: None,
         session_jti: auth.caller.credential_id(),
         enc_key_id: None,
     }
 }
 
-fn sources_disabled_response() -> Response {
+fn plugins_disabled_response() -> Response {
     api_error(
         StatusCode::NOT_FOUND,
-        "Sources are not enabled on this server.",
+        "Plugins are not enabled on this server.",
     )
 }
 
-fn require_sync(state: &ConsoleState) -> Result<&Arc<SourceSyncEngine>, ApiErr> {
+fn require_sync(state: &ConsoleState) -> Result<&Arc<PluginSyncEngine>, ApiErr> {
     state
-        .sources
+        .plugins
         .as_ref()
         .map(|s| &s.sync)
-        .ok_or_else(|| sources_disabled_response().into())
+        .ok_or_else(|| plugins_disabled_response().into())
 }
 
-fn source_not_found() -> ApiErr {
-    api_error(StatusCode::NOT_FOUND, "Source not found.").into()
+fn plugin_not_found() -> ApiErr {
+    api_error(StatusCode::NOT_FOUND, "Plugin not found.").into()
 }
 
 pub fn invalidate_feed_cache(state: &ConsoleState, user_id: UserId) {
-    if let Some(services) = &state.sources {
+    if let Some(services) = &state.plugins {
         services.sync.invalidate_feed_cache(user_id);
     }
 }
@@ -256,14 +256,14 @@ async fn get_api_draft(
     Session(session): Session,
 ) -> ApiResult {
     state
-        .sources
+        .plugins
         .as_ref()
-        .ok_or_else(sources_disabled_response)?;
-    match myctx_plugins::SourceDraft::consume(&state.connections, session.user_id, &tok).await? {
+        .ok_or_else(plugins_disabled_response)?;
+    match myctx_plugins::PluginDraft::consume(&state.connections, session.user_id, &tok).await? {
         Some(draft) => Ok(api_json(
             StatusCode::OK,
             &DraftEnvelope {
-                draft: source_draft_view(draft),
+                draft: plugin_draft_view(draft),
             },
         )),
         None => Err(api_error(
@@ -274,142 +274,142 @@ async fn get_api_draft(
     }
 }
 
-pub async fn load_source_views(
+pub async fn load_plugin_views(
     state: &ConsoleState,
-    sync: &SourceSyncEngine,
+    sync: &PluginSyncEngine,
     session: &WebSessionUser,
-) -> Result<Vec<SourceView>, Response> {
-    let records = list_user_sources(&state.connections, &session.caller())
+) -> Result<Vec<PluginView>, Response> {
+    let records = list_user_plugins(&state.connections, &session.caller())
         .await
         .map_err(|err| {
-            tracing::error!(error = %err, db_role = %session.db_role, "failed listing user sources");
+            tracing::error!(error = %err, db_role = %session.db_role, "failed listing user plugins");
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed loading your sources from the database.",
+                "Failed loading your plugins from the database.",
             )
         })?;
 
     records
         .iter()
-        .map(|src| source_view(src, source_username(sync, src)))
+        .map(|src| plugin_view(src, plugin_username(sync, src)))
         .collect::<Result<_, _>>()
         .map_err(|err| {
-            tracing::error!(error = %err, db_role = %session.db_role, "failed reading the settings of a source");
+            tracing::error!(error = %err, db_role = %session.db_role, "failed reading the settings of a plugin");
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed loading your sources from the database.",
+                "Failed loading your plugins from the database.",
             )
         })
 }
 
-async fn get_api_sources(
+async fn get_api_plugins(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
 
-    let sources = load_source_views(&state, sync, &session).await?;
-    Ok(api_json(StatusCode::OK, &SourcesListEnvelope { sources }))
+    let plugins = load_plugin_views(&state, sync, &session).await?;
+    Ok(api_json(StatusCode::OK, &PluginsListEnvelope { plugins }))
 }
 
-async fn post_api_create_source(
+async fn post_api_create_plugin(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
-    payload: Result<Json<SourcePayload>, JsonRejection>,
+    payload: Result<Json<PluginPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
     let payload = parse_json(payload)?;
 
-    let parsed = parse_source_payload(
+    let parsed = parse_plugin_payload(
         &state.connections,
         &payload,
-        &state.options.source_defaults,
+        &state.options.plugin_defaults,
         true,
         SyncMode::Manual,
     )?;
 
     let auth = web_session_auth_user(&session);
-    let (created, username_for_view) = sync.create_source(&auth, parsed, ui_audit(&auth)).await?;
-    let view = source_view(&created, username_for_view)?;
+    let (created, username_for_view) = sync.create_plugin(&auth, parsed, ui_audit(&auth)).await?;
+    let view = plugin_view(&created, username_for_view)?;
     Ok(api_json(
         StatusCode::CREATED,
-        &SourceEnvelope { source: view },
+        &PluginEnvelope { plugin: view },
     ))
 }
 
-async fn put_api_update_source(
+async fn put_api_update_plugin(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<SourcePayload>, JsonRejection>,
+    payload: Result<Json<PluginPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
     let payload = parse_json(payload)?;
-    let source_id = parse_uuid(&raw_id, "source")?;
+    let plugin_id = parse_uuid(&raw_id, "plugin")?;
 
     let preserve_existing_sync_mode = payload.sync_mode.is_none();
-    let parsed = parse_source_payload(
+    let parsed = parse_plugin_payload(
         &state.connections,
         &payload,
-        &state.options.source_defaults,
+        &state.options.plugin_defaults,
         false,
         SyncMode::Manual,
     )?;
 
     let auth = web_session_auth_user(&session);
     let (updated, final_username) = sync
-        .update_source(
+        .update_plugin(
             &auth,
-            source_id,
+            plugin_id,
             parsed,
             preserve_existing_sync_mode,
             ui_audit(&auth),
         )
         .await?;
-    let view = source_view(&updated, final_username)?;
-    Ok(api_json(StatusCode::OK, &SourceEnvelope { source: view }))
+    let view = plugin_view(&updated, final_username)?;
+    Ok(api_json(StatusCode::OK, &PluginEnvelope { plugin: view }))
 }
 
-async fn post_api_toggle_source(
+async fn post_api_toggle_plugin(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let source_id = parse_uuid(&raw_id, "source")?;
+    let plugin_id = parse_uuid(&raw_id, "plugin")?;
 
     let auth = web_session_auth_user(&session);
     let audit_meta = ui_audit(&auth);
 
-    let Some(enabled) = toggle_source_enabled_with_audit(
+    let Some(enabled) = toggle_plugin_enabled_with_audit(
         &state.connections,
-        &session.caller().with_reason("Toggle source"),
-        SourceOwner::from(&auth),
-        source_id,
+        &session.caller().with_reason("Toggle plugin"),
+        PluginOwner::from(&auth),
+        plugin_id,
         audit_meta,
     )
     .await?
     else {
-        return Err(source_not_found());
+        return Err(plugin_not_found());
     };
     sync.invalidate_feed_cache(session.user_id);
     if enabled {
         sync.wake_scheduler();
     }
-    Ok(api_json(StatusCode::OK, &SourceToggleResponse { enabled }))
+    Ok(api_json(StatusCode::OK, &PluginToggleResponse { enabled }))
 }
 
-async fn post_api_test_source(
+async fn post_api_test_plugin(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let source_id = parse_uuid(&raw_id, "source")?;
+    let plugin_id = parse_uuid(&raw_id, "plugin")?;
 
     let auth = web_session_auth_user(&session);
     let outcome = sync
-        .test_source(&auth, source_id, ui_audit(&auth))
+        .test_plugin(&auth, plugin_id, ui_audit(&auth))
         .await
         .map_err(|failure| failure.error)?;
     Ok(match outcome.folders {
@@ -425,21 +425,21 @@ async fn post_api_test_source(
     })
 }
 
-async fn post_api_sync_source(
+async fn post_api_sync_plugin(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let source_id = parse_uuid(&raw_id, "source")?;
+    let plugin_id = parse_uuid(&raw_id, "plugin")?;
 
-    let src = get_user_source(&state.connections, &session.caller(), source_id)
+    let src = get_user_plugin(&state.connections, &session.caller(), plugin_id)
         .await?
-        .ok_or_else(source_not_found)?;
+        .ok_or_else(plugin_not_found)?;
 
     let auth = web_session_auth_user(&session);
     let outcome = sync
-        .sync_source_record_with_audit(&src, ui_sync_audit(&auth))
+        .sync_plugin_record_with_audit(&src, ui_sync_audit(&auth))
         .await
         .map_err(|err| {
             api_error(
@@ -448,71 +448,71 @@ async fn post_api_sync_source(
             )
         })?;
     sync.invalidate_feed_cache(session.user_id);
-    let refreshed = get_user_source(&state.connections, &session.caller(), source_id)
+    let refreshed = get_user_plugin(&state.connections, &session.caller(), plugin_id)
         .await
         .ok()
         .flatten()
         .unwrap_or(src);
-    let username = source_username(sync, &refreshed);
-    let view = source_view(&refreshed, username)?;
+    let username = plugin_username(sync, &refreshed);
+    let view = plugin_view(&refreshed, username)?;
     Ok(api_json(
         StatusCode::OK,
         &SyncResponse {
             outcome: sync_outcome_view(&outcome),
-            source: view,
+            plugin: view,
         },
     ))
 }
 
-async fn post_api_search_source_emails(
+async fn post_api_search_plugin_emails(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
     payload: Result<Json<EmailSearchPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let source_id = parse_uuid(&raw_id, "source")?;
+    let plugin_id = parse_uuid(&raw_id, "plugin")?;
     let payload = parse_json(payload)?;
 
     let criteria = parse_email_search_payload(&payload)?;
 
     let auth = web_session_auth_user(&session);
     let outcome = sync
-        .search_source(&auth, source_id, SourceKind::Imap, criteria)
+        .search_plugin(&auth, plugin_id, PluginKind::Imap, criteria)
         .await?;
     Ok(api_json(StatusCode::OK, &search_view(outcome)))
 }
 
-async fn post_api_preview_source_email(
+async fn post_api_preview_plugin_email(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
     payload: Result<Json<EmailPreviewPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let source_id = parse_uuid(&raw_id, "source")?;
+    let plugin_id = parse_uuid(&raw_id, "plugin")?;
     let payload = parse_json(payload)?;
 
     let (message, max_body_chars) = parse_email_preview_payload(&payload)?;
 
     let auth = web_session_auth_user(&session);
     let outcome = sync
-        .preview_item(&auth, source_id, SourceKind::Imap, &message, max_body_chars)
+        .preview_item(&auth, plugin_id, PluginKind::Imap, &message, max_body_chars)
         .await?;
     Ok(api_json(StatusCode::OK, &email_view(outcome)?))
 }
 
-async fn post_api_import_source_email(
+async fn post_api_import_plugin_email(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
     payload: Result<Json<EmailImportPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let source_id = parse_uuid(&raw_id, "source")?;
+    let plugin_id = parse_uuid(&raw_id, "plugin")?;
     let payload = parse_json(payload)?;
 
-    let req = parse_email_import_payload(source_id, &payload)?;
+    let req = parse_email_import_payload(plugin_id, &payload)?;
 
     let auth = web_session_auth_user(&session);
     let audit_ctx = ui_sync_audit(&auth);
@@ -521,17 +521,17 @@ async fn post_api_import_source_email(
     Ok(api_json(StatusCode::OK, &imported_view(outcome)))
 }
 
-async fn post_api_import_source_email_thread(
+async fn post_api_import_plugin_email_thread(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
     payload: Result<Json<EmailThreadImportPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let source_id = parse_uuid(&raw_id, "source")?;
+    let plugin_id = parse_uuid(&raw_id, "plugin")?;
     let payload = parse_json(payload)?;
 
-    let req = parse_email_thread_import_payload(source_id, &payload)?;
+    let req = parse_email_thread_import_payload(plugin_id, &payload)?;
 
     let auth = web_session_auth_user(&session);
     let audit_ctx = ui_sync_audit(&auth);
@@ -540,7 +540,7 @@ async fn post_api_import_source_email_thread(
     Ok(api_json(StatusCode::OK, &imported_view(outcome)))
 }
 
-async fn post_api_sources_feed(
+async fn post_api_plugins_feed(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
     payload: Result<Json<EmailFeedPayload>, JsonRejection>,
@@ -551,7 +551,7 @@ async fn post_api_sources_feed(
     let req = parse_email_feed_payload(&payload)?;
 
     let auth = web_session_auth_user(&session);
-    let outcome = sync.fetch_sources_feed(&auth, &req).await?;
+    let outcome = sync.fetch_plugins_feed(&auth, &req).await?;
     Ok(api_json(StatusCode::OK, &feed_view(outcome)))
 }
 
@@ -562,7 +562,7 @@ async fn post_api_preview_paperless(
     payload: Result<Json<PaperlessPreviewPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let source_id = parse_uuid(&raw_id, "source")?;
+    let plugin_id = parse_uuid(&raw_id, "plugin")?;
     let payload = parse_json(payload)?;
 
     let (scan, max_body_chars) = parse_paperless_preview_payload(payload)?;
@@ -571,8 +571,8 @@ async fn post_api_preview_paperless(
     let outcome = sync
         .preview_item(
             &auth,
-            source_id,
-            SourceKind::Paperless,
+            plugin_id,
+            PluginKind::Paperless,
             &scan,
             max_body_chars,
         )
@@ -587,10 +587,10 @@ async fn post_api_import_paperless(
     payload: Result<Json<PaperlessImportPayload>, JsonRejection>,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let source_id = parse_uuid(&raw_id, "source")?;
+    let plugin_id = parse_uuid(&raw_id, "plugin")?;
     let payload = parse_json(payload)?;
 
-    let req = parse_paperless_import_payload(source_id, &payload)?;
+    let req = parse_paperless_import_payload(plugin_id, &payload)?;
 
     let auth = web_session_auth_user(&session);
     let audit_ctx = ui_sync_audit(&auth);
@@ -625,15 +625,15 @@ async fn handle_paperless_triage_mutation(
     dismiss: bool,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let source_id = parse_uuid(&raw_id, "source")?;
+    let plugin_id = parse_uuid(&raw_id, "plugin")?;
     let payload = parse_json(payload)?;
 
     let auth = web_session_auth_user(&session);
     let (external_key, import_status) = sync
         .set_dismissed(
             &auth,
-            source_id,
-            Some(SourceKind::Paperless),
+            plugin_id,
+            Some(PluginKind::Paperless),
             &Named::Item(scan_item(payload.doc_id)?),
             dismiss,
             ui_audit(&auth),
@@ -642,7 +642,7 @@ async fn handle_paperless_triage_mutation(
     Ok(api_json(
         StatusCode::OK,
         &PaperlessTriageResponse {
-            source_id,
+            plugin_id,
             doc_id: payload.doc_id,
             external_key,
             import_status,
@@ -650,7 +650,7 @@ async fn handle_paperless_triage_mutation(
     ))
 }
 
-async fn post_api_dismiss_source_email(
+async fn post_api_dismiss_plugin_email(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
@@ -659,7 +659,7 @@ async fn post_api_dismiss_source_email(
     handle_email_triage_mutation(state, raw_id, session, payload, true).await
 }
 
-async fn post_api_undismiss_source_email(
+async fn post_api_undismiss_plugin_email(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
@@ -676,15 +676,15 @@ async fn handle_email_triage_mutation(
     dismiss: bool,
 ) -> ApiResult {
     let sync = require_sync(&state)?;
-    let source_id = parse_uuid(&raw_id, "source")?;
+    let plugin_id = parse_uuid(&raw_id, "plugin")?;
     let payload = parse_json(payload)?;
 
     let auth = web_session_auth_user(&session);
     let (external_key, import_status) = sync
         .set_dismissed(
             &auth,
-            source_id,
-            Some(SourceKind::Imap),
+            plugin_id,
+            Some(PluginKind::Imap),
             &Named::Key(payload.external_key.into_inner()),
             dismiss,
             ui_audit(&auth),
@@ -693,33 +693,33 @@ async fn handle_email_triage_mutation(
     Ok(api_json(
         StatusCode::OK,
         &EmailTriageResponse {
-            source_id,
+            plugin_id,
             external_key,
             import_status,
         },
     ))
 }
 
-async fn delete_api_source(
+async fn delete_api_plugin(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
 ) -> ApiResult {
-    let source_id = parse_uuid(&raw_id, "source")?;
+    let plugin_id = parse_uuid(&raw_id, "plugin")?;
 
     let auth = web_session_auth_user(&session);
     let audit_meta = ui_audit(&auth);
 
-    let deleted = delete_source_with_audit(
+    let deleted = delete_plugin_with_audit(
         &state.connections,
-        &session.caller().with_reason("Delete source"),
-        SourceOwner::from(&auth),
-        source_id,
+        &session.caller().with_reason("Delete plugin"),
+        PluginOwner::from(&auth),
+        plugin_id,
         audit_meta,
     )
     .await?;
     if !deleted {
-        return Err(source_not_found());
+        return Err(plugin_not_found());
     }
     invalidate_feed_cache(&state, session.user_id);
     Ok(api_json(StatusCode::OK, &DeletedResponse { deleted: true }))

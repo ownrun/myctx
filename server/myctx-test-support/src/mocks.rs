@@ -11,12 +11,12 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use myctx_plugin_api::{PluginError, Reason};
 use myctx_plugin_imap::{
     FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCredentials, ImapCursor,
-    ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapSourceConfig, ImapTransport,
+    ImapPluginConfig, ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapTransport,
     MailPlugin,
 };
 use myctx_plugin_paperless::{
     PaperlessCredentials, PaperlessDocumentDetail, PaperlessDocumentSummary,
-    PaperlessDownloadedPdf, PaperlessListResult, PaperlessPlugin, PaperlessSourceConfig,
+    PaperlessDownloadedPdf, PaperlessListResult, PaperlessPlugin, PaperlessPluginConfig,
     PaperlessTestResult, PaperlessTransport,
 };
 use myctx_plugins::Plugins;
@@ -232,7 +232,7 @@ fn mock_message(message: &ImapMessageFetchRef) -> Result<FetchedSingleMessage, P
 impl ImapTransport for MockImapTransport {
     fn test_and_list_folders<'a>(
         &'a self,
-        _cfg: &'a ImapSourceConfig,
+        _cfg: &'a ImapPluginConfig,
         creds: &'a ImapCredentials,
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<String>, PluginError>> {
@@ -244,7 +244,7 @@ impl ImapTransport for MockImapTransport {
 
     fn fetch_folder<'a>(
         &'a self,
-        _cfg: &'a ImapSourceConfig,
+        _cfg: &'a ImapPluginConfig,
         creds: &'a ImapCredentials,
         _folder: &'a ImapFolder,
         cursor: Option<&'a ImapCursor>,
@@ -279,7 +279,7 @@ impl ImapTransport for MockImapTransport {
 
     fn search_messages<'a>(
         &'a self,
-        _cfg: &'a ImapSourceConfig,
+        _cfg: &'a ImapPluginConfig,
         creds: &'a ImapCredentials,
         req: &'a ImapSearchRequest,
         _allowed_private_hosts: &'a [String],
@@ -363,7 +363,7 @@ impl ImapTransport for MockImapTransport {
 
     fn fetch_single_message<'a>(
         &'a self,
-        _cfg: &'a ImapSourceConfig,
+        _cfg: &'a ImapPluginConfig,
         creds: &'a ImapCredentials,
         message: &'a ImapMessageFetchRef,
         _max_message_bytes: usize,
@@ -377,7 +377,7 @@ impl ImapTransport for MockImapTransport {
 
     fn fetch_messages_by_uid<'a>(
         &'a self,
-        _cfg: &'a ImapSourceConfig,
+        _cfg: &'a ImapPluginConfig,
         creds: &'a ImapCredentials,
         refs: &'a [ImapMessageFetchRef],
         _max_message_bytes: usize,
@@ -417,7 +417,7 @@ fn mock_paperless_doc_id() -> Result<PaperlessDocId, PluginError> {
 impl PaperlessTransport for MockPaperlessTransport {
     fn test_connection<'a>(
         &'a self,
-        _cfg: &'a PaperlessSourceConfig,
+        _cfg: &'a PaperlessPluginConfig,
         creds: &'a PaperlessCredentials,
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessTestResult, PluginError>> {
@@ -432,7 +432,7 @@ impl PaperlessTransport for MockPaperlessTransport {
 
     fn list_documents<'a>(
         &'a self,
-        _cfg: &'a PaperlessSourceConfig,
+        _cfg: &'a PaperlessPluginConfig,
         creds: &'a PaperlessCredentials,
         query: Option<&'a str>,
         limit: usize,
@@ -471,7 +471,7 @@ impl PaperlessTransport for MockPaperlessTransport {
 
     fn get_document<'a>(
         &'a self,
-        _cfg: &'a PaperlessSourceConfig,
+        _cfg: &'a PaperlessPluginConfig,
         creds: &'a PaperlessCredentials,
         doc_id: PaperlessDocId,
         _allowed_private_hosts: &'a [String],
@@ -496,7 +496,7 @@ impl PaperlessTransport for MockPaperlessTransport {
 
     fn download_document_pdf<'a>(
         &'a self,
-        _cfg: &'a PaperlessSourceConfig,
+        _cfg: &'a PaperlessPluginConfig,
         creds: &'a PaperlessCredentials,
         doc_id: PaperlessDocId,
         _allowed_private_hosts: &'a [String],

@@ -1,7 +1,7 @@
 use myctx_db::Keys;
 use myctx_plugin_api::Login;
 use myctx_sealing::DatabaseKey;
-use myctx_types::{SourceUuid, UserId};
+use myctx_types::{PluginUuid, UserId};
 use uuid::Uuid;
 
 use super::*;
@@ -41,37 +41,37 @@ fn compute_error_backoff_cases(
 }
 
 #[test]
-fn paperless_triage_table_defines_both_source_bound_check_patterns() {
-    let sql = include_str!("../../../../database/sql/tables/14_sources.sql");
-    assert!(sql.contains("kind context.source_kind"));
+fn paperless_triage_table_defines_both_plugin_bound_check_patterns() {
+    let sql = include_str!("../../../../database/sql/tables/14_plugins.sql");
+    assert!(sql.contains("kind context.plugin_kind"));
     assert!(sql.contains("chk_ingest_triage_external_key"));
     assert!(sql.contains("^email:[0-9a-f]{32}:[0-9a-f]{24}$"));
     assert!(sql.contains("^paperless:[0-9a-f]{32}:[0-9]{1,12}$"));
-    assert!(sql.contains("replace(source_id::text, '-', '')"));
+    assert!(sql.contains("replace(plugin_id::text, '-', '')"));
 }
 
 #[test]
-fn a_login_opens_only_for_its_source_owner_and_server() -> anyhow::Result<()> {
+fn a_login_opens_only_for_its_plugin_owner_and_server() -> anyhow::Result<()> {
     let keys = Keys::from(DatabaseKey::new(&[7; 32])?);
-    let (source, owner) = (SourceUuid::now_v7(), UserId::from_non_nil(Uuid::now_v7())?);
+    let (plugin, owner) = (PluginUuid::now_v7(), UserId::from_non_nil(Uuid::now_v7())?);
     let endpoint = "imap:imap.example.com:993:implicit";
-    let binding = LoginBinding::new(source, owner, endpoint);
+    let binding = LoginBinding::new(plugin, owner, endpoint);
     let password = Login::of(&serde_json::json!({ "password": "app-password" }))?;
     let login = binding.seal(&keys, &password)?;
-    let open = |source, owner, endpoint: &str| {
-        LoginBinding::new(source, owner, endpoint).open(&keys, &login)
+    let open = |plugin, owner, endpoint: &str| {
+        LoginBinding::new(plugin, owner, endpoint).open(&keys, &login)
     };
-    let opened = open(source, owner, endpoint)?;
+    let opened = open(plugin, owner, endpoint)?;
     assert_eq!(opened.as_json(), password.as_json());
-    assert!(open(SourceUuid::now_v7(), owner, endpoint).is_err());
+    assert!(open(PluginUuid::now_v7(), owner, endpoint).is_err());
     let other = UserId::from_non_nil(Uuid::now_v7())?;
-    assert!(open(source, other, endpoint).is_err());
+    assert!(open(plugin, other, endpoint).is_err());
     [
         "imap:evil.example.com:993:implicit",
         "paperless:https://imap.example.com",
     ]
     .into_iter()
-    .for_each(|endpoint| assert!(open(source, owner, endpoint).is_err(), "{endpoint}"));
+    .for_each(|endpoint| assert!(open(plugin, owner, endpoint).is_err(), "{endpoint}"));
     assert!(binding.open(&Keys::default(), &login).is_err());
     Ok(())
 }

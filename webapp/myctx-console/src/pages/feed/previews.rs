@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 use myctx_console_api::Timestamp;
-use myctx_console_api::sources::{
+use myctx_console_api::plugins::{
     EmailFeedHitView, EmailImportStatusWire, GetEmailOutcomeView, PaperlessPreviewOutcomeView,
 };
 use myctx_types::RecordKind;
@@ -182,7 +182,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
 pub(super) fn PaperlessPreviewBody(
     state: FeedState,
     pl: PaperlessPreviewOutcomeView,
-    hit_source_name: String,
+    hit_plugin_name: String,
     hit_date_fallback: Option<Timestamp>,
     is_already_saved: bool,
 ) -> impl IntoView {
@@ -192,10 +192,10 @@ pub(super) fn PaperlessPreviewBody(
         .map(format_email_date_ts)
         .or_else(|| hit_date_fallback.map(format_relative_past_ts))
         .unwrap_or_else(|| "Unknown".to_string());
-    let pl_source = if pl.source_name.trim().is_empty() {
-        hit_source_name
+    let pl_plugin = if pl.plugin_name.trim().is_empty() {
+        hit_plugin_name
     } else {
-        pl.source_name
+        pl.plugin_name
     };
     let pl_uri = pl.external_uri;
     let pl_uri_radio = pl_uri.clone();
@@ -237,7 +237,7 @@ pub(super) fn PaperlessPreviewBody(
             <div class="feed-kv-row">
                 <span class="feed-kv-label">"Created"</span>
                 <span class="feed-kv-val feed-kv-muted tabular">
-                    {format!("{pl_created_label} \u{00B7} {pl_source}")}
+                    {format!("{pl_created_label} \u{00B7} {pl_plugin}")}
                 </span>
             </div>
             <div class="feed-kv-row">
@@ -289,7 +289,7 @@ pub(super) fn EmailThreadPreviewBody(state: FeedState, hit: EmailFeedHitView) ->
     let hit_for_chain = hit.clone();
     let members = hit.thread_messages;
     let total_members = members.len();
-    let src_id = hit.source_id;
+    let src_id = hit.plugin_id;
     let has_search = state
         .route_query
         .get()
@@ -523,7 +523,7 @@ pub(super) fn EmailThreadPreviewBody(state: FeedState, hit: EmailFeedHitView) ->
 pub(super) fn SingleEmailPreviewBody(
     state: FeedState,
     prev: GetEmailOutcomeView,
-    hit_source_name: String,
+    hit_plugin_name: String,
     hit_date_fallback: Option<Timestamp>,
     is_already_saved: bool,
 ) -> impl IntoView {
@@ -555,7 +555,7 @@ pub(super) fn SingleEmailPreviewBody(
             <div class="feed-kv-row">
                 <span class="feed-kv-label">"Date"</span>
                 <span class="feed-kv-val feed-kv-muted tabular">
-                    {format!("{date_display} \u{00B7} {hit_source_name}")}
+                    {format!("{date_display} \u{00B7} {hit_plugin_name}")}
                 </span>
             </div>
             <details class="feed-envelope-details">

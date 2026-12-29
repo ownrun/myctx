@@ -7,10 +7,10 @@ use myctx_types::{
     EmbeddingProfileError, ExternalKeyError, GenerationCommitmentError, ImapFolderError,
     ImapUidError, ImapUidValidityError, InvalidScopeCombination, InviteTtlHoursError,
     LinkRelationError, MimeTypeError, OidcIssuerError, OidcProviderIdError, OidcSubjectError,
-    PaperlessDocIdError, QuestionUuidError, QuotaResource, RecordLevel, RecordOrVersionUuidError,
-    RecordPrefixError, RecordTitleError, RecordUuid, RecordUuidError, S3BucketError, S3PrefixError,
-    S3RegionError, SessionUuidError, Sha256HexError, ShortDescriptionError, SourceNameError,
-    SourcePrefixError, SourceUuidError, SpaceNameError, StoreBlobUriError, StoreIdError,
+    PaperlessDocIdError, PluginNameError, PluginPrefixError, PluginUuidError, QuestionUuidError,
+    QuotaResource, RecordLevel, RecordOrVersionUuidError, RecordPrefixError, RecordTitleError,
+    RecordUuid, RecordUuidError, S3BucketError, S3PrefixError, S3RegionError, SessionUuidError,
+    Sha256HexError, ShortDescriptionError, SpaceNameError, StoreBlobUriError, StoreIdError,
     StoreNameError, StoredOidcIssuerError, TagError, UploadFilenameError, UploadUuidError,
     UserIdError, UsernameError, ValidationError, VersionUuidError,
 };
@@ -69,7 +69,7 @@ impl ErrorCode {
     }
 }
 
-/// Unified application error shared across `db`, `oauth`, `mcp`, `sources`, `store`, and `files`.
+/// Unified application error shared across `db`, `oauth`, `mcp`, `plugins`, `store`, and `files`.
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
     #[error("{message}")]
@@ -275,7 +275,7 @@ impl_from_validation_error!(
     RecordUuidError,
     VersionUuidError,
     UploadUuidError,
-    SourceUuidError,
+    PluginUuidError,
     SessionUuidError,
     RecordOrVersionUuidError,
     QuestionUuidError,
@@ -301,8 +301,8 @@ impl_from_validation_error!(
     ImapUidError,
     ImapUidValidityError,
     PaperlessDocIdError,
-    SourceNameError,
-    SourcePrefixError,
+    PluginNameError,
+    PluginPrefixError,
     UploadFilenameError,
     EmbeddingProfileError,
     MimeTypeError,

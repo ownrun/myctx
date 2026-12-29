@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 
 use crate::PluginError;
 
-/// The login of one connection, as the JSON that is sealed in the database. Only its plugin reads the fields.
+/// The login of one connection, as the JSON that is sealed in the database. Only its system reads the fields.
 #[derive(Clone)]
 pub struct Login(Zeroizing<Vec<u8>>);
 

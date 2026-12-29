@@ -1,8 +1,8 @@
-mod connectors;
+mod ids;
 #[cfg(test)]
 mod tests;
 
-pub use connectors::*;
+pub use ids::*;
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
@@ -13,10 +13,10 @@ use crate::macros::to_ascii_lowercase_string;
 pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
 
 // ============================================================================
-// Source & Sync Enums
+// Plugin & Sync Enums
 // ============================================================================
 
-// External source connector kind (`imap` or `paperless`).
+// Kind of a plugin (`imap` or `paperless`).
 // Kept as a non-doc comment so `schemars` does not repeat descriptions in MCP tool schemas.
 #[derive(
     Debug,
@@ -37,13 +37,13 @@ pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema), schemars(inline))]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase", ascii_case_insensitive)]
-pub enum SourceKind {
+pub enum PluginKind {
     #[default]
     Imap,
     Paperless,
 }
 
-impl SourceKind {
+impl PluginKind {
     pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
 
     pub fn as_str(self) -> &'static str {
@@ -85,7 +85,7 @@ impl ImapTlsMode {
     }
 }
 
-// Background polling mode for external sources (`manual` or `auto`).
+// Background polling mode for external plugins (`manual` or `auto`).
 // Kept as a non-doc comment so `schemars` does not repeat descriptions in MCP tool schemas.
 #[derive(
     Debug,
@@ -120,7 +120,7 @@ impl SyncMode {
     }
 }
 
-/// Import triage status of an external source item (`new`, `imported`, `archived`, `dismissed`).
+/// Import triage status of an external plugin item (`new`, `imported`, `archived`, `dismissed`).
 #[derive(
     Debug,
     Clone,
@@ -154,7 +154,7 @@ impl EmailImportStatus {
     }
 }
 
-// Filter for external source search results (`all`, `new`, `imported`, `archived`, `dismissed`).
+// Filter for external plugin search results (`all`, `new`, `imported`, `archived`, `dismissed`).
 // Kept as a non-doc comment so `schemars` does not repeat descriptions in MCP tool schemas.
 #[derive(
     Debug,
@@ -174,7 +174,7 @@ impl EmailImportStatus {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema), schemars(inline))]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case", ascii_case_insensitive)]
-pub enum SourceStatusFilter {
+pub enum PluginStatusFilter {
     All,
     New,
     Imported,
@@ -182,7 +182,7 @@ pub enum SourceStatusFilter {
     Dismissed,
 }
 
-impl SourceStatusFilter {
+impl PluginStatusFilter {
     pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
 
     pub fn as_str(self) -> &'static str {
@@ -200,7 +200,7 @@ impl SourceStatusFilter {
     }
 }
 
-/// Outcome of importing a single source record (`created`, `existing`, `archived_skip`).
+/// Outcome of importing a single plugin record (`created`, `existing`, `archived_skip`).
 #[derive(
     Debug,
     Clone,
@@ -234,7 +234,7 @@ impl ImportEmailStatus {
 }
 
 // ============================================================================
-// SourceName, SourcePrefix & ImapFolder
+// PluginName, PluginPrefix & ImapFolder
 // ============================================================================
 
 single_line_validator!(ImapFolder, ImapFolderError, "IMAP folder name");
@@ -323,9 +323,9 @@ pub struct PaperlessDocumentRef {
     pub doc_id: PaperlessDocId,
 }
 
-single_line_validator!(SyncPart, SyncPartError, "part of a source");
+single_line_validator!(SyncPart, SyncPartError, "part of a plugin");
 
-/// A part of a source that syncs on its own, such as a folder of a mailbox.
+/// A part of a plugin that syncs on its own, such as a folder of a mailbox.
 #[nutype(
     sanitize(trim),
     validate(with = SyncPart::validate, error = SyncPartError),
@@ -356,12 +356,12 @@ impl SyncPart {
     }
 }
 
-single_line_validator!(SourceName, SourceNameError, "source name");
+single_line_validator!(PluginName, PluginNameError, "plugin name");
 
-/// Validated ingestion source display name (`1..=120` chars, trimmed, no control chars).
+/// Validated ingestion plugin display name (`1..=120` chars, trimmed, no control chars).
 #[nutype(
     sanitize(trim),
-    validate(with = SourceName::validate, error = SourceNameError),
+    validate(with = PluginName::validate, error = PluginNameError),
     derive(
         Debug,
         Clone,
@@ -379,13 +379,13 @@ single_line_validator!(SourceName, SourceNameError, "source name");
         Deserialize,
     )
 )]
-pub struct SourceName(String);
+pub struct PluginName(String);
 
-impl SourceName {
+impl PluginName {
     const MAX_CHARS: usize = 120;
 
     /// Treat blank input as omitted. Apply normal validation to all other values.
-    pub fn try_optional(raw: Option<&str>) -> Result<Option<Self>, SourceNameError> {
+    pub fn try_optional(raw: Option<&str>) -> Result<Option<Self>, PluginNameError> {
         raw.filter(|s| !s.trim().is_empty())
             .map(Self::try_new)
             .transpose()
@@ -397,16 +397,16 @@ impl SourceName {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum SourcePrefixError {
-    #[error("Invalid `source_prefix`: expected 8 to 32 hexadecimal characters.")]
+pub enum PluginPrefixError {
+    #[error("Invalid `plugin_prefix`: expected 8 to 32 hexadecimal characters.")]
     InvalidFormat,
 }
 
-/// Strictly validated 8..=32-character lowercase hexadecimal source UUID prefix used to filter
-/// synced email documents (`/?src=<hex>` / `?source_prefix=<hex>`).
+/// Strictly validated 8..=32-character lowercase hexadecimal plugin UUID prefix used to filter
+/// synced email documents (`/?src=<hex>` / `?plugin_prefix=<hex>`).
 #[nutype(
     sanitize(trim, with = to_ascii_lowercase_string),
-    validate(with = SourcePrefix::validate, error = SourcePrefixError),
+    validate(with = PluginPrefix::validate, error = PluginPrefixError),
     derive(
         Debug,
         Clone,
@@ -424,17 +424,17 @@ pub enum SourcePrefixError {
         Deserialize,
     )
 )]
-pub struct SourcePrefix(String);
+pub struct PluginPrefix(String);
 
-impl SourcePrefix {
+impl PluginPrefix {
     pub const MIN_LEN: usize = 8;
     pub const MAX_LEN: usize = 32;
 
-    fn validate(s: &str) -> Result<(), SourcePrefixError> {
+    fn validate(s: &str) -> Result<(), PluginPrefixError> {
         if !(Self::MIN_LEN..=Self::MAX_LEN).contains(&s.len())
             || !s.bytes().all(|b| b.is_ascii_hexdigit())
         {
-            return Err(SourcePrefixError::InvalidFormat);
+            return Err(PluginPrefixError::InvalidFormat);
         }
         Ok(())
     }
@@ -443,7 +443,7 @@ impl SourcePrefix {
         self.as_ref()
     }
 
-    /// Extract a validated `SourcePrefix` from an `email:<hex>:<rest>` external key.
+    /// Extract a validated `PluginPrefix` from an `email:<hex>:<rest>` external key.
     pub fn from_email_external_key(key: &str) -> Option<Self> {
         let rest = key.trim().strip_prefix("email:")?;
         let (prefix, _) = rest.split_once(':')?;
@@ -458,13 +458,13 @@ impl SourcePrefix {
 
 impl_str_partial_eq! {
     ImapFolder,
-    SourceName,
-    SourcePrefix,
+    PluginName,
+    PluginPrefix,
 }
 
 #[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     ImapFolder => String,
-    SourceName => String,
-    SourcePrefix => String,
+    PluginName => String,
+    PluginPrefix => String,
 }

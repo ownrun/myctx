@@ -11,22 +11,22 @@ pub mod store;
 pub mod sync;
 
 pub use crypto::LoginBinding;
-pub use draft::SourceDraft;
+pub use draft::PluginDraft;
 pub use error::service_error;
 use myctx_caller::ServiceError;
 use myctx_db::db::DbPools;
 pub use myctx_plugin_api::{Login, Named, Settings};
-use myctx_types::SourceKind;
+use myctx_types::PluginKind;
 pub use plugins::Plugins;
 use serde_json::Value;
 pub use store::{
-    LoginChange, SourceAuditAction, SourceAuditActor, SourceAuditMeta, SourceRecord,
+    LoginChange, PluginAuditAction, PluginAuditActor, PluginAuditMeta, PluginRecord,
     list_dismissed_keys,
 };
 pub use sync::{
-    EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
-    EmailImportStatus, EmailThreadMember, SourceImportStats, SourceImportedEmailSummary,
-    SourceSyncEngine, SourcesHandle, SyncAuditContext, SyncOutcome, query_source_import_stats,
+    EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedPluginStatus, EmailFeedRequest,
+    EmailImportStatus, EmailThreadMember, PluginImportStats, PluginImportedEmailSummary,
+    PluginSyncEngine, PluginsHandle, SyncAuditContext, SyncOutcome, query_plugin_import_stats,
 };
 
 /// The connections of people to other systems. It works also while the sync is off.
@@ -35,29 +35,29 @@ pub use sync::{
 #[derive(Clone)]
 pub struct Connections {
     pools: DbPools,
-    plugins: Plugins,
+    systems: Plugins,
 }
 
 impl Connections {
-    pub fn new(pools: DbPools, plugins: Plugins) -> Self {
-        Self { pools, plugins }
+    pub fn new(pools: DbPools, systems: Plugins) -> Self {
+        Self { pools, systems }
     }
 
     /// Check settings that somebody entered, before they are saved.
     pub fn check_settings(
         &self,
-        kind: SourceKind,
+        kind: PluginKind,
         entered: Value,
     ) -> Result<Settings, ServiceError> {
-        self.plugins
+        self.systems
             .get(kind)?
             .check_settings(entered)
             .map_err(service_error)
     }
 
     /// Check a login that somebody entered, before it is encrypted.
-    pub fn check_login(&self, kind: SourceKind, entered: &Login) -> Result<Login, ServiceError> {
-        self.plugins
+    pub fn check_login(&self, kind: PluginKind, entered: &Login) -> Result<Login, ServiceError> {
+        self.systems
             .get(kind)?
             .check_login(entered)
             .map_err(service_error)

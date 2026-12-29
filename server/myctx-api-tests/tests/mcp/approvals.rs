@@ -126,7 +126,7 @@ pub async fn questions_and_approvals(env: &TestServer) -> Result<()> {
         .status();
     assert!(refused.is_client_error(), "{refused}");
     let no_token = env
-        .sources_api(
+        .plugins_api(
             Method::POST,
             &path,
             Some(&alice.cookie),
@@ -954,7 +954,7 @@ pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
             "manage_circle",
             json!({ "action": "leave", "circle": "family", "reason": "test" }),
         ),
-        ("search_sources", json!({ "query": "train" })),
+        ("search_plugin_items", json!({ "query": "train" })),
     ] {
         env.tool_err(&jwt, tool, args, "WRITE_ACCESS_DENIED")
             .await?;
@@ -993,7 +993,7 @@ pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
         json!([
             "It is no longer limited to a selection, and finds everything you can.",
             "It can find and read ordinary documents and files.",
-            "It can also use your sources, as far as its sign-in allows."
+            "It can also use your plugins, as far as its sign-in allows."
         ])
     );
     all["level"] = json!("edit");

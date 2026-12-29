@@ -1,25 +1,25 @@
 use myctx_caller::ServiceError;
 #[cfg(test)]
-pub use myctx_console_api::sources::ThreadMessageInput;
-pub use myctx_console_api::sources::{
+pub use myctx_console_api::plugins::ThreadMessageInput;
+pub use myctx_console_api::plugins::{
     EmailFeedPayload, EmailImportPayload, EmailPreviewPayload, EmailSearchPayload,
     EmailThreadImportPayload, EmailTriagePayload, PaperlessImportPayload, PaperlessPreviewPayload,
-    PaperlessTriagePayload, SourcePayload,
+    PaperlessTriagePayload, PluginPayload,
 };
-use myctx_plugins::store::{LoginChange, SourceChange};
+use myctx_plugins::store::{LoginChange, PluginChange};
 use myctx_plugins::sync::old_items::{ThreadMessages, mail_item, scan_item};
 use myctx_plugins::sync::{Asked, EmailFeedRequest, ImportOptions, ImportRequest, ItemRef, Query};
 use myctx_plugins::{Connections, Login, service_error};
 use myctx_records::imports::ImportLink;
 use myctx_types::{
-    AuditReason, DocumentTitle, ImapMessageFetchRef, RecordPrefix, SourceKind, SourceUuid,
+    AuditReason, DocumentTitle, ImapMessageFetchRef, PluginKind, PluginUuid, RecordPrefix,
     SpaceName, SyncMode, Tag,
 };
 
 use super::settings::{
     MailLogin, MailSettings, PaperlessLogin, PaperlessSettings, parse_sender_rules,
 };
-use crate::options::SourceDefaults;
+use crate::options::PluginDefaults;
 
 const MAX_EMAIL_SEARCH_TERM_CHARS: usize = 200;
 const DEFAULT_EMAIL_SEARCH_LIMIT: usize = 20;
@@ -102,7 +102,7 @@ pub fn parse_email_feed_payload(
         .clamp(1, MAX_EMAIL_FEED_LIMIT);
 
     Ok(EmailFeedRequest {
-        source_id: payload.source_id,
+        plugin_id: payload.plugin_id,
         kind,
         folder,
         query,
@@ -171,7 +171,7 @@ fn normalize_email_import_attachment_indices(
 }
 
 pub fn parse_email_import_payload(
-    source_id: SourceUuid,
+    plugin_id: PluginUuid,
     payload: &EmailImportPayload,
 ) -> Result<ImportRequest, ServiceError> {
     let message = mail_item(&ImapMessageFetchRef {
@@ -199,8 +199,8 @@ pub fn parse_email_import_payload(
     )?;
 
     Ok(ImportRequest {
-        source_id,
-        kind: SourceKind::Imap,
+        plugin_id,
+        kind: PluginKind::Imap,
         asked: Asked::One(message),
         options,
         files: payload.save_attachments,
@@ -209,7 +209,7 @@ pub fn parse_email_import_payload(
 }
 
 pub fn parse_email_thread_import_payload(
-    source_id: SourceUuid,
+    plugin_id: PluginUuid,
     payload: &EmailThreadImportPayload,
 ) -> Result<ImportRequest, ServiceError> {
     let messages =
@@ -233,8 +233,8 @@ pub fn parse_email_thread_import_payload(
     )?;
 
     Ok(ImportRequest {
-        source_id,
-        kind: SourceKind::Imap,
+        plugin_id,
+        kind: PluginKind::Imap,
         asked: messages.asked()?,
         options,
         files: payload.save_attachments,
@@ -243,7 +243,7 @@ pub fn parse_email_thread_import_payload(
 }
 
 pub fn parse_paperless_import_payload(
-    source_id: SourceUuid,
+    plugin_id: PluginUuid,
     payload: &PaperlessImportPayload,
 ) -> Result<ImportRequest, ServiceError> {
     let options = parse_import_options(
@@ -263,8 +263,8 @@ pub fn parse_paperless_import_payload(
     )?;
 
     Ok(ImportRequest {
-        source_id,
-        kind: SourceKind::Paperless,
+        plugin_id,
+        kind: PluginKind::Paperless,
         asked: Asked::One(scan_item(payload.doc_id)?),
         options,
         files: payload.save_pdf,
@@ -272,19 +272,19 @@ pub fn parse_paperless_import_payload(
     })
 }
 
-pub fn parse_source_payload(
+pub fn parse_plugin_payload(
     connections: &Connections,
-    payload: &SourcePayload,
-    defaults: &SourceDefaults,
+    payload: &PluginPayload,
+    defaults: &PluginDefaults,
     require_secret: bool,
     default_sync_mode: SyncMode,
-) -> Result<SourceChange, ServiceError> {
-    let kind = payload.kind.unwrap_or(SourceKind::Imap);
+) -> Result<PluginChange, ServiceError> {
+    let kind = payload.kind.unwrap_or(PluginKind::Imap);
     let sync_mode = payload.sync_mode.unwrap_or(default_sync_mode);
     let texts = |tags: &[Tag]| tags.iter().map(|tag| tag.as_str().to_owned()).collect();
 
     let (settings, new_login, kept_account) = match kind {
-        SourceKind::Imap => (
+        PluginKind::Imap => (
             serde_json::to_value(MailSettings {
                 host: payload.host.clone(),
                 port: payload.port,
@@ -312,7 +312,7 @@ pub fn parse_source_payload(
             }),
             Some(payload.username.clone()),
         ),
-        SourceKind::Paperless => (
+        PluginKind::Paperless => (
             serde_json::to_value(PaperlessSettings {
                 base_url: payload.base_url.clone(),
                 default_tags: texts(&payload.default_tags),
@@ -330,7 +330,7 @@ pub fn parse_source_payload(
     };
     let settings = settings.map_err(|err| ServiceError::Internal(err.into()))?;
 
-    Ok(SourceChange {
+    Ok(PluginChange {
         name: payload.name.clone(),
         kind,
         settings: connections.check_settings(kind, settings)?,

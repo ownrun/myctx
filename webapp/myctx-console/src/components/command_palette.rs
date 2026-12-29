@@ -96,7 +96,7 @@ struct NavTarget {
 
 fn build_nav_targets(
     overview: Option<&ContentOverviewResponse>,
-    sources_enabled: bool,
+    plugins_enabled: bool,
     can_import: bool,
 ) -> Vec<NavTarget> {
     let mut targets = vec![NavTarget {
@@ -153,7 +153,7 @@ fn build_nav_targets(
                     query: None,
                     tags: Vec::new(),
                     origin: None,
-                    source_prefix: None,
+                    plugin_prefix: None,
                     sort: None,
                     expiring: true,
                     archived: false,
@@ -172,7 +172,7 @@ fn build_nav_targets(
                     query: None,
                     tags: Vec::new(),
                     origin: None,
-                    source_prefix: None,
+                    plugin_prefix: None,
                     sort: None,
                     expiring: false,
                     archived: true,
@@ -185,10 +185,11 @@ fn build_nav_targets(
         targets.push(NavTarget {
             key: "nav:feed".to_string(),
             label: "Feed".to_string(),
-            keywords: "email feed triage import connector mailbox live imap paperless".to_string(),
+            keywords: "email feed triage import plugin connector mailbox live imap paperless"
+                .to_string(),
             badge: None,
             route: ConsoleRoute::Feed {
-                source: None,
+                plugin: None,
                 status: FeedStatusFilter::New,
                 query: None,
                 link: None,
@@ -227,14 +228,15 @@ fn build_nav_targets(
         route: ConsoleRoute::Settings(SettingsRoute::account()),
     });
 
-    if sources_enabled {
+    if plugins_enabled {
         targets.push(NavTarget {
-            key: "nav:sources".to_string(),
-            label: "Connectors".to_string(),
-            keywords: "settings connectors sources imap email paperless sync mailboxes accounts"
-                .to_string(),
+            key: "nav:plugins".to_string(),
+            label: "Plugins".to_string(),
+            keywords:
+                "settings plugins connectors sources imap email paperless sync mailboxes accounts"
+                    .to_string(),
             badge: None,
-            route: ConsoleRoute::Settings(SettingsRoute::sources(None)),
+            route: ConsoleRoute::Settings(SettingsRoute::plugins(None)),
         });
     }
 
@@ -254,11 +256,11 @@ pub fn build_palette_entries(
     overview: Option<&ContentOverviewResponse>,
     recent_documents: &[ContentDocumentSummary],
     results: &[ContentDocumentSummary],
-    sources_enabled: bool,
+    plugins_enabled: bool,
     can_import: bool,
 ) -> Vec<PaletteEntry> {
     let trimmed = raw_query.trim();
-    let nav_targets = build_nav_targets(overview, sources_enabled, can_import);
+    let nav_targets = build_nav_targets(overview, plugins_enabled, can_import);
     let mut out = Vec::new();
 
     if trimmed.is_empty() {
@@ -355,7 +357,7 @@ pub fn CommandPalette(
     api: ConsoleApi,
     overview: Signal<Option<ContentOverviewResponse>>,
     recent_documents: Signal<Vec<ContentDocumentSummary>>,
-    sources_enabled: bool,
+    plugins_enabled: bool,
     can_import: Signal<bool>,
     preview_handoff: PreviewHandoffSlot,
     on_close: Callback<()>,
@@ -519,7 +521,7 @@ pub fn CommandPalette(
             ov.as_ref(),
             &recent,
             &res,
-            sources_enabled,
+            plugins_enabled,
             can_import.get(),
         )
     });
@@ -936,7 +938,7 @@ pub fn CommandPalette(
                                                     ConsoleRoute::Circles { .. } => IconName::Users,
                                                     ConsoleRoute::Settings(s) => match s.tab {
                                                         SettingsTab::Agents => IconName::Shield,
-                                                        SettingsTab::Sources => IconName::Mail,
+                                                        SettingsTab::Plugins => IconName::Mail,
                                                         SettingsTab::Account => IconName::User,
                                                     },
                                                 };
@@ -1117,7 +1119,7 @@ mod tests {
         assert!(entries.iter().any(|e| e.key == "nav:archived"));
         assert!(entries.iter().any(|e| e.key == "nav:feed"));
         assert!(entries.iter().any(|e| e.key == "nav:space:family"));
-        assert!(entries.iter().any(|e| e.key == "nav:sources"));
+        assert!(entries.iter().any(|e| e.key == "nav:plugins"));
         Ok(())
     }
 
@@ -1150,11 +1152,11 @@ mod tests {
     }
 
     #[test]
-    fn hides_feed_and_connectors_without_sources() -> anyhow::Result<()> {
+    fn hides_feed_and_settings_without_plugins() -> anyhow::Result<()> {
         let ov = sample_overview()?;
         let entries = build_palette_entries("", Some(&ov), &[], &[], false, false);
         assert!(!entries.iter().any(|e| e.key == "nav:feed"));
-        assert!(!entries.iter().any(|e| e.key == "nav:sources"));
+        assert!(!entries.iter().any(|e| e.key == "nav:plugins"));
         Ok(())
     }
 

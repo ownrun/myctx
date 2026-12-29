@@ -4,22 +4,22 @@ use myctx_caller::ServiceError;
 use myctx_db::Keys;
 use myctx_plugin_api::Login;
 use myctx_sealing::LoginPlace;
-use myctx_types::{SealedValue, SourceUuid, UserId};
+use myctx_types::{PluginUuid, SealedValue, UserId};
 
-/// Whose login it is and where it is sent. A login opens only for the same source, owner and server, so a changed row
+/// Whose login it is and where it is sent. A login opens only for the same plugin, owner and server, so a changed row
 /// cannot send a password elsewhere.
 #[derive(Debug, Clone)]
 pub struct LoginBinding {
-    source: SourceUuid,
+    plugin: PluginUuid,
     owner: String,
     endpoint: String,
 }
 
 impl LoginBinding {
     /// `endpoint` is the one of the [`Settings`](myctx_plugin_api::Settings).
-    pub fn new(source: SourceUuid, owner: UserId, endpoint: &str) -> Self {
+    pub fn new(plugin: PluginUuid, owner: UserId, endpoint: &str) -> Self {
         Self {
-            source,
+            plugin,
             owner: owner.to_string(),
             endpoint: endpoint.to_owned(),
         }
@@ -27,7 +27,7 @@ impl LoginBinding {
 
     pub fn place(&self) -> LoginPlace<'_> {
         LoginPlace {
-            source: self.source,
+            plugin: self.plugin,
             owner: &self.owner,
             endpoint: &self.endpoint,
         }

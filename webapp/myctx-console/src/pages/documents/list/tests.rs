@@ -3,7 +3,7 @@ use myctx_console_api::Timestamp;
 use myctx_console_api::access::AclRole;
 use myctx_console_api::search::ContentDocumentSummary;
 use myctx_types::{
-    DocumentSortOrder, OriginFilter, RecordKind, RecordPrefix, RecordUuid, SourcePrefix, SpaceName,
+    DocumentSortOrder, OriginFilter, PluginPrefix, RecordKind, RecordPrefix, RecordUuid, SpaceName,
     Tag,
 };
 use uuid::Uuid;
@@ -330,14 +330,14 @@ fn append_unique_documents_skips_overlapping_offset_ids() -> anyhow::Result<()> 
 fn a_list_keeps_its_prefix_only_in_the_same_space() -> anyhow::Result<()> {
     let space = SpaceName::try_new("alice")?;
     let prefix = RecordPrefix::try_new("Travel")?;
-    let source_prefix = SourcePrefix::try_new("0123abcd")?;
+    let plugin_prefix = PluginPrefix::try_new("0123abcd")?;
     let documents = |space: &SpaceName, prefix: Option<&RecordPrefix>| ConsoleRoute::Documents {
         space: Some(space.clone()),
         prefix: prefix.cloned(),
         query: Some("trip".to_string()),
         tags: vec!["home".to_string()],
         origin: Some(OriginFilter::Note),
-        source_prefix: Some(source_prefix.clone()),
+        plugin_prefix: Some(plugin_prefix.clone()),
         sort: Some(DocumentSortOrder::Title),
         expiring: false,
         archived: true,
@@ -350,7 +350,7 @@ fn a_list_keeps_its_prefix_only_in_the_same_space() -> anyhow::Result<()> {
             query: Signal::stored(Some("trip".to_string())),
             tags: Signal::stored(vec!["home".to_string()]),
             origin: Signal::stored(Some(OriginFilter::Note)),
-            source_prefix: Signal::stored(Some(source_prefix.clone())),
+            plugin_prefix: Signal::stored(Some(plugin_prefix.clone())),
             sort: Signal::stored(Some(DocumentSortOrder::Title)),
             expiring: Signal::stored(false),
             archived: Signal::stored(true),

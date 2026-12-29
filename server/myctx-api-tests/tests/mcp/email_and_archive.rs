@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::StatusCode;
-use myctx_plugins::store::list_sources_to_sync;
+use myctx_plugins::store::list_plugins_to_sync;
 use myctx_test_support::fixtures::{TestServer, json_arr, json_str, shown};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -37,34 +37,34 @@ pub async fn on_demand_email(
 ) -> Result<()> {
     let alice_web = env.alice_web().await?;
 
-    // Create source omitting `sync_mode` -> defaults to `"manual"`
+    // Create plugin omitting `sync_mode` -> defaults to `"manual"`
     let manual_created = alice_web
         .post_json(
-            "/api/sources",
+            "/api/plugins",
             manual_imap_payload("Alice On-Demand Gmail", &["email", "immigration"]),
             StatusCode::CREATED,
         )
         .await?;
-    assert_eq!(manual_created["source"]["sync_mode"], "manual");
-    let manual_source_id = json_str(&manual_created["source"], "id")?.to_string();
+    assert_eq!(manual_created["plugin"]["sync_mode"], "manual");
+    let manual_plugin_id = json_str(&manual_created["plugin"], "id")?.to_string();
 
-    // Confirm background scheduler skips `manual` sources completely
-    let targets = list_sources_to_sync(&env.pools).await?;
+    // Confirm background scheduler skips `manual` plugins completely
+    let targets = list_plugins_to_sync(&env.pools).await?;
     assert!(
         targets
             .iter()
-            .any(|t| t.source_id.to_string() == manual_source_id)
+            .any(|t| t.plugin_id.to_string() == manual_plugin_id)
     );
     assert!(
         targets.iter().all(|t| !t.due),
-        "sync_mode = 'manual' sources must never be due, got {targets:?}"
+        "sync_mode = 'manual' plugins must never be due, got {targets:?}"
     );
 
     let ls_before = env.tool_ok(alice_jwt, "orient", json!({})).await?;
-    let manual_src_summary = json_arr(&ls_before, "sources")?
+    let manual_src_summary = json_arr(&ls_before, "plugins")?
         .iter()
-        .find(|s| s["id"] == manual_source_id)
-        .context("manual source must appear in orient.sources")?;
+        .find(|s| s["id"] == manual_plugin_id)
+        .context("manual plugin must appear in orient.plugins")?;
     assert_eq!(manual_src_summary["sync_mode"], "manual");
     assert_eq!(manual_src_summary["imported_count"], 0);
 
@@ -73,12 +73,12 @@ pub async fn on_demand_email(
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
 
-    // 13.1 `search_sources` returns matching header with `import_status: "new"` and ZERO DB writes
+    // 13.1 `search_plugin_items` returns matching header with `import_status: "new"` and ZERO DB writes
     let searched = env
         .tool_ok(
             alice_jwt,
-            "search_sources",
-            json!({ "source_id": manual_source_id, "query": "I-485" }),
+            "search_plugin_items",
+            json!({ "plugin_id": manual_plugin_id, "query": "I-485" }),
         )
         .await?;
     assert_eq!(searched["folder"], "INBOX");
@@ -86,7 +86,7 @@ pub async fn on_demand_email(
     assert_eq!(searched["total_matches"], 1);
     assert_eq!(searched["returned"], 1);
     let hit0 = &searched["documents"][0];
-    assert_eq!(hit0["source_id"], manual_source_id);
+    assert_eq!(hit0["plugin_id"], manual_plugin_id);
     assert_eq!(hit0["kind"], "imap");
     assert_eq!(hit0["folder"], "INBOX");
     assert_eq!(hit0["uidvalidity"], 9001);
@@ -96,17 +96,17 @@ pub async fn on_demand_email(
     assert_eq!(hit0["import_status"], "new");
     assert!(hit0.get("existing_document_id").is_none());
     let imap_ext_key = json_str(hit0, "external_key")?.to_string();
-    assert_eq!(searched["sources"][0]["source_id"], manual_source_id);
-    assert_eq!(searched["sources"][0]["hit_count"], 1);
-    assert_eq!(searched["sources"][0]["new_count"], 1);
+    assert_eq!(searched["plugins"][0]["plugin_id"], manual_plugin_id);
+    assert_eq!(searched["plugins"][0]["hit_count"], 1);
+    assert_eq!(searched["plugins"][0]["new_count"], 1);
 
-    // 13.1b `manage_source(dismiss / undismiss)` on IMAP email + cross-user NOT_FOUND
+    // 13.1b `manage_plugin(dismiss / undismiss)` on IMAP email + cross-user NOT_FOUND
     env.tool_err(
         bob_jwt,
-        "manage_source",
+        "manage_plugin",
         json!({
             "action": "dismiss",
-            "source_id": manual_source_id,
+            "plugin_id": manual_plugin_id,
             "external_key": imap_ext_key
         }),
         "NOT_FOUND",
@@ -116,10 +116,10 @@ pub async fn on_demand_email(
     let dis_res = env
         .tool_ok(
             alice_jwt,
-            "manage_source",
+            "manage_plugin",
             json!({
                 "action": "dismiss",
-                "source_id": manual_source_id,
+                "plugin_id": manual_plugin_id,
                 "external_key": imap_ext_key
             }),
         )
@@ -130,10 +130,10 @@ pub async fn on_demand_email(
     let undis_res = env
         .tool_ok(
             alice_jwt,
-            "manage_source",
+            "manage_plugin",
             json!({
                 "action": "undismiss",
-                "source_id": manual_source_id,
+                "plugin_id": manual_plugin_id,
                 "external_key": imap_ext_key
             }),
         )
@@ -141,13 +141,13 @@ pub async fn on_demand_email(
     assert_eq!(undis_res["action"], "undismiss");
     assert_eq!(undis_res["import_status"], "new");
 
-    // 13.2 `get_source_document` reads full body + attachment summary with ZERO DB writes
+    // 13.2 `get_plugin_item` reads full body + attachment summary with ZERO DB writes
     let got_email = env
         .tool_ok(
             alice_jwt,
-            "get_source_document",
+            "get_plugin_item",
             json!({
-                "source_id": manual_source_id,
+                "plugin_id": manual_plugin_id,
                 "folder": "INBOX",
                 "uid": 202,
                 "uidvalidity": 9001
@@ -173,16 +173,16 @@ pub async fn on_demand_email(
             .await?;
     assert_eq!(
         documents_after_preview, documents_before_search,
-        "search_sources and get_source_document must be strictly read-only"
+        "search_plugin_items and get_plugin_item must be strictly read-only"
     );
 
-    // 13.3 `import_source_document` imports email + PDF attachment + links `evidence_for` -> `dossier_id`
+    // 13.3 `import_plugin_items` imports email + PDF attachment + links `evidence_for` -> `dossier_id`
     let imp1 = env
         .tool_ok(
             alice_jwt,
-            "import_source_document",
+            "import_plugin_items",
             json!({
-                "source_id": manual_source_id,
+                "plugin_id": manual_plugin_id,
                 "folder": "INBOX",
                 "uid": 202,
                 "uidvalidity": 9001,
@@ -217,19 +217,19 @@ pub async fn on_demand_email(
     assert_eq!(imp_out_links[0]["note"], "USCIS I-485 receipt");
 
     let ls_after = env.tool_ok(alice_jwt, "orient", json!({})).await?;
-    let src_after = json_arr(&ls_after, "sources")?
+    let src_after = json_arr(&ls_after, "plugins")?
         .iter()
-        .find(|s| s["id"] == manual_source_id)
-        .context("manual source missing from ls_after")?;
+        .find(|s| s["id"] == manual_plugin_id)
+        .context("manual plugin missing from ls_after")?;
     assert_eq!(src_after["imported_count"], 1);
 
-    // 13.3b `import_source_document(thread_messages: [...])`
+    // 13.3b `import_plugin_items(thread_messages: [...])`
     let imp_thread = env
         .tool_ok(
             alice_jwt,
-            "import_source_document",
+            "import_plugin_items",
             json!({
-                "source_id": manual_source_id,
+                "plugin_id": manual_plugin_id,
                 "thread_messages": [
                     { "folder": "INBOX", "uid": 202, "uidvalidity": 9001 },
                     { "folder": "INBOX", "uid": 203, "uidvalidity": 9001 }
@@ -259,9 +259,9 @@ pub async fn on_demand_email(
     let reply = env
         .tool_ok(
             alice_jwt,
-            "import_source_document",
+            "import_plugin_items",
             json!({
-                "source_id": manual_source_id,
+                "plugin_id": manual_plugin_id,
                 "thread_messages": [
                     { "folder": "INBOX", "uid": 202, "uidvalidity": 9001 },
                     { "folder": "INBOX", "uid": 203, "uidvalidity": 9001 },
@@ -285,8 +285,8 @@ pub async fn on_demand_email(
     let searched2 = env
         .tool_ok(
             alice_jwt,
-            "search_sources",
-            json!({ "source_id": manual_source_id, "query": "I-485" }),
+            "search_plugin_items",
+            json!({ "plugin_id": manual_plugin_id, "query": "I-485" }),
         )
         .await?;
     assert_eq!(searched2["documents"][0]["import_status"], "imported");
@@ -299,9 +299,9 @@ pub async fn on_demand_email(
     let imp2 = env
         .tool_ok(
             alice_jwt,
-            "import_source_document",
+            "import_plugin_items",
             json!({
-                "source_id": manual_source_id,
+                "plugin_id": manual_plugin_id,
                 "folder": "INBOX",
                 "uid": 202,
                 "uidvalidity": 9001,
@@ -346,8 +346,8 @@ pub async fn on_demand_email(
     let searched_arch = env
         .tool_ok(
             alice_jwt,
-            "search_sources",
-            json!({ "source_id": manual_source_id, "query": "I-485" }),
+            "search_plugin_items",
+            json!({ "plugin_id": manual_plugin_id, "query": "I-485" }),
         )
         .await?;
     assert_eq!(searched_arch["documents"][0]["import_status"], "archived");
@@ -355,9 +355,9 @@ pub async fn on_demand_email(
     let imp_arch = env
         .tool_ok(
             alice_jwt,
-            "import_source_document",
+            "import_plugin_items",
             json!({
-                "source_id": manual_source_id,
+                "plugin_id": manual_plugin_id,
                 "folder": "INBOX",
                 "uid": 202,
                 "uidvalidity": 9001,
@@ -373,9 +373,9 @@ pub async fn on_demand_email(
     let bad_uv_get = env
         .tool_err(
             alice_jwt,
-            "get_source_document",
+            "get_plugin_item",
             json!({
-                "source_id": manual_source_id,
+                "plugin_id": manual_plugin_id,
                 "folder": "INBOX",
                 "uid": 202,
                 "uidvalidity": 9999
@@ -387,9 +387,9 @@ pub async fn on_demand_email(
 
     env.tool_err(
         alice_jwt,
-        "import_source_document",
+        "import_plugin_items",
         json!({
-            "source_id": manual_source_id,
+            "plugin_id": manual_plugin_id,
             "folder": "INBOX",
             "uid": 202,
             "uidvalidity": 9999,
@@ -399,19 +399,19 @@ pub async fn on_demand_email(
     )
     .await?;
 
-    // 13.7 Cross-user isolation: Bob gets NOT_FOUND on Alice's source across all 3 tools
+    // 13.7 Cross-user isolation: Bob gets NOT_FOUND on Alice's plugin across all 3 tools
     env.tool_err(
         bob_jwt,
-        "search_sources",
-        json!({ "source_id": manual_source_id, "query": "I-485" }),
+        "search_plugin_items",
+        json!({ "plugin_id": manual_plugin_id, "query": "I-485" }),
         "NOT_FOUND",
     )
     .await?;
     env.tool_err(
         bob_jwt,
-        "get_source_document",
+        "get_plugin_item",
         json!({
-            "source_id": manual_source_id,
+            "plugin_id": manual_plugin_id,
             "folder": "INBOX",
             "uid": 202,
             "uidvalidity": 9001
@@ -421,9 +421,9 @@ pub async fn on_demand_email(
     .await?;
     env.tool_err(
         bob_jwt,
-        "import_source_document",
+        "import_plugin_items",
         json!({
-            "source_id": manual_source_id,
+            "plugin_id": manual_plugin_id,
             "folder": "INBOX",
             "uid": 202,
             "uidvalidity": 9001,
@@ -437,7 +437,7 @@ pub async fn on_demand_email(
     let pl_setup_link = env
         .tool_ok(
             alice_jwt,
-            "manage_source",
+            "manage_plugin",
             json!({
                 "action": "setup_link",
                 "kind": "paperless",
@@ -456,7 +456,7 @@ pub async fn on_demand_email(
 
     let pl_created = alice_web
         .post_json(
-            "/api/sources",
+            "/api/plugins",
             json!({
                 "kind": "paperless",
                 "name": "Home Paperless",
@@ -470,11 +470,11 @@ pub async fn on_demand_email(
             StatusCode::CREATED,
         )
         .await?;
-    let pl_source_id = json_str(&pl_created["source"], "id")?.to_string();
+    let pl_plugin_id = json_str(&pl_created["plugin"], "id")?.to_string();
 
     env.tool_err(
         alice_jwt,
-        "search_sources",
+        "search_plugin_items",
         json!({ "kind": "paperless", "folder": "INBOX" }),
         "INVALID_INPUT",
     )
@@ -483,7 +483,7 @@ pub async fn on_demand_email(
     let pl_searched = env
         .tool_ok(
             alice_jwt,
-            "search_sources",
+            "search_plugin_items",
             json!({ "kind": "paperless", "query": "Lease" }),
         )
         .await?;
@@ -499,10 +499,10 @@ pub async fn on_demand_email(
     assert_eq!(
         env.tool_ok(
             alice_jwt,
-            "manage_source",
+            "manage_plugin",
             json!({
                 "action": "dismiss",
-                "source_id": pl_source_id,
+                "plugin_id": pl_plugin_id,
                 "external_key": pl_ext_key
             }),
         )
@@ -512,10 +512,10 @@ pub async fn on_demand_email(
     assert_eq!(
         env.tool_ok(
             alice_jwt,
-            "manage_source",
+            "manage_plugin",
             json!({
                 "action": "undismiss",
-                "source_id": pl_source_id,
+                "plugin_id": pl_plugin_id,
                 "external_key": pl_ext_key
             }),
         )
@@ -525,8 +525,8 @@ pub async fn on_demand_email(
 
     env.tool_err(
         alice_jwt,
-        "manage_source",
-        json!({ "action": "update", "source_id": pl_source_id, "sync_mode": "auto" }),
+        "manage_plugin",
+        json!({ "action": "update", "plugin_id": pl_plugin_id, "sync_mode": "auto" }),
         "INVALID_INPUT",
     )
     .await?;
@@ -534,10 +534,10 @@ pub async fn on_demand_email(
     let pl_renamed = env
         .tool_ok(
             alice_jwt,
-            "manage_source",
+            "manage_plugin",
             json!({
                 "action": "update",
-                "source_id": pl_source_id,
+                "plugin_id": pl_plugin_id,
                 "name": "Home Paperless Vault"
             }),
         )
@@ -547,8 +547,8 @@ pub async fn on_demand_email(
     let pl_preview = env
         .tool_ok(
             alice_jwt,
-            "get_source_document",
-            json!({ "source_id": pl_source_id, "paperless_document_id": 418 }),
+            "get_plugin_item",
+            json!({ "plugin_id": pl_plugin_id, "paperless_document_id": 418 }),
         )
         .await?;
     assert_eq!(pl_preview["kind"], "paperless");
@@ -564,9 +564,9 @@ pub async fn on_demand_email(
     let pl_imp = env
         .tool_ok(
             alice_jwt,
-            "import_source_document",
+            "import_plugin_items",
             json!({
-                "source_id": pl_source_id,
+                "plugin_id": pl_plugin_id,
                 "paperless_document_id": 418,
                 "tags": ["lease"],
                 "save_attachments": true,
@@ -587,7 +587,7 @@ pub async fn on_demand_email(
     // contents to belong to, and must not stop the import.
     let links_only = alice_web
         .post_json(
-            "/api/sources",
+            "/api/plugins",
             json!({
                 "kind": "paperless",
                 "name": "Paperless links",
@@ -601,13 +601,13 @@ pub async fn on_demand_email(
             StatusCode::CREATED,
         )
         .await?;
-    let links_only_id = json_str(&links_only["source"], "id")?;
+    let links_only_id = json_str(&links_only["plugin"], "id")?;
     let reference = env
         .tool_ok(
             alice_jwt,
-            "import_source_document",
+            "import_plugin_items",
             json!({
-                "source_id": links_only_id,
+                "plugin_id": links_only_id,
                 "paperless_document_id": 418,
                 "reason": "keep a link to the lease"
             }),
@@ -618,16 +618,16 @@ pub async fn on_demand_email(
     assert_eq!(json_arr(&reference, "file_ids")?.len(), 1);
     env.tool_ok(
         alice_jwt,
-        "manage_source",
-        json!({ "action": "update", "source_id": links_only_id, "enabled": false }),
+        "manage_plugin",
+        json!({ "action": "update", "plugin_id": links_only_id, "enabled": false }),
     )
     .await?;
 
     let pl_paused = env
         .tool_ok(
             alice_jwt,
-            "manage_source",
-            json!({ "action": "update", "source_id": pl_source_id, "enabled": false }),
+            "manage_plugin",
+            json!({ "action": "update", "plugin_id": pl_plugin_id, "enabled": false }),
         )
         .await?;
     assert_eq!(pl_paused["enabled"], false);
@@ -637,45 +637,45 @@ pub async fn on_demand_email(
 
     let console_src_json = alice_web
         .post_json(
-            "/api/sources",
+            "/api/plugins",
             manual_imap_payload("Alice Console Selective Gmail", &["email"]),
             StatusCode::CREATED,
         )
         .await?;
-    let console_source_id = json_str(&console_src_json["source"], "id")?.to_string();
+    let console_plugin_id = json_str(&console_src_json["plugin"], "id")?.to_string();
 
-    let search_path = format!("/api/sources/{console_source_id}/emails/search");
-    let preview_path = format!("/api/sources/{console_source_id}/emails/preview");
-    let import_path = format!("/api/sources/{console_source_id}/emails/import");
-    let dismiss_path = format!("/api/sources/{console_source_id}/emails/dismiss");
-    let undismiss_path = format!("/api/sources/{console_source_id}/emails/undismiss");
-    let feed_path = "/api/sources/feed".to_string();
+    let search_path = format!("/api/plugins/{console_plugin_id}/emails/search");
+    let preview_path = format!("/api/plugins/{console_plugin_id}/emails/preview");
+    let import_path = format!("/api/plugins/{console_plugin_id}/emails/import");
+    let dismiss_path = format!("/api/plugins/{console_plugin_id}/emails/dismiss");
+    let undismiss_path = format!("/api/plugins/{console_plugin_id}/emails/undismiss");
+    let feed_path = "/api/plugins/feed".to_string();
 
-    // A well-formed email key cannot be used with a Paperless connector.
+    // A well-formed email key cannot be used with a Paperless server.
     let wrong_key = format!(
         "email:{}:0123456789abcdef01234567",
-        pl_source_id.replace('-', "")
+        pl_plugin_id.replace('-', "")
     );
     for action in ["dismiss", "undismiss"] {
         alice_web
             .post_status(
-                &format!("/api/sources/{pl_source_id}/emails/{action}"),
+                &format!("/api/plugins/{pl_plugin_id}/emails/{action}"),
                 json!({ "external_key": wrong_key }),
                 StatusCode::BAD_REQUEST,
             )
             .await?;
         env.tool_err(
             alice_jwt,
-            "manage_source",
-            json!({ "action": action, "source_id": pl_source_id, "external_key": wrong_key }),
+            "manage_plugin",
+            json!({ "action": action, "plugin_id": pl_plugin_id, "external_key": wrong_key }),
             "INVALID_INPUT",
         )
         .await?;
     }
     let recorded: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM ingest.email_triage WHERE source_id = $1::uuid AND external_key = $2)
-             OR EXISTS (SELECT 1 FROM ingest.audit_log WHERE source_id = $1::uuid AND details->>'external_key' = $2)",
-    ).bind(&pl_source_id).bind(&wrong_key).fetch_one(&env.ephemeral_admin_pool).await?;
+        "SELECT EXISTS (SELECT 1 FROM ingest.email_triage WHERE plugin_id = $1::uuid AND external_key = $2)
+             OR EXISTS (SELECT 1 FROM ingest.audit_log WHERE plugin_id = $1::uuid AND details->>'external_key' = $2)",
+    ).bind(&pl_plugin_id).bind(&wrong_key).fetch_one(&env.ephemeral_admin_pool).await?;
     assert!(!recorded);
 
     // Auth & CSRF enforcement across all routes
@@ -700,14 +700,14 @@ pub async fn on_demand_email(
         ),
     ] {
         assert_eq!(
-            env.sources_api(Method::POST, path, None, None, Some(body.clone()))
+            env.plugins_api(Method::POST, path, None, None, Some(body.clone()))
                 .await?
                 .status(),
             StatusCode::UNAUTHORIZED,
             "unauthenticated POST {path} must return 401"
         );
         assert_eq!(
-            env.sources_api(
+            env.plugins_api(
                 Method::POST,
                 path,
                 Some(&alice_web.cookie),
@@ -732,7 +732,7 @@ pub async fn on_demand_email(
     // Invalid payloads -> 400
     for (path, bad_body) in [
         (
-            "/api/sources/not-a-uuid/emails/search".to_string(),
+            "/api/plugins/not-a-uuid/emails/search".to_string(),
             json!({}),
         ),
         (search_path.clone(), json!({ "query": "x".repeat(201) })),
@@ -770,7 +770,7 @@ pub async fn on_demand_email(
 
     // Cross-user isolation: Bob gets uniform 404 on all routes
     for (path, body) in [
-        (&feed_path, json!({ "source_id": console_source_id })),
+        (&feed_path, json!({ "plugin_id": console_plugin_id })),
         (&search_path, json!({ "query": "I-485" })),
         (
             &preview_path,
@@ -807,7 +807,7 @@ pub async fn on_demand_email(
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(http_search["source_id"], console_source_id);
+    assert_eq!(http_search["plugin_id"], console_plugin_id);
     assert_eq!(http_search["folder"], "INBOX");
     assert_eq!(http_search["uidvalidity"], 9001);
     assert_eq!(http_search["total_matches"], 1);
@@ -848,46 +848,50 @@ pub async fn on_demand_email(
     let feed_first = alice_web
         .post_json(
             &feed_path,
-            json!({ "source_id": console_source_id, "limit": 30 }),
+            json!({ "plugin_id": console_plugin_id, "limit": 30 }),
             StatusCode::OK,
         )
         .await?;
     assert_eq!(feed_first["cached"], false);
-    assert_eq!(json_arr(&feed_first, "sources")?.len(), 1);
-    assert_eq!(feed_first["sources"][0]["ok"], true);
-    assert_eq!(feed_first["sources"][0]["hit_count"], 1);
-    assert_eq!(feed_first["sources"][0]["new_count"], 1);
+    assert_eq!(json_arr(&feed_first, "plugins")?.len(), 1);
+    assert_eq!(feed_first["plugins"][0]["ok"], true);
+    assert_eq!(feed_first["plugins"][0]["hit_count"], 1);
+    assert_eq!(feed_first["plugins"][0]["new_count"], 1);
     assert_eq!(feed_first["counts"]["new"], 1);
     assert_eq!(feed_first["counts"]["dismissed"], 0);
     assert_eq!(feed_first["counts"]["total"], 1);
     assert_eq!(feed_first["messages"][0]["import_status"], "new");
     let feed_ext_key = json_str(&feed_first["messages"][0], "external_key")?.to_string();
 
-    // Cross-mailbox MCP `search_sources` with `source_id` omitted
+    // Cross-mailbox MCP `search_plugin_items` with `plugin_id` omitted
     let unified_all = env
-        .tool_ok(alice_jwt, "search_sources", json!({ "query": "I-485" }))
+        .tool_ok(
+            alice_jwt,
+            "search_plugin_items",
+            json!({ "query": "I-485" }),
+        )
         .await?;
-    assert!(unified_all.get("source_id").is_none());
+    assert!(unified_all.get("plugin_id").is_none());
     assert_eq!(unified_all["returned"], 2);
-    let unified_sources = json_arr(&unified_all, "sources")?;
-    assert_eq!(unified_sources.len(), 2);
-    let unified_manual_src = unified_sources
+    let unified_plugins = json_arr(&unified_all, "plugins")?;
+    assert_eq!(unified_plugins.len(), 2);
+    let unified_manual_src = unified_plugins
         .iter()
-        .find(|s| s["source_id"] == manual_source_id)
-        .context("manual_source_id must appear in unified sources")?;
+        .find(|s| s["plugin_id"] == manual_plugin_id)
+        .context("manual_plugin_id must appear in unified plugins")?;
     assert_eq!(unified_manual_src["ok"], true);
     assert_eq!(unified_manual_src["hit_count"], 1);
     assert_eq!(unified_manual_src["new_count"], 0);
-    let unified_console_src = unified_sources
+    let unified_console_src = unified_plugins
         .iter()
-        .find(|s| s["source_id"] == console_source_id)
-        .context("console_source_id must appear in unified sources")?;
+        .find(|s| s["plugin_id"] == console_plugin_id)
+        .context("console_plugin_id must appear in unified plugins")?;
     assert_eq!(unified_console_src["ok"], true);
     assert_eq!(unified_console_src["hit_count"], 1);
     assert_eq!(unified_console_src["new_count"], 1);
     json_arr(&unified_all, "documents")?.iter().for_each(|hit| {
-        assert!(hit["source_id"].is_string());
-        assert!(hit["source_name"].is_string());
+        assert!(hit["plugin_id"].is_string());
+        assert!(hit["plugin_name"].is_string());
         assert_eq!(hit["folder"], "INBOX");
         assert_eq!(hit["uidvalidity"], 9001);
     });
@@ -895,24 +899,24 @@ pub async fn on_demand_email(
     let unified_new = env
         .tool_ok(
             alice_jwt,
-            "search_sources",
+            "search_plugin_items",
             json!({ "query": "I-485", "status": "new" }),
         )
         .await?;
     assert_eq!(unified_new["returned"], 1);
     let new_hit = &unified_new["documents"][0];
-    assert_eq!(new_hit["source_id"], console_source_id);
+    assert_eq!(new_hit["plugin_id"], console_plugin_id);
     assert_eq!(new_hit["import_status"], "new");
     assert_eq!(new_hit["folder"], "INBOX");
     assert_eq!(new_hit["uidvalidity"], 9001);
-    assert_eq!(json_arr(&unified_new, "sources")?.len(), 2);
+    assert_eq!(json_arr(&unified_new, "plugins")?.len(), 2);
 
     let bad_status = env
         .mcp_call(
             alice_jwt,
             "tools/call",
             json!({
-                "name": "search_sources",
+                "name": "search_plugin_items",
                 "arguments": { "status": "unknown_status" }
             }),
         )
@@ -930,14 +934,14 @@ pub async fn on_demand_email(
     let feed_cached = alice_web
         .post_json(
             &feed_path,
-            json!({ "source_id": console_source_id, "limit": 30 }),
+            json!({ "plugin_id": console_plugin_id, "limit": 30 }),
             StatusCode::OK,
         )
         .await?;
     assert_eq!(feed_cached["cached"], true);
     assert_eq!(feed_cached["messages"][0]["import_status"], "new");
 
-    // Invalid / cross-source external_key on /dismiss -> 400
+    // Invalid / cross-plugin external_key on /dismiss -> 400
     for bad_key in [
         "Subject: I-485 Receipt Notice",
         "email:00000000000000000000000000000000:0123456789abcdef01234567",
@@ -958,18 +962,18 @@ pub async fn on_demand_email(
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(dismiss_json["source_id"], console_source_id);
+    assert_eq!(dismiss_json["plugin_id"], console_plugin_id);
     assert_eq!(dismiss_json["external_key"], feed_ext_key);
     assert_eq!(dismiss_json["import_status"], "dismissed");
 
     let dismiss_audit_details: Value = sqlx::query_scalar(
         "SELECT details
          FROM ingest.audit_log
-         WHERE source_id = $1::uuid AND action = 'email.dismissed'
+         WHERE plugin_id = $1::uuid AND action = 'email.dismissed'
          ORDER BY id DESC
          LIMIT 1",
     )
-    .bind(&console_source_id)
+    .bind(&console_plugin_id)
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
     assert_eq!(
@@ -981,14 +985,14 @@ pub async fn on_demand_email(
     let feed_after_dismiss = alice_web
         .post_json(
             &feed_path,
-            json!({ "source_id": console_source_id, "limit": 30 }),
+            json!({ "plugin_id": console_plugin_id, "limit": 30 }),
             StatusCode::OK,
         )
         .await?;
     assert_eq!(feed_after_dismiss["cached"], true);
     assert_eq!(feed_after_dismiss["counts"]["dismissed"], 1);
     assert_eq!(feed_after_dismiss["counts"]["new"], 0);
-    assert_eq!(feed_after_dismiss["sources"][0]["new_count"], 0);
+    assert_eq!(feed_after_dismiss["plugins"][0]["new_count"], 0);
     assert_eq!(
         feed_after_dismiss["messages"][0]["import_status"],
         "dismissed"
@@ -1025,11 +1029,11 @@ pub async fn on_demand_email(
     let undismiss_audit_details: Value = sqlx::query_scalar(
         "SELECT details
          FROM ingest.audit_log
-         WHERE source_id = $1::uuid AND action = 'email.undismissed'
+         WHERE plugin_id = $1::uuid AND action = 'email.undismissed'
          ORDER BY id DESC
          LIMIT 1",
     )
-    .bind(&console_source_id)
+    .bind(&console_plugin_id)
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
     assert_eq!(
@@ -1049,7 +1053,7 @@ pub async fn on_demand_email(
     let feed_refreshed = alice_web
         .post_json(
             &feed_path,
-            json!({ "source_id": console_source_id, "limit": 30, "refresh": true }),
+            json!({ "plugin_id": console_plugin_id, "limit": 30, "refresh": true }),
             StatusCode::OK,
         )
         .await?;
@@ -1099,11 +1103,11 @@ pub async fn on_demand_email(
         sqlx::query_as(
             "SELECT actor, session_jti, auth_key_id
              FROM ingest.audit_log
-             WHERE source_id = $1::uuid AND action = 'import_email'
+             WHERE plugin_id = $1::uuid AND action = 'import_email'
              ORDER BY id DESC
              LIMIT 1",
         )
-        .bind(&console_source_id)
+        .bind(&console_plugin_id)
         .fetch_one(&env.ephemeral_admin_pool)
         .await?;
     assert_eq!(audit_actor, "sources-ui");
@@ -1114,9 +1118,9 @@ pub async fn on_demand_email(
         sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*)::bigint
              FROM ingest.email_triage
-             WHERE source_id = $1::uuid AND external_key = $2",
+             WHERE plugin_id = $1::uuid AND external_key = $2",
         )
-        .bind(&console_source_id)
+        .bind(&console_plugin_id)
         .bind(&feed_ext_key)
         .fetch_one(&env.ephemeral_admin_pool)
         .await
@@ -1124,7 +1128,7 @@ pub async fn on_demand_email(
     assert_eq!(
         count_triage().await?,
         0,
-        "import_source_email must auto-delete matching ingest.email_triage row on Created"
+        "import_plugin_email must auto-delete matching ingest.email_triage row on Created"
     );
 
     // Precedence check: `Imported > Dismissed`
@@ -1143,7 +1147,7 @@ pub async fn on_demand_email(
     let feed_imported_prec = alice_web
         .post_json(
             &feed_path,
-            json!({ "source_id": console_source_id, "limit": 30 }),
+            json!({ "plugin_id": console_plugin_id, "limit": 30 }),
             StatusCode::OK,
         )
         .await?;
@@ -1169,7 +1173,7 @@ pub async fn on_demand_email(
     assert_eq!(
         count_triage().await?,
         0,
-        "import_source_email must auto-delete matching ingest.email_triage row on Existing"
+        "import_plugin_email must auto-delete matching ingest.email_triage row on Existing"
     );
 
     // 13.9 Thread merge only when every reader of the record can read the destination
@@ -1191,9 +1195,9 @@ pub async fn on_demand_email(
     let merged = env
         .tool_ok(
             alice_jwt,
-            "import_source_document",
+            "import_plugin_items",
             json!({
-                "source_id": manual_source_id,
+                "plugin_id": manual_plugin_id,
                 "thread_messages": thread_msgs(&[202, 203, 204]),
                 "reason": "merge a reply into a private thread"
             }),
@@ -1208,9 +1212,9 @@ pub async fn on_demand_email(
     let partial = env
         .tool_err(
             alice_jwt,
-            "import_source_document",
+            "import_plugin_items",
             json!({
-                "source_id": manual_source_id,
+                "plugin_id": manual_plugin_id,
                 "thread_messages": thread_msgs(&[204, 205]),
                 "reason": "only the newest replies are in the feed"
             }),
@@ -1244,9 +1248,9 @@ pub async fn on_demand_email(
             commit_once_blocked,
             env.tool_err(
                 alice_jwt,
-                "import_source_document",
+                "import_plugin_items",
                 json!({
-                    "source_id": manual_source_id,
+                    "plugin_id": manual_plugin_id,
                     "thread_messages": thread_msgs(&[202, 203, 204, 205]),
                     "reason": "add a reply while the record is edited"
                 }),
@@ -1286,9 +1290,9 @@ pub async fn on_demand_email(
     let unknown = env
         .tool_err(
             alice_jwt,
-            "import_source_document",
+            "import_plugin_items",
             json!({
-                "source_id": manual_source_id,
+                "plugin_id": manual_plugin_id,
                 "thread_messages": thread_msgs(&[202, 203, 204, 205]),
                 "reason": "add a reply after someone removed the list"
             }),
@@ -1308,9 +1312,9 @@ pub async fn on_demand_email(
     let partial = env
         .tool_err(
             alice_jwt,
-            "import_source_document",
+            "import_plugin_items",
             json!({
-                "source_id": manual_source_id,
+                "plugin_id": manual_plugin_id,
                 "thread_messages": thread_msgs(&[202, 205]),
                 "reason": "the older replies must stay"
             }),
@@ -1337,9 +1341,9 @@ pub async fn on_demand_email(
     let refused = env
         .tool_err(
             alice_jwt,
-            "import_source_document",
+            "import_plugin_items",
             json!({
-                "source_id": manual_source_id,
+                "plugin_id": manual_plugin_id,
                 "thread_messages": thread_msgs(&[202, 203, 204, 205]),
                 "reason": "bob could read a reply meant for the personal space"
             }),
@@ -1376,9 +1380,9 @@ pub async fn on_demand_email(
     // The family circle link is a reader outside the personal space, so the default destination is refused.
     env.tool_err(
         alice_jwt,
-        "import_source_document",
+        "import_plugin_items",
         json!({
-            "source_id": manual_source_id,
+            "plugin_id": manual_plugin_id,
             "thread_messages": thread_msgs(&[202, 203, 204, 205]),
             "reason": "family could read a reply meant for the personal space"
         }),
@@ -1388,9 +1392,9 @@ pub async fn on_demand_email(
     let merged_family = env
         .tool_ok(
             alice_jwt,
-            "import_source_document",
+            "import_plugin_items",
             json!({
-                "source_id": manual_source_id,
+                "plugin_id": manual_plugin_id,
                 "thread_messages": thread_msgs(&[202, 203, 204, 205]),
                 "space": "family",
                 "reason": "merge a reply into the family thread"
@@ -1460,7 +1464,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         (restore_path, Some("forged-csrf-token"), at(1)),
     ] {
         assert_eq!(
-            env.sources_api(Method::POST, path, Some(&alice.cookie), csrf, Some(body))
+            env.plugins_api(Method::POST, path, Some(&alice.cookie), csrf, Some(body))
                 .await?
                 .status(),
             StatusCode::FORBIDDEN

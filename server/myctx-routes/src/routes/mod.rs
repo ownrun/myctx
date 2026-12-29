@@ -1,5 +1,5 @@
 mod assets;
-pub mod sources;
+pub mod plugins;
 #[cfg(test)]
 mod tests;
 
@@ -28,7 +28,7 @@ pub fn router(state: Arc<ConsoleState>) -> Router {
 
     limited(public, 16, timeout)
         .merge(limited(api, 16, timeout))
-        .merge(sources::router(&state))
+        .merge(plugins::router(&state))
         .merge(transfers::router(&state))
         .with_state(state)
 }

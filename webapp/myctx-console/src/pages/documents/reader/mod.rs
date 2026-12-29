@@ -803,7 +803,7 @@ pub fn DocumentReaderView(
                                                         })
                                                         on_import_email=Callback::new(move |()| {
                                                             let _ = on_navigate.try_run(ConsoleRoute::Feed {
-                                                                source: None,
+                                                                plugin: None,
                                                                 status: FeedStatusFilter::New,
                                                                 query: None,
                                                                 link: Some(id),

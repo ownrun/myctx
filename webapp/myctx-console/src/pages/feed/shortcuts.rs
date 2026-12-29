@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_console_api::sources::{EmailImportStatusWire, SourceKindWire};
+use myctx_console_api::plugins::{EmailImportStatusWire, PluginKindWire};
 
 use super::model::{email_preview_key, hit_key, paperless_preview_key};
 use super::state::{FeedState, check_wide_split};
@@ -11,10 +11,10 @@ use crate::ui::focus_inline_filter_input;
 use crate::ui::{has_blocking_dialog, is_typing_target};
 
 pub(super) fn install_feed_listeners(state: FeedState) {
-    // Auto-fetch whenever sources, selected_source_id, kind, folder, or route_query change.
+    // Auto-fetch whenever plugins, selected_plugin_id, kind, folder, or route_query change.
     Effect::new(move || {
-        let _ = state.sources.get();
-        let _ = state.selected_source_id.get();
+        let _ = state.plugins.get();
+        let _ = state.selected_plugin_id.get();
         let _ = state.selected_kind.get();
         let _ = state.selected_folder.get();
         let _ = state.route_query.get();
@@ -134,7 +134,7 @@ pub(super) fn install_feed_listeners(state: FeedState) {
                         EmailImportStatusWire::New | EmailImportStatusWire::Dismissed
                     )
                 {
-                    let is_email_chain = hit.kind != SourceKindWire::Paperless
+                    let is_email_chain = hit.kind != PluginKindWire::Paperless
                         && hit.thread_count > 1
                         && !hit.thread_messages.is_empty();
                     let ready = if is_email_chain {
@@ -143,7 +143,7 @@ pub(super) fn install_feed_listeners(state: FeedState) {
                         false
                     } else {
                         let key = hit_key(&hit);
-                        if hit.kind == SourceKindWire::Paperless {
+                        if hit.kind == PluginKindWire::Paperless {
                             state
                                 .paperless_preview
                                 .get_untracked()

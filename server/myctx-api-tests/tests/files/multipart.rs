@@ -207,7 +207,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         oauth,
         files,
         blobs,
-        sources: None,
+        plugins: None,
     })?;
 
     let task = tokio::spawn(async move {

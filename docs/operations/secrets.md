@@ -4,7 +4,7 @@
 
 [Operations hub](../operations.md) | [Sensitive notes and files](../sharing.md#vault-access-and-attachments) | [Upgrade](../operations.md#upgrade)
 
-The text of a [sensitive](../sharing.md#sensitive) record and the logins of connected sources are encrypted in the database. For that the server needs two keys, which you make once.
+The text of a [sensitive](../sharing.md#sensitive) record and the logins of connected plugins are encrypted in the database. For that the server needs two keys, which you make once.
 
 <a name="what-is-encrypted"></a>
 <a name="1-what-is-encrypted"></a>
@@ -15,7 +15,7 @@ The text of a [sensitive](../sharing.md#sensitive) record and the logins of conn
 | --- | --- |
 | Texts of sensitive notes and descriptions of sensitive files, all versions | Encrypted |
 | Text inside sensitive files | Not saved in the database |
-| Passwords and tokens of [connected sources](../operations.md#enable-imap-or-paperless-ngx) | Encrypted |
+| Passwords and tokens of [connected plugins](../operations.md#enable-imap-or-paperless-ngx) | Encrypted |
 | Titles, tags, prefixes, dates, reasons for changes and notes on links, also of sensitive records | **Readable** in the database and its backups |
 | Texts of ordinary notes and files | **Readable** in the database and its backups |
 | Uploaded files, also sensitive ones | Readable in the default local store. Encrypted only in an [encrypted store](storage.md) |
@@ -36,7 +36,7 @@ The same text always looks the same when it is encrypted for the same record. So
 
 If you lose the server key, the recovery key replaces it. **If you lose both, nobody can open the sensitive texts and logins again.**
 
-Without these keys everything else works. Nobody can mark a record as sensitive or connect a source then.
+Without these keys everything else works. Nobody can mark a record as sensitive or connect a plugin then.
 
 <a name="turn-on-encryption"></a>
 
@@ -89,7 +89,7 @@ Without these keys everything else works. Nobody can mark a record as sensitive 
 
 ## 3. Look after the keys
 
-These commands need the [connection of the database owner](../operations.md#run-administration-commands). `show` and `reseal` also need the server key, and so does `myctx users merge` when people have connected sources.
+These commands need the [connection of the database owner](../operations.md#run-administration-commands). `show` and `reseal` also need the server key, and so does `myctx users merge` when people have connected plugins.
 
 | Command | What it does |
 | --- | --- |
@@ -140,19 +140,19 @@ docker compose run --rm -T admin db key reseal --recovery-key-file /dev/stdin < 
 
 **The recovery key is lost.** Make a new one and set its public part as `MYCTX_RECOVERY_RECIPIENT`. Then [replace the server key](#replace-the-server-key) too, with the new public part, and make a new backup. With the old server key, somebody who can write to the database could put back the row for the old recovery key, and the server would not notice. Older backups open only with the server key of their time.
 
-**Somebody else has one of the keys.** **Making a new one does not lock them out.** Whoever opened the key of the database once can open every copy of the database, also a later one with the changed passwords in it. This version cannot replace that key. So keep every copy and backup away from them. If it was the recovery key, make a new one. [Replace the server key](#replace-the-server-key) in any case. Change the passwords that are in sensitive notes and connected sources. Then make a new backup, test it, and delete the old ones.
+**Somebody else has one of the keys.** **Making a new one does not lock them out.** Whoever opened the key of the database once can open every copy of the database, also a later one with the changed passwords in it. This version cannot replace that key. So keep every copy and backup away from them. If it was the recovery key, make a new one. [Replace the server key](#replace-the-server-key) in any case. Change the passwords that are in sensitive notes and connected plugins. Then make a new backup, test it, and delete the old ones.
 
 <a name="secret-fields"></a>
 
 ## 4. Upgrade from v0.1.10 or earlier
 
-Until v0.1.10 a document could have secret fields, encrypted with a key of their own. The upgrade adds them to the text of their document, makes it sensitive and encrypts the text with the key of the database. It also encrypts the logins of connected sources again. So it needs up to two old keys, once:
+Until v0.1.10 a document could have secret fields, encrypted with a key of their own. The upgrade adds them to the text of their document, makes it sensitive and encrypts the text with the key of the database. It also encrypts the logins of connected plugins again. So it needs up to two old keys, once:
 
 | Your server has | The upgrade needs |
 | --- | --- |
 | Secret fields | The [new keys](#turn-on-encryption) and `MYCTX_SECRETS_KEY` |
 | Secret files | The new keys |
-| Connected sources, also paused ones | The new keys and `MYCTX_SOURCES_KEY` |
+| Connected plugins, also paused ones | The new keys and `MYCTX_SOURCES_KEY` |
 | None of these | Nothing |
 
 <a name="enable-secrets"></a>
@@ -181,7 +181,7 @@ Leave out a key that your server never had.
 
 **Standalone stack:** the new `compose.yaml` passes the keys from `.env` to the setup job. Leave the old ones in `.env` until the upgrade is done.
 
-If a key is missing or wrong, the command says for which document or source and changes nothing. PostgreSQL never gets a readable field or login.
+If a key is missing or wrong, the command says for which document or plugin and changes nothing. PostgreSQL never gets a readable field or login.
 
 The [changelog](../../CHANGELOG.md#secret-fields) says what becomes of the fields.
 
@@ -194,7 +194,7 @@ The [changelog](../../CHANGELOG.md#secret-fields) says what becomes of the field
 
 The new version does not use the old keys. You still need them to go back: a backup from before the upgrade holds the fields and logins encrypted with them. Delete them when all of this is true:
 
-1. The upgrade is done, and you have opened a document that had fields in the console, and your sources sync.
+1. The upgrade is done, and you have opened a document that had fields in the console, and your plugins sync.
 2. You will not go back to the old version.
 3. You keep no backup from before the upgrade. Until then, keep the keys apart from the backups.
 
@@ -254,4 +254,4 @@ Search your password manager, backups and old servers first. Without the key nob
 
 4. Continue the upgrade without that key.
 
-If only the key for connected sources is lost, note their settings, delete the sources in the old version and connect them again after the upgrade.
+If only the key for connected plugins is lost, note their settings, delete the plugins in the old version and connect them again after the upgrade.

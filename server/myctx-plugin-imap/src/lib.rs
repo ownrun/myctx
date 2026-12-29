@@ -19,4 +19,4 @@ pub use client::{
 };
 pub use login::ImapCredentials;
 pub use plugin::MailPlugin;
-pub use settings::{ImapCursor, ImapSourceConfig, SenderRule};
+pub use settings::{ImapCursor, ImapPluginConfig, SenderRule};

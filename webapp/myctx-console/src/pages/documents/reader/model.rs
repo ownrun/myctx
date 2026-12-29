@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use myctx_console_api::records::ContentDocumentDetailResponse;
 use myctx_markdown::HeadingEntry;
-use myctx_types::{RecordUuid, SourcePrefix, UserId};
+use myctx_types::{PluginPrefix, RecordUuid, UserId};
 
 use crate::api::ApiClientError;
 use crate::editor::LocalDraftBackup;
@@ -102,10 +102,10 @@ pub(super) fn save_inspector_open_pref(open: bool) {
     }
 }
 
-/// Extract the 8..=32 lowercase hex source prefix from an `email:<hex>:<rest>` external key
-/// (matching server-side `/api/content/documents?source_prefix=`).
-pub fn source_prefix_from_external_key(key: &str) -> Option<SourcePrefix> {
-    SourcePrefix::from_email_external_key(key)
+/// Extract the 8..=32 lowercase hex plugin prefix from an `email:<hex>:<rest>` external key
+/// (matching server-side `/api/content/documents?plugin_prefix=`).
+pub fn plugin_prefix_from_external_key(key: &str) -> Option<PluginPrefix> {
+    PluginPrefix::from_email_external_key(key)
 }
 
 /// The other documents with the space and prefix of this one.
@@ -116,7 +116,7 @@ pub(super) fn documents_at(doc: &ContentDocumentDetailResponse) -> ConsoleRoute 
         query: None,
         tags: Vec::new(),
         origin: None,
-        source_prefix: None,
+        plugin_prefix: None,
         sort: None,
         expiring: false,
         archived: false,

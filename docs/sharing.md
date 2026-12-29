@@ -60,7 +60,7 @@ Open **Assistants** and choose an assistant. If it is missing, run `orient` in t
 
 [Sensitive records](#vault-access-and-attachments) are not part of the level. The assistant always has to ask for them.
 
-A selection never gives the assistant more access than you have. If its level allows it, it can still edit, link, archive, restore and make sensitive what is selected, and add files to a selected document. Those files join the selection. Creating documents, moving, changing sharing or circles and using external sources are disabled while a selection is in effect. Copies and earlier answers stay with those who have them.
+A selection never gives the assistant more access than you have. If its level allows it, it can still edit, link, archive, restore and make sensitive what is selected, and add files to a selected document. Those files join the selection. Creating documents, moving, changing sharing or circles and using plugins are disabled while a selection is in effect. Copies and earlier answers stay with those who have them.
 
 Turn on **Limit new assistants** to start every assistant that connects for the first time with an empty selection. It finds nothing until you select something for it. Assistants that already connected keep their access.
 
@@ -158,7 +158,7 @@ Assistants still find it by title or filename, tags and prefix, and see with who
 
 Files on a sensitive document are separate, so mark them too. A new file that an assistant uploads or imports to a sensitive document becomes sensitive. Attaching an existing file does not change it. Marking a record removes its [search aliases](using.md#find-a-source), and for good the saved text of PDFs and scans, also that of earlier versions.
 
-If the record came from your mailbox or Paperless, an assistant also has to ask before it opens or imports the original there. A search there still finds it, also by a word in its text, and shows its sender, subject or title. This has [some limits](permissions.md#mail-and-paperless-sources). If the original must stay private, connect the source only while you need it.
+If the record came from your mailbox or Paperless, an assistant also has to ask before it opens or imports the original there. A search there still finds it, also by a word in its text, and shows its sender, subject or title. This has [some limits](permissions.md#mail-and-paperless-sources). If the original must stay private, connect the plugin only while you need it.
 
 The text or description is encrypted in the database. So nobody finds the record by its text any more, also not you in the console. The person who runs the server has to [make the keys](operations/secrets.md#turn-on-encryption) for this first.
 

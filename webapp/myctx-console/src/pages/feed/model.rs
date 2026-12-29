@@ -3,26 +3,26 @@ use std::error::Error;
 use std::fmt;
 
 use myctx_console_api::Timestamp;
-use myctx_console_api::sources::{
+use myctx_console_api::plugins::{
     EmailFeedCountsView, EmailFeedHitView, EmailImportStatusWire, EmailPreviewPayload,
     EmailThreadMemberView, EmailTriagePayload, GetEmailOutcomeView, PaperlessPreviewOutcomeView,
-    PaperlessTriagePayload, SourceKindWire,
+    PaperlessTriagePayload, PluginKindWire,
 };
 use myctx_types::{
     DocumentTitle, DocumentTitleError, ExternalKey, ImapFolder, ImapUid, ImapUidValidity,
-    LinkRelation, LinkRelationError, PaperlessDocId, RecordPrefix, RecordPrefixError, RecordUuid,
-    ShortDescription, ShortDescriptionError, SourceUuid, SpaceName,
+    LinkRelation, LinkRelationError, PaperlessDocId, PluginUuid, RecordPrefix, RecordPrefixError,
+    RecordUuid, ShortDescription, ShortDescriptionError, SpaceName,
 };
 
 use crate::api::{ApiClientError, ConsoleApi};
-use crate::pages::settings::sources::parse_csv_list;
+use crate::pages::settings::plugins::parse_csv_list;
 use crate::routes::{FeedStatusFilter, LinkRelationPreset};
 
 pub const MAX_BATCH_SELECT: usize = 50;
 pub(super) const DEFAULT_PREVIEW_BODY_CHARS: usize = 20_000;
 
 pub(super) fn default_attachment_selection(
-    attachments: &[myctx_console_api::sources::EmailAttachmentMetaView],
+    attachments: &[myctx_console_api::plugins::EmailAttachmentMetaView],
 ) -> HashSet<usize> {
     attachments
         .iter()
@@ -202,13 +202,13 @@ impl Error for FeedImportError {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FeedItemKey {
     Imap {
-        source_id: SourceUuid,
+        plugin_id: PluginUuid,
         folder: Option<ImapFolder>,
         uidvalidity: Option<ImapUidValidity>,
         uid: Option<ImapUid>,
     },
     Paperless {
-        source_id: SourceUuid,
+        plugin_id: PluginUuid,
         doc_id: Option<PaperlessDocId>,
     },
 }
@@ -218,12 +218,12 @@ pub enum FeedUndoEntry {
     Imap {
         hit_key: FeedItemKey,
         member_key: Option<FeedItemKey>,
-        source_id: SourceUuid,
+        plugin_id: PluginUuid,
         external_key: ExternalKey,
     },
     Paperless {
         hit_key: FeedItemKey,
-        source_id: SourceUuid,
+        plugin_id: PluginUuid,
         doc_id: PaperlessDocId,
     },
 }
@@ -243,14 +243,14 @@ pub fn hit_doc_id(hit: &EmailFeedHitView) -> Option<PaperlessDocId> {
 }
 
 pub fn hit_key(hit: &EmailFeedHitView) -> FeedItemKey {
-    if hit.kind == SourceKindWire::Paperless {
+    if hit.kind == PluginKindWire::Paperless {
         FeedItemKey::Paperless {
-            source_id: hit.source_id,
+            plugin_id: hit.plugin_id,
             doc_id: hit_doc_id(hit),
         }
     } else {
         FeedItemKey::Imap {
-            source_id: hit.source_id,
+            plugin_id: hit.plugin_id,
             folder: hit.folder.clone(),
             uidvalidity: hit.uidvalidity,
             uid: hit.uid,
@@ -258,9 +258,9 @@ pub fn hit_key(hit: &EmailFeedHitView) -> FeedItemKey {
     }
 }
 
-pub fn member_preview_key(source_id: SourceUuid, member: &EmailThreadMemberView) -> FeedItemKey {
+pub fn member_preview_key(plugin_id: PluginUuid, member: &EmailThreadMemberView) -> FeedItemKey {
     FeedItemKey::Imap {
-        source_id,
+        plugin_id,
         folder: Some(member.folder.clone()),
         uidvalidity: Some(member.uidvalidity),
         uid: Some(member.uid),
@@ -269,7 +269,7 @@ pub fn member_preview_key(source_id: SourceUuid, member: &EmailThreadMemberView)
 
 pub fn email_preview_key(preview: &GetEmailOutcomeView) -> FeedItemKey {
     FeedItemKey::Imap {
-        source_id: preview.source_id,
+        plugin_id: preview.plugin_id,
         folder: Some(preview.folder.clone()),
         uidvalidity: Some(preview.uidvalidity),
         uid: Some(preview.uid),
@@ -278,13 +278,13 @@ pub fn email_preview_key(preview: &GetEmailOutcomeView) -> FeedItemKey {
 
 pub fn paperless_preview_key(preview: &PaperlessPreviewOutcomeView) -> FeedItemKey {
     FeedItemKey::Paperless {
-        source_id: preview.source_id,
+        plugin_id: preview.plugin_id,
         doc_id: Some(preview.doc_id),
     }
 }
 
 /// Look up an email's external key only from the hit itself or a preview/cache entry whose full
-/// `(source_id, folder, uidvalidity, uid)` identity matches the hit.
+/// `(plugin_id, folder, uidvalidity, uid)` identity matches the hit.
 pub fn resolve_cached_external_key(
     hit: &EmailFeedHitView,
     active_preview: Option<&GetEmailOutcomeView>,
@@ -303,7 +303,7 @@ pub fn resolve_cached_external_key(
 }
 
 pub fn is_email_chain(hit: &EmailFeedHitView) -> bool {
-    hit.kind != SourceKindWire::Paperless
+    hit.kind != PluginKindWire::Paperless
         && (hit.thread_count >= 2 || hit.thread_messages.len() >= 2)
 }
 
@@ -337,7 +337,7 @@ pub fn extract_sender_display(from: &str) -> String {
 }
 
 pub fn hit_sender_label(hit: &EmailFeedHitView) -> String {
-    if hit.kind == SourceKindWire::Paperless {
+    if hit.kind == PluginKindWire::Paperless {
         return hit
             .correspondent
             .as_deref()
@@ -425,7 +425,7 @@ pub fn apply_thread_import_result(
     doc_id: RecordUuid,
     space: &SpaceName,
 ) {
-    let src_id = msg.source_id;
+    let src_id = msg.plugin_id;
     msg.thread_messages.iter_mut().for_each(|m| {
         let mk = member_preview_key(src_id, m);
         if !covered_keys.contains(&mk) {
@@ -485,7 +485,7 @@ pub fn compute_status_counts(messages: &[EmailFeedHitView]) -> EmailFeedCountsVi
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedRouteParams {
-    pub source: Option<SourceUuid>,
+    pub plugin: Option<PluginUuid>,
     pub status: FeedStatusFilter,
     pub query: Option<String>,
     pub link: Option<RecordUuid>,
@@ -616,7 +616,7 @@ pub(super) async fn dismiss_hit_on_server(
         error: None,
     };
 
-    if hit.kind == SourceKindWire::Paperless {
+    if hit.kind == PluginKindWire::Paperless {
         let Some(doc_id) = hit_doc_id(hit) else {
             out.error = Some(ApiClientError::local(
                 "Missing Paperless document ID on feed item.",
@@ -624,14 +624,14 @@ pub(super) async fn dismiss_hit_on_server(
             return out;
         };
         match client
-            .dismiss_paperless(hit.source_id, &PaperlessTriagePayload { doc_id })
+            .dismiss_paperless(hit.plugin_id, &PaperlessTriagePayload { doc_id })
             .await
         {
             Ok(resp) => {
                 out.whole_hit_status = Some(resp.import_status);
                 out.undo_entries.push(FeedUndoEntry::Paperless {
                     hit_key: key,
-                    source_id: hit.source_id,
+                    plugin_id: hit.plugin_id,
                     doc_id,
                 });
             }
@@ -645,7 +645,7 @@ pub(super) async fn dismiss_hit_on_server(
             if m.import_status != EmailImportStatusWire::New {
                 continue;
             }
-            let m_key = member_preview_key(hit.source_id, m);
+            let m_key = member_preview_key(hit.plugin_id, m);
             let ext_key = match m.external_key.clone() {
                 Some(k) => k,
                 None => match cache.get(&m_key).map(|p| p.external_key.clone()) {
@@ -657,7 +657,7 @@ pub(super) async fn dismiss_hit_on_server(
                             uidvalidity: m.uidvalidity,
                             max_body_chars: Some(256),
                         };
-                        match client.preview_source_email(hit.source_id, &prev_req).await {
+                        match client.preview_plugin_email(hit.plugin_id, &prev_req).await {
                             Ok(prev) => {
                                 let k = prev.external_key.clone();
                                 out.fetched_previews.push((m_key.clone(), prev));
@@ -673,8 +673,8 @@ pub(super) async fn dismiss_hit_on_server(
             };
 
             match client
-                .dismiss_source_email(
-                    hit.source_id,
+                .dismiss_plugin_email(
+                    hit.plugin_id,
                     &EmailTriagePayload {
                         external_key: ext_key.clone(),
                     },
@@ -686,7 +686,7 @@ pub(super) async fn dismiss_hit_on_server(
                     out.undo_entries.push(FeedUndoEntry::Imap {
                         hit_key: key.clone(),
                         member_key: Some(m_key),
-                        source_id: hit.source_id,
+                        plugin_id: hit.plugin_id,
                         external_key: ext_key,
                     });
                 }
@@ -716,7 +716,7 @@ pub(super) async fn dismiss_hit_on_server(
                 uidvalidity,
                 max_body_chars: Some(256),
             };
-            match client.preview_source_email(hit.source_id, &prev_req).await {
+            match client.preview_plugin_email(hit.plugin_id, &prev_req).await {
                 Ok(prev) => {
                     let k = prev.external_key.clone();
                     out.fetched_previews.push((key.clone(), prev));
@@ -731,8 +731,8 @@ pub(super) async fn dismiss_hit_on_server(
     };
 
     match client
-        .dismiss_source_email(
-            hit.source_id,
+        .dismiss_plugin_email(
+            hit.plugin_id,
             &EmailTriagePayload {
                 external_key: ext_key.clone(),
             },
@@ -744,7 +744,7 @@ pub(super) async fn dismiss_hit_on_server(
             out.undo_entries.push(FeedUndoEntry::Imap {
                 hit_key: key,
                 member_key: None,
-                source_id: hit.source_id,
+                plugin_id: hit.plugin_id,
                 external_key: ext_key,
             });
         }

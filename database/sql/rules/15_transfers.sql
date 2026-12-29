@@ -1,4 +1,4 @@
--- Uploads: the contents that they store, their sessions, and single-use links for downloads, uploads and source
+-- Uploads: the contents that they store, their sessions, and single-use links for downloads, uploads and plugin
 -- setup. The token is the permission.
 
 -- Record contents that the server has just stored and hashed. The new copy replaces an

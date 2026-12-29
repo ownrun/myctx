@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-pub use import::query_source_import_stats;
+pub use import::query_plugin_import_stats;
 pub use management::TestFailure;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
@@ -22,13 +22,13 @@ pub use myctx_plugin_api::{Asked, ItemRef, Query};
 use myctx_plugin_api::{Connection, Limits, Login, Plugin};
 use myctx_records::Records;
 use myctx_records::imports::ImportLink;
-use myctx_types::{ExternalKey, RecordUuid, SourceKind, SourceUuid, UserId};
+use myctx_types::{ExternalKey, PluginKind, PluginUuid, RecordUuid, UserId};
 use tokio::sync::Notify;
 pub use types::{
-    EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
+    EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedPluginStatus, EmailFeedRequest,
     EmailImportStatus, EmailThreadMember, ImportEmailStatus, ImportOptions, ImportOutcome,
-    ImportRequest, Original, PreviewOutcome, SearchOutcome, SourceImportStats,
-    SourceImportedEmailSummary, SourcesHandle, SyncAuditContext, SyncOutcome,
+    ImportRequest, Original, PluginImportStats, PluginImportedEmailSummary, PluginsHandle,
+    PreviewOutcome, SearchOutcome, SyncAuditContext, SyncOutcome,
 };
 
 use self::cache::{
@@ -36,7 +36,7 @@ use self::cache::{
 };
 use crate::options::SyncOptions;
 use crate::store::{
-    AuditEvent, SourceAuditAction, SourceRecord, get_user_source, insert_audit_event,
+    AuditEvent, PluginAuditAction, PluginRecord, get_user_plugin, insert_audit_event,
     undismiss_triage_key,
 };
 use crate::{Connections, Plugins};
@@ -44,20 +44,20 @@ use crate::{Connections, Plugins};
 /// The app that the history shows for a sync.
 const SYNC_ACTOR: &str = "email-sync";
 
-/// Syncs the sources of people, and lists, previews and imports what is in them.
-pub struct SourceSyncEngine {
+/// Syncs the plugins of people, and lists, previews and imports what is in them.
+pub struct PluginSyncEngine {
     options: SyncOptions,
     pools: DbPools,
     connections: Connections,
     records: Records,
     blobs: Arc<dyn BlobStore>,
     limits: Limits,
-    in_flight: Mutex<HashSet<SourceUuid>>,
+    in_flight: Mutex<HashSet<PluginUuid>>,
     feed_cache: Mutex<FeedHeaderCache>,
     wake: Notify,
 }
 
-impl SourceSyncEngine {
+impl PluginSyncEngine {
     fn wake_after_import(&self, has_files: bool) {
         if has_files {
             self.pools.wake_file_indexing();
@@ -70,7 +70,7 @@ impl SourceSyncEngine {
         options: SyncOptions,
         pools: DbPools,
         blobs: Arc<dyn BlobStore>,
-        plugins: Plugins,
+        systems: Plugins,
     ) -> Self {
         Self {
             limits: Limits {
@@ -79,7 +79,7 @@ impl SourceSyncEngine {
                 max_file_bytes: options.max_blob_bytes.min(options.max_message_bytes as u64),
             },
             options,
-            connections: Connections::new(pools.clone(), plugins),
+            connections: Connections::new(pools.clone(), systems),
             records: Records::new(pools.clone()),
             pools,
             blobs,
@@ -93,21 +93,21 @@ impl SourceSyncEngine {
         }
     }
 
-    /// Purge all cached raw header entries for `owner_user_id` (called on logout and source changes).
+    /// Purge all cached raw header entries for `owner_user_id` (called on logout and plugin changes).
     pub fn invalidate_feed_cache(&self, owner_user_id: UserId) {
         let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
         cache.invalidate_owner(owner_user_id);
     }
 
-    fn plugin(&self, kind: SourceKind) -> Result<&dyn Plugin, ServiceError> {
-        self.connections.plugins.get(kind)
+    fn system(&self, kind: PluginKind) -> Result<&dyn Plugin, ServiceError> {
+        self.connections.systems.get(kind)
     }
 
-    fn connection<'a>(&'a self, source: &'a SourceRecord, login: &'a Login) -> Connection<'a> {
+    fn connection<'a>(&'a self, plugin: &'a PluginRecord, login: &'a Login) -> Connection<'a> {
         Connection {
-            id: source.id,
-            name: &source.name,
-            settings: &source.settings.saved,
+            id: plugin.id,
+            name: &plugin.name,
+            settings: &plugin.settings.saved,
             login,
             limits: &self.limits,
         }
@@ -126,8 +126,8 @@ impl SourceSyncEngine {
         &self,
         caller: &Caller,
         owner_role: &str,
-        source_id: SourceUuid,
-        action: SourceAuditAction,
+        plugin_id: PluginUuid,
+        action: PluginAuditAction,
         audit: SyncAuditContext<'_>,
         details: serde_json::Value,
     ) {
@@ -137,7 +137,7 @@ impl SourceSyncEngine {
             &AuditEvent {
                 owner_user_id: Some(caller.user_id()),
                 owner_role,
-                source_id: Some(source_id),
+                plugin_id: Some(plugin_id),
                 action,
                 actor: audit.actor,
                 auth_key_id: audit.auth_key_id,
@@ -170,14 +170,14 @@ impl SourceSyncEngine {
     async fn clear_dismissed_triage_keys(
         &self,
         caller: &Caller,
-        source_id: SourceUuid,
+        plugin_id: PluginUuid,
         keys: &[ExternalKey],
         label: &str,
     ) {
         for key in keys {
-            if let Err(err) = undismiss_triage_key(&self.pools, caller, source_id, key).await {
+            if let Err(err) = undismiss_triage_key(&self.pools, caller, plugin_id, key).await {
                 tracing::warn!(
-                    source_id = %source_id,
+                    plugin_id = %plugin_id,
                     owner_user_id = %caller.user_id(),
                     error = %err,
                     "failed auto-clearing dismissed triage row after {label} import"
@@ -186,28 +186,28 @@ impl SourceSyncEngine {
         }
     }
 
-    /// The source, its plugin and its login, if the person may use it now.
-    async fn open_source(
+    /// The plugin, its system and its login, if the person may use it now.
+    async fn open_plugin(
         &self,
         auth: &AuthUser,
-        source_id: SourceUuid,
-        kind: SourceKind,
-    ) -> Result<(SourceRecord, &dyn Plugin, Login), ServiceError> {
-        let plugin = self.plugin(kind)?;
-        let words = plugin.wording();
-        let source = get_user_source(&self.connections, &auth.caller, source_id)
+        plugin_id: PluginUuid,
+        kind: PluginKind,
+    ) -> Result<(PluginRecord, &dyn Plugin, Login), ServiceError> {
+        let system = self.system(kind)?;
+        let words = system.wording();
+        let plugin = get_user_plugin(&self.connections, &auth.caller, plugin_id)
             .await?
             .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, words.not_found))?;
-        if source.kind != kind {
+        if plugin.kind != kind {
             return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
                 words.other_kind,
             ));
         }
-        if !source.enabled {
+        if !plugin.enabled {
             return Err(ServiceError::tool(ErrorCode::InvalidInput, words.paused));
         }
-        let login = source.open_login(self.pools.keys())?;
-        Ok((source, plugin, login))
+        let login = plugin.open_login(self.pools.keys())?;
+        Ok((plugin, system, login))
     }
 }

@@ -1,10 +1,10 @@
-pub mod sources;
+pub mod plugins;
 
 use leptos::prelude::*;
-use myctx_console_api::sources::{SourceDefaultsView, SourceView};
-use myctx_types::{SourceUuid, SpaceName, Username};
+use myctx_console_api::plugins::{PluginDefaultsView, PluginView};
+use myctx_types::{PluginUuid, SpaceName, Username};
 
-use self::sources::{BoundSourceDraft, SourcesSettingsView};
+use self::plugins::{BoundPluginDraft, PluginsSettingsView};
 use super::access::agents::AgentsSettingsView;
 use super::auth::AccountSettingsView;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -15,19 +15,19 @@ pub fn SettingsView(
     api: ConsoleApi,
     username: Username,
     display_name: String,
-    sources_enabled: bool,
-    sources: ReadSignal<Vec<SourceView>>,
-    set_sources: WriteSignal<Vec<SourceView>>,
-    source_defaults: SourceDefaultsView,
+    plugins_enabled: bool,
+    plugins: ReadSignal<Vec<PluginView>>,
+    set_plugins: WriteSignal<Vec<PluginView>>,
+    plugin_defaults: PluginDefaultsView,
     target_space: SpaceName,
-    pending_draft: ReadSignal<Option<BoundSourceDraft>>,
-    set_pending_draft: WriteSignal<Option<BoundSourceDraft>>,
+    pending_draft: ReadSignal<Option<BoundPluginDraft>>,
+    set_pending_draft: WriteSignal<Option<BoundPluginDraft>>,
     route: Signal<SettingsRoute>,
     on_select_route: Callback<SettingsRoute>,
     on_replace_route: Callback<SettingsRoute>,
     on_navigate: Callback<ConsoleRoute>,
-    on_open_feed_source: Callback<Option<SourceUuid>>,
-    on_sources_synced: Callback<()>,
+    on_open_feed_plugin: Callback<Option<PluginUuid>>,
+    on_plugins_synced: Callback<()>,
     on_signed_out: Callback<Option<String>>,
     on_pending_count: Callback<usize>,
     theme: ReadSignal<ThemeMode>,
@@ -37,7 +37,7 @@ pub fn SettingsView(
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let active_tab = Memo::new(move |_| route.get().tab);
-    let defaults_store = StoredValue::new_local(source_defaults);
+    let defaults_store = StoredValue::new_local(plugin_defaults);
     let display_name_store = StoredValue::new_local(display_name);
 
     on_cleanup(move || {
@@ -48,10 +48,10 @@ pub fn SettingsView(
         SettingsTab::Account => {
             let _ = on_unsaved.try_run(false);
         }
-        SettingsTab::Sources if !sources_enabled => {
+        SettingsTab::Plugins if !plugins_enabled => {
             let _ = on_unsaved.try_run(false);
         }
-        SettingsTab::Sources | SettingsTab::Agents => {}
+        SettingsTab::Plugins | SettingsTab::Agents => {}
     });
 
     view! {
@@ -73,12 +73,12 @@ pub fn SettingsView(
                         on_auth_err=on_auth_err
                     />
                 }.into_any(),
-                SettingsTab::Sources => {
-                    if !sources_enabled {
+                SettingsTab::Plugins => {
+                    if !plugins_enabled {
                         return view! {
                             <div class="surface-box surface-pad">
-                                <h2 class="u-mt-0">"Connectors are disabled"</h2>
-                                <p class="muted">"Connectors are not enabled on this server."</p>
+                                <h2 class="u-mt-0">"Plugins are disabled"</h2>
+                                <p class="muted">"Plugins are not enabled on this server."</p>
                                 <button
                                     type="button"
                                     class="btn btn-sm"
@@ -92,11 +92,11 @@ pub fn SettingsView(
                         }.into_any();
                     }
                     view! {
-                        <SourcesSettingsView
+                        <PluginsSettingsView
                             api=api.clone()
-                            sources=sources
-                            set_sources=set_sources
-                            defaults=defaults_store.try_get_value().unwrap_or(SourceDefaultsView {
+                            plugins=plugins
+                            set_plugins=set_plugins
+                            defaults=defaults_store.try_get_value().unwrap_or(PluginDefaultsView {
                                 max_initial_messages: 50,
                                 poll_interval: std::time::Duration::from_secs(300),
                             })
@@ -106,8 +106,8 @@ pub fn SettingsView(
                             route=route
                             on_select_route=on_select_route
                             on_replace_route=on_replace_route
-                            on_open_feed_source=on_open_feed_source
-                            on_sources_synced=on_sources_synced
+                            on_open_feed_plugin=on_open_feed_plugin
+                            on_plugins_synced=on_plugins_synced
                             on_unsaved=on_unsaved
                             on_flash=on_flash
                             on_auth_err=on_auth_err
@@ -117,7 +117,7 @@ pub fn SettingsView(
                 SettingsTab::Agents => view! {
                     <AgentsSettingsView
                         api=api.clone()
-                        sources_enabled=sources_enabled
+                        plugins_enabled=plugins_enabled
                         route=route
                         on_pending_count=on_pending_count
                         on_select_route=on_select_route

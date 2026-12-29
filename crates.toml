@@ -173,7 +173,7 @@ uses = [
   "myctx-transfers",
   "myctx-types",
 ]
-owns = ["14_sources"]
+owns = ["14_plugins"]
 
 [crates.myctx-routes]
 layer = "surface"

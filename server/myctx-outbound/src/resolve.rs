@@ -16,7 +16,7 @@ pub enum ResolveError {
     #[error("DNS resolution for {0} returned no addresses")]
     NoAddresses(String),
     #[error(
-        "refusing to connect to private/reserved address for host {0:?} (add to sources.allowed_private_hosts if this is an intentional local server)"
+        "refusing to connect to private/reserved address for host {0:?} (add to plugins.allowed_private_hosts if this is an intentional local server)"
     )]
     NonPublic(String),
 }
@@ -34,7 +34,7 @@ pub async fn resolve_public_host(
         .await
         .map_err(|_elapsed| ResolveError::TimedOut(host.into()))?
         .map_err(|source| {
-            tracing::warn!(%host, error = %source, "source host lookup failed");
+            tracing::warn!(%host, error = %source, "host lookup failed");
             ResolveError::Lookup {
                 host: host.into(),
                 source,
@@ -60,7 +60,7 @@ fn check_addresses(
             .eq_ignore_ascii_case(host)
     });
     if !allow_private && let Some(addr) = addrs.iter().find(|addr| is_non_public_ip(addr.ip())) {
-        tracing::warn!(%host, resolved_ip = %addr.ip(), "refusing source connection to non-public IP");
+        tracing::warn!(%host, resolved_ip = %addr.ip(), "refusing connection to non-public IP");
         return Err(ResolveError::NonPublic(host.into()));
     }
     Ok(addrs)

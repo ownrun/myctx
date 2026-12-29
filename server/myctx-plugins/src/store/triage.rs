@@ -5,70 +5,70 @@ use myctx_db::RowValidated as _;
 use myctx_db::db::DbPools;
 use myctx_db::from_sqlx;
 use myctx_plugin_api::Named;
-use myctx_types::{ExternalKey, SourceKind, SourceUuid};
+use myctx_types::{ExternalKey, PluginKind, PluginUuid};
 use sqlx::Row;
 
-use super::audit::{SourceAuditAction, SourceAuditMeta};
-use super::crud::insert_source_audit_in_tx;
-use super::types::SourceOwner;
+use super::audit::{PluginAuditAction, PluginAuditMeta};
+use super::crud::insert_plugin_audit_in_tx;
+use super::types::PluginOwner;
 use crate::Connections;
 use crate::error::service_error;
 
 const DISMISS_TRIAGE_SQL: &str =
-    "INSERT INTO ingest.email_triage (source_id, external_key, owner_user_id)
+    "INSERT INTO ingest.email_triage (plugin_id, external_key, owner_user_id)
          VALUES ($1, $2, context.acting_user_id())
-         ON CONFLICT (source_id, external_key) DO NOTHING";
+         ON CONFLICT (plugin_id, external_key) DO NOTHING";
 
 const UNDISMISS_TRIAGE_SQL: &str = "DELETE FROM ingest.email_triage
-         WHERE source_id = $1 AND external_key = $2";
+         WHERE plugin_id = $1 AND external_key = $2";
 
-/// Hide an item, or show it again. The key counts only after the person is known to own the source, and the log is part
-/// of the change. A caller that works with one kind of source passes it as `expected`.
+/// Hide an item, or show it again. The key counts only after the person is known to own the plugin, and the log is part
+/// of the change. A caller that works with one kind of plugin passes it as `expected`.
 pub async fn set_triage_with_audit(
-    Connections { pools, plugins }: &Connections,
+    Connections { pools, systems }: &Connections,
     auth: &AuthUser,
-    source_id: SourceUuid,
-    expected: Option<SourceKind>,
+    plugin_id: PluginUuid,
+    expected: Option<PluginKind>,
     named: &Named,
     dismiss: bool,
-    audit_meta: SourceAuditMeta<'_>,
+    audit_meta: PluginAuditMeta<'_>,
 ) -> Result<ExternalKey, ServiceError> {
     let mut tx = pools.begin_write_tx(&auth.caller).await?;
-    let row = sqlx::query("SELECT kind FROM ingest.sources WHERE id = $1")
-        .bind(source_id.as_uuid())
+    let row = sqlx::query("SELECT kind FROM ingest.plugins WHERE id = $1")
+        .bind(plugin_id.as_uuid())
         .fetch_optional(&mut *tx)
         .await
         .map_err(from_sqlx)?
         .ok_or_else(|| {
-            ServiceError::tool(ErrorCode::NotFound, "Source not found in your account.")
+            ServiceError::tool(ErrorCode::NotFound, "Plugin not found in your account.")
         })?;
-    let kind: SourceKind = row.validated("kind")?;
+    let kind: PluginKind = row.validated("kind")?;
     if let Some(expected) = expected.filter(|expected| *expected != kind) {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
-            plugins.get(expected)?.wording().other_kind,
+            systems.get(expected)?.wording().other_kind,
         ));
     }
-    let external_key = plugins
+    let external_key = systems
         .get(kind)?
-        .key(source_id, named)
+        .key(plugin_id, named)
         .map_err(service_error)?;
     let (sql, action) = if dismiss {
-        (DISMISS_TRIAGE_SQL, SourceAuditAction::EmailDismissed)
+        (DISMISS_TRIAGE_SQL, PluginAuditAction::EmailDismissed)
     } else {
-        (UNDISMISS_TRIAGE_SQL, SourceAuditAction::EmailUndismissed)
+        (UNDISMISS_TRIAGE_SQL, PluginAuditAction::EmailUndismissed)
     };
     sqlx::query(sql)
-        .bind(source_id.as_uuid())
+        .bind(plugin_id.as_uuid())
         .bind(external_key.as_str())
         .execute(&mut *tx)
         .await
         .map_err(from_sqlx)?;
 
-    insert_source_audit_in_tx(
+    insert_plugin_audit_in_tx(
         &mut tx,
-        SourceOwner::from(auth),
-        source_id,
+        PluginOwner::from(auth),
+        plugin_id,
         action,
         audit_meta,
         serde_json::json!({ "external_key": external_key }),
@@ -82,12 +82,12 @@ pub async fn set_triage_with_audit(
 pub async fn undismiss_triage_key(
     pools: &DbPools,
     caller: &Caller,
-    source_id: SourceUuid,
+    plugin_id: PluginUuid,
     external_key: &ExternalKey,
 ) -> Result<bool, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
     let res = sqlx::query(UNDISMISS_TRIAGE_SQL)
-        .bind(source_id.as_uuid())
+        .bind(plugin_id.as_uuid())
         .bind(external_key.as_str())
         .execute(&mut *tx)
         .await

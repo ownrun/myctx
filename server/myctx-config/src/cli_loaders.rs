@@ -17,7 +17,7 @@ use crate::secrets::{
     RuntimeSecrets, missing_s3_creds_message, resolve_all_store_secrets_filtered,
 };
 use crate::server::resolve_raw_server;
-use crate::{Config, RawConfig};
+use crate::{Config, RawConfig, one_table};
 
 #[derive(Debug, Clone, Deserialize)]
 struct RawFilesOnlyConfig {
@@ -472,7 +472,7 @@ impl Config {
             server,
             auth,
             files,
-            sources: raw.sources,
+            plugins: one_table(raw.plugins, raw.sources)?,
             embeddings: raw.embeddings,
             quotas: raw.quotas,
             secrets,

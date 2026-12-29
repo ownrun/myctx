@@ -37,7 +37,7 @@ pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
             None,
         )),
         blobs,
-        sources: None,
+        plugins: None,
     }
 }
 
@@ -407,10 +407,10 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     assert_insufficient_scope(err, &["context:read", "sharing:write"])?;
 
     // 5. Files are found with either scope, and stored with the one for files
-    let sources_only = auth_with_scopes(&[AuthScope::SourcesRead])?;
+    let plugins_only = auth_with_scopes(&[AuthScope::SourcesRead])?;
     let err = get_file(
         &deps,
-        &sources_only,
+        &plugins_only,
         GetFileInput {
             id: Uuid::now_v7().to_string(),
             inline_image: None,
@@ -420,7 +420,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("get_file must reject a source-only token")?;
+    .context("get_file must reject a plugin-only token")?;
     assert_insufficient_scope(err, &["context:read"])?;
 
     let search = |document_id: Option<String>, attached| SearchFilesInput {
@@ -434,10 +434,10 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         cursor: None,
         limit: None,
     };
-    let err = search_files(&deps, &sources_only, search(None, None))
+    let err = search_files(&deps, &plugins_only, search(None, None))
         .await
         .err()
-        .context("search_files must reject a source-only token")?;
+        .context("search_files must reject a plugin-only token")?;
     assert_insufficient_scope(err, &["context:read"])?;
     // Without the right to find documents, an empty list would look like a document without files.
     let files_only = auth_with_scopes(&[AuthScope::VaultRead])?;
@@ -531,10 +531,10 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         edit_ids: None,
         reason: "test".to_string(),
     };
-    let err = create_approval_link(&deps, &sources_only, ask(1))
+    let err = create_approval_link(&deps, &plugins_only, ask(1))
         .await
         .err()
-        .context("a source-only client cannot ask for a record")?;
+        .context("a plugin-only client cannot ask for a record")?;
     assert_insufficient_scope(err, &["context:read"])?;
     let err = create_approval_link(&deps, &ctx_read, ask(0))
         .await

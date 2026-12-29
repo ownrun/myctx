@@ -10,7 +10,7 @@ use crate::client::validate_and_normalize_base_url;
 /// The settings of one Paperless-ngx server, without its login. They are saved as JSON, so the names of the fields must
 /// stay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PaperlessSourceConfig {
+pub struct PaperlessPluginConfig {
     pub base_url: String,
     #[serde(default = "default_paperless_tags")]
     pub default_tags: Vec<String>,
@@ -30,7 +30,7 @@ fn default_paperless_sync_mode() -> SyncMode {
     SyncMode::Manual
 }
 
-impl PaperlessSourceConfig {
+impl PaperlessPluginConfig {
     /// What everybody else needs to know of the settings.
     pub fn settings(&self) -> Result<Settings, PluginError> {
         Ok(Settings {

@@ -114,7 +114,7 @@
   cursor: pointer;
 }
 
-.rail-brand-trigger:hover, .source-row:hover { background: var(--surface-hover); }
+.rail-brand-trigger:hover, .plugin-row:hover { background: var(--surface-hover); }
 
 .rail-icon-btn {
   display: inline-flex;
@@ -767,7 +767,7 @@
 }
 
 /* =====================================================================
-   Paperless-ngx Connector, Unified Feed OCR, & Level-3 Add Catalog
+   Paperless-ngx Plugin, Unified Feed OCR, & Level-3 Add Catalog
    ===================================================================== */
 
 .rail-child-left {

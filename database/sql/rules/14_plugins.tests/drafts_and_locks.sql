@@ -1,4 +1,4 @@
--- Setup drafts, and the lock that a sync takes on its source.
+-- Setup drafts, and the lock that a sync takes on its plugin.
 BEGIN;
 INSERT INTO context.users (username) VALUES ('links_a'), ('links_b');
 DO $$
@@ -24,21 +24,21 @@ BEGIN
 
     RESET ROLE;
     PERFORM set_config('myctx.user_id',a::text,true);
-    INSERT INTO ingest.sources(owner_user_id,name,kind,config,login)
+    INSERT INTO ingest.plugins(owner_user_id,name,kind,config,login)
         VALUES (a,'Mail','imap','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id,updated_at INTO src,revision;
     SET LOCAL myctx.actor='email-sync';
     SET LOCAL myctx.scopes='sources:read,sources:write';
     SET LOCAL ROLE myctx_user;
-    ASSERT context.lock_sync_source(src,revision,'INBOX',NULL);
+    ASSERT context.lock_sync_plugin(src,revision,'INBOX',NULL);
     RESET ROLE;
-    INSERT INTO ingest.sync_places(source_id,part,place) VALUES(src,'INBOX','{"last": 12}');
-    ASSERT NOT context.lock_sync_source(src,revision,'INBOX',NULL);
-    ASSERT NOT context.lock_sync_source(src,revision,'INBOX','{"last": 11}');
-    ASSERT context.lock_sync_source(src,revision,'INBOX','{"last": 12}');
-    ASSERT context.lock_sync_source(src,revision,'Sent',NULL);
-    UPDATE ingest.sources SET name='New mailbox' WHERE id=src;
-    DELETE FROM ingest.sync_places WHERE source_id=src;
-    ASSERT NOT context.lock_sync_source(src,revision,'INBOX',NULL);
+    INSERT INTO ingest.sync_places(plugin_id,part,place) VALUES(src,'INBOX','{"last": 12}');
+    ASSERT NOT context.lock_sync_plugin(src,revision,'INBOX',NULL);
+    ASSERT NOT context.lock_sync_plugin(src,revision,'INBOX','{"last": 11}');
+    ASSERT context.lock_sync_plugin(src,revision,'INBOX','{"last": 12}');
+    ASSERT context.lock_sync_plugin(src,revision,'Sent',NULL);
+    UPDATE ingest.plugins SET name='New mailbox' WHERE id=src;
+    DELETE FROM ingest.sync_places WHERE plugin_id=src;
+    ASSERT NOT context.lock_sync_plugin(src,revision,'INBOX',NULL);
 END;
 $$;
 ROLLBACK;

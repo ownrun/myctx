@@ -21,7 +21,7 @@ use myctx_config::Config;
 use myctx_db::db::DbPools;
 use myctx_mcp::ToolDeps;
 use myctx_options::search::search_options;
-use myctx_plugins::{Connections, SourcesHandle};
+use myctx_plugins::{Connections, PluginsHandle};
 use myctx_records::Records;
 use myctx_requests::Requests;
 use myctx_routes::ConsoleState;
@@ -40,7 +40,6 @@ use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
 use crate::options::{http_options, mcp_options};
-use crate::plugins::plugins;
 
 const HEADER_REQUEST_ID: &str = "x-request-id";
 const HEADER_MCP_PROTOCOL_VERSION: HeaderName = HeaderName::from_static("mcp-protocol-version");
@@ -61,7 +60,7 @@ pub struct ServerComponents {
     pub oauth: Arc<OAuthState>,
     pub files: Arc<FilesState>,
     pub blobs: Arc<dyn BlobStore>,
-    pub sources: Option<SourcesHandle>,
+    pub plugins: Option<PluginsHandle>,
 }
 
 #[derive(Clone)]
@@ -95,7 +94,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         oauth,
         files,
         blobs,
-        sources,
+        plugins,
     } = components;
 
     let access = Access::new(pools.clone());
@@ -103,7 +102,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let requests = Requests::new(pools.clone(), config.server.trash_days);
     let search = Search::new(Arc::new(search_options(&config)), pools.clone());
     let sign_ins = SignIns::new(pools.clone());
-    let connections = Connections::new(pools.clone(), plugins());
+    let connections = Connections::new(pools.clone(), crate::plugins::plugins());
     let mcp_timeout = config.server.mcp_request_timeout;
     let file_timeout = config.server.file_request_timeout;
 
@@ -142,7 +141,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         connections: connections.clone(),
         transfers: files.transfers.clone(),
         blobs: blobs.clone(),
-        sources: sources.clone(),
+        plugins: plugins.clone(),
     })?;
     let mcp_cors = build_mcp_cors(&config)?;
 
@@ -213,7 +212,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         .route("/favicon.ico", get(serve_favicon_ico))
         .route("/apple-touch-icon.png", get(serve_icon_png));
 
-    // 5. Root Web Console (`/` + `/login` + `/api/*`), always mounted even when `[sources] enabled = false`.
+    // 5. Root Web Console (`/` + `/login` + `/api/*`), always mounted even when `[plugins] enabled = false`.
     let console_state = Arc::new(ConsoleState {
         options: http,
         access,
@@ -223,7 +222,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         sign_ins,
         connections,
         oauth,
-        sources,
+        plugins,
         blobs,
         transfers,
     });
@@ -262,8 +261,8 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
 }
 
 /// Redact capability, draft, and invite token path segments (`/f/<tok>`, `/f/<tok>/raw`, `/u/<tok>`,
-/// `/u/<tok>/raw`, `/u/<tok>/multipart/...`, `/api/draft/<tok>`, `/sources/api/draft/<tok>`,
-/// `/invite/<tok>`) before writing structured logs. Query strings are never passed to this function
+/// `/u/<tok>/raw`, `/u/<tok>/multipart/...`, `/api/plugins/draft/<tok>`, and its old addresses
+/// `/api/draft/<tok>` and `/sources/api/draft/<tok>`, `/invite/<tok>`) before writing structured logs. Query strings are never passed to this function
 /// or logged anywhere.
 pub fn redact_log_path(path: &str) -> Cow<'_, str> {
     if let Some(rest) = path.strip_prefix("/f/") {
@@ -282,6 +281,9 @@ pub fn redact_log_path(path: &str) -> Cow<'_, str> {
             return Cow::Borrowed("/u/[REDACTED]/raw");
         }
         return Cow::Borrowed("/u/[REDACTED]");
+    }
+    if path.starts_with("/api/plugins/draft/") {
+        return Cow::Borrowed("/api/plugins/draft/[REDACTED]");
     }
     if path.starts_with("/api/draft/") {
         return Cow::Borrowed("/api/draft/[REDACTED]");
@@ -550,7 +552,7 @@ blob_dir = "{}"
             oauth,
             files,
             blobs,
-            sources: None,
+            plugins: None,
         })?;
         Ok((app, config, blob_dir))
     }
@@ -577,7 +579,8 @@ blob_dir = "{}"
         "/u/secret-tok/multipart/01950a1b-0000-7000-8000-000000000001",
         "/u/[REDACTED]/multipart/01950a1b-0000-7000-8000-000000000001"
     )]
-    #[case::api_draft_token("/api/draft/secret-draft-tok", "/api/draft/[REDACTED]")]
+    #[case::api_draft_token("/api/plugins/draft/secret-draft-tok", "/api/plugins/draft/[REDACTED]")]
+    #[case::old_draft_token("/api/draft/secret-draft-tok", "/api/draft/[REDACTED]")]
     #[case::legacy_draft_token(
         "/sources/api/draft/secret-draft-tok",
         "/sources/api/draft/[REDACTED]"
@@ -918,7 +921,7 @@ blob_dir = "{}"
     {
         let (app, _config, _blob_dir) = test_app()?;
 
-        // 1. Root Console UI & assets are always mounted even when `[sources] enabled = false`.
+        // 1. Root Console UI & assets are always mounted even when `[plugins] enabled = false`.
         let root_resp = app
             .clone()
             .oneshot(Request::builder().uri("/").body(Body::empty())?)
@@ -1013,7 +1016,7 @@ blob_dir = "{}"
         let me_body: serde_json::Value =
             serde_json::from_slice(&to_bytes(me_resp.into_body(), 4096).await?)?;
         assert_eq!(me_body["authenticated"], false);
-        assert_eq!(me_body["sources_enabled"], false);
+        assert_eq!(me_body["plugins_enabled"], false);
         assert!(me_body.get("is_admin").is_none());
         assert!(me_body.get("can_access_vault").is_none());
         assert!(me_body.get("admin_ui_enabled").is_none());
@@ -1068,12 +1071,12 @@ blob_dir = "{}"
             assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{method} {path}");
         }
 
-        // 5. Source-specific endpoints return 404 JSON when sources are disabled.
+        // 5. Plugin-specific endpoints return 404 JSON when plugins are disabled.
         let draft_resp = app
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/api/draft/test-tok")
+                    .uri("/api/plugins/draft/test-tok")
                     .body(Body::empty())?,
             )
             .await?;
@@ -1082,7 +1085,7 @@ blob_dir = "{}"
             serde_json::from_slice(&to_bytes(draft_resp.into_body(), 4096).await?)?;
         assert_eq!(
             draft_json["error"]["message"],
-            "Sources are not enabled on this server."
+            "Plugins are not enabled on this server."
         );
 
         // 6. /oauth/callback, /invite/*, and /f/* remain wired.
@@ -1307,7 +1310,7 @@ recipients = ["{pub_rec}"]
             oauth,
             files,
             blobs,
-            sources: None,
+            plugins: None,
         })?;
 
         // 1. Both local stores healthy -> blob_store == "ok"

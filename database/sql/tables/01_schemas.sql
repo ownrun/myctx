@@ -18,7 +18,7 @@ CREATE DOMAIN context.display_name AS context.line CHECK (char_length(value) <= 
 CREATE DOMAIN context.short_description AS context.line CHECK (char_length(value) <= 500);
 CREATE DOMAIN context.audit_reason AS context.line CHECK (char_length(value) BETWEEN 1 AND 500);
 CREATE DOMAIN context.agent_name AS context.line CHECK (char_length(value) BETWEEN 1 AND 80);
-CREATE DOMAIN context.source_name AS context.line CHECK (char_length(value) BETWEEN 1 AND 120);
+CREATE DOMAIN context.plugin_name AS context.line CHECK (char_length(value) BETWEEN 1 AND 120);
 CREATE DOMAIN context.upload_filename AS context.line CHECK (char_length(value) BETWEEN 1 AND 1024);
 CREATE DOMAIN context.external_key AS context.line CHECK (char_length(value) BETWEEN 1 AND 200);
 CREATE DOMAIN context.stored_oidc_issuer AS context.line CHECK (char_length(value) BETWEEN 1 AND 1024);
@@ -72,7 +72,7 @@ CREATE DOMAIN context.circle_access AS text CHECK (value IN ('read', 'write'));
 CREATE DOMAIN context.record_kind AS text CHECK (value IN ('document', 'file'));
 -- What an assistant may do with a record. Each level includes the one before it.
 CREATE DOMAIN context.record_level AS text CHECK (value IN ('find', 'read', 'edit'));
-CREATE DOMAIN context.source_kind AS text CHECK (value IN ('imap', 'paperless'));
+CREATE DOMAIN context.plugin_kind AS text CHECK (value IN ('imap', 'paperless'));
 CREATE DOMAIN context.multipart_upload_status AS text CHECK (
   value IN ('initializing', 'open', 'completing', 'object_committed', 'published', 'abort_requested', 'aborted')
 );

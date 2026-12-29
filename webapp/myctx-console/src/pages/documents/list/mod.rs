@@ -14,7 +14,7 @@ use myctx_console_api::search::{
     ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, TagSummary,
 };
 use myctx_types::{
-    DocumentSortOrder, OriginFilter, RecordKind, RecordPrefix, RecordUuid, SourcePrefix, SpaceName,
+    DocumentSortOrder, OriginFilter, PluginPrefix, RecordKind, RecordPrefix, RecordUuid, SpaceName,
     Tag,
 };
 
@@ -42,13 +42,13 @@ use crate::ui::{
 pub fn DocumentsView(
     api: ConsoleApi,
     overview: Signal<Option<ContentOverviewResponse>>,
-    sources_enabled: bool,
+    plugins_enabled: bool,
     space: Signal<Option<SpaceName>>,
     prefix: Signal<Option<RecordPrefix>>,
     query: Signal<Option<String>>,
     tags: Signal<Vec<String>>,
     origin: Signal<Option<OriginFilter>>,
-    source_prefix: Signal<Option<SourcePrefix>>,
+    plugin_prefix: Signal<Option<PluginPrefix>>,
     sort: Signal<Option<DocumentSortOrder>>,
     expiring: Signal<bool>,
     archived: Signal<bool>,
@@ -106,7 +106,7 @@ pub fn DocumentsView(
         query,
         tags,
         origin,
-        source_prefix,
+        plugin_prefix,
         sort,
         expiring,
         archived,
@@ -128,7 +128,7 @@ pub fn DocumentsView(
         let _ = prefix.get();
         let _ = tags.get();
         let _ = origin.get();
-        let _ = source_prefix.get();
+        let _ = plugin_prefix.get();
         let _ = sort.get();
         let _ = expiring.get();
         let _ = archived.get();
@@ -207,7 +207,7 @@ pub fn DocumentsView(
         let exp = expiring.get_untracked();
         let arch = archived.get_untracked();
         let origin_val = origin.get_untracked();
-        let src_val = source_prefix.get_untracked();
+        let src_val = plugin_prefix.get_untracked();
         let sort_val = effective_sort.get_untracked();
         let is_unfiltered_browse = !append
             && sp.is_none()
@@ -242,7 +242,7 @@ pub fn DocumentsView(
             tag: single_tag,
             tags: multi_tags,
             origin: origin_val,
-            source_prefix: src_val,
+            plugin_prefix: src_val,
             expiring_days: (exp && !has_q).then_some(90),
             include_archived: arch.then_some(true),
             sort: Some(sort_val),
@@ -341,7 +341,7 @@ pub fn DocumentsView(
         let q = query.get();
         let active_tags = tags.get();
         let orig = origin.get();
-        let src_val = source_prefix.get();
+        let src_val = plugin_prefix.get();
         let exp = expiring.get();
         let arch = archived.get();
         let sort_val = effective_sort.get();
@@ -479,7 +479,7 @@ pub fn DocumentsView(
             || expiring.get()
             || archived.get()
             || origin.get().is_some()
-            || source_prefix.get().is_some()
+            || plugin_prefix.get().is_some()
     };
 
     let clear_all_filters = move || {
@@ -556,7 +556,7 @@ pub fn DocumentsView(
         if expiring.get()
             || archived.get()
             || query.get().is_some()
-            || source_prefix.get().is_some()
+            || plugin_prefix.get().is_some()
         {
             return false;
         }
@@ -569,7 +569,7 @@ pub fn DocumentsView(
             || prefix.get().is_some()
             || !tags.get().is_empty()
             || origin.get().is_some()
-            || source_prefix.get().is_some()
+            || plugin_prefix.get().is_some()
             || expiring.get()
             || archived.get();
         if has_other_filter {
@@ -639,7 +639,7 @@ pub fn DocumentsView(
         route,
         overview,
         related_tags,
-        sources_enabled,
+        plugins_enabled,
         filter_input_ref,
         set_keyword_filter_open,
         on_emit_route: on_update_route,
@@ -762,25 +762,25 @@ pub fn DocumentsView(
                                     <EmptyState
                                         scene=MascotScene::Empty
                                         title="No documents saved yet"
-                                        description=if sources_enabled {
-                                            "Connect a source or MCP client."
+                                        description=if plugins_enabled {
+                                            "Connect a plugin or MCP client."
                                         } else {
                                             "Connect an MCP client."
                                         }
                                     >
                                         <div class="quick-starts">
-                                            {sources_enabled.then(|| view! {
+                                            {plugins_enabled.then(|| view! {
                                                 <button
                                                     type="button"
                                                     class="btn btn-primary"
-                                                    on:click=move |_| emit_route(ConsoleRoute::Settings(SettingsRoute::sources(None)), false)
+                                                    on:click=move |_| emit_route(ConsoleRoute::Settings(SettingsRoute::plugins(None)), false)
                                                 >
-                                                    "Connect a source"
+                                                    "Connect a plugin"
                                                 </button>
                                             })}
                                             <button
                                                 type="button"
-                                                class=if sources_enabled { "btn" } else { "btn btn-primary" }
+                                                class=if plugins_enabled { "btn" } else { "btn btn-primary" }
                                                 on:click=move |_| emit_route(ConsoleRoute::Settings(SettingsRoute::account()), false)
                                             >
                                                 "MCP setup"

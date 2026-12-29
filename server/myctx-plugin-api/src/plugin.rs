@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use myctx_types::{
-    BoxFuture, DocumentTitle, ExternalKey, SourceKind, SourceName, SourceUuid, SyncPart,
+    BoxFuture, DocumentTitle, ExternalKey, PluginKind, PluginName, PluginUuid, SyncPart,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -14,7 +14,7 @@ pub const FIND_NEW_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// One system that a person can connect to, such as a mailbox.
 pub trait Plugin: Send + Sync {
-    fn kind(&self) -> SourceKind;
+    fn kind(&self) -> PluginKind;
 
     fn wording(&self) -> &'static Wording;
 
@@ -55,7 +55,7 @@ pub trait Plugin: Send + Sync {
     ) -> BoxFuture<'a, Result<Draft<'a>, PluginError>>;
 
     /// The import key of something that a person wants to hide or see again. Refuse a key of another connection.
-    fn key(&self, source: SourceUuid, named: &Named) -> Result<ExternalKey, PluginError>;
+    fn key(&self, plugin: PluginUuid, named: &Named) -> Result<ExternalKey, PluginError>;
 
     /// Short words for a person that never repeat a login, an address or an answer of the other system.
     fn explain(&self, err: &PluginError) -> &'static str;
@@ -91,8 +91,8 @@ pub trait FindsNew: Send + Sync {
 /// One connection of a person, for one call.
 #[derive(Debug, Clone, Copy)]
 pub struct Connection<'a> {
-    pub id: SourceUuid,
-    pub name: &'a SourceName,
+    pub id: PluginUuid,
+    pub name: &'a PluginName,
     /// [`Settings::saved`].
     pub settings: &'a Value,
     pub login: &'a Login,

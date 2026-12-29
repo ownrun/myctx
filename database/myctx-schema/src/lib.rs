@@ -257,7 +257,7 @@ pub async fn migrate(mut conn: PgConnection, secrets: &Secrets<'_>) -> Result<()
             && sqlx::query_scalar(
                 "SELECT NOT EXISTS (SELECT FROM mcp.database_key) AND (
                    EXISTS (SELECT FROM context.record_versions WHERE sealed IS NOT NULL)
-                   OR EXISTS (SELECT FROM ingest.sources)
+                   OR EXISTS (SELECT FROM ingest.plugins)
                    OR EXISTS (SELECT FROM mcp.blob_uploads WHERE sealed_description IS NOT NULL))",
             )
             .fetch_one(&mut *tx)

@@ -2,10 +2,10 @@ use std::collections::HashSet;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_console_api::sources::{
-    ImapTlsModeWire, SourceDefaultsView, SourceDraftView, SourcePayload, SourceView, SyncModeWire,
+use myctx_console_api::plugins::{
+    ImapTlsModeWire, PluginDefaultsView, PluginDraftView, PluginPayload, PluginView, SyncModeWire,
 };
-use myctx_types::{SourceUuid, SpaceName};
+use myctx_types::{PluginUuid, SpaceName};
 use strum::VariantArray;
 use wasm_bindgen::JsCast;
 
@@ -17,42 +17,42 @@ use crate::ui::{
 };
 
 #[component]
-pub(super) fn ImapSourceEditor(
-    initial_source: Option<SourceView>,
-    live_source: Signal<Option<SourceView>>,
-    draft: Option<SourceDraftView>,
+pub(super) fn ImapPluginEditor(
+    initial_plugin: Option<PluginView>,
+    live_plugin: Signal<Option<PluginView>>,
+    draft: Option<PluginDraftView>,
     show_draft_banner: Signal<bool>,
     clear_secret_nonce: ReadSignal<u64>,
     focus_secret: bool,
-    defaults: SourceDefaultsView,
+    defaults: PluginDefaultsView,
     target_space: SpaceName,
     saving: ReadSignal<bool>,
     server_error: ReadSignal<Option<String>>,
     busy: Signal<Option<BusyAction>>,
     discovered_folders: Signal<Option<Vec<String>>>,
     on_back: Callback<()>,
-    on_submit: Callback<(Option<SourceUuid>, SourcePayload)>,
-    on_test: Callback<SourceView>,
-    on_sync: Callback<SourceView>,
-    on_toggle: Callback<SourceView>,
-    on_delete: Callback<SourceView>,
+    on_submit: Callback<(Option<PluginUuid>, PluginPayload)>,
+    on_test: Callback<PluginView>,
+    on_sync: Callback<PluginView>,
+    on_toggle: Callback<PluginView>,
+    on_delete: Callback<PluginView>,
     on_dismiss_draft: Callback<()>,
     on_unsaved: Callback<bool>,
 ) -> impl IntoView {
-    let is_edit = initial_source.is_some();
-    let edit_id = initial_source.as_ref().map(|s| s.id);
+    let is_edit = initial_plugin.is_some();
+    let edit_id = initial_plugin.as_ref().map(|s| s.id);
 
-    let orig_host = initial_source
+    let orig_host = initial_plugin
         .as_ref()
         .map(|s| s.host.clone())
         .unwrap_or_default();
-    let orig_port = initial_source.as_ref().map(|s| s.port).unwrap_or(993);
-    let orig_tls = initial_source
+    let orig_port = initial_plugin.as_ref().map(|s| s.port).unwrap_or(993);
+    let orig_tls = initial_plugin
         .as_ref()
         .map(|s| s.tls_mode)
         .unwrap_or(ImapTlsModeWire::Implicit);
 
-    let mut init_name = initial_source
+    let mut init_name = initial_plugin
         .as_ref()
         .map(|s| s.name.clone())
         .unwrap_or_else(|| {
@@ -62,7 +62,7 @@ pub(super) fn ImapSourceEditor(
                 ImapPreset::Gmail.suggested_name().to_string()
             }
         });
-    let mut init_host = initial_source
+    let mut init_host = initial_plugin
         .as_ref()
         .map(|s| s.host.clone())
         .unwrap_or_else(|| {
@@ -74,43 +74,43 @@ pub(super) fn ImapSourceEditor(
         });
     let mut init_port = orig_port;
     let mut init_tls = orig_tls;
-    let mut init_username = initial_source
+    let mut init_username = initial_plugin
         .as_ref()
         .map(|s| s.username.clone())
         .unwrap_or_default();
-    let mut init_folders = initial_source
+    let mut init_folders = initial_plugin
         .as_ref()
         .map(|s| s.folders.join(", "))
         .unwrap_or_else(|| "INBOX".to_string());
-    let mut init_tags = initial_source
+    let mut init_tags = initial_plugin
         .as_ref()
         .map(|s| s.default_tags.join(", "))
         .unwrap_or_else(|| "email".to_string());
-    let mut init_rules = initial_source
+    let mut init_rules = initial_plugin
         .as_ref()
         .map(|s| parse_rules_text_to_rows(&s.sender_rules_text))
         .unwrap_or_default();
-    let mut init_only_matching = initial_source
+    let mut init_only_matching = initial_plugin
         .as_ref()
         .map(|s| s.only_matching_rules)
         .unwrap_or(false);
-    let mut init_save_attachments = initial_source
+    let mut init_save_attachments = initial_plugin
         .as_ref()
         .map(|s| s.save_attachments)
         .unwrap_or(true);
-    let mut init_max_initial = initial_source
+    let mut init_max_initial = initial_plugin
         .as_ref()
         .map(|s| s.max_initial_messages)
         .unwrap_or(defaults.max_initial_messages);
-    let mut init_poll_interval = initial_source
+    let mut init_poll_interval = initial_plugin
         .as_ref()
         .map(|s| s.poll_interval.as_secs())
         .unwrap_or_else(|| defaults.poll_interval.as_secs());
-    let mut init_sync_mode = initial_source
+    let mut init_sync_mode = initial_plugin
         .as_ref()
         .map(|s| s.sync_mode)
         .unwrap_or(SyncModeWire::Manual);
-    let mut init_enabled = initial_source.as_ref().map(|s| s.enabled).unwrap_or(true);
+    let mut init_enabled = initial_plugin.as_ref().map(|s| s.enabled).unwrap_or(true);
     let mut init_name_touched = is_edit;
 
     if let Some(d) = &draft {
@@ -214,7 +214,7 @@ pub(super) fn ImapSourceEditor(
     });
 
     Effect::new(move || {
-        let baseline_enabled = live_source.get().map_or(base_enabled, |s| s.enabled);
+        let baseline_enabled = live_plugin.get().map_or(base_enabled, |s| s.enabled);
         let dirty = name.get() != base_name
             || host.get() != base_host
             || port_raw.get() != base_port_raw
@@ -255,7 +255,7 @@ pub(super) fn ImapSourceEditor(
     });
 
     Effect::new(move || {
-        if let Some(src) = live_source.get() {
+        if let Some(src) = live_plugin.get() {
             set_enabled.set(src.enabled);
         }
     });
@@ -341,9 +341,9 @@ pub(super) fn ImapSourceEditor(
             Err(err) => {
                 if matches!(
                     err,
-                    SourceFormError::MissingHost
-                        | SourceFormError::InvalidPort
-                        | SourceFormError::MissingPasswordForConnectionChange
+                    PluginFormError::MissingHost
+                        | PluginFormError::InvalidPort
+                        | PluginFormError::MissingPasswordForConnectionChange
                 ) {
                     set_server_settings_open.set(true);
                 }
@@ -415,11 +415,11 @@ pub(super) fn ImapSourceEditor(
                         }
                     >
                         <Icon name=IconName::ArrowLeft size=IconSize::Sm />
-                        <span>"Connectors"</span>
+                        <span>"Plugins"</span>
                     </button>
                     <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
                     <span class="topbar-crumb-title">
-                        {move || live_source.get().map(|s| s.name).unwrap_or_else(|| "Add email".to_string())}
+                        {move || live_plugin.get().map(|s| s.name).unwrap_or_else(|| "Add email".to_string())}
                     </span>
                 </div>
             </Show>
@@ -430,11 +430,11 @@ pub(super) fn ImapSourceEditor(
                         <div>
                             <div class="editor-title-row">
                                 <h1>
-                                    {move || live_source.get().map(|s| s.name).unwrap_or_else(|| "Connect email".to_string())}
+                                    {move || live_plugin.get().map(|s| s.name).unwrap_or_else(|| "Connect email".to_string())}
                                 </h1>
                                 <span class="micro-label">"IMAP"</span>
                             </div>
-                            {move || live_source.get().map(|src| view! {
+                            {move || live_plugin.get().map(|src| view! {
                                 <p class="page-subtitle">
                                     <code>{src.username}</code>
                                     {format!(" \u{00B7} {}", if src.enabled { "Active" } else { "Paused" })}
@@ -442,7 +442,7 @@ pub(super) fn ImapSourceEditor(
                             })}
                         </div>
 
-                        {move || live_source.get().map(|src| {
+                        {move || live_plugin.get().map(|src| {
                             let src_sync = src.clone();
                             let src_test = src.clone();
                             let src_toggle = src.clone();
@@ -522,7 +522,7 @@ pub(super) fn ImapSourceEditor(
                     <FlashError message=err />
                 })}
 
-                {move || live_source.get().and_then(|s| s.last_error).map(|e| view! {
+                {move || live_plugin.get().and_then(|s| s.last_error).map(|e| view! {
                     <FlashError message=format!("Last sync error: {e}") />
                 })}
 
@@ -1098,12 +1098,12 @@ pub(super) fn ImapSourceEditor(
                     </div>
                 </form>
 
-                {move || live_source.get().map(|src| {
+                {move || live_plugin.get().map(|src| {
                     let src_delete = src;
                     view! {
                         <section class="surface-box danger-card">
                             <div class="danger-zone-copy">
-                                <span class="danger-zone-title">"Delete connector"</span>
+                                <span class="danger-zone-title">"Delete plugin"</span>
                                 <span class="hint">
                                     "Removes credentials; imported documents stay."
                                 </span>
@@ -1117,7 +1117,7 @@ pub(super) fn ImapSourceEditor(
                                 }
                             >
                                 <Icon name=IconName::Trash size=IconSize::Sm />
-                                <span>"Delete connector"</span>
+                                <span>"Delete plugin"</span>
                             </button>
                         </section>
                     }

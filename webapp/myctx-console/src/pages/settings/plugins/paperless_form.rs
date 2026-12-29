@@ -1,17 +1,17 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_console_api::sources::{SourceDraftView, SourcePayload, SourceView};
-use myctx_types::SourceUuid;
+use myctx_console_api::plugins::{PluginDraftView, PluginPayload, PluginView};
+use myctx_types::PluginUuid;
 
 use super::model::*;
 use crate::app::ShellContext;
 use crate::ui::{FlashError, FlushRadioRow, Icon, IconName, IconSize, SectionHead};
 
 #[component]
-pub(super) fn PaperlessSourceEditor(
-    initial_source: Option<SourceView>,
-    live_source: Signal<Option<SourceView>>,
-    draft: Option<SourceDraftView>,
+pub(super) fn PaperlessPluginEditor(
+    initial_plugin: Option<PluginView>,
+    live_plugin: Signal<Option<PluginView>>,
+    draft: Option<PluginDraftView>,
     show_draft_banner: Signal<bool>,
     clear_secret_nonce: ReadSignal<u64>,
     focus_secret: bool,
@@ -20,36 +20,36 @@ pub(super) fn PaperlessSourceEditor(
     busy: Signal<Option<BusyAction>>,
     discovered_tags: Signal<Option<Vec<String>>>,
     on_back: Callback<()>,
-    on_submit: Callback<(Option<SourceUuid>, SourcePayload)>,
-    on_test: Callback<SourceView>,
-    on_toggle: Callback<SourceView>,
-    on_delete: Callback<SourceView>,
+    on_submit: Callback<(Option<PluginUuid>, PluginPayload)>,
+    on_test: Callback<PluginView>,
+    on_toggle: Callback<PluginView>,
+    on_delete: Callback<PluginView>,
     on_dismiss_draft: Callback<()>,
     on_unsaved: Callback<bool>,
 ) -> impl IntoView {
-    let is_edit = initial_source.is_some();
-    let edit_id = initial_source.as_ref().map(|s| s.id);
-    let existing_base_url = initial_source.as_ref().and_then(|s| s.base_url.clone());
+    let is_edit = initial_plugin.is_some();
+    let edit_id = initial_plugin.as_ref().map(|s| s.id);
+    let existing_base_url = initial_plugin.as_ref().and_then(|s| s.base_url.clone());
 
-    let mut init_name = initial_source
+    let mut init_name = initial_plugin
         .as_ref()
         .map(|s| s.name.clone())
         .unwrap_or_else(|| "Home Paperless".to_string());
     let mut init_base_url = existing_base_url.clone().unwrap_or_default();
-    let mut init_default_tags = initial_source
+    let mut init_default_tags = initial_plugin
         .as_ref()
         .map(|s| s.default_tags.join(", "))
         .unwrap_or_else(|| "paperless".to_string());
-    let mut init_include_tags = initial_source
+    let mut init_include_tags = initial_plugin
         .as_ref()
         .and_then(|s| s.include_tags.as_ref())
         .map(|v| v.join(", "))
         .unwrap_or_default();
-    let mut init_save_pdf = initial_source
+    let mut init_save_pdf = initial_plugin
         .as_ref()
         .and_then(|s| s.save_pdf)
         .unwrap_or(false);
-    let mut init_enabled = initial_source.as_ref().map(|s| s.enabled).unwrap_or(true);
+    let mut init_enabled = initial_plugin.as_ref().map(|s| s.enabled).unwrap_or(true);
 
     if let Some(d) = &draft {
         if let Some(n) = d.name.as_ref().filter(|n| !n.trim().is_empty()) {
@@ -111,7 +111,7 @@ pub(super) fn PaperlessSourceEditor(
 
     // Sync enabled flag when toggled from action bar without discarding dirty inputs.
     Effect::new(move || {
-        if let Some(src) = live_source.get() {
+        if let Some(src) = live_plugin.get() {
             set_enabled.set(src.enabled);
         }
     });
@@ -181,11 +181,11 @@ pub(super) fn PaperlessSourceEditor(
                         }
                     >
                         <Icon name=IconName::ArrowLeft size=IconSize::Sm />
-                        <span>"Connectors"</span>
+                        <span>"Plugins"</span>
                     </button>
                     <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
                     <span class="topbar-crumb-title">
-                        {move || live_source.get().map(|s| s.name).unwrap_or_else(|| "Add Paperless-ngx".to_string())}
+                        {move || live_plugin.get().map(|s| s.name).unwrap_or_else(|| "Add Paperless-ngx".to_string())}
                     </span>
                 </div>
             </Show>
@@ -195,7 +195,7 @@ pub(super) fn PaperlessSourceEditor(
                     <div class="settings-d2-pane-head">
                         <div class="settings-d2-pane-copy">
                             <h1>
-                                {move || live_source.get().map(|s| s.name).unwrap_or_else(|| "Add Paperless-ngx".to_string())}
+                                {move || live_plugin.get().map(|s| s.name).unwrap_or_else(|| "Add Paperless-ngx".to_string())}
                             </h1>
                         </div>
                     </div>
@@ -224,7 +224,7 @@ pub(super) fn PaperlessSourceEditor(
                     </div>
                 })}
 
-                {move || live_source.get().and_then(|s| s.last_error).map(|e| view! {
+                {move || live_plugin.get().and_then(|s| s.last_error).map(|e| view! {
                     <FlashError message=format!("Last connection error: {e}") extra_class="paperless-editor-flash" />
                 })}
 
@@ -384,14 +384,14 @@ pub(super) fn PaperlessSourceEditor(
                     </div>
                 </form>
 
-                {move || live_source.get().map(|src| {
+                {move || live_plugin.get().map(|src| {
                     let src_test = src.clone();
                     let src_toggle = src.clone();
                     let src_delete = src.clone();
                     let is_enabled = src.enabled;
                     view! {
-                        <section class="section-block" aria-label="Connector actions">
-                            <SectionHead title="Manage connector" />
+                        <section class="section-block" aria-label="Plugin actions">
+                            <SectionHead title="Manage plugin" />
                             <div class="flush-list">
                                 <div class="flush-row">
                                     <div class="row-main">
@@ -411,7 +411,7 @@ pub(super) fn PaperlessSourceEditor(
 
                                 <div class="flush-row">
                                     <div class="row-main">
-                                        <span class="row-title">{if is_enabled { "Pause connector" } else { "Resume connector" }}</span>
+                                        <span class="row-title">{if is_enabled { "Pause plugin" } else { "Resume plugin" }}</span>
                                         {is_enabled.then(|| view! {
                                             <span class="row-sub">"Hide from Feed."</span>
                                         })}
@@ -436,7 +436,7 @@ pub(super) fn PaperlessSourceEditor(
 
                                 <div class="flush-row">
                                     <div class="row-main">
-                                        <span class="row-title">"Delete connector"</span>
+                                        <span class="row-title">"Delete plugin"</span>
                                         <span class="row-sub">"Removes credentials; imported documents stay."</span>
                                     </div>
                                     <button

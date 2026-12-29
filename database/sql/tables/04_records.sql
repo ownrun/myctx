@@ -53,7 +53,7 @@ ALTER TABLE context.records ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE context.records IS
 'All documents and files, one row each, without their text. Everybody who can see a record sees this row, and also an assistant that may not read it. Active means that archived_at and deleted_at are empty.';
 COMMENT ON COLUMN context.records.external_key IS
-'Import key: which source record this document came from. Keys chosen by people are in context.record_keys.';
+'Import key: which mail or scan this document came from. Keys chosen by people are in context.record_keys.';
 COMMENT ON COLUMN context.records.revision IS
 'Counts each change, also one that makes no version. A save names the revision it is based on.';
 COMMENT ON COLUMN context.records.purge_at IS

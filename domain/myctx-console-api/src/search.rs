@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AclRole, CircleName, DocumentLinkDirection, LinkRelation, PageNumber, RecordKind, RecordPrefix,
-    RecordUuid, SourcePrefix, SpaceName,
+    AclRole, CircleName, DocumentLinkDirection, LinkRelation, PageNumber, PluginPrefix, RecordKind,
+    RecordPrefix, RecordUuid, SpaceName,
 };
 pub use myctx_types::{
     DocumentSortOrder, FileKind, ListingMode, OriginFilter, RelatedDocumentKind, SnippetSegment,
@@ -44,7 +44,7 @@ pub struct DocumentsQuery {
     #[serde(default, deserialize_with = "deserialize_opt_trimmed_blank_as_none")]
     pub origin: Option<OriginFilter>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub source_prefix: Option<SourcePrefix>,
+    pub plugin_prefix: Option<PluginPrefix>,
     #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
     pub expiring_days: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_opt_query_bool")]

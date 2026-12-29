@@ -1,27 +1,27 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
 use myctx_caller::ServiceError;
-use myctx_console_api::sources::{
-    EmailAttachmentMetaView, EmailFeedCountsView, EmailFeedHitView, EmailFeedResponse,
-    EmailFeedSourceStatusView, EmailThreadMemberView, GetEmailOutcomeView, ImportEmailOutcomeView,
+use myctx_console_api::plugins::{
+    EmailAttachmentMetaView, EmailFeedCountsView, EmailFeedHitView, EmailFeedPluginStatusView,
+    EmailFeedResponse, EmailThreadMemberView, GetEmailOutcomeView, ImportEmailOutcomeView,
     PaperlessPreviewOutcomeView,
 };
 use myctx_plugins::sync::old_items::{mail_of, scan_of};
 use myctx_plugins::sync::{
-    EmailFeedHit, EmailFeedOutcome, EmailFeedSourceStatus, EmailThreadMember, ImportOutcome,
+    EmailFeedHit, EmailFeedOutcome, EmailFeedPluginStatus, EmailThreadMember, ImportOutcome,
     PreviewOutcome, SearchOutcome,
 };
 use myctx_types::{
-    EmailImportStatus, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, RecordUuid, SourceName,
-    SourceUuid, SpaceName,
+    EmailImportStatus, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PluginName, PluginUuid,
+    RecordUuid, SpaceName,
 };
 use serde::Serialize;
 
-/// The answer of `POST /api/sources/{id}/emails/search`. The console does not use it.
+/// The answer of `POST /api/plugins/{id}/emails/search`. The console does not use it.
 #[derive(Serialize)]
 pub struct SearchView {
-    source_id: SourceUuid,
-    source_name: SourceName,
+    plugin_id: PluginUuid,
+    plugin_name: PluginName,
     folder: Option<ImapFolder>,
     uidvalidity: Option<ImapUidValidity>,
     total_matches: usize,
@@ -53,8 +53,8 @@ struct SearchHitView {
 
 pub fn search_view(row: SearchOutcome) -> SearchView {
     SearchView {
-        source_id: row.source_id,
-        source_name: row.source_name,
+        plugin_id: row.plugin_id,
+        plugin_name: row.plugin_name,
         folder: row.folder,
         uidvalidity: row.uidvalidity,
         total_matches: row.total_matches,
@@ -88,7 +88,7 @@ fn search_hit_view(row: EmailFeedHit) -> SearchHitView {
 pub fn feed_view(row: EmailFeedOutcome) -> EmailFeedResponse {
     EmailFeedResponse {
         cached: row.cached,
-        sources: row.sources.into_iter().map(source_status_view).collect(),
+        plugins: row.plugins.into_iter().map(plugin_status_view).collect(),
         counts: EmailFeedCountsView {
             new: row.counts.new,
             imported: row.counts.imported,
@@ -102,10 +102,10 @@ pub fn feed_view(row: EmailFeedOutcome) -> EmailFeedResponse {
     }
 }
 
-fn source_status_view(row: EmailFeedSourceStatus) -> EmailFeedSourceStatusView {
-    EmailFeedSourceStatusView {
-        source_id: row.source_id,
-        source_name: row.source_name.into_inner(),
+fn plugin_status_view(row: EmailFeedPluginStatus) -> EmailFeedPluginStatusView {
+    EmailFeedPluginStatusView {
+        plugin_id: row.plugin_id,
+        plugin_name: row.plugin_name.into_inner(),
         kind: row.kind,
         folder: row.folder,
         uidvalidity: row.uidvalidity,
@@ -118,8 +118,8 @@ fn source_status_view(row: EmailFeedSourceStatus) -> EmailFeedSourceStatusView {
 
 fn feed_hit_view(row: EmailFeedHit) -> EmailFeedHitView {
     EmailFeedHitView {
-        source_id: row.source_id,
-        source_name: row.source_name.into_inner(),
+        plugin_id: row.plugin_id,
+        plugin_name: row.plugin_name.into_inner(),
         kind: row.kind,
         folder: row.folder,
         uidvalidity: row.uidvalidity,
@@ -176,8 +176,8 @@ pub fn email_view(row: PreviewOutcome) -> Result<GetEmailOutcomeView, ServiceErr
     let mail = row.preview;
     let place = mail_of(&mail.item)?;
     Ok(GetEmailOutcomeView {
-        source_id: row.source_id,
-        source_name: row.source_name.into_inner(),
+        plugin_id: row.plugin_id,
+        plugin_name: row.plugin_name.into_inner(),
         folder: place.folder,
         uid: place.uid,
         uidvalidity: place.uidvalidity,
@@ -216,8 +216,8 @@ pub fn paperless_view(row: PreviewOutcome) -> Result<PaperlessPreviewOutcomeView
         .context("a scan has no details of its document")
         .map_err(ServiceError::Internal)?;
     Ok(PaperlessPreviewOutcomeView {
-        source_id: row.source_id,
-        source_name: row.source_name.into_inner(),
+        plugin_id: row.plugin_id,
+        plugin_name: row.plugin_name.into_inner(),
         doc_id: scan_of(&scan.item)?,
         title: scan.title,
         correspondent: document.correspondent,

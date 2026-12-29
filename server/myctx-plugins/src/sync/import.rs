@@ -15,21 +15,21 @@ use myctx_records::imports::{
 use myctx_records::quotas::{UploadTarget, upload_budget};
 use myctx_transfers::upload::add_blob;
 use myctx_types::{
-    AuthScope, BlobPutResult, EffectiveScopes, ExternalKey, RecordLevel, RecordPrefix, RecordUuid,
-    SourceUuid, SpaceName, UserId,
+    AuthScope, BlobPutResult, EffectiveScopes, ExternalKey, PluginUuid, RecordLevel, RecordPrefix,
+    RecordUuid, SpaceName, UserId,
 };
 use sqlx::Row;
 
 use super::types::{
-    ImportEmailStatus, ImportOptions, ImportOutcome, ImportRequest, Original, SourceImportStats,
-    SourceImportedEmailSummary, SyncAuditContext,
+    ImportEmailStatus, ImportOptions, ImportOutcome, ImportRequest, Original, PluginImportStats,
+    PluginImportedEmailSummary, SyncAuditContext,
 };
-use super::{SYNC_ACTOR, SourceSyncEngine};
+use super::{PluginSyncEngine, SYNC_ACTOR};
 use crate::Connections;
 use crate::error::service_error;
-use crate::store::SourceAuditAction;
+use crate::store::PluginAuditAction;
 
-impl SourceSyncEngine {
+impl PluginSyncEngine {
     /// Import one item, or one conversation, as one document with its files.
     ///
     /// - It never overwrites a saved document. Only a conversation gets its new messages.
@@ -54,17 +54,17 @@ impl SourceSyncEngine {
             None => SpaceName::try_new(auth.db_role.as_str())
                 .map_err(|err| ServiceError::Internal(err.into()))?,
         };
-        let (source, plugin, login) = self
-            .open_source(auth, request.source_id, request.kind)
+        let (plugin, system, login) = self
+            .open_plugin(auth, request.plugin_id, request.kind)
             .await?;
-        let connection = self.connection(&source, &login);
+        let connection = self.connection(&plugin, &login);
         let wish = Wish {
             title,
             tags,
             files: request.files,
             only_files: request.only_files,
         };
-        let draft = plugin
+        let draft = system
             .fetch(&connection, &request.asked, &wish)
             .await
             .map_err(service_error)?;
@@ -73,7 +73,7 @@ impl SourceSyncEngine {
         let mut noted = draft.noted.clone();
 
         let preflight = self
-            .preflight_import(auth, source.id, &draft, &space, link.as_ref())
+            .preflight_import(auth, plugin.id, &draft, &space, link.as_ref())
             .await?;
         let updates = matches!(preflight, ImportPreflight::ReadyToUpdate { .. });
         let outcome = match preflight {
@@ -88,7 +88,7 @@ impl SourceSyncEngine {
                 let link_added = self
                     .upsert_document_link_if_requested(auth, saved.id, link, reason.into_inner())
                     .await?;
-                self.clear_dismissed_triage_keys(&auth.caller, source.id, &keys, label)
+                self.clear_dismissed_triage_keys(&auth.caller, plugin.id, &keys, label)
                     .await;
                 return Ok(ImportOutcome {
                     link_added,
@@ -126,7 +126,7 @@ impl SourceSyncEngine {
                     prefix,
                     staged,
                     link,
-                    imported_twice: plugin.wording().imported_twice,
+                    imported_twice: system.wording().imported_twice,
                 };
                 let keys = self.pools.keys().clone();
                 self.pools
@@ -139,7 +139,7 @@ impl SourceSyncEngine {
         if outcome.outcome == ImportEmailStatus::ArchivedSkip {
             return Ok(outcome);
         }
-        self.clear_dismissed_triage_keys(&auth.caller, source.id, &keys, label)
+        self.clear_dismissed_triage_keys(&auth.caller, plugin.id, &keys, label)
             .await;
         if outcome.outcome != ImportEmailStatus::Created && !updates {
             // Another import was faster.
@@ -171,8 +171,8 @@ impl SourceSyncEngine {
         self.record_audit(
             &auth.caller,
             auth.db_role.as_str(),
-            source.id,
-            SourceAuditAction::EmailImported,
+            plugin.id,
+            PluginAuditAction::EmailImported,
             audit,
             noted.into(),
         )
@@ -302,17 +302,17 @@ pub(super) fn parse_thread_message_keys_from_header(text: &str, cut: bool) -> Ha
         .collect()
 }
 
-impl SourceSyncEngine {
+impl PluginSyncEngine {
     /// Only an assistant has to ask, so only then look for more keys.
     pub(super) async fn keys_to_ask_for(
         &self,
         auth: &AuthUser,
         saved_keys: Vec<String>,
-        conversations_of: Option<SourceUuid>,
+        conversations_of: Option<PluginUuid>,
     ) -> Result<Vec<String>, ServiceError> {
         match conversations_of {
-            Some(source) if !auth.caller.scopes().is_console_full() => {
-                self.with_conversations(auth.caller.user_id(), source, saved_keys)
+            Some(plugin) if !auth.caller.scopes().is_console_full() => {
+                self.with_conversations(auth.caller.user_id(), plugin, saved_keys)
                     .await
             }
             _ => Ok(saved_keys),
@@ -325,7 +325,7 @@ impl SourceSyncEngine {
     pub(super) async fn with_conversations(
         &self,
         person: UserId,
-        source: SourceUuid,
+        plugin: PluginUuid,
         mut saved_keys: Vec<String>,
     ) -> Result<Vec<String>, ServiceError> {
         let scopes = EffectiveScopes::from_scopes([AuthScope::ContextRead])
@@ -341,7 +341,7 @@ impl SourceSyncEngine {
             .with_read_tx(&caller, move |tx| {
                 Box::pin(async move {
                     sqlx::query("SELECT * FROM context.sensitive_conversations($1)")
-                        .bind(source.as_uuid())
+                        .bind(plugin.as_uuid())
                         .fetch_all(&mut **tx)
                         .await
                         .map_err(from_sqlx)
@@ -403,18 +403,18 @@ pub(super) async fn require_original_in_tx(
     }
 }
 
-impl SourceSyncEngine {
+impl PluginSyncEngine {
     /// The future does not borrow the draft, because the downloads in it cannot be shared between threads.
     fn preflight_import<'a>(
         &'a self,
         auth: &'a AuthUser,
-        source: SourceUuid,
+        plugin: PluginUuid,
         draft: &Draft<'_>,
         space: &SpaceName,
         link: Option<&ImportLink>,
     ) -> impl Future<Output = Result<ImportPreflight, ServiceError>> + Send + use<'a> {
         let saved_keys = draft.saved_keys.clone();
-        let conversations_of = draft.in_conversations.then_some(source);
+        let conversations_of = draft.in_conversations.then_some(plugin);
         let member_keys = draft.is_conversation.then(|| {
             let keys = draft.messages.iter().map(|m| m.key.as_str().to_owned());
             keys.collect::<Vec<String>>()
@@ -529,24 +529,24 @@ pub(super) struct StagedFile {
     blob: Option<BlobPutResult>,
 }
 
-/// Query imported-document counts and up to 5 most recent active imported documents per source
+/// Query imported-document counts and up to 5 most recent active imported documents per plugin
 /// across all caller-visible spaces, respecting full RLS.
-pub async fn query_source_import_stats(
-    Connections { pools, plugins }: &Connections,
+pub async fn query_plugin_import_stats(
+    Connections { pools, systems }: &Connections,
     auth: &AuthUser,
-    source_ids: &[SourceUuid],
-) -> Result<HashMap<SourceUuid, SourceImportStats>, ServiceError> {
-    if source_ids.is_empty() || !auth.caller.scopes().has(AuthScope::ContextRead) {
+    plugin_ids: &[PluginUuid],
+) -> Result<HashMap<PluginUuid, PluginImportStats>, ServiceError> {
+    if plugin_ids.is_empty() || !auth.caller.scopes().has(AuthScope::ContextRead) {
         return Ok(HashMap::new());
     }
 
-    let mut prefix_to_id: HashMap<String, SourceUuid> = HashMap::with_capacity(source_ids.len());
+    let mut prefix_to_id: HashMap<String, PluginUuid> = HashMap::with_capacity(plugin_ids.len());
     let mut patterns: Vec<String> = Vec::new();
-    source_ids.iter().for_each(|&id| {
+    plugin_ids.iter().for_each(|&id| {
         let src32 = id.as_uuid().simple().to_string();
         if prefix_to_id.insert(src32.clone(), id).is_none() {
             patterns.extend(
-                plugins
+                systems
                     .key_prefixes()
                     .map(|prefix| format!("{prefix}:{src32}:%")),
             );
@@ -604,7 +604,7 @@ pub async fn query_source_import_stats(
                 .await
                 .map_err(from_sqlx)?;
 
-                let mut recents: HashMap<String, Vec<SourceImportedEmailSummary>> = HashMap::new();
+                let mut recents: HashMap<String, Vec<PluginImportedEmailSummary>> = HashMap::new();
                 recent_rows
                     .into_iter()
                     .try_for_each(|row| -> Result<(), ServiceError> {
@@ -612,7 +612,7 @@ pub async fn query_source_import_stats(
                         recents
                             .entry(src32)
                             .or_default()
-                            .push(SourceImportedEmailSummary {
+                            .push(PluginImportedEmailSummary {
                                 id: row.entity_uuid("id")?,
                                 title: row.get("title"),
                                 space: row.validated("space")?,
@@ -627,14 +627,14 @@ pub async fn query_source_import_stats(
         })
         .await?;
 
-    let mut out: HashMap<SourceUuid, SourceImportStats> =
+    let mut out: HashMap<PluginUuid, PluginImportStats> =
         HashMap::with_capacity(prefix_to_id.len());
     prefix_to_id.into_iter().for_each(|(src32, id)| {
         let imported_count = counts.get(&src32).copied().unwrap_or(0);
         let recent_imported = recents.get(&src32).cloned().unwrap_or_default();
         out.insert(
             id,
-            SourceImportStats {
+            PluginImportStats {
                 imported_count,
                 recent_imported,
             },
@@ -936,8 +936,8 @@ mod tests {
             db.prepare().await?;
             let mom = db.create_user("mom").await?;
             let dad = db.create_user("dad").await?;
-            let source: Uuid = sqlx::query_scalar(
-                "INSERT INTO ingest.sources (owner_user_id, name, kind, config, login)
+            let plugin: Uuid = sqlx::query_scalar(
+                "INSERT INTO ingest.plugins (owner_user_id, name, kind, config, login)
                  VALUES ($1, 'Mail', 'imap', '{}', '\\x02' || decode(repeat('00', 48), 'hex')) RETURNING id",
             )
             .bind(dad)
@@ -960,7 +960,7 @@ mod tests {
                     starts_on: None,
                     external_key: ExternalKey::try_new(format!(
                         "email:{}:{}",
-                        source.simple(),
+                        plugin.simple(),
                         "0".repeat(24)
                     ))?,
                     external_uri: None,

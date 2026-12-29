@@ -20,8 +20,8 @@ pub fn router() -> ConsoleRouter {
             .route("/assets/{name}", get(get_console_asset))
             .route("/a/{id}", get(get_approval_redirect)),
     )
-    .route("/sources", get(get_sources_legacy_redirect))
-    .route("/sources/", get(get_sources_legacy_redirect))
+    .route("/sources", get(get_plugins_legacy_redirect))
+    .route("/sources/", get(get_plugins_legacy_redirect))
 }
 
 const UI_WASM_JS: &str = include_str!(env!("MYCTX_WEB_JS_PATH"));
@@ -135,7 +135,7 @@ static ASSETS: LazyLock<EmbeddedAssets> = LazyLock::new(|| {
 });
 
 #[derive(Debug, Deserialize, Default)]
-struct LegacySourcesQuery {
+struct LegacyPluginsQuery {
     #[serde(default)]
     draft: Option<String>,
 }
@@ -245,7 +245,7 @@ async fn get_approval_redirect(Path(id): Path<String>) -> Response {
     resp
 }
 
-async fn get_sources_legacy_redirect(Query(query): Query<LegacySourcesQuery>) -> Response {
+async fn get_plugins_legacy_redirect(Query(query): Query<LegacyPluginsQuery>) -> Response {
     if let Some(draft) = query
         .draft
         .as_deref()
@@ -257,7 +257,7 @@ async fn get_sources_legacy_redirect(Query(query): Query<LegacySourcesQuery>) ->
             .finish();
         return redirect_see_other(&format!("/?{encoded}"));
     }
-    redirect_see_other("/?tab=sources")
+    redirect_see_other("/?tab=plugins")
 }
 
 #[cfg(test)]

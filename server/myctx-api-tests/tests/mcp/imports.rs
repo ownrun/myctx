@@ -1,21 +1,23 @@
 //! Mail and Paperless documents become records, and their attachments become files in the same place.
 use anyhow::{Context, Result};
 use http::StatusCode;
+use myctx_admin::database::{RevertArgs, cmd_migrate, cmd_revert, connect};
+use myctx_plugins::{LoginBinding, Plugins};
 use myctx_test_support::fixtures::{
     TestServer, WebClient, count_disk_blobs, json_arr, json_str, shown,
 };
-use myctx_types::ApprovalTime;
+use myctx_types::{ApprovalTime, PluginUuid, SealedValue};
 use serde_json::{Value, json};
 
-async fn mail_source(web: &WebClient<'_>, sync_mode: &str) -> Result<String> {
-    let source = json!({
+async fn mail_plugin(web: &WebClient<'_>, sync_mode: &str) -> Result<String> {
+    let plugin = json!({
         "name": format!("Mail {sync_mode}"), "host": "imap.gmail.com", "username": "alice@gmail.com",
         "password": "super-secret-app-pw", "folders": ["INBOX"], "sync_mode": sync_mode
     });
     let created = web
-        .post_json("/api/sources", source, StatusCode::CREATED)
+        .post_json("/api/plugins", plugin, StatusCode::CREATED)
         .await?;
-    Ok(json_str(&created["source"], "id")?.to_owned())
+    Ok(json_str(&created["plugin"], "id")?.to_owned())
 }
 
 /// Messages of one conversation. Only number 202 has an attachment.
@@ -60,19 +62,19 @@ async fn delete(web: &WebClient<'_>, record: &Value) -> Result<()> {
 /// what is there already, and not bring back what the person deleted.
 pub async fn sync_after_deleting(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
-    let source = mail_source(&alice, "auto").await?;
+    let plugin = mail_plugin(&alice, "auto").await?;
     let sync = async || {
         sqlx::query("DELETE FROM ingest.sync_places")
             .execute(&env.ephemeral_admin_pool)
             .await?;
-        sqlx::query("UPDATE ingest.sources SET next_sync_at = NULL")
+        sqlx::query("UPDATE ingest.plugins SET next_sync_at = NULL")
             .execute(&env.ephemeral_admin_pool)
             .await?;
-        let done = env.sync_engine.sync_due_sources().await?;
+        let done = env.sync_engine.sync_due_plugins().await?;
         let [outcome] = done.as_slice() else {
             anyhow::bail!("expected one mailbox: {done:?}");
         };
-        assert_eq!(outcome.source_id.to_string(), source);
+        assert_eq!(outcome.plugin_id.to_string(), plugin);
         assert_eq!(outcome.fetched_messages, 1);
         Ok((outcome.imported_documents, outcome.attached_files))
     };
@@ -113,12 +115,147 @@ pub async fn sync_after_deleting(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
+/// Plugins were called sources before. The upgrade changes only names, in both directions.
+pub async fn an_upgrade_from_sources(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let mailbox = mail_plugin(&alice, "auto").await?;
+    let owner = connect(&env.context_url).await?;
+    let sync = async || {
+        sqlx::query("UPDATE ingest.plugins SET next_sync_at = NULL")
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
+        let done = env.sync_engine.sync_due_plugins().await?;
+        let imported: Vec<u32> = done.iter().map(|one| one.imported_documents).collect();
+        anyhow::Ok(imported)
+    };
+    let feed = async || {
+        let feed = alice
+            .post_json(
+                "/api/plugins/feed",
+                json!({ "refresh": true }),
+                StatusCode::OK,
+            )
+            .await?;
+        let mut statuses: Vec<(String, String)> = json_arr(&feed, "messages")?
+            .iter()
+            .map(|mail| {
+                let text = |field| json_str(mail, field).map(ToOwned::to_owned);
+                Ok((text("external_key")?, text("import_status")?))
+            })
+            .collect::<Result<_>>()?;
+        statuses.sort();
+        anyhow::Ok(statuses)
+    };
+    assert_eq!(sync().await?, [1]);
+    let new = feed()
+        .await?
+        .into_iter()
+        .find_map(|(key, status)| (status == "new").then_some(key))
+        .context("a mail that is not imported")?;
+    alice
+        .post_json(
+            &format!("/api/plugins/{mailbox}/emails/dismiss"),
+            json!({ "external_key": new }),
+            StatusCode::OK,
+        )
+        .await?;
+    let shown = feed().await?;
+    assert_eq!(shown, [(new.clone(), "dismissed".to_owned())]);
+    let documents = async || -> Result<Value> {
+        let overview = alice.get_json("/api/content/documents").await?;
+        Ok(json_arr(&overview, "documents")?.clone().into())
+    };
+    let imported = documents().await?;
+    assert_eq!(imported.as_array().map(Vec::len), Some(1));
+    // A link to set up a plugin, as the version before saved it.
+    let link = "a".repeat(43);
+    sqlx::query(
+        "INSERT INTO mcp.setup_drafts (digest, owner_id, payload, issued_at, expires_at)
+         VALUES (sha256(convert_to('myctx:source-draft:v1:' || $3, 'utf8')), $1,
+           jsonb_build_object('name', 'Mail', 'plugin_id', $2), now(), now() + interval '10 minutes')",
+    )
+    .bind(env.alice_id.as_uuid())
+    .bind(&mailbox)
+    .bind(&link)
+    .execute(&owner)
+    .await?;
+
+    // Everything that the mailbox has in the database, by the names that hold now.
+    let stored = async |plugin: &str| -> Result<String> {
+        let sql = format!(
+            "SELECT jsonb_build_array(
+               (SELECT jsonb_agg(to_jsonb(p)) FROM ingest.{plugin}s p),
+               (SELECT jsonb_agg(jsonb_build_array({plugin}_id, part, place, updated_at)) FROM ingest.sync_places),
+               (SELECT jsonb_agg(jsonb_build_array({plugin}_id, external_key)) FROM ingest.email_triage),
+               (SELECT jsonb_agg(jsonb_build_array({plugin}_id, action, details) ORDER BY id) FROM ingest.audit_log),
+               (SELECT jsonb_agg(payload -> '{plugin}_id') FROM mcp.setup_drafts))::text"
+        );
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?)
+    };
+    let opens = async |plugin: &str| -> Result<()> {
+        let login: Vec<u8> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT login FROM ingest.{plugin}s"
+        )))
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+        let place = LoginBinding::new(
+            PluginUuid::parse(&mailbox)?,
+            env.alice_id,
+            "imap:imap.gmail.com:993:implicit",
+        );
+        let login = place.open(env.pools.keys(), &SealedValue::try_new(login)?)?;
+        assert!(
+            login
+                .as_json()
+                .windows(19)
+                .any(|part| part == b"super-secret-app-pw")
+        );
+        Ok(())
+    };
+    let before = stored("plugin").await?;
+    assert!(
+        before.contains(&new) && before.matches(&mailbox).count() >= 5,
+        "{before}"
+    );
+    let to_sources = RevertArgs {
+        database_url: None,
+        steps: None,
+        to: Some(20270107000001),
+        dry_run: false,
+        yes: true,
+    };
+    cmd_revert(&owner, &to_sources).await?;
+    assert_eq!(stored("source").await?, before);
+    opens("source").await?;
+
+    cmd_migrate(&owner, &Default::default(), &Plugins::new([])).await?;
+    assert_eq!(stored("plugin").await?, before);
+    opens("plugin").await?;
+    let draft = alice
+        .get_json(&format!("/api/plugins/draft/{link}"))
+        .await?;
+    assert_eq!(draft["draft"]["name"], "Mail");
+    assert_eq!(draft["draft"]["plugin_id"], mailbox);
+    assert_eq!(sync().await?, [0]);
+    // Also if the sync has to start again.
+    sqlx::query("DELETE FROM ingest.sync_places")
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(sync().await?, [0]);
+    assert_eq!(documents().await?, imported);
+    assert_eq!(feed().await?, shown);
+    owner.close().await;
+    Ok(())
+}
+
 /// New messages of a known conversation go to its document, wherever that is now.
 pub async fn known_conversations(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    let source = mail_source(&alice, "manual").await?;
+    let plugin = mail_plugin(&alice, "manual").await?;
     let import = json!({ "messages": messages(&[203]), "prefix": "Visa/2026" });
-    let console = format!("/api/sources/{source}/emails/import-thread");
+    let console = format!("/api/plugins/{plugin}/emails/import-thread");
     let first = alice.post_json(&console, import, StatusCode::OK).await?;
     assert_eq!(first["outcome"], "created");
     assert_eq!(first["file_ids"], json!([]));
@@ -140,14 +277,14 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     // An assistant cannot read which messages are in it, so it asks.
     let more = |numbers: &[u32]| {
         json!({
-            "source_id": source, "thread_messages": messages(numbers), "space": "family", "reason": "new reply"
+            "plugin_id": plugin, "thread_messages": messages(numbers), "space": "family", "reason": "new reply"
         })
     };
     let stored = count_disk_blobs(&env.blob_dir);
     let refused = env
         .tool_err(
             &jwt,
-            "import_source_document",
+            "import_plugin_items",
             more(&[202, 203]),
             "APPROVAL_REQUIRED",
         )
@@ -162,7 +299,7 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
     let second = env
-        .tool_ok(&jwt, "import_source_document", more(&[202, 203]))
+        .tool_ok(&jwt, "import_plugin_items", more(&[202, 203]))
         .await?;
     assert_eq!(second["id"], *id);
     assert_eq!(second["messages_imported"], 2);
@@ -184,7 +321,7 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     // The attachment was deleted. The next reply does not bring it back.
     delete(&alice, &file).await?;
     let third = env
-        .tool_ok(&jwt, "import_source_document", more(&[202, 203, 204]))
+        .tool_ok(&jwt, "import_plugin_items", more(&[202, 203, 204]))
         .await?;
     assert_eq!(third["id"], *id);
     assert_eq!(third["messages_imported"], 3);
@@ -207,20 +344,20 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
 /// The level of an assistant also limits what it imports, and nothing is left out without a word.
 pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    let mail = mail_source(&alice, "manual").await?;
+    let mail = mail_plugin(&alice, "manual").await?;
     let paperless = json!({
         "kind": "paperless", "name": "Scans", "base_url": "https://paperless.example.com",
         "api_token": "pl-test-token-secret", "save_pdf": true, "sync_mode": "manual"
     });
     let paperless = alice
-        .post_json("/api/sources", paperless, StatusCode::CREATED)
+        .post_json("/api/plugins", paperless, StatusCode::CREATED)
         .await?;
-    let paperless = json_str(&paperless["source"], "id")?;
+    let paperless = json_str(&paperless["plugin"], "id")?;
     let email = json!({
-        "source_id": mail, "folder": "INBOX", "uid": 202, "uidvalidity": 9001, "prefix": "Receipts",
+        "plugin_id": mail, "folder": "INBOX", "uid": 202, "uidvalidity": 9001, "prefix": "Receipts",
         "reason": "receipt"
     });
-    let lease = json!({ "source_id": paperless, "paperless_document_id": 418, "reason": "lease" });
+    let lease = json!({ "plugin_id": paperless, "paperless_document_id": 418, "reason": "lease" });
     env.tool_ok(&jwt, "orient", json!({})).await?;
     let agents = alice.get_json("/api/agents").await?;
     let agent = format!("/api/agents/{}", json_str(&agents[0], "id")?);
@@ -232,16 +369,16 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
         alice.put_status(&agent, limits, StatusCode::OK).await
     };
 
-    let auto = mail_source(&alice, "auto").await?;
-    let sync = json!({ "action": "sync", "source_id": auto });
-    let update = json!({ "action": "update", "source_id": auto, "enabled": true });
-    let on = json!({ "action": "update", "source_id": mail, "sync_mode": "auto" });
+    let auto = mail_plugin(&alice, "auto").await?;
+    let sync = json!({ "action": "sync", "plugin_id": auto });
+    let update = json!({ "action": "update", "plugin_id": auto, "enabled": true });
+    let on = json!({ "action": "update", "plugin_id": mail, "sync_mode": "auto" });
 
     limit(0, "read").await?;
     // A sync runs with the rights of the person, so it must not add what the assistant may not add itself.
     let no_sync = async |jwt: &str, code: &str| {
         for args in [&sync, &update, &on] {
-            env.tool_err(jwt, "manage_source", args.clone(), code)
+            env.tool_err(jwt, "manage_plugin", args.clone(), code)
                 .await?;
         }
         anyhow::Ok(())
@@ -251,7 +388,7 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     for import in [&email, &lease] {
         env.tool_err(
             &jwt,
-            "import_source_document",
+            "import_plugin_items",
             import.clone(),
             "WRITE_ACCESS_DENIED",
         )
@@ -264,18 +401,18 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
         "context:read context:write vault:read sharing:write sources:read sources:write",
     )?;
     no_sync(&no_files, "INSUFFICIENT_SCOPE").await?;
-    // Scans come only with an import, so nobody needs rights for files to switch the source on.
-    let set_auto = "UPDATE ingest.sources SET config = config || '{\"sync_mode\": \"auto\"}' WHERE id = $1::uuid";
+    // Scans come only with an import, so nobody needs rights for files to switch the plugin on.
+    let set_auto = "UPDATE ingest.plugins SET config = config || '{\"sync_mode\": \"auto\"}' WHERE id = $1::uuid";
     sqlx::query(set_auto)
         .bind(paperless)
         .execute(&env.ephemeral_admin_pool)
         .await?;
-    let on = json!({ "action": "update", "source_id": paperless, "enabled": true });
-    env.tool_ok(&no_files, "manage_source", on).await?;
+    let on = json!({ "action": "update", "plugin_id": paperless, "enabled": true });
+    env.tool_ok(&no_files, "manage_plugin", on).await?;
     let mut left_out = Vec::new();
     for import in [&email, &lease] {
         let done = env
-            .tool_ok(&no_files, "import_source_document", import.clone())
+            .tool_ok(&no_files, "import_plugin_items", import.clone())
             .await?;
         assert_eq!(done["outcome"], "created");
         assert_eq!(done["file_ids"], json!([]));
@@ -284,10 +421,10 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     }
     assert_eq!(count_disk_blobs(&env.blob_dir), stored);
 
-    env.tool_ok(&jwt, "manage_source", update).await?;
+    env.tool_ok(&jwt, "manage_plugin", update).await?;
     for ((import, prefix), left_out) in [(email, "Receipts"), (lease, "")].into_iter().zip(left_out)
     {
-        let done = env.tool_ok(&jwt, "import_source_document", import).await?;
+        let done = env.tool_ok(&jwt, "import_plugin_items", import).await?;
         assert_eq!(done["attachments_not_allowed"], json!([]));
         let document = record(&alice, &done["id"]).await?;
         let file = attached(&alice, &done["id"]).await?;
@@ -300,36 +437,38 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
 }
 
 /// Paging through a mailbox, choosing attachments and testing a connection.
-pub async fn assistants_look_into_sources(env: &TestServer) -> Result<()> {
+pub async fn assistants_look_into_plugins(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    let source = mail_source(&alice, "manual").await?;
+    let plugin = mail_plugin(&alice, "manual").await?;
     let mut args = json!({ "query": "weekly", "limit": 2 });
     // Without a mailbox there is no next page.
-    let all = env.tool_ok(&jwt, "search_sources", args.clone()).await?;
+    let all = env
+        .tool_ok(&jwt, "search_plugin_items", args.clone())
+        .await?;
     assert_eq!(all["has_more"], true, "{all}");
     assert!(all.get("next_before_uid").is_none(), "{all}");
     let mut wrong = args.clone();
     wrong["before_uid"] = json!(302);
-    env.tool_err(&jwt, "search_sources", wrong, "INVALID_INPUT")
+    env.tool_err(&jwt, "search_plugin_items", wrong, "INVALID_INPUT")
         .await?;
-    args["source_id"] = json!(source);
+    args["plugin_id"] = json!(plugin);
     // The filter applies to one page, so an empty page does not mean that there is nothing more.
     let mut imported = args.clone();
     imported["status"] = json!("imported");
-    let empty = env.tool_ok(&jwt, "search_sources", imported).await?;
+    let empty = env.tool_ok(&jwt, "search_plugin_items", imported).await?;
     assert_eq!(empty["documents"], json!([]));
     assert_eq!(empty["has_more"], true, "{empty}");
-    let first = env.tool_ok(&jwt, "search_sources", args.clone()).await?;
+    let first = env
+        .tool_ok(&jwt, "search_plugin_items", args.clone())
+        .await?;
     assert_eq!(first["next_before_uid"], 302, "{first}");
     args["before_uid"] = first["next_before_uid"].clone();
-    let second = env.tool_ok(&jwt, "search_sources", args).await?;
+    let second = env.tool_ok(&jwt, "search_plugin_items", args).await?;
     assert_eq!(second["has_more"], false, "{second}");
     assert_eq!(second["documents"][0]["uid"], 301, "{second}");
 
-    let mail = json!({ "source_id": source, "folder": "INBOX", "uid": 202, "uidvalidity": 9001 });
-    let shown = env
-        .tool_ok(&jwt, "get_source_document", mail.clone())
-        .await?;
+    let mail = json!({ "plugin_id": plugin, "folder": "INBOX", "uid": 202, "uidvalidity": 9001 });
+    let shown = env.tool_ok(&jwt, "get_plugin_item", mail.clone()).await?;
     assert_eq!(shown["attachments"][0]["index"], 0);
     let import = |indices: Value| {
         let mut import = mail.clone();
@@ -340,14 +479,14 @@ pub async fn assistants_look_into_sources(env: &TestServer) -> Result<()> {
     let mut without = import(json!([0]));
     without["save_attachments"] = json!(false);
     let thread = json!({
-        "source_id": source, "thread_messages": messages(&[202]), "attachment_indices": [0], "reason": "test"
+        "plugin_id": plugin, "thread_messages": messages(&[202]), "attachment_indices": [0], "reason": "test"
     });
     for wrong in [without, thread] {
-        env.tool_err(&jwt, "import_source_document", wrong, "INVALID_INPUT")
+        env.tool_err(&jwt, "import_plugin_items", wrong, "INVALID_INPUT")
             .await?;
     }
     let imported = env
-        .tool_ok(&jwt, "import_source_document", import(json!([])))
+        .tool_ok(&jwt, "import_plugin_items", import(json!([])))
         .await?;
     assert_eq!(imported["outcome"], "created");
     assert_eq!(imported["file_ids"], json!([]));
@@ -358,35 +497,35 @@ pub async fn assistants_look_into_sources(env: &TestServer) -> Result<()> {
         some["uid"] = json!(207);
         some
     };
-    env.tool_err(&jwt, "import_source_document", some(2), "INVALID_INPUT")
+    env.tool_err(&jwt, "import_plugin_items", some(2), "INVALID_INPUT")
         .await?;
-    let imported = env.tool_ok(&jwt, "import_source_document", some(1)).await?;
+    let imported = env.tool_ok(&jwt, "import_plugin_items", some(1)).await?;
     assert_eq!(imported["outcome"], "created", "{imported}");
     let file = attached(&alice, &imported["id"]).await?;
     assert_eq!(imported["file_ids"], json!([file["id"]]));
     assert_eq!(file["title"], "plan.pdf");
 
     let start = env.tool_ok(&jwt, "orient", json!({})).await?;
-    assert_eq!(start["sources"][0]["folders"], json!(["INBOX"]), "{start}");
-    let test = json!({ "action": "test", "source_id": source });
-    let tested = env.tool_ok(&jwt, "manage_source", test.clone()).await?;
+    assert_eq!(start["plugins"][0]["folders"], json!(["INBOX"]), "{start}");
+    let test = json!({ "action": "test", "plugin_id": plugin });
+    let tested = env.tool_ok(&jwt, "manage_plugin", test.clone()).await?;
     assert_eq!(tested["folders"], json!(["INBOX", "School"]), "{tested}");
     let mut wrong = test.clone();
     wrong["name"] = json!("Mail");
-    env.tool_err(&jwt, "manage_source", wrong, "INVALID_INPUT")
+    env.tool_err(&jwt, "manage_plugin", wrong, "INVALID_INPUT")
         .await?;
-    env.tool_err(&env.bob_jwt()?, "manage_source", test, "NOT_FOUND")
+    env.tool_err(&env.bob_jwt()?, "manage_plugin", test, "NOT_FOUND")
         .await?;
     let wrong = json!({
         "name": "Old password", "host": "imap.gmail.com", "username": "alice@gmail.com",
         "password": "horse-battery", "folders": ["INBOX"], "sync_mode": "manual"
     });
     let wrong = alice
-        .post_json("/api/sources", wrong, StatusCode::CREATED)
+        .post_json("/api/plugins", wrong, StatusCode::CREATED)
         .await?;
-    let test = json!({ "action": "test", "source_id": wrong["source"]["id"] });
+    let test = json!({ "action": "test", "plugin_id": wrong["plugin"]["id"] });
     let refused = env
-        .tool_err(&jwt, "manage_source", test, "QUERY_TIMEOUT")
+        .tool_err(&jwt, "manage_plugin", test, "QUERY_TIMEOUT")
         .await?
         .to_string();
     let short = "Authentication failed. Check mailbox credentials in Settings.";
@@ -400,30 +539,30 @@ pub async fn assistants_look_into_sources(env: &TestServer) -> Result<()> {
 /// The approval for a sensitive record also counts for the mail or Paperless document that it came from.
 pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    let mail = mail_source(&alice, "manual").await?;
+    let mail = mail_plugin(&alice, "manual").await?;
     let paperless = json!({
         "kind": "paperless", "name": "Scans", "base_url": "https://paperless.example.com",
         "api_token": "pl-test-token-secret", "save_pdf": true, "sync_mode": "manual"
     });
     let paperless = alice
-        .post_json("/api/sources", paperless, StatusCode::CREATED)
+        .post_json("/api/plugins", paperless, StatusCode::CREATED)
         .await?;
-    let paperless = json_str(&paperless["source"], "id")?;
+    let paperless = json_str(&paperless["plugin"], "id")?;
     let email =
-        |uid: u32| json!({ "source_id": mail, "folder": "INBOX", "uid": uid, "uidvalidity": 9001 });
+        |uid: u32| json!({ "plugin_id": mail, "folder": "INBOX", "uid": uid, "uidvalidity": 9001 });
     let import = |mut item: Value| {
         item["reason"] = json!("test");
         item
     };
-    let lease = json!({ "source_id": paperless, "paperless_document_id": 418 });
-    let preview = "get_source_document";
-    let save = "import_source_document";
+    let lease = json!({ "plugin_id": paperless, "paperless_document_id": 418 });
+    let preview = "get_plugin_item";
+    let save = "import_plugin_items";
 
     // While nothing is saved as sensitive, nobody asks.
     env.tool_ok(&jwt, preview, email(202)).await?;
     let scan = env.tool_ok(&jwt, save, import(lease.clone())).await?;
     env.tool_ok(&jwt, preview, lease.clone()).await?;
-    let console = format!("/api/sources/{mail}/emails/import-thread");
+    let console = format!("/api/plugins/{mail}/emails/import-thread");
     let thread = json!({ "messages": messages(&[202, 203, 206]) });
     let thread = alice.post_json(&console, thread, StatusCode::OK).await?;
     env.tool_ok(&jwt, preview, email(203)).await?;
@@ -490,7 +629,7 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
         env.tool_ok(&jwt, "manage_record", call).await
     };
     manage("archive").await?;
-    let conversation = json!({ "source_id": mail, "thread_messages": messages(&[202, 203, 206]), "reason": "test" });
+    let conversation = json!({ "plugin_id": mail, "thread_messages": messages(&[202, 203, 206]), "reason": "test" });
     for (item, record) in [(conversation, thread), (import(lease.clone()), scan)] {
         let skipped = env.tool_ok(&jwt, save, item).await?;
         assert_eq!(skipped["outcome"], "archived_skip", "{skipped}");
@@ -548,7 +687,7 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     let file = attached(&alice, &json!(scan)).await?;
     let file = json_str(&file, "id")?;
     alice.set_sensitive(file, true).await?;
-    let lease = json!({ "source_id": paperless, "paperless_document_id": 418 });
+    let lease = json!({ "plugin_id": paperless, "paperless_document_id": 418 });
     let refused = env
         .tool_err(&jwt, preview, lease.clone(), "APPROVAL_REQUIRED")
         .await?;
@@ -638,9 +777,9 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     alice
         .set_sensitive(json_str(&trip, "document_id")?, true)
         .await?;
-    let on = json!({ "action": "update", "source_id": mail, "sync_mode": "auto" });
-    env.tool_ok(&jwt, "manage_source", on).await?;
-    let done = env.sync_engine.sync_due_sources().await?;
+    let on = json!({ "action": "update", "plugin_id": mail, "sync_mode": "auto" });
+    env.tool_ok(&jwt, "manage_plugin", on).await?;
+    let done = env.sync_engine.sync_due_plugins().await?;
     assert_eq!(done.iter().map(|o| o.fetched_messages).sum::<u32>(), 1);
     assert_eq!(done.iter().map(|o| o.imported_documents).sum::<u32>(), 0);
 
@@ -658,7 +797,7 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     // Also if the person imported a reply meanwhile, which got the same key.
     let reply = json!({ "messages": messages(&[204]) });
     let reply = alice.post_json(&console, reply, StatusCode::OK).await?;
-    let whole = json!({ "source_id": mail, "thread_messages": messages(&[202, 203, 204]), "reason": "test" });
+    let whole = json!({ "plugin_id": mail, "thread_messages": messages(&[202, 203, 204]), "reason": "test" });
     env.tool_err(&jwt, save, whole, "NOT_FOUND").await?;
     let reply = record(&alice, &reply["document_id"]).await?;
     delete(&alice, &reply).await?;
@@ -680,7 +819,7 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     let single = json_str(&single, "id")?;
     alice.set_sensitive(single, true).await?;
     let both =
-        json!({ "source_id": mail, "thread_messages": messages(&[202, 203]), "reason": "test" });
+        json!({ "plugin_id": mail, "thread_messages": messages(&[202, 203]), "reason": "test" });
     let refused = env.tool_err(&jwt, save, both, "APPROVAL_REQUIRED").await?;
     assert!(refused.to_string().contains(single), "{refused}");
     env.tool_ok(&jwt, preview, email(202)).await?;

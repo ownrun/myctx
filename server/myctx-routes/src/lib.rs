@@ -24,7 +24,7 @@ pub use auth::oauth;
 use myctx_access::Access;
 use myctx_auth::{OAuthState, SignIns};
 use myctx_blobs::BlobStore;
-use myctx_plugins::{Connections, SourcesHandle};
+use myctx_plugins::{Connections, PluginsHandle};
 use myctx_records::Records;
 use myctx_requests::Requests;
 use myctx_search::Search;
@@ -34,7 +34,7 @@ pub use transfers::links as file_links;
 
 use crate::options::HttpOptions;
 
-/// Shared state for the root web Console (`/`), content preview, auth, and optional IMAP sources.
+/// Shared state for the root web Console (`/`), content preview, auth, and optional IMAP plugins.
 #[derive(Clone)]
 pub struct ConsoleState {
     pub options: Arc<HttpOptions>,
@@ -45,7 +45,7 @@ pub struct ConsoleState {
     pub sign_ins: SignIns,
     pub connections: Connections,
     pub oauth: Arc<OAuthState>,
-    pub sources: Option<SourcesHandle>,
+    pub plugins: Option<PluginsHandle>,
     pub blobs: Arc<dyn BlobStore>,
     pub transfers: Arc<FileTransfers>,
 }

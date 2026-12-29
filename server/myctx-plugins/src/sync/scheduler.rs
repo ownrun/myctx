@@ -10,7 +10,7 @@ use myctx_plugin_api::{Draft, FIND_NEW_TIMEOUT, Found};
 use myctx_records::imports::{add_import, may_add_files};
 use myctx_records::quotas::UploadTarget;
 use myctx_types::{
-    AuthScope, EffectiveScopes, RecordPrefix, SourceUuid, SpaceName, SyncMode, SyncPart, UserId,
+    AuthScope, EffectiveScopes, PluginUuid, RecordPrefix, SpaceName, SyncMode, SyncPart, UserId,
     Username,
 };
 use serde_json::Value;
@@ -19,14 +19,14 @@ use tokio::sync::watch;
 use super::import::add_file_contents;
 use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
 use super::types::{SyncAuditContext, SyncOutcome};
-use super::{SYNC_ACTOR, SourceSyncEngine};
+use super::{PluginSyncEngine, SYNC_ACTOR};
 use crate::store::{
-    SourceAuditAction, SourceAuditActor, SourceRecord, SyncTarget, get_place, get_user_source,
-    list_sources_to_sync, record_sync_error, record_sync_success, save_place,
+    PluginAuditAction, PluginAuditActor, PluginRecord, SyncTarget, get_place, get_user_plugin,
+    list_plugins_to_sync, record_sync_error, record_sync_success, save_place,
 };
 
 /// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
-/// writes documents, attaches files, and tracks source state
+/// writes documents, attaches files, and tracks plugin state
 /// (never `sharing:write` or `console:full`).
 fn background_sync_scopes() -> Result<EffectiveScopes> {
     Ok(EffectiveScopes::from_scopes([
@@ -40,41 +40,41 @@ fn background_sync_scopes() -> Result<EffectiveScopes> {
     .for_background())
 }
 
-/// A sync acts for the owner of the source, whoever started it.
+/// A sync acts for the owner of the plugin, whoever started it.
 #[expect(clippy::disallowed_methods, reason = "a sync acts for the owner")]
 fn sync_caller(owner: UserId) -> Result<Caller> {
     Ok(Caller::new(owner, background_sync_scopes()?, SYNC_ACTOR))
 }
 
-impl SourceSyncEngine {
-    /// The server's login cannot read sources, so each one is loaded as its owner. One that cannot
+impl PluginSyncEngine {
+    /// The server's login cannot read plugins, so each one is loaded as its owner. One that cannot
     /// be loaded does not hold up the others. Also returns how many those were.
-    async fn load_sources(
+    async fn load_plugins(
         &self,
         targets: impl IntoIterator<Item = SyncTarget>,
-        keep: impl Fn(&SyncTarget, &SourceRecord) -> bool,
-    ) -> Result<(Vec<SourceRecord>, usize)> {
-        let mut sources = Vec::new();
+        keep: impl Fn(&SyncTarget, &PluginRecord) -> bool,
+    ) -> Result<(Vec<PluginRecord>, usize)> {
+        let mut plugins = Vec::new();
         let mut failed = 0;
         for target in targets {
             let caller = sync_caller(target.owner_user_id)?;
-            match get_user_source(&self.connections, &caller, target.source_id).await {
-                Ok(source) => sources.extend(source.filter(|s| keep(&target, s))),
+            match get_user_plugin(&self.connections, &caller, target.plugin_id).await {
+                Ok(plugin) => plugins.extend(plugin.filter(|s| keep(&target, s))),
                 Err(error) => {
                     failed += 1;
-                    tracing::error!(source_id = %target.source_id, %error, "skipping a source that could not be loaded");
+                    tracing::error!(plugin_id = %target.plugin_id, %error, "skipping a plugin that could not be loaded");
                 }
             }
         }
-        Ok((sources, failed))
+        Ok((plugins, failed))
     }
 
-    /// Background polling loop spawned by `myctx worker` when `sources.enabled = true`.
+    /// Background polling loop spawned by `myctx worker` when plugins are on.
     pub async fn run_background_loop(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
         let tick = self.options.poll_tick;
         tracing::info!(
             poll_tick_secs = tick.as_secs(),
-            "email sources background sync loop started"
+            "email plugins background sync loop started"
         );
 
         loop {
@@ -82,8 +82,8 @@ impl SourceSyncEngine {
                 break;
             }
 
-            if let Err(err) = self.sync_due_sources_with_shutdown(Some(&shutdown)).await {
-                tracing::warn!(error = %format!("{err:#}"), "background email sources sweep encountered an error");
+            if let Err(err) = self.sync_due_plugins_with_shutdown(Some(&shutdown)).await {
+                tracing::warn!(error = %format!("{err:#}"), "background email plugins sweep encountered an error");
             }
 
             if *shutdown.borrow() {
@@ -101,48 +101,48 @@ impl SourceSyncEngine {
             }
         }
 
-        tracing::info!("email sources background sync loop stopped");
+        tracing::info!("email plugins background sync loop stopped");
     }
 
-    /// Sync all enabled sources whose `poll_interval_secs` has elapsed.
-    pub async fn sync_due_sources(&self) -> Result<Vec<SyncOutcome>> {
-        self.sync_due_sources_with_shutdown(None).await
+    /// Sync all enabled plugins whose `poll_interval_secs` has elapsed.
+    pub async fn sync_due_plugins(&self) -> Result<Vec<SyncOutcome>> {
+        self.sync_due_plugins_with_shutdown(None).await
     }
 
-    async fn sync_due_sources_with_shutdown(
+    async fn sync_due_plugins_with_shutdown(
         &self,
         shutdown: Option<&watch::Receiver<bool>>,
     ) -> Result<Vec<SyncOutcome>> {
-        let targets = list_sources_to_sync(&self.pools)
+        let targets = list_plugins_to_sync(&self.pools)
             .await
-            .context("failed listing due email sources")?;
-        // A source that changed since it was listed may no longer be due.
+            .context("failed listing due email plugins")?;
+        // A plugin that changed since it was listed may no longer be due.
         let (due, _failed) = self
-            .load_sources(
+            .load_plugins(
                 targets.into_iter().filter(|t| t.due),
                 SyncTarget::is_current,
             )
             .await?;
 
-        // Run due source syncs with bounded concurrency and a per-source wall-clock deadline
+        // Run due plugin syncs with bounded concurrency and a per-plugin wall-clock deadline
         // so one slow/tarpit IMAP server cannot starve other users.
         use futures_util::StreamExt as _;
         // Longer than a plugin has for one part, so what it found until its own deadline still gets saved.
-        const PER_SOURCE_DEADLINE: Duration = Duration::from_secs(FIND_NEW_TIMEOUT.as_secs() + 120);
+        const PER_PLUGIN_DEADLINE: Duration = Duration::from_secs(FIND_NEW_TIMEOUT.as_secs() + 120);
         const MAX_CONCURRENT_SCHEDULED_SYNCS: usize = 4;
 
         let results: Vec<Option<SyncOutcome>> = futures_util::stream::iter(due)
-            .map(|source| async move {
+            .map(|plugin| async move {
                 if shutdown.is_some_and(|s| *s.borrow()) {
                     return None;
                 }
                 let res = tokio::time::timeout(
-                    PER_SOURCE_DEADLINE,
-                    self.sync_source_record_with_shutdown(
-                        &source,
+                    PER_PLUGIN_DEADLINE,
+                    self.sync_plugin_record_with_shutdown(
+                        &plugin,
                         shutdown,
                         SyncAuditContext {
-                            actor: SourceAuditActor::Scheduler,
+                            actor: PluginAuditActor::Scheduler,
                             auth_key_id: None,
                             session_jti: None,
                         },
@@ -153,25 +153,25 @@ impl SourceSyncEngine {
                     Ok(Ok(outcome)) => outcome,
                     Ok(Err(err)) => {
                         tracing::warn!(
-                            source_id = %source.id,
-                            owner_user_id = %source.owner_user_id,
+                            plugin_id = %plugin.id,
+                            owner_user_id = %plugin.owner_user_id,
                             error = %format!("{err:#}"),
-                            "scheduled email source sync failed"
+                            "scheduled email plugin sync failed"
                         );
                         None
                     }
                     Err(_) => {
                         tracing::warn!(
-                            source_id = %source.id,
-                            owner_user_id = %source.owner_user_id,
-                            deadline_secs = PER_SOURCE_DEADLINE.as_secs(),
-                            "scheduled email source sync timed out"
+                            plugin_id = %plugin.id,
+                            owner_user_id = %plugin.owner_user_id,
+                            deadline_secs = PER_PLUGIN_DEADLINE.as_secs(),
+                            "scheduled email plugin sync timed out"
                         );
                         // The dropped future never reached its own error arm.
                         let recorded = async {
-                            let caller = sync_caller(source.owner_user_id)?;
-                            let message = "sync exceeded the per-source deadline";
-                            record_sync_error(&self.pools, &caller, &source, message).await?;
+                            let caller = sync_caller(plugin.owner_user_id)?;
+                            let message = "sync exceeded the per-plugin deadline";
+                            record_sync_error(&self.pools, &caller, &plugin, message).await?;
                             anyhow::Ok(())
                         };
                         if let Err(error) = recorded.await {
@@ -189,55 +189,55 @@ impl SourceSyncEngine {
         Ok(outcomes)
     }
 
-    /// Sync all enabled sources (used by `myctx sync-sources`). Also returns how many could not be
+    /// Sync all enabled plugins (used by `myctx sync-plugins`). Also returns how many could not be
     /// loaded.
     pub async fn sync_all_enabled(
         &self,
         owner_filter: Option<UserId>,
-    ) -> Result<(Vec<(SourceRecord, Result<SyncOutcome>)>, usize)> {
-        let targets = list_sources_to_sync(&self.pools)
+    ) -> Result<(Vec<(PluginRecord, Result<SyncOutcome>)>, usize)> {
+        let targets = list_plugins_to_sync(&self.pools)
             .await
-            .context("failed listing enabled email sources")?;
-        let (sources, failed) = self
-            .load_sources(
+            .context("failed listing enabled email plugins")?;
+        let (plugins, failed) = self
+            .load_plugins(
                 targets
                     .into_iter()
                     .filter(|t| owner_filter.is_none_or(|owner| t.owner_user_id == owner)),
-                |_, source| source.enabled,
+                |_, plugin| plugin.enabled,
             )
             .await?;
 
-        let mut results = Vec::with_capacity(sources.len());
-        for source in sources {
-            let outcome = self.sync_source_record(&source).await;
-            results.push((source, outcome));
+        let mut results = Vec::with_capacity(plugins.len());
+        for plugin in plugins {
+            let outcome = self.sync_plugin_record(&plugin).await;
+            results.push((plugin, outcome));
         }
         Ok((results, failed))
     }
 
-    /// Sync a specific source by ID (must belong to an enabled `mcp.users` entry).
-    pub async fn sync_source_by_id(&self, source_id: SourceUuid) -> Result<SyncOutcome> {
-        let targets = list_sources_to_sync(&self.pools)
+    /// Sync a specific plugin by ID (must belong to an enabled `mcp.users` entry).
+    pub async fn sync_plugin_by_id(&self, plugin_id: PluginUuid) -> Result<SyncOutcome> {
+        let targets = list_plugins_to_sync(&self.pools)
             .await
-            .with_context(|| format!("failed finding source {source_id}"))?;
+            .with_context(|| format!("failed finding plugin {plugin_id}"))?;
         let target = targets
             .into_iter()
-            .find(|t| t.source_id == source_id)
-            .with_context(|| format!("source {source_id} not found or owner is disabled"))?;
+            .find(|t| t.plugin_id == plugin_id)
+            .with_context(|| format!("plugin {plugin_id} not found or owner is disabled"))?;
         let caller = sync_caller(target.owner_user_id)?;
-        let source = get_user_source(&self.connections, &caller, source_id)
+        let plugin = get_user_plugin(&self.connections, &caller, plugin_id)
             .await
-            .with_context(|| format!("failed loading source {source_id}"))?
-            .with_context(|| format!("source {source_id} is gone"))?;
-        self.sync_source_record(&source).await
+            .with_context(|| format!("failed loading plugin {plugin_id}"))?
+            .with_context(|| format!("plugin {plugin_id} is gone"))?;
+        self.sync_plugin_record(&plugin).await
     }
 
-    /// Execute an incremental sync for one `SourceRecord` with in-process & cross-process single-flight protection.
-    pub async fn sync_source_record(&self, source: &SourceRecord) -> Result<SyncOutcome> {
-        self.sync_source_record_with_audit(
-            source,
+    /// Execute an incremental sync for one `PluginRecord` with in-process & cross-process single-flight protection.
+    pub async fn sync_plugin_record(&self, plugin: &PluginRecord) -> Result<SyncOutcome> {
+        self.sync_plugin_record_with_audit(
+            plugin,
             SyncAuditContext {
-                actor: SourceAuditActor::Cli,
+                actor: PluginAuditActor::Cli,
                 auth_key_id: None,
                 session_jti: None,
             },
@@ -246,109 +246,109 @@ impl SourceSyncEngine {
     }
 
     /// Execute an incremental sync with explicit caller attribution for `ingest.audit_log`.
-    pub async fn sync_source_record_with_audit(
+    pub async fn sync_plugin_record_with_audit(
         &self,
-        source: &SourceRecord,
+        plugin: &PluginRecord,
         audit: SyncAuditContext<'_>,
     ) -> Result<SyncOutcome> {
-        self.sync_source_record_with_shutdown(source, None, audit)
+        self.sync_plugin_record_with_shutdown(plugin, None, audit)
             .await?
-            .ok_or_else(|| anyhow::anyhow!("Source is disabled or no longer available"))
+            .ok_or_else(|| anyhow::anyhow!("Plugin is disabled or no longer available"))
     }
 
-    async fn sync_source_record_with_shutdown(
+    async fn sync_plugin_record_with_shutdown(
         &self,
-        source: &SourceRecord,
+        plugin: &PluginRecord,
         shutdown: Option<&watch::Receiver<bool>>,
         audit: SyncAuditContext<'_>,
     ) -> Result<Option<SyncOutcome>> {
-        let scheduled = audit.actor == SourceAuditActor::Scheduler;
-        let Some(_in_flight_guard) = InFlightGuard::try_acquire(&self.in_flight, source.id) else {
+        let scheduled = audit.actor == PluginAuditActor::Scheduler;
+        let Some(_in_flight_guard) = InFlightGuard::try_acquire(&self.in_flight, plugin.id) else {
             if scheduled {
                 return Ok(None);
             }
             return Err(anyhow::anyhow!(
-                "sync is already in progress for source {:?}",
-                source.name
+                "sync is already in progress for plugin {:?}",
+                plugin.name
             ));
         };
-        let Some(pg_lock) = PgAdvisoryLockGuard::try_acquire(&self.pools, source.id).await? else {
+        let Some(pg_lock) = PgAdvisoryLockGuard::try_acquire(&self.pools, plugin.id).await? else {
             if scheduled {
                 return Ok(None);
             }
             return Err(anyhow::anyhow!(
-                "sync is already in progress for source {:?} in another process",
-                source.name
+                "sync is already in progress for plugin {:?} in another process",
+                plugin.name
             ));
         };
-        let result = self.sync_locked(source, shutdown, audit).await;
+        let result = self.sync_locked(plugin, shutdown, audit).await;
         pg_lock.release().await;
         result
     }
 
     async fn sync_locked(
         &self,
-        listed: &SourceRecord,
+        listed: &PluginRecord,
         shutdown: Option<&watch::Receiver<bool>>,
         audit: SyncAuditContext<'_>,
     ) -> Result<Option<SyncOutcome>> {
         // A queued request can wait behind a sync or a configuration edit.
         // Scheduled work must still be the due revision. An explicit request
-        // can use the latest settings. After an ownership change the row rules hide the source.
+        // can use the latest settings. After an ownership change the row rules hide the plugin.
         let caller = sync_caller(listed.owner_user_id)?;
-        let Some(current) = get_user_source(&self.connections, &caller, listed.id)
+        let Some(current) = get_user_plugin(&self.connections, &caller, listed.id)
             .await?
             .filter(|s| s.enabled)
         else {
             return Ok(None);
         };
-        if audit.actor == SourceAuditActor::Scheduler && current.updated_at != listed.updated_at {
+        if audit.actor == PluginAuditActor::Scheduler && current.updated_at != listed.updated_at {
             return Ok(None);
         }
-        if matches!(audit.actor, SourceAuditActor::McpClient(_))
+        if matches!(audit.actor, PluginAuditActor::McpClient(_))
             && current.settings.sync_mode == SyncMode::Manual
         {
-            return Err(anyhow::anyhow!("Source is configured for on-demand access"));
+            return Err(anyhow::anyhow!("Plugin is configured for on-demand access"));
         }
-        let source = &current;
+        let plugin = &current;
         let owner_user = self
             .pools
-            .lookup_user_by_id(source.owner_user_id)
+            .lookup_user_by_id(plugin.owner_user_id)
             .await
             .map_err(|e| {
                 anyhow::anyhow!(
-                    "failed looking up source owner {}: {e}",
-                    source.owner_user_id
+                    "failed looking up plugin owner {}: {e}",
+                    plugin.owner_user_id
                 )
             })?;
         let owner_username = owner_user
             .as_ref()
             .map(|u| u.username.as_str().to_string())
-            .unwrap_or_else(|| source.owner_user_id.to_string());
+            .unwrap_or_else(|| plugin.owner_user_id.to_string());
 
         let res = match owner_user {
             Some(ref u) => {
-                self.sync_source_inner(&caller, source, &u.username, shutdown)
+                self.sync_plugin_inner(&caller, plugin, &u.username, shutdown)
                     .await
             }
             None => Err(anyhow::anyhow!(
-                "source {:?} owner {} is disabled or not registered",
-                source.name,
-                source.owner_user_id
+                "plugin {:?} owner {} is disabled or not registered",
+                plugin.name,
+                plugin.owner_user_id
             )),
         };
 
         match res {
             Ok((outcome, completed)) => {
                 if completed {
-                    record_sync_success(&self.pools, &caller, source, outcome.imported_documents)
+                    record_sync_success(&self.pools, &caller, plugin, outcome.imported_documents)
                         .await?;
                 }
                 self.record_audit(
                     &caller,
                     owner_username.as_str(),
-                    source.id,
-                    SourceAuditAction::SourceSynced,
+                    plugin.id,
+                    PluginAuditAction::PluginSynced,
                     audit,
                     serde_json::json!({
                         "fetched_messages": outcome.fetched_messages,
@@ -360,7 +360,7 @@ impl SourceSyncEngine {
                     }),
                 )
                 .await;
-                self.invalidate_feed_cache(source.owner_user_id);
+                self.invalidate_feed_cache(plugin.owner_user_id);
                 Ok(Some(outcome))
             }
             // Another sync advanced the mailbox. Do not overwrite its status.
@@ -374,7 +374,7 @@ impl SourceSyncEngine {
             }
             Err(err) => {
                 let full_err = format!("{err:#}");
-                if let Err(error) = record_sync_error(&self.pools, &caller, source, &full_err).await
+                if let Err(error) = record_sync_error(&self.pools, &caller, plugin, &full_err).await
                 {
                     tracing::warn!(%error, "could not record sync failure");
                 }
@@ -382,8 +382,8 @@ impl SourceSyncEngine {
                 self.record_audit(
                     &caller,
                     owner_username.as_str(),
-                    source.id,
-                    SourceAuditAction::SourceSyncFailed,
+                    plugin.id,
+                    PluginAuditAction::PluginSyncFailed,
                     audit,
                     serde_json::json!({ "error": bounded_err }),
                 )
@@ -393,29 +393,29 @@ impl SourceSyncEngine {
         }
     }
 
-    async fn sync_source_inner(
+    async fn sync_plugin_inner(
         &self,
         caller: &Caller,
-        source: &SourceRecord,
+        plugin: &PluginRecord,
         owner_username: &Username,
         shutdown: Option<&watch::Receiver<bool>>,
     ) -> Result<(SyncOutcome, bool)> {
-        let plugin = self.plugin(source.kind)?;
-        let Some(finder) = plugin.finds_new() else {
+        let system = self.system(plugin.kind)?;
+        let Some(finder) = system.finds_new() else {
             return Err(anyhow::anyhow!(
-                "source {:?} ({}) operates on-demand and does not support background IMAP sync",
-                source.name,
-                source.kind.as_str()
+                "plugin {:?} ({}) operates on-demand and does not support background IMAP sync",
+                plugin.name,
+                plugin.kind.as_str()
             ));
         };
 
-        let login = source.open_login(self.pools.keys())?;
-        let connection = self.connection(source, &login);
+        let login = plugin.open_login(self.pools.keys())?;
+        let connection = self.connection(plugin, &login);
 
         let mut outcome = SyncOutcome {
-            source_id: source.id,
-            source_name: source.name.clone(),
-            owner_user_id: source.owner_user_id,
+            plugin_id: plugin.id,
+            plugin_name: plugin.name.clone(),
+            owner_user_id: plugin.owner_user_id,
             owner_role: owner_username.clone(),
             fetched_messages: 0,
             imported_documents: 0,
@@ -425,18 +425,18 @@ impl SourceSyncEngine {
         };
 
         let mut interrupted = false;
-        for part in &source.settings.parts {
+        for part in &plugin.settings.parts {
             if shutdown.is_some_and(|s| *s.borrow()) {
                 tracing::info!(
-                    source_id = %source.id,
+                    plugin_id = %plugin.id,
                     folder = %part,
-                    "stopping email source sync early between folders due to shutdown"
+                    "stopping email plugin sync early between folders due to shutdown"
                 );
                 interrupted = true;
                 break;
             }
 
-            let mut place = get_place(&self.pools, caller, source.id, part)
+            let mut place = get_place(&self.pools, caller, plugin.id, part)
                 .await
                 .map_err(|e| anyhow::anyhow!("failed reading cursor for folder {part:?}: {e}"))?;
             let news = finder.find_new(&connection, part, place.as_ref()).await?;
@@ -448,9 +448,9 @@ impl SourceSyncEngine {
             for item in news.items {
                 if shutdown.is_some_and(|s| *s.borrow()) {
                     tracing::info!(
-                        source_id = %source.id,
+                        plugin_id = %plugin.id,
                         item = %item.name,
-                        "stopping email source sync early mid-folder due to shutdown"
+                        "stopping email plugin sync early mid-folder due to shutdown"
                     );
                     interrupted = true;
                     break;
@@ -466,7 +466,7 @@ impl SourceSyncEngine {
                         let saved = self
                             .save_new_item(
                                 caller,
-                                source,
+                                plugin,
                                 owner_username,
                                 part,
                                 place.as_ref(),
@@ -486,7 +486,7 @@ impl SourceSyncEngine {
                     Found::Unreadable => {}
                 }
 
-                self.move_to(caller, source, part, &mut place, item.place)
+                self.move_to(caller, plugin, part, &mut place, item.place)
                     .await?;
             }
 
@@ -494,12 +494,12 @@ impl SourceSyncEngine {
                 break;
             }
 
-            self.move_to(caller, source, part, &mut place, news.place)
+            self.move_to(caller, plugin, part, &mut place, news.place)
                 .await?;
         }
 
         tracing::info!(
-            source_id = %outcome.source_id,
+            plugin_id = %outcome.plugin_id,
             owner_role = %outcome.owner_role,
             fetched = outcome.fetched_messages,
             imported = outcome.imported_documents,
@@ -507,7 +507,7 @@ impl SourceSyncEngine {
             skipped_filtered = outcome.skipped_filtered,
             skipped_oversized = outcome.skipped_oversized,
             interrupted,
-            "completed email source sync"
+            "completed email plugin sync"
         );
 
         Ok((outcome, !interrupted))
@@ -516,13 +516,13 @@ impl SourceSyncEngine {
     async fn move_to(
         &self,
         caller: &Caller,
-        source: &SourceRecord,
+        plugin: &PluginRecord,
         part: &SyncPart,
         place: &mut Option<Value>,
         next: Value,
     ) -> Result<()> {
         if place.as_ref() != Some(&next) {
-            save_place(&self.pools, caller, source, part, place.as_ref(), &next)
+            save_place(&self.pools, caller, plugin, part, place.as_ref(), &next)
                 .await
                 .context("failed updating IMAP cursor")?;
             *place = Some(next);
@@ -538,7 +538,7 @@ impl SourceSyncEngine {
     async fn save_new_item(
         &self,
         caller: &Caller,
-        source: &SourceRecord,
+        plugin: &PluginRecord,
         owner_username: &Username,
         part: &SyncPart,
         place: Option<&Value>,
@@ -546,12 +546,12 @@ impl SourceSyncEngine {
     ) -> Result<Option<u32>> {
         let space =
             SpaceName::try_new(owner_username.as_str()).map_err(|err| anyhow::anyhow!(err))?;
-        let reason = format!("Synced email from {} ({part})", source.name);
+        let reason = format!("Synced email from {} ({part})", plugin.name);
 
         let mut saved_keys = std::mem::take(&mut draft.saved_keys);
         if draft.in_conversations {
             saved_keys = self
-                .with_conversations(source.owner_user_id, source.id, saved_keys)
+                .with_conversations(plugin.owner_user_id, plugin.id, saved_keys)
                 .await
                 .context("failed looking for the conversation of an email")?;
         }
@@ -579,8 +579,8 @@ impl SourceSyncEngine {
             .map_err(|e| anyhow::anyhow!("failed writing attachment blob: {e}"))?;
         let external_key = staged.external_key.clone();
 
-        let source_id = source.id;
-        let revision = source.updated_at;
+        let plugin_id = plugin.id;
+        let revision = plugin.updated_at;
         let part = part.as_str().to_owned();
         let place = place.cloned();
         let keys = self.pools.keys().clone();
@@ -589,8 +589,8 @@ impl SourceSyncEngine {
             .with_write_tx(&caller.with_reason(reason), move |tx| {
                 Box::pin(async move {
                     let current: bool =
-                        sqlx::query_scalar("SELECT context.lock_sync_source($1,$2,$3,$4)")
-                            .bind(source_id.as_uuid())
+                        sqlx::query_scalar("SELECT context.lock_sync_plugin($1,$2,$3,$4)")
+                            .bind(plugin_id.as_uuid())
                             .bind(revision.to_sqlx())
                             .bind(part)
                             .bind(place)
@@ -620,7 +620,7 @@ impl SourceSyncEngine {
 
         if let Some(files) = files {
             self.wake_after_import(files > 0);
-            self.clear_dismissed_triage_keys(caller, source.id, &[external_key], label)
+            self.clear_dismissed_triage_keys(caller, plugin.id, &[external_key], label)
                 .await;
         }
         Ok(files)
@@ -642,7 +642,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn background_sync_has_only_document_file_and_source_access() -> Result<()> {
+    fn background_sync_has_only_document_file_and_plugin_access() -> Result<()> {
         let scopes = background_sync_scopes()?;
         assert!(scopes.is_background());
         assert!(!scopes.is_console_full());

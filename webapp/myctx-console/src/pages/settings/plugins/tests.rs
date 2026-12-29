@@ -1,10 +1,10 @@
-use myctx_console_api::sources::{ImapTlsModeWire, SourceDraftView};
+use myctx_console_api::plugins::{ImapTlsModeWire, PluginDraftView};
 use uuid::Uuid;
 
 use super::*;
 
-fn sample_source(id: SourceUuid, kind: SourceKindWire) -> SourceView {
-    SourceView {
+fn sample_plugin(id: PluginUuid, kind: PluginKindWire) -> PluginView {
+    PluginView {
         id,
         kind,
         name: "Existing".to_string(),
@@ -20,10 +20,10 @@ fn sample_source(id: SourceUuid, kind: SourceKindWire) -> SourceView {
         max_initial_messages: 50,
         poll_interval: std::time::Duration::from_secs(300),
         sync_mode: SyncModeWire::Manual,
-        base_url: (kind == SourceKindWire::Paperless)
+        base_url: (kind == PluginKindWire::Paperless)
             .then(|| "https://paperless.example.com".to_string()),
-        include_tags: (kind == SourceKindWire::Paperless).then(Vec::new),
-        save_pdf: (kind == SourceKindWire::Paperless).then_some(false),
+        include_tags: (kind == PluginKindWire::Paperless).then(Vec::new),
+        save_pdf: (kind == PluginKindWire::Paperless).then_some(false),
         enabled: true,
         last_sync_at: None,
         last_success_at: None,
@@ -96,15 +96,15 @@ fn csv_presets_rules_and_url_helpers_work_cleanly() {
     );
     assert_eq!(
         validate_paperless_url("ftp://paperless.example.com"),
-        Err(SourceFormError::InvalidBaseUrlScheme)
+        Err(PluginFormError::InvalidBaseUrlScheme)
     );
     assert_eq!(
         validate_paperless_url("https://user:pass@paperless.example.com"),
-        Err(SourceFormError::InvalidBaseUrlHostOrCredentials)
+        Err(PluginFormError::InvalidBaseUrlHostOrCredentials)
     );
     assert_eq!(
         validate_paperless_url("not a url"),
-        Err(SourceFormError::InvalidBaseUrlSyntax)
+        Err(PluginFormError::InvalidBaseUrlSyntax)
     );
 
     assert_eq!(
@@ -114,41 +114,41 @@ fn csv_presets_rules_and_url_helpers_work_cleanly() {
 }
 
 #[test]
-fn draft_binding_enforces_target_isolation_and_missing_source_errors() -> anyhow::Result<()> {
-    let existing_id = SourceUuid::from_non_nil(Uuid::from_u128(10))?;
-    let missing_id = SourceUuid::from_non_nil(Uuid::from_u128(99))?;
-    let sources = vec![sample_source(existing_id, SourceKindWire::Imap)];
+fn draft_binding_enforces_target_isolation_and_missing_plugin_errors() -> anyhow::Result<()> {
+    let existing_id = PluginUuid::from_non_nil(Uuid::from_u128(10))?;
+    let missing_id = PluginUuid::from_non_nil(Uuid::from_u128(99))?;
+    let plugins = vec![sample_plugin(existing_id, PluginKindWire::Imap)];
 
     // Creation draft binds to New.
-    let create_draft = SourceDraftView {
-        kind: Some(SourceKindWire::Paperless),
-        ..SourceDraftView::default()
+    let create_draft = PluginDraftView {
+        kind: Some(PluginKindWire::Paperless),
+        ..PluginDraftView::default()
     };
-    let b = bind_source_draft(create_draft, &sources)?;
-    assert_eq!(b.target, SourceRouteTarget::New);
-    assert_eq!(b.kind, SourceKindWire::Paperless);
+    let b = bind_plugin_draft(create_draft, &plugins)?;
+    assert_eq!(b.target, PluginRouteTarget::New);
+    assert_eq!(b.kind, PluginKindWire::Paperless);
 
-    // Edit draft for missing source must fail instead of falling back to creation.
-    let missing_draft = SourceDraftView {
-        source_id: Some(missing_id),
-        ..SourceDraftView::default()
+    // Edit draft for missing plugin must fail instead of falling back to creation.
+    let missing_draft = PluginDraftView {
+        plugin_id: Some(missing_id),
+        ..PluginDraftView::default()
     };
     assert_eq!(
-        bind_source_draft(missing_draft, &sources),
-        Err(SourceFormError::DraftSourceNotFound(missing_id))
+        bind_plugin_draft(missing_draft, &plugins),
+        Err(PluginFormError::DraftPluginNotFound(missing_id))
     );
 
-    // Edit draft with mismatched connector kind fails closed.
-    let mismatch_draft = SourceDraftView {
-        source_id: Some(existing_id),
-        kind: Some(SourceKindWire::Paperless),
-        ..SourceDraftView::default()
+    // Edit draft with mismatched plugin kind fails closed.
+    let mismatch_draft = PluginDraftView {
+        plugin_id: Some(existing_id),
+        kind: Some(PluginKindWire::Paperless),
+        ..PluginDraftView::default()
     };
     assert_eq!(
-        bind_source_draft(mismatch_draft, &sources),
-        Err(SourceFormError::DraftKindMismatch {
-            expected: SourceKindWire::Paperless,
-            actual: SourceKindWire::Imap,
+        bind_plugin_draft(mismatch_draft, &plugins),
+        Err(PluginFormError::DraftKindMismatch {
+            expected: PluginKindWire::Paperless,
+            actual: PluginKindWire::Imap,
         })
     );
     Ok(())
@@ -212,14 +212,14 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     });
     assert_eq!(
         build_imap_payload(&tag_only).err(),
-        Some(SourceFormError::RuleMissingMatcher)
+        Some(PluginFormError::RuleMissingMatcher)
     );
 
     let mut missing_pw = valid_imap;
     missing_pw.password = String::new();
     assert_eq!(
         build_imap_payload(&missing_pw).err(),
-        Some(SourceFormError::MissingPasswordForCreate)
+        Some(PluginFormError::MissingPasswordForCreate)
     );
 
     // Edit without connection change permits blank password.
@@ -232,7 +232,7 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     edit_host_changed.connection_changed = true;
     assert_eq!(
         build_imap_payload(&edit_host_changed).err(),
-        Some(SourceFormError::MissingPasswordForConnectionChange)
+        Some(PluginFormError::MissingPasswordForConnectionChange)
     );
 
     let valid_pl = PaperlessFormInput {
@@ -253,7 +253,7 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     let p = build_paperless_payload(&valid_pl)?;
     assert_eq!(
         p.kind,
-        Some(myctx_console_api::sources::SourceKindWire::Paperless)
+        Some(myctx_console_api::plugins::PluginKindWire::Paperless)
     );
     assert_eq!(p.base_url, "https://paperless.example.com");
     assert_eq!(p.include_tags, vec!["tax", "medical"]);
@@ -268,65 +268,65 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     };
     assert_eq!(
         build_paperless_payload(&pl_url_changed).err(),
-        Some(SourceFormError::MissingApiTokenForUrlChange)
+        Some(PluginFormError::MissingApiTokenForUrlChange)
     );
     Ok(())
 }
 
 #[test]
-fn formats_paperless_and_imap_source_subtitles() -> anyhow::Result<()> {
-    let id = SourceUuid::from_non_nil(Uuid::from_u128(1))?;
+fn formats_paperless_and_imap_plugin_subtitles() -> anyhow::Result<()> {
+    let id = PluginUuid::from_non_nil(Uuid::from_u128(1))?;
 
     // Paperless variants: PDF copy, reference only with port, empty/invalid base URL, paused, synced.
-    let mut pl = sample_source(id, SourceKindWire::Paperless);
+    let mut pl = sample_plugin(id, PluginKindWire::Paperless);
     pl.save_pdf = Some(true);
     assert_eq!(
-        format_source_subtitle(&pl),
+        format_plugin_subtitle(&pl),
         "paperless.example.com \u{00B7} PDF copy"
     );
 
     pl.save_pdf = Some(false);
     pl.base_url = Some("https://paperless.example.com:8443/api".to_string());
     assert_eq!(
-        format_source_subtitle(&pl),
+        format_plugin_subtitle(&pl),
         "paperless.example.com:8443 \u{00B7} Reference only"
     );
 
     pl.base_url = Some("   ".to_string());
     assert_eq!(
-        format_source_subtitle(&pl),
+        format_plugin_subtitle(&pl),
         "Paperless-ngx \u{00B7} Reference only"
     );
 
     pl.base_url = Some("paperless.local".to_string());
     assert_eq!(
-        format_source_subtitle(&pl),
+        format_plugin_subtitle(&pl),
         "paperless.local \u{00B7} Reference only"
     );
 
     pl.base_url = Some("https://paperless.example.com".to_string());
     pl.last_sync_at = Some("2026-01-05T10:05:00Z".parse()?);
     assert_eq!(
-        format_source_subtitle(&pl),
+        format_plugin_subtitle(&pl),
         "paperless.example.com \u{00B7} Synced Jan 5, 2026"
     );
 
     pl.enabled = false;
     assert_eq!(
-        format_source_subtitle(&pl),
+        format_plugin_subtitle(&pl),
         "paperless.example.com \u{00B7} Paused"
     );
 
     // IMAP variants: manual triage, 1/2/3+ folders, auto-import pending/synced, paused without user/folders.
-    let mut imap = sample_source(id, SourceKindWire::Imap);
+    let mut imap = sample_plugin(id, PluginKindWire::Imap);
     assert_eq!(
-        format_source_subtitle(&imap),
+        format_plugin_subtitle(&imap),
         "alice@example.com \u{00B7} INBOX \u{00B7} Triage in Feed"
     );
 
     imap.folders = vec!["INBOX".to_string(), "Receipts".to_string()];
     assert_eq!(
-        format_source_subtitle(&imap),
+        format_plugin_subtitle(&imap),
         "alice@example.com \u{00B7} INBOX, Receipts \u{00B7} Triage in Feed"
     );
 
@@ -337,26 +337,26 @@ fn formats_paperless_and_imap_source_subtitles() -> anyhow::Result<()> {
         "Medical".to_string(),
     ];
     assert_eq!(
-        format_source_subtitle(&imap),
+        format_plugin_subtitle(&imap),
         "alice@example.com \u{00B7} INBOX, Receipts +2 \u{00B7} Triage in Feed"
     );
 
     imap.folders = vec!["INBOX".to_string()];
     imap.sync_mode = SyncModeWire::Auto;
     assert_eq!(
-        format_source_subtitle(&imap),
+        format_plugin_subtitle(&imap),
         "alice@example.com \u{00B7} INBOX \u{00B7} Auto-import pending"
     );
 
     imap.last_sync_at = Some("2026-01-05T10:05:00Z".parse()?);
     assert_eq!(
-        format_source_subtitle(&imap),
+        format_plugin_subtitle(&imap),
         "alice@example.com \u{00B7} INBOX \u{00B7} Synced Jan 5, 2026"
     );
 
     imap.username = String::new();
     imap.folders.clear();
     imap.enabled = false;
-    assert_eq!(format_source_subtitle(&imap), "Paused");
+    assert_eq!(format_plugin_subtitle(&imap), "Paused");
     Ok(())
 }

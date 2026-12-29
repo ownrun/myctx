@@ -17,4 +17,4 @@ pub use client::{
 };
 pub use login::PaperlessCredentials;
 pub use plugin::PaperlessPlugin;
-pub use settings::PaperlessSourceConfig;
+pub use settings::PaperlessPluginConfig;

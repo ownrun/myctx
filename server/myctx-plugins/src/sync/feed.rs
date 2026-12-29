@@ -9,26 +9,26 @@ use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_db::{RowEntityUuid as _, RowValidated as _, from_sqlx};
 use myctx_plugin_api::{Conversation, ItemRef, ListedItem, Page, Query};
 use myctx_types::{
-    AuthScope, ExternalKey, ImapFolder, RecordUuid, SourceKind, SourceUuid, SpaceName, SyncPart,
+    AuthScope, ExternalKey, ImapFolder, PluginKind, PluginUuid, RecordUuid, SpaceName, SyncPart,
     UserId,
 };
 use sqlx::Row;
 
-use super::SourceSyncEngine;
+use super::PluginSyncEngine;
 use super::cache::{CachedFeedPayload, ExistingDocumentInfo, FeedCacheKey, FeedItem};
 use super::import::{parse_thread_message_keys_from_header, require_original_in_tx};
 use super::old_items::ItemFields;
 use super::types::{
-    EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
+    EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedPluginStatus, EmailFeedRequest,
     EmailImportStatus, EmailThreadMember, PreviewOutcome, SearchOutcome,
 };
 use crate::error::service_error;
-use crate::store::{SourceRecord, get_user_source, list_dismissed_keys, list_user_sources};
+use crate::store::{PluginRecord, get_user_plugin, list_dismissed_keys, list_user_plugins};
 
-const MAX_FEED_CONCURRENT_SOURCES: usize = 4;
+const MAX_FEED_CONCURRENT_PLUGINS: usize = 4;
 const DEFAULT_FEED_LIMIT: usize = 30;
 const MAX_FEED_LIMIT: usize = 100;
-const MAX_FEED_PER_SOURCE_LIMIT: usize = 50;
+const MAX_FEED_PER_PLUGIN_LIMIT: usize = 50;
 
 struct FeedFilterParams {
     limit: usize,
@@ -77,15 +77,15 @@ impl FeedFilterParams {
     fn cache_key(
         &self,
         owner_user_id: UserId,
-        source_id: Option<SourceUuid>,
-        kind: Option<SourceKind>,
-        sources: &[SourceRecord],
+        plugin_id: Option<PluginUuid>,
+        kind: Option<PluginKind>,
+        plugins: &[PluginRecord],
     ) -> FeedCacheKey {
-        let revisions = sources.iter().map(|src| (src.id, src.updated_at)).collect();
+        let revisions = plugins.iter().map(|src| (src.id, src.updated_at)).collect();
         FeedCacheKey {
             revisions,
             owner_user_id,
-            source_id,
+            plugin_id,
             kind,
             folder: self.folder.clone(),
             query: self.query.clone(),
@@ -99,9 +99,9 @@ impl FeedFilterParams {
     }
 }
 
-enum FeedSourceSelection {
+enum FeedPluginSelection {
     EarlyReturn(EmailFeedOutcome),
-    Sources(Vec<SourceRecord>),
+    Plugins(Vec<PluginRecord>),
 }
 
 /// The list of the messages of a conversation is near the start of its text. A list has many rows, so it reads no more.
@@ -111,7 +111,7 @@ const START_CHARS: i32 = 4096;
 /// `ingest.email_triage` (1 indexed query) for status annotation. `conversation_keys` are the ones of `unique_keys`
 /// that stand for a conversation. Their records list the messages that they have.
 pub async fn resolve_email_statuses(
-    engine: &SourceSyncEngine,
+    engine: &PluginSyncEngine,
     auth: &AuthUser,
     unique_keys: &[String],
     conversation_keys: &[String],
@@ -127,8 +127,8 @@ pub async fn resolve_email_statuses(
         engine.pools
             .with_read_tx(&auth.caller, move |tx| {
                 Box::pin(async move {
-                    // Not scoped by space on purpose: only the source owner can set these keys
-                    // (context.trg_records_source_key_guard).
+                    // Not scoped by space on purpose: only the plugin owner can set these keys
+                    // (context.trg_records_plugin_key_guard).
                     let rows = sqlx::query(
                         "SELECT
                            r.id,
@@ -181,7 +181,7 @@ pub async fn resolve_email_statuses(
     Ok((existing_map, dismissed_set))
 }
 
-impl SourceSyncEngine {
+impl PluginSyncEngine {
     /// Resolve the effective `EmailImportStatus` for a single `external_key` following strict
     /// precedence: `Imported > Archived > Dismissed > New`.
     pub async fn resolve_single_email_status(
@@ -196,8 +196,8 @@ impl SourceSyncEngine {
         Ok(status)
     }
 
-    /// Unified multi-connector live feed (`POST /api/sources/feed`).
-    pub async fn fetch_sources_feed(
+    /// Live feed of all plugins (`POST /api/plugins/feed`).
+    pub async fn fetch_plugins_feed(
         &self,
         auth: &AuthUser,
         req: &EmailFeedRequest,
@@ -205,10 +205,10 @@ impl SourceSyncEngine {
         self.fetch_email_feed(auth, req).await
     }
 
-    /// Unified multi-source live feed (`POST /api/sources/feed`) across all kinds of sources.
+    /// Unified multi-plugin live feed (`POST /api/plugins/feed`) across all kinds of plugins.
     ///
     /// - Caches **raw headers/summaries only** in a bounded, tenant-isolated 45s TTL cache
-    ///   (skipped on partial source failure; bypassed when `req.refresh == true`).
+    ///   (skipped on partial plugin failure; bypassed when `req.refresh == true`).
     /// - Always runs fresh batch annotation from Postgres (`context.records` + `ingest.email_triage`)
     ///   on every call (cache hit or miss) so imports, archives, and dismiss/undismiss
     ///   are reflected with zero staleness.
@@ -219,16 +219,16 @@ impl SourceSyncEngine {
         req: &EmailFeedRequest,
     ) -> Result<EmailFeedOutcome, ServiceError> {
         let filters = FeedFilterParams::from_request(req)?;
-        let selected_sources = match self.resolve_feed_sources(auth, req, &filters).await? {
-            FeedSourceSelection::EarlyReturn(outcome) => return Ok(outcome),
-            FeedSourceSelection::Sources(sources) => sources,
+        let selected_plugins = match self.resolve_feed_plugins(auth, req, &filters).await? {
+            FeedPluginSelection::EarlyReturn(outcome) => return Ok(outcome),
+            FeedPluginSelection::Plugins(plugins) => plugins,
         };
 
         let cache_key = filters.cache_key(
             auth.caller.user_id(),
-            req.source_id,
+            req.plugin_id,
             req.kind,
-            &selected_sources,
+            &selected_plugins,
         );
         let cached_payload = if !filters.refresh {
             let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -240,12 +240,12 @@ impl SourceSyncEngine {
         let (payload, was_cached) = if let Some(hit_payload) = cached_payload {
             (hit_payload, true)
         } else {
-            let apply_fair_quota = req.source_id.is_none() && selected_sources.len() >= 2;
-            let (fresh_payload, all_sources_ok) = self
-                .fetch_uncached_feed_payload(auth, selected_sources, &filters, apply_fair_quota)
+            let apply_fair_quota = req.plugin_id.is_none() && selected_plugins.len() >= 2;
+            let (fresh_payload, all_plugins_ok) = self
+                .fetch_uncached_feed_payload(auth, selected_plugins, &filters, apply_fair_quota)
                 .await;
-            // Never cache responses where any source failed so transient blips recover on retry.
-            if all_sources_ok {
+            // Never cache responses where any plugin failed so transient blips recover on retry.
+            if all_plugins_ok {
                 let mut cache = self.feed_cache.lock().unwrap_or_else(|e| e.into_inner());
                 cache.insert(cache_key, fresh_payload.clone(), Instant::now());
             }
@@ -257,18 +257,18 @@ impl SourceSyncEngine {
             lookup_keys(payload.hits.iter().map(|hit| &hit.item));
         let (existing_map, dismissed_set) =
             resolve_email_statuses(self, auth, &unique_keys, &conversation_keys).await?;
-        let (sources, counts, messages) =
-            annotate_feed_payload(payload.sources, payload.hits, &existing_map, &dismissed_set);
+        let (plugins, counts, messages) =
+            annotate_feed_payload(payload.plugins, payload.hits, &existing_map, &dismissed_set);
 
         let (next_before, has_more) = compute_feed_pagination(
             messages.iter().map(|m| m.date),
             filters.before,
-            payload.truncated_by_limit || payload.any_source_has_more,
+            payload.truncated_by_limit || payload.any_plugin_has_more,
         );
 
         Ok(EmailFeedOutcome {
             cached: was_cached,
-            sources,
+            plugins,
             counts,
             messages,
             next_before,
@@ -276,114 +276,114 @@ impl SourceSyncEngine {
         })
     }
 
-    async fn resolve_feed_sources(
+    async fn resolve_feed_plugins(
         &self,
         auth: &AuthUser,
         req: &EmailFeedRequest,
         filters: &FeedFilterParams,
-    ) -> Result<FeedSourceSelection, ServiceError> {
-        // Verify ownership BEFORE checking cache when `source_id` is provided (uniform 404).
-        let selected_sources: Vec<SourceRecord> = if let Some(source_id) = req.source_id {
-            let Some(src) = get_user_source(&self.connections, &auth.caller, source_id).await?
+    ) -> Result<FeedPluginSelection, ServiceError> {
+        // Verify ownership BEFORE checking cache when `plugin_id` is provided (uniform 404).
+        let selected_plugins: Vec<PluginRecord> = if let Some(plugin_id) = req.plugin_id {
+            let Some(src) = get_user_plugin(&self.connections, &auth.caller, plugin_id).await?
             else {
-                return Err(ServiceError::tool(ErrorCode::NotFound, "Source not found."));
+                return Err(ServiceError::tool(ErrorCode::NotFound, "Plugin not found."));
             };
             if req.kind.is_some_and(|k| k != src.kind) {
                 Vec::new()
             } else if !src.enabled {
                 let folder = listed_folder(filters.folder.as_ref(), &src.settings.parts);
-                return Ok(FeedSourceSelection::EarlyReturn(EmailFeedOutcome::empty(
-                    vec![EmailFeedSourceStatus::err(
+                return Ok(FeedPluginSelection::EarlyReturn(EmailFeedOutcome::empty(
+                    vec![EmailFeedPluginStatus::err(
                         src.id,
                         src.name,
                         src.kind,
                         folder,
-                        "Source is paused; enable it in Settings to browse live items.",
+                        "Plugin is paused; enable it in Settings to browse live items.",
                     )],
                 )));
             } else {
                 vec![src]
             }
         } else {
-            list_user_sources(&self.connections, &auth.caller)
+            list_user_plugins(&self.connections, &auth.caller)
                 .await?
                 .into_iter()
                 .filter(|s| s.enabled && req.kind.is_none_or(|k| s.kind == k))
                 .collect()
         };
 
-        if selected_sources.is_empty() {
-            return Ok(FeedSourceSelection::EarlyReturn(EmailFeedOutcome::empty(
+        if selected_plugins.is_empty() {
+            return Ok(FeedPluginSelection::EarlyReturn(EmailFeedOutcome::empty(
                 Vec::new(),
             )));
         }
-        Ok(FeedSourceSelection::Sources(selected_sources))
+        Ok(FeedPluginSelection::Plugins(selected_plugins))
     }
 
     async fn fetch_uncached_feed_payload(
         &self,
         auth: &AuthUser,
-        selected_sources: Vec<SourceRecord>,
+        selected_plugins: Vec<PluginRecord>,
         filters: &FeedFilterParams,
         apply_fair_quota: bool,
     ) -> (CachedFeedPayload, bool) {
         use futures_util::StreamExt as _;
 
-        let source_count = selected_sources.len();
-        let per_source_limit = if apply_fair_quota {
+        let plugin_count = selected_plugins.len();
+        let per_plugin_limit = if apply_fair_quota {
             filters
                 .limit
-                .div_ceil(source_count)
-                .clamp(10, MAX_FEED_PER_SOURCE_LIMIT)
+                .div_ceil(plugin_count)
+                .clamp(10, MAX_FEED_PER_PLUGIN_LIMIT)
         } else {
-            filters.limit.min(MAX_FEED_PER_SOURCE_LIMIT)
+            filters.limit.min(MAX_FEED_PER_PLUGIN_LIMIT)
         };
 
-        let per_source_results: Vec<(EmailFeedSourceStatus, Vec<FeedItem>, bool)> =
-            futures_util::stream::iter(selected_sources)
+        let per_plugin_results: Vec<(EmailFeedPluginStatus, Vec<FeedItem>, bool)> =
+            futures_util::stream::iter(selected_plugins)
                 .map(|src| async move {
-                    self.fetch_source_feed_items(auth, src, filters, per_source_limit)
+                    self.fetch_plugin_feed_items(auth, src, filters, per_plugin_limit)
                         .await
                 })
-                .buffered(MAX_FEED_CONCURRENT_SOURCES)
+                .buffered(MAX_FEED_CONCURRENT_PLUGINS)
                 .collect()
                 .await;
 
-        let mut sources = Vec::with_capacity(per_source_results.len());
-        let mut per_source_hits = Vec::with_capacity(per_source_results.len());
-        let mut any_source_has_more = false;
-        let mut all_sources_ok = true;
+        let mut plugins = Vec::with_capacity(per_plugin_results.len());
+        let mut per_plugin_hits = Vec::with_capacity(per_plugin_results.len());
+        let mut any_plugin_has_more = false;
+        let mut all_plugins_ok = true;
 
-        per_source_results
+        per_plugin_results
             .into_iter()
             .for_each(|(status, src_hits, src_more)| {
-                all_sources_ok &= status.ok;
-                any_source_has_more |= src_more;
-                sources.push(status);
-                per_source_hits.push(src_hits);
+                all_plugins_ok &= status.ok;
+                any_plugin_has_more |= src_more;
+                plugins.push(status);
+                per_plugin_hits.push(src_hits);
             });
 
         let (hits, truncated_by_limit) =
-            merge_feed_hits_with_fair_quota(per_source_hits, filters.limit, apply_fair_quota);
+            merge_feed_hits_with_fair_quota(per_plugin_hits, filters.limit, apply_fair_quota);
 
         (
             CachedFeedPayload {
-                sources,
+                plugins,
                 hits,
-                any_source_has_more,
+                any_plugin_has_more,
                 truncated_by_limit,
             },
-            all_sources_ok,
+            all_plugins_ok,
         )
     }
 
-    async fn fetch_source_feed_items(
+    async fn fetch_plugin_feed_items(
         &self,
         auth: &AuthUser,
-        src: SourceRecord,
+        src: PluginRecord,
         filters: &FeedFilterParams,
-        per_source_limit: usize,
-    ) -> (EmailFeedSourceStatus, Vec<FeedItem>, bool) {
+        per_plugin_limit: usize,
+    ) -> (EmailFeedPluginStatus, Vec<FeedItem>, bool) {
         let folder = listed_folder(filters.folder.as_ref(), &src.settings.parts);
         let query = Query {
             folder: folder.clone(),
@@ -394,11 +394,11 @@ impl SourceSyncEngine {
             before: filters.before,
             before_uid: None,
             unseen_only: filters.unseen_only,
-            limit: per_source_limit,
+            limit: per_plugin_limit,
         };
         match self.list_items(&src, &query).await {
             Ok(page) => {
-                let status = EmailFeedSourceStatus::ok(
+                let status = EmailFeedPluginStatus::ok(
                     src.id,
                     src.name.clone(),
                     src.kind,
@@ -410,8 +410,8 @@ impl SourceSyncEngine {
                     .items
                     .into_iter()
                     .map(|item| FeedItem {
-                        source_id: src.id,
-                        source_name: src.name.clone(),
+                        plugin_id: src.id,
+                        plugin_name: src.name.clone(),
                         kind: src.kind,
                         item,
                     })
@@ -420,57 +420,57 @@ impl SourceSyncEngine {
             }
             Err(ListFailure { error, short }) => {
                 tracing::warn!(
-                    source_id = %src.id,
+                    plugin_id = %src.id,
                     kind = src.kind.as_str(),
                     owner_role = %auth.db_role,
                     %error,
-                    "feed source fetch failed"
+                    "feed plugin fetch failed"
                 );
-                let status = EmailFeedSourceStatus::err(src.id, src.name, src.kind, folder, short);
+                let status = EmailFeedPluginStatus::err(src.id, src.name, src.kind, folder, short);
                 (status, Vec::new(), false)
             }
         }
     }
 
-    async fn list_items(&self, src: &SourceRecord, query: &Query) -> Result<Page, ListFailure> {
-        let plugin = self
+    async fn list_items(&self, src: &PluginRecord, query: &Query) -> Result<Page, ListFailure> {
+        let system = self
             .connections
-            .plugins
+            .systems
             .get(src.kind)
             .map_err(|error| ListFailure {
                 error,
-                short: "This server does not know such a source.",
+                short: "This server does not know such a plugin.",
             })?;
         let login = src
             .open_login(self.pools.keys())
             .map_err(|error| ListFailure {
                 error,
-                short: plugin.wording().login_locked,
+                short: system.wording().login_locked,
             })?;
-        plugin
+        system
             .list(&self.connection(src, &login), query)
             .await
             .map_err(|err| ListFailure {
-                short: plugin.explain(&err),
+                short: system.explain(&err),
                 error: service_error(err),
             })
     }
 
-    /// Look for items in one source, and say of each whether it is saved.
-    pub async fn search_source(
+    /// Look for items in one plugin, and say of each whether it is saved.
+    pub async fn search_plugin(
         &self,
         auth: &AuthUser,
-        source_id: SourceUuid,
-        kind: SourceKind,
+        plugin_id: PluginUuid,
+        kind: PluginKind,
         query: Query,
     ) -> Result<SearchOutcome, ServiceError> {
-        let (source, plugin, login) = self.open_source(auth, source_id, kind).await?;
+        let (plugin, system, login) = self.open_plugin(auth, plugin_id, kind).await?;
         let query = Query {
-            folder: listed_folder(query.folder.as_ref(), &source.settings.parts),
+            folder: listed_folder(query.folder.as_ref(), &plugin.settings.parts),
             ..query
         };
-        let page = plugin
-            .list(&self.connection(&source, &login), &query)
+        let page = system
+            .list(&self.connection(&plugin, &login), &query)
             .await
             .map_err(service_error)?;
 
@@ -482,8 +482,8 @@ impl SourceSyncEngine {
             .into_iter()
             .map(|item| {
                 let item = FeedItem {
-                    source_id: source.id,
-                    source_name: source.name.clone(),
+                    plugin_id: plugin.id,
+                    plugin_name: plugin.name.clone(),
                     kind,
                     item,
                 };
@@ -492,8 +492,8 @@ impl SourceSyncEngine {
             .collect();
 
         Ok(SearchOutcome {
-            source_id: source.id,
-            source_name: source.name,
+            plugin_id: plugin.id,
+            plugin_name: plugin.name,
             folder: page.folder,
             uidvalidity: page.uidvalidity,
             total_matches: page.total,
@@ -507,7 +507,7 @@ impl SourceSyncEngine {
         &self,
         auth: &AuthUser,
         saved_keys: Vec<String>,
-        conversations_of: Option<SourceUuid>,
+        conversations_of: Option<PluginUuid>,
         files: bool,
     ) -> Result<(), ServiceError> {
         let saved_keys = self
@@ -524,18 +524,18 @@ impl SourceSyncEngine {
     pub async fn preview_item(
         &self,
         auth: &AuthUser,
-        source_id: SourceUuid,
-        kind: SourceKind,
+        plugin_id: PluginUuid,
+        kind: PluginKind,
         item: &ItemRef,
         max_chars: usize,
     ) -> Result<PreviewOutcome, ServiceError> {
-        let (source, plugin, login) = self.open_source(auth, source_id, kind).await?;
-        let mut preview = plugin
-            .preview(&self.connection(&source, &login), item)
+        let (plugin, system, login) = self.open_plugin(auth, plugin_id, kind).await?;
+        let mut preview = system
+            .preview(&self.connection(&plugin, &login), item)
             .await
             .map_err(service_error)?;
 
-        let conversations_of = preview.in_conversations.then_some(source.id);
+        let conversations_of = preview.in_conversations.then_some(plugin.id);
         let saved_keys = std::mem::take(&mut preview.saved_keys);
         self.require_original(auth, saved_keys, conversations_of, preview.text_of_file)
             .await?;
@@ -548,12 +548,12 @@ impl SourceSyncEngine {
             truncate_preview_body(&preview.text, max_chars.clamp(100, 50_000));
         preview.text = text;
         Ok(PreviewOutcome {
-            source_id: source.id,
-            source_name: source.name,
+            plugin_id: plugin.id,
+            plugin_name: plugin.name,
             preview,
             total_chars,
             truncated,
-            saves_files: source.settings.saves_files,
+            saves_files: plugin.settings.saves_files,
             import_status,
             existing_document_id,
             existing_space,
@@ -597,7 +597,7 @@ fn lookup_keys<'a>(items: impl IntoIterator<Item = &'a ListedItem>) -> (Vec<Stri
     (keys, conversation_keys)
 }
 
-/// The part of a source that a list shows. A source without parts has none.
+/// The part of a plugin that a list shows. A plugin without parts has none.
 pub fn listed_folder(requested: Option<&ImapFolder>, parts: &[SyncPart]) -> Option<ImapFolder> {
     let first = parts.first()?;
     requested
@@ -755,24 +755,24 @@ fn cmp_feed_items(a: &FeedItem, b: &FeedItem) -> Ordering {
     let newest = |hit: &FeedItem| Reverse((hit.item.date, hit.item.order));
     newest(a)
         .cmp(&newest(b))
-        .then_with(|| a.source_id.cmp(&b.source_id))
+        .then_with(|| a.plugin_id.cmp(&b.plugin_id))
 }
 
-/// Apply fair per-mailbox quota when merging hits from multiple sources (`source_id` omitted and `N >= 2`):
-/// - When `total_hits <= limit` (or single-source mode), sorts all hits by `(date DESC NULLS LAST, uid DESC)` and truncates to `limit`.
-/// - Otherwise guarantees each source with hits up to `floor = (limit / N).max(3)` of its newest hits
+/// Apply fair per-mailbox quota when merging hits from multiple plugins (`plugin_id` omitted and `N >= 2`):
+/// - When `total_hits <= limit` (or single-plugin mode), sorts all hits by `(date DESC NULLS LAST, uid DESC)` and truncates to `limit`.
+/// - Otherwise guarantees each plugin with hits up to `floor = (limit / N).max(3)` of its newest hits
 ///   (distributed round-robin newest-first so `limit` is never exceeded even when `floor * N > limit`),
 ///   fills remaining slots by overall `(date DESC NULLS LAST, uid DESC)`, and sorts the selected `<= limit`
 ///   hits cleanly by `(date DESC NULLS LAST, uid DESC)`.
 pub fn merge_feed_hits_with_fair_quota(
-    per_source_hits: Vec<Vec<FeedItem>>,
+    per_plugin_hits: Vec<Vec<FeedItem>>,
     limit: usize,
     apply_fair_quota: bool,
 ) -> (Vec<FeedItem>, bool) {
-    let total_hits: usize = per_source_hits.iter().map(Vec::len).sum();
+    let total_hits: usize = per_plugin_hits.iter().map(Vec::len).sum();
     if !apply_fair_quota || total_hits <= limit {
         let mut all = Vec::with_capacity(total_hits);
-        per_source_hits.into_iter().for_each(|src_hits| {
+        per_plugin_hits.into_iter().for_each(|src_hits| {
             all.extend(src_hits);
         });
         all.sort_by(cmp_feed_items);
@@ -783,10 +783,10 @@ pub fn merge_feed_hits_with_fair_quota(
         return (all, truncated);
     }
 
-    let source_count = per_source_hits.len().max(1);
-    let floor = (limit / source_count).max(3);
+    let plugin_count = per_plugin_hits.len().max(1);
+    let floor = (limit / plugin_count).max(3);
 
-    let mut queues: Vec<std::collections::VecDeque<FeedItem>> = per_source_hits
+    let mut queues: Vec<std::collections::VecDeque<FeedItem>> = per_plugin_hits
         .into_iter()
         .filter(|v| !v.is_empty())
         .map(|mut v| {
@@ -799,7 +799,7 @@ pub fn merge_feed_hits_with_fair_quota(
 
     let mut selected = Vec::with_capacity(limit);
 
-    // Phase 1: fair per-source floor (up to `floor` newest hits per source).
+    // Phase 1: fair per-plugin floor (up to `floor` newest hits per plugin).
     (0..floor).for_each(|_| {
         let room = limit - selected.len();
         selected.extend(
@@ -830,8 +830,8 @@ fn annotate_item(
     dismissed_set: &HashSet<String>,
 ) -> EmailFeedHit {
     let FeedItem {
-        source_id,
-        source_name,
+        plugin_id,
+        plugin_name,
         kind,
         item,
     } = row;
@@ -857,8 +857,8 @@ fn annotate_item(
         .map(|conversation| (conversation.key, conversation.participants))
         .unzip();
     let mut hit = EmailFeedHit {
-        source_id,
-        source_name,
+        plugin_id,
+        plugin_name,
         kind,
         folder: place.folder,
         uidvalidity: place.uidvalidity,
@@ -898,30 +898,30 @@ fn annotate_item(
     hit
 }
 
-/// Annotate merged raw feed hits against live Postgres status maps and compute per-source
+/// Annotate merged raw feed hits against live Postgres status maps and compute per-plugin
 /// `hit_count` and `new_count` alongside overall `EmailFeedCounts`.
 pub fn annotate_feed_payload(
-    mut sources: Vec<EmailFeedSourceStatus>,
+    mut plugins: Vec<EmailFeedPluginStatus>,
     hits: Vec<FeedItem>,
     existing_map: &HashMap<String, ExistingDocumentInfo>,
     dismissed_set: &HashSet<String>,
 ) -> (
-    Vec<EmailFeedSourceStatus>,
+    Vec<EmailFeedPluginStatus>,
     EmailFeedCounts,
     Vec<EmailFeedHit>,
 ) {
     let mut counts = EmailFeedCounts::default();
-    let mut hit_count_by_source: HashMap<SourceUuid, usize> = HashMap::new();
-    let mut new_count_by_source: HashMap<SourceUuid, usize> = HashMap::new();
+    let mut hit_count_by_plugin: HashMap<PluginUuid, usize> = HashMap::new();
+    let mut new_count_by_plugin: HashMap<PluginUuid, usize> = HashMap::new();
     let mut messages = Vec::with_capacity(hits.len());
 
     hits.into_iter().for_each(|raw| {
         let hit = annotate_item(raw, existing_map, dismissed_set);
-        *hit_count_by_source.entry(hit.source_id).or_insert(0) += 1;
+        *hit_count_by_plugin.entry(hit.plugin_id).or_insert(0) += 1;
         match hit.import_status {
             EmailImportStatus::New => {
                 counts.new += 1;
-                *new_count_by_source.entry(hit.source_id).or_insert(0) += 1;
+                *new_count_by_plugin.entry(hit.plugin_id).or_insert(0) += 1;
             }
             EmailImportStatus::Imported => counts.imported += 1,
             EmailImportStatus::Dismissed => counts.dismissed += 1,
@@ -931,14 +931,14 @@ pub fn annotate_feed_payload(
         messages.push(hit);
     });
 
-    sources.iter_mut().for_each(|src_status| {
+    plugins.iter_mut().for_each(|src_status| {
         if src_status.ok {
-            src_status.hit_count = hit_count_by_source
-                .get(&src_status.source_id)
+            src_status.hit_count = hit_count_by_plugin
+                .get(&src_status.plugin_id)
                 .copied()
                 .unwrap_or(0);
-            src_status.new_count = new_count_by_source
-                .get(&src_status.source_id)
+            src_status.new_count = new_count_by_plugin
+                .get(&src_status.plugin_id)
                 .copied()
                 .unwrap_or(0);
         } else {
@@ -947,7 +947,7 @@ pub fn annotate_feed_payload(
         }
     });
 
-    (sources, counts, messages)
+    (plugins, counts, messages)
 }
 
 fn utc_date(ts: Timestamp) -> Date {

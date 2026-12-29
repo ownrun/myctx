@@ -69,7 +69,7 @@ Two programs work in the background: the worker and the daily clean-up.
 | --- | --- |
 | Make vectors for [semantic search](operations/search.md#optional-semantic-search) | From a queue in PostgreSQL. A save that changes a title or text puts a job there, if somebody is [enrolled](operations/search.md#manage-enrollment) |
 | Read the text out of [text files](operations/search.md#index-pdf-text-and-scans) | It looks for files without saved text |
-| Sync sources | By their schedule |
+| Sync plugins | By their schedule |
 | Delete expired sessions, links, drafts and unfinished uploads | On a timer |
 
 Search by words is not on this list, because [the save itself](architecture.md#save-and-worker) prepares it. The worker needs the same configuration, secrets and file stores as the server. `myctx serve` does none of this.
@@ -77,7 +77,7 @@ Search by words is not on this list, because [the save itself](architecture.md#s
 - **Compose and systemd:** the worker is its own service, `worker` or `myctx-worker.service`.
 - **One process for server and worker:** run `myctx serve --with-worker`. The image does this unless you give it another command, so the one-click installations have no `worker` service.
 
-Without a worker, people can still sign in, save, open files and use keyword search. New documents are found by every word, but do not reach semantic search. New files are not searchable by content, and sources sync only on request.
+Without a worker, people can still sign in, save, open files and use keyword search. New documents are found by every word, but do not reach semantic search. New files are not searchable by content, and plugins sync only on request.
 
 You can run several workers. They share the work through PostgreSQL. Together, all servers and workers must stay within the connection limit of the `myctx_mcp` role. Each can open `db_max_connections` plus `db_file_pool_connections`. With the defaults, one server and one worker fit. For more, lower these settings or [raise the limit](decisions/0010-database-setup.md#4-consequences).
 
@@ -120,10 +120,11 @@ More: `myctx users --help`, `myctx ownership --help`, [`config.toml`](../self-ho
 
 ### 1.4 Enable IMAP or Paperless-ngx
 
-1. Set `enabled = true` under `[sources]` in `config.toml`.
-2. [Make the keys](operations/secrets.md#turn-on-encryption) that encrypt the passwords of the sources, unless your server has them already.
-3. If a mail or Paperless server has a private address, for example on your local network or Tailscale, add its host to `allowed_private_hosts` under `[sources]`, exactly as users enter it. Every user can then connect to any port on that host.
-4. Restart, run `doctor`, and [verify one import](using.md#import) before automatic sync.
+Mailboxes and Paperless servers are plugins. They are on as soon as the database has a key. To turn them off, set `enabled = false` under `[plugins]` in `config.toml`.
+
+1. [Make the keys](operations/secrets.md#turn-on-encryption) that encrypt the passwords of the plugins, unless your server has them already.
+2. If a mail or Paperless server has a private address, for example on your local network or Tailscale, add its host to `allowed_private_hosts` under `[plugins]`, exactly as users enter it. Every user can then connect to any port on that host.
+3. Restart, run `doctor`, and [verify one import](using.md#import) before automatic sync.
 
 <a name="if-the-server-does-not-start"></a>
 
@@ -145,7 +146,7 @@ sudo journalctl -u myctx -u myctx-worker -n 30 --no-pager
 | `migration ... is missing, failed or differs in the database` | Run `myctx db migrate` as the [database owner](#run-administration-commands). |
 | `the access rules in the database are not the ones of this myctx version` | Run `myctx db migrate` of the version that you want to start. |
 | `the database has migration ..., which this myctx version does not know` | Start the newer version, or use it to [undo the upgrade](#undo-an-upgrade). |
-| `myctx db migrate` stops at a secret field, a source or a key | See [if the upgrade stops](operations/secrets.md#if-the-server-does-not-start). |
+| `myctx db migrate` stops at a secret field, a plugin or a key | See [if the upgrade stops](operations/secrets.md#if-the-server-does-not-start). |
 | `MYCTX_SERVER_KEY_FILE and MYCTX_SERVER_KEY are missing` | Give the server its [key](operations/secrets.md#keys). If it is lost, use the [recovery key](operations/secrets.md#lost-server-key). |
 | `the database key was not sealed by a server with this server key` | This is another server key, or somebody changed the key in the database. Find the right one, or use the [recovery key](operations/secrets.md#lost-server-key). |
 
@@ -192,7 +193,7 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
    /usr/local/bin/myctx db setup-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
    ```
 
-4. As [database owner](#run-administration-commands), run `myctx db status`, `myctx db migrate`, `myctx db check`. If your server still has secret fields, or connected sources from v0.1.10 or earlier, `db migrate` needs [their keys](operations/secrets.md#give-the-key-to-the-upgrade).
+4. As [database owner](#run-administration-commands), run `myctx db status`, `myctx db migrate`, `myctx db check`. If your server still has secret fields, or connected plugins from v0.1.10 or earlier, `db migrate` needs [their keys](operations/secrets.md#give-the-key-to-the-upgrade).
 5. Follow the steps in the [changelog](../CHANGELOG.md) that come after the migration, if there are any.
 6. Start `myctx`, its [worker](#background-jobs) and the [daily clean-up](#daily-clean-up); repeat the [checks](#check-the-service). It starts only if the migrations and access rules in the database are exactly the ones of its version.
 

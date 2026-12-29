@@ -46,7 +46,7 @@ mod serde_duration_secs {
 
 /// The settings of one mailbox, without its login. They are saved as JSON, so the names of the fields must stay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImapSourceConfig {
+pub struct ImapPluginConfig {
     pub host: String,
     #[serde(default = "default_imap_port")]
     pub port: u16,
@@ -97,7 +97,7 @@ fn default_sync_mode() -> SyncMode {
     SyncMode::Auto
 }
 
-impl ImapSourceConfig {
+impl ImapPluginConfig {
     /// What everybody else needs to know of the settings.
     pub fn settings(&self) -> Result<Settings, PluginError> {
         let noted = [
@@ -162,7 +162,7 @@ impl ImapSourceConfig {
         }
         if clean_folders.len() > MAX_FOLDERS {
             return Err(PluginError::Invalid(format!(
-                "At most {MAX_FOLDERS} IMAP folders may be configured per source."
+                "At most {MAX_FOLDERS} IMAP folders may be configured per plugin."
             )));
         }
         self.folders = clean_folders;
@@ -178,7 +178,7 @@ impl ImapSourceConfig {
 
         if self.sender_rules.len() > MAX_SENDER_RULES {
             return Err(PluginError::Invalid(format!(
-                "At most {MAX_SENDER_RULES} sender rules may be configured per source."
+                "At most {MAX_SENDER_RULES} sender rules may be configured per plugin."
             )));
         }
         let mut clean_rules = Vec::with_capacity(self.sender_rules.len());

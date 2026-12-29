@@ -13,8 +13,8 @@ use myctx_db::tx::UserTx;
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
 pub use myctx_types::DocumentSortOrder;
 use myctx_types::{
-    AclRole, OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid, SnippetSegment,
-    SourcePrefix, SpaceName,
+    AclRole, OriginFilter, PageNumber, PluginPrefix, RecordKind, RecordPrefix, RecordUuid,
+    SnippetSegment, SpaceName,
 };
 use serde::Serialize;
 use sqlx::Row;
@@ -106,7 +106,7 @@ pub struct SearchDocumentsQuery {
     pub sql_limit: i32,
     pub expiring: Option<ExpiringSearchFilter>,
     pub origin: Option<OriginFilter>,
-    pub source_prefix: Option<SourcePrefix>,
+    pub plugin_prefix: Option<PluginPrefix>,
     pub sort: DocumentSortOrder,
 }
 
@@ -121,7 +121,7 @@ pub struct ExpiringDocumentsQuery<'a> {
     pub prefix: Option<&'a RecordPrefix>,
     pub tags: Option<&'a [String]>,
     pub origin: Option<OriginFilter>,
-    pub source_prefix: Option<&'a SourcePrefix>,
+    pub plugin_prefix: Option<&'a PluginPrefix>,
     pub sort: DocumentSortOrder,
     pub limit: i64,
     pub offset: i64,
@@ -134,7 +134,7 @@ pub struct BrowseDocumentsQuery<'a> {
     pub prefix: Option<&'a RecordPrefix>,
     pub tags: Option<&'a [String]>,
     pub origin: Option<OriginFilter>,
-    pub source_prefix: Option<&'a SourcePrefix>,
+    pub plugin_prefix: Option<&'a PluginPrefix>,
     pub sort: DocumentSortOrder,
     pub limit: i64,
     pub offset: i64,
@@ -201,7 +201,7 @@ pub async fn query_search_documents(
     let mode = if plain
         && q.expiring.is_none()
         && q.origin.is_none()
-        && q.source_prefix.is_none()
+        && q.plugin_prefix.is_none()
         && q.sort == DocumentSortOrder::Relevance
     {
         options.mode
@@ -407,9 +407,9 @@ async fn lexical_with_timing(
         .bind(console_window)
         .bind(q.origin.map(OriginFilter::as_str))
         .bind(
-            q.source_prefix
+            q.plugin_prefix
                 .as_ref()
-                .map(SourcePrefix::email_external_key_prefix),
+                .map(PluginPrefix::email_external_key_prefix),
         )
         .bind(myctx_types::FILE_EXTRACTOR_VERSION)
         .fetch_all(&mut **tx)
@@ -526,7 +526,7 @@ pub(crate) async fn query_expiring_documents_in_tx(
         .bind(q.space)
         .bind(q.tags)
         .bind(q.origin.map(OriginFilter::as_str))
-        .bind(q.source_prefix.map(SourcePrefix::email_external_key_prefix))
+        .bind(q.plugin_prefix.map(PluginPrefix::email_external_key_prefix))
         .bind(q.limit)
         .bind(q.offset)
         .bind(q.prefix.map(RecordPrefix::as_str))
@@ -601,7 +601,7 @@ pub async fn query_browse_documents(
         .bind(q.space)
         .bind(q.tags)
         .bind(q.origin.map(OriginFilter::as_str))
-        .bind(q.source_prefix.map(SourcePrefix::email_external_key_prefix))
+        .bind(q.plugin_prefix.map(PluginPrefix::email_external_key_prefix))
         .bind(q.limit)
         .bind(q.offset)
         .bind(q.prefix.map(RecordPrefix::as_str))

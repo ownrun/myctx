@@ -286,7 +286,7 @@ CREATE FUNCTION context.search_records(
   q text DEFAULT NULL, p_space text DEFAULT NULL, p_prefix text DEFAULT NULL, p_kind text DEFAULT NULL,
   p_tags text[] DEFAULT NULL, p_archived boolean DEFAULT FALSE, p_limit integer DEFAULT 10,
   p_sort text DEFAULT 'relevance', p_days integer DEFAULT NULL, p_overdue boolean DEFAULT FALSE,
-  p_console_window boolean DEFAULT FALSE, p_origin text DEFAULT NULL, p_source_prefix text DEFAULT NULL,
+  p_console_window boolean DEFAULT FALSE, p_origin text DEFAULT NULL, p_plugin_prefix text DEFAULT NULL,
   p_extractor integer DEFAULT 1
 ) RETURNS TABLE (
   record_id uuid,
@@ -346,7 +346,7 @@ BEGIN
             END))
             AND (p_origin IS NULL OR (p_origin='email' AND starts_with(r.external_key,'email:'))
                  OR (p_origin='note' AND (r.external_key IS NULL OR NOT starts_with(r.external_key,'email:'))))
-            AND (p_source_prefix IS NULL OR starts_with(r.external_key,p_source_prefix))
+            AND (p_plugin_prefix IS NULL OR starts_with(r.external_key,p_plugin_prefix))
             AND (p_archived OR r.archived_at IS NULL) AS fits
         FROM context.my_records() m JOIN context.records r ON r.id=m.record_id
     ) a;

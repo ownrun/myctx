@@ -102,19 +102,19 @@ pub fn default_allow_inline_images() -> bool {
 pub fn default_max_capabilities() -> usize {
     10_000
 }
-pub fn default_sources_poll_tick() -> Duration {
+pub fn default_plugins_poll_tick() -> Duration {
     Duration::from_secs(30)
 }
-pub fn default_sources_poll_interval() -> Duration {
+pub fn default_plugins_poll_interval() -> Duration {
     Duration::from_secs(300)
 }
-pub fn default_sources_max_message_bytes() -> usize {
+pub fn default_plugins_max_message_bytes() -> usize {
     26_214_400
 }
-pub fn default_sources_max_initial_messages() -> u32 {
+pub fn default_plugins_max_initial_messages() -> u32 {
     50
 }
-pub fn default_sources_max_sources_per_user() -> usize {
+pub fn default_plugins_max_plugins_per_user() -> usize {
     10
 }
 

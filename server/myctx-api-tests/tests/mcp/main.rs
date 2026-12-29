@@ -7,12 +7,12 @@ mod core_flows;
 mod email_and_archive;
 mod file_text;
 mod imports;
+mod plugin_costs;
+mod plugins_and_preview;
 mod protocol;
 mod reading;
 mod saving;
 mod sharing;
-mod source_costs;
-mod sources_and_preview;
 mod trash;
 
 use anyhow::Result;
@@ -81,18 +81,18 @@ async fn earlier_versions_come_back() -> Result<()> {
 }
 
 #[tokio::test]
-async fn notebooks_are_a_source_too() -> Result<()> {
+async fn notebooks_are_a_plugin_too() -> Result<()> {
     with_server(async |env| another_system::notebooks(env).await).await
 }
 
 #[tokio::test]
-async fn work_for_sources() -> Result<()> {
-    with_server(async |env| source_costs::work_for_sources(env).await).await
+async fn work_for_plugins() -> Result<()> {
+    with_server(async |env| plugin_costs::work_for_plugins(env).await).await
 }
 
 #[test]
 fn another_thread_logs_first() -> Result<()> {
-    source_costs::another_thread_logs_first()
+    plugin_costs::another_thread_logs_first()
 }
 
 #[tokio::test]
@@ -215,9 +215,9 @@ async fn uploads_downloads_and_inline_files() -> Result<()> {
 }
 
 #[tokio::test]
-async fn source_sync_and_preview() -> Result<()> {
+async fn plugin_sync_and_preview() -> Result<()> {
     with_server(async |env| {
-        sources_and_preview::sources_ui_and_sync(env, env.alice_jwt()?, &env.bob_jwt()?).await
+        plugins_and_preview::plugins_ui_and_sync(env, env.alice_jwt()?, &env.bob_jwt()?).await
     })
     .await
 }
@@ -295,6 +295,11 @@ async fn on_demand_imports() -> Result<()> {
 #[tokio::test]
 async fn sync_after_deleting() -> Result<()> {
     with_server(async |env| imports::sync_after_deleting(env).await).await
+}
+
+#[tokio::test]
+async fn an_upgrade_from_sources() -> Result<()> {
+    with_server(async |env| imports::an_upgrade_from_sources(env).await).await
 }
 
 #[tokio::test]
@@ -570,6 +575,6 @@ async fn asking_during_an_answer() -> Result<()> {
 }
 
 #[tokio::test]
-async fn assistants_look_into_sources() -> Result<()> {
-    with_server(async |env| imports::assistants_look_into_sources(env).await).await
+async fn assistants_look_into_plugins() -> Result<()> {
+    with_server(async |env| imports::assistants_look_into_plugins(env).await).await
 }

@@ -290,7 +290,7 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
 
     page.route_json(
         "**/api/me",
-        signed_in_me_builder().with_sources_enabled(true).build()?,
+        signed_in_me_builder().with_plugins_enabled(true).build()?,
     )
     .await?;
     let mut overview = empty_overview()?;
@@ -375,7 +375,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
 
     page.route_json(
         "**/api/me",
-        signed_in_me_builder().with_sources_enabled(true).build()?,
+        signed_in_me_builder().with_plugins_enabled(true).build()?,
     )
     .await?;
     let mut overview = empty_overview()?;
@@ -399,7 +399,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
                 let Ok(mut doc) = document_summary(doc_id, "alice", "Global Email Hit") else {
                     return RouteAction::Abort;
                 };
-                doc.snippet = "From connector".to_string();
+                doc.snippet = "From plugin".to_string();
                 doc.external_key = Some("email:1".to_string());
                 doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
                 doc.score = Some(0.95);
@@ -443,7 +443,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
         "combobox",
         Some(NameMatch::contains("Search all spaces or jump to view")),
     );
-    input.fill("connector").await?;
+    input.fill("plugin").await?;
     palette
         .get_by_role("option", Some(NameMatch::regex("Global Email Hit")))
         .wait_for()
@@ -451,7 +451,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
     palette
         .get_by_role(
             "option",
-            Some(NameMatch::regex(r#"Show all results for "connector""#)),
+            Some(NameMatch::regex(r#"Show all results for "plugin""#)),
         )
         .click()
         .await?;
@@ -465,10 +465,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
         .map(|(_, v)| v.into_owned());
     assert_eq!(origin_param, None);
     let recorded_doc_calls = doc_calls.lock().await.clone();
-    assert_eq!(
-        recorded_doc_calls,
-        vec![(Some("connector".to_string()), None)]
-    );
+    assert_eq!(recorded_doc_calls, vec![(Some("plugin".to_string()), None)]);
 
     page.close().await
 }
@@ -616,11 +613,11 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
 }
 
 #[tokio::test]
-async fn documents_capability_empty_state_reflects_sources_enabled() -> Result<()> {
+async fn documents_capability_empty_state_reflects_plugins_enabled() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
 
-    // Empty documents with sources_enabled=false shows AI-only subtitle and primary MCP setup button.
+    // Empty documents with plugins_enabled=false shows AI-only subtitle and primary MCP setup button.
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
@@ -635,7 +632,7 @@ async fn documents_capability_empty_state_reflects_sources_enabled() -> Result<(
         .wait_for()
         .await?;
     assert_eq!(
-        page.get_by_role("button", Some(NameMatch::contains("Connect a source")))
+        page.get_by_role("button", Some(NameMatch::contains("Connect a plugin")))
             .count()
             .await?,
         0

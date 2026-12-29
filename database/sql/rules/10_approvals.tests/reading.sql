@@ -81,7 +81,7 @@ BEGIN
   PERFORM pg_temp.assistant(dad, 'helper', 'context:read');
   PERFORM pg_temp.same('a file with a sign-in for notes', pg_temp.read(scan), NULL);
   PERFORM pg_temp.assistant(dad, 'helper', 'sources:read');
-  PERFORM pg_temp.same('a document with a sign-in for sources', pg_temp.read(bank), NULL);
+  PERFORM pg_temp.same('a document with a sign-in for plugins', pg_temp.read(bank), NULL);
   PERFORM pg_temp.assistant(dad, 'stranger');
   PERFORM pg_temp.same('another assistant', pg_temp.read(bank), NULL);
   PERFORM pg_temp.assistant(mom, 'helper');

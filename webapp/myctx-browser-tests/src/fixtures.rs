@@ -15,6 +15,9 @@ use myctx_console_api::access::{
 use myctx_console_api::auth::{
     AuthInfoResponse, AuthProviderView, AuthProvidersResponse, MeResponse, UploadCapabilitiesView,
 };
+use myctx_console_api::plugins::{
+    ImapTlsModeWire, PluginDefaultsView, PluginKindWire, PluginView, SyncModeWire,
+};
 use myctx_console_api::records::{
     AttachedToView, ChangedRecordsResponse, ContentDocumentDetailResponse, ContentFileView,
     OverdueTrashView, PreviewKind, RecordChangeView, TrashEntryView, TrashResponse,
@@ -24,15 +27,12 @@ use myctx_console_api::search::{
     ContentDocumentsResponse, ContentOverviewResponse, DocumentSortOrder, FileListEntry,
     FilesResponse, ListingMode, SpaceSummary, TagSummary,
 };
-use myctx_console_api::sources::{
-    ImapTlsModeWire, SourceDefaultsView, SourceKindWire, SourceView, SyncModeWire,
-};
 use myctx_console_api::transfers::{FileStorageKind, UploadedFileView};
 use myctx_console_api::{ApiErrorBody, ApiErrorEnvelope};
 use myctx_types::{
-    AclRole, AgentId, CircleAccess, CircleName, OidcProviderId, ProviderRegistrationMode,
-    QuestionUuid, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SessionUuid, Sha256Hex,
-    SourceUuid, SpaceName, StoredOidcIssuer, UserId, Username, VersionUuid,
+    AclRole, AgentId, CircleAccess, CircleName, OidcProviderId, PluginUuid,
+    ProviderRegistrationMode, QuestionUuid, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
+    SessionUuid, Sha256Hex, SpaceName, StoredOidcIssuer, UserId, Username, VersionUuid,
 };
 use uuid::{Uuid, uuid};
 
@@ -64,7 +64,7 @@ pub fn future_expiry_iso(secs_ahead: u64) -> String {
 /// Builder for a signed-in [`MeResponse::SignedIn`] payload.
 #[derive(Debug, Clone)]
 pub struct SignedInMeBuilder {
-    pub sources_enabled: bool,
+    pub plugins_enabled: bool,
     pub user_id: Uuid,
     pub user: String,
     pub display_name: String,
@@ -72,26 +72,26 @@ pub struct SignedInMeBuilder {
     pub csrf_token: String,
     pub oidc_display_name: String,
     pub uploads: UploadCapabilitiesView,
-    pub defaults: Option<SourceDefaultsView>,
-    pub sources: Vec<SourceView>,
+    pub defaults: Option<PluginDefaultsView>,
+    pub plugins: Vec<PluginView>,
 }
 
 impl SignedInMeBuilder {
     #[must_use]
-    pub fn with_sources_enabled(mut self, enabled: bool) -> Self {
-        self.sources_enabled = enabled;
+    pub fn with_plugins_enabled(mut self, enabled: bool) -> Self {
+        self.plugins_enabled = enabled;
         self
     }
 
     #[must_use]
-    pub fn with_sources(mut self, sources: Vec<SourceView>) -> Self {
-        self.sources_enabled = true;
-        self.sources = sources;
+    pub fn with_plugins(mut self, plugins: Vec<PluginView>) -> Self {
+        self.plugins_enabled = true;
+        self.plugins = plugins;
         self
     }
 
     #[must_use]
-    pub fn with_defaults(mut self, defaults: SourceDefaultsView) -> Self {
+    pub fn with_defaults(mut self, defaults: PluginDefaultsView) -> Self {
         self.defaults = Some(defaults);
         self
     }
@@ -124,7 +124,7 @@ impl SignedInMeBuilder {
             SpaceName::try_new(self.target_space).context("build fixture SpaceName")?;
         Ok(MeResponse::SignedIn {
             authenticated: true,
-            sources_enabled: self.sources_enabled,
+            plugins_enabled: self.plugins_enabled,
             user_id,
             user,
             display_name,
@@ -133,14 +133,14 @@ impl SignedInMeBuilder {
             oidc_display_name: self.oidc_display_name,
             uploads: self.uploads,
             defaults: self.defaults,
-            sources: self.sources,
+            plugins: self.plugins,
         })
     }
 }
 
 pub fn signed_in_me_builder() -> SignedInMeBuilder {
     SignedInMeBuilder {
-        sources_enabled: false,
+        plugins_enabled: false,
         user_id: ALICE_USER_UUID,
         user: "alice".to_string(),
         display_name: "Alice".to_string(),
@@ -154,7 +154,7 @@ pub fn signed_in_me_builder() -> SignedInMeBuilder {
             max_blob_bytes: 0,
         },
         defaults: None,
-        sources: Vec::new(),
+        plugins: Vec::new(),
     }
 }
 
@@ -165,7 +165,7 @@ pub fn signed_in_me() -> Result<MeResponse> {
 pub fn signed_out_me() -> MeResponse {
     MeResponse::SignedOut {
         authenticated: false,
-        sources_enabled: false,
+        plugins_enabled: false,
         oidc_display_name: "Demo".to_string(),
     }
 }
@@ -766,10 +766,10 @@ pub fn shared_household_doc(
     Ok(doc)
 }
 
-pub fn imap_source_view(id: SourceUuid, name: impl Into<String>, folders: Vec<&str>) -> SourceView {
-    SourceView {
+pub fn imap_plugin_view(id: PluginUuid, name: impl Into<String>, folders: Vec<&str>) -> PluginView {
+    PluginView {
         id,
-        kind: SourceKindWire::Imap,
+        kind: PluginKindWire::Imap,
         name: name.into(),
         host: "imap.example.com".to_string(),
         port: 993,
@@ -796,14 +796,14 @@ pub fn imap_source_view(id: SourceUuid, name: impl Into<String>, folders: Vec<&s
     }
 }
 
-pub fn paperless_source_view(
-    id: SourceUuid,
+pub fn paperless_plugin_view(
+    id: PluginUuid,
     name: impl Into<String>,
     save_pdf: bool,
-) -> SourceView {
-    SourceView {
+) -> PluginView {
+    PluginView {
         id,
-        kind: SourceKindWire::Paperless,
+        kind: PluginKindWire::Paperless,
         name: name.into(),
         host: String::new(),
         port: 0,
@@ -936,18 +936,18 @@ mod tests {
         assert_eq!(household.files.len(), 2);
         assert_eq!(household.members.len(), 2);
 
-        let imap_json = serde_json::to_string(&imap_source_view(
-            SourceUuid::from_non_nil(Uuid::from_u128(20))?,
+        let imap_json = serde_json::to_string(&imap_plugin_view(
+            PluginUuid::from_non_nil(Uuid::from_u128(20))?,
             "Personal Mail",
             vec!["INBOX"],
         ))?;
-        let _: SourceView = serde_json::from_str(&imap_json)?;
-        let pl_json = serde_json::to_string(&paperless_source_view(
-            SourceUuid::from_non_nil(Uuid::from_u128(21))?,
+        let _: PluginView = serde_json::from_str(&imap_json)?;
+        let pl_json = serde_json::to_string(&paperless_plugin_view(
+            PluginUuid::from_non_nil(Uuid::from_u128(21))?,
             "Home Paperless",
             true,
         ))?;
-        let _: SourceView = serde_json::from_str(&pl_json)?;
+        let _: PluginView = serde_json::from_str(&pl_json)?;
         let fresh_json = serde_json::to_string(&fresh_auth_required_error(
             "Reauth required",
             "/login?fresh=1",
