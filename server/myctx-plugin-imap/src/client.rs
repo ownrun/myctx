@@ -1305,9 +1305,7 @@ async fn connect_and_login(
         .host
         .parse()
         .map_err(|error| failure(Reason::Other, error))?;
-    let port = Port::new(cfg.port)
-        .context("the IMAP port is 0")
-        .map_err(|error| failure(Reason::Other, error))?;
+    let port = Port::try_new(cfg.port).map_err(|error| failure(Reason::Other, error))?;
     let addrs = resolve_public_host(&host, port, allowed_private_hosts, IMAP_CONNECT_TIMEOUT)
         .await
         .map_err(|error| {

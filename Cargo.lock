@@ -3282,6 +3282,7 @@ name = "myctx-net-guard"
 version = "0.2.0"
 dependencies = [
  "ipnet",
+ "nutype",
  "rstest",
  "serde",
  "thiserror 2.0.24",

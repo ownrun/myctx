@@ -31,7 +31,7 @@ pub async fn resolve_public_host(
     deadline: Duration,
 ) -> Result<Vec<SocketAddr>, ResolveError> {
     let addrs = match host {
-        Host::Ip(ip) => vec![SocketAddr::new(*ip, port.0.get())],
+        Host::Ip(ip) => vec![SocketAddr::new(*ip, port.into_inner())],
         Host::Name(name) => look_up(name, port, deadline).await?,
     };
     check_addresses(host, addrs, allowed_private_hosts)
@@ -42,7 +42,7 @@ async fn look_up(
     port: Port,
     deadline: Duration,
 ) -> Result<Vec<SocketAddr>, ResolveError> {
-    let lookup = tokio::net::lookup_host((name.0.as_str(), port.0.get()));
+    let lookup = tokio::net::lookup_host((name.as_ref(), port.into_inner()));
     let addrs = timeout(deadline, lookup)
         .await
         .map_err(|_elapsed| ResolveError::TimedOut(name.clone()))?
@@ -77,15 +77,13 @@ fn check_addresses(
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU16;
+    use std::error::Error;
 
     use rstest::rstest;
 
     use super::*;
-    use crate::InvalidHost;
 
     const DEADLINE: Duration = Duration::from_secs(10);
-    const PORT: Port = Port(NonZeroU16::MIN);
 
     #[rstest]
     #[case("127.0.0.1")]
@@ -95,9 +93,15 @@ mod tests {
     #[tokio::test]
     async fn refuses_private_hosts_without_naming_the_address(
         #[case] entered: &str,
-    ) -> Result<(), InvalidHost> {
+    ) -> Result<(), Box<dyn Error>> {
         let host = entered.parse()?;
-        let result = resolve_public_host(&host, PORT, &["other.example".parse()?], DEADLINE).await;
+        let result = resolve_public_host(
+            &host,
+            Port::try_new(1)?,
+            &["other.example".parse()?],
+            DEADLINE,
+        )
+        .await;
         assert!(matches!(&result, Err(ResolveError::NonPublic(refused)) if *refused == host));
         if entered == "localhost" {
             let message = result.map_or_else(|e| e.to_string(), |_| String::new());
@@ -122,8 +126,14 @@ mod tests {
     async fn returns_addresses_of_allowlisted_hosts(
         #[case] host: &str,
         #[case] allowed: &str,
-    ) -> Result<(), InvalidHost> {
-        let result = resolve_public_host(&host.parse()?, PORT, &[allowed.parse()?], DEADLINE).await;
+    ) -> Result<(), Box<dyn Error>> {
+        let result = resolve_public_host(
+            &host.parse()?,
+            Port::try_new(1)?,
+            &[allowed.parse()?],
+            DEADLINE,
+        )
+        .await;
         assert!(result.is_ok_and(|addrs| {
             !addrs.is_empty() && addrs.iter().all(|a| a.ip().is_loopback() && a.port() == 1)
         }));
@@ -135,7 +145,7 @@ mod tests {
     #[case(&[[10, 0, 0, 1], [1, 1, 1, 1]])]
     fn one_private_address_refuses_the_whole_host(
         #[case] ips: &[[u8; 4]],
-    ) -> Result<(), InvalidHost> {
+    ) -> Result<(), Box<dyn Error>> {
         let addrs: Vec<SocketAddr> = ips.iter().map(|ip| (*ip, 993).into()).collect();
         let host = "mail.example".parse()?;
         assert!(matches!(
@@ -148,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn public_addresses_need_no_permission() -> Result<(), InvalidHost> {
+    fn public_addresses_need_no_permission() -> Result<(), Box<dyn Error>> {
         let addrs: Vec<SocketAddr> = vec![([1, 1, 1, 1], 993).into(), ([8, 8, 8, 8], 993).into()];
         let result = check_addresses(&"mail.example".parse()?, addrs.clone(), &[]);
         assert!(result.is_ok_and(|checked| checked == addrs));
@@ -156,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn host_without_addresses_is_an_error() -> Result<(), InvalidHost> {
+    fn host_without_addresses_is_an_error() -> Result<(), Box<dyn Error>> {
         let result = check_addresses(
             &"mail.example".parse()?,
             Vec::new(),

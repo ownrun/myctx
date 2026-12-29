@@ -446,7 +446,7 @@ async fn build_pinned_client(
         .map_err(|error| PluginError::Invalid(format!("Paperless server URL: {error}.")))?;
     let port = parsed
         .port_or_known_default()
-        .and_then(Port::new)
+        .and_then(|port| Port::try_new(port).ok())
         .ok_or_else(|| PluginError::Invalid("Paperless server URL has no valid port.".into()))?;
     let addrs = resolve_public_host(
         &host,

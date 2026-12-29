@@ -1,8 +1,8 @@
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr};
-use std::num::NonZeroU16;
 use std::str::FromStr;
 
+use nutype::nutype;
 use serde::Deserialize;
 
 /// Where a person wants to connect. Two spellings of the same host are equal.
@@ -15,12 +15,26 @@ pub enum Host {
 }
 
 /// A name to look up, in lower case. Only the lookup shows whether it exists.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HostName(pub(crate) String);
+#[nutype(
+    sanitize(trim, with = |name: String| name.to_ascii_lowercase()),
+    validate(with = check_name, error = InvalidHost),
+    derive(Clone, Debug, PartialEq, Eq, Display, AsRef)
+)]
+pub struct HostName(String);
+
+fn check_name(name: &str) -> Result<(), InvalidHost> {
+    if name.is_empty() || name.contains(['[', ']']) {
+        return Err(InvalidHost(name.to_owned()));
+    }
+    Ok(())
+}
 
 /// The port of a server, never 0.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Port(pub(crate) NonZeroU16);
+#[nutype(
+    validate(greater_or_equal = 1),
+    derive(Clone, Copy, Debug, PartialEq, Eq)
+)]
+pub struct Port(u16);
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0:?} is not a host: it must be a name or an IP address")]
@@ -39,15 +53,11 @@ impl FromStr for Host {
             return ip
                 .parse::<Ipv6Addr>()
                 .map(|ip| Self::Ip(ip.into()))
-                .map_err(|_not_ipv6| InvalidHost(entered.to_owned()));
+                .map_err(|_not_ipv6| InvalidHost(host.to_owned()));
         }
-        if host.is_empty() || host.contains(['[', ']']) {
-            return Err(InvalidHost(entered.to_owned()));
-        }
-        Ok(host.parse().map_or_else(
-            |_a_name| Self::Name(HostName(host.to_ascii_lowercase())),
-            Self::Ip,
-        ))
+        host.parse()
+            .map(Self::Ip)
+            .or_else(|_a_name| HostName::try_new(host).map(Self::Name))
     }
 }
 
@@ -65,18 +75,6 @@ impl fmt::Display for Host {
             Self::Ip(ip) => ip.fmt(f),
             Self::Name(name) => name.fmt(f),
         }
-    }
-}
-
-impl fmt::Display for HostName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl Port {
-    pub fn new(port: u16) -> Option<Self> {
-        NonZeroU16::new(port).map(Self)
     }
 }
 
@@ -114,13 +112,13 @@ mod tests {
     fn refuses_what_is_not_a_host(#[case] entered: &str) {
         assert_eq!(
             entered.parse::<Host>(),
-            Err(InvalidHost(entered.to_owned()))
+            Err(InvalidHost(entered.trim().to_owned()))
         );
     }
 
     #[test]
     fn a_port_is_never_zero() {
-        assert_eq!(Port::new(0), None);
-        assert_eq!(Port::new(993).map(|port| port.0.get()), Some(993));
+        assert!(Port::try_new(0).is_err());
+        assert!(Port::try_new(993).is_ok_and(|port| port.into_inner() == 993));
     }
 }

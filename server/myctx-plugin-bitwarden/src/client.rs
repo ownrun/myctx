@@ -118,7 +118,7 @@ impl Connection {
         let host = url.host_str().ok_or(Error::InvalidAddress)?;
         let port = url
             .port_or_known_default()
-            .and_then(Port::new)
+            .and_then(|port| Port::try_new(port).ok())
             .ok_or(Error::InvalidAddress)?;
         let asked = host.parse().map_err(|_not_a_host| Error::InvalidAddress)?;
         if url.scheme() != "https" && !allowed_private_hosts.contains(&asked) {
