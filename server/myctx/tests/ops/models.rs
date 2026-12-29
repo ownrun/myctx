@@ -1,8 +1,8 @@
 //! The commands for the models of semantic search count and remove the vectors of documents and files.
 use anyhow::Result;
 use myctx_admin::embedding_models::{ModelAction, run_models};
-use myctx_config::EmbeddingBackend;
 use myctx_database_tests::{begin_role_tx, enroll_embeddings, isolated, store_blob};
+use myctx_search::options::{EmbeddingBackend, EncoderPlace};
 use myctx_types::{EmbeddingProfile, FILE_EXTRACTOR_VERSION};
 use sqlx::PgPool;
 
@@ -38,10 +38,10 @@ async fn a_model_is_ready_when_it_has_all_that_it_may_have() -> Result<()> {
         .await?;
         tx.commit().await?;
 
-        let backend = |trusted_local, model: &str| {
+        let backend = |place, model: &str| {
             anyhow::Ok(EmbeddingBackend::OpenAiCompatible {
                 endpoint: "http://127.0.0.1:9/embeddings".parse()?,
-                trusted_local,
+                place,
                 model: model.into(),
                 dimensions: 3,
                 token_file: None,
@@ -50,8 +50,8 @@ async fn a_model_is_ready_when_it_has_all_that_it_may_have() -> Result<()> {
         let default: EmbeddingProfile = "default".parse()?;
         let outside: EmbeddingProfile = "outside".parse()?;
         let profiles = [
-            (default.clone(), backend(true, "local")?),
-            (outside.clone(), backend(false, "outside")?),
+            (default.clone(), backend(EncoderPlace::TrustedLocal, "local")?),
+            (outside.clone(), backend(EncoderPlace::Local, "outside")?),
         ]
         .into();
         let owner = PgPool::connect(&db.owner_url).await?;

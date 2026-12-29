@@ -21,6 +21,7 @@ members = [
   "server/myctx-options",
   "server/myctx-outbound",
   "server/myctx-sealing",
+  "server/myctx-search",
   "server/myctx-sources",
   "server/myctx-store",
   "server/myctx-test-support",
@@ -91,6 +92,7 @@ myctx-outbound = { path = "server/myctx-outbound" }
 myctx-database = { path = "database/myctx-database" }
 myctx-database-tests = { path = "database/myctx-database-tests" }
 myctx-sealing = { path = "server/myctx-sealing" }
+myctx-search = { path = "server/myctx-search" }
 myctx-sources = { path = "server/myctx-sources" }
 myctx-store = { path = "server/myctx-store" }
 myctx-test-support = { path = "server/myctx-test-support" }

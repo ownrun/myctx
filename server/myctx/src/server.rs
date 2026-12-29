@@ -22,6 +22,7 @@ use myctx_http::ConsoleState;
 use myctx_http::file_links;
 use myctx_http::oauth;
 use myctx_oauth::OAuthState;
+use myctx_options::search::search_options;
 use myctx_sources::SourcesHandle;
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -88,11 +89,16 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         sources,
     } = components;
 
+    let search = Arc::new(search_options(&config));
     let mcp_timeout = config.server.mcp_request_timeout;
     let file_timeout = config.server.file_request_timeout;
 
     // 1. External-AS RFC 9728 PRM, OIDC callback, and Back-Channel Logout routes.
-    let oauth_routes = oauth::router(oauth.clone())
+    let sign_in = oauth::SignInState {
+        config: config.clone(),
+        oauth: oauth.clone(),
+    };
+    let oauth_routes = oauth::router(sign_in.clone())
         .layer(middleware::from_fn(well_known_cors_middleware))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(ConcurrencyLimitLayer::new(8))
@@ -102,7 +108,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         ));
 
     // 1b. Self-service invite confirmation & double-CSRF acceptance routes (`/invite/{token}`, `POST /invite/accept`).
-    let invite_routes = oauth::invite_router(oauth.clone())
+    let invite_routes = oauth::invite_router(sign_in.clone())
         .layer(DefaultBodyLimit::max(4 * 1024))
         .layer(ConcurrencyLimitLayer::new(8))
         .layer(TimeoutLayer::with_status_code(
@@ -115,6 +121,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     // 2. /mcp Streamable HTTP service (Bearer auth -> concurrency/timeout -> security headers -> strict CORS).
     let mcp_service = myctx_mcp::streamable_http_service(
         config.clone(),
+        search.clone(),
         pools.clone(),
         blobs.clone(),
         sources.clone(),
@@ -124,7 +131,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let mcp_routes = Router::new()
         .route_service("/mcp", mcp_service)
         .route_layer(middleware::from_fn_with_state(
-            oauth.clone(),
+            sign_in,
             oauth::bearer_auth_middleware,
         ))
         .layer(ConcurrencyLimitLayer::new(config.server.mcp_max_concurrent))
@@ -190,6 +197,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     // 5. Root Web Console (`/` + `/login` + `/api/*`), always mounted even when `[sources] enabled = false`.
     let console_state = Arc::new(ConsoleState {
         config,
+        search,
         pools,
         oauth,
         sources,
@@ -438,7 +446,7 @@ mod tests {
     use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_config::{Config, RuntimeSecrets};
     use myctx_core::db::DbPools;
-    use myctx_http::oauth::www_authenticate_header;
+    use myctx_http::oauth::{oauth_options, www_authenticate_header};
     use myctx_oauth::OAuthState;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt as _;
@@ -508,7 +516,7 @@ blob_dir = "{}"
         let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(
             blob_dir.path().to_path_buf(),
         )?);
-        let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
+        let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let files = Arc::new(FilesState::new(
             config.clone(),
             pools.clone(),
@@ -1262,7 +1270,7 @@ recipients = ["{pub_rec}"]
             std::time::Duration::from_secs(10),
             std::time::Duration::from_secs(30),
         );
-        let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
+        let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let files = Arc::new(FilesState::with_registry(
             config.clone(),
             pools.clone(),

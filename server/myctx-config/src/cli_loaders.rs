@@ -2,6 +2,7 @@ use std::fs;
 use std::io;
 
 use anyhow::{Context, Result};
+use myctx_keyfiles::check_owner_only_file_mode;
 use myctx_types::StoreName;
 use serde::Deserialize;
 
@@ -11,7 +12,7 @@ use crate::files::{
     FilesValidationMode, LocalStoreQualifyConfig, RawFilesConfig, RecipientPolicy,
     S3StoreBootstrapConfig, S3StoreCliConfig, StoreConfig, resolve_raw_files,
 };
-use crate::prereqs::{check_owner_only_file_mode, verify_s3_credentials_file_modes};
+use crate::prereqs::verify_s3_credentials_file_modes;
 use crate::secrets::{
     RuntimeSecrets, missing_s3_creds_message, resolve_all_store_secrets_filtered,
 };

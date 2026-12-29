@@ -6,7 +6,6 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use jiff::Timestamp;
 use myctx_caller::{Caller, ErrorCode, ServiceError};
-use myctx_config::Config;
 use myctx_types::{
     BlobPutResult, BoxFuture, DbRole, DisplayName, QuotaResource, RecordUuid, UserId,
 };
@@ -20,6 +19,7 @@ use self::tx::{SystemTx, UserTx};
 use crate::RowTimestamp;
 use crate::error::from_sqlx;
 use crate::keys::Keys;
+use crate::options::{PoolOptions, QuotaOptions};
 
 const READ_ONLY: &str = "BEGIN TRANSACTION READ ONLY";
 const READ_WRITE: &str = "BEGIN TRANSACTION READ WRITE";
@@ -110,16 +110,15 @@ pub struct DbPools {
 }
 
 impl DbPools {
-    pub async fn connect(config: &Config) -> Result<Self> {
-        let connect_opts: PgConnectOptions = config
-            .secrets
-            .db_url
+    pub async fn connect(options: &PoolOptions) -> Result<Self> {
+        let connect_opts: PgConnectOptions = options
+            .url
             .expose_secret()
             .parse()
             .context("invalid MYCTX_DB_URL")?;
 
         let main = PgPoolOptions::new()
-            .max_connections(config.server.db_max_connections)
+            .max_connections(options.max_connections)
             .acquire_timeout(Duration::from_secs(5))
             .after_release(|conn, _meta| Box::pin(reset(conn)))
             .connect_with(connect_opts.clone())
@@ -127,7 +126,7 @@ impl DbPools {
             .context("failed to connect main PostgreSQL pool")?;
 
         let file = PgPoolOptions::new()
-            .max_connections(config.server.db_file_pool_connections)
+            .max_connections(options.file_max_connections)
             .idle_timeout(Duration::from_secs(30))
             .acquire_timeout(Duration::from_secs(5))
             .after_release(|conn, _meta| Box::pin(reset(conn)))
@@ -135,25 +134,24 @@ impl DbPools {
             .await
             .context("failed to connect legacy BYTEA PostgreSQL pool")?;
 
-        let keys = Keys::load(&main, config.secrets.server_key.as_ref())
+        let keys = Keys::load(&main, options.server_key.as_ref())
             .await
             .context("failed to open the database key")?;
-        let quotas = &config.quotas;
-        let quota_policy = if quotas == &Default::default() {
-            Arc::from("")
-        } else {
-            Arc::from(serde_json::to_string(quotas)?)
-        };
+        let QuotaOptions {
+            policy,
+            limits_embeddings,
+            limits_files,
+        } = &options.quotas;
         Ok(Self {
             main,
             file,
             embedding_work: watch::channel(()).0,
             extraction_work: Arc::default(),
-            quota_policy,
-            limit_embeddings: quotas.any_limit(|l| l.embedding_bytes),
-            limit_files: quotas.any_limit(|l| l.file_bytes),
-            statement_timeout: config.server.db_statement_timeout,
-            file_statement_timeout: config.server.db_file_statement_timeout,
+            quota_policy: Arc::from(policy.as_str()),
+            limit_embeddings: *limits_embeddings,
+            limit_files: *limits_files,
+            statement_timeout: options.statement_timeout,
+            file_statement_timeout: options.file_statement_timeout,
             keys,
         })
     }

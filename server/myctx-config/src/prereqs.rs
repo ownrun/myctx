@@ -1,7 +1,5 @@
-use std::fs;
-use std::path::Path;
-
-use anyhow::{Context, Result};
+use anyhow::Result;
+use myctx_keyfiles::check_owner_only_file_mode;
 use myctx_types::StoreName;
 use secrecy::ExposeSecret;
 
@@ -58,14 +56,14 @@ impl Config {
         self.secrets.oidc_client_secret_paths.iter().try_for_each(
             |(provider_id, secret_path)| {
                 let label = format!("OIDC client secret file for provider {provider_id:?}");
-                check_private_key_file_mode(secret_path, &label)?;
+                check_owner_only_file_mode(secret_path, &label)?;
                 anyhow::Ok(())
             },
         )?;
 
         #[cfg(unix)]
         if let Some(ref introspect_path) = self.secrets.introspection_client_secret_path {
-            check_private_key_file_mode(introspect_path, "introspection client secret file")?;
+            check_owner_only_file_mode(introspect_path, "introspection client secret file")?;
         }
 
         if self.sources.enabled && self.secrets.server_key.is_none() {
@@ -76,7 +74,7 @@ impl Config {
 
         #[cfg(unix)]
         if let Some(ref key_path) = self.secrets.server_key_path {
-            check_private_key_file_mode(key_path, "server key file")?;
+            check_owner_only_file_mode(key_path, "server key file")?;
         }
 
         self.secrets
@@ -97,19 +95,6 @@ impl Config {
     }
 }
 
-/// Verify that a secret or key file has owner-only permissions (`mode & 0o077 == 0`) on Unix.
-pub fn check_owner_only_file_mode(path: &Path, label: &str) -> Result<()> {
-    #[cfg(unix)]
-    {
-        check_private_key_file_mode(path, label)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, label);
-        Ok(())
-    }
-}
-
 /// Verify that all file-backed S3 credential paths have owner-only permissions (`mode & 0o077 == 0`).
 pub fn verify_s3_credentials_file_modes(
     store_name: &StoreName,
@@ -126,22 +111,6 @@ pub fn verify_s3_credentials_file_modes(
     if let Some(ref p) = creds.session_token_path {
         let label = format!("S3 session_token file for store {store_name:?}");
         check_owner_only_file_mode(p, &label)?;
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn check_private_key_file_mode(path: &Path, label: &str) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let meta =
-        fs::metadata(path).with_context(|| format!("failed to stat {label} {}", path.display()))?;
-    let mode = meta.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
-        anyhow::bail!(
-            "{label} {} has overly permissive mode {:04o}; expected 0600 or stricter",
-            path.display(),
-            mode
-        );
     }
     Ok(())
 }

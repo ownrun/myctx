@@ -33,6 +33,7 @@
 - **The approval for a sensitive record also covers its original.** An assistant asks before it opens or imports a mail or Paperless document that you saved as sensitive, and each read is in the list **Who opened it**. The sync leaves out new messages of a sensitive conversation. You find them in the feed of the console. Only you can detach a sensitive file from its document. See [the limits](docs/permissions.md#mail-and-paperless-sources).
 - **Delete now** in the trash is only for what no other owner can restore. The rest stays until its days are over.
 - **New replies to an imported email thread no longer get lost.** If someone removed the `Message-Keys` line from the text of the document, the feed showed new replies as imported, and an import did nothing without saying so. Now the feed shows them as new, and the import explains what to do.
+- **Log filters:** messages of the embeddings worker now have the target `myctx_search::embeddings` instead of `myctx_store::embeddings`. Change it if you filter by the old name, for example in `RUST_LOG`.
 
 ## v0.2.0
 

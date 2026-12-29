@@ -41,9 +41,13 @@ use myctx_caller::Caller;
 use myctx_config::{Config, DbRole, resolve_config_path};
 use myctx_core::db::DbPools;
 use myctx_files::FilesState;
+use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
+use myctx_options::pools::pool_options;
+use myctx_options::search::search_options;
 use myctx_options::stores;
+use myctx_search::options::EmbeddingMode;
 use myctx_sources::store::{
     SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
 };
@@ -707,7 +711,7 @@ impl StartupArgs {
     reason = "the schema version belongs to no person"
 )]
 async fn connect_database(config: &Config) -> Result<(DbPools, Vec<myctx_core::db::DbUser>)> {
-    let pools = DbPools::connect(config).await?;
+    let pools = DbPools::connect(&pool_options(config)?).await?;
     myctx_database::check_version(pools.main_pool()).await?;
     let enabled_users = boot_self_check(&pools).await?;
     Ok((pools, enabled_users))
@@ -742,7 +746,7 @@ impl Runtime {
             );
         }
         let config = Arc::new(config);
-        let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
+        let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let files = Arc::new(FilesState::with_registry(
             config.clone(),
             pools.clone(),
@@ -772,15 +776,16 @@ impl Runtime {
     #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
     fn spawn_jobs(&self, shutdown: &watch::Receiver<bool>) -> Result<JoinSet<()>> {
         let Self { config, pools, .. } = self;
-        let embeddings_on = config.embeddings.mode != myctx_config::EmbeddingMode::Off;
+        let search = search_options(config);
+        let embeddings_on = search.mode != EmbeddingMode::Off;
         let mut jobs = JoinSet::new();
         let extractor = myctx_files::text::Extractor {
             embeddings: embeddings_on,
         };
         jobs.spawn(extractor.run(pools.clone(), self.blobs.clone(), shutdown.clone()));
         if embeddings_on {
-            jobs.spawn(myctx_store::embeddings::run_indexer(
-                config.secrets.embedding_profiles.clone(),
+            jobs.spawn(myctx_search::embeddings::run_indexer(
+                search.profiles,
                 pools.clone(),
                 shutdown.clone(),
             ));

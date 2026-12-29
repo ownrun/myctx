@@ -2,8 +2,8 @@
 target
 server/myctx-api-tests/tests
 server/myctx-files/tests
+server/myctx-search/tests
 server/myctx-sources/tests
-server/myctx-store/tests
 server/myctx/tests
 webapp/myctx-browser-tests/tests
 **/.env

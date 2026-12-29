@@ -6,14 +6,15 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::{Json, Router, http::StatusCode, routing::post};
 use myctx_caller::Caller;
-use myctx_config::{Config, EmbeddingBackend, EmbeddingMode, RuntimeSecrets};
 use myctx_core::db::DbPools;
+use myctx_core::options::{PoolOptions, QuotaOptions};
 use myctx_database_tests::enroll_embeddings;
-use myctx_store::documents::{
+use myctx_search::documents::{
     DocumentListRow, DocumentSortOrder, SearchDocumentsQuery, load_search_previews,
     query_search_documents,
 };
-use myctx_store::embeddings::model_identity;
+use myctx_search::embeddings::model_identity;
+use myctx_search::options::{EmbeddingBackend, EmbeddingMode, EncoderPlace, SearchOptions};
 use myctx_types::{
     AgentId, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber,
 };
@@ -92,46 +93,27 @@ fn encoder(encoder: Arc<EncoderGate>) -> Router {
 }
 
 async fn with_search(
-    run: impl AsyncFnOnce(&StoreFixture, &Config, &EncoderGate, &str, (Uuid, Uuid)) -> Result<()>,
+    run: impl AsyncFnOnce(&StoreFixture, &SearchOptions, &EncoderGate, &str, (Uuid, Uuid)) -> Result<()>,
 ) -> Result<()> {
     with_store(async |env| {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let backend = EmbeddingBackend::OpenAiCompatible {
             endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
-            trusted_local: true,
+            place: EncoderPlace::TrustedLocal,
             model: "fixture".into(),
             dimensions: 4,
             token_file: None,
         };
         let (model, _) = model_identity(&backend)?;
-        let mut secrets = RuntimeSecrets::empty_for_db_url(env.proxy_url.clone());
-        secrets
-            .embedding_profiles
-            .insert("default".parse()?, backend);
-        let config = Config::from_toml_and_secrets(
-            r#"
-[server]
-bind_addr = "127.0.0.1:8090"
-public_base_url = "https://ctx.example.com"
-[auth.provider]
-id = "rauthy"
-display_name = "Rauthy"
-issuer = "https://id.ts.example.com/auth/v1"
-client_id = "myctx-console"
-[auth.external_as]
-provider = "rauthy"
-scopes_supported = ["context:read"]
-required_scopes = ["context:read"]
-[embeddings]
-mode = "hybrid"
-"#,
-            secrets,
-        )?;
+        let options = SearchOptions {
+            mode: EmbeddingMode::Hybrid,
+            profiles: [("default".parse()?, backend)].into(),
+        };
         let documents = seed_documents(env, &model).await?;
         let gate = Arc::new(EncoderGate::default());
         let app = encoder(gate.clone());
         tokio::select! {
-            result = run(env, &config, &gate, model.as_str(), documents) => result,
+            result = run(env, &options, &gate, model.as_str(), documents) => result,
             result = axum::serve(listener, app).into_future() => {
                 result?;
                 anyhow::bail!("fixture encoder stopped")
@@ -227,11 +209,11 @@ async fn seed_files(env: &StoreFixture, model: &str) -> Result<[Uuid; 3]> {
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
 async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
-    with_search(async |env, config, _, model, _| {
+    with_search(async |env, options, _, model, _| {
         let files @ [report, scan, name] = seed_files(env, model).await?;
         let ctx = console_caller(env);
         let search = |text: &str| {
-            query_search_documents(&env.pools, &ctx, config, search_query(text, 9), 0..9)
+            query_search_documents(&env.pools, &ctx, options, search_query(text, 9), 0..9)
         };
         let ids =
             |hits: &[DocumentListRow]| hits.iter().map(|hit| hit.id.as_uuid()).collect::<Vec<_>>();
@@ -266,9 +248,14 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
         );
 
         let (_, reader) = assistant(env).await?;
-        let mut hits =
-            query_search_documents(&env.pools, &reader, config, search_query("nebula", 9), 0..0)
-                .await?;
+        let mut hits = query_search_documents(
+            &env.pools,
+            &reader,
+            options,
+            search_query("nebula", 9),
+            0..0,
+        )
+        .await?;
         assert_eq!(ids(&hits), [report, scan, name]);
 
         // The passage is read later than the vector. A change in between leaves it out.
@@ -309,16 +296,30 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
 async fn search_timing_and_fallback(#[case] text: &str, #[case] outcome: &str) -> Result<()> {
-    with_search(async |env, config, gate, _, _| {
-        let mut config = config.clone();
-        if outcome == "quota" {
-            config.quotas.server.embedding_bytes = Some(0);
-        }
-        let pools = DbPools::connect(&config).await?;
+    with_search(async |env, options, gate, _, _| {
+        let quotas = if outcome == "quota" {
+            QuotaOptions {
+                policy: json!({"server": {"embedding_bytes": 0}, "users": {}}).to_string(),
+                limits_embeddings: true,
+                limits_files: false,
+            }
+        } else {
+            QuotaOptions::default()
+        };
+        let pools = DbPools::connect(&PoolOptions {
+            url: env.proxy_url.clone().into(),
+            max_connections: 10,
+            file_max_connections: 2,
+            statement_timeout: Duration::from_secs(10),
+            file_statement_timeout: Duration::from_secs(30),
+            server_key: None,
+            quotas,
+        })
+        .await?;
         let _unobserved = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
         tokio::time::timeout(
             Duration::from_secs(10),
-            Box::pin(check_search_timing(env, &config, &pools, text, outcome)),
+            Box::pin(check_search_timing(env, options, &pools, text, outcome)),
         )
         .await
         .context("search failed to finish")??;
@@ -353,14 +354,14 @@ fn search_query(text: &str, limit: i32) -> SearchDocumentsQuery {
 // The remaining semantic hit also rules out passing by timing out.
 async fn check_revocation(
     env: &StoreFixture,
-    config: &Config,
+    options: &SearchOptions,
     gate: &EncoderGate,
     _: &str,
     (article, retained): (Uuid, Uuid),
 ) -> Result<()> {
     let (agent, ctx) = assistant(env).await?;
     let search =
-        |text: &str| query_search_documents(&env.pools, &ctx, config, search_query(text, 2), 0..2);
+        |text: &str| query_search_documents(&env.pools, &ctx, options, search_query(text, 2), 0..2);
     let before = search("nebula").await?;
     assert_eq!(
         before.iter().map(|r| r.id.as_uuid()).collect::<Vec<_>>(),
@@ -398,7 +399,7 @@ async fn check_revocation(
 // subscriber or collecting request contents from the rest of the suite.
 async fn check_search_timing(
     env: &StoreFixture,
-    config: &Config,
+    options: &SearchOptions,
     pools: &DbPools,
     text: &str,
     outcome: &str,
@@ -415,7 +416,7 @@ async fn check_search_timing(
     let hits = query_search_documents(
         pools,
         &console_caller(env),
-        config,
+        options,
         search_query(text, 1),
         0..1,
     )
@@ -448,8 +449,8 @@ async fn check_search_timing(
     assert_eq!(fields["semantic"], outcome);
     assert_eq!(fields["success"], true);
     if outcome != "ranked" {
-        let mut keywords = config.clone();
-        keywords.embeddings.mode = EmbeddingMode::Off;
+        let mut keywords = options.clone();
+        keywords.mode = EmbeddingMode::Off;
         let expected = query_search_documents(
             pools,
             &console_caller(env),

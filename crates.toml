@@ -70,7 +70,6 @@ layer = "database"
 question = "With whose rights does this run?"
 never_knows = "The web addresses and tools of the server"
 uses = ["myctx-caller", "myctx-keyfiles", "myctx-sealing", "myctx-types"]
-exceptions.myctx-config = "Reads the settings of the connections. It needs options of its own"
 sql_exceptions."context.add_blob" = "Adds the contents of a file. This and its SQL belong to the crate of the files"
 sql_exceptions."context.reserve_embedding_bytes" = "Counts what embeddings use. This belongs next to the quotas"
 
@@ -89,16 +88,14 @@ layer = "service"
 question = "Who is calling?"
 never_knows = "Records"
 uses = ["myctx-caller", "myctx-core", "myctx-outbound", "myctx-types"]
-exceptions.myctx-config = "Reads the settings of sign-in. It needs options of its own"
 owns = ["02_users"]
 sql_exceptions."context.observe_agent" = "Notes which assistant signed in. It should ask the crate of the assistants"
 
 [crates.myctx-store]
 layer = "service"
-question = "Which records are there, who may open them, and how are they found?"
-never_knows = "Stored bytes and other systems"
+question = "Which records are there, and who may open them?"
+never_knows = "Stored bytes, other systems, or how records are found"
 uses = ["myctx-caller", "myctx-core", "myctx-types"]
-exceptions.myctx-config = "Reads the settings of embeddings. It needs options of its own"
 owns = [
   "01_access",
   "03_circles",
@@ -109,11 +106,16 @@ owns = [
   "08_files",
   "09_agents",
   "10_approvals",
-  "11_search",
-  "12_embeddings",
   "13_quotas",
   "16_trash",
 ]
+
+[crates.myctx-search]
+layer = "service"
+question = "How do I find it? This includes the lists of documents and files."
+never_knows = "How it is changed"
+uses = ["myctx-caller", "myctx-core", "myctx-keyfiles", "myctx-store", "myctx-types"]
+owns = ["11_search", "12_embeddings"]
 
 [crates.myctx-files]
 layer = "service"
@@ -160,6 +162,7 @@ uses = [
   "myctx-caller",
   "myctx-files",
   "myctx-oauth",
+  "myctx-search",
   "myctx-sources",
   "myctx-store",
   "myctx-types",
@@ -177,6 +180,7 @@ uses = [
   "myctx-caller",
   "myctx-files",
   "myctx-oauth",
+  "myctx-search",
   "myctx-sources",
   "myctx-store",
   "myctx-types",
@@ -194,7 +198,7 @@ uses = ["myctx-keyfiles", "myctx-types"]
 layer = "assembly"
 question = "What does each part get from the settings?"
 never_knows = "Requests, the database and the rights of its owner"
-uses = ["myctx-blobs", "myctx-config", "myctx-types"]
+uses = ["myctx-blobs", "myctx-config", "myctx-core", "myctx-search", "myctx-types"]
 
 [crates.myctx-admin]
 layer = "assembly"
@@ -210,8 +214,8 @@ uses = [
   "myctx-oauth",
   "myctx-options",
   "myctx-sealing",
+  "myctx-search",
   "myctx-sources",
-  "myctx-store",
   "myctx-types",
 ]
 owns = ["17_keys"]
@@ -233,8 +237,8 @@ uses = [
   "myctx-mcp",
   "myctx-oauth",
   "myctx-options",
+  "myctx-search",
   "myctx-sources",
-  "myctx-store",
   "myctx-types",
 ]
 sql_exceptions."context.add_record" = "Only tries it without a person, to see that the database refuses"

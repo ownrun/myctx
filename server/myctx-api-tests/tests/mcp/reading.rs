@@ -1,10 +1,11 @@
 //! What people and assistants find, and what they may read, for documents and files.
 use anyhow::{Context, Result};
 use http::StatusCode;
-use myctx_store::documents::{
+use myctx_search::documents::{
     BrowseDocumentsQuery, DocumentSortOrder, catalog, query_browse_documents,
 };
-use myctx_store::files::{FileFilter, FileSearch, browse_files_in_tx, load_file_in_tx};
+use myctx_search::files::{FileFilter, FileSearch, browse_files_in_tx};
+use myctx_store::files::load_file_in_tx;
 use myctx_test_support::fixtures::{NewFile, TestServer, json_arr, json_str, protect, shown};
 use myctx_types::{FILE_EXTRACTOR_VERSION, RecordKind, RecordUuid, UserId};
 use serde_json::{Value, json};

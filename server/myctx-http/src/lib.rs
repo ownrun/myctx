@@ -23,6 +23,7 @@ use myctx_config::Config;
 use myctx_core::db::DbPools;
 use myctx_files::FileTransfers;
 use myctx_oauth::OAuthState;
+use myctx_search::options::SearchOptions;
 use myctx_sources::SourcesHandle;
 pub use routes::router;
 
@@ -30,6 +31,7 @@ pub use routes::router;
 #[derive(Clone)]
 pub struct ConsoleState {
     pub config: Arc<Config>,
+    pub search: Arc<SearchOptions>,
     pub pools: DbPools,
     pub oauth: Arc<OAuthState>,
     pub sources: Option<SourcesHandle>,

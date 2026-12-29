@@ -82,37 +82,6 @@ impl OidcProviderConfig {
             .as_ref()
             .map(|url| url.as_str().trim_end_matches('/'))
     }
-
-    /// Host (and optional non-default port) from `issuer` (e.g. `auth.example.com`).
-    pub fn public_host(&self) -> Result<String> {
-        let parsed = Url::parse(self.issuer.as_str())
-            .with_context(|| format!("invalid provider issuer: {}", self.issuer))?;
-        let host = parsed.host_str().context("provider issuer missing host")?;
-        Ok(match parsed.port() {
-            Some(port) => format!("{host}:{port}"),
-            None => host.to_string(),
-        })
-    }
-
-    /// Space-delimited OIDC `scope` query parameter value.
-    pub fn scopes_param(&self) -> String {
-        self.scopes.join(" ")
-    }
-
-    /// Returns `true` when unknown identities may be JIT auto-provisioned (`group` or `anyone`).
-    pub fn allows_jit_provisioning(&self) -> bool {
-        matches!(
-            self.registration,
-            ProviderRegistrationMode::Group | ProviderRegistrationMode::Anyone
-        )
-    }
-
-    /// Returns `true` when `groups` intersects `self.allowed_groups` (exact match).
-    pub fn matches_allowed_groups(&self, groups: &[String]) -> bool {
-        groups
-            .iter()
-            .any(|g| self.allowed_groups.iter().any(|allowed| allowed == g))
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -489,7 +458,7 @@ fn validate_and_build_oidc_provider(
         ProviderRegistrationMode::InviteOnly => {}
     }
 
-    let provider = OidcProviderConfig {
+    Ok(OidcProviderConfig {
         id,
         display_name,
         issuer,
@@ -504,9 +473,7 @@ fn validate_and_build_oidc_provider(
         rp_initiated_logout: raw.rp_initiated_logout,
         internal_url,
         forward_public_host: raw.forward_public_host,
-    };
-    let _ = provider.public_host()?;
-    Ok(provider)
+    })
 }
 
 fn is_public_consumer_issuer(canonical_issuer: &str) -> bool {

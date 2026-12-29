@@ -10,11 +10,13 @@ use myctx_admin::database::connect;
 use myctx_admin::embedding_models::{ModelAction, run_models};
 use myctx_api_tests::{with_configured_server, with_server};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
-use myctx_config::EmbeddingBackend;
 use myctx_core::db::DbPools;
 use myctx_database_tests::enroll_embeddings;
 use myctx_files::text::{Extractor, UnreadableFiles, next_candidate};
-use myctx_store::embeddings::{model_identity, run_indexer};
+use myctx_options::pools::pool_options;
+use myctx_options::search::search_options;
+use myctx_search::embeddings::{model_identity, run_indexer};
+use myctx_search::options::{EmbeddingBackend, EncoderPlace};
 use myctx_test_support::fixtures::{NewFile, TestServer, json_arr, json_str, json_uuid};
 use myctx_types::{ApprovalTime, EmbeddingProfile, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use rstest::rstest;
@@ -175,7 +177,7 @@ fn vector(text: &str) -> [i32; 4] {
 
 pub async fn run(hybrid: bool) -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let backend = EmbeddingBackend::OpenAiCompatible {
+    let backend = myctx_config::EmbeddingBackend::OpenAiCompatible {
         endpoint: format!("http://{}/embeddings", listener.local_addr()?).parse()?,
         trusted_local: true,
         model: "fixture".into(),
@@ -183,7 +185,7 @@ pub async fn run(hybrid: bool) -> Result<()> {
         token_file: None,
     };
     let mut candidate = backend.clone();
-    if let EmbeddingBackend::OpenAiCompatible {
+    if let myctx_config::EmbeddingBackend::OpenAiCompatible {
         trusted_local,
         model,
         dimensions,
@@ -331,7 +333,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
     let index = run_until(
         env,
         run_indexer(
-            env.config.secrets.embedding_profiles.clone(),
+            search_options(&env.config).profiles,
             env.pools.clone(),
             stop,
         ),
@@ -497,7 +499,7 @@ async fn recover_indexing(env: &TestServer, backend: EmbeddingBackend) -> Result
     assert_eq!(tickets.len(), 2, "one for each ordinary record");
     worker.close().await?;
 
-    let replacement = DbPools::connect(&env.config).await?;
+    let replacement = DbPools::connect(&pool_options(&env.config)?).await?;
     assert!(
         claim()
             .fetch_optional(replacement.main_pool())
@@ -569,16 +571,13 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     env.check_indexing_wakeups(true, false)?;
 
     // No service gets sensitive inputs, trusted or not.
-    let trusted = env
-        .config
-        .secrets
-        .embedding_profiles
-        .get("default")
-        .cloned()
+    let trusted = search_options(&env.config)
+        .profiles
+        .remove("default")
         .context("encoder")?;
     let mut ordinary = trusted.clone();
-    if let EmbeddingBackend::OpenAiCompatible { trusted_local, .. } = &mut ordinary {
-        *trusted_local = false;
+    if let EmbeddingBackend::OpenAiCompatible { place, .. } = &mut ordinary {
+        *place = EncoderPlace::Local;
     }
     let profile: EmbeddingProfile = "default".parse()?;
     let index = |backend| {
@@ -672,7 +671,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
 
 async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> Result<()> {
     let db = &env.ephemeral_admin_pool;
-    let profiles = &env.config.secrets.embedding_profiles;
+    let profiles = &search_options(&env.config).profiles;
     let owner = connect(&env.context_url).await?;
     let manage = async |action: ModelAction| run_models(&owner, &action, profiles).await;
     let activate = async |name: &str| {

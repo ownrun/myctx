@@ -1,0 +1,39 @@
+[package]
+name = "myctx-search"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Search and lists of myctx, with optional embeddings"
+
+[dependencies]
+anyhow = { workspace = true }
+hex = { workspace = true }
+jiff = { workspace = true }
+jiff-sqlx = { workspace = true }
+myctx-caller = { workspace = true }
+myctx-core = { workspace = true }
+myctx-keyfiles = { workspace = true }
+myctx-store = { workspace = true }
+myctx-types = { workspace = true }
+reqwest = { workspace = true }
+secrecy = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+sqlx = { workspace = true, features = ["uuid", "json"] }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["time", "sync"] }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+myctx-database-tests = { workspace = true }
+myctx-sealing = { workspace = true }
+rstest = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber = { workspace = true }
+
+[lints]
+workspace = true

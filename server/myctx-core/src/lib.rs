@@ -5,6 +5,7 @@
 pub mod db;
 mod error;
 pub mod keys;
+pub mod options;
 pub mod row;
 pub mod time;
 pub mod uuids;

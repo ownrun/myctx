@@ -13,16 +13,17 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `server/myctx-api-tests/` - HTTP and MCP contract tests.
 - `server/myctx-test-support/` - service fixtures, clients and test doubles for API and administrative tests.
 - `server/myctx/tests/` - CLI, administrative operations and storage recovery tests.
-- `server/myctx-{files,sources,store}/tests/` - live file link, source draft and indexing tests.
+- `server/myctx-{files,search,sources}/tests/` - live file link, indexing and source draft tests.
 - `server/myctx-config/` - configuration parsing, validation and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
-- `server/myctx-options/` - turns the settings into the options that the server and the owner commands both need, today those of the blob stores (no requests or database).
+- `server/myctx-options/` - turns the settings into the options that the server and the owner commands both need, today those of the blob stores, the database pools and search (no requests or SQL).
 - `server/myctx-caller/` - who asks (`Caller`), and the error that services answer with (no database, HTTP or MCP).
 - `server/myctx-core/` - PostgreSQL pools, the transactions of a person (`UserTx`) and of the server (`SystemTx`), row decoding, and the errors of the database.
-- `server/myctx-keyfiles/` - reads and checks `age` key files and public keys (no settings, database or blob store).
+- `server/myctx-keyfiles/` - reads and checks `age` key files and public keys, and checks who may read the file of any other key (no settings, database or blob store).
 - `server/myctx-sealing/` - encrypts sensitive texts and logins with the key of the database, and seals that key for the server key and the recovery key (no database or HTTP).
 - `server/myctx-email/` - reads a raw email: headers, text, attachments, message IDs and subjects (no network or database).
 - `server/myctx-outbound/` - decides if it is safe to connect to an address: the list of non-public IP ranges, and the lookup of a host that a person entered.
 - `server/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
+- `server/myctx-search/` - search in documents and files, their lists, related documents, and embeddings with the job that keeps them current. It uses `myctx-store`, never the other way.
 - `server/myctx-{oauth,blobs,files,sources,store,http}/` - OAuth 2.1/OIDC broker with the sign-in log, PQ-encrypted blob storage engine with the care for its store keys, file transfers and capability links, external source connectors, PostgreSQL RLS domain store, and HTTP routes embedding the Leptos WebAssembly Console (`webapp/myctx-console/dist/`).
 - `webapp/` - Leptos CSR WebAssembly frontend split into `myctx-markdown` (parses Markdown into parts that are safe to show), `myctx-console` (Trunk CSR binary using `domain/myctx-types` and `domain/myctx-wire`, with the `/api/*` client in `src/api/` and shared widgets in `src/ui/`), and `myctx-browser-tests` (pure-Rust Chrome DevTools Protocol browser E2E test suite).
 - `database/sql/setup.sql` - the roles, extensions and owner of a database. An administrator runs it, or `myctx db bootstrap` does.

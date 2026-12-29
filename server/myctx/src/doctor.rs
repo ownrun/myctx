@@ -13,8 +13,10 @@ use myctx_config::{
     verify_s3_credentials_file_modes,
 };
 use myctx_core::db::DbPools;
+use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::probe_oidc_provider_discovery_and_jwks;
+use myctx_options::pools::pool_options;
 use myctx_options::stores;
 use myctx_types::StoreName;
 use secrecy::ExposeSecret as _;
@@ -66,7 +68,7 @@ pub fn format_zero_users_hint(config: &Config) -> &'static str {
         .auth
         .providers()
         .iter()
-        .any(|p| p.allows_jit_provisioning());
+        .any(|p| p.registration.allows_jit_provisioning());
     if any_jit {
         "0 enabled users yet (users will auto-provision on first sign-in under registration=group/anyone)"
     } else {
@@ -234,7 +236,7 @@ pub fn check_key_file_permissions(path: &Path, label: &str) -> Result<String> {
 )]
 async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     let result = async {
-        let pools = DbPools::connect(config).await?;
+        let pools = DbPools::connect(&pool_options(config)?).await?;
         let check_res = async {
             myctx_database::check_version(pools.main_pool()).await?;
             boot_self_check(&pools).await
@@ -517,10 +519,10 @@ async fn check_s3_store(
 /// `[4]` Probe OIDC Discovery (`/.well-known/openid-configuration`) and JWKS (`EdDSA`/`ES256`/`RS256`)
 /// across all configured OIDC providers.
 pub async fn check_oidc_discovery_and_jwks(config: &Config) -> DoctorCheck {
-    let providers = config.auth.providers();
+    let providers = oauth_options(config).providers;
     let mut details = Vec::with_capacity(providers.len());
     let mut failures = Vec::new();
-    for provider in providers {
+    for provider in &providers {
         match probe_oidc_provider_discovery_and_jwks(provider).await {
             Ok(summary) => {
                 let prefix = if providers.len() > 1 {
@@ -619,7 +621,6 @@ mod tests {
     use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
     use jsonwebtoken::{Algorithm, EncodingKey};
     use myctx_config::RuntimeSecrets;
-    use myctx_oauth::probe_oidc_discovery_and_jwks;
     use secrecy::SecretString;
     use tokio::net::TcpListener;
 
@@ -755,7 +756,8 @@ blob_dir = "{}"
             blob_dir.path(),
             "",
         )?;
-        let summary = probe_oidc_discovery_and_jwks(&cfg).await?;
+        let summary =
+            probe_oidc_provider_discovery_and_jwks(&oauth_options(&cfg).providers[0]).await?;
         assert_eq!(summary.total_keys, 3);
         assert_eq!(summary.supported_sig_keys, 2);
         assert_eq!(summary.algorithms, vec!["EdDSA"]);
@@ -808,7 +810,11 @@ blob_dir = "{}"
             blob_dir.path(),
             "",
         )?;
-        assert!(probe_oidc_discovery_and_jwks(&cfg).await.is_err());
+        assert!(
+            probe_oidc_provider_discovery_and_jwks(&oauth_options(&cfg).providers[0])
+                .await
+                .is_err()
+        );
 
         let check = check_oidc_discovery_and_jwks(&cfg).await;
         assert!(!check.passed);

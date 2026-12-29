@@ -40,7 +40,7 @@ pub use files::{
 use myctx_keyfiles::MAX_IDENTITIES_BYTES;
 use myctx_types::StoreName;
 pub use myctx_types::{DbRole, Username};
-pub use prereqs::{check_owner_only_file_mode, verify_s3_credentials_file_modes};
+pub use prereqs::verify_s3_credentials_file_modes;
 pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};
 use secrecy::ExposeSecret;
 pub use secrets::{
@@ -48,9 +48,7 @@ pub use secrets::{
     load_server_key, normalize_database_url, parse_32_byte_key,
 };
 use serde::Deserialize;
-pub use server::{
-    DEFAULT_ALLOWED_ORIGINS, OriginsBase, ServerConfig, ServerOriginsConfig, sanitize_actor,
-};
+pub use server::{DEFAULT_ALLOWED_ORIGINS, OriginsBase, ServerConfig, ServerOriginsConfig};
 
 use crate::auth::{RawAuthConfig, resolve_raw_auth};
 use crate::defaults::{

@@ -19,7 +19,7 @@ use myctx_oauth::ConsoleSessionError;
 use myctx_oauth::audit::AuthAuditAction;
 use myctx_oauth::broker::{self, TestInvite};
 use myctx_oauth::db::UserIdentity;
-use myctx_oauth::{encode_identity_id, probe_oidc_discovery_and_jwks};
+use myctx_oauth::{encode_identity_id, probe_oidc_provider_discovery_and_jwks};
 use myctx_types::{AuthScope, TokenHash, UserId};
 use secrecy::SecretString;
 use sqlx::postgres::PgPoolOptions;
@@ -182,7 +182,7 @@ required_scopes = ["context:read", "context:write"]
     );
     let cfg = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
     let state = Arc::new(OAuthState::with_test_users(
-        cfg.clone(),
+        oauth_options(&cfg),
         lazy_pools()?,
         Vec::new(),
     )?);
@@ -191,7 +191,10 @@ required_scopes = ["context:read", "context:write"]
     let discovered = state.discover_oidc().await;
     server.abort();
     assert_eq!(discovered.is_ok(), valid);
-    let app = router(state);
+    let app = router(SignInState {
+        config: cfg.clone(),
+        oauth: state.clone(),
+    });
 
     // Initial 401 WWW-Authenticate requests required_scopes (NOT vault:*!).
     assert_eq!(
@@ -404,7 +407,7 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
         },
     ];
     let state = Arc::new(OAuthState::with_test_users(
-        cfg.clone(),
+        oauth_options(&cfg),
         lazy_pools()?,
         users,
     )?);
@@ -422,7 +425,10 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
             }),
         )
         .layer(middleware::from_fn_with_state(
-            state.clone(),
+            SignInState {
+                config: cfg.clone(),
+                oauth: state.clone(),
+            },
             bearer_auth_middleware,
         ));
 
@@ -756,15 +762,19 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
             merged_into_user_id: None,
         },
     };
+    let cfg = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
     let state = Arc::new(OAuthState::with_test_users(
-        Arc::new(Config::from_toml_and_secrets(&toml, secrets)?),
+        oauth_options(&cfg),
         lazy_pools()?,
         vec![user],
     )?);
     let app = Router::new()
         .route("/mcp", get(|| async {}))
         .layer(middleware::from_fn_with_state(
-            state,
+            SignInState {
+                config: cfg.clone(),
+                oauth: state.clone(),
+            },
             bearer_auth_middleware,
         ));
     let now = Timestamp::now().as_second();
@@ -866,7 +876,7 @@ required_scopes = ["context:read"]
         },
     }];
     let state = Arc::new(OAuthState::with_test_users(
-        cfg,
+        oauth_options(&cfg),
         lazy_pools()?,
         initial_users,
     )?);
@@ -878,7 +888,10 @@ required_scopes = ["context:read"]
             }),
         )
         .layer(middleware::from_fn_with_state(
-            state.clone(),
+            SignInState {
+                config: cfg.clone(),
+                oauth: state.clone(),
+            },
             bearer_auth_middleware,
         ));
 
@@ -1080,7 +1093,7 @@ default_scopes = ["context:read", "context:write", "vault:read", "vault:write", 
         },
     }];
     let state = Arc::new(OAuthState::with_test_users(
-        cfg,
+        oauth_options(&cfg),
         lazy_pools()?,
         initial_users,
     )?);
@@ -1092,7 +1105,10 @@ default_scopes = ["context:read", "context:write", "vault:read", "vault:write", 
             ),
         )
         .layer(middleware::from_fn_with_state(
-            state.clone(),
+            SignInState {
+                config: cfg.clone(),
+                oauth: state.clone(),
+            },
             bearer_auth_middleware,
         ));
 
@@ -1344,8 +1360,16 @@ fresh_auth_ttl = "5m"
 "#
     );
     let cfg = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
-    let state = Arc::new(OAuthState::with_test_users(cfg, lazy_pools()?, Vec::new())?);
-    let app = router(state.clone()).merge(invite_router(state.clone()));
+    let state = Arc::new(OAuthState::with_test_users(
+        oauth_options(&cfg),
+        lazy_pools()?,
+        Vec::new(),
+    )?);
+    let sign_in = SignInState {
+        config: cfg.clone(),
+        oauth: state.clone(),
+    };
+    let app = router(sign_in.clone()).merge(invite_router(sign_in));
 
     // 1. Login with group membership -> creates durable session cookie `lc_session=lc_ws_...`.
     let start = state.begin_web_login("/", false).await?;
@@ -2161,7 +2185,7 @@ client_id = "lc"
 "#
     );
     let cfg = Config::from_toml_and_secrets(&toml, minimal_secrets())?;
-    let err = probe_oidc_discovery_and_jwks(&cfg)
+    let err = probe_oidc_provider_discovery_and_jwks(&oauth_options(&cfg).providers[0])
         .await
         .err()
         .context("expected redirect failure")?;
@@ -2270,7 +2294,7 @@ required_scopes = ["context:read"]
         },
     }];
     let state = Arc::new(OAuthState::with_test_users(
-        cfg.clone(),
+        oauth_options(&cfg),
         lazy_pools()?,
         users,
     )?);
@@ -2280,7 +2304,10 @@ required_scopes = ["context:read"]
             get(|Extension(u): Extension<AuthUser>| async move { u.db_role.to_string() }),
         )
         .layer(middleware::from_fn_with_state(
-            state.clone(),
+            SignInState {
+                config: cfg.clone(),
+                oauth: state.clone(),
+            },
             bearer_auth_middleware,
         ));
 
@@ -2440,8 +2467,8 @@ client_id = "myctx-console"
 provider = "rauthy"
 "#
     );
-    let config = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
-    let state = OAuthState::with_test_users(config, lazy_pools()?, Vec::new())?;
+    let config = Config::from_toml_and_secrets(&toml, minimal_secrets())?;
+    let state = OAuthState::with_test_users(oauth_options(&config), lazy_pools()?, Vec::new())?;
 
     assert!(state.authorization_server_issuer().await.is_err());
     // Requests that anyone can send must not reach the provider each time.

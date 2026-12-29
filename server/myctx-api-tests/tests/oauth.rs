@@ -16,6 +16,7 @@ use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_config::Config;
 use myctx_core::RowTimestamp;
 use myctx_files::FilesState;
+use myctx_http::oauth::oauth_options;
 use myctx_oauth::{OAuthState, encode_identity_id};
 use myctx_test_support::fixtures::{
     TestServer, default_test_runtime_secrets, extract_html_input_value, extract_location_url,
@@ -310,7 +311,7 @@ blob_dir = "{blob_dir}"
         let secrets = default_test_runtime_secrets(env.proxy_url.clone(), HashMap::new());
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
 
-        let oauth = Arc::new(OAuthState::new(config.clone(), env.pools.clone())?);
+        let oauth = Arc::new(OAuthState::new(oauth_options(&config), env.pools.clone())?);
         let blobs: Arc<dyn BlobStore> =
             Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
         let files = Arc::new(FilesState::new(

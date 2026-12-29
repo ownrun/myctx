@@ -4,6 +4,7 @@ use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
+use myctx_options::pools::pool_options;
 use myctx_test_support::fixtures::{TestServer, build_multipart_body, count_disk_blobs, json_str};
 use myctx_types::EffectiveScopes;
 use serde_json::json;
@@ -50,7 +51,7 @@ pub async fn run(env: &TestServer) -> Result<()> {
     let caller = |user| Caller::new(user, EffectiveScopes::console_full(), "test");
     let a = caller(env.alice_id);
     let b = caller(env.bob_id);
-    let second = DbPools::connect(&env.config).await?;
+    let second = DbPools::connect(&pool_options(&env.config)?).await?;
     // Both pools must reset write policy before ordinary reads.
     fn read<'a>(tx: &'a mut UserTx) -> myctx_types::BoxFuture<'a, Result<bool, ServiceError>> {
         Box::pin(async move {
@@ -84,7 +85,7 @@ pub async fn run(env: &TestServer) -> Result<()> {
     assert_ne!(left?, right?);
     // A reservation remains spent even when the caller discards the result
     // (e.g. a provider timeout) and another process opens a fresh pool.
-    let third = DbPools::connect(&env.config).await?;
+    let third = DbPools::connect(&pool_options(&env.config)?).await?;
     assert!(third.reserve_embedding_bytes(&a, None, 2).await?);
     assert!(!second.reserve_embedding_bytes(&b, None, 1).await?);
     // A file counts by its contents only: neither as a document nor by its name. Reject before staging.

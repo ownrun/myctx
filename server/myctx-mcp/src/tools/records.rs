@@ -1,6 +1,13 @@
 use std::collections::HashMap;
 
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
+use myctx_search::documents::{
+    DEFAULT_EXPIRING_DAYS, DocumentSortOrder, ExpiringDocumentsQuery, ExpiringSearchFilter,
+    MAX_EXPIRING_FILTER_DAYS, SEARCH_CANDIDATES, SearchDocumentsQuery, query_expiring_documents,
+    query_search_documents,
+};
+use myctx_search::orientation::orientation;
+use myctx_search::shared::shared_with_person;
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
 use myctx_store::MemberOrder;
@@ -8,12 +15,7 @@ use myctx_store::approvals::open_approved;
 use myctx_store::circles::{list_circles, list_known_users};
 use myctx_store::documents::history;
 use myctx_store::documents::links::DocumentLinkDetailRow;
-use myctx_store::documents::{
-    self as documents_domain, DocumentLookup, DocumentSortOrder, ExpiringDocumentsQuery,
-    ExpiringSearchFilter, GetDocumentParams, MAX_EXPIRING_FILTER_DAYS, SearchDocumentsQuery,
-};
-use myctx_store::orientation::orientation;
-use myctx_store::sharing::shared_with_person;
+use myctx_store::documents::{self as documents_domain, DocumentLookup, GetDocumentParams};
 use myctx_types::{
     AuthScope, ExternalKey, MAX_QUERY_CHARS, RecordKind, RecordOrVersionUuid, RecordPrefix,
     SnippetSegment, SourceUuid, SpaceName, Tag,
@@ -53,9 +55,7 @@ pub async fn orient(
         !(1..=200).contains(&tag_limit),
         "`tag_limit` must be between 1 and 200.",
     )?;
-    let expiring_days = input
-        .expiring_days
-        .unwrap_or(documents_domain::DEFAULT_EXPIRING_DAYS);
+    let expiring_days = input.expiring_days.unwrap_or(DEFAULT_EXPIRING_DAYS);
     reject_if(
         !(1..=365).contains(&expiring_days),
         "`expiring_days` must be between 1 and 365.",
@@ -306,7 +306,7 @@ pub async fn search_records(
     // PostgreSQL ranks this many records, and lists more without words.
     let searching = query.is_some();
     let most = if searching {
-        documents_domain::SEARCH_CANDIDATES as u32
+        SEARCH_CANDIDATES as u32
     } else {
         MAX_BROWSED
     };
@@ -357,7 +357,7 @@ pub async fn search_records(
         && !include_archived
         && input.include_overdue != Some(true)
     {
-        documents_domain::query_expiring_documents(
+        query_expiring_documents(
             &deps.pools,
             caller,
             &ExpiringDocumentsQuery {
@@ -377,10 +377,10 @@ pub async fn search_records(
         )
         .await?
     } else {
-        Box::pin(documents_domain::query_search_documents(
+        Box::pin(query_search_documents(
             &deps.pools,
             caller,
-            &deps.config,
+            &deps.search,
             SearchDocumentsQuery {
                 // Files would fill a list of a whole space.
                 kind: input.kind.or((query.is_none()
