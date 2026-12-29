@@ -4,7 +4,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use http::{HeaderMap, HeaderValue, StatusCode};
-use myctx_blobs_test_support::MockS3Server;
+use myctx_test_stores::MockS3Server;
 use myctx_types::{BlobId, S3Bucket, S3Prefix, S3Region};
 use secrecy::SecretString;
 use tokio::io::AsyncReadExt as _;

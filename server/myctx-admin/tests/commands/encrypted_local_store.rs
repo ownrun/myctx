@@ -12,20 +12,20 @@ use myctx_admin::blobs::{
     run_gc_blobs_with_options, run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs,
     run_verify_blobs_encrypted, validate_all_referenced_encrypted_stores,
 };
+use myctx_age_keys::ParsedIdentities;
 use myctx_blobs::maintenance::{
     KeysInitOutcome, RecoverBlobFromStoreOptions, run_keys_init_encrypted,
     run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store,
 };
 use myctx_blobs::{BlobStore as _, EncryptedStore, StoreRegistry};
-use myctx_blobs_test_support::MockS3Server;
-use myctx_config::options::stores;
+use myctx_config::stores;
 use myctx_config::{Config, StoreSecrets};
-use myctx_keyfiles::ParsedIdentities;
 use myctx_test_basics::TestTempDir;
-use myctx_test_support::fixtures::{
+use myctx_test_server::fixtures::{
     StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, check_attachment,
     default_test_runtime_secrets, encryption_toml_block, sha256_hex, test_s3_credentials,
 };
+use myctx_test_stores::MockS3Server;
 use myctx_types::{BlobRef, StoreId, StoreName};
 use secrecy::SecretString;
 use sqlx::PgPool;

@@ -5,9 +5,9 @@ use anyhow::{Context, Result};
 use myctx_admin::blobs::{
     GcBlobsOptions, MigrateBlobsOptions, run_gc_blobs, run_gc_blobs_with_options, run_migrate_blobs,
 };
-use myctx_config::options::stores;
+use myctx_config::stores;
 use myctx_schema_tests::store_blob;
-use myctx_test_support::fixtures::{TestServer, json_arr, json_str};
+use myctx_test_server::fixtures::{TestServer, json_arr, json_str};
 use myctx_types::StoreName;
 use serde_json::json;
 use sqlx::PgPool;

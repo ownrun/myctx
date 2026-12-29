@@ -1,6 +1,6 @@
 //! What do tests share that needs none of our crates?
 //!
-//! The tests of every crate can use these helpers, also the ones inside `myctx-blobs` and `myctx-keyfiles`. A helper
+//! The tests of every crate can use these helpers, also the ones inside `myctx-blobs` and `myctx-age-keys`. A helper
 //! that uses a type of ours goes to another crate: the tests inside the crate of that type would get a second,
 //! different copy of it.
 

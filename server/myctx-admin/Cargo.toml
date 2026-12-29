@@ -15,13 +15,13 @@ hex = { workspace = true }
 hmac = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
-myctx-auth = { workspace = true }
+myctx-age-keys = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
 myctx-db = { workspace = true }
-myctx-keyfiles = { workspace = true }
-myctx-plugins = { workspace = true }
+myctx-identity = { workspace = true }
+myctx-plugin-host = { workspace = true }
 myctx-schema = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-search = { workspace = true }
@@ -41,10 +41,10 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 age = { workspace = true }
-myctx-blobs-test-support = { workspace = true }
 myctx-schema-tests = { workspace = true }
 myctx-test-basics = { workspace = true }
-myctx-test-support = { workspace = true }
+myctx-test-server = { workspace = true }
+myctx-test-stores = { workspace = true }
 rstest = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 

@@ -3,7 +3,7 @@ use anyhow::Result;
 use myctx_admin::embedding_models::{ModelAction, run_models};
 use myctx_schema_tests::isolated;
 use myctx_search::options::{EmbeddingBackend, EncoderPlace};
-use myctx_test_support::fixtures::{
+use myctx_test_server::fixtures::{
     add_embedding_sources, add_vectors_without_the_last_letter, complete_vectors,
 };
 use myctx_types::EmbeddingProfile;

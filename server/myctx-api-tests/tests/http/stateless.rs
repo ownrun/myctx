@@ -13,7 +13,7 @@ use myctx_db::db::DbPools;
 use myctx_records::files::place::UploadPlace;
 use myctx_server::options::pool_options;
 use myctx_server::{ServerComponents, build_app};
-use myctx_test_support::fixtures::{TestServer, with_fixture};
+use myctx_test_server::fixtures::{TestServer, with_fixture};
 use myctx_transfers::{FilesState, MintUploadRequest, UploadState};
 use myctx_types::{AgentId, AuthScope, EffectiveScopes, TokenHash};
 use rstest::rstest;
@@ -224,7 +224,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     assert_eq!(resp_unknown.status(), StatusCode::NOT_FOUND);
 
     assert_eq!(
-        myctx_test_support::fixtures::count_disk_blobs(&env.blob_dir),
+        myctx_test_server::fixtures::count_disk_blobs(&env.blob_dir),
         0
     );
     Ok(())
@@ -344,7 +344,7 @@ async fn shared_state(
     peer: &Arc<FilesState>,
     peer_pools: &DbPools,
 ) -> anyhow::Result<()> {
-    use myctx_test_support::fixtures::{json_str, json_uuid};
+    use myctx_test_server::fixtures::{json_str, json_uuid};
     use serde_json::json;
 
     let owner = env.alice_id;
@@ -449,7 +449,7 @@ async fn shared_state(
             "multipart/form-data; boundary=replica",
         )
         .body(Body::from(
-            myctx_test_support::fixtures::build_multipart_body(
+            myctx_test_server::fixtures::build_multipart_body(
                 "replica",
                 &[],
                 Some((

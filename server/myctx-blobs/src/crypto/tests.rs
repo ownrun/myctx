@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::Cursor;
 
 use anyhow::{Context, Result};
-use myctx_keyfiles::{AgeRecipient, ParsedIdentities};
+use myctx_age_keys::{AgeRecipient, ParsedIdentities};
 use myctx_test_basics::{test_classical_age_recipient, test_encode_bech32};
 use myctx_types::blob::{LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
 use myctx_types::{BlobId, StoreId};

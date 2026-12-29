@@ -2,12 +2,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_auth::OAuthState;
 use myctx_config::Config;
-use myctx_config::options::search::search_options;
-use myctx_config::options::stores;
+use myctx_config::search::search_options;
+use myctx_config::stores;
 use myctx_db::db::DbPools;
-use myctx_plugins::{PluginSyncEngine, PluginsHandle};
+use myctx_identity::OAuthState;
+use myctx_plugin_host::{PluginSyncEngine, PluginsHandle};
 use myctx_search::options::EmbeddingMode;
 use myctx_transfers::{FileTransfers, FilesState};
 use tokio::sync::{Notify, watch};

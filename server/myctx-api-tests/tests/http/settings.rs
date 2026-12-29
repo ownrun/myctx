@@ -11,7 +11,7 @@ use myctx_api_tests::app_with;
 use myctx_config::{
     EncryptionMode, LocalEncryptedConfig, RecipientPolicy, StoreConfig, StoreEncryptionConfig,
 };
-use myctx_test_support::fixtures::{TestServer, WebClient, build_multipart_body, json_str};
+use myctx_test_server::fixtures::{TestServer, WebClient, build_multipart_body, json_str};
 use myctx_types::{StoreId, StoreName};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;

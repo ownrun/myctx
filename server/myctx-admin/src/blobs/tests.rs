@@ -1,13 +1,13 @@
 use std::path::Path;
 
 use anyhow::Result;
-use myctx_blobs_test_support::local_enc_store_toml_block;
+use myctx_age_keys::AgeRecipient;
 use myctx_config::{
     Config, DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
     GenerationConfig, RecipientPolicy, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
 };
-use myctx_keyfiles::AgeRecipient;
+use myctx_test_stores::local_enc_store_toml_block;
 use myctx_types::{GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId};
 use uuid::Uuid;
 

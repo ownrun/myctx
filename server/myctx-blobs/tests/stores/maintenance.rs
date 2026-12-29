@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use myctx_age_keys::{AgeRecipient, ParsedIdentities};
 use myctx_blobs::maintenance::{
     KeysInitOutcome, RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions,
     run_keys_init_encrypted, run_keys_init_recover_existing, run_keys_inspect,
@@ -14,12 +15,11 @@ use myctx_blobs::{
     MaintenanceOptions, RecipientPolicy, S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope,
     encrypt_gen_kek_envelope, encrypt_lcb2_bytes,
 };
-use myctx_blobs_test_support::{
+use myctx_test_basics::TestTempDir;
+use myctx_test_stores::{
     MockS3Server, test_encryption_options, test_s3_connection, test_s3_credentials,
     test_s3_store_options,
 };
-use myctx_keyfiles::{AgeRecipient, ParsedIdentities};
-use myctx_test_basics::TestTempDir;
 use myctx_types::{BlobId, BlobRef, StoreId, StoreName};
 use secrecy::{ExposeSecret as _, SecretString};
 

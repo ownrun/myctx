@@ -2560,3 +2560,29 @@ fn plugins_are_on_with_a_key_unless_the_settings_say_otherwise() {
         assert_eq!(plugins.are_on(database_has_key), on, "{enabled:?}");
     });
 }
+
+/// Settings with these lines in `[server]` and these sections.
+pub fn test_config(server: &str, sections: &str, secrets: RuntimeSecrets) -> Result<Config> {
+    let toml = format!(
+        r#"
+[server]
+bind_addr = "127.0.0.1:8090"
+public_base_url = "https://ctx.example.com"
+{server}
+
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "https://id.ts.example.com/auth/v1"
+client_id = "myctx-console"
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "vault:read", "vault:write"]
+required_scopes = ["context:read"]
+
+{sections}
+"#
+    );
+    Config::from_toml_and_secrets(&toml, secrets)
+}

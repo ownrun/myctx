@@ -7,7 +7,7 @@ use std::process::Command;
 
 use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
-use myctx_keyfiles::ParsedIdentities;
+use myctx_age_keys::ParsedIdentities;
 use myctx_schema::{OldLogin, OpenField, SecretField, Secrets};
 use myctx_schema_tests::{TestDatabase, describe, exclusive};
 use myctx_sealing::{DatabaseKey, LoginPlace, SealedKey, new_identity};

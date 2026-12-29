@@ -47,7 +47,7 @@ pub fn deps_with(pools: &DbPools, blobs: Arc<dyn BlobStore>) -> ToolDeps {
         records: Records::new(pools.clone()),
         changes: Changes::new(pools.clone(), 3),
         search: Search::new(Arc::default(), pools.clone()),
-        connections: Connections::new(pools.clone(), myctx_plugins::Plugins::new([])),
+        connections: Connections::new(pools.clone(), myctx_plugin_host::Plugins::new([])),
         transfers: Arc::new(FileTransfers::new(
             Arc::new(test_file_options()),
             pools.clone(),

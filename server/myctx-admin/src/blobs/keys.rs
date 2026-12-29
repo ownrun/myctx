@@ -5,13 +5,13 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{ArgGroup, Args, Subcommand};
+use myctx_age_keys::ParsedIdentities;
 use myctx_blobs::maintenance::{
     run_keys_init_encrypted, run_keys_init_recover_existing, run_keys_inspect,
     run_keys_rewrap_encrypted, run_keys_rotate_gen_init_encrypted,
 };
 use myctx_config::Config;
-use myctx_config::options::stores;
-use myctx_keyfiles::ParsedIdentities;
+use myctx_config::stores;
 use myctx_types::StoreName;
 
 use super::drain::run_keys_drain_uploads;

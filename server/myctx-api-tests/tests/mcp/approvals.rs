@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
-use myctx_test_support::fixtures::{
+use myctx_test_server::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, header_str, json_arr, json_str, shown,
 };
-use myctx_test_support::mocks::TINY_PNG;
+use myctx_test_server::mocks::TINY_PNG;
 use myctx_types::{ApprovalTime, RecordUuid};
 use reqwest::Method;
 use serde_json::{Value, json};

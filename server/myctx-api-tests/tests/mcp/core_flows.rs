@@ -7,10 +7,10 @@ use anyhow::{Context, Result};
 use http::{Method, StatusCode, header};
 use myctx_console_api::endpoints;
 use myctx_schema_tests::begin_role_tx;
-use myctx_test_support::fixtures::{
+use myctx_test_server::fixtures::{
     TestServer, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str, shown,
 };
-use myctx_test_support::mocks::TINY_PNG;
+use myctx_test_server::mocks::TINY_PNG;
 use myctx_types::{ApprovalTime, RecordLevel, UserId};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -131,7 +131,7 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
 fn missing_in_the_list(tools: &[Value]) -> Result<Vec<String>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let list = fs::read_to_string(root.join("docs/actions.md"))?;
-    let code = sources(&root.join("server/myctx-routes/src"))?;
+    let code = sources(&root.join("server/myctx-web-server/src"))?;
     let routes: BTreeSet<&str> = code
         .iter()
         .flat_map(|text| text.split(".route(").skip(1))

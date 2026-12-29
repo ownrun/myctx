@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use myctx_api_tests::with_server;
-use myctx_test_support::fixtures::json_str;
+use myctx_test_server::fixtures::json_str;
 use rmcp::model::{
     CacheScope, CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation,
     ProtocolVersion,

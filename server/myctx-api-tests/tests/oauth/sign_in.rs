@@ -5,14 +5,14 @@ use anyhow::{Context as _, Result};
 use http::{StatusCode, header};
 use jiff::Timestamp;
 use jsonwebtoken::EncodingKey;
-use myctx_auth::audit::AuthAuditAction;
-use myctx_auth::{ConsoleSessionError, SignInStart, WebSessionUser, encode_identity_id};
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_test_support::fixtures::{
+use myctx_identity::audit::AuthAuditAction;
+use myctx_identity::{ConsoleSessionError, SignInStart, WebSessionUser, encode_identity_id};
+use myctx_test_server::fixtures::{
     TestServer, extract_html_input_value, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str,
 };
-use myctx_test_support::mocks::ed25519_test_key;
+use myctx_test_server::mocks::ed25519_test_key;
 use myctx_types::{TokenHash, UserId};
 use reqwest::Response;
 use serde_json::{Value, json};

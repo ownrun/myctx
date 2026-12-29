@@ -14,7 +14,7 @@ hex = { workspace = true }
 hkdf = { workspace = true }
 hmac = { workspace = true }
 jiff = { workspace = true }
-myctx-keyfiles = { workspace = true }
+myctx-age-keys = { workspace = true }
 myctx-types = { workspace = true }
 rand = { workspace = true }
 serde = { workspace = true }

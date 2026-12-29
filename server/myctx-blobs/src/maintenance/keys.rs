@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use myctx_keyfiles::ParsedIdentities;
+use myctx_age_keys::ParsedIdentities;
 use myctx_types::{GenerationCommitment, StoreId, StoreName};
 use secrecy::ExposeSecret as _;
 use serde::Serialize;

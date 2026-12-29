@@ -3,13 +3,13 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_caller::Caller;
-use myctx_plugins::Connections;
-use myctx_plugins::store::{get_user_plugin, list_plugins_to_sync};
-use myctx_test_support::fixtures::{
+use myctx_plugin_host::Connections;
+use myctx_plugin_host::store::{get_user_plugin, list_plugins_to_sync};
+use myctx_test_server::fixtures::{
     TestServer, assert_no_store_headers, extract_location_url, extract_query_params,
     extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
 };
-use myctx_test_support::mocks::mock_plugins;
+use myctx_test_server::mocks::mock_plugins;
 use myctx_types::EffectiveScopes;
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -879,8 +879,8 @@ pub async fn plugins_ui_and_sync(
         let details_text: String = sqlx::Row::get(row, "details_text");
 
         if [
-            myctx_plugins::store::AUDIT_ACTOR_CLI,
-            myctx_plugins::store::AUDIT_ACTOR_SCHEDULER,
+            myctx_plugin_host::store::AUDIT_ACTOR_CLI,
+            myctx_plugin_host::store::AUDIT_ACTOR_SCHEDULER,
         ]
         .contains(&actor.as_str())
         {
@@ -946,7 +946,7 @@ fn alice(env: &TestServer) -> Caller {
 }
 
 async fn check_cursor_conflicts(env: &TestServer, plugin_id: Uuid) -> Result<()> {
-    use myctx_plugins::store::{get_place, save_place};
+    use myctx_plugin_host::store::{get_place, save_place};
     use myctx_types::SyncPart;
     let plugin_uuid = myctx_types::PluginUuid::from_non_nil(plugin_id)?;
     let (pools, ctx) = (&env.pools, &alice(env));

@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use http::StatusCode;
-use myctx_test_support::fixtures::{
+use myctx_test_server::fixtures::{
     RECORD_ACCESS, TestServer, WebClient, json_arr, json_str, named, shown,
 };
 use reqwest::Method;

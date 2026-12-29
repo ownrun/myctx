@@ -11,15 +11,15 @@ use myctx_plugin_api::{
     ListedItem, Login, NewItem, News, Page, Plugin, PluginError, Preview, Query, Settings, Tested,
     Wish, Wording,
 };
-use myctx_plugins::store::{
+use myctx_plugin_host::store::{
     LoginChange, PluginAuditActor, PluginAuditMeta, PluginChange, PluginRecord, get_user_plugin,
 };
-use myctx_plugins::sync::{ImportOptions, ImportRequest};
-use myctx_plugins::{
+use myctx_plugin_host::sync::{ImportOptions, ImportRequest};
+use myctx_plugin_host::{
     Connections, EmailFeedRequest, EmailImportStatus, PluginSyncEngine, Plugins, SyncAuditContext,
 };
 use myctx_server::options::sync_options;
-use myctx_test_support::fixtures::TestServer;
+use myctx_test_server::fixtures::TestServer;
 use myctx_types::{
     AuditReason, BoxFuture, EffectiveScopes, ExternalKey, ImportEmailStatus, PluginItem,
     PluginKind, PluginName, PluginUuid, RecordPrefix, SyncMode, SyncPart, Username,

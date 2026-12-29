@@ -12,7 +12,7 @@ use http::{StatusCode, header};
 use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_db::tx::UserTx;
 use myctx_server::{ServerComponents, build_app};
-use myctx_test_support::fixtures::{
+use myctx_test_server::fixtures::{
     NewFile, TestServer, WebClient, assert_no_store_headers, header_str, json_arr, json_str,
     json_uuid,
 };

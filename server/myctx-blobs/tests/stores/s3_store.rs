@@ -1,16 +1,16 @@
 use std::io::Cursor;
 
 use anyhow::{Context as _, Result};
+use myctx_age_keys::AgeRecipient;
 use myctx_blobs::{
     BlobError, BlobStore as _, BlobStoreGc as _, EnvelopeVersion, GenKekEnvelope,
     KeyEnvelopeBackend as _, RecipientPolicy, S3Client, S3EncryptedBlobStore, S3KeyEnvelopeBackend,
     encrypt_gen_kek_envelope,
 };
-use myctx_blobs_test_support::{
+use myctx_test_stores::{
     MockS3Server, TestS3Fixture, test_encryption_options, test_s3_connection, test_s3_credentials,
     test_s3_store_options,
 };
-use myctx_keyfiles::AgeRecipient;
 use myctx_types::blob::lcb2_ciphertext_len;
 use myctx_types::{BlobRef, StoreId, StoreName};
 use secrecy::{ExposeSecret as _, SecretString};

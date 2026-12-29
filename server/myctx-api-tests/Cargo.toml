@@ -12,9 +12,9 @@ axum = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
 myctx-db = { workspace = true }
-myctx-plugins = { workspace = true }
+myctx-plugin-host = { workspace = true }
 myctx-server = { workspace = true }
-myctx-test-support = { workspace = true }
+myctx-test-server = { workspace = true }
 myctx-types = { workspace = true }
 
 [dev-dependencies]
@@ -27,18 +27,18 @@ jiff = { workspace = true }
 jsonwebtoken = { workspace = true }
 myctx-access = { workspace = true }
 myctx-admin = { workspace = true }
-myctx-auth = { workspace = true }
+myctx-age-keys = { workspace = true }
 myctx-blobs = { workspace = true }
-myctx-blobs-test-support = { workspace = true }
 myctx-console-api = { workspace = true }
-myctx-keyfiles = { workspace = true }
+myctx-identity = { workspace = true }
 myctx-plugin-api = { workspace = true }
 myctx-records = { workspace = true }
-myctx-routes = { workspace = true }
 myctx-schema-tests = { workspace = true }
 myctx-search = { workspace = true }
 myctx-test-basics = { workspace = true }
+myctx-test-stores = { workspace = true }
 myctx-transfers = { workspace = true }
+myctx-web-server = { workspace = true }
 reqwest = { workspace = true }
 rmcp = { workspace = true, features = ["transport-streamable-http-client-reqwest"] }
 rstest = { workspace = true }

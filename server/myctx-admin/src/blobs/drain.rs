@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result};
 use myctx_blobs::S3Client;
 use myctx_config::S3StoreCliConfig;
-use myctx_config::options::stores;
+use myctx_config::stores;
 use myctx_db::{RowEntityUuid, RowValidated};
 use myctx_types::{MultipartUploadStatus, StoreId, StoreName, UploadUuid, VersionUuid};
 use serde::Serialize;

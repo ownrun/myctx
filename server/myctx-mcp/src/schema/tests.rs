@@ -430,22 +430,22 @@ fn unified_plugin_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
     assert_eq!(
         serde_json::from_value::<myctx_types::PluginStatusFilter>(serde_json::json!("new"))?
             .into_status(),
-        Some(myctx_plugins::EmailImportStatus::New)
+        Some(myctx_plugin_host::EmailImportStatus::New)
     );
     assert_eq!(
         serde_json::from_value::<myctx_types::PluginStatusFilter>(serde_json::json!("imported"))?
             .into_status(),
-        Some(myctx_plugins::EmailImportStatus::Imported)
+        Some(myctx_plugin_host::EmailImportStatus::Imported)
     );
     assert_eq!(
         serde_json::from_value::<myctx_types::PluginStatusFilter>(serde_json::json!("archived"))?
             .into_status(),
-        Some(myctx_plugins::EmailImportStatus::Archived)
+        Some(myctx_plugin_host::EmailImportStatus::Archived)
     );
     assert_eq!(
         serde_json::from_value::<myctx_types::PluginStatusFilter>(serde_json::json!("dismissed"))?
             .into_status(),
-        Some(myctx_plugins::EmailImportStatus::Dismissed)
+        Some(myctx_plugin_host::EmailImportStatus::Dismissed)
     );
     assert!(
         serde_json::from_value::<SearchPluginItemsInput>(serde_json::json!({
@@ -587,7 +587,7 @@ fn plugin_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
         plugin_name: PluginName::try_new("Gmail")?,
         kind: myctx_types::PluginKind::Imap,
         item: PluginItem::try_new("WyJhIl0")?,
-        import_status: myctx_plugins::EmailImportStatus::New,
+        import_status: myctx_plugin_host::EmailImportStatus::New,
         existing_document_id: None,
         existing_space: None,
         date: Some("2026-12-12T10:00:00Z".parse()?),
@@ -629,7 +629,7 @@ fn plugin_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
                 subject: "Well-Visit".to_string(),
                 date: Some("2026-12-10T09:00:00Z".parse()?),
                 has_attachments: true,
-                import_status: myctx_plugins::EmailImportStatus::Imported,
+                import_status: myctx_plugin_host::EmailImportStatus::Imported,
                 existing_document_id: Some(myctx_types::RecordUuid::now_v7()),
                 existing_space: Some("family".to_string()),
                 matched: false,
@@ -640,7 +640,7 @@ fn plugin_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
                 subject: "Re: Well-Visit".to_string(),
                 date: Some("2026-12-12T10:00:00Z".parse()?),
                 has_attachments: false,
-                import_status: myctx_plugins::EmailImportStatus::New,
+                import_status: myctx_plugin_host::EmailImportStatus::New,
                 existing_document_id: None,
                 existing_space: None,
                 matched: true,

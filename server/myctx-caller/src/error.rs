@@ -72,7 +72,7 @@ impl ErrorCode {
     }
 }
 
-/// The error of all services. It says what happened. `myctx-routes` and `myctx-mcp` decide how to answer.
+/// The error of all services. It says what happened. `myctx-web-server` and `myctx-mcp` decide how to answer.
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
     #[error("{message}")]

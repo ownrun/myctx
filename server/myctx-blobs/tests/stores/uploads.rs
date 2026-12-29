@@ -11,7 +11,7 @@ use myctx_blobs::{
     BlobError, BlobStore as _, CompletedPart, RecipientPolicy, S3Credentials, S3EncryptedBlobStore,
     compute_gen_kek_commitment, encode_hex_lower,
 };
-use myctx_blobs_test_support::{MockS3Server, TestS3Fixture};
+use myctx_test_stores::{MockS3Server, TestS3Fixture};
 use myctx_types::blob::lcb2_ciphertext_len;
 use myctx_types::{BlobRef, Sha256Hex, StoreId};
 use secrecy::SecretString;

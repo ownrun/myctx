@@ -27,7 +27,7 @@ changed from layer to layer.
 ```mermaid
 flowchart TB
     accTitle: Layers of the crates
-    accDescr: Seven layers. The myctx program starts either the server or the owner commands. The server and the owner commands are separate. Both use one crate that reads the settings and turns them into options. The server uses the routes and MCP, which use the six services. The services use the database layer. Engines know neither the database nor the settings. Shared values are at the bottom. The web app runs in the browser. It calls the routes over HTTP and shares only the types of layer 0 with the server.
+    accDescr: Seven layers. The myctx program starts either the server or the owner commands. The server and the owner commands are separate. Both use one crate that reads the settings and turns them into options. The server uses one crate for its web addresses and one for MCP, which use the six services. The services use the database layer. Engines know neither the database nor the settings. Shared values are at the bottom. The web app runs in the browser. It calls the server over HTTP and shares only the types of layer 0 with the server.
 
     subgraph BR["In the browser: the web app"]
         WEB["myctx-console"] --> MD["myctx-markdown"]
@@ -41,13 +41,13 @@ flowchart TB
         CFG["myctx-config"]
     end
     subgraph P4["4 Surfaces"]
-        ROU["myctx-routes"]
+        ROU["myctx-web-server"]
         MCP["myctx-mcp"]
     end
     subgraph P3["3 Services"]
-        PLG["myctx-plugins"] --> TRA["myctx-transfers"] --> REC["myctx-records"] --> ACC["myctx-access"]
+        PLG["myctx-plugin-host"] --> TRA["myctx-transfers"] --> REC["myctx-records"] --> ACC["myctx-access"]
         SEA["myctx-search"] --> TRA
-        AUTH["myctx-auth"] --> ACC
+        IDN["myctx-identity"] --> ACC
     end
     subgraph P2["2 Database"]
         DB["myctx-db"]
@@ -56,8 +56,8 @@ flowchart TB
     subgraph P1["1 Engines: no database, no settings"]
         PIM["myctx-plugin-imap"] --> EML["myctx-email"]
         PIM & PPA["myctx-plugin-paperless"] & PBW["myctx-plugin-bitwarden"] --> PAPI["myctx-plugin-api"]
-        BLOBS["myctx-blobs"] --> KF["myctx-keyfiles"]
-        SEAL["myctx-sealing"] --> KF
+        BLOBS["myctx-blobs"] --> AGE["myctx-age-keys"]
+        SEAL["myctx-sealing"] --> AGE
         PIM & PPA & PBW --> OUT["myctx-outbound"]
         CALLER["myctx-caller"]
     end
@@ -91,9 +91,9 @@ flowchart TB
     class SRV,CFG assembly
     class ADM danger
     class ROU,MCP,WEB,MD surface
-    class PLG,TRA,REC,ACC,SEA,AUTH service
+    class PLG,TRA,REC,ACC,SEA,IDN service
     class DB,SCH database
-    class PIM,PPA,PBW,PAPI,EML,BLOBS,KF,SEAL,OUT,CALLER engine
+    class PIM,PPA,PBW,PAPI,EML,BLOBS,AGE,SEAL,OUT,CALLER engine
     class API,TYPES shared
 ```
 
@@ -113,11 +113,12 @@ Some pairs are easy to confuse:
 
 | Pair | First | Second |
 | --- | --- | --- |
-| `myctx-console-api` and `myctx-routes` | The form: paths, requests and answers as plain types. Both the browser and the server use it | The work: checks the session, calls a service, answers. Also serves sign-in and file links, which are not part of the console. Only the server has it |
-| `myctx-routes` and `myctx-mcp` | Every web address with its limits. For `/mcp` it also checks the token and which websites may call it | What assistants can do there: the tools and their instructions |
-| `myctx-routes` and `myctx-server` | What the server answers | Reads the settings, creates the services and starts everything. It adds no address and no limit |
-| `myctx-plugin-imap` and `myctx-plugins` | Everything special to IMAP. It gets one login, talks to the mailbox and returns messages | The same for every system: keeps the logins, runs the sync, creates the records |
-| `myctx-plugins` and `myctx-transfers` | Data between myctx and another system | Files between myctx and a person or an assistant. A plugin also saves its files with it |
+| `myctx-console-api` and `myctx-web-server` | The form: paths, requests and answers as plain types. Both the browser and the server use it | The work: checks the session, calls a service, answers. Also serves sign-in and file links, which are not part of the console. Only the server has it |
+| `myctx-web-server` and `myctx-mcp` | Every web address with its limits. For `/mcp` it also checks the token and which websites may call it | What assistants can do there: the tools and their instructions |
+| `myctx-web-server` and `myctx-server` | What the server answers | Reads the settings, creates the services and starts everything. It adds no address and no limit |
+| `myctx-plugin-imap` and `myctx-plugin-host` | Everything special to IMAP. It gets one login, talks to the mailbox and returns messages | The same for every system: keeps the logins, runs the sync, creates the records |
+| `myctx-plugin-api` and `myctx-plugin-host` | What a plugin must be able to do, as a trait. Each plugin uses it | Has the connections and calls the plugins through that trait. It does not use the crates of the plugins |
+| `myctx-plugin-host` and `myctx-transfers` | Data between myctx and another system | Files between myctx and a person or an assistant. A plugin also saves its files with it |
 | `myctx-plugin-imap` and `myctx-email` | Gets the bytes of a message | Reads these bytes |
 | `myctx-transfers` and `myctx-records` | An upload while it runs: its parts, its link, who has it open | The file once it exists: name, space, versions |
 | `myctx-transfers` and `myctx-blobs` | Knows which upload or file of which person the bytes are | Encrypts and stores bytes |
@@ -167,7 +168,7 @@ signature with whose rights it runs:
 
 - **A single statement without a person** runs through `DbPools::system`. The database allows it the
   same as a `SystemTx`. The code gets no pool there, so it cannot begin a transaction without a type.
-- **Few places create a `Caller`:** `myctx-auth` after a sign-in, `myctx-transfers` for a file link,
+- **Few places create a `Caller`:** `myctx-identity` after a sign-in, `myctx-transfers` for a file link,
   one module of `myctx-records` to try what an assistant asks for and undo it before it asks the person,
   the command of an administrator that connects a system for a person, and the jobs of the server,
   marked as background work. Clippy refuses it anywhere else, and `crates.toml`
@@ -189,7 +190,7 @@ signature with whose rights it runs:
 A feature still goes through several layers. So each topic has the same name in all of them,
 and nobody has to search:
 
-| Topic | SQL files | Modules in `myctx-routes`, `myctx-mcp` and the console |
+| Topic | SQL files | Modules in `myctx-web-server`, `myctx-mcp` and the console |
 | --- | --- | --- |
 | `auth` | `02_users` | `auth` |
 | `access` | `01_access`, `03_circles`, `05_sharing`, `09_agents`, `10_approvals` | `access` |
@@ -224,7 +225,7 @@ topics. A test compares it with `cargo metadata` and with the SQL in the code.
   Both need the stores and the embedding models, so `myctx-config` makes the options of these. All
   others are made in the program that needs them.
 - **Engines have their own errors. Services share one type** in `myctx-caller` that says
-  what happened, with a code. Only `myctx-routes` and `myctx-mcp` decide how to answer.
+  what happened, with a code. Only `myctx-web-server` and `myctx-mcp` decide how to answer.
 - **Each layer has its own tests**, which do not build the layers above. The helpers of the
   database tests need only `myctx-schema`. The tests of the console with a fake server are in
   `myctx-console-tests` and need no server. Helpers move to crates for tests, so no crate of
@@ -264,22 +265,22 @@ says what assistants may do with plugins.
 
 - **Each system is one crate**, such as `myctx-plugin-imap`. It holds all that is special to it:
   the protocol, its settings, and how a message becomes a document.
-- **`myctx-plugins` does the rest once, for all of them.** It keeps the connections and their
+- **`myctx-plugin-host` does the rest once, for all of them.** It keeps the connections and their
   logins, decides when to sync, checks for duplicates and creates the records. It cannot use the
   crate of a system, only `myctx-plugin-api`. So the compiler refuses special cases there.
 - **A plugin saves nothing itself.** It returns what has to be kept, such as the list of a password manager, and
-  `myctx-plugins` saves it encrypted without knowing what is inside.
-- **`myctx-server` has the list of plugins** and hands it to `myctx-plugins`.
+  `myctx-plugin-host` saves it encrypted without knowing what is inside.
+- **`myctx-server` has the list of plugins** and hands it to `myctx-plugin-host`.
 
 For example, a message with a PDF arrives in Mom's mailbox:
 
 | Step | Crate |
 | --- | --- |
-| Take Mom's login and ask for new messages | `myctx-plugins` |
+| Take Mom's login and ask for new messages | `myctx-plugin-host` |
 | Sign in to the mailbox and fetch the message | `myctx-plugin-imap` |
 | Read subject, text and attachments | `myctx-email` |
 | Return them as a draft of a document with a file | `myctx-plugin-imap` |
-| See that it is new and choose Mom's space | `myctx-plugins` |
+| See that it is new and choose Mom's space | `myctx-plugin-host` |
 | Save the bytes of the PDF | `myctx-transfers` |
 | Create the document and the file | `myctx-records` |
 
@@ -290,7 +291,7 @@ For example, a message with a PDF arrives in Mom's mailbox:
 - **Sending needs a permission of its own.** The first plugins change nothing in the other system, and
   who turned on "Use plugins" for an assistant only agreed to search and import. The first plugin that
   sends decides how a person allows it, and when they have to confirm.
-- **Records never call a plugin.** If a change of a record has to go out, `myctx-plugins` looks for
+- **Records never call a plugin.** If a change of a record has to go out, `myctx-plugin-host` looks for
   it, as search does for its index. So the arrows stay as they are, although data goes both ways.
 
 ### 2.10 What each crate offers
@@ -316,7 +317,7 @@ of `crates.toml` refuses a service with a public field or function that hands th
 | Limit an assistant to three documents | `myctx-access` |
 | Read the text of a PDF for search | `myctx-search` reads it, `myctx-records` keeps it |
 | Connect a calendar | A new crate `myctx-plugin-calendar`, one line in `myctx-server`, its kind in `myctx-types` and SQL, and its form in the console |
-| Show one password from Bitwarden | The protocol in `myctx-plugin-bitwarden`, the steps in `myctx-plugins`, the request in `myctx-access`, what the person reads and allows in `changes` of `myctx-records` |
+| Show one password from Bitwarden | The protocol in `myctx-plugin-bitwarden`, the steps in `myctx-plugin-host`, the request in `myctx-access`, what the person reads and allows in `changes` of `myctx-records` |
 | Let an assistant ask for one more change with a click | `changes` in `myctx-records` tries it and makes it. `myctx-access` keeps the question and the answer, and says who can do more or less then |
 | Merge two people, clean up old files | `myctx-admin` |
 | Give assistants a new tool | `myctx-mcp`, and one function of a service |

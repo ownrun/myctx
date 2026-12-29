@@ -3,7 +3,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use myctx_keyfiles::ParsedIdentities;
+use myctx_age_keys::ParsedIdentities;
 use myctx_types::{BlobId, BlobRef, StoreId};
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};

@@ -1,9 +1,7 @@
 use anyhow::{Context as _, Result};
-use myctx_blobs_test_support::{
-    test_encryption_options, test_s3_connection, test_s3_store_options,
-};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_records::files::place::UploadPlace;
+use myctx_test_stores::{test_encryption_options, test_s3_connection, test_s3_store_options};
 use myctx_types::{
     EffectiveScopes, GenerationCommitment, RecordLevel, RecordUuid, StoreId, UserId, Username,
 };

@@ -20,7 +20,7 @@ mod trash;
 use anyhow::Result;
 use myctx_api_tests::with_server;
 use myctx_caller::Caller;
-use myctx_test_support::fixtures::{TestServer, json_str};
+use myctx_test_server::fixtures::{TestServer, json_str};
 use myctx_types::EffectiveScopes;
 use serde_json::json;
 

@@ -8,11 +8,12 @@ mod defaults;
 mod duration;
 mod embeddings;
 mod files;
-pub mod options;
 mod prereqs;
 mod quotas;
+pub mod search;
 mod secrets;
 mod server;
+pub mod stores;
 #[cfg(test)]
 mod tests;
 
@@ -38,7 +39,7 @@ pub use files::{
     MIN_MULTIPART_CHUNKS_PER_PART, MIN_MULTIPART_SESSION_TTL, RecipientPolicy, S3SseMode,
     S3StoreBootstrapConfig, S3StoreCliConfig, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
 };
-use myctx_keyfiles::MAX_IDENTITIES_BYTES;
+use myctx_age_keys::MAX_IDENTITIES_BYTES;
 use myctx_types::StoreName;
 pub use myctx_types::{DbRole, Username};
 pub use prereqs::verify_s3_credentials_file_modes;

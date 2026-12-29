@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use jiff::Timestamp;
-use myctx_keyfiles::ParsedIdentities;
+use myctx_age_keys::ParsedIdentities;
 use myctx_types::{GenerationCommitment, StoreId, StoreName};
 use rustix::io::Errno;
 use serde::Serialize;

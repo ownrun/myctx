@@ -18,8 +18,8 @@ uuid = { workspace = true }
 [dev-dependencies]
 age = { workspace = true }
 myctx-admin = { workspace = true }
-myctx-keyfiles = { workspace = true }
-myctx-plugins = { workspace = true }
+myctx-age-keys = { workspace = true }
+myctx-plugin-host = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-types = { workspace = true }
 percent-encoding = { workspace = true }

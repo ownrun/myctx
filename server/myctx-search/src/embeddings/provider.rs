@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use myctx_keyfiles::check_owner_only_file_mode;
+use myctx_age_keys::check_owner_only_file_mode;
 use myctx_types::{EmbeddingModelKey, EmbeddingModelKeyError};
 use reqwest::Client;
 use secrecy::ExposeSecret as _;

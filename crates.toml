@@ -36,9 +36,9 @@ uses = ["myctx-types"]
 layer = "engine"
 question = "How are bytes kept safely?"
 never_knows = "Whose bytes they are"
-uses = ["myctx-keyfiles", "myctx-types"]
+uses = ["myctx-age-keys", "myctx-types"]
 
-[crates.myctx-keyfiles]
+[crates.myctx-age-keys]
 layer = "engine"
 question = "Can this key file be used?"
 never_knows = "What a key opens, which settings name the file, or who asks"
@@ -48,7 +48,7 @@ uses = []
 layer = "engine"
 question = "How is a text or login encrypted?"
 never_knows = "Where it is saved"
-uses = ["myctx-keyfiles", "myctx-types"]
+uses = ["myctx-age-keys", "myctx-types"]
 
 [crates.myctx-email]
 layer = "engine"
@@ -96,7 +96,7 @@ uses = ["myctx-types"]
 layer = "database"
 question = "With whose rights does this run?"
 never_knows = "The web addresses and tools of the server"
-uses = ["myctx-caller", "myctx-keyfiles", "myctx-sealing", "myctx-types"]
+uses = ["myctx-age-keys", "myctx-caller", "myctx-sealing", "myctx-types"]
 
 [crates.myctx-schema]
 layer = "database"
@@ -108,7 +108,7 @@ sql_exceptions."context.enqueue_parents" = "Prepares the files for search in the
 sql_exceptions."context.search_set_languages" = "Fills the words for search in the transaction of an upgrade. This stays"
 sql_exceptions."mcp.database_key" = "Saves a new key in the transaction of an upgrade. This stays"
 
-[crates.myctx-auth]
+[crates.myctx-identity]
 layer = "service"
 question = "Who is calling?"
 never_knows = "Records"
@@ -139,9 +139,9 @@ question = "How do I find it? This includes the lists of documents and files."
 never_knows = "How it is changed"
 uses = [
   "myctx-access",
+  "myctx-age-keys",
   "myctx-caller",
   "myctx-db",
-  "myctx-keyfiles",
   "myctx-records",
   "myctx-transfers",
   "myctx-types",
@@ -159,7 +159,7 @@ owns = ["15_transfers"]
 disallowed_methods."capability.rs" = "A file link holds who asks"
 disallowed_methods."multipart/session.rs" = "An upload in parts holds who asks"
 
-[crates.myctx-plugins]
+[crates.myctx-plugin-host]
 layer = "service"
 question = "Which systems is a person connected to, and what goes in and out?"
 never_knows = "Any single system"
@@ -177,16 +177,16 @@ owns = ["14_plugins"]
 disallowed_methods."sync/locks.rs" = "Makes no `Caller`. It locks a sync for a whole session"
 disallowed_methods."sync/scheduler.rs" = "A sync runs for the owner of the connection"
 
-[crates.myctx-routes]
+[crates.myctx-web-server]
 layer = "surface"
 question = "What does the server do for each web address?"
 never_knows = "SQL, keys and stored secrets"
 uses = [
   "myctx-access",
-  "myctx-auth",
   "myctx-caller",
   "myctx-console-api",
-  "myctx-plugins",
+  "myctx-identity",
+  "myctx-plugin-host",
   "myctx-records",
   "myctx-search",
   "myctx-transfers",
@@ -200,7 +200,7 @@ never_knows = "SQL, keys and stored secrets"
 uses = [
   "myctx-access",
   "myctx-caller",
-  "myctx-plugins",
+  "myctx-plugin-host",
   "myctx-records",
   "myctx-search",
   "myctx-transfers",
@@ -211,20 +211,20 @@ uses = [
 layer = "assembly"
 question = "What is set, is it valid, and which stores and models does it name?"
 never_knows = "Requests, the database and the rights of its owner"
-uses = ["myctx-blobs", "myctx-keyfiles", "myctx-search", "myctx-types"]
+uses = ["myctx-age-keys", "myctx-blobs", "myctx-search", "myctx-types"]
 
 [crates.myctx-admin]
 layer = "assembly"
 question = "What can the owner of the server do?"
 never_knows = "The running server, its routes and tools"
 uses = [
-  "myctx-auth",
+  "myctx-age-keys",
   "myctx-blobs",
   "myctx-caller",
   "myctx-config",
   "myctx-db",
-  "myctx-keyfiles",
-  "myctx-plugins",
+  "myctx-identity",
+  "myctx-plugin-host",
   "myctx-schema",
   "myctx-sealing",
   "myctx-search",
@@ -238,23 +238,23 @@ question = "What runs, and with which settings?"
 never_knows = "The rights of the owner of the database"
 uses = [
   "myctx-access",
-  "myctx-auth",
+  "myctx-age-keys",
   "myctx-blobs",
   "myctx-caller",
   "myctx-config",
   "myctx-db",
-  "myctx-keyfiles",
+  "myctx-identity",
   "myctx-mcp",
   "myctx-plugin-bitwarden",
+  "myctx-plugin-host",
   "myctx-plugin-imap",
   "myctx-plugin-paperless",
-  "myctx-plugins",
   "myctx-records",
-  "myctx-routes",
   "myctx-schema",
   "myctx-search",
   "myctx-transfers",
   "myctx-types",
+  "myctx-web-server",
 ]
 sql_exceptions."context.add_record" = "Only tries it without a person, to see that the database refuses"
 sql_exceptions."context.circles" = "Only tries it without a person, to see that the database refuses"
@@ -282,10 +282,10 @@ uses = ["myctx-console-api", "myctx-markdown", "myctx-types"]
 # except in its [dev-dependencies].
 [tests]
 myctx-api-tests = "Do the web addresses and tools of the server do what they promise?"
-myctx-blobs-test-support = "What do the tests of encrypted stores share?"
 myctx-browser-tests = "Does the console work with a real server?"
 myctx-console-tests = "Does the console work in a real browser, whatever the server answers?"
 myctx-e2e-tests = "Can an assistant use the published image?"
 myctx-schema-tests = "Do the access rules, migrations and upgrades of the database work?"
 myctx-test-basics = "What do tests share that needs none of our crates?"
-myctx-test-support = "What do the tests of a running server share?"
+myctx-test-server = "What do the tests of a running server share?"
+myctx-test-stores = "What do the tests of encrypted stores share?"

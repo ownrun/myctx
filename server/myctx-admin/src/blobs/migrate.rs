@@ -5,7 +5,7 @@ use clap::Args;
 use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::blob_store::{BlobRangeStream, BlobStore as _, encode_hex_lower};
 use myctx_blobs::registry::StoreRegistry;
-use myctx_config::options::stores::registry_options;
+use myctx_config::stores::registry_options;
 use myctx_config::{Config, StoreConfig};
 use myctx_types::{BlobPutResult, BlobRef, StoreName};
 use serde::Serialize;
@@ -644,8 +644,8 @@ mod tests {
     use myctx_blobs::RecipientPolicy;
     use myctx_blobs::blob_store::{BlobStore, LocalPlaintextBlobStore};
     use myctx_blobs::s3_store::S3EncryptedBlobStore;
-    use myctx_blobs_test_support::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server, TestS3Fixture};
     use myctx_config::{LocalPlaintextConfig, RuntimeSecrets, StoreSecrets};
+    use myctx_test_stores::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server, TestS3Fixture};
     use myctx_types::{BlobError, StoreName};
 
     use super::*;
@@ -819,13 +819,13 @@ mod tests {
         let (_mock_s3, s3_store) =
             make_s3_store("my_s3", "mig-all-s3", "prod", RecipientPolicy::PqRequired).await?;
 
-        let enc_a_fx = myctx_blobs_test_support::TestLocalEncFixture::open_new(
+        let enc_a_fx = myctx_test_stores::TestLocalEncFixture::open_new(
             "mig-all-enca",
             "local_enc_a",
             RecipientPolicy::PqRequired,
         )
         .await?;
-        let enc_b_fx = myctx_blobs_test_support::TestLocalEncFixture::open_new(
+        let enc_b_fx = myctx_test_stores::TestLocalEncFixture::open_new(
             "mig-all-encb",
             "local_enc_b",
             RecipientPolicy::PqRequired,
@@ -1011,7 +1011,7 @@ mod tests {
         fs::set_permissions(&sha_dir, fs::Permissions::from_mode(0o500))?;
         fs::set_permissions(local_root.path(), fs::Permissions::from_mode(0o500))?;
 
-        let enc_fx = myctx_blobs_test_support::TestLocalEncFixture::open_new(
+        let enc_fx = myctx_test_stores::TestLocalEncFixture::open_new(
             "mig-ro-enc",
             "local_enc",
             RecipientPolicy::PqRequired,

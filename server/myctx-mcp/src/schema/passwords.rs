@@ -1,5 +1,5 @@
 use jiff::Timestamp;
-use myctx_plugins::PasswordItemKind;
+use myctx_plugin_host::PasswordItemKind;
 use myctx_types::{PluginName, PluginUuid};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

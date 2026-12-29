@@ -1,5 +1,5 @@
 use myctx_config::Config;
-use myctx_routes::options::{ExternalAsOptions, HttpOptions, PluginDefaults, SignInProvider};
+use myctx_web_server::options::{ExternalAsOptions, HttpOptions, PluginDefaults, SignInProvider};
 
 pub fn http_options(config: &Config) -> HttpOptions {
     let Config { server, auth, .. } = config;

@@ -13,7 +13,7 @@
 //! - Zero `unsafe` code.
 //! - Zero `axum`/`sqlx`/database coupling and no HTTP server framework. `deny.toml` rejects `axum`,
 //!   `sqlx` and `myctx-db`.
-//! - Depends only on the leaf `myctx-types` and `myctx-keyfiles` crates; never on `myctx-db`,
+//! - Depends only on the leaf `myctx-types` and `myctx-age-keys` crates; never on `myctx-db`,
 //!   `myctx-config` or any app/HTTP crate. The caller turns its settings into the types of [`options`].
 //! - Public types and errors stay app-agnostic: no RLS, user, session, or MCP concepts, and no
 //!   app-specific error mapping (callers map errors at their own boundary).
