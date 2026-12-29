@@ -203,7 +203,8 @@ pub struct ImportedFile<'a> {
     pub checksum: Option<&'a Sha256Hex>,
     /// Where the other system has it.
     pub external_uri: Option<&'a str>,
-    /// What the other system read in the file. It belongs to the contents, so a file without them has none.
+    /// What the other system read in the file. It belongs to the contents, so a file without them has none. Neither has
+    /// a sensitive file, because PostgreSQL never gets its text.
     pub text: &'a str,
 }
 
@@ -241,7 +242,7 @@ pub async fn attach_import(
     if added.is_none() {
         return Ok(None);
     }
-    if checksum.is_some() && !file.text.is_empty() {
+    if checksum.is_some() && !sensitive && !file.text.is_empty() {
         sqlx::query(
             "INSERT INTO context.record_pages(version_id,record_id,extractor,page_no,body)
              VALUES ($1,$2,$3,1,$4)",

@@ -1,4 +1,5 @@
 //! How often a request opens a connection to another system and asks the database.
+use std::fmt::Debug;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -7,6 +8,7 @@ use http::StatusCode;
 use myctx_test_support::fixtures::{TestServer, json_str};
 use serde_json::{Value, json};
 use tracing::Level;
+use tracing::field::Field;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
 #[derive(Clone, Default)]
@@ -23,11 +25,20 @@ impl<S: tracing::Subscriber> Layer<S> for Work {
     fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
         let counter = match event.metadata().target() {
             "mock::connection" => &self.connections,
-            "sqlx::query" => &self.queries,
+            "sqlx::query" if !is_cleanup(event) => &self.queries,
             _ => return,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// The pool cleans a connection some time after the request that used it.
+fn is_cleanup(event: &tracing::Event<'_>) -> bool {
+    let mut cleanup = false;
+    event.record(&mut |field: &Field, value: &dyn Debug| {
+        cleanup |= field.name() == "summary" && format!("{value:?}").contains("RESET ROLE");
+    });
+    cleanup
 }
 
 impl Work {
@@ -69,41 +80,41 @@ pub async fn work_for_sources(env: &TestServer) -> Result<()> {
         (
             "/api/sources/feed".to_owned(),
             json!({ "refresh": true }),
-            (2, 16),
+            (2, 11),
         ),
-        ("/api/sources/feed".to_owned(), json!({}), (0, 16)),
+        ("/api/sources/feed".to_owned(), json!({}), (0, 11)),
         (
             format!("{mails}/search"),
             json!({ "query": "receipt" }),
-            (1, 16),
+            (1, 11),
         ),
-        (format!("{mails}/preview"), message(207), (1, 20)),
-        (format!("{mails}/import"), message(207), (1, 33)),
-        (format!("{mails}/import"), message(207), (1, 16)),
+        (format!("{mails}/preview"), message(207), (1, 14)),
+        (format!("{mails}/import"), message(207), (1, 25)),
+        (format!("{mails}/import"), message(207), (1, 11)),
         (
             format!("{mails}/import-thread"),
             thread(&[202, 203]),
-            (2, 35),
+            (1, 26),
         ),
         (
             format!("{mails}/import-thread"),
             thread(&[202, 203, 204]),
-            (3, 39),
+            (1, 29),
         ),
         (
             format!("{documents}/preview"),
             json!({ "doc_id": 418 }),
-            (1, 20),
+            (1, 14),
         ),
         (
             format!("{documents}/import"),
             json!({ "doc_id": 418 }),
-            (2, 31),
+            (2, 24),
         ),
         (
             format!("{documents}/import"),
             json!({ "doc_id": 418 }),
-            (1, 16),
+            (1, 11),
         ),
     ];
     for (path, body, limit) in requests {
@@ -111,13 +122,18 @@ pub async fn work_for_sources(env: &TestServer) -> Result<()> {
         alice.post_json(&path, body, StatusCode::OK).await?;
         check(&path, work.take(), limit);
     }
-    for limit in [(1, 54), (1, 25)] {
+    for (imported, limit) in [(1, (1, 41)), (0, (1, 19))] {
         sqlx::query("UPDATE ingest.sources SET next_sync_at = NULL")
             .execute(&env.ephemeral_admin_pool)
             .await?;
         work.take();
-        env.sync_engine.sync_due_sources().await?;
+        let outcomes = env.sync_engine.sync_due_sources().await?;
         check("sync", work.take(), limit);
+        let documents: Vec<_> = outcomes
+            .iter()
+            .map(|done| done.imported_documents)
+            .collect();
+        assert_eq!(documents, [imported]);
     }
     Ok(())
 }
@@ -125,6 +141,7 @@ pub async fn work_for_sources(env: &TestServer) -> Result<()> {
 fn check(what: &str, done: (usize, usize), limit: (usize, usize)) {
     println!("{what}: {done:?}");
     assert!(done.1 > 0, "{what}: the test sees no queries");
+    assert_eq!(done.0 > 0, limit.0 > 0, "{what}: connections");
     assert!(
         done.0 <= limit.0 && done.1 <= limit.1,
         "{what}: {done:?} connections and queries instead of {limit:?}"

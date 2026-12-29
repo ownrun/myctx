@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 use jiff::Timestamp;
-use myctx_access::approvals::read_approved;
+use myctx_access::approvals::use_approval;
 use myctx_access::sharing::has_readers_outside;
 use myctx_caller::{AuthUser, Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
@@ -659,7 +659,7 @@ pub(super) async fn require_original_in_tx(
     let mut closed = false;
     for row in &sensitive {
         let id: RecordUuid = row.entity_uuid("record_id")?;
-        if read_approved(tx, id.into(), None).await?.is_none() {
+        if !use_approval(tx, id).await? {
             closed |= row.get::<bool, _>("closed");
             refused.push(id);
         }

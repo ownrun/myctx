@@ -98,6 +98,128 @@ const MAIL_101: &str = concat!(
     "--E2EBOUND--\r\n"
 );
 
+fn mock_message(message: &ImapMessageFetchRef) -> Result<FetchedSingleMessage, PluginError> {
+    let server_uidvalidity = ImapUidValidity::try_new(9001).map_err(ValidationError::from)?;
+    if message.uidvalidity != server_uidvalidity {
+        return Err(PluginError::Changed(format!(
+            "IMAP mailbox UIDVALIDITY changed (expected {}, server {server_uidvalidity}). Re-run search_emails.",
+            message.uidvalidity
+        )));
+    }
+    let raw = match message.uid.get() {
+        101 => MAIL_101,
+        202 => concat!(
+            "From: USCIS <no-reply@uscis.dhs.gov>\r\n",
+            "To: Alice <alice@gmail.com>\r\n",
+            "Subject: I-485 Receipt Notice\r\n",
+            "Date: Sat, 12 Dec 2026 10:15:00 +0000\r\n",
+            "Message-ID: <uscis-receipt-202@uscis.dhs.gov>\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/mixed; boundary=\"USCISBOUND\"\r\n",
+            "\r\n",
+            "--USCISBOUND\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "\r\n",
+            "Your Form I-485 receipt notice is attached.\r\n",
+            "--USCISBOUND\r\n",
+            "Content-Type: application/pdf; name=\"receipt-i485.pdf\"\r\n",
+            "Content-Disposition: attachment; filename=\"receipt-i485.pdf\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "JVBERi0xLjQKJSBlMmUgdXNjaXMgcmVjZWlwdAolJUVPRgo=\r\n",
+            "--USCISBOUND--\r\n"
+        ),
+        203 => concat!(
+            "From: Alice <alice@gmail.com>\r\n",
+            "To: USCIS <no-reply@uscis.dhs.gov>\r\n",
+            "Subject: Re: I-485 Receipt Notice\r\n",
+            "Date: Sat, 12 Dec 2026 12:00:00 +0000\r\n",
+            "Message-ID: <uscis-receipt-203@alice.example>\r\n",
+            "In-Reply-To: <uscis-receipt-202@uscis.dhs.gov>\r\n",
+            "References: <uscis-receipt-202@uscis.dhs.gov>\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "\r\n",
+            "Confirming receipt saved to family records.\r\n"
+        ),
+        204 => concat!(
+            "From: Lee <lee@law.example>\r\n",
+            "To: Alice <alice@gmail.com>\r\n",
+            "Subject: Re: I-485 Receipt Notice\r\n",
+            "Date: Sun, 13 Dec 2026 09:00:00 +0000\r\n",
+            "Message-ID: <reply-204@law.example>\r\n",
+            "References: <uscis-receipt-202@uscis.dhs.gov>\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "\r\n",
+            "REPLY-204\r\n"
+        ),
+        // Names only the message before it, not the first one.
+        206 => concat!(
+            "From: Lee <lee@law.example>\r\n",
+            "To: Alice <alice@gmail.com>\r\n",
+            "Subject: Re: I-485 Receipt Notice\r\n",
+            "Date: Tue, 15 Dec 2026 09:00:00 +0000\r\n",
+            "Message-ID: <reply-206@law.example>\r\n",
+            "In-Reply-To: <uscis-receipt-203@alice.example>\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "\r\n",
+            "PRIVATE-REPLY-206\r\n"
+        ),
+        205 => concat!(
+            "From: Lee <lee@law.example>\r\n",
+            "To: Alice <alice@gmail.com>\r\n",
+            "Subject: Re: I-485 Receipt Notice\r\n",
+            "Date: Mon, 14 Dec 2026 09:00:00 +0000\r\n",
+            "Message-ID: <reply-205@law.example>\r\n",
+            "References: <uscis-receipt-202@uscis.dhs.gov>\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "\r\n",
+            "PRIVATE-REPLY-205\r\n"
+        ),
+        207 => concat!(
+            "From: Lee <lee@law.example>\r\n",
+            "To: Alice <alice@gmail.com>\r\n",
+            "Subject: Two files\r\n",
+            "Date: Tue, 15 Dec 2026 09:00:00 +0000\r\n",
+            "Message-ID: <files-207@law.example>\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/mixed; boundary=\"TWOFILES\"\r\n",
+            "\r\n",
+            "--TWOFILES\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "\r\n",
+            "The offer and the plan.\r\n",
+            "--TWOFILES\r\n",
+            "Content-Type: application/pdf; name=\"offer.pdf\"\r\n",
+            "Content-Disposition: attachment; filename=\"offer.pdf\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "JVBERi0xLjQKJSBvZmZlcgolJUVPRgo=\r\n",
+            "--TWOFILES\r\n",
+            "Content-Type: application/pdf; name=\"plan.pdf\"\r\n",
+            "Content-Disposition: attachment; filename=\"plan.pdf\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "JVBERi0xLjQKJSBwbGFuCiUlRU9GCg==\r\n",
+            "--TWOFILES--\r\n"
+        ),
+        _ => {
+            return Err(PluginError::NotFound(format!(
+                "Message UID {} not found.",
+                message.uid
+            )));
+        }
+    };
+    let raw_bytes = raw.as_bytes().to_vec();
+    let size_bytes = raw_bytes.len();
+    Ok(FetchedSingleMessage {
+        folder: message.folder.clone(),
+        uid: message.uid,
+        uidvalidity: server_uidvalidity,
+        size_bytes,
+        raw_rfc822: raw_bytes,
+    })
+}
+
 impl ImapTransport for MockImapTransport {
     fn test_and_list_folders<'a>(
         &'a self,
@@ -240,126 +362,21 @@ impl ImapTransport for MockImapTransport {
     ) -> BoxFuture<'a, Result<FetchedSingleMessage, PluginError>> {
         Box::pin(async move {
             check_mock_imap_creds(creds)?;
-            let server_uidvalidity =
-                ImapUidValidity::try_new(9001).map_err(ValidationError::from)?;
-            if message.uidvalidity != server_uidvalidity {
-                return Err(PluginError::Changed(format!(
-                    "IMAP mailbox UIDVALIDITY changed (expected {}, server {server_uidvalidity}). Re-run search_emails.",
-                    message.uidvalidity
-                )));
-            }
-            let raw = match message.uid.get() {
-                101 => MAIL_101,
-                202 => concat!(
-                    "From: USCIS <no-reply@uscis.dhs.gov>\r\n",
-                    "To: Alice <alice@gmail.com>\r\n",
-                    "Subject: I-485 Receipt Notice\r\n",
-                    "Date: Sat, 12 Dec 2026 10:15:00 +0000\r\n",
-                    "Message-ID: <uscis-receipt-202@uscis.dhs.gov>\r\n",
-                    "MIME-Version: 1.0\r\n",
-                    "Content-Type: multipart/mixed; boundary=\"USCISBOUND\"\r\n",
-                    "\r\n",
-                    "--USCISBOUND\r\n",
-                    "Content-Type: text/plain; charset=utf-8\r\n",
-                    "\r\n",
-                    "Your Form I-485 receipt notice is attached.\r\n",
-                    "--USCISBOUND\r\n",
-                    "Content-Type: application/pdf; name=\"receipt-i485.pdf\"\r\n",
-                    "Content-Disposition: attachment; filename=\"receipt-i485.pdf\"\r\n",
-                    "Content-Transfer-Encoding: base64\r\n",
-                    "\r\n",
-                    "JVBERi0xLjQKJSBlMmUgdXNjaXMgcmVjZWlwdAolJUVPRgo=\r\n",
-                    "--USCISBOUND--\r\n"
-                ),
-                203 => concat!(
-                    "From: Alice <alice@gmail.com>\r\n",
-                    "To: USCIS <no-reply@uscis.dhs.gov>\r\n",
-                    "Subject: Re: I-485 Receipt Notice\r\n",
-                    "Date: Sat, 12 Dec 2026 12:00:00 +0000\r\n",
-                    "Message-ID: <uscis-receipt-203@alice.example>\r\n",
-                    "In-Reply-To: <uscis-receipt-202@uscis.dhs.gov>\r\n",
-                    "References: <uscis-receipt-202@uscis.dhs.gov>\r\n",
-                    "Content-Type: text/plain; charset=utf-8\r\n",
-                    "\r\n",
-                    "Confirming receipt saved to family records.\r\n"
-                ),
-                204 => concat!(
-                    "From: Lee <lee@law.example>\r\n",
-                    "To: Alice <alice@gmail.com>\r\n",
-                    "Subject: Re: I-485 Receipt Notice\r\n",
-                    "Date: Sun, 13 Dec 2026 09:00:00 +0000\r\n",
-                    "Message-ID: <reply-204@law.example>\r\n",
-                    "References: <uscis-receipt-202@uscis.dhs.gov>\r\n",
-                    "Content-Type: text/plain; charset=utf-8\r\n",
-                    "\r\n",
-                    "REPLY-204\r\n"
-                ),
-                // Names only the message before it, not the first one.
-                206 => concat!(
-                    "From: Lee <lee@law.example>\r\n",
-                    "To: Alice <alice@gmail.com>\r\n",
-                    "Subject: Re: I-485 Receipt Notice\r\n",
-                    "Date: Tue, 15 Dec 2026 09:00:00 +0000\r\n",
-                    "Message-ID: <reply-206@law.example>\r\n",
-                    "In-Reply-To: <uscis-receipt-203@alice.example>\r\n",
-                    "Content-Type: text/plain; charset=utf-8\r\n",
-                    "\r\n",
-                    "PRIVATE-REPLY-206\r\n"
-                ),
-                205 => concat!(
-                    "From: Lee <lee@law.example>\r\n",
-                    "To: Alice <alice@gmail.com>\r\n",
-                    "Subject: Re: I-485 Receipt Notice\r\n",
-                    "Date: Mon, 14 Dec 2026 09:00:00 +0000\r\n",
-                    "Message-ID: <reply-205@law.example>\r\n",
-                    "References: <uscis-receipt-202@uscis.dhs.gov>\r\n",
-                    "Content-Type: text/plain; charset=utf-8\r\n",
-                    "\r\n",
-                    "PRIVATE-REPLY-205\r\n"
-                ),
-                207 => concat!(
-                    "From: Lee <lee@law.example>\r\n",
-                    "To: Alice <alice@gmail.com>\r\n",
-                    "Subject: Two files\r\n",
-                    "Date: Tue, 15 Dec 2026 09:00:00 +0000\r\n",
-                    "Message-ID: <files-207@law.example>\r\n",
-                    "MIME-Version: 1.0\r\n",
-                    "Content-Type: multipart/mixed; boundary=\"TWOFILES\"\r\n",
-                    "\r\n",
-                    "--TWOFILES\r\n",
-                    "Content-Type: text/plain; charset=utf-8\r\n",
-                    "\r\n",
-                    "The offer and the plan.\r\n",
-                    "--TWOFILES\r\n",
-                    "Content-Type: application/pdf; name=\"offer.pdf\"\r\n",
-                    "Content-Disposition: attachment; filename=\"offer.pdf\"\r\n",
-                    "Content-Transfer-Encoding: base64\r\n",
-                    "\r\n",
-                    "JVBERi0xLjQKJSBvZmZlcgolJUVPRgo=\r\n",
-                    "--TWOFILES\r\n",
-                    "Content-Type: application/pdf; name=\"plan.pdf\"\r\n",
-                    "Content-Disposition: attachment; filename=\"plan.pdf\"\r\n",
-                    "Content-Transfer-Encoding: base64\r\n",
-                    "\r\n",
-                    "JVBERi0xLjQKJSBwbGFuCiUlRU9GCg==\r\n",
-                    "--TWOFILES--\r\n"
-                ),
-                _ => {
-                    return Err(PluginError::NotFound(format!(
-                        "Message UID {} not found.",
-                        message.uid
-                    )));
-                }
-            };
-            let raw_bytes = raw.as_bytes().to_vec();
-            let size_bytes = raw_bytes.len();
-            Ok(FetchedSingleMessage {
-                folder: message.folder.clone(),
-                uid: message.uid,
-                uidvalidity: server_uidvalidity,
-                size_bytes,
-                raw_rfc822: raw_bytes,
-            })
+            mock_message(message)
+        })
+    }
+
+    fn fetch_messages_by_uid<'a>(
+        &'a self,
+        _cfg: &'a ImapSourceConfig,
+        creds: &'a ImapCredentials,
+        refs: &'a [ImapMessageFetchRef],
+        _max_message_bytes: usize,
+        _allowed_private_hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<FetchedSingleMessage>, PluginError>> {
+        Box::pin(async move {
+            check_mock_imap_creds(creds)?;
+            refs.iter().map(mock_message).collect()
         })
     }
 }
