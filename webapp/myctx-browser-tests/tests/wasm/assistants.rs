@@ -493,9 +493,10 @@ async fn the_level_of_an_assistant_is_saved_at_once_and_with_the_keyboard() -> R
     level.get_by_label("Edit").press("ArrowLeft").await?;
     page.get_by_text("Access updated.").wait_for().await?;
     assert_eq!(agent.lock().await.level, RecordLevel::Read);
-    // The focus stays, so the next key works too.
-    page.keyboard().press("ArrowLeft").await?;
-    page.keyboard().press("ArrowRight").await?;
+    // The focus stays, so the next keys work too, and the last one counts.
+    for key in ["ArrowRight", "ArrowLeft", "ArrowLeft"] {
+        page.keyboard().press(key).await?;
+    }
     let _ = page
         .wait_for_function(
             "() => document.querySelector('.agents .btn:disabled') === null",
@@ -503,22 +504,22 @@ async fn the_level_of_an_assistant_is_saved_at_once_and_with_the_keyboard() -> R
             None,
         )
         .await?;
-    assert!(level.get_by_label("Read").is_checked().await?);
-    assert_eq!(agent.lock().await.level, RecordLevel::Read);
+    assert!(level.get_by_label("Find").is_checked().await?);
+    assert_eq!(agent.lock().await.level, RecordLevel::Find);
 
     // Somebody else changed it meanwhile, so the page shows what is true.
     {
         let mut agent = agent.lock().await;
         agent.revision += 1;
-        agent.level = RecordLevel::Find;
+        agent.level = RecordLevel::Read;
     }
     level.get_by_label("Edit").click().await?;
     page.get_by_text("Access changed.").wait_for().await?;
-    assert_eq!(agent.lock().await.level, RecordLevel::Find);
+    assert_eq!(agent.lock().await.level, RecordLevel::Read);
     // The message comes before the page has loaded the levels again.
     level
         .locator("label:has(input:checked)")
-        .filter_has_text("Find")
+        .filter_has_text("Read")
         .wait_for()
         .await?;
     page.close().await
