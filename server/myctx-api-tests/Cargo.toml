@@ -9,10 +9,10 @@ description = "HTTP and MCP contract tests for myctx"
 [dependencies]
 anyhow = { workspace = true }
 axum = { workspace = true }
-myctx = { workspace = true }
 myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
 myctx-db = { workspace = true }
+myctx-server = { workspace = true }
 myctx-sources = { workspace = true }
 myctx-test-support = { workspace = true }
 myctx-types = { workspace = true }

@@ -1,25 +1,23 @@
-use std::io::Read as _;
+//! Which command runs, and what does it print?
+//!
+//! Never knows: Requests and SQL.
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{ArgAction, ArgGroup, Args, Parser, Subcommand, ValueEnum};
-use myctx::blobs_cli::{
-    build_backup_manifest, lookup_optional_identities_from_env, render_keys_init_snippet,
-    render_keys_inspect_snippet, render_keys_recover_existing_snippet, render_keys_update_hint,
-};
-use myctx::doctor::{format_zero_users_hint, run_doctor};
-use myctx::options::{file_options, oauth_options};
-use myctx::self_check::boot_self_check;
-use myctx::server::{ServerComponents, build_app};
 use myctx_admin::blobs::{
     DEFAULT_MIGRATE_CONCURRENCY, DEFAULT_ROTATE_GEN_CONCURRENCY, GcBlobsOptions, GcBlobsReport,
     MigrateBlobsOptions, RotateGenReencryptOptions, VerifyBlobsOptions,
     open_registry_for_migrate_blobs, run_gc_blobs_with_options, run_keys_drain_uploads,
     run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs, run_verify_blobs_encrypted,
     validate_all_referenced_encrypted_stores,
+};
+use myctx_admin::blobs_cli::{
+    build_backup_manifest, lookup_optional_identities_from_env, render_keys_init_snippet,
+    render_keys_inspect_snippet, render_keys_recover_existing_snippet, render_keys_update_hint,
 };
 use myctx_admin::database::{
     self, DatabaseUrlArg, MigrateArgs, RevertArgs, SearchLanguagesArgs, connect,
@@ -30,37 +28,18 @@ use myctx_admin::embeddings::{EmbeddingsArgs, cmd_embeddings};
 use myctx_admin::provision::{BootstrapArgs, cmd_bootstrap};
 use myctx_admin::trash::{empty_trash, overdue};
 use myctx_admin::users::{OwnershipArgs, UsersArgs, run_ownership_cmd, run_users_cmd};
-use myctx_auth::OAuthState;
 use myctx_blobs::maintenance::{
     RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, run_keys_init_encrypted,
     run_keys_init_recover_existing, run_keys_inspect, run_keys_rewrap_encrypted,
     run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store, run_recover_blob_offline,
 };
-use myctx_blobs::{
-    BlobStore, S3Client, run_local_filesystem_qualification, run_s3_provider_qualification,
-};
-use myctx_caller::Caller;
-use myctx_config::{Config, DbRole, resolve_config_path};
-use myctx_db::db::DbPools;
+use myctx_blobs::{S3Client, run_local_filesystem_qualification, run_s3_provider_qualification};
+use myctx_config::{Config, resolve_config_path};
 use myctx_keyfiles::ParsedIdentities;
-use myctx_options::pools::pool_options;
-use myctx_options::search::search_options;
 use myctx_options::stores;
-use myctx_search::options::EmbeddingMode;
-use myctx_sources::store::{
-    SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
-};
-use myctx_sources::{
-    Connections, CredentialUpdate, ImapCredentials, ImapSourceConfig, ImapTlsMode,
-    ImapTransport as _, LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceConfig,
-    SourceSyncEngine, SourcesHandle, SyncMode,
-};
-use myctx_transfers::FilesState;
-use myctx_types::{BlobId, EffectiveScopes, S3Prefix, SourceName, StoreId, StoreName, UserId};
-use tokio::sync::{Notify, watch};
-use tokio::task::JoinSet;
+use myctx_server::{ImapSource, UpsertedSource, run_doctor};
+use myctx_types::{BlobId, S3Prefix, StoreId, StoreName};
 use tracing_subscriber::EnvFilter;
-use zeroize::Zeroizing;
 
 #[derive(Parser)]
 #[command(
@@ -568,8 +547,15 @@ async fn main() -> Result<()> {
         init_command_tracing();
     }
     match cli.command {
-        Command::Serve(args) => cmd_serve(args).await,
-        Command::Worker(startup) => cmd_worker(startup).await,
+        Command::Serve(args) => {
+            init_tracing();
+            let wait_for_db = args.startup.wait_for_db();
+            myctx_server::serve(wait_for_db, args.with_worker, shutdown_signal()).await
+        }
+        Command::Worker(startup) => {
+            init_tracing();
+            myctx_server::worker(startup.wait_for_db(), shutdown_signal()).await
+        }
         Command::Db(command) | Command::LegacyDb(command) => command.run().await,
         Command::Embeddings(args) => {
             with_owner_pool(args.database.database_url.as_deref(), async |pool| {
@@ -593,7 +579,7 @@ async fn main() -> Result<()> {
         Command::S3Qualify(args) => cmd_s3_qualify(args).await,
         Command::LocalQualify(args) => cmd_local_qualify(args),
         Command::BackupManifest(args) => cmd_backup_manifest(args),
-        Command::Healthcheck { addr } => cmd_healthcheck(addr).await,
+        Command::Healthcheck { addr } => myctx_server::healthcheck(addr).await,
         Command::Doctor => cmd_doctor().await,
         Command::Keys(args) => cmd_keys(args).await,
         Command::VerifyBlobs(args) => cmd_verify_blobs(args).await,
@@ -670,258 +656,9 @@ struct StartupArgs {
 }
 
 impl StartupArgs {
-    // Only repeat read-only initialization. Never replay a migration or serve
-    // requests until the normal runtime privilege checks have succeeded.
-    async fn wait_for_database<T, F>(&self, mut check: impl FnMut() -> F) -> Result<T>
-    where
-        F: Future<Output = Result<T>>,
-    {
-        if self.wait_for_db_secs == 0 {
-            return check().await;
-        }
-        let limit = Duration::from_secs(self.wait_for_db_secs.into());
-        let mut last_error: Option<anyhow::Error> = None;
-        let attempt = async {
-            loop {
-                match check().await {
-                    Ok(value) => return value,
-                    Err(error) => {
-                        let text = format!("{error:#}");
-                        if last_error
-                            .as_ref()
-                            .is_none_or(|last| format!("{last:#}") != text)
-                        {
-                            tracing::warn!(error = %text, "database not ready; retrying");
-                        }
-                        last_error = Some(error);
-                    }
-                }
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        };
-        tokio::time::timeout(limit, attempt)
-            .await
-            .map_err(|elapsed| last_error.unwrap_or_else(|| elapsed.into()))
-            .context("timed out waiting for database startup")
+    fn wait_for_db(&self) -> Duration {
+        Duration::from_secs(self.wait_for_db_secs.into())
     }
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the schema version belongs to no person"
-)]
-async fn connect_database(config: &Config) -> Result<(DbPools, Vec<myctx_db::db::DbUser>)> {
-    let pools = DbPools::connect(&pool_options(config)?).await?;
-    myctx_schema::check_version(pools.main_pool()).await?;
-    let enabled_users = boot_self_check(&pools).await?;
-    Ok((pools, enabled_users))
-}
-
-/// What the server and the worker both need.
-struct Runtime {
-    config: Arc<Config>,
-    pools: DbPools,
-    enabled_users: Vec<myctx_db::db::DbUser>,
-    blobs: Arc<dyn BlobStore>,
-    oauth: Arc<OAuthState>,
-    files: Arc<FilesState>,
-    sync: Option<Arc<SourceSyncEngine>>,
-}
-
-impl Runtime {
-    async fn start(startup: &StartupArgs) -> Result<Self> {
-        let mut config = Config::load_from_env()?;
-        config.verify_runtime_prereqs()?;
-        let (pools, enabled_users) = startup
-            .wait_for_database(|| connect_database(&config))
-            .await?;
-
-        let store_registry = Arc::new(stores::open_registry(&config).await?);
-        let blobs: Arc<dyn BlobStore> = store_registry.clone();
-        // Drop and zeroize all raw age private identities immediately after eager boot validation.
-        config.secrets.drop_private_keys();
-        if pools.keys().id().is_none() {
-            tracing::warn!(
-                "the database has no key, so sensitive records and new connected services are refused. `myctx db migrate` makes one"
-            );
-        }
-        let config = Arc::new(config);
-        let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
-        let files = Arc::new(FilesState::with_registry(
-            Arc::new(file_options(&config)),
-            pools.clone(),
-            store_registry,
-        ));
-        let sync = if config.sources.enabled {
-            Some(Arc::new(SourceSyncEngine::new(
-                config.clone(),
-                pools.clone(),
-                blobs.clone(),
-            )))
-        } else {
-            None
-        };
-        Ok(Self {
-            config,
-            pools,
-            enabled_users,
-            blobs,
-            oauth,
-            files,
-            sync,
-        })
-    }
-
-    /// Start all work that no request waits for.
-    #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
-    fn spawn_jobs(&self, shutdown: &watch::Receiver<bool>) -> Result<JoinSet<()>> {
-        let Self { config, pools, .. } = self;
-        let search = search_options(config);
-        let embeddings_on = search.mode != EmbeddingMode::Off;
-        let mut jobs = JoinSet::new();
-        let extractor = myctx_search::text::Extractor {
-            embeddings: embeddings_on,
-        };
-        jobs.spawn(extractor.run(pools.clone(), self.blobs.clone(), shutdown.clone()));
-        if embeddings_on {
-            jobs.spawn(myctx_search::embeddings::run_indexer(
-                search.profiles,
-                pools.clone(),
-                shutdown.clone(),
-            ));
-        }
-        jobs.spawn(run_prune_loop(
-            self.oauth.clone(),
-            pools.main_pool().clone(),
-            Duration::from_secs(60),
-            shutdown.clone(),
-        ));
-        jobs.spawn(
-            self.files
-                .transfers
-                .clone()
-                .run_background_sweeper(Duration::from_secs(3600), shutdown.clone()),
-        );
-        if let Some(sync) = &self.sync {
-            jobs.spawn(sync.clone().run_background_loop(shutdown.clone()));
-        }
-        Ok(jobs)
-    }
-}
-
-/// Wait for the signal to stop. The jobs only return after a shutdown. If one stops before, that is an error, so
-/// that the service restarts.
-async fn until_stopped(stop: impl Future<Output = ()>, jobs: &mut JoinSet<()>) -> Result<()> {
-    tokio::select! {
-        () = stop => Ok(()),
-        Some(result) = jobs.join_next() => Err(match result {
-            Err(error) => anyhow::Error::new(error).context("a background job failed"),
-            Ok(()) => anyhow::anyhow!("a background job stopped"),
-        }),
-    }
-}
-
-/// Let the jobs finish what they are doing.
-async fn finish_jobs(mut jobs: JoinSet<()>) {
-    while let Some(result) = jobs.join_next().await {
-        if let Err(error) = result {
-            tracing::error!(%error, "background job failed");
-        }
-    }
-}
-
-async fn cmd_worker(startup: StartupArgs) -> Result<()> {
-    init_tracing();
-    let runtime = Runtime::start(&startup).await?;
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let mut jobs = runtime.spawn_jobs(&shutdown_rx)?;
-    tracing::info!(jobs = jobs.len(), "myctx worker started");
-    let outcome = until_stopped(shutdown_signal(), &mut jobs).await;
-    shutdown_tx.send_replace(true);
-    finish_jobs(jobs).await;
-    runtime.pools.close().await;
-    outcome
-}
-
-async fn cmd_serve(args: ServeArgs) -> Result<()> {
-    init_tracing();
-    let runtime = Runtime::start(&args.startup).await?;
-    runtime
-        .oauth
-        .discover_all_oidc_providers()
-        .await
-        .into_iter()
-        .for_each(|(provider_id, issuer, res)| {
-            if let Err(err) = res {
-                tracing::warn!(
-                    provider_id = %provider_id,
-                    error = format!("{err:#}"),
-                    issuer = %issuer,
-                    "OIDC Discovery unavailable at startup; will retry when someone signs in"
-                );
-            }
-        });
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let mut jobs = if args.with_worker {
-        runtime.spawn_jobs(&shutdown_rx)?
-    } else {
-        tracing::info!(
-            "background jobs do not run in this process. Run `myctx worker` as well, or start with --with-worker"
-        );
-        JoinSet::new()
-    };
-    let Runtime {
-        config,
-        pools,
-        enabled_users,
-        blobs,
-        oauth,
-        files,
-        sync,
-    } = runtime;
-
-    let app = build_app(ServerComponents {
-        config: config.clone(),
-        pools: pools.clone(),
-        oauth,
-        files,
-        blobs,
-        sources: sync.map(|sync| SourcesHandle { sync }),
-    })?;
-
-    let bind_addr = config.server.bind_addr;
-    let listener = tokio::net::TcpListener::bind(bind_addr)
-        .await
-        .with_context(|| format!("failed to bind TCP listener on {bind_addr}"))?;
-
-    if enabled_users.is_empty() {
-        tracing::info!(hint = %format_zero_users_hint(&config), "starting with zero registered users");
-    }
-
-    tracing::info!(
-        bind_addr = %bind_addr,
-        public_base_url = %config.server.public_base_url_trimmed(),
-        external_as_issuer = %config.auth.external_as.issuer,
-        enabled_users = enabled_users.len(),
-        sources_enabled = config.sources.enabled,
-        "myctx listening"
-    );
-
-    let drain = Arc::new(Notify::new());
-    let server = axum::serve(listener, app).with_graceful_shutdown(drain.clone().notified_owned());
-    let (served, outcome) = tokio::join!(server.into_future(), async {
-        let outcome = until_stopped(shutdown_signal(), &mut jobs).await;
-        drain.notify_one();
-        outcome
-    });
-
-    shutdown_tx.send_replace(true);
-    finish_jobs(jobs).await;
-
-    tracing::info!("draining database pools");
-    pools.close().await;
-    served.context("HTTP server exited with error")?;
-    outcome
 }
 
 fn gc_blobs_report_has_failures(report: &GcBlobsReport) -> bool {
@@ -930,50 +667,6 @@ fn gc_blobs_report_has_failures(report: &GcBlobsReport) -> bool {
             .stores
             .iter()
             .any(|s| s.tmp_orphans.as_ref().is_some_and(|t| t.failed > 0))
-}
-
-async fn run_prune_loop(
-    oauth: Arc<OAuthState>,
-    pool: sqlx::PgPool,
-    interval: Duration,
-    mut shutdown_rx: watch::Receiver<bool>,
-) {
-    let mut ticker = tokio::time::interval(interval);
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tokio::select! {
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
-                    break;
-                }
-            }
-            _ = ticker.tick() => {
-                if *shutdown_rx.borrow() {
-                    break;
-                }
-                if let Err(err) = sqlx::query("SELECT mcp.prune_links()").execute(&pool).await {
-                    tracing::warn!(error = %err, "failed to prune expired links and drafts");
-                }
-                match oauth.run_prune_expired_auth_rows().await {
-                    Ok(counts) if counts.total() > 0 => {
-                        tracing::info!(
-                            web_sessions = counts.web_sessions,
-                            auth_transactions = counts.auth_transactions,
-                            logout_token_jtis = counts.logout_token_jtis,
-                            "pruned expired auth rows"
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(err) => {
-                        tracing::warn!(
-                            error = %err,
-                            "expired auth row prune completed with errors"
-                        );
-                    }
-                }
-            }
-        }
-    }
 }
 
 async fn cmd_gc(args: &GcArgs) -> Result<()> {
@@ -1213,31 +906,6 @@ fn cmd_backup_manifest(args: BackupManifestArgs) -> Result<()> {
         manifest.write_restic_excludes_null_delimited(&mut handle)?;
     } else {
         println!("{}", serde_json::to_string_pretty(&manifest)?);
-    }
-    Ok(())
-}
-
-async fn cmd_healthcheck(addr: Option<SocketAddr>) -> Result<()> {
-    let target = match addr {
-        Some(a) => a,
-        None => Config::configured_bind_addr()
-            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 8090))),
-    };
-
-    let url = format!("http://{target}/healthz");
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(3))
-        .build()
-        .context("failed to construct healthcheck HTTP client")?;
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .with_context(|| format!("healthcheck request to {url} failed"))?;
-
-    if !resp.status().is_success() {
-        anyhow::bail!("healthcheck returned HTTP {}", resp.status());
     }
     Ok(())
 }
@@ -1661,19 +1329,9 @@ async fn cmd_recover_blob(args: RecoverBlobArgs) -> Result<()> {
 async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
     init_tracing();
 
-    let mut config = Config::load_from_env()?;
-    config.verify_runtime_prereqs()?;
-    let (pools, _enabled_users) = connect_database(&config).await?;
-
-    let blobs: Arc<dyn BlobStore> = Arc::new(stores::open_registry(&config).await?);
-    // Drop and zeroize all raw age private identities immediately after eager boot validation.
-    config.secrets.drop_private_keys();
-    let config = Arc::new(config);
-    let engine = SourceSyncEngine::new(config.clone(), pools.clone(), blobs);
-
     let mut failed = 0usize;
     if let Some(source_id) = args.source {
-        let outcome = engine.sync_source_by_id(source_id).await?;
+        let outcome = myctx_server::sync_source(source_id).await?;
         println!(
             "Synced {} ({}): {} imported, {} attachment(s), {} fetched, {} filtered",
             outcome.source_name,
@@ -1684,29 +1342,7 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
             outcome.skipped_filtered
         );
     } else {
-        let user_filter = match args.user {
-            Some(ref raw) => {
-                let db_user = if let Ok(uid) = UserId::parse(raw) {
-                    pools
-                        .lookup_user_by_id(uid)
-                        .await
-                        .map_err(|e| anyhow::anyhow!("{e}"))?
-                } else {
-                    let role = DbRole::parse(raw)?;
-                    pools
-                        .lookup_user_by_username(role.as_str())
-                        .await
-                        .map_err(|e| anyhow::anyhow!("{e}"))?
-                };
-                let Some(u) = db_user else {
-                    pools.close().await;
-                    anyhow::bail!("user {:?} not found in mcp.users_ro", raw.trim());
-                };
-                Some(u.user_id)
-            }
-            None => None,
-        };
-        let (results, not_loaded) = engine.sync_all_enabled(user_filter).await?;
+        let (results, not_loaded) = myctx_server::sync_sources(args.user.as_deref()).await?;
         failed += not_loaded;
         if not_loaded > 0 {
             eprintln!("[FAIL] {not_loaded} source(s) could not be loaded, see the log");
@@ -1730,7 +1366,6 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
         });
     }
 
-    pools.close().await;
     if failed > 0 {
         anyhow::bail!("{failed} email source sync(s) failed");
     }
@@ -1742,190 +1377,30 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         anyhow::bail!("--password-stdin is required");
     }
 
-    let raw_user = args.user.trim().to_string();
-    let parsed_uid = UserId::parse(&raw_user).ok();
-    let parsed_role = if parsed_uid.is_none() {
-        Some(DbRole::parse(&raw_user)?)
-    } else {
-        None
-    };
-    let name = SourceName::try_new(&args.name)?;
-    let tls_mode = args
-        .tls_mode
-        .trim()
-        .parse::<ImapTlsMode>()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let sync_mode = args
-        .sync_mode
-        .trim()
-        .parse::<SyncMode>()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-
-    let mut raw_password = Zeroizing::new(String::new());
-    std::io::stdin()
-        .take(4096)
-        .read_to_string(&mut raw_password)
-        .context("failed to read IMAP password from stdin")?;
-    let raw_password = raw_password.trim_end_matches(['\n', '\r']);
-    if raw_password.is_empty() {
-        anyhow::bail!("IMAP password read from stdin must not be empty");
-    }
-
-    let creds = ImapCredentials {
-        username: args.username.trim().to_string(),
-        password: raw_password.to_string(),
-    };
-    creds.validate()?;
-
-    let config = Arc::new(Config::load_from_env()?);
-    if !config.sources.enabled {
-        anyhow::bail!(
-            "sources.enabled is false in config.toml; enable [sources] before adding sources"
-        );
-    }
-    config.verify_runtime_prereqs()?;
-    let (pools, enabled_users) = connect_database(&config).await?;
-    // Before the login goes to the other server.
-    pools.keys().require()?;
-
-    let Some(owner_user) = enabled_users.iter().find(|u| {
-        if let Some(uid) = parsed_uid {
-            u.user_id == uid
-        } else {
-            parsed_role
-                .as_ref()
-                .is_some_and(|r| u.username.as_str() == r.as_str())
-        }
-    }) else {
-        pools.close().await;
-        anyhow::bail!("user {raw_user:?} is not an enabled user in mcp.users_ro");
-    };
-    let owner_user_id = owner_user.user_id;
-    let owner_role = owner_user.username.clone();
-
-    let folders = if args.folders.is_empty() {
-        vec![myctx_types::ImapFolder::try_new("INBOX")?]
-    } else {
-        args.folders
-            .iter()
-            .filter(|raw| !raw.trim().is_empty())
-            .map(myctx_types::ImapFolder::try_new)
-            .collect::<Result<Vec<_>, _>>()?
-    };
-
-    let mut imap_cfg = ImapSourceConfig {
-        host: args.host,
-        port: args.port,
-        tls_mode,
-        folders,
-        default_tags: if args.tags.is_empty() {
-            vec!["email".to_string()]
-        } else {
-            args.tags
+    let UpsertedSource {
+        record,
+        owner_role,
+        created,
+    } = myctx_server::upsert_source(
+        ImapSource {
+            user: args.user,
+            name: args.name,
+            host: args.host,
+            port: args.port,
+            tls_mode: args.tls_mode,
+            username: args.username,
+            folders: args.folders,
+            tags: args.tags,
+            sync_mode: args.sync_mode,
+            save_attachments: args.save_attachments,
+            no_test: args.no_test,
         },
-        sender_rules: Vec::new(),
-        only_matching_rules: false,
-        save_attachments: args.save_attachments,
-        max_initial_messages: config.sources.max_initial_messages,
-        poll_interval: config.sources.default_poll_interval,
-        sync_mode,
-    };
-    imap_cfg
-        .validate_and_normalize(config.sources.max_initial_messages)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-
-    if !args.no_test {
-        LiveImapTransport
-            .test_and_list_folders(&imap_cfg, &creds, &config.sources.allowed_private_hosts)
-            .await
-            .context("IMAP connectivity test failed (pass --no-test to skip)")?;
-    }
-
-    let key_id = pools.keys().id();
-    let audit_meta = SourceAuditMeta {
-        actor: SourceAuditActor::Cli,
-        auth_key_id: None,
-        session_jti: None,
-        enc_key_id: key_id.as_deref(),
-    };
-
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the administrator acts for the owner"
-    )]
-    let caller = Caller::new(owner_user_id, EffectiveScopes::console_full(), "sync-cli")
-        .with_reason("myctx upsert-source");
-    let existing = list_user_sources(&Connections::new(pools.clone()), &caller)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .into_iter()
-        .find(|s| s.name.eq_ignore_ascii_case(name.as_str()));
-
-    let owner = SourceOwner {
-        id: owner_user_id,
-        username: &owner_role,
-    };
-    let (record, created) = if let Some(prev) = existing {
-        let Some(prev_imap) = prev.imap_config() else {
-            pools.close().await;
-            anyhow::bail!(
-                "source {:?} already exists as a non-IMAP connector ({})",
-                prev.name,
-                prev.kind.as_str()
-            );
-        };
-        imap_cfg.sender_rules = prev_imap.sender_rules.clone();
-        imap_cfg.only_matching_rules = prev_imap.only_matching_rules;
-        imap_cfg.max_initial_messages = prev_imap.max_initial_messages;
-        imap_cfg.poll_interval = prev_imap.poll_interval;
-        let cfg_enum = SourceConfig::Imap(imap_cfg);
-        let updated = update_source_tx(
-            pools
-                .begin_write_tx(&caller)
-                .await
-                .map_err(|e| anyhow::anyhow!("{e}"))?,
-            pools.keys(),
-            owner,
-            prev.id,
-            SourceChange {
-                name,
-                config: cfg_enum,
-                credentials: CredentialUpdate::Replace(creds),
-                enabled: true,
-            },
-            audit_meta,
-            false,
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .context("source disappeared during update")?
-        .0;
-        (updated, false)
-    } else {
-        let inserted = create_source_with_limit(
-            &pools,
-            &caller,
-            owner,
-            config.sources.max_sources_per_user,
-            SourceChange {
-                name,
-                config: SourceConfig::Imap(imap_cfg),
-                credentials: CredentialUpdate::Replace(creds),
-                enabled: true,
-            },
-            audit_meta,
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .0;
-        (inserted, true)
-    };
-
-    pools.close().await;
-    let (host, port) = match &record.config {
-        SourceConfig::Imap(c) => (c.host.as_str(), c.port),
-        SourceConfig::Paperless(_) => ("", 0),
-    };
+        std::io::stdin(),
+    )
+    .await?;
+    let (host, port) = record
+        .imap_config()
+        .map_or(("", 0), |c| (c.host.as_str(), c.port));
     println!(
         "{}",
         serde_json::json!({

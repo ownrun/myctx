@@ -179,6 +179,14 @@ impl<'a> FileLinks<'a> {
         }
     }
 
+    /// Remove old links, and old drafts of connected services.
+    pub async fn prune(&self) -> sqlx::Result<()> {
+        sqlx::query("SELECT mcp.prune_links()")
+            .execute(self.pool)
+            .await?;
+        Ok(())
+    }
+
     async fn issue<T: Serialize + Sync>(
         &self,
         uid: UserId,

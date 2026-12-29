@@ -1,0 +1,49 @@
+[package]
+name = "myctx-server"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "Puts the server and the worker of myctx together and runs them"
+
+[dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+http = { workspace = true }
+myctx-access = { workspace = true }
+myctx-auth = { workspace = true }
+myctx-blobs = { workspace = true }
+myctx-caller = { workspace = true }
+myctx-config = { workspace = true }
+myctx-db = { workspace = true }
+myctx-keyfiles = { workspace = true }
+myctx-mcp = { workspace = true }
+myctx-options = { workspace = true }
+myctx-records = { workspace = true }
+myctx-requests = { workspace = true }
+myctx-routes = { workspace = true }
+myctx-schema = { workspace = true }
+myctx-search = { workspace = true }
+myctx-sources = { workspace = true }
+myctx-transfers = { workspace = true }
+myctx-types = { workspace = true }
+reqwest = { workspace = true }
+secrecy = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true, features = ["net", "sync", "time"] }
+tower = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+age = { workspace = true }
+jsonwebtoken = { workspace = true }
+myctx-blobs = { workspace = true, features = ["test-util"] }
+myctx-sealing = { workspace = true }
+rstest = { workspace = true }
+url = { workspace = true }
+
+[lints]
+workspace = true

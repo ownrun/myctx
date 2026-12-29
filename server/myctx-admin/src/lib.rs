@@ -8,6 +8,7 @@
 
 pub mod auth;
 pub mod blobs;
+pub mod blobs_cli;
 pub mod database;
 pub mod database_key;
 pub mod embedding_models;

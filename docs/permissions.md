@@ -200,7 +200,7 @@ flowchart LR
 - No server role can delete a document, a file or a version for good. [The trash](#trash) says how that works. Circles can only be archived.
 - A transaction without a person or without scopes finds no documents, files, circles or sources and cannot write. A few helper functions still answer, for example whether a username exists.
 - A transaction with scopes must also have an assistant ID, the console scope or the label for [background work](#73-work-without-a-request). Otherwise PostgreSQL stops it with an error when it reads or changes a record or source. Registering an assistant at sign-in is the exception, because that creates its ID.
-- At startup the server checks the roles and rights in the database and refuses to run if they are wrong. `myctx db check` does [the same check](../database/sql/check.sql). The server also [tries](../server/myctx/src/self_check.rs) to read and write without a person.
+- At startup the server checks the roles and rights in the database and refuses to run if they are wrong. `myctx db check` does [the same check](../database/sql/check.sql). The server also [tries](../server/myctx-server/src/self_check.rs) to read and write without a person.
 
 Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records and sources, including sensitive ones. Sensitive texts and the logins of sources are [encrypted](operations/secrets.md#what-is-encrypted), so they also need the server key to read those. The database owner can read everything else too. Protect both passwords like the data itself.
 

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
-use myctx::self_check::boot_self_check;
 use myctx_api_tests::with_server;
+use myctx_server::boot_self_check;
 use myctx_test_support::fixtures::header_str;
 use serde_json::json;
 use sqlx::Executor as _;

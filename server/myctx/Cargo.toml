@@ -7,39 +7,21 @@ description = "Self-hosted MCP server for private and shared notes and files"
 
 [dependencies]
 anyhow = { workspace = true }
-axum = { workspace = true }
 clap = { workspace = true }
-http = { workspace = true }
-myctx-access = { workspace = true }
 myctx-admin = { workspace = true }
-myctx-auth = { workspace = true }
 myctx-blobs = { workspace = true }
-myctx-caller = { workspace = true }
 myctx-config = { workspace = true }
-myctx-db = { workspace = true }
 myctx-keyfiles = { workspace = true }
-myctx-mcp = { workspace = true }
 myctx-options = { workspace = true }
-myctx-records = { workspace = true }
-myctx-requests = { workspace = true }
-myctx-routes = { workspace = true }
 myctx-schema = { workspace = true }
-myctx-search = { workspace = true }
-myctx-sources = { workspace = true }
-myctx-transfers = { workspace = true }
+myctx-server = { workspace = true }
 myctx-types = { workspace = true }
-reqwest = { workspace = true }
 secrecy = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
-sqlx = { workspace = true, features = ["migrate", "macros", "uuid", "json"] }
-tokio = { workspace = true, features = ["fs", "io-util", "signal", "sync", "time"] }
-tower = { workspace = true }
-tower-http = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true, features = ["signal", "time"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-uuid = { workspace = true }
-zeroize = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"] }
@@ -47,16 +29,20 @@ rustix = { workspace = true, features = ["process"] }
 [dev-dependencies]
 aes-gcm = { workspace = true }
 age = { workspace = true }
+axum = { workspace = true }
 base64 = { workspace = true }
+http = { workspace = true }
 jiff-sqlx = { workspace = true }
-jsonwebtoken = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
+myctx-caller = { workspace = true }
 myctx-schema-tests = { workspace = true }
 myctx-sealing = { workspace = true }
+myctx-search = { workspace = true }
+myctx-sources = { workspace = true }
 myctx-test-support = { workspace = true }
-rstest = { workspace = true }
-tokio = { workspace = true, features = ["process"] }
-url = { workspace = true }
+sqlx = { workspace = true, features = ["macros", "uuid", "json"] }
+tokio = { workspace = true, features = ["fs", "io-util", "process", "sync"] }
+uuid = { workspace = true }
 
 [lints]
 workspace = true

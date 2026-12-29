@@ -6,8 +6,6 @@ use std::time::Duration;
 use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
-use myctx::options::{file_options, oauth_options};
-use myctx::server::{ServerComponents, build_app};
 use myctx_admin::blobs::{VerifyBlobsOptions, run_keys_drain_uploads, run_verify_blobs_encrypted};
 use myctx_auth::OAuthState;
 use myctx_blobs::MockS3Server;
@@ -20,6 +18,8 @@ use myctx_keyfiles::ParsedIdentities;
 use myctx_options::stores;
 use myctx_records::files::contents::NewContents;
 use myctx_records::files::place::UploadPlace;
+use myctx_server::options::{file_options, oauth_options};
+use myctx_server::{ServerComponents, build_app};
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets, mint_web_cookie,
     sha256_hex,

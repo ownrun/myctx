@@ -48,9 +48,10 @@ const HEADER_MCP_METHOD: HeaderName = HeaderName::from_static("mcp-method");
 const HEADER_MCP_NAME: HeaderName = HeaderName::from_static("mcp-name");
 const HEADER_LAST_EVENT_ID: HeaderName = HeaderName::from_static("last-event-id");
 
-const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
-const ICON_SVG: &[u8] = include_bytes!("../assets/icon.svg");
-const FAVICON_ICO: &[u8] = include_bytes!("../assets/favicon.ico");
+// They stay with the program, because the MCP Registry links to them there.
+const ICON_PNG: &[u8] = include_bytes!("../../myctx/assets/icon.png");
+const ICON_SVG: &[u8] = include_bytes!("../../myctx/assets/icon.svg");
+const FAVICON_ICO: &[u8] = include_bytes!("../../myctx/assets/favicon.ico");
 
 /// All wired runtime components needed to assemble the HTTP application router.
 pub struct ServerComponents {

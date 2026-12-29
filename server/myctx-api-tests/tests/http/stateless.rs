@@ -340,7 +340,6 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
     Ok(())
 }
 
-#[expect(clippy::disallowed_methods, reason = "link cleanup runs in mcp.*")]
 async fn shared_state(
     env: &TestServer,
     peer: &Arc<FilesState>,
@@ -515,11 +514,22 @@ async fn shared_state(
         .next()
         .context("token")?;
     let accepted = peer.reserve_upload(late_token).await?;
+    let unused = new_link().await?;
+    let unused_token = json_str(&unused, "upload_url")?
+        .rsplit('/')
+        .next()
+        .context("token")?;
+    let digests = [late_token, unused_token].map(|token| TokenHash::of(token).to_bytes().to_vec());
     sqlx::query("UPDATE mcp.file_links SET issued_at=now()-interval '2 minutes',expires_at=now()-interval '1 minute'
-        WHERE digest=$1").bind(TokenHash::of(late_token).to_bytes()).execute(&env.ephemeral_admin_pool).await?;
-    sqlx::query("SELECT mcp.prune_links()")
-        .execute(env.pools.main_pool())
-        .await?;
+        WHERE digest=ANY($1)").bind(&digests[..]).execute(&env.ephemeral_admin_pool).await?;
+    peer.links().prune().await?;
+    // The upload that is still running keeps its link.
+    let left: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT digest FROM mcp.file_links WHERE digest=ANY($1)")
+            .bind(&digests[..])
+            .fetch_all(&env.ephemeral_admin_pool)
+            .await?;
+    assert_eq!(left, digests[..1]);
     assert!(issuer.reserve_upload(late_token).await.is_err());
     let bytes = b"%PDF-1.4\n%slow upload\n%%EOF\n".to_vec();
     let staged = peer

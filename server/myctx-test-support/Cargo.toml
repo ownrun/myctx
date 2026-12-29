@@ -14,7 +14,6 @@ futures-util = { workspace = true }
 http = { workspace = true }
 jiff = { workspace = true }
 jsonwebtoken = { workspace = true }
-myctx = { workspace = true }
 myctx-access = { workspace = true }
 myctx-auth = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
@@ -30,6 +29,7 @@ myctx-routes = { workspace = true }
 myctx-schema-tests = { workspace = true }
 myctx-sealing = { workspace = true }
 myctx-search = { workspace = true }
+myctx-server = { workspace = true }
 myctx-sources = { workspace = true }
 myctx-transfers = { workspace = true }
 myctx-types = { workspace = true }

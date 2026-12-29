@@ -226,13 +226,12 @@ uses = [
 ]
 owns = ["17_keys"]
 
-[crates.myctx]
-layer = "program"
+[crates.myctx-server]
+layer = "assembly"
 question = "What runs, and with which settings?"
-never_knows = "Which records a person may see"
+never_knows = "The rights of the owner of the database"
 uses = [
   "myctx-access",
-  "myctx-admin",
   "myctx-auth",
   "myctx-blobs",
   "myctx-caller",
@@ -252,7 +251,21 @@ uses = [
 ]
 sql_exceptions."context.add_record" = "Only tries it without a person, to see that the database refuses"
 sql_exceptions."context.circles" = "Only tries it without a person, to see that the database refuses"
-sql_exceptions."mcp.prune_links" = "Removes old links and drafts. It should ask the crate of the transfers"
+
+[crates.myctx]
+layer = "program"
+question = "Which command runs, and what does it print?"
+never_knows = "Requests and SQL"
+uses = [
+  "myctx-admin",
+  "myctx-blobs",
+  "myctx-config",
+  "myctx-keyfiles",
+  "myctx-options",
+  "myctx-schema",
+  "myctx-server",
+  "myctx-types",
+]
 
 [crates.myctx-markdown]
 layer = "browser"
