@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
     AGENT_1, agent_view, api_error, approval_view, approvals_response, empty_documents_response,
     empty_overview, future_expiry, open_question, question_view, signed_in_me,
+    signed_in_me_builder,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_console_api::OkResponse;
@@ -15,9 +16,10 @@ use myctx_console_api::access::{
     NewAgentDefaults, OpenQuestionView, QuestionView,
 };
 use myctx_types::{
-    AclRole, ApprovalTime, QuestionUuid, RecordKind, RecordLevel, RecordUuid, Sha256Hex, Username,
+    AclRole, ApprovalTime, QuestionUuid, RecordKind, RecordLevel, RecordUuid, Sha256Hex,
+    USE_PLUGINS_ALLOWS, Username,
 };
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, Notify, watch};
 
 type Answers = Arc<Mutex<Vec<AnswerQuestionRequest>>>;
 
@@ -443,7 +445,8 @@ async fn serve_agent(
     page: &Page,
     decided: AgentApprovalsResponse,
 ) -> Result<(Arc<Mutex<AgentView>>, Arc<Mutex<Vec<String>>>)> {
-    page.route_json("**/api/me", signed_in_me()?).await?;
+    let me = signed_in_me_builder().with_plugins_enabled(true).build()?;
+    page.route_json("**/api/me", me).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/questions", Vec::<OpenQuestionView>::new())
@@ -461,23 +464,29 @@ async fn serve_agent(
     .await?;
     page.route_json("**/api/agents/inactive", Vec::<InactiveAgentView>::new())
         .await?;
-    let saved = Arc::clone(&agent);
+    let (saved, log) = (Arc::clone(&agent), Arc::clone(&changes));
     page.route(format!("**/api/agents/{AGENT_1}*"), move |req| {
-        let saved = Arc::clone(&saved);
+        let (saved, log) = (Arc::clone(&saved), Arc::clone(&log));
         async move {
             let mut agent = saved.lock().await;
             if req.method == "PUT"
                 && let Ok(limits) = req.post_data_as::<AgentLimitsRequest>()
             {
+                let switch = format!("use_plugins: {:?}", limits.use_plugins);
+                log.lock().await.push(switch);
                 if limits.revision != agent.revision {
                     let message = "Access changed. Refresh and review the selection.";
                     return RouteAction::json_status(409, api_error(message));
                 }
                 // A file that joined the selection since would be lost with it.
                 if limits.records.is_some() || limits.circles.is_some() {
-                    return RouteAction::json_status(400, api_error("Only the level changed."));
+                    return RouteAction::json_status(
+                        400,
+                        api_error("The selection did not change."),
+                    );
                 }
                 agent.level = limits.level;
+                agent.use_plugins = limits.use_plugins.unwrap_or(agent.use_plugins);
                 agent.revision += 1;
                 return RouteAction::json(OkResponse::OK);
             }
@@ -572,6 +581,126 @@ async fn the_level_of_an_assistant_is_saved_at_once_and_with_the_keyboard() -> R
         .filter_has_text("Read")
         .wait_for()
         .await?;
+    page.close().await
+}
+
+#[tokio::test]
+async fn use_plugins_is_one_switch_and_off_with_a_selection_or_an_unknown_app() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let (agent, _) = serve_agent(&page, approvals_response(Vec::new())).await?;
+    let url = env.url(&format!("/?tab=agents&agent={AGENT_1}"));
+
+    page.goto(&url).await?;
+    page.get_by_text(USE_PLUGINS_ALLOWS).wait_for().await?;
+    page.locator("[aria-label='Use plugins'][aria-checked='false']:enabled")
+        .click()
+        .await?;
+    page.get_by_text("Access updated.").wait_for().await?;
+    assert!(agent.lock().await.use_plugins);
+    // A new level leaves it on, also after the page was loaded again.
+    page.goto(&url).await?;
+    page.locator("[aria-label='Use plugins'][aria-checked='true']:enabled")
+        .wait_for()
+        .await?;
+    page.locator(".agent-levels fieldset")
+        .get_by_label("Read")
+        .click()
+        .await?;
+    page.get_by_text("Access updated.").wait_for().await?;
+    page.locator("[aria-label='Use plugins'][aria-checked='true']:enabled")
+        .wait_for()
+        .await?;
+    {
+        let agent = agent.lock().await;
+        assert!(agent.use_plugins && agent.level == RecordLevel::Read);
+    }
+
+    for (selected, client, reason) in [
+        (
+            true,
+            "dyn$bot",
+            "Always off for an assistant that is limited to a selection.",
+        ),
+        (
+            false,
+            "external-as",
+            "Always off here, because myctx cannot tell these apps apart.",
+        ),
+    ] {
+        {
+            let mut agent = agent.lock().await;
+            (agent.selected, agent.use_plugins) = (selected, false);
+            agent.client = client.to_owned();
+        }
+        page.goto(&url).await?;
+        page.get_by_text(reason).wait_for().await?;
+        page.locator("[aria-label='Use plugins'][aria-checked='false']:disabled")
+            .wait_for()
+            .await?;
+    }
+    page.close().await
+}
+
+/// Two levels follow each other, and somebody turns the switch off between the two saves.
+#[tokio::test]
+async fn a_new_level_does_not_bring_back_a_switch_that_somebody_turned_off() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let (agent, changes) = serve_agent(&page, approvals_response(Vec::new())).await?;
+    agent.lock().await.use_plugins = true;
+    page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
+        .await?;
+    page.locator("[aria-label='Use plugins'][aria-checked='true']:enabled")
+        .wait_for()
+        .await?;
+
+    let saved = Arc::new(Notify::new());
+    let (go_on, held) = watch::channel(false);
+    let (list, asked) = (Arc::clone(&agent), Arc::clone(&saved));
+    page.unroute("**/api/agents").await?;
+    page.route("**/api/agents", move |_| {
+        let (list, asked, mut held) = (Arc::clone(&list), Arc::clone(&asked), held.clone());
+        async move {
+            asked.notify_one();
+            if held.wait_for(|on| *on).await.is_err() {
+                return RouteAction::Abort;
+            }
+            RouteAction::json(vec![list.lock().await.clone()])
+        }
+    })
+    .await?;
+    let level = page.locator(".agent-levels fieldset");
+    level.get_by_label("Read").click().await?;
+    saved.notified().await;
+    page.locator("[aria-label='Use plugins']:disabled")
+        .wait_for()
+        .await?;
+    level.get_by_label("Find").click().await?;
+    {
+        let mut agent = agent.lock().await;
+        assert!(agent.use_plugins && agent.level == RecordLevel::Read);
+        agent.use_plugins = false;
+        agent.revision += 1;
+    }
+    go_on.send_replace(true);
+
+    page.get_by_text("Access changed. Refresh and review the selection.")
+        .wait_for()
+        .await?;
+    page.locator("[aria-label='Use plugins'][aria-checked='false']:enabled")
+        .wait_for()
+        .await?;
+    assert!(level.get_by_label("Read").is_checked().await?);
+    {
+        let agent = agent.lock().await;
+        assert!(!agent.use_plugins && agent.level == RecordLevel::Read);
+    }
+    // The revision stops only the second save, so neither may say anything about the switch.
+    assert_eq!(
+        *changes.lock().await,
+        ["use_plugins: None", "use_plugins: None"]
+    );
     page.close().await
 }
 

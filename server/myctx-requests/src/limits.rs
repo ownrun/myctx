@@ -5,7 +5,7 @@ use myctx_access::agents::{self, AgentDirectoryEntry, AgentLimits};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{from_sqlx, to_raw_uuids};
-use myctx_types::{AgentId, CircleName, NewLimits, RecordLevel, RecordUuid};
+use myctx_types::{AgentId, CircleName, NewLimits, RecordLevel, RecordUuid, USE_PLUGINS_ALLOWS};
 
 use crate::change::all;
 
@@ -33,6 +33,12 @@ pub(crate) fn merged(
             "Name circles and records only for an assistant that is limited to them.",
         ));
     }
+    if selected && new.use_plugins == Some(true) {
+        return Err(ServiceError::tool(
+            ErrorCode::InvalidInput,
+            "An assistant that is limited to a selection cannot use plugins.",
+        ));
+    }
     Ok(AgentLimits {
         revision: now.revision,
         selected,
@@ -40,6 +46,8 @@ pub(crate) fn merged(
         // What is missing stays, also if the person cannot see it now, such as an archived circle.
         records: new.records.clone(),
         circles: new.circles.clone(),
+        // PostgreSQL turns it off with a selection.
+        use_plugins: Some(!selected && new.use_plugins.unwrap_or(now.use_plugins)),
     })
 }
 
@@ -85,7 +93,6 @@ pub(crate) async fn limit_changes(
                     "It can also create and share records, as far as its sign-in allows.".into(),
                 );
             }
-            lines.push("It can also use your plugins, as far as its sign-in allows.".into());
         }
         // By ID, because two records can have the same title.
         (_, true) if !now.selected || was != will => {
@@ -101,7 +108,7 @@ pub(crate) async fn limit_changes(
                 lines.push(format!("Until now it finds only {}.", all(&names(&was))));
             }
         }
-        _ if now.level == next.level => {
+        _ if now.level == next.level && next.use_plugins == Some(now.use_plugins) => {
             return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
                 "It has these settings already.",
@@ -117,6 +124,15 @@ pub(crate) async fn limit_changes(
             all(&will.values().cloned().collect::<Vec<_>>())
         )),
     }
+    lines.extend(
+        match (now.use_plugins, next.use_plugins == Some(true)) {
+            (false, true) => Some(USE_PLUGINS_ALLOWS),
+            (true, true) => Some("It can still use your mailboxes and Paperless servers."),
+            (true, false) => Some("It can no longer use your mailboxes and Paperless servers."),
+            (false, false) => None,
+        }
+        .map(String::from),
+    );
     Ok(lines)
 }
 

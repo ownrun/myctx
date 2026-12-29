@@ -26,7 +26,7 @@ use crate::store::{
 };
 
 /// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
-/// writes documents, attaches files, and tracks plugin state
+/// writes documents and attaches files
 /// (never `sharing:write` or `console:full`).
 fn background_sync_scopes() -> Result<EffectiveScopes> {
     Ok(EffectiveScopes::from_scopes([
@@ -34,8 +34,6 @@ fn background_sync_scopes() -> Result<EffectiveScopes> {
         AuthScope::ContextWrite,
         AuthScope::VaultRead,
         AuthScope::VaultWrite,
-        AuthScope::SourcesRead,
-        AuthScope::SourcesWrite,
     ])?
     .for_background())
 }
@@ -642,7 +640,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn background_sync_has_only_document_file_and_plugin_access() -> Result<()> {
+    fn background_sync_has_only_document_and_file_access() -> Result<()> {
         let scopes = background_sync_scopes()?;
         assert!(scopes.is_background());
         assert!(!scopes.is_console_full());
@@ -652,8 +650,6 @@ mod tests {
             AuthScope::ContextWrite,
             AuthScope::VaultRead,
             AuthScope::VaultWrite,
-            AuthScope::SourcesRead,
-            AuthScope::SourcesWrite,
         ]
         .into_iter()
         .for_each(|grant| {

@@ -185,6 +185,45 @@ pub async fn only_selected_in_tx(tx: &mut UserTx) -> Result<bool, ServiceError> 
         .map_err(from_sqlx)
 }
 
+/// Whether the person turned on "Use plugins" for this assistant.
+pub async fn may_use_plugins_in_tx(tx: &mut UserTx) -> Result<bool, ServiceError> {
+    sqlx::query_scalar("SELECT context.may_use_plugins()")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(from_sqlx)
+}
+
+/// Why an assistant cannot use the mailboxes and Paperless servers of the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoPlugins {
+    /// The person did not turn on "Use plugins". It can ask for that.
+    Off,
+    /// The person lets it use only a selection of records and circles.
+    Selected,
+    /// Its app cannot be told apart from others.
+    Unidentified,
+}
+
+/// `None` if the caller may use plugins.
+pub async fn no_plugins(
+    Access { pools }: &Access,
+    caller: &Caller,
+) -> Result<Option<NoPlugins>, ServiceError> {
+    let (on, selected, unidentified): (bool, bool, bool) = sqlx::query_as(
+        "SELECT context.may_use_plugins(), NOT context.agent_allows_circle(NULL::text),
+           coalesce(nullif(current_setting('myctx.secret_client', true), '')::jsonb ->> 'client_id' = 'external-as', false)",
+    )
+    .fetch_one(&mut *pools.begin_read_tx(caller).await?)
+    .await
+    .map_err(from_sqlx)?;
+    Ok(match (on, unidentified, selected) {
+        (true, ..) => None,
+        (_, true, _) => Some(NoPlugins::Unidentified),
+        (_, _, true) => Some(NoPlugins::Selected),
+        _ => Some(NoPlugins::Off),
+    })
+}
+
 /// Load active circle memberships from `context.my_circles()`.
 pub async fn load_my_circles(tx: &mut UserTx) -> Result<Vec<MyCircleRow>, ServiceError> {
     check_access_once(tx).await?;

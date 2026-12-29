@@ -159,6 +159,9 @@ pub struct OrientOutput {
     pub recent_documents: Vec<RecentDocumentSummary>,
     pub expiring_soon: Vec<ExpiringDocumentSummary>,
     pub expiring_has_more: bool,
+    /// Whether the person lets the assistant use mail and Paperless. Missing if the server has no plugins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_plugins: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugins: Option<Vec<OrientPluginSummary>>,
     pub console_pages: ConsolePages,

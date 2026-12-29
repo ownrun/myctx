@@ -295,7 +295,7 @@ registration = "invite_only"
 
 [auth.external_as]
 provider = "rauthy"
-scopes_supported = ["openid", "context:read", "context:write", "vault:read", "vault:write", "sharing:write", "sources:read", "sources:write"]
+scopes_supported = ["openid", "context:read", "context:write", "vault:read", "vault:write", "sharing:write"]
 required_scopes = ["context:read"]
 
 [auth.sessions]

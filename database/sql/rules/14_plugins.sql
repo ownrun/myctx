@@ -8,7 +8,8 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     PERFORM FROM ingest.plugins s WHERE s.id=src AND s.enabled AND s.updated_at=revision
         AND s.owner_user_id=context._acting_enabled_user_id()
-        AND current_setting('myctx.actor',true)='email-sync' AND context.has_scope('sources:write')
+        AND current_setting('myctx.actor',true)='email-sync' AND NOT context.is_assistant()
+        AND context.has_scope('context:write')
         FOR UPDATE;
     IF NOT FOUND THEN RETURN false; END IF;
     RETURN (SELECT p.place FROM ingest.sync_places p WHERE p.plugin_id=src AND p.part=sync_part)
@@ -42,7 +43,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WITH known AS (
     SELECT r.kind, r.sensitive, r.created_at, r.deleted_at, i.external_key
     FROM context.record_imports i JOIN context.records r ON r.id = i.record_id
-    WHERE context.has_scope('sources:read') AND i.external_key = ANY(p_keys)
+    WHERE context.may_use_plugins() AND i.external_key = ANY(p_keys)
       AND (r.kind = 'document' OR i.external_key LIKE 'paperless:%')
       AND context._account_record_access(r.id, context._acting_enabled_user_id()) >= 1)
   SELECT DISTINCT k.external_key FROM known k
@@ -59,7 +60,7 @@ GRANT EXECUTE ON FUNCTION context.deleted_imports(text[]) TO myctx_user;
 -- new reply appears beside them.
 CREATE FUNCTION context.mail_is_known(p_keys text[]) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT NOT context.is_assistant() AND context.has_scope('sources:write') AND (EXISTS (
+  SELECT NOT context.is_assistant() AND context.may_use_plugins() AND (EXISTS (
     SELECT FROM context.record_imports i JOIN context.records r ON r.id = i.record_id
     WHERE i.external_key = ANY(p_keys) AND i.external_key LIKE 'email:%' AND r.kind = 'document'
       AND context._account_record_access(r.id, context._acting_enabled_user_id()) >= 1)
@@ -78,7 +79,7 @@ CREATE FUNCTION context.sensitive_imports(p_keys text[], p_files boolean, p_chec
 RETURNS TABLE (record_id uuid, deleted boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT s.id, s.deleted_at IS NOT NULL FROM context._sensitive_with_keys(p_keys, p_files) s
-  WHERE context.is_assistant() AND context.has_scope('sources:read') AND (s.purge_at IS NULL OR s.purge_at > clock_timestamp())
+  WHERE context.is_assistant() AND context.may_use_plugins() AND (s.purge_at IS NULL OR s.purge_at > clock_timestamp())
     AND s.id IS DISTINCT FROM p_checked AND NOT EXISTS (
       SELECT FROM context.record_links l WHERE l.from_id = p_checked AND l.to_id = s.id AND l.relation = 'attachment')
   ORDER BY s.id
@@ -135,21 +136,35 @@ GRANT EXECUTE ON FUNCTION mcp.take_setup_draft(bytea, uuid) TO myctx_mcp;
 
 -- ingest.plugins
 GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.plugins TO myctx_user;
+-- "Use plugins" is only about these kinds. Another one, such as a password manager, needs a permission of its own.
+-- So an assistant cannot use it before somebody decides about it. The other tables follow this one, or have only
+-- these keys.
+CREATE POLICY covered_kinds ON ingest.plugins AS RESTRICTIVE
+USING (kind IN ('imap', 'paperless') OR NOT context.is_assistant());
 CREATE POLICY own_read ON ingest.plugins FOR SELECT
-USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:read'));
+USING (owner_user_id = context.acting_user_id() AND (SELECT context.may_use_plugins()));
 CREATE POLICY own_insert ON ingest.plugins FOR INSERT
-WITH CHECK (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
+WITH CHECK (
+  owner_user_id = context.acting_user_id() AND context.has_scope('context:write')
+  AND (SELECT context.may_use_plugins())
+);
 CREATE POLICY own_update ON ingest.plugins FOR UPDATE
-USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
+USING (
+  owner_user_id = context.acting_user_id() AND context.has_scope('context:write')
+  AND (SELECT context.may_use_plugins())
+);
 CREATE POLICY own_delete ON ingest.plugins FOR DELETE
-USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
+USING (
+  owner_user_id = context.acting_user_id() AND context.has_scope('context:write')
+  AND (SELECT context.may_use_plugins())
+);
 
 -- ingest.sync_places
 GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.sync_places TO myctx_user;
 -- The subquery follows the rules of ingest.plugins.
 CREATE POLICY own_plugin ON ingest.sync_places
 USING (
-  context.has_scope('sources:write')
+  context.has_scope('context:write') AND (SELECT context.may_use_plugins())
   AND EXISTS (
     SELECT FROM ingest.plugins s
     WHERE s.id = sync_places.plugin_id
@@ -159,23 +174,29 @@ USING (
 -- ingest.email_triage
 GRANT SELECT, INSERT, DELETE ON ingest.email_triage TO myctx_user;
 CREATE POLICY own_read ON ingest.email_triage FOR SELECT
-USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:read'));
+USING (owner_user_id = context.acting_user_id() AND (SELECT context.may_use_plugins()));
 CREATE POLICY own_insert ON ingest.email_triage FOR INSERT
 WITH CHECK (
   owner_user_id = context.acting_user_id()
-  AND context.has_scope('sources:write')
+  AND context.has_scope('context:write') AND (SELECT context.may_use_plugins())
   AND EXISTS (
     SELECT FROM ingest.plugins s
     WHERE s.id = email_triage.plugin_id
   )
 );
 CREATE POLICY own_delete ON ingest.email_triage FOR DELETE
-USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
+USING (
+  owner_user_id = context.acting_user_id() AND context.has_scope('context:write')
+  AND (SELECT context.may_use_plugins())
+);
 
 -- ingest.audit_log
 GRANT INSERT ON ingest.audit_log TO myctx_user;
 CREATE POLICY own_insert ON ingest.audit_log FOR INSERT
-WITH CHECK (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
+WITH CHECK (
+  owner_user_id = context.acting_user_id() AND context.has_scope('context:write')
+  AND (SELECT context.may_use_plugins())
+);
 
 -- updated_at is the revision observed by both sync and the header cache.
 CREATE FUNCTION ingest.bump_plugin_revision() RETURNS trigger

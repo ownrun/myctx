@@ -50,6 +50,8 @@ pub enum ErrorCode {
     ApprovalRequired,
     /// The person must allow it, and then the server does it. An assistant gets the link with this error.
     PersonRequired,
+    /// The person did not turn on "Use plugins" for this assistant. It can ask for that.
+    PluginsOff,
     /// The person said no, so the assistant cannot ask about the same for a day.
     RequestDenied,
     /// Too many requests of this assistant wait for the person.
@@ -598,6 +600,7 @@ mod tests {
                 "person_required",
                 "PERSON_REQUIRED",
             ),
+            (ErrorCode::PluginsOff, "plugins_off", "PLUGINS_OFF"),
             (ErrorCode::RequestDenied, "request_denied", "REQUEST_DENIED"),
             (
                 ErrorCode::TooManyRequests,

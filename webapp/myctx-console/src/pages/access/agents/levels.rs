@@ -3,13 +3,13 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::access::{AgentLimitsRequest, AgentView, RecordKind, RecordLevel};
-use myctx_types::{AgentId, AuthScope};
+use myctx_types::{AgentId, AuthScope, USE_PLUGINS_ALLOWS};
 
 use super::model::{active_agent_scopes, allowed_level, is_agent_connected};
 use crate::api::{ApiClientError, ConsoleApi};
-use crate::ui::{AliveGuard, RadioLine, record_level_label};
+use crate::ui::{AliveGuard, RadioLine, ToggleSwitch, record_level_label};
 
-/// What an agent may do with ordinary records without asking. Each choice is saved at once.
+/// What an agent may do with ordinary records without asking, and whether it can use plugins. Each choice is saved at once.
 #[component]
 pub(super) fn AgentLevels(
     api: ConsoleApi,
@@ -35,11 +35,13 @@ pub(super) fn AgentLevels(
     };
     let agent = Memo::new(move |_| agents.with(find));
     let wanted = RwSignal::new(RecordLevel::Find);
+    let plugins = RwSignal::new(false);
     // `saving` is also on while the page saves something else, such as a name.
     let saving_level = RwSignal::new(false);
     let show_saved = move || {
         if let Some(agent) = agents.with_untracked(find) {
             wanted.set(agent.level);
+            plugins.set(agent.use_plugins);
         }
     };
     Effect::new(move || {
@@ -49,7 +51,8 @@ pub(super) fn AgentLevels(
         }
     });
 
-    let pick = move |level: RecordLevel| {
+    // `use_plugins` only if the person changed it, so that a new level never brings back an old switch.
+    let save = move |level: RecordLevel, mut use_plugins: Option<bool>| {
         // With the arrow keys one choice follows another. The save that runs takes the last one too.
         if saving_level.get_untracked() {
             wanted.set(level);
@@ -59,6 +62,9 @@ pub(super) fn AgentLevels(
             return;
         }
         wanted.set(level);
+        if let Some(on) = use_plugins {
+            plugins.set(on);
+        }
         let (Some(alive), Some(client)) =
             (alive.token(), store.try_with_value(|(api, _)| api.clone()))
         else {
@@ -67,23 +73,27 @@ pub(super) fn AgentLevels(
         saving_level.set(true);
         set_saving.set(true);
         spawn_local(async move {
+            // From right after the last save. If something else changed since, the server refuses the next one.
+            let mut revision = None;
             let result = loop {
                 let level = wanted.get_untracked();
                 let Some(now) = agents.with_untracked(find) else {
                     break Ok(());
                 };
-                if now.level == level {
+                if now.level == level && use_plugins.is_none_or(|on| on == now.use_plugins) {
                     break Ok(());
                 }
                 let limits = AgentLimitsRequest {
-                    revision: now.revision,
+                    revision: revision.unwrap_or(now.revision),
                     selected: now.selected,
                     level,
                     records: None,
                     circles: None,
+                    use_plugins,
                 };
                 let saved = client.update_agent_access(&now.id, &limits).await;
                 if saved.is_ok() {
+                    revision = Some(limits.revision + 1);
                     // A file can have joined the selection since the page was loaded.
                     match client.agents().await {
                         Ok(list) => {
@@ -91,10 +101,11 @@ pub(super) fn AgentLevels(
                         }
                         Err(err) => {
                             leptos::logging::warn!("Could not load the assistants: {err}");
-                            // The level is saved. The old revision stays, so the server refuses the old selection.
+                            // The choice is saved. The old revision stays, so the server refuses the old selection.
                             let _ = set_agents.try_update(|list| {
                                 if let Some(agent) = list.iter_mut().find(|a| a.id == now.id) {
                                     agent.level = level;
+                                    agent.use_plugins = use_plugins.unwrap_or(agent.use_plugins);
                                 }
                             });
                         }
@@ -110,6 +121,7 @@ pub(super) fn AgentLevels(
                 if wanted.get_untracked() == level {
                     break Ok(());
                 }
+                use_plugins = None;
             };
             set_saving.set(false);
             saving_level.set(false);
@@ -138,17 +150,23 @@ pub(super) fn AgentLevels(
         }
         .map(|text| view! { <small>{text}</small> })
     };
-    let plugins = move || {
-        let agent = agent.get().filter(|_| plugins_enabled)?;
-        let scopes = active_agent_scopes(&agent, now_ms.get());
-        scopes.contains(&AuthScope::SourcesRead).then(|| {
-            if scopes.contains(&AuthScope::SourcesWrite) {
-                "Read and manage"
-            } else {
-                "Read"
-            }
-        })
+    let off = Memo::new(move |_| {
+        let agent = agent.get()?;
+        if agent.client == "external-as" {
+            Some("Always off here, because myctx cannot tell these apps apart.")
+        } else {
+            agent
+                .selected
+                .then_some("Always off for an assistant that is limited to a selection.")
+        }
+    });
+    let not_signed_in_for_plugins = move || {
+        let (agent, now) = (agent.get()?, now_ms.get());
+        (is_agent_connected(&agent, now)
+            && !active_agent_scopes(&agent, now).contains(&AuthScope::ContextRead))
+        .then(|| view! { <div class="row-sub">"Its sign-in does not allow plugins."</div> })
     };
+    let locked = move || disabled.get() || saving.get() && !saving_level.get();
     let options = RecordLevel::VARIANTS
         .iter()
         .map(|level| (*level, record_level_label(*level)))
@@ -164,10 +182,8 @@ pub(super) fn AgentLevels(
                         name="level"
                         options
                         value=wanted
-                        disabled=Signal::derive(move || {
-                            disabled.get() || saving.get() && !saving_level.get()
-                        })
-                        on_pick=Callback::new(pick)
+                        disabled=Signal::derive(locked)
+                        on_pick=Callback::new(move |level| save(level, None))
                     />
                     {move || limit(RecordKind::Document, "documents")}
                     {move || limit(RecordKind::File, "files")}
@@ -176,14 +192,23 @@ pub(super) fn AgentLevels(
                     <span>"Sensitive records"</span>
                     <span>"Only find. It always asks for more"</span>
                 </div>
-                {move || plugins().map(|text| view! {
-                    <div class="agent-level-fixed">
-                        <span>"Plugins"</span>
-                        <span>{text}</span>
-                    </div>
-                })}
             </div>
             <p>"Each level includes the one before it. Below Edit, it asks you before it reads or edits more, and it cannot add, archive or share anything."</p>
+            {plugins_enabled.then(|| view! {
+                <div class="toggle-row">
+                    <div class="row-main">
+                        <div class="row-title">"Use plugins"</div>
+                        <div class="row-sub">{move || off.get().unwrap_or(USE_PLUGINS_ALLOWS)}</div>
+                        {not_signed_in_for_plugins}
+                    </div>
+                    <ToggleSwitch
+                        checked=plugins
+                        aria_label="Use plugins"
+                        disabled=Signal::derive(move || disabled.get() || saving.get() || off.get().is_some())
+                        on_toggle=Callback::new(move |()| save(wanted.get_untracked(), Some(!plugins.get_untracked())))
+                    />
+                </div>
+            })}
         </section>
     }
 }

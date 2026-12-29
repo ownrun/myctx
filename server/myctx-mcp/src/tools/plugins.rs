@@ -1,4 +1,5 @@
 use anyhow::Context as _;
+use myctx_access::{NoPlugins, no_plugins};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_plugins::store::{
     AuditEvent, LoginChange, PluginAuditAction, PluginAuditActor, PluginAuditMeta, PluginChange,
@@ -28,13 +29,48 @@ use crate::schema::plugins::{
 use crate::schema::records::read::MAX_GET_BODY_CHARS;
 use crate::schema::{parse_opt_uuid, parse_uuid};
 
-fn require_plugins(deps: &ToolDeps) -> Result<&PluginsHandle, ServiceError> {
+const WRITE: [AuthScope; 2] = [AuthScope::ContextRead, AuthScope::ContextWrite];
+
+pub(super) fn require_plugins(deps: &ToolDeps) -> Result<&PluginsHandle, ServiceError> {
     deps.plugins.as_ref().ok_or_else(|| {
         ServiceError::tool(
             ErrorCode::InvalidInput,
             "Plugins are not enabled on this server.",
         )
     })
+}
+
+/// The scopes and the switch "Use plugins". PostgreSQL checks them too, but there a plugin is only not found.
+async fn may_use_plugins<'a>(
+    deps: &'a ToolDeps,
+    auth: &AuthUser,
+    scopes: &[AuthScope],
+) -> Result<&'a PluginsHandle, ServiceError> {
+    let enabled = require_plugins(deps)?;
+    let why = no_plugins(&deps.access, &auth.caller).await?;
+    // Another sign-in helps only against the switch, not against the other reasons.
+    if matches!(why, None | Some(NoPlugins::Off)) {
+        require_scopes(auth, scopes)?;
+    }
+    why.map_or(Ok(enabled), |why| Err(plugins_refused(why)))
+}
+
+pub(super) fn plugins_refused(why: NoPlugins) -> ServiceError {
+    let (code, message) = match why {
+        NoPlugins::Off => (
+            ErrorCode::PluginsOff,
+            "The person has not turned on \"Use plugins\" for you. If you need mail or Paperless, ask with `manage_assistant` and `use_plugins: true`.",
+        ),
+        NoPlugins::Selected => (
+            ErrorCode::WriteAccessDenied,
+            "The person lets you use only some records and circles, so you cannot use plugins. Signing in again does not help.",
+        ),
+        NoPlugins::Unidentified => (
+            ErrorCode::WriteAccessDenied,
+            "This server cannot identify your app, so it cannot use plugins.",
+        ),
+    };
+    ServiceError::tool(code, message)
 }
 
 fn map_thread_member(m: EmailThreadMember) -> EmailSearchThreadMember {
@@ -127,8 +163,7 @@ pub async fn search_plugin_items(
     auth: &AuthUser,
     input: SearchPluginItemsInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = require_plugins(deps)?;
-    require_scopes(auth, &[AuthScope::SourcesRead])?;
+    let enabled = may_use_plugins(deps, auth, &[AuthScope::ContextRead]).await?;
     let plugin_id = parse_opt_uuid(input.plugin_id.as_deref(), "plugin_id")?;
     let folder = ImapFolder::try_optional(input.folder.as_deref())?;
     let query = validate_imap_search_term(input.query.as_deref(), "query", MAX_QUERY_CHARS)?;
@@ -185,8 +220,7 @@ pub async fn get_plugin_item(
     auth: &AuthUser,
     input: GetPluginItemInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = require_plugins(deps)?;
-    require_scopes(auth, &[AuthScope::SourcesRead])?;
+    let enabled = may_use_plugins(deps, auth, &[AuthScope::ContextRead]).await?;
     let item = PluginItem::try_new(input.item)?;
     let max_text_chars = input.max_text_chars.unwrap_or(8_000);
     if !(100..=MAX_GET_BODY_CHARS).contains(&max_text_chars) {
@@ -275,16 +309,7 @@ pub async fn import_plugin_items(
     auth: &AuthUser,
     input: ImportPluginItemsInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = require_plugins(deps)?;
-    require_scopes(
-        auth,
-        &[
-            AuthScope::SourcesRead,
-            AuthScope::SourcesWrite,
-            AuthScope::ContextRead,
-            AuthScope::ContextWrite,
-        ],
-    )?;
+    let enabled = may_use_plugins(deps, auth, &WRITE).await?;
     let space = SpaceName::try_optional(input.space.as_deref())?;
     let title = input.title.map(DocumentTitle::try_new).transpose()?;
     let tags = match input.tags.as_deref() {
@@ -362,8 +387,7 @@ pub async fn manage_plugin(
     auth: &AuthUser,
     input: ManagePluginInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = require_plugins(deps)?;
-    require_scopes(auth, &[AuthScope::SourcesRead, AuthScope::SourcesWrite])?;
+    let enabled = may_use_plugins(deps, auth, &WRITE).await?;
 
     match input.action {
         ManagePluginAction::SetupLink => manage_plugin_setup_link(deps, enabled, auth, input).await,
@@ -560,18 +584,16 @@ async fn manage_plugin_setup_link(
     })
 }
 
-/// A sync creates documents, and files if the plugin saves them.
+/// A sync creates files too, if the plugin saves them.
 fn require_sync_scopes(auth: &AuthUser, files: bool) -> Result<(), ServiceError> {
-    let mut required = vec![
-        AuthScope::SourcesRead,
-        AuthScope::SourcesWrite,
-        AuthScope::ContextRead,
-        AuthScope::ContextWrite,
-    ];
-    if files {
-        required.extend([AuthScope::VaultRead, AuthScope::VaultWrite]);
+    if !files {
+        return Ok(());
     }
-    require_scopes(auth, &required)
+    let [read, write] = WRITE;
+    require_scopes(
+        auth,
+        &[read, write, AuthScope::VaultRead, AuthScope::VaultWrite],
+    )
 }
 
 async fn manage_plugin_sync(

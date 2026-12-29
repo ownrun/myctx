@@ -992,8 +992,7 @@ pub async fn working_on_a_selection(env: &TestServer) -> Result<()> {
         read["change"]["effects"],
         json!([
             "It is no longer limited to a selection, and finds everything you can.",
-            "It can find and read ordinary documents and files.",
-            "It can also use your plugins, as far as its sign-in allows."
+            "It can find and read ordinary documents and files."
         ])
     );
     all["level"] = json!("edit");

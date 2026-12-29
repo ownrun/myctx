@@ -103,11 +103,6 @@ BEGIN
     RAISE EXCEPTION 'FAIL: bare vault:write satisfied has_scope without vault:read';
   END IF;
 
-  PERFORM pg_catalog.set_config('myctx.scopes', 'sources:write', true);
-  IF context.has_scope('sources:write') OR context.has_scope('sources:read') THEN
-    RAISE EXCEPTION 'FAIL: bare sources:write satisfied has_scope without sources:read';
-  END IF;
-
   -- Paired write+read succeeds for that domain ONLY
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read, context:write', true);
   IF NOT context.has_scope('context:read') OR NOT context.has_scope('context:write') THEN
@@ -124,13 +119,11 @@ BEGIN
      OR NOT context.has_scope('sharing:write')
      OR NOT context.has_scope('vault:read')
      OR NOT context.has_scope('vault:write')
-     OR NOT context.has_scope('sources:read')
-     OR NOT context.has_scope('sources:write')
      OR NOT context.has_scope('console:full') THEN
     RAISE EXCEPTION 'FAIL: console:full did not satisfy all canonical scopes';
   END IF;
-  IF context.has_scope('bogus:scope') OR context.has_scope(NULL) THEN
-    RAISE EXCEPTION 'FAIL: has_scope accepted bogus or NULL scope under console:full';
+  IF context.has_scope('bogus:scope') OR context.has_scope('sources:read') OR context.has_scope(NULL) THEN
+    RAISE EXCEPTION 'FAIL: has_scope accepted bogus, old or NULL scope under console:full';
   END IF;
 
   -- ==========================================================================

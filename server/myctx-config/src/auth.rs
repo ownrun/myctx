@@ -493,9 +493,10 @@ fn validate_external_as_scope_list(raw_scopes: &[String], label: &str) -> Result
         }
         if AuthScope::parse_external(trimmed).is_none()
             && !AuthScope::is_oidc_protocol_scope(trimmed)
+            && !AuthScope::is_old_plugin_scope(trimmed)
         {
             anyhow::bail!(
-                "invalid {label} entry {scope:?}: must be a canonical external scope (context:read, context:write, sharing:write, vault:read, vault:write, sources:read, sources:write) or OIDC protocol scope (openid, profile, email, groups, offline_access)"
+                "invalid {label} entry {scope:?}: must be a canonical external scope (context:read, context:write, sharing:write, vault:read, vault:write) or OIDC protocol scope (openid, profile, email, groups, offline_access)"
             );
         }
         if seen.insert(trimmed.to_string()) {
@@ -513,7 +514,15 @@ fn validate_external_as_default_scopes(raw_scopes: &[String]) -> Result<Effectiv
     if raw_scopes.is_empty() {
         return Ok(EffectiveScopes::default());
     }
-    let parsed = raw_scopes.iter().map(|scope| {
+    let (old, scopes): (Vec<_>, Vec<_>) = raw_scopes
+        .iter()
+        .partition(|scope| AuthScope::is_old_plugin_scope(scope));
+    if !old.is_empty() {
+        tracing::warn!(
+            "auth.external_as.default_scopes: sources:read and sources:write are ignored. A person turns on \"Use plugins\" for an assistant in the console"
+        );
+    }
+    let parsed = scopes.into_iter().map(|scope| {
         let trimmed = scope.trim();
         if trimmed == AuthScope::ConsoleFull.as_str() {
             anyhow::bail!(
@@ -522,7 +531,7 @@ fn validate_external_as_default_scopes(raw_scopes: &[String]) -> Result<Effectiv
         }
         let Some(canonical) = AuthScope::parse_external(trimmed) else {
             anyhow::bail!(
-                "invalid auth.external_as.default_scopes entry {scope:?}: must be a canonical external capability scope (context:read, context:write, sharing:write, vault:read, vault:write, sources:read, sources:write)"
+                "invalid auth.external_as.default_scopes entry {scope:?}: must be a canonical external capability scope (context:read, context:write, sharing:write, vault:read, vault:write)"
             );
         };
         Ok(canonical)

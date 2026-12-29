@@ -76,8 +76,8 @@ fn require_scopes(auth: &AuthUser, required: &[AuthScope]) -> Result<(), Service
     }
 }
 
-/// An assistant limited to a selection has no scope for sharing or plugins, whatever its sign-in says. Asking for the
-/// scope again would not help.
+/// An assistant limited to a selection has no scope for sharing, whatever its sign-in says. Asking for the scope again
+/// would not help.
 pub(crate) async fn explain_scope_error(
     deps: &ToolDeps,
     auth: &AuthUser,
@@ -91,24 +91,15 @@ pub(crate) async fn explain_scope_error(
     else {
         return err;
     };
-    let taken_away = [
-        AuthScope::SharingWrite,
-        AuthScope::SourcesRead,
-        AuthScope::SourcesWrite,
-    ];
     let required = details["required_scopes"].as_array();
-    if !required.is_some_and(|names| {
-        taken_away
-            .iter()
-            .any(|s| names.contains(&s.as_str().into()))
-    }) {
+    if !required.is_some_and(|names| names.contains(&AuthScope::SharingWrite.as_str().into())) {
         return err;
     }
     match only_selected(&deps.access, &auth.caller).await {
         Ok(false) => err,
         Ok(true) => ServiceError::tool(
             ErrorCode::WriteAccessDenied,
-            "The person lets this assistant use only some records and circles. So it cannot share, move, change circles or use plugins, and signing in again does not help. They can change this in the console, on the page of the assistant.",
+            "The person lets this assistant use only some records and circles. So it cannot share, move or change circles, and signing in again does not help. They can change this in the console, on the page of the assistant.",
         ),
         Err(other) => {
             tracing::warn!(error = %other, "could not check the limits of an assistant");

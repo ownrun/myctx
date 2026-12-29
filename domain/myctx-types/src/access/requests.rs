@@ -99,7 +99,13 @@ pub struct NewLimits {
     pub selected: Option<bool>,
     pub circles: Option<Vec<CircleName>>,
     pub records: Option<Vec<RecordUuid>>,
+    /// Whether it can use the mailboxes and Paperless servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_plugins: Option<bool>,
 }
+
+/// What "Use plugins" allows, for the switch in the console and for the page of a request.
+pub const USE_PLUGINS_ALLOWS: &str = "It can search and read everything in your mailboxes and Paperless servers, also in those that you connect later. It can import from them only as far as its level and sign-in allow. Mail can hold login codes, and anybody can send you one.";
 
 impl AssistantAction {
     pub fn records(&self) -> &[RecordUuid] {

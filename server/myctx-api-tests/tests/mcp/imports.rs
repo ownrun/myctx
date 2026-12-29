@@ -6,7 +6,7 @@ use http::StatusCode;
 use myctx_admin::database::{RevertArgs, cmd_migrate, cmd_revert, connect};
 use myctx_plugins::{LoginBinding, Plugins};
 use myctx_test_support::fixtures::{
-    TestServer, WebClient, count_disk_blobs, json_arr, json_str, shown,
+    FULL_MCP_SCOPES, TestServer, WebClient, count_disk_blobs, json_arr, json_str, shown,
 };
 use myctx_types::{ApprovalTime, PluginUuid, SealedValue};
 use reqwest::Method;
@@ -300,6 +300,7 @@ pub async fn an_upgrade_from_sources(env: &TestServer) -> Result<()> {
 /// New messages of a known conversation go to its document, wherever that is now.
 pub async fn known_conversations(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    env.use_plugins(&[&jwt]).await?;
     let plugin = mail_plugin(&alice, "manual").await?;
     let import = json!({ "items": mails(&plugin, &[203, 204]), "prefix": "Visa/2026" });
     let first = alice.post_json(IMPORT, import, StatusCode::OK).await?;
@@ -391,6 +392,7 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
 /// A person took the import key and a file away. Replies still find the document, and bring only what is new.
 pub async fn replies_to_changed_conversations(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    env.use_plugins(&[&jwt]).await?;
     let plugin = mail_plugin(&alice, "manual").await?;
     let save = "import_plugin_items";
     let import = |uids: &[u32]| json!({ "items": mails(&plugin, uids), "reason": "test" });
@@ -452,6 +454,7 @@ pub async fn replies_to_changed_conversations(env: &TestServer) -> Result<()> {
 /// The level of an assistant also limits what it imports, and nothing is left out without a word.
 pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    env.use_plugins(&[&jwt]).await?;
     let mailbox = mail_plugin(&alice, "manual").await?;
     let paperless = json!({
         "kind": "paperless", "name": "Scans", "base_url": "https://paperless.example.com",
@@ -464,7 +467,6 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     let email =
         json!({ "items": [mail(&mailbox, 202)], "prefix": "Receipts", "reason": "receipt" });
     let lease = json!({ "items": [lease(paperless)], "reason": "lease" });
-    env.tool_ok(&jwt, "orient", json!({})).await?;
     let agents = alice.get_json("/api/agents").await?;
     let agent = format!("/api/agents/{}", json_str(&agents[0], "id")?);
     let limit = async |revision: i32, level: &str| {
@@ -504,7 +506,7 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     // This sign-in may add documents, but no files.
     let no_files = env.mint_jwt_with_scopes(
         "rauthy-sub-alice",
-        "context:read context:write vault:read sharing:write sources:read sources:write",
+        "context:read context:write vault:read sharing:write",
     )?;
     no_sync(&no_files, "INSUFFICIENT_SCOPE").await?;
     // Scans come only with an import, so nobody needs rights for files to switch the plugin on.
@@ -545,9 +547,152 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
+/// Only the person turns on "Use plugins", in the console or with one click when the assistant asks.
+pub async fn the_switch_use_plugins(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let sign_in = |client: &str, scopes: &str| {
+        let mcp = env.url("/mcp");
+        env.rauthy
+            .sign_client_token(&mcp, "rauthy-sub-alice", scopes, client)
+    };
+    let jwt = sign_in("app", FULL_MCP_SCOPES)?;
+    let mailbox = mail_plugin(&alice, "auto").await?;
+    env.sync_engine.sync_due_plugins().await?;
+    let item = mail(&mailbox, 202);
+    let search = json!({ "plugin_id": mailbox });
+    let calls = [
+        ("search_plugin_items", search.clone()),
+        ("get_plugin_item", json!({ "item": item })),
+        (
+            "import_plugin_items",
+            json!({ "items": [item], "reason": "test" }),
+        ),
+        (
+            "manage_plugin",
+            json!({ "action": "setup_link", "kind": "imap" }),
+        ),
+        (
+            "manage_plugin",
+            json!({ "action": "sync", "plugin_id": mailbox }),
+        ),
+        (
+            "manage_plugin",
+            json!({ "action": "dismiss", "items": [item] }),
+        ),
+    ];
+    let all_refused = async |jwt: &str, code: &str| {
+        for (tool, args) in &calls {
+            env.tool_err(jwt, tool, args.clone(), code).await?;
+        }
+        anyhow::Ok(())
+    };
+
+    // It starts off, and the old scopes do not replace it. What the sync saved is an ordinary record.
+    all_refused(&jwt, "PLUGINS_OFF").await?;
+    let old = sign_in(
+        "old",
+        &format!("{FULL_MCP_SCOPES} sources:read sources:write"),
+    )?;
+    all_refused(&old, "PLUGINS_OFF").await?;
+    let start = env.tool_ok(&jwt, "orient", json!({})).await?;
+    assert_eq!(start["use_plugins"], false);
+    assert!(start.get("plugins").is_none(), "{start}");
+    let saved = env
+        .tool_ok(&jwt, "search_records", json!({ "kind": "document" }))
+        .await?;
+    let saved = json!({ "id": saved["records"][0]["id"] });
+    env.tool_ok(&jwt, "get_record", saved).await?;
+
+    // One click turns it on, and the page says what that means.
+    let on = json!({ "use_plugins": true, "reason": "find the ticket" });
+    let asked = env
+        .tool_err(&jwt, "manage_assistant", on.clone(), "PERSON_REQUIRED")
+        .await?;
+    all_refused(&jwt, "PLUGINS_OFF").await?;
+    let change = alice.answer_change(&asked, true).await?;
+    let effects = change["effects"].to_string();
+    [
+        "read everything in your mailboxes",
+        "those that you connect later",
+        "login codes",
+        "import from them only as far as",
+    ]
+    .into_iter()
+    .for_each(|warning| assert!(effects.contains(warning), "{warning}: {change}"));
+    env.tool_ok(&jwt, "search_plugin_items", search.clone())
+        .await?;
+    let start = env.tool_ok(&jwt, "orient", json!({})).await?;
+    assert_eq!(start["use_plugins"], true);
+    assert_eq!(start["plugins"][0]["id"], json!(mailbox));
+    // Another assistant of the same person still has to ask.
+    all_refused(&old, "PLUGINS_OFF").await?;
+
+    let agents = alice.get_json("/api/agents").await?;
+    let agent = agents
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|agent| agent["client"] == "app")
+        .context("the assistant")?;
+    assert_eq!(agent["use_plugins"], true);
+    let path = format!("/api/agents/{}", json_str(agent, "id")?);
+    let set = async |limits: Value| {
+        let mut limits = limits;
+        limits["revision"] = alice.get_json(&path).await?["revision"].clone();
+        limits["level"] = json!("edit");
+        alice.put_status(&path, limits, StatusCode::OK).await
+    };
+    // Off works from the next call on.
+    set(json!({ "selected": false, "use_plugins": false })).await?;
+    all_refused(&jwt, "PLUGINS_OFF").await?;
+    set(json!({ "selected": false, "use_plugins": true })).await?;
+    // The level alone leaves it on. A selection turns it off, and then asking for it alone does not help.
+    set(json!({ "selected": false })).await?;
+    env.tool_ok(&jwt, "search_plugin_items", search).await?;
+    set(json!({ "selected": true, "records": [], "circles": [] })).await?;
+    all_refused(&jwt, "WRITE_ACCESS_DENIED").await?;
+    // Also with a sign-in that allows less, because another one would not help.
+    all_refused(&sign_in("app", "context:read")?, "WRITE_ACCESS_DENIED").await?;
+    let manage = "manage_assistant";
+    env.tool_err(&jwt, manage, on.clone(), "WRITE_ACCESS_DENIED")
+        .await?;
+    let mut both = on.clone();
+    both["selected_only"] = json!(true);
+    env.tool_err(&jwt, manage, both.clone(), "INVALID_INPUT")
+        .await?;
+    both["selected_only"] = json!(false);
+    let asked = env.tool_err(&jwt, manage, both, "PERSON_REQUIRED").await?;
+    alice.answer_change(&asked, true).await?;
+    let start = env.tool_ok(&jwt, "orient", json!({})).await?;
+    assert_eq!(start["use_plugins"], true);
+
+    // The sign-in still counts.
+    let reads = sign_in("app", "context:read vault:read")?;
+    let (looks, changes) = calls.split_at(2);
+    for (tool, args) in looks {
+        env.tool_ok(&reads, tool, args.clone()).await?;
+    }
+    for (tool, args) in changes {
+        env.tool_err(&reads, tool, args.clone(), "INSUFFICIENT_SCOPE")
+            .await?;
+    }
+    // Nobody knows which app would read the mail.
+    let unknown = sign_in("", FULL_MCP_SCOPES)?;
+    all_refused(&unknown, "WRITE_ACCESS_DENIED").await?;
+    env.tool_err(&unknown, manage, on.clone(), "WRITE_ACCESS_DENIED")
+        .await?;
+    // A server without plugins has nothing to ask for.
+    let refused = env
+        .tool_on_replica(env.config.clone(), &old, manage, on)
+        .await?;
+    assert_eq!(refused["error"]["code"], "INVALID_INPUT");
+    Ok(())
+}
+
 /// Paging through a mailbox, choosing attachments and testing a connection.
 pub async fn assistants_look_into_plugins(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    env.use_plugins(&[&jwt]).await?;
     let plugin = mail_plugin(&alice, "manual").await?;
     let search = async |inputs: Value| env.tool_ok(&jwt, "search_plugin_items", inputs).await;
     let first = search(json!({ "query": "weekly", "limit": 2 })).await?;
@@ -568,6 +713,7 @@ pub async fn assistants_look_into_plugins(env: &TestServer) -> Result<()> {
     }
     // Somebody else hears about it what they hear about a plugin that does not exist.
     let bob = env.bob_jwt()?;
+    env.use_plugins(&[&bob]).await?;
     let nowhere = "01950000-0000-7000-8000-00000000c404";
     let of_alice = search(json!({ "plugin_id": plugin, "query": "weekly", "limit": 2 })).await?;
     let of_alice = json_str(&of_alice, "next_cursor")?;
@@ -679,6 +825,7 @@ pub async fn assistants_look_into_plugins(env: &TestServer) -> Result<()> {
 /// The approval for a sensitive record also counts for the mail or Paperless document that it came from.
 pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    env.use_plugins(&[&jwt]).await?;
     let mailbox = mail_plugin(&alice, "manual").await?;
     let paperless = json!({
         "kind": "paperless", "name": "Scans", "base_url": "https://paperless.example.com",
@@ -947,6 +1094,7 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
 /// For an assistant, what is in the trash was never in the mailbox or in Paperless. A person still sees it there.
 pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    env.use_plugins(&[&jwt]).await?;
     let mailbox = mail_plugin(&alice, "manual").await?;
     let paperless = json!({
         "kind": "paperless", "name": "Scans", "base_url": "https://paperless.example.com",
@@ -1124,6 +1272,7 @@ pub async fn items_of_deleted_records(env: &TestServer) -> Result<()> {
 
     // The items of somebody else are not there either.
     let bob = env.bob_jwt()?;
+    env.use_plugins(&[&bob]).await?;
     for (tool, args) in [
         ("get_plugin_item", json!({ "item": receipt })),
         ("import_plugin_items", import(&[&receipt])),

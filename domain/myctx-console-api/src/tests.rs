@@ -225,6 +225,7 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
         "revision": 1,
         "selected": false,
         "level": "read",
+        "use_plugins": false,
         "records": [],
         "circles": ["family"],
         "tokens": []
@@ -1295,8 +1296,8 @@ fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
             "seen": "2026-12-20T00:00:00Z",
             "revision": 1,
             "selected": false,
-            "documents": "edit",
-            "files": "edit",
+            "level": "edit",
+            "use_plugins": false,
             "records": [],
             "circles": [],
             "tokens": []

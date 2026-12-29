@@ -9,7 +9,7 @@ DECLARE
   mom uuid := context.resolve_user_id('ri_mom');
   dad uuid := context.resolve_user_id('ri_dad');
   aid text := repeat('a', 64);
-  every text := 'context:read,context:write,vault:read,vault:write,sharing:write,sources:read,sources:write';
+  every text := 'context:read,context:write,vault:read,vault:write,sharing:write';
   sent timestamptz := '2026-12-20 09:00:00+00';
   box text; foreign_box text; mails text[]; talk text; doc uuid; single uuid; note uuid; scan uuid; other_scan uuid; hidden uuid; attempt record; n integer; got text;
 BEGIN
@@ -58,13 +58,18 @@ BEGIN
   PERFORM set_config('myctx.user_id', mom::text, true);
   ASSERT NOT EXISTS (SELECT FROM context.imported(mails[4:4])), 'a key in the text counts';
   -- An assistant that may edit the document but not use plugins cannot either.
-  PERFORM set_config('myctx.agent_id', aid, true), set_config('myctx.scopes', 'context:read,context:write,vault:read,vault:write', true);
+  PERFORM set_config('myctx.agent_id', aid, true), set_config('myctx.scopes', every, true);
   ASSERT context.may_edit(doc), 'it may edit the document';
   BEGIN
     PERFORM pg_temp.mails(doc, mails[4]);
-    RAISE EXCEPTION 'remembered without sources:write' USING ERRCODE = 'P0002';
+    RAISE EXCEPTION 'remembered without the switch' USING ERRCODE = 'P0002';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  RESET ROLE;
+  UPDATE context.agents SET use_plugins = true WHERE agent_id = aid;
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.mails(single, mails[5]);
   PERFORM set_config('myctx.agent_id', '', true), set_config('myctx.scopes', 'console:full', true);
+  ASSERT (SELECT array_agg(i.record_id) FROM context.imported(mails[5:5]) i) = ARRAY[single], 'an assistant with the switch';
 
   -- The sender and the date survive both ways, and PostgreSQL never keeps the readable sender of a sensitive record.
   PERFORM pg_temp.sensitive(doc);
@@ -89,7 +94,7 @@ BEGIN
 
   -- An assistant with a direct query sees no more than of the text.
   FOR attempt IN SELECT * FROM (VALUES
-      ('may read', every, false, 0, 3, 2), ('sensitive', every, true, 0, 0, 2), ('only finds', 'sources:read,vault:read', false, 0, 0, 0),
+      ('may read', every, false, 0, 3, 2), ('sensitive', every, true, 0, 0, 2), ('only finds', 'vault:read', false, 0, 0, 0),
       ('in the trash', every, false, 30, 0, 0)
     ) a (what, scopes, sensitive, trash_days, rows, found) LOOP
     BEGIN

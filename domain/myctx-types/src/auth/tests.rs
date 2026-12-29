@@ -471,14 +471,13 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
 
     assert!(ctx_rw.can_ask());
     assert!(vault_ro.can_ask());
-    assert!(!EffectiveScopes::from_external_scope_str("sources:read")?.can_ask());
+    assert!(!EffectiveScopes::from_external_scope_str("sources:write")?.can_ask());
 
     let full = EffectiveScopes::console_full();
     assert!(full.is_console_full());
     assert!(full.has(AuthScope::ContextRead));
     assert!(full.has(AuthScope::SharingWrite));
     assert!(full.has(AuthScope::VaultWrite));
-    assert!(full.has(AuthScope::SourcesWrite));
     assert_eq!(full.to_guc_value(), "console:full");
     assert!(AuthScope::parse_external("console:full").is_none());
     assert_eq!(
@@ -490,7 +489,6 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
         ("context:write", "context:write", "context:read"),
         ("sharing:write", "sharing:write", "context:read"),
         ("vault:write", "vault:write", "vault:read"),
-        ("sources:write", "sources:write", "sources:read"),
         ("context:read vault:write", "vault:write", "vault:read"),
     ]
     .into_iter()
@@ -511,11 +509,9 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
         AuthScope::SharingWrite,
         AuthScope::VaultRead,
         AuthScope::VaultWrite,
-        AuthScope::SourcesRead,
-        AuthScope::SourcesWrite,
     ])?;
     assert!(!all_ext.is_console_full());
-    assert_eq!(all_ext.to_strings().len(), 7);
+    assert_eq!(all_ext.to_strings().len(), 5);
     Ok(())
 }
 

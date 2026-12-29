@@ -227,7 +227,9 @@ async fn uploads_downloads_and_inline_files() -> Result<()> {
 #[tokio::test]
 async fn plugin_sync_and_preview() -> Result<()> {
     with_server(async |env| {
-        plugins_and_preview::plugins_ui_and_sync(env, env.alice_jwt()?, &env.bob_jwt()?).await
+        let (alice, bob) = (env.alice_jwt()?, env.bob_jwt()?);
+        env.use_plugins(&[&alice, &bob]).await?;
+        plugins_and_preview::plugins_ui_and_sync(env, alice, &bob).await
     })
     .await
 }
@@ -297,7 +299,9 @@ async fn on_demand_imports() -> Result<()> {
     with_server(async |env| {
         let alice = env.alice_jwt()?;
         let (dossier, exhibit) = circles_and_links::family_documents(env, &alice).await?;
-        email_and_archive::on_demand_email(env, &alice, &env.bob_jwt()?, &dossier, &exhibit).await
+        let bob = env.bob_jwt()?;
+        env.use_plugins(&[&alice, &bob]).await?;
+        email_and_archive::on_demand_email(env, &alice, &bob, &dossier, &exhibit).await
     })
     .await
 }
@@ -545,6 +549,16 @@ async fn assistants_change_several_records() -> Result<()> {
 }
 
 #[tokio::test]
+async fn the_switch_use_plugins() -> Result<()> {
+    with_server(async |env| imports::the_switch_use_plugins(env).await).await
+}
+
+#[tokio::test]
+async fn assistants_look_into_plugins() -> Result<()> {
+    with_server(async |env| imports::assistants_look_into_plugins(env).await).await
+}
+
+#[tokio::test]
 async fn the_page_names_what_matters_first() -> Result<()> {
     with_server(async |env| sharing::the_page_names_what_matters_first(env).await).await
 }
@@ -592,9 +606,4 @@ async fn an_answer_during_new_limits() -> Result<()> {
 #[tokio::test]
 async fn asking_during_an_answer() -> Result<()> {
     with_server(async |env| sharing::asking_during_an_answer(env).await).await
-}
-
-#[tokio::test]
-async fn assistants_look_into_plugins() -> Result<()> {
-    with_server(async |env| imports::assistants_look_into_plugins(env).await).await
 }

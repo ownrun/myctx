@@ -124,7 +124,7 @@ hides it from everybody. Only its owners still see it, in the trash.
 - Changing or ending the shares of an archived record, marking it as sensitive or ordinary, and deleting it need no restore. [Everything else does](permissions.md#archived-documents).
 - Where an archived record is shown, it has a badge in the console and `archived_at` over MCP.
 - With the filter for the archive, search finds a file by its name, tags, description and pages, but not by its meaning.
-- A conversation with a new reply is shown as new, even if its record is archived. Without `context:read`, `search_plugin_items` does not know what is saved.
+- A conversation with a new reply is shown as new, even if its record is archived.
 - The dialog to delete a document also names its archived files.
 - An assistant gets the same answer for a deleted record as for one that never existed.
 - An earlier version that was deleted alone is only in the trash.
@@ -150,6 +150,8 @@ Here "sensitive" means that something sensitive is shared with the circle, in us
 
 ### 2.6 Mail and Paperless
 
+An assistant can do these only if the person turned on [**Use plugins**](permissions.md#use-plugins) for it.
+
 | Action | Console | Assistant | Server | MCP |
 | --- | --- | --- | --- | --- |
 | See the plugins | No | No | `GET /api/plugins` | `orient` |
@@ -172,7 +174,7 @@ Here "sensitive" means that something sensitive is shared with the circle, in us
 | Ask to read or edit something sensitive | - | It gets a link for the person | - | `create_approval_link` |
 | See and answer what assistants ask | The answer is the confirmation | It gives a link to the page | `GET /api/questions`, `GET /api/questions/{id}`, `POST /api/questions/{id}` | `orient` |
 | See assistants, their limits and approvals | No | It gives a link to the page | `GET /api/agents`, `GET /api/agents/{agent}`, `GET /api/agents/{agent}/approvals`, `GET /api/content/records/{id}/agents` | `orient` |
-| Change what an assistant may do | No | One click for itself. For another one it gives a link to the page | `PUT /api/agents/{agent}` | `manage_assistant`, `orient` |
+| Change what an assistant may do, also **Use plugins** | No | One click for itself. For another one it gives a link to the page | `PUT /api/agents/{agent}` | `manage_assistant`, `orient` |
 | End approvals | No | It gives a link to the page | `DELETE /api/agents/{agent}/approvals`, `DELETE /api/agents/{agent}/approvals/{record}` | `orient` |
 | Let it ask again, for all denials at once | No | It gives a link to the page | `DELETE /api/agents/{agent}/denials` | `orient` |
 | Rename an assistant | No | It gives a link to the page | `PUT /api/agents/{agent}/name` | `orient` |
