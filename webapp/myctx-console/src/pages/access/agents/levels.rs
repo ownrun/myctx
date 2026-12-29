@@ -3,13 +3,13 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::access::{AgentLimitsRequest, AgentView, RecordKind, RecordLevel};
-use myctx_types::{AgentId, AuthScope, USE_PLUGINS_ALLOWS};
+use myctx_types::{AgentId, AuthScope, USE_PASSWORDS_ALLOWS, USE_PLUGINS_ALLOWS};
 
 use super::model::{active_agent_scopes, allowed_level, is_agent_connected};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::ui::{AliveGuard, RadioLine, ToggleSwitch, record_level_label};
 
-/// What an agent may do with ordinary records without asking, and whether it can use plugins. Each choice is saved at once.
+/// What an agent may do with ordinary records without asking, and whether it can use plugins and passwords. Each choice is saved at once.
 #[component]
 pub(super) fn AgentLevels(
     api: ConsoleApi,
@@ -36,12 +36,14 @@ pub(super) fn AgentLevels(
     let agent = Memo::new(move |_| agents.with(find));
     let wanted = RwSignal::new(RecordLevel::Find);
     let plugins = RwSignal::new(false);
+    let passwords = RwSignal::new(false);
     // `saving` is also on while the page saves something else, such as a name.
     let saving_level = RwSignal::new(false);
     let show_saved = move || {
         if let Some(agent) = agents.with_untracked(find) {
             wanted.set(agent.level);
             plugins.set(agent.use_plugins);
+            passwords.set(agent.use_passwords);
         }
     };
     Effect::new(move || {
@@ -51,8 +53,10 @@ pub(super) fn AgentLevels(
         }
     });
 
-    // `use_plugins` only if the person changed it, so that a new level never brings back an old switch.
-    let save = move |level: RecordLevel, mut use_plugins: Option<bool>| {
+    // A switch only if the person changed it, so that a new level never brings back an old one.
+    let save = move |level: RecordLevel,
+                     mut use_plugins: Option<bool>,
+                     mut use_passwords: Option<bool>| {
         // With the arrow keys one choice follows another. The save that runs takes the last one too.
         if saving_level.get_untracked() {
             wanted.set(level);
@@ -64,6 +68,9 @@ pub(super) fn AgentLevels(
         wanted.set(level);
         if let Some(on) = use_plugins {
             plugins.set(on);
+        }
+        if let Some(on) = use_passwords {
+            passwords.set(on);
         }
         let (Some(alive), Some(client)) =
             (alive.token(), store.try_with_value(|(api, _)| api.clone()))
@@ -80,7 +87,10 @@ pub(super) fn AgentLevels(
                 let Some(now) = agents.with_untracked(find) else {
                     break Ok(());
                 };
-                if now.level == level && use_plugins.is_none_or(|on| on == now.use_plugins) {
+                if now.level == level
+                    && use_plugins.is_none_or(|on| on == now.use_plugins)
+                    && use_passwords.is_none_or(|on| on == now.use_passwords)
+                {
                     break Ok(());
                 }
                 let limits = AgentLimitsRequest {
@@ -90,6 +100,7 @@ pub(super) fn AgentLevels(
                     records: None,
                     circles: None,
                     use_plugins,
+                    use_passwords,
                 };
                 let saved = client.update_agent_access(&now.id, &limits).await;
                 if saved.is_ok() {
@@ -106,6 +117,8 @@ pub(super) fn AgentLevels(
                                 if let Some(agent) = list.iter_mut().find(|a| a.id == now.id) {
                                     agent.level = level;
                                     agent.use_plugins = use_plugins.unwrap_or(agent.use_plugins);
+                                    agent.use_passwords =
+                                        use_passwords.unwrap_or(agent.use_passwords);
                                 }
                             });
                         }
@@ -122,6 +135,7 @@ pub(super) fn AgentLevels(
                     break Ok(());
                 }
                 use_plugins = None;
+                use_passwords = None;
             };
             set_saving.set(false);
             saving_level.set(false);
@@ -164,7 +178,27 @@ pub(super) fn AgentLevels(
         let (agent, now) = (agent.get()?, now_ms.get());
         (is_agent_connected(&agent, now)
             && !active_agent_scopes(&agent, now).contains(&AuthScope::ContextRead))
-        .then(|| view! { <div class="row-sub">"Its sign-in does not allow plugins."</div> })
+        .then(|| view! { <div class="row-sub">"Its sign-in does not allow this."</div> })
+    };
+    let toggle = move |title: &'static str,
+                       allows: &'static str,
+                       value: RwSignal<bool>,
+                       on_toggle: Callback<()>| {
+        view! {
+            <div class="toggle-row">
+                <div class="row-main">
+                    <div class="row-title">{title}</div>
+                    <div class="row-sub row-sub-full">{move || off.get().unwrap_or(allows)}</div>
+                    {not_signed_in_for_plugins}
+                </div>
+                <ToggleSwitch
+                    checked=value
+                    aria_label=title
+                    disabled=Signal::derive(move || disabled.get() || saving.get() || off.get().is_some())
+                    on_toggle
+                />
+            </div>
+        }
     };
     let locked = move || disabled.get() || saving.get() && !saving_level.get();
     let options = RecordLevel::VARIANTS
@@ -183,7 +217,7 @@ pub(super) fn AgentLevels(
                         options
                         value=wanted
                         disabled=Signal::derive(locked)
-                        on_pick=Callback::new(move |level| save(level, None))
+                        on_pick=Callback::new(move |level| save(level, None, None))
                     />
                     {move || limit(RecordKind::Document, "documents")}
                     {move || limit(RecordKind::File, "files")}
@@ -195,19 +229,18 @@ pub(super) fn AgentLevels(
             </div>
             <p>"Each level includes the one before it. Below Edit, it asks you before it reads or edits more, and it cannot add, archive or share anything."</p>
             {plugins_enabled.then(|| view! {
-                <div class="toggle-row">
-                    <div class="row-main">
-                        <div class="row-title">"Use plugins"</div>
-                        <div class="row-sub">{move || off.get().unwrap_or(USE_PLUGINS_ALLOWS)}</div>
-                        {not_signed_in_for_plugins}
-                    </div>
-                    <ToggleSwitch
-                        checked=plugins
-                        aria_label="Use plugins"
-                        disabled=Signal::derive(move || disabled.get() || saving.get() || off.get().is_some())
-                        on_toggle=Callback::new(move |()| save(wanted.get_untracked(), Some(!plugins.get_untracked())))
-                    />
-                </div>
+                {toggle(
+                    "Use plugins",
+                    USE_PLUGINS_ALLOWS,
+                    plugins,
+                    Callback::new(move |()| save(wanted.get_untracked(), Some(!plugins.get_untracked()), None)),
+                )}
+                {toggle(
+                    "Use passwords",
+                    USE_PASSWORDS_ALLOWS,
+                    passwords,
+                    Callback::new(move |()| save(wanted.get_untracked(), None, Some(!passwords.get_untracked()))),
+                )}
             })}
         </section>
     }

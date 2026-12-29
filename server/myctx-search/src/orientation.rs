@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use myctx_access::circles::{CircleMemberRow, load_members_by_circle};
 use myctx_access::{
     MemberOrder, MyCircleRow, WhoamiRow, load_my_circles, load_my_level, load_whoami,
-    may_use_plugins_in_tx, only_selected_in_tx,
+    only_selected_in_tx, switches_in_tx,
 };
 use myctx_caller::{Caller, ServiceError};
 use myctx_types::{CircleName, RecordLevel};
@@ -22,6 +22,7 @@ pub struct Orientation {
     pub level: RecordLevel,
     pub selected_only: bool,
     pub use_plugins: bool,
+    pub use_passwords: bool,
     pub circles: Vec<MyCircleRow>,
     pub members_by_circle: HashMap<CircleName, Vec<CircleMemberRow>>,
     pub tags: Vec<CatalogRow>,
@@ -43,7 +44,7 @@ pub async fn orientation(
     let who = load_whoami(tx).await?;
     let level = load_my_level(tx).await?;
     let selected_only = only_selected_in_tx(tx).await?;
-    let use_plugins = may_use_plugins_in_tx(tx).await?;
+    let (use_plugins, use_passwords) = switches_in_tx(tx).await?;
     let circles = load_my_circles(tx).await?;
     let (members_by_circle, _) =
         load_members_by_circle(tx, None, None, MemberOrder::UsernameAsc).await?;
@@ -56,6 +57,7 @@ pub async fn orientation(
         level,
         selected_only,
         use_plugins,
+        use_passwords,
         circles,
         members_by_circle,
         tags,

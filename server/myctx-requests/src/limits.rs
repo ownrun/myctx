@@ -5,7 +5,10 @@ use myctx_access::agents::{self, AgentDirectoryEntry, AgentLimits};
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{from_sqlx, to_raw_uuids};
-use myctx_types::{AgentId, CircleName, NewLimits, RecordLevel, RecordUuid, USE_PLUGINS_ALLOWS};
+use myctx_types::{
+    AgentId, CircleName, NewLimits, RecordLevel, RecordUuid, USE_PASSWORDS_ALLOWS,
+    USE_PLUGINS_ALLOWS,
+};
 
 use crate::change::all;
 
@@ -33,10 +36,10 @@ pub(crate) fn merged(
             "Name circles and records only for an assistant that is limited to them.",
         ));
     }
-    if selected && new.use_plugins == Some(true) {
+    if selected && (new.use_plugins == Some(true) || new.use_passwords == Some(true)) {
         return Err(ServiceError::tool(
             ErrorCode::InvalidInput,
-            "An assistant that is limited to a selection cannot use plugins.",
+            "An assistant that is limited to a selection cannot use plugins or passwords.",
         ));
     }
     Ok(AgentLimits {
@@ -46,8 +49,9 @@ pub(crate) fn merged(
         // What is missing stays, also if the person cannot see it now, such as an archived circle.
         records: new.records.clone(),
         circles: new.circles.clone(),
-        // PostgreSQL turns it off with a selection.
+        // PostgreSQL turns them off with a selection.
         use_plugins: Some(!selected && new.use_plugins.unwrap_or(now.use_plugins)),
+        use_passwords: Some(!selected && new.use_passwords.unwrap_or(now.use_passwords)),
     })
 }
 
@@ -108,7 +112,10 @@ pub(crate) async fn limit_changes(
                 lines.push(format!("Until now it finds only {}.", all(&names(&was))));
             }
         }
-        _ if now.level == next.level && next.use_plugins == Some(now.use_plugins) => {
+        _ if now.level == next.level
+            && next.use_plugins == Some(now.use_plugins)
+            && next.use_passwords == Some(now.use_passwords) =>
+        {
             return Err(ServiceError::tool(
                 ErrorCode::InvalidInput,
                 "It has these settings already.",
@@ -129,6 +136,15 @@ pub(crate) async fn limit_changes(
             (false, true) => Some(USE_PLUGINS_ALLOWS),
             (true, true) => Some("It can still use your mailboxes and Paperless servers."),
             (true, false) => Some("It can no longer use your mailboxes and Paperless servers."),
+            (false, false) => None,
+        }
+        .map(String::from),
+    );
+    lines.extend(
+        match (now.use_passwords, next.use_passwords == Some(true)) {
+            (false, true) => Some(USE_PASSWORDS_ALLOWS),
+            (true, true) => Some("It can still find logins in your password managers."),
+            (true, false) => Some("It can no longer find logins in your password managers."),
             (false, false) => None,
         }
         .map(String::from),

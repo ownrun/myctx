@@ -1,4 +1,5 @@
 mod access;
+mod passwords;
 mod plugins;
 mod records;
 mod search;
@@ -28,6 +29,7 @@ use serde_json::json;
 pub use self::access::{
     create_approval_link, manage_assistant, manage_circle, manage_record_access,
 };
+pub use self::passwords::search_passwords;
 pub use self::plugins::{get_plugin_item, import_plugin_items, manage_plugin, search_plugin_items};
 pub use self::records::{get_record, manage_record, manage_record_links, save_record};
 pub use self::search::{orient, search_records};

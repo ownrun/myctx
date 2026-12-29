@@ -45,7 +45,7 @@ INSERT INTO open VALUES
   ('context.my_circle_access_any(text)'), ('context.my_circle_member_exists(text)'), ('context.my_circles()'),
   ('context.circle_has_sensitive(text)'), ('context.may_link(uuid,uuid,text)'), ('context.may_open_circles()'),
   ('context.files_to_share(uuid,uuid,text)'),
-  ('context.my_is_enabled()'), ('context.may_use_plugins()'),
+  ('context.my_is_enabled()'), ('context.may_use_plugins()'), ('context.may_use_passwords()'),
   ('context.agent_level()'),
   ('context.my_level(text)'),
   ('context.my_record_access(uuid)'),
@@ -191,7 +191,7 @@ BEGIN
     ('context.forget_agent(text)', 'SELECT context.forget_agent(repeat(''a'', 64))'),
     ('context.limit_new_agents(boolean)', 'SELECT context.limit_new_agents(true)'),
     ('context.new_agents_limited()', 'SELECT context.new_agents_limited()'),
-    ('context.set_agent_access(text,bigint,boolean,text,uuid[],text[],boolean)',
+    ('context.set_agent_access(text,bigint,boolean,text,uuid[],text[],boolean,boolean)',
       'SELECT context.set_agent_access(repeat(''a'', 64), 0, false, ''edit'', ''{}'', ''{}'')');
 
   WITH granted AS (

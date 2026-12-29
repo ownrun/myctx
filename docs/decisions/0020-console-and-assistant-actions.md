@@ -20,9 +20,9 @@ assistant could make somebody an owner without a question, although nobody can u
 
    | | What | Answer |
    | --- | --- | --- |
-   | 1 | Work with ordinary records, archive anything or restore a record from the archive, stop sharing, and use mail and Paperless once the person has turned that on | It happens at once |
+   | 1 | Work with ordinary records, archive anything or restore a record from the archive, stop sharing, and use mail and Paperless or find a login once the person has turned that on | It happens at once |
    | 2 | Read or edit something sensitive | **approval:** the person allows it for a time that they choose. A new sensitive record needs none |
-   | 3 | Give somebody more: share or move something sensitive, invite somebody to a circle that holds it, restore such a circle, make it ordinary, add an owner to a record or circle that exists, turn on joint ownership of a circle that exists. Or change the rights of the assistant | **click:** the page shows this one change, and the person allows or denies it |
+   | 3 | Give somebody more: share or move something sensitive, invite somebody to a circle that holds it, restore such a circle, make it ordinary, add an owner to a record or circle that exists, turn on joint ownership of a circle that exists. Or change the rights of the assistant, or show it one secret of a password manager | **click:** the page shows this one change, and the person allows or denies it |
    | 4 | Lose something: delete, leave, step down as an owner, remove a member of a circle, or take a record that the person does not own out of a circle | **click** |
    | 5 | Passwords, settings of plugins, everything else about assistants, the trash, logs and the account | **link:** the person does it there |
 
@@ -283,7 +283,7 @@ The rules for owners are those of [2.3](#23-share-and-move). C3 to C6 need a cir
 
 ### 2.6 Plugins: mail and Paperless
 
-A plugin is one connection that a person made, such as the mailbox of Mom. Its `kind` says what it connects to: `imap` or `paperless`. Nobody installs one. The
+A plugin is one connection that a person made, such as the mailbox of Mom. Its `kind` says what it connects to: `imap`, `paperless` or a [password manager](#password-managers). Nobody installs one. The
 person connects it, and it belongs only to them.
 
 ```mermaid
@@ -323,13 +323,13 @@ flowchart LR
 2. Only a mailbox with automatic sync, in the console too. From the others and from Paperless, only what somebody picks is imported (M4).
 
 - **"Use plugins" is off at first for each assistant**, because mail holds login codes, and anybody can send one. The assistant asks with A4, and one click
-  turns it on for all mailboxes and Paperless servers of the person, also later ones. Another kind of plugin, such as a password manager, is not included and
-  needs a permission of its own. It is always off for an assistant with a [selection](#limited) and for an app that cannot be
+  turns it on for all mailboxes and Paperless servers of the person, also later ones. A [password manager](#password-managers) is not included and
+  has a switch of its own. It is always off for an assistant with a [selection](#limited) and for an app that cannot be
   identified. The level does not limit plugins, but M4 and M9 need `edit` for what they save. Nothing has to be set up at the sign-in
   provider.
 - **Automatic sync** runs for the person, not for an assistant, and goes on when an assistant loses its rights. Every assistant that can read documents can read what
   it saved, also with "Use plugins" off.
-- If the server has plugins turned off, the console does not show them and the four tools do not exist.
+- If the server has plugins turned off, the console does not show them and the tools for them do not exist.
 
 <details>
 <summary><b>Inputs</b></summary>
@@ -356,6 +356,26 @@ flowchart LR
 - The description of each tool starts with the words mailbox and Paperless, because many apps have plugins of their own. No action is called install or enable.
 
 </details>
+
+<a name="password-managers"></a>
+
+**Password managers** are plugins too, with the kind `bitwarden`. For the person nothing there is without a click on their phone. An assistant can find an item, and
+ask for one of its secrets.
+
+| | Action | Console | MCP tool | Assistant with "Use passwords" on |
+| --- | --- | --- | --- | --- |
+| V1 | Update the list | yes, and the person approves on their phone | - | no |
+| V2 | Find an item | no, the web vault does that | `search_passwords` | yes. It sees names, websites, usernames, folders and which secrets there are |
+| V3 | Get one secret | no | `get_password` | **click** for each secret, and then the phone |
+
+- **"Use passwords" is a switch of its own and off at first for each assistant.** Who lets an assistant read mail did not agree to show it all their logins. The
+  assistant asks with A4, and one click turns it on. Like "Use plugins", it is always off with a [selection](#limited) and for an app that cannot be identified.
+- **V2 searches the list that V1 saved.** The answer says when that was, and has the page where the person updates it. The server never asks the phone for a
+  search. The database cannot read the list, so the server searches it, and it logs neither the words nor the names.
+- **V3 needs both, the click and the phone.** The click names the assistant, the item and the kind of secret. The phone opens the vault, and the server forgets
+  the key right after. The assistant gets the secret once. The log says which item, which kind of secret, which assistant and when, but not the name.
+- **No secret of an item that asks for the master password again** goes to an assistant. The person marked it as more important than the others.
+- An assistant cannot connect, change, pause or delete a password manager, and not start V1. For all of that `orient` has the page.
 
 ### 2.7 Assistants, approvals and logs
 
@@ -385,7 +405,7 @@ For the person's own assistants. Only A6 also shows other people and their assis
 | A1 | `read_ids?`, `edit_ids?`, `reason` |
 | A2 | `id`, and exactly one of `allow`, `seen` and `deny: true` |
 | A3 | Records: `query?`, `all?` |
-| A4 | `level?`, `use_plugins?`, `selected_only?`, `circles?`, `record_ids?`. Console: `assistant`, `expected_revision` |
+| A4 | `level?`, `use_plugins?`, `use_passwords?`, `selected_only?`, `circles?`, `record_ids?`. Console: `assistant`, `expected_revision` |
 | A5 | `assistant`, `record_id?` |
 | A6 | `id` |
 | A7 | `assistant` |
@@ -452,8 +472,8 @@ The person sees all of it afterwards in [the list](#actions-list), except change
   W4 to W7. Every other change of a record or circle is refused. It can still ask for a higher level. There is one level for documents and files. What an
   assistant should not read without asking can be sensitive, no matter which of the two it is.
 - **A selection of records and circles:** it can still read, edit, link, archive, restore and make these sensitive, and add a new file to a document in it. The file joins the selection. It cannot write new
-  documents, share, move, change circles or use plugins. It can ask for a click only for P2 and P5 with its records, and for its own rights.
-- **An app that cannot be identified** cannot use plugins. For P2 and A4 it always gets a **link** to the page, because all such apps count as one assistant.
+  documents, share, move, change circles or use plugins and passwords. It can ask for a click only for P2 and P5 with its records, and for its own rights.
+- **An app that cannot be identified** cannot use plugins or passwords. For P2 and A4 it always gets a **link** to the page, because all such apps count as one assistant.
   For the same reason an approval lasts 10 minutes at most, and works only for the connection that asked.
 
 The level and the selection are a choice of the person, so a call beyond them is refused. The assistant can ask for more rights with A4.
@@ -743,6 +763,7 @@ change.
 | `REQUEST_DENIED`, new | It stops and does not ask again before `ends_at`, unless the person says that they allowed it (A7). `details` has the link for that |
 | `RECORD_ARCHIVED`, before `DOCUMENT_ARCHIVED` | It asks the person if it should restore the record (P4). If they do not own it, only an owner can |
 | `PLUGINS_OFF`, new | "Use plugins" is off, and the assistant may ask for it with `manage_assistant` and `use_plugins: true`. The message says so. Where it is [always off](#plugins-and-mail), the answer is `WRITE_ACCESS_DENIED` |
+| `PASSWORDS_OFF`, new | The same for "Use passwords", with `use_passwords: true` |
 | `TOO_MANY_REQUESTS`, new | It asks the person to answer the open requests first. `details` has the link to them |
 | `WRITE_ACCESS_DENIED` | It stops. The level is too low, the person has no right to it, or its [selection](#limited) does not allow it |
 
@@ -767,12 +788,14 @@ The codes that exist already stay, such as `INSUFFICIENT_SCOPE`, `VERSION_CONFLI
 | `manage_assistant` | `context:read` or `vault:read` |
 | `manage_circle` | C2: `context:write`. C7: `sharing:write`. Others: `sharing:write`, `context:write` and `vault:write` |
 | `search_plugin_items`, `get_plugin_item` | `context:read` (2) |
+| `search_passwords` | `context:read` (3) |
 | `import_plugin_items` | `context:write` (2). For attachments also `vault:write` |
 | `manage_plugin` | `context:write` (2). For M9 also `vault:write` if the plugin saves attachments |
 
 1. With only `vault:read` they work only on files. `document_id` and `shared_with` are refused, and `get_record` leaves out who has access, links and circles
    instead of showing them empty. `orient` then returns only the limits of the assistant without its selection, and `console_pages`. With only `context:read`, a file can be found but not read.
 2. And "Use plugins" is on for this assistant, also for the plugins in `orient`. The database checks it.
+3. And "Use passwords" is on for this assistant. The database checks that too.
 
 A write scope also needs its read scope, and `sharing:write` needs `context:read`.
 
@@ -1012,6 +1035,8 @@ These keep their names:
   give the person the page to turn automatic sync on (M6).
 - **"Use plugins" on from the start, or a question when a mailbox is connected.** Every new assistant could read login codes without a question. A question
   while connecting does not cover assistants that come later.
+- **One switch for mail and password managers.** Everybody who turned it on for mail would have shown all their logins with it.
+- **An approval for some time instead of a click for each secret.** One click would open many logins, and the person would no longer know which.
 
 ## 10. Consequences
 

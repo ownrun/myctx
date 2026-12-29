@@ -1391,7 +1391,7 @@ async fn an_assistant_never_gets_more_with_one_level() -> Result<()> {
 }
 
 #[tokio::test]
-async fn the_older_server_gets_no_request_for_plugins() -> Result<()> {
+async fn the_older_server_gets_no_request_for_plugins_or_passwords() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
         let owner = connect(&db.owner_url).await?;
@@ -1401,23 +1401,28 @@ async fn the_older_server_gets_no_request_for_plugins() -> Result<()> {
                SELECT id, repeat('a', 64), 'Laptop' FROM context.users;
              INSERT INTO context.action_requests (user_id, agent_id, access_revision, action, records)
                SELECT user_id, agent_id, 0, jsonb_build_object('do', 'set_assistant_access', 'assistant', agent_id, 'limits', l::jsonb), '{}'
-               FROM context.agents, (VALUES ('{\"level\":\"read\"}'), ('{\"level\":\"edit\",\"use_plugins\":true}'), ('{\"use_plugins\":false}')) v (l)",
+               FROM context.agents, (VALUES ('{\"level\":\"read\"}'), ('{\"level\":\"edit\",\"use_plugins\":true}'), ('{\"use_plugins\":false}'),
+                 ('{\"use_passwords\":true}')) v (l)",
         )
         .execute(&owner)
         .await?;
-        let before = RevertArgs {
-            database_url: None,
-            steps: None,
-            to: Some(20270109000001),
-            dry_run: false,
-            yes: true,
-        };
-        cmd_revert(&owner, &before).await?;
-        let left: Vec<String> =
-            sqlx::query_scalar("SELECT action ->> 'limits' FROM context.action_requests")
-                .fetch_all(&owner)
-                .await?;
-        assert_eq!(left, [r#"{"level": "read"}"#]);
+        for (to, left) in [(20270111000001, 3), (20270109000001, 1)] {
+            let before = RevertArgs {
+                database_url: None,
+                steps: None,
+                to: Some(to),
+                dry_run: false,
+                yes: true,
+            };
+            cmd_revert(&owner, &before).await?;
+            let requests: Vec<String> =
+                sqlx::query_scalar("SELECT action ->> 'limits' FROM context.action_requests")
+                    .fetch_all(&owner)
+                    .await?;
+            assert_eq!(requests.len(), left, "{requests:?}");
+            assert!(requests.iter().any(|limits| limits == r#"{"level": "read"}"#));
+            assert!(!requests.iter().any(|limits| limits.contains("use_passwords")));
+        }
         owner.close().await;
         Ok(())
     })

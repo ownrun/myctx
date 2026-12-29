@@ -100,8 +100,10 @@ async fn notebooks_are_a_plugin_too() -> Result<()> {
 }
 
 #[tokio::test]
-async fn the_list_of_a_password_manager() -> Result<()> {
-    with_server(async |env| passwords::the_list_of_a_password_manager(env).await).await
+async fn a_password_manager() -> Result<()> {
+    // One after the other, because they count the same calls to the other server.
+    with_server(async |env| passwords::the_list_of_a_password_manager(env).await).await?;
+    with_server(async |env| passwords::an_assistant_finds_a_login(env).await).await
 }
 
 #[tokio::test]

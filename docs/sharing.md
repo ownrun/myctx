@@ -60,9 +60,11 @@ Open **Assistants** and choose an assistant. If it is missing, run `orient` in t
 
 [Sensitive records](#vault-access-and-attachments) are not part of the level. The assistant always has to ask for them.
 
-A selection never gives the assistant more access than you have. If its level allows it, it can still edit, link, archive, restore and make sensitive what is selected, and add files to a selected document. Those files join the selection. Creating documents, moving, changing sharing or circles and using plugins are disabled while a selection is in effect. Copies and earlier answers stay with those who have them.
+A selection never gives the assistant more access than you have. If its level allows it, it can still edit, link, archive, restore and make sensitive what is selected, and add files to a selected document. Those files join the selection. Creating documents, moving, changing sharing or circles and using plugins or passwords are disabled while a selection is in effect. Copies and earlier answers stay with those who have them.
 
 **Use plugins** lets the assistant search and read everything in your mailboxes and Paperless servers, also in those that you connect later. It can import from them only as far as its level and sign-in allow. It is off until you turn it on, because mail can hold login codes and anybody can send you one. An assistant can ask you for it, and you allow it with a click. It stays off for an assistant with a selection and for unidentified apps.
+
+**Use passwords** lets the assistant find logins, cards, notes and personal details in the list of your [password manager](using.md#password-manager): names, web addresses, apps, usernames, folders, collections, the names of your own fields and which secrets there are. It cannot see a secret. The provider of the assistant gets what the assistant finds. It is a switch of its own, and works like **Use plugins** otherwise.
 
 Turn on **Limit new assistants** to start every assistant that connects for the first time with an empty selection. It finds nothing until you select something for it. Assistants that already connected keep their access.
 

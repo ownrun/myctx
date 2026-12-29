@@ -226,6 +226,7 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
         "selected": false,
         "level": "read",
         "use_plugins": false,
+        "use_passwords": false,
         "records": [],
         "circles": ["family"],
         "tokens": []
@@ -1296,6 +1297,7 @@ fn typed_handles_plugin_ids_and_poll_interval_roundtrip() -> TestResult {
             "selected": false,
             "level": "edit",
             "use_plugins": false,
+            "use_passwords": false,
             "records": [],
             "circles": [],
             "tokens": []

@@ -2,7 +2,7 @@
 //! sign-ins `orient` and `get_record` have the addresses of the pages.
 use std::collections::BTreeSet;
 
-use myctx_access::{NoPlugins, no_plugins};
+use myctx_access::{NoPlugins, Switch, no_plugins};
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_types::{AssistantAction, AuthScope, CircleName, MAX_BULK_ARCHIVE_IDS, NewLimits};
 use rmcp::model::CallToolResult;
@@ -28,8 +28,9 @@ pub async fn manage_assistant(
             && input.selected_only.is_none()
             && input.circles.is_none()
             && input.record_ids.is_none()
-            && input.use_plugins.is_none(),
-        "Name one of `level`, `selected_only`, `circles`, `record_ids` and `use_plugins`.",
+            && input.use_plugins.is_none()
+            && input.use_passwords.is_none(),
+        "Name one of `level`, `selected_only`, `circles`, `record_ids`, `use_plugins` and `use_passwords`.",
     )?;
     reject_if(
         input.selected_only == Some(false)
@@ -43,18 +44,22 @@ pub async fn manage_assistant(
             .is_some_and(|names| names.len() > MAX_BULK_ARCHIVE_IDS),
         format!("Name up to {MAX_BULK_ARCHIVE_IDS} circles."),
     )?;
-    if input.use_plugins == Some(true) {
+    let wanted = [
+        (input.use_plugins, Switch::Plugins),
+        (input.use_passwords, Switch::Passwords),
+    ];
+    for (_, switch) in wanted.into_iter().filter(|(on, _)| *on == Some(true)) {
         require_plugins(deps)?;
         reject_if(
             input.selected_only == Some(true)
                 || input.circles.is_some()
                 || input.record_ids.is_some(),
-            "An assistant that is limited to a selection cannot use plugins.",
+            "An assistant that is limited to a selection cannot use plugins or passwords.",
         )?;
-        match no_plugins(&deps.access, &auth.caller).await? {
+        match no_plugins(&deps.access, &auth.caller, switch).await? {
             None | Some(NoPlugins::Off) => {}
             Some(NoPlugins::Selected) if input.selected_only == Some(false) => {}
-            Some(why) => return Err(plugins_refused(why)),
+            Some(why) => return Err(plugins_refused(why, switch)),
         }
         require_scopes(auth, &[AuthScope::ContextRead])?;
     }
@@ -80,6 +85,7 @@ pub async fn manage_assistant(
                 ids => ids.map(|ids| parse_ids(&ids)).transpose()?,
             },
             use_plugins: input.use_plugins,
+            use_passwords: input.use_passwords,
         },
     };
     Err(ask_person(deps, auth, &input.reason, &action).await?)

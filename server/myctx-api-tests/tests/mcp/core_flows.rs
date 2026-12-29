@@ -64,7 +64,7 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
     let tools = json_arr(&list_rpc["result"], "tools")?;
     assert_eq!(
         tools.len(),
-        16,
+        17,
         "expected all unified MCP tools with plugins enabled"
     );
     let tools_json_bytes = serde_json::to_string(&list_rpc["result"]["tools"])?.len();
@@ -86,6 +86,7 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
         "get_plugin_item",
         "import_plugin_items",
         "manage_plugin",
+        "search_passwords",
     ]
     .into_iter()
     .for_each(|expected| {
@@ -118,7 +119,9 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
         .and_then(|pages| pages.remove("plugins"));
     assert_eq!(without["console_pages"], pages);
     assert_eq!(orient_out["use_plugins"], false);
+    assert_eq!(orient_out["use_passwords"], false);
     assert!(without.get("use_plugins").is_none(), "{without}");
+    assert!(without.get("use_passwords").is_none(), "{without}");
     assert!(orient_out.get("search_languages").is_none());
     Ok(())
 }

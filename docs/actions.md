@@ -168,12 +168,13 @@ An assistant can do these only if the person turned on [**Use plugins**](permiss
 | Show it again | No | No | `POST /api/plugins/items/undismiss` | `manage_plugin: undismiss` |
 | Delete a plugin | Dialog | It gives a link to the page | `DELETE /api/plugins/{id}` | `orient` |
 
-An assistant sees nothing of a [password manager](permissions.md#password-managers).
+An assistant can search a [password manager](permissions.md#password-managers) only if the person turned on [**Use passwords**](permissions.md#use-passwords) for it.
 
 | Action | Console | Assistant | Server | MCP |
 | --- | --- | --- | --- | --- |
-| See when the list was read, and how many items it has | No | Never | `GET /api/plugins/{id}/passwords` | - |
+| See when the list was read, and how many items it has | No | Only when it was read | `GET /api/plugins/{id}/passwords` | `search_passwords` |
 | Update the list | The person approves on their phone | Never | `POST /api/plugins/{id}/passwords/request`, `POST /api/plugins/{id}/passwords/check` | - |
+| Find an item, without its secrets | - | No | - | `search_passwords` |
 
 ### 2.7 Assistants, approvals and logs
 
@@ -182,7 +183,7 @@ An assistant sees nothing of a [password manager](permissions.md#password-manage
 | Ask to read or edit something sensitive | - | It gets a link for the person | - | `create_approval_link` |
 | See and answer what assistants ask | The answer is the confirmation | It gives a link to the page | `GET /api/questions`, `GET /api/questions/{id}`, `POST /api/questions/{id}` | `orient` |
 | See assistants, their limits and approvals | No | It gives a link to the page | `GET /api/agents`, `GET /api/agents/{agent}`, `GET /api/agents/{agent}/approvals`, `GET /api/content/records/{id}/agents` | `orient` |
-| Change what an assistant may do, also **Use plugins** | No | One click for itself. For another one it gives a link to the page | `PUT /api/agents/{agent}` | `manage_assistant`, `orient` |
+| Change what an assistant may do, also **Use plugins** and **Use passwords** | No | One click for itself. For another one it gives a link to the page | `PUT /api/agents/{agent}` | `manage_assistant`, `orient` |
 | End approvals | No | It gives a link to the page | `DELETE /api/agents/{agent}/approvals`, `DELETE /api/agents/{agent}/approvals/{record}` | `orient` |
 | Let it ask again, for all denials at once | No | It gives a link to the page | `DELETE /api/agents/{agent}/denials` | `orient` |
 | Rename an assistant | No | It gives a link to the page | `PUT /api/agents/{agent}/name` | `orient` |

@@ -5,15 +5,17 @@ use jiff_sqlx::ToSqlx as _;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
 use myctx_db::{RowTimestamp as _, from_sqlx};
-use myctx_plugin_api::{Answer, Login, PasswordList, Passwords, SignIn};
-use myctx_types::{PluginUuid, SealedValue};
+use myctx_plugin_api::{Answer, Login, PasswordItem, PasswordList, Passwords, SignIn};
+use myctx_types::{PluginName, PluginUuid, SealedValue};
 use serde_json::json;
 use sqlx::Row as _;
+use sqlx::postgres::PgRow;
 
 use super::PluginSyncEngine;
 use crate::error::service_error;
 use crate::store::{
     PluginAuditAction, PluginAuditMeta, PluginOwner, PluginRecord, insert_plugin_audit_in_tx,
+    parse_plugin_row,
 };
 
 /// What the console shows while the phone asks.
@@ -26,6 +28,20 @@ pub struct PasswordRequest {
 pub struct SavedPasswordList {
     pub list: PasswordList,
     pub read_at: Timestamp,
+}
+
+/// A password manager that was searched.
+pub struct SearchedList {
+    pub plugin_id: PluginUuid,
+    pub plugin_name: PluginName,
+    /// `None` if nothing was read yet.
+    pub read_at: Option<Timestamp>,
+}
+
+pub struct FoundPasswords {
+    pub lists: Vec<SearchedList>,
+    /// The best ones first.
+    pub items: Vec<(PluginUuid, PasswordItem)>,
 }
 
 pub enum PasswordAnswer {
@@ -48,6 +64,30 @@ enum Poll {
 
 fn sealed(bytes: Vec<u8>) -> Result<SealedValue, ServiceError> {
     SealedValue::try_new(bytes).map_err(|err| ServiceError::Internal(err.into()))
+}
+
+/// Letter by letter, so that none depends on its place in a word, as the last letter of a Greek one does in lower case.
+fn fold(text: &str) -> String {
+    text.chars().flat_map(char::to_uppercase).collect()
+}
+
+/// Where an item belongs among those that have all words somewhere: first those with all of them in the name. `None` if
+/// a word is missing.
+fn rank(item: &PasswordItem, words: &[String]) -> Option<(bool, String)> {
+    let has_all = |text: &str| words.iter().all(|word| text.contains(word));
+    let texts: Vec<&str> = [&item.name]
+        .into_iter()
+        .chain(&item.username)
+        .chain(&item.websites)
+        .chain(&item.folder)
+        .chain(&item.collections)
+        .map(String::as_str)
+        .collect();
+    // No word has a line break in it, so none matches across two texts.
+    has_all(&fold(&texts.join("\n"))).then(|| {
+        let name = fold(&item.name);
+        (!has_all(&name), name)
+    })
 }
 
 /// Lock the plugin, unless it changed since it was loaded or is paused.
@@ -105,17 +145,73 @@ impl PluginSyncEngine {
                 })
             })
             .await?;
-        row.map(|row| {
-            let list = sealed(row.try_get("list").map_err(from_sqlx)?)?;
-            let list = plugin
-                .login_binding()
-                .open_part(self.pools.keys(), LIST, &list)?;
-            Ok(SavedPasswordList {
-                list: PasswordList::from_bytes(&list).map_err(service_error)?,
-                read_at: row.timestamp("read_at"),
-            })
+        row.map(|row| self.open_list(&plugin, &row)).transpose()
+    }
+
+    fn open_list(
+        &self,
+        plugin: &PluginRecord,
+        row: &PgRow,
+    ) -> Result<SavedPasswordList, ServiceError> {
+        let list = sealed(row.try_get("list").map_err(from_sqlx)?)?;
+        let list = plugin
+            .login_binding()
+            .open_part(self.pools.keys(), LIST, &list)?;
+        Ok(SavedPasswordList {
+            list: PasswordList::from_bytes(&list).map_err(service_error)?,
+            read_at: row.timestamp("read_at"),
         })
-        .transpose()
+    }
+
+    /// Look for words in all password managers that are not paused. PostgreSQL cannot search, because it knows no name.
+    /// Nothing logs the words, because a name can say as much as the list.
+    pub async fn search_passwords(
+        &self,
+        auth: &AuthUser,
+        query: &str,
+    ) -> Result<FoundPasswords, ServiceError> {
+        // One statement, so that a plugin and its list belong together.
+        let rows = self
+            .pools
+            .with_read_tx(&auth.caller, |tx| {
+                Box::pin(async move {
+                    sqlx::query(
+                        "SELECT s.*, l.list, l.read_at
+                         FROM ingest.plugins s LEFT JOIN ingest.password_lists l ON l.plugin_id = s.id
+                         WHERE s.enabled ORDER BY s.created_at",
+                    )
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(from_sqlx)
+                })
+            })
+            .await?;
+        let words: Vec<String> = query.split_whitespace().map(fold).collect();
+        let (mut lists, mut found) = (Vec::new(), Vec::new());
+        rows.iter().try_for_each(|row| {
+            let plugin = parse_plugin_row(&self.connections.systems, row)?;
+            if self.system(plugin.kind)?.passwords().is_none() {
+                return Ok(());
+            }
+            let saved = row
+                .opt_timestamp("read_at")
+                .map(|_| self.open_list(&plugin, row))
+                .transpose()?;
+            lists.push(SearchedList {
+                plugin_id: plugin.id,
+                plugin_name: plugin.name,
+                read_at: saved.as_ref().map(|saved| saved.read_at),
+            });
+            // Only what fits stays in memory.
+            let items = saved.into_iter().flat_map(|saved| saved.list.items);
+            found.extend(items.filter_map(|item| Some((rank(&item, &words)?, plugin.id, item))));
+            Ok::<_, ServiceError>(())
+        })?;
+        found.sort_by(|(one, ..), (other, ..)| one.cmp(other));
+        Ok(FoundPasswords {
+            lists,
+            items: found.into_iter().map(|(_, id, item)| (id, item)).collect(),
+        })
     }
 
     /// Ask the phone of the person for the list. A new request takes the place of an older one.
@@ -323,5 +419,75 @@ impl PluginSyncEngine {
         .await?;
         tx.commit().await.map_err(from_sqlx)?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use myctx_plugin_api::PasswordItemKind;
+    use rstest::rstest;
+    use uuid::Uuid;
+
+    use super::*;
+
+    fn item(name: &str, username: &str, website: &str, folder: &str) -> PasswordItem {
+        PasswordItem {
+            id: Uuid::nil(),
+            kind: PasswordItemKind::Login,
+            name: name.into(),
+            username: Some(username.into()),
+            websites: vec![website.into()],
+            folder: Some(folder.into()),
+            collections: vec!["Shared by Mom".into()],
+            reprompt: false,
+            revision: String::new(),
+            secrets: Vec::new(),
+        }
+    }
+
+    #[rstest]
+    #[case::name_first("BANK", &["Bank", "Savings"])]
+    #[case::words_of_several_fields("savings alice", &["Savings"])]
+    #[case::website("example.org", &["Water"])]
+    #[case::folder("money", &["Bank", "Savings"])]
+    #[case::collection("mom water", &["Water"])]
+    #[case::the_start_of_a_word("ΟΣ", &["ΟΣΑ"])]
+    #[case::the_last_letter_of_a_word("ος", &["ΟΣΑ"])]
+    #[case::one_word_is_missing("bank harvey", &[])]
+    #[case::not_across_two_fields("wateralice", &[])]
+    fn finds_all_words(#[case] query: &str, #[case] expected: &[&str]) {
+        let words: Vec<String> = query.split_whitespace().map(fold).collect();
+        let mut found: Vec<_> = [
+            item(
+                "Water",
+                "alice@example.com",
+                "https://water.example.org",
+                "Home",
+            ),
+            item(
+                "Savings",
+                "alice@example.com",
+                "https://bank.example.com",
+                "Money",
+            ),
+            item(
+                "Bank",
+                "bob@example.com",
+                "https://bank.example.com",
+                "Money",
+            ),
+            item(
+                "ΟΣΑ",
+                "lee@example.com",
+                "https://shop.example.com",
+                "Shops",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|item| Some((rank(&item, &words)?, item.name)))
+        .collect();
+        found.sort();
+        let names: Vec<_> = found.iter().map(|(_, name)| name.as_str()).collect();
+        assert_eq!(names, expected);
     }
 }

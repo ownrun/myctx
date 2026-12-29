@@ -216,7 +216,7 @@ pub(super) fn PasswordListSection(
                             {title}
                         </span>
                         <span class="row-sub row-sub-full">
-                            "Encrypted: for each item its kind, name, web addresses and apps, username, folder and collections, the names of your own fields, and which secrets it has. The secrets stay in Bitwarden, and assistants see nothing. Your phone is asked each time."
+                            "Encrypted: for each item its kind, name, web addresses and apps, username, folder and collections, the names of your own fields, and which secrets it has. The secrets stay in Bitwarden. Your phone is asked each time that you update the list. An assistant can search it only with \"Use passwords\", and your phone is not asked then."
                         </span>
                     </div>
                     <button

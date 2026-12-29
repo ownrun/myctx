@@ -557,6 +557,7 @@ pub fn agent_view(id: &str, name: impl Into<String>) -> Result<AgentView> {
         selected: false,
         level: RecordLevel::Edit,
         use_plugins: false,
+        use_passwords: false,
         records: Vec::new(),
         circles: Vec::new(),
         tokens: Vec::new(),

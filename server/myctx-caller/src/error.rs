@@ -52,6 +52,8 @@ pub enum ErrorCode {
     PersonRequired,
     /// The person did not turn on "Use plugins" for this assistant. It can ask for that.
     PluginsOff,
+    /// The same for "Use passwords".
+    PasswordsOff,
     /// The person said no, so the assistant cannot ask about the same for a day.
     RequestDenied,
     /// Too many requests of this assistant wait for the person.
@@ -601,6 +603,7 @@ mod tests {
                 "PERSON_REQUIRED",
             ),
             (ErrorCode::PluginsOff, "plugins_off", "PLUGINS_OFF"),
+            (ErrorCode::PasswordsOff, "passwords_off", "PASSWORDS_OFF"),
             (ErrorCode::RequestDenied, "request_denied", "REQUEST_DENIED"),
             (
                 ErrorCode::TooManyRequests,

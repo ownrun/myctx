@@ -231,14 +231,14 @@ BEGIN
   ASSERT NOT EXISTS (SELECT FROM ingest.sync_places), 'an assistant sees the position of a sync';
   ASSERT NOT context.mail_is_known(ARRAY[key]), 'an assistant asked about the trash';
 
-  -- The switch is only for mail and Paperless. A new kind stays closed to assistants, but not to the person.
+  -- The switch is only for mail and Paperless. A password manager stays closed, but not to the person.
   RESET ROLE;
   INSERT INTO ingest.plugins(owner_user_id,name,kind,config,login)
     VALUES (owner,'Passwords','bitwarden','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id INTO passwords;
   INSERT INTO ingest.sync_places(plugin_id,part,place) VALUES (passwords,'all','{}');
   SET LOCAL ROLE myctx_user;
-  ASSERT NOT EXISTS (SELECT FROM ingest.plugins WHERE id = passwords), 'read a new kind';
-  ASSERT NOT EXISTS (SELECT FROM ingest.sync_places WHERE plugin_id = passwords), 'the position of a new kind';
+  ASSERT NOT EXISTS (SELECT FROM ingest.plugins WHERE id = passwords), 'read a password manager';
+  ASSERT NOT EXISTS (SELECT FROM ingest.sync_places WHERE plugin_id = passwords), 'the position of a password manager';
   -- The sync, which an assistant can start, saves its state and its position, but adds and deletes no plugin.
   PERFORM set_config('myctx.agent_id','',true), set_config('myctx.caller','background',true);
   UPDATE ingest.plugins SET last_sync_at = now() WHERE id = mail;
@@ -247,7 +247,7 @@ BEGIN
   ASSERT pg_temp.refused(owner,mail,left(key,-1) || '8') = 'added,deleted', 'what a sync cannot do';
   PERFORM set_config('myctx.caller','',true), set_config('myctx.scopes','console:full',true);
   DELETE FROM ingest.plugins WHERE id = passwords;
-  GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 1, 'the person has no new kind';
+  GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 1, 'the person has no password manager';
   PERFORM set_config('myctx.agent_id',aid,true), set_config('myctx.scopes','context:read,context:write',true);
 
   -- An assistant whose ID got lost is refused.

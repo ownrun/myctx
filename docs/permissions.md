@@ -607,7 +607,7 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | **Limit new assistants** on | An assistant that connects for the first time starts with an empty selection. Known assistants keep their limits | Function |
 | Level **Find** or **Read** | See [above](#levels). It asks before it reads or edits more. It cannot create, share, move, archive or mark records, or change circles | Row rule and function |
 | **Only selected documents, files and circles** | Finds only those. Loses `sharing:write` | Row rule and function |
-| | Cannot use plugins. A selection turns **Use plugins** off, and it stays off afterwards | Function and a check of the table |
+| | Cannot use plugins or passwords. A selection turns **Use plugins** and **Use passwords** off, and they stay off afterwards | Function and a check of the table |
 | | Cannot create documents or circles. It can add a file only to a document in its selection. The new file joins the selection | Row rule and function |
 | Changing the level, limits or the name | Only the person, in the console. An assistant can [ask for](#requests) a new level and limits of its own, not for a name | Grant, row rule and function |
 | Forgetting an assistant | Only the person, and only if it has no limits, open questions, denials, approvals or valid tokens left. An empty selection does not count while **Limit new assistants** is on | Function |
@@ -627,8 +627,19 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | It is off at first for each assistant. Only the person turns it on, in the console or with one click when the assistant asks. | Function |
 | It is always off with a selection and for an app that cannot be identified. | Function and a check of the table |
 | While it is off, the tools for plugins answer `PLUGINS_OFF`, or `WRITE_ACCESS_DENIED` where it is always off. Turning it off counts from the next call on. | Server and row rules |
-| It covers only mail and Paperless. Assistants cannot use another kind of plugin until it gets a permission of its own. | Row rule |
+| It covers only mail and Paperless. A password manager needs [**Use passwords**](#use-passwords). | Row rule |
 | It does not change what the sync does for the person. Every assistant that can read documents can read what the sync saved. | - |
+
+<a name="use-passwords"></a>
+
+**Use passwords** lets an assistant find logins, cards, notes and personal details in the lists of the person's password managers, also of those that they connect later. It sees names, web addresses, apps, usernames, folders, collections, the names of own fields and which secrets there are. It sees no secret.
+
+| Rule | Enforced by |
+| --- | --- |
+| It is off at first, only the person turns it on, and it is always off with a selection and for an app that cannot be identified, as for **Use plugins**. | Function and a check of the table |
+| While it is off, `search_passwords` answers `PASSWORDS_OFF`, or `WRITE_ACCESS_DENIED` where it is always off. Turning it off counts from the next call on. | Server and row rules |
+| Neither of the two switches turns on the other. | Row rule |
+| Finding something asks nobody and does not reach the password manager. It searches the list that the server read the last time. | Server |
 
 <a name="63-what-each-tool-needs"></a>
 
@@ -638,7 +649,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 
 | Tool | Scopes |
 | --- | --- |
-| `orient` | `context:read` or `vault:read`. Without `context:read` it returns only the level of the assistant and the addresses of the pages, and does not say whether there is a selection. The list of plugins also needs **Use plugins** |
+| `orient` | `context:read` or `vault:read`. Without `context:read` it returns only the level of the assistant and the addresses of the pages, and does not say whether there is a selection. The list of plugins has those for which **Use plugins** or **Use passwords** is on |
 | `get_record` | `context:read` or `vault:read`. With only `vault:read` it opens only files, by ID, and leaves out who has access, links and circles. With only `context:read` it withholds what a file says and which type it has, even after an approval |
 | `search_records` | `context:read` or `vault:read`. With only `vault:read` it finds only files, and `kind: document`, `document_id`, `attached` and `shared_with` are refused. With only `context:read` it finds files, but neither by their text nor by their type |
 | `create_approval_link` | `context:read` or `vault:read`, and for each record what reading or editing it needs. Otherwise it names the missing scopes and asks nothing |
@@ -650,9 +661,10 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `manage_circle`: leave | `sharing:write` |
 | `manage_circle`: everything else | `sharing:write`, `context:write` and `vault:write` |
 | `manage_record_access`, also `move` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file. With several records, for each one, and one refusal changes none |
-| `manage_assistant` | `context:read` or `vault:read`. It is only about the assistant itself, and the person allows the new limits. An app that cannot be identified gets a link to the page, but cannot get **Use plugins**. To ask for that, it needs `context:read` |
+| `manage_assistant` | `context:read` or `vault:read`. It is only about the assistant itself, and the person allows the new limits. An app that cannot be identified gets a link to the page, but cannot get **Use plugins** or **Use passwords**. To ask for these, it needs `context:read` |
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
 | `search_plugin_items`, `get_plugin_item` | `context:read` and [**Use plugins**](#use-plugins) |
+| `search_passwords` | `context:read` and [**Use passwords**](#use-passwords) |
 | `import_plugin_items` | `context:write` and **Use plugins**. Attachments that it may not add are left out and named |
 | `manage_plugin` | `context:write` and **Use plugins**. To sync, also the level Edit, and `vault:write` if the plugin saves attachments |
 
@@ -702,7 +714,7 @@ An upload in several parts belongs to one person. For each part, only the server
 
 ### 7.2 Mail and Paperless plugins
 
-A plugin belongs to one person and cannot be shared. Row rules let only that person find it, and an assistant only with [**Use plugins**](#use-plugins). Only the person in the console adds, changes or deletes one. An assistant can start a sync, and the server then saves its result for the person. The same rules cover the dismissed messages, which an assistant can change too. It does not see how far the sync is in each mailbox. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it.
+A plugin belongs to one person and cannot be shared. Row rules let only that person find it, and an assistant only with [**Use plugins**](#use-plugins), or for a password manager with [**Use passwords**](#use-passwords). Only the person in the console adds, changes or deletes one. An assistant can start a sync, and the server then saves its result for the person. The same rules cover the dismissed messages, which an assistant can change too. It does not see how far the sync is in each mailbox. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it.
 
 An import that you or an assistant start uses the caller's own scopes, levels and limits, so the rules for records apply. It can save to any space where the person can write. New replies are added to a saved mail thread only if everyone who can read it can also read the chosen space. Only the server checks that.
 
@@ -712,7 +724,7 @@ If a mail or Paperless document is saved as a sensitive record, an assistant nee
 
 <a name="password-managers"></a>
 
-**A password manager is only for the person, in the console.** Row rules hide the plugin, its list and the request to the phone from every assistant and from background work. The server reads the vault only after the person approved it on their phone, and each approval works once. A pause, another server, login or owner, or deleting the plugin ends an open request at once, and all but the pause remove the list too. A trigger does that. Nothing saves the five words that the person compares, or the key of the vault. The log of the plugins says when the list was read and how many items it has, but no names.
+**Only the person in the console connects a password manager and updates its list.** An assistant with [**Use passwords**](#use-passwords) can search the list, but changes nothing. Row rules hide the plugin and its list from all other assistants and from background work, and the request to the phone from every assistant. PostgreSQL cannot read the list, so the server decrypts it for each search. It logs neither the words nor what it found. The server reads the vault only after the person approved it on their phone, and each approval works once. A pause, another server, login or owner, or deleting the plugin ends an open request at once, and all but the pause remove the list too. A trigger does that. Nothing saves the five words that the person compares, or the key of the vault. The log of the plugins says when the list was read and how many items it has, but no names.
 
 The server remembers which mails, Paperless documents and files a record was imported from. Only an import of the owner of the plugin changes that, not an edit of the text or of the import key. PostgreSQL shows these rows, with the sender and date of a mail, only to who may read the text of the record. Anybody else who finds the record can ask whether a mail they name is in it. This has limits:
 

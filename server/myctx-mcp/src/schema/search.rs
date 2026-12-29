@@ -165,6 +165,9 @@ pub struct OrientOutput {
     /// Whether the person lets the assistant use mail and Paperless. Missing if the server has no plugins.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub use_plugins: Option<bool>,
+    /// The same for password managers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_passwords: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugins: Option<Vec<OrientPluginSummary>>,
     pub console_pages: ConsolePages,

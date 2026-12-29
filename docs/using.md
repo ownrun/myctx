@@ -70,7 +70,7 @@ Earlier versions that v0.2.0 or an older release saved do not know their tags an
 
 <a name="password-manager"></a>
 
-**The list of a password manager.** With Bitwarden or Vaultwarden, the server can know which logins, cards, notes and personal details you have. For each item it keeps, encrypted, what kind it is, its name, username, folder and collections, the names of your own fields, which secrets it has, and whether Bitwarden asks for the master password again before it shows them. It also keeps the web addresses and apps of a login, but of an address only the server and not the rest. It does not keep passwords, codes, the text of notes or any other secret, and assistants do not see the list.
+**The list of a password manager.** With Bitwarden or Vaultwarden, the server can know which logins, cards, notes and personal details you have. For each item it keeps, encrypted, what kind it is, its name, username, folder and collections, the names of your own fields, which secrets it has, and whether Bitwarden asks for the master password again before it shows them. It also keeps the web addresses and apps of a login, but of an address only the server and not the rest. It does not keep passwords, codes, the text of notes or any other secret. An assistant can search the list only after you turned on [**Use passwords**](sharing.md#agent-access) for it.
 
 1. In the web vault, open the security settings of your account and show the personal API key. It signs in, but it cannot open the vault. Never enter your master password in myctx.
 2. In myctx, open **Settings > Plugins > Add plugin**. Enter the address of the server, the email of the account and the two parts of the key.

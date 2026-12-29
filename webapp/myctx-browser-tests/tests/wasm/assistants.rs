@@ -17,7 +17,7 @@ use myctx_console_api::access::{
 };
 use myctx_types::{
     AclRole, ApprovalTime, QuestionUuid, RecordKind, RecordLevel, RecordUuid, Sha256Hex,
-    USE_PLUGINS_ALLOWS, Username,
+    USE_PASSWORDS_ALLOWS, USE_PLUGINS_ALLOWS, Username,
 };
 use tokio::sync::{Mutex, Notify, watch};
 
@@ -469,7 +469,10 @@ async fn serve_agent(
             if req.method == "PUT"
                 && let Ok(limits) = req.post_data_as::<AgentLimitsRequest>()
             {
-                let switch = format!("use_plugins: {:?}", limits.use_plugins);
+                let switch = format!(
+                    "use_plugins: {:?}, use_passwords: {:?}",
+                    limits.use_plugins, limits.use_passwords
+                );
                 log.lock().await.push(switch);
                 if limits.revision != agent.revision {
                     let message = "Access changed. Refresh and review the selection.";
@@ -484,6 +487,7 @@ async fn serve_agent(
                 }
                 agent.level = limits.level;
                 agent.use_plugins = limits.use_plugins.unwrap_or(agent.use_plugins);
+                agent.use_passwords = limits.use_passwords.unwrap_or(agent.use_passwords);
                 agent.revision += 1;
                 return RouteAction::json(OkResponse::OK);
             }
@@ -582,7 +586,7 @@ async fn the_level_of_an_assistant_is_saved_at_once_and_with_the_keyboard() -> R
 }
 
 #[tokio::test]
-async fn use_plugins_is_one_switch_and_off_with_a_selection_or_an_unknown_app() -> Result<()> {
+async fn each_switch_is_for_itself_and_off_with_a_selection_or_an_unknown_app() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let (agent, _) = serve_agent(&page, approvals_response(Vec::new())).await?;
@@ -594,7 +598,10 @@ async fn use_plugins_is_one_switch_and_off_with_a_selection_or_an_unknown_app() 
         .click()
         .await?;
     page.get_by_text("Access updated.").wait_for().await?;
-    assert!(agent.lock().await.use_plugins);
+    {
+        let agent = agent.lock().await;
+        assert!(agent.use_plugins && !agent.use_passwords);
+    }
     // A new level leaves it on, also after the page was loaded again.
     page.goto(&url).await?;
     page.locator("[aria-label='Use plugins'][aria-checked='true']:enabled")
@@ -612,6 +619,17 @@ async fn use_plugins_is_one_switch_and_off_with_a_selection_or_an_unknown_app() 
         let agent = agent.lock().await;
         assert!(agent.use_plugins && agent.level == RecordLevel::Read);
     }
+    page.goto(&url).await?;
+    page.get_by_text(USE_PASSWORDS_ALLOWS).wait_for().await?;
+    page.screenshots("assistant-switches").await?;
+    page.locator("[aria-label='Use passwords'][aria-checked='false']:enabled")
+        .click()
+        .await?;
+    page.get_by_text("Access updated.").wait_for().await?;
+    {
+        let agent = agent.lock().await;
+        assert!(agent.use_plugins && agent.use_passwords);
+    }
 
     for (selected, client, reason) in [
         (
@@ -627,14 +645,19 @@ async fn use_plugins_is_one_switch_and_off_with_a_selection_or_an_unknown_app() 
     ] {
         {
             let mut agent = agent.lock().await;
-            (agent.selected, agent.use_plugins) = (selected, false);
+            agent.selected = selected;
+            (agent.use_plugins, agent.use_passwords) = (false, false);
             agent.client = client.to_owned();
         }
         page.goto(&url).await?;
-        page.get_by_text(reason).wait_for().await?;
-        page.locator("[aria-label='Use plugins'][aria-checked='false']:disabled")
+        page.get_by_text(reason).first().wait_for().await?;
+        for switch in ["Use plugins", "Use passwords"] {
+            page.locator(format!(
+                "[aria-label='{switch}'][aria-checked='false']:disabled"
+            ))
             .wait_for()
             .await?;
+        }
     }
     page.close().await
 }
@@ -696,7 +719,7 @@ async fn a_new_level_does_not_bring_back_a_switch_that_somebody_turned_off() -> 
     // The revision stops only the second save, so neither may say anything about the switch.
     assert_eq!(
         *changes.lock().await,
-        ["use_plugins: None", "use_plugins: None"]
+        ["use_plugins: None, use_passwords: None"; 2]
     );
     page.close().await
 }
