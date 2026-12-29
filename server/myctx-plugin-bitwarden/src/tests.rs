@@ -224,7 +224,7 @@ fn phone_answer(state: &State, path: &str) -> (u16, String) {
         return (404, String::new());
     }
     let answer = match state.approved_key {
-        None => json!({"requestApproved": false, "responseDate": null, "key": null}),
+        None => json!({"id": id(900), "requestApproved": false, "responseDate": null, "key": null}),
         Some(key) => {
             let public_key = asked["publicKey"].as_str().unwrap_or_default();
             let sealed = BASE64
@@ -233,7 +233,7 @@ fn phone_answer(state: &State, path: &str) -> (u16, String) {
                 .and_then(|der| PublicKey::from_public_key_der(&der).ok())
                 .and_then(|public_key| public_key.oaep_encrypt::<Sha1>(&key).ok())
                 .map(|sealed| format!("4.{}", BASE64.encode(sealed)));
-            json!({"requestApproved": true, "responseDate": REVISION, "key": sealed})
+            json!({"id": id(900), "requestApproved": true, "responseDate": REVISION, "key": sealed})
         }
     };
     (200, answer.to_string())
@@ -476,7 +476,7 @@ async fn understands_waiting_denied_and_gone() -> anyhow::Result<()> {
         Answer::Waiting
     ));
     // Only Bitwarden keeps a denied request.
-    let denied = json!({"requestApproved": false, "responseDate": REVISION, "key": null});
+    let denied = json!({"id": id(900), "requestApproved": false, "responseDate": REVISION, "key": null});
     fake.replace(PATH, 200, denied.to_string());
     assert!(matches!(sign_in.poll(&fake.allowed).await?, Answer::Denied));
     // Not a denial: Vaultwarden says 400 also for a changed IP address, and Bitwarden 404 for an expired request.
@@ -503,6 +503,21 @@ async fn understands_waiting_denied_and_gone() -> anyhow::Result<()> {
     assert!(matches!(expired.poll(&fake.allowed).await?, Answer::Gone));
     let late = list_items(&fake.login, expired, key, &fake.allowed).await;
     assert!(matches!(late, Err(Error::Expired)));
+    Ok(())
+}
+
+#[rstest]
+#[case::unrelated(json!({}))]
+#[case::other_request(json!({"id": id(901), "requestApproved": false, "responseDate": REVISION}))]
+#[case::no_key(json!({"id": id(900), "requestApproved": true, "responseDate": REVISION, "key": null}))]
+#[case::empty_key(json!({"id": id(900), "requestApproved": true, "responseDate": REVISION, "key": ""}))]
+#[tokio::test]
+async fn refuses_answers_that_do_not_fit_the_request(#[case] answer: Value) -> anyhow::Result<()> {
+    let fake = Fake::new().await?;
+    let sign_in = start(&fake.login, None, &fake.allowed).await?.sign_in;
+    fake.replace("/api/auth-requests/", 200, answer.to_string());
+    let refused = sign_in.poll(&fake.allowed).await;
+    assert!(matches!(refused, Err(Error::UnexpectedAnswer)));
     Ok(())
 }
 

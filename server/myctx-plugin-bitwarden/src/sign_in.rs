@@ -125,7 +125,7 @@ pub enum Answer {
     Approved(ApprovedKey),
     /// The person said no.
     Denied,
-    /// There will be no answer, and nobody knows why: ask the person if they want to start again. The request expired
+    /// There will be no answer, and we cannot know why. Ask the person to start again. The request expired
     /// or the server does not know it any more. Vaultwarden also says this if the person said no, and if our public
     /// IP address changed.
     Gone,
@@ -153,6 +153,7 @@ impl SignIn {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Request {
+            id: Uuid,
             request_approved: Option<bool>,
             response_date: Option<IgnoredAny>,
             key: Option<String>,
@@ -171,7 +172,11 @@ impl SignIn {
             Err(Error::Status(400 | 404)) => return Ok(Answer::Gone),
             answer => answer?,
         };
-        match (request.request_approved, request.key) {
+        if request.id != self.0.request {
+            return Err(Error::UnexpectedAnswer);
+        }
+        let key = request.key.filter(|key| !key.is_empty());
+        match (request.request_approved, key) {
             (Some(true), Some(key)) => Ok(Answer::Approved(ApprovedKey(Zeroizing::new(key)))),
             (Some(true), None) => Err(Error::UnexpectedAnswer),
             // Bitwarden also says `false` while it waits, but then without a date.
