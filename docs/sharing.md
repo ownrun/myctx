@@ -54,8 +54,8 @@ The web console uses the full permissions of the signed-in person. For example, 
 
 Open **Assistants** and choose an assistant. If it is missing, run `orient` in that assistant and refresh. **Sign-in and permissions** shows the provider, client ID and permissions on tokens seen by myctx that have yet to expire. A token can be revoked sooner. Run `orient` to check the current chat's `effective_scopes`.
 
-1. Choose **Edit access**. Under **What it may do without asking**, pick a level for ordinary documents and files. **Find** shows only that something exists, with its title and tags. **Read** opens it. **Edit** also changes it. Below Edit it asks you before it reads or edits more, and it cannot add, archive or share anything. A level that its sign-in does not allow cannot be chosen.
-2. To show it only a part of your records, choose **Only selected documents, files and circles** and select them. Everything that is shared with a selected circle is included, also later. The files of a selected document are not, so select them too. An empty selection blocks everything.
+1. Under **What it may do without asking**, pick a level for ordinary documents and files. **Find** shows only that something exists, with its title and tags. **Read** opens it. **Edit** also changes it. Below Edit it asks you before it reads or edits more, and it cannot add, archive or share anything. Your choice is saved at once. If its sign-in allows less for documents or for files, the page says so.
+2. To show it only a part of your records, choose **Edit access** and **Only selected documents, files and circles**, and select them. Everything that is shared with a selected circle is included, also later. The files of a selected document are not, so select them too. An empty selection blocks everything.
 3. Choose **Save access**. A narrower selection ends the approvals and questions for what is no longer included. Expanding it later does not bring them back.
 
 [Sensitive records](#vault-access-and-attachments) are not part of the level. The assistant always has to ask for them.

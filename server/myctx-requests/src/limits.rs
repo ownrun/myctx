@@ -79,8 +79,13 @@ pub(crate) async fn limit_changes(
             lines = vec![
                 "It is no longer limited to a selection, and finds everything you can.".into(),
                 format!("It can {} ordinary documents and files.", can(next.level)),
-                "It can also create and share records and use your sources, as far as its sign-in allows.".into(),
             ];
+            if next.level == RecordLevel::Edit {
+                lines.push(
+                    "It can also create and share records, as far as its sign-in allows.".into(),
+                );
+            }
+            lines.push("It can also use your sources, as far as its sign-in allows.".into());
         }
         // By ID, because two records can have the same title.
         (_, true) if !now.selected || was != will => {
