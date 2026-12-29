@@ -296,16 +296,13 @@ impl UploadController {
         }
         let sensitive = self.choice_sensitive.get_untracked();
         let description = self.choice_description.get_untracked();
-        if choice.resumes.is_none() {
-            let trimmed_desc = description.trim();
-            if !trimmed_desc.is_empty()
-                && let Err(err) = ShortDescription::try_new(trimmed_desc)
-            {
-                let _ = self.on_flash.try_run(FlashMessage::err(format!(
-                    "Invalid file description: {err}"
-                )));
-                return;
-            }
+        if choice.resumes.is_none()
+            && let Err(err) = ShortDescription::try_new(&description)
+        {
+            let _ = self.on_flash.try_run(FlashMessage::err(format!(
+                "Invalid file description: {err}"
+            )));
+            return;
         }
         let replace_filename = choice.replaces.as_ref().map(|file| file.filename.clone());
         let target = match (&choice.resumes, choice.replaces) {

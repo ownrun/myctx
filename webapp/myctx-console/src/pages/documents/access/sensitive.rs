@@ -10,8 +10,8 @@ use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal};
 
-/// The server reads other files again, but it cannot read scans.
-const LOST_TEXT: &str = "Text that Paperless recognized in a scan is deleted for good. It does not come back if you mark the file as not sensitive later.";
+/// The server reads text files again, but it cannot read PDFs and scans.
+const LOST_TEXT: &str = "The saved text of PDFs and scans is deleted for good, also that of earlier versions. It does not come back if you mark the file as not sensitive later.";
 
 /// The record that becomes sensitive, or ordinary if it is sensitive now.
 #[derive(Debug, Clone, PartialEq, Eq)]

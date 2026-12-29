@@ -36,13 +36,13 @@ Agents pass `search_aliases` to `save_record` ([workflow](../using.md#find-a-sou
 | Text and JSON, stored unencrypted and not [sensitive](../sharing.md#sensitive) | Always |
 | Text and JSON in an encrypted store | Only with [embeddings](#optional-semantic-search) for files |
 | Everything sensitive | Never |
-| PDFs and scans | Only if [Paperless-ngx](../using.md#import) supplies their text |
+| PDFs and scans | Only if [Paperless-ngx](../using.md#import) supplied their text, or the former PDF service saved it |
 
 Every file is a search result of its own and can be found by its name and description. A document is not found by the text of its files. A sensitive file or note is found only by its title, tags and prefix, also in the console. An assistant does not find files it may not read by their contents or description. Embeddings do not read PDFs. They work with the text that is already saved.
 
-The worker reads files of up to 2 MiB and saves their text in `context.record_pages`. It is plaintext there, also for files in an encrypted store. Text that was saved before you encrypt a file stays there ([trust boundary](../architecture.md#trust-boundaries)). The text stays when you archive or replace the file, but a search does not find it there. When you mark a file as sensitive, its text is deleted, also that of its earlier versions. If you make it ordinary again, the worker reads it again, but text that Paperless-ngx supplied does not come back. Review [provider settings](../setup.md#embeddings-and-semantic-search) before enabling file embeddings.
+The worker reads files of up to 2 MiB and saves their text in `context.record_pages`. It is plaintext there, also for files in an encrypted store. Text that was saved before you encrypt a file stays there ([trust boundary](../architecture.md#trust-boundaries)). The text stays when you archive or replace the file, but a search does not find it there. When you mark a file as sensitive, its text is deleted, also that of its earlier versions. If you make it ordinary again, the worker reads text and JSON again, but the text of PDFs and scans does not come back. Review [provider settings](../setup.md#embeddings-and-semantic-search) before enabling file embeddings.
 
-**Purge.** Stop the workers and run `TRUNCATE context.record_pages;` as the database owner. This also clears page vectors and imported OCR. The worker saves the text of the files above again when it starts. Paperless references without a stored file cannot rebuild their text automatically.
+**Purge.** Stop the workers and run `TRUNCATE context.record_pages;` as the database owner. This also clears page vectors. When the worker starts, it saves the text of text and JSON files again. **The text of PDFs and scans is lost for good,** also that of archived files and earlier versions, because the worker cannot read them.
 
 <a name="optional-semantic-search"></a>
 

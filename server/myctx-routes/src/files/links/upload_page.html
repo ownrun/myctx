@@ -389,11 +389,13 @@ code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}
     if (!f) { e.preventDefault(); showErr('Please select a file.'); return; }
     if (f.size > maxBytes) { e.preventDefault(); showErr('File is too large (max {{MAX_LABEL}}).'); return; }
     // Not with maxlength, because the browser then cuts a longer text that is pasted.
-    if (Array.from(descInput.value.trim()).length > maxDescriptionChars) {
+    descInput.value = descInput.value.trim();
+    if (Array.from(descInput.value).length > maxDescriptionChars) {
       e.preventDefault();
       showErr('The description is too long (max ' + maxDescriptionChars + ' characters).');
       return;
     }
+    showErr('');
     if (multipartEnabled && f.size > uploadCutoffBytes) {
       e.preventDefault();
       runMultipart(f);

@@ -26,7 +26,11 @@ BEGIN
     RAISE EXCEPTION 'FAIL: the first imported text stayed';
   END IF;
   UPDATE context.records SET archived_at = now() WHERE id = file;
-  IF EXISTS (SELECT FROM context.record_pages) THEN RAISE EXCEPTION 'FAIL: the text of an archived file is visible'; END IF;
+  FOREACH form IN ARRAY ARRAY['', 'on'] LOOP
+    PERFORM set_config('myctx.keyword_search', form, true);
+    IF EXISTS (SELECT FROM context.record_pages) THEN RAISE EXCEPTION 'FAIL: the text of an archived file is visible'; END IF;
+  END LOOP;
+  PERFORM set_config('myctx.keyword_search', '', true);
   UPDATE context.records SET archived_at = NULL WHERE id = file;
   IF (SELECT string_agg(body, ',' ORDER BY extractor) FROM context.record_pages) IS DISTINCT FROM 'extracted,imported again' THEN
     RAISE EXCEPTION 'FAIL: archiving the file lost its text';
@@ -72,6 +76,18 @@ BEGIN
   EXCEPTION WHEN foreign_key_violation THEN state := SQLSTATE;
   END;
   IF state IS NULL THEN RAISE EXCEPTION 'FAIL: a page names another record than its version'; END IF;
+
+  -- A sensitive file keeps no text, also not hidden with an earlier version or while it is archived.
+  IF (SELECT count(DISTINCT version_id) FROM context.record_pages WHERE record_id = file) < 3 THEN
+    RAISE EXCEPTION 'FAIL: earlier versions have no text to delete';
+  END IF;
+  SET LOCAL ROLE myctx_user;
+  UPDATE context.records SET archived_at = now() WHERE id = file;
+  PERFORM pg_temp.sensitive(file);
+  RESET ROLE;
+  IF EXISTS (SELECT FROM context.record_pages WHERE record_id = file) THEN
+    RAISE EXCEPTION 'FAIL: the text of a sensitive file is left';
+  END IF;
 END;
 $$;
 ROLLBACK;

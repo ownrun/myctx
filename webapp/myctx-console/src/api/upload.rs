@@ -625,7 +625,7 @@ mod tests {
             Some(session_a)
         );
 
-        // A session that was saved with a description that is too long now resumes with its upload_id.
+        // A session that was saved with a description that is too long now still resumes with its upload_id.
         let long_desc = "x".repeat(501);
         let long_upload_id = UploadUuid::from_non_nil(uuid::Uuid::from_u128(99))?;
         let mut long_session = sample_session(

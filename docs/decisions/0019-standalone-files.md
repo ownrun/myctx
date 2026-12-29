@@ -332,11 +332,11 @@ flowchart LR
 - **Only the current version is searched and has chunks.** The save that makes a new version
   deletes those of the old one, and the worker makes new ones shortly after. Until then the record is found by its words,
   but not by meaning.
-- **The pages of a file stay with their version,** hidden, also while the file is archived. The server cannot read every
-  file again, such as a PDF.
+- **The pages of a file stay with their version,** hidden from search and reading, also while the file is archived. The
+  server cannot read every file again, such as a PDF. Going back to a version copies them.
 - If only tags or dates changed, the chunks move to the new version, and nothing is sent to the
   model. A new tag `no-embed` deletes them. A new name or description of a file replaces only its page 0.
-- An earlier version that is restored gets its pages back and is cut again.
+- An earlier version that is restored is cut again.
 - **A chunk can have a vector from several models**, one row for each. That is how a new model is
   prepared while the old one still answers searches. One model is active at a time, because distances
   of different models cannot be compared.
@@ -345,9 +345,6 @@ flowchart LR
   them. The [worker](../architecture.md#save-and-worker) makes the chunks.
 - The tag `no-embed` and the choice whether files are read stay in force. In the upgrade a file gets the
   tag from its document.
-- Text that came with an import cannot be read again from the file. So it is the one exception: it stays
-  with an earlier version, is hidden there from search and reading, and is copied when the version is
-  restored.
 - Sensitive records have no vectors, also not from a model on the same server.
 
 ### 2.7 Tables

@@ -137,7 +137,8 @@ BEGIN
     RETURN context.save_record(p_id, p_revision, v.starts_on, v.ends_on, v.title, v.body, v.tags, p_sealed => v.sealed);
   END IF;
   revision := context.replace_file(p_id, p_revision, v.mime_type, v.checksum, v.external_uri, p_title, after);
-  -- Two steps, because retire_imported_ocr deletes imported text (extractor 2) that is there before.
+  -- Imported text (extractor 2) needs a statement of its own, after the other one. When that ends,
+  -- retire_imported_ocr deletes the imported text of this version.
   INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
   SELECT after, p_id, p.extractor, p.page_no, p.body FROM context.record_pages p WHERE p.version_id = v.id AND p.extractor <> 2;
   INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)

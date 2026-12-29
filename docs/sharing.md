@@ -156,7 +156,7 @@ This changes nothing for people. Everyone you shared the record with can open it
 
 Assistants still find it by title or filename, tags and prefix, and see with whom it is shared and what it is linked to. They do not see the text or description, and a search among your records does not show that the text matches. **Keep passwords, codes and numbers out of titles, filenames, tags and the notes on links.** Marking a record cannot take back copies or answers that someone has already.
 
-Files on a sensitive document are separate, so mark them too. A new file that an assistant uploads or imports to a sensitive document becomes sensitive. Attaching an existing file does not change it. Marking a record removes its [search aliases](using.md#find-a-source), and for good the text that Paperless recognized in a scan.
+Files on a sensitive document are separate, so mark them too. A new file that an assistant uploads or imports to a sensitive document becomes sensitive. Attaching an existing file does not change it. Marking a record removes its [search aliases](using.md#find-a-source), and for good the saved text of PDFs and scans, also that of earlier versions.
 
 If the record came from your mailbox or Paperless, an assistant also has to ask before it opens or imports the original there. A search there still finds it, also by a word in its text, and shows its sender, subject or title. This has [some limits](permissions.md#mail-and-paperless-sources). If the original must stay private, connect the source only while you need it.
 

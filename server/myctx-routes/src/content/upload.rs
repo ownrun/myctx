@@ -131,7 +131,7 @@ async fn resolve_place(
 
 /// Raw HTTP body for `POST /api/content/files/multipart/init`.
 /// Kept raw at the JSON layer so `FileTransfers::init_upload` preserves its exact error ordering
-/// (`MultipartUnsupportedStore` before filename/description normalization and truncation).
+/// (`MultipartUnsupportedStore` before the filename and description are checked).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawMultipartInitInput {
@@ -373,7 +373,6 @@ async fn parse_and_stage_single_shot_multipart(
         reject_unnamed_fields: true,
         allow_reason: true,
         duplicate_file_message: "Only one file may be uploaded per request.",
-        delete_staged_blob_on_error: true,
     };
     let parsed = parse_and_stage_multipart_upload(opts, multipart).await?;
 

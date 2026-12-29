@@ -36,7 +36,7 @@
 - **Delete now** in the trash is only for what no other owner can restore. The rest stays until its days are over.
 - **New replies to an imported email thread no longer get lost.** If someone removed the `Message-Keys` line from the text of the document, the feed showed new replies as imported, and an import did nothing without saying so. Now the feed shows them as new, and the import explains what to do.
 - **Archiving or replacing a PDF no longer deletes the text that the former PDF service saved for it.** It is found again when you restore the file or go back to the earlier version. Text that was deleted before stays lost, but the PDF does not.
-- **A description that is too long is no longer cut when you upload a file.** The upload is refused and says how long it may be. Programs that send `X-Description` get an error too.
+- **A description that is too long is no longer cut when you upload a file.** The upload is refused and says how long it may be. Programs that send `X-Description` get an error too. An upload through a link that is refused this way no longer leaves its file in an encrypted store.
 - **Log filters:** no message has a target in `myctx_store`, `myctx_files` or `myctx_http` any more. Search, the embeddings worker and the worker that reads the text of files now log as `myctx_search`, for example `myctx_search::embeddings`, uploads, downloads and file links as `myctx_transfers`, changes that an assistant asks you for as `myctx_requests`, and the web addresses of the server as `myctx_routes`. Change it if you filter by an old name, for example in `RUST_LOG`.
 
 ## v0.2.0

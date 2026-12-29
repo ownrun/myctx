@@ -222,8 +222,6 @@ pub struct MultipartUploadOpts<'a> {
     pub allow_reason: bool,
     /// `400` body returned when a second `file` part arrives.
     pub duplicate_file_message: &'static str,
-    /// Delete an already staged `StoreV1` blob when a later part fails before any commit.
-    pub delete_staged_blob_on_error: bool,
 }
 
 /// Parsed and staged upload, ready for [`commit_direct_upload`].
@@ -403,15 +401,15 @@ pub async fn parse_and_stage_multipart_upload(
     .await;
 
     if let Err(err) = loop_res {
-        if opts.delete_staged_blob_on_error
-            && let Some(ParsedUpload {
-                staged:
-                    BlobPutResult {
-                        blob_ref: blob_ref @ BlobRef::StoreV1 { .. },
-                        ..
-                    },
-                ..
-            }) = &file
+        // Nothing refers to the staged file yet. Other stores name it by its contents, so it can belong to another upload.
+        if let Some(ParsedUpload {
+            staged:
+                BlobPutResult {
+                    blob_ref: blob_ref @ BlobRef::StoreV1 { .. },
+                    ..
+                },
+            ..
+        }) = &file
             && let Err(err) = opts.blobs.delete(blob_ref).await
         {
             tracing::warn!(error = %err, "failed to delete staged blob");
