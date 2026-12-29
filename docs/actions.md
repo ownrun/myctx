@@ -65,9 +65,9 @@ What confirms an action depends on what can go wrong:
 | Action | Console | Assistant: ordinary | Assistant: sensitive | Server | MCP |
 | --- | --- | --- | --- | --- | --- |
 | Share with a person | Dialog for an owner or something sensitive | No. One click for a new owner | One click | `POST /api/content/records/access` | `manage_record_access: share` |
-| Change what a person can do | Dialog to make an owner. Stepping down is not built | No. One click for a new owner, or to step down | No. One click for a new owner, or to step down | `PUT /api/content/records/access` | `manage_record_access: set_role` |
+| Change what a person can do | Dialog to make an owner or step down | No. One click for a new owner, or to step down | No. One click for a new owner, or to step down | `PUT /api/content/records/access` | `manage_record_access: set_role` |
 | Stop sharing with a person | Dialog | No | No | `DELETE /api/content/records/access` | `manage_record_access: unshare` |
-| Give up your own access | Dialog, only for an owner beside another one | One click | One click | `POST /api/content/records/leave` | `manage_record_access: leave` |
+| Give up your own access | Dialog | One click | One click | `POST /api/content/records/leave` | `manage_record_access: leave` |
 | Share with a circle | Dialog for something sensitive, or if it adds owners | No. One click if it adds owners | One click | `POST /api/content/records/access` | `manage_record_access: share` |
 | Change what a circle can do | No | No | No | `PUT /api/content/records/access` | `manage_record_access: set_role` |
 | Stop sharing with a circle | Dialog | No. One click if the person does not own the record | No. One click if the person does not own the record | `DELETE /api/content/records/access` | `manage_record_access: unshare` |
@@ -246,8 +246,7 @@ The [limits of requests](permissions.md#requests) are listed with the permission
 
 ## 4. What is left
 
-- **Not built in the console:** creating a document, changing its `external_key`, stepping down as an owner of a record, and
-  leaving a record that you do not own.
+- **Not built in the console:** creating a document and changing its `external_key`.
 - **Not built for assistants:** renaming or forgetting an assistant, letting it ask again, and limiting new assistants.
   [Decision 0020](decisions/0020-console-and-assistant-actions.md) plans a link to the console for these. For the folders and
   rules of a plugin it can already make one with `manage_plugin: setup_link`.

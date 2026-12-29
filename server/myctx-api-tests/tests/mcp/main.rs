@@ -754,6 +754,11 @@ async fn open_requests_stay() -> Result<()> {
 }
 
 #[tokio::test]
+async fn who_leaves_can_lose_earlier_versions() -> Result<()> {
+    with_server(async |env| access_changes::who_leaves_can_lose_earlier_versions(env).await).await
+}
+
+#[tokio::test]
 async fn an_upload_says_who_cannot_see_it() -> Result<()> {
     with_server(async |env| access_changes::an_upload_says_who_cannot_see_it(env).await).await
 }
