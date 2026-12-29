@@ -9,11 +9,15 @@ description = "Turns the settings of myctx into the options that the server and 
 anyhow = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-config = { workspace = true }
+myctx-core = { workspace = true }
+myctx-search = { workspace = true }
 myctx-types = { workspace = true }
 secrecy = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 myctx-keyfiles = { workspace = true, features = ["test-util"] }
+rstest = { workspace = true }
 
 [lints]
 workspace = true

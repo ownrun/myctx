@@ -20,6 +20,7 @@ pub fn test_state(config: Config) -> anyhow::Result<ConsoleState> {
     );
     Ok(ConsoleState {
         oauth: Arc::new(OAuthState::new(config.clone(), pools.clone())?),
+        search: Arc::default(),
         sources: None,
         blobs: Arc::new(TestBlobStore(|| async { None })),
         transfers: Arc::new(FileTransfers::new(config.clone(), pools.clone(), None)),

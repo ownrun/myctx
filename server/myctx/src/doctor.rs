@@ -15,6 +15,7 @@ use myctx_config::{
 use myctx_core::db::DbPools;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::probe_oidc_provider_discovery_and_jwks;
+use myctx_options::pools::pool_options;
 use myctx_options::stores;
 use myctx_types::StoreName;
 use secrecy::ExposeSecret as _;
@@ -234,7 +235,7 @@ pub fn check_key_file_permissions(path: &Path, label: &str) -> Result<String> {
 )]
 async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     let result = async {
-        let pools = DbPools::connect(config).await?;
+        let pools = DbPools::connect(&pool_options(config)?).await?;
         let check_res = async {
             myctx_database::check_version(pools.main_pool()).await?;
             boot_self_check(&pools).await

@@ -15,10 +15,10 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `server/myctx/tests/` - CLI, administrative operations and storage recovery tests.
 - `server/myctx-{files,search,sources}/tests/` - live file link, indexing and source draft tests.
 - `server/myctx-config/` - configuration parsing, validation and runtime prerequisite checks (zero `axum`/`sqlx`/`tokio`).
-- `server/myctx-options/` - turns the settings into the options that the server and the owner commands both need, today those of the blob stores (no requests or database).
+- `server/myctx-options/` - turns the settings into the options that the server and the owner commands both need, today those of the blob stores, the database pools and search (no requests or SQL).
 - `server/myctx-caller/` - who asks (`Caller`), and the error that services answer with (no database, HTTP or MCP).
 - `server/myctx-core/` - PostgreSQL pools, the transactions of a person (`UserTx`) and of the server (`SystemTx`), row decoding, and the errors of the database.
-- `server/myctx-keyfiles/` - reads and checks `age` key files and public keys (no settings, database or blob store).
+- `server/myctx-keyfiles/` - reads and checks `age` key files and public keys, and checks who may read the file of any other key (no settings, database or blob store).
 - `server/myctx-sealing/` - encrypts sensitive texts and logins with the key of the database, and seals that key for the server key and the recovery key (no database or HTTP).
 - `server/myctx-email/` - reads a raw email: headers, text, attachments, message IDs and subjects (no network or database).
 - `server/myctx-outbound/` - decides if it is safe to connect to an address: the list of non-public IP ranges, and the lookup of a host that a person entered.

@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 use clap::Subcommand;
-use myctx_config::EmbeddingBackend;
+use myctx_options::search::embedding_profiles;
 use myctx_search::embeddings::model_identity;
+use myctx_search::options::EmbeddingBackend;
 use myctx_types::{
     EmbeddingModelState, EmbeddingProfile, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION,
 };
@@ -42,7 +43,7 @@ type Profiles = BTreeMap<EmbeddingProfile, EmbeddingBackend>;
 pub(super) async fn command(pool: &PgPool, action: &ModelAction) -> Result<()> {
     let profiles = match action {
         ModelAction::Add { .. } | ModelAction::Activate { .. } => {
-            EmbeddingBackend::profiles_from_env()?
+            embedding_profiles(&myctx_config::EmbeddingBackend::profiles_from_env()?)
         }
         _ => Profiles::new(),
     };

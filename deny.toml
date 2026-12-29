@@ -40,6 +40,7 @@ deny = [
     "myctx-http",
     "myctx-mcp",
     "myctx-oauth",
+    "myctx-options",
     "myctx-search",
     "myctx-sources",
     "myctx-store",

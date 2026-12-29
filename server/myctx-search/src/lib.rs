@@ -5,5 +5,6 @@
 pub mod documents;
 pub mod embeddings;
 pub mod files;
+pub mod options;
 pub mod orientation;
 pub mod shared;

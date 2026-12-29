@@ -11,11 +11,12 @@ hex = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
 myctx-caller = { workspace = true }
-myctx-config = { workspace = true }
 myctx-core = { workspace = true }
+myctx-keyfiles = { workspace = true }
 myctx-store = { workspace = true }
 myctx-types = { workspace = true }
 reqwest = { workspace = true }
+secrecy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

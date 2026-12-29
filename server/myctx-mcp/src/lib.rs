@@ -13,6 +13,7 @@ use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_config::Config;
 use myctx_core::db::DbPools;
+use myctx_search::options::SearchOptions;
 use myctx_sources::SourcesHandle;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::Extension;
@@ -151,6 +152,7 @@ pub struct MyctxMcpServer {
 impl MyctxMcpServer {
     pub fn new(
         config: Arc<Config>,
+        search: Arc<SearchOptions>,
         pools: DbPools,
         blobs: Arc<dyn BlobStore>,
         sources: Option<SourcesHandle>,
@@ -165,6 +167,7 @@ impl MyctxMcpServer {
         Self {
             deps: ToolDeps {
                 config,
+                search,
                 pools,
                 blobs,
                 sources,
@@ -671,6 +674,7 @@ impl ServerHandler for MyctxMcpServer {
 /// Build the stateless JSON Streamable HTTP MCP service (`rmcp 3.13`) configured per RFC Sec 4.2.
 pub fn streamable_http_service(
     config: Arc<Config>,
+    search: Arc<SearchOptions>,
     pools: DbPools,
     blobs: Arc<dyn BlobStore>,
     sources: Option<SourcesHandle>,
@@ -686,7 +690,7 @@ pub fn streamable_http_service(
         .with_allowed_origins(rmcp_origins)
         .with_max_request_body_bytes(max_body);
 
-    let server = MyctxMcpServer::new(config, pools, blobs, sources);
+    let server = MyctxMcpServer::new(config, search, pools, blobs, sources);
 
     Ok(StreamableHttpService::new(
         move || Ok(server.clone()),
@@ -1078,7 +1082,13 @@ required_scopes = ["context:read"]
         let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
             blob_dir.path().to_path_buf(),
         )?);
-        let server = MyctxMcpServer::new(config.clone(), pools.clone(), blobs.clone(), None);
+        let server = MyctxMcpServer::new(
+            config.clone(),
+            Arc::default(),
+            pools.clone(),
+            blobs.clone(),
+            None,
+        );
         let legacy = server.tool_list(None, None)?;
         assert_eq!(legacy.tools.len(), 14);
         assert_eq!((legacy.ttl_ms, legacy.cache_scope), (None, None));
@@ -1130,7 +1140,8 @@ enabled = true
         ));
         let sources_handle = SourcesHandle { sync };
 
-        let server_all = MyctxMcpServer::new(config, pools, blobs, Some(sources_handle));
+        let server_all =
+            MyctxMcpServer::new(config, Arc::default(), pools, blobs, Some(sources_handle));
         assert_eq!(server_all.tool_router.list_all().len(), 18);
 
         let info = server.get_info();

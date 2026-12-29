@@ -1231,6 +1231,7 @@ async fn verify_successive_edits(
     );
     let app = myctx_http::router(Arc::new(ConsoleState {
         config: env.config.clone(),
+        search: Arc::default(),
         oauth: env.oauth.clone(),
         sources: None,
         blobs: Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?),

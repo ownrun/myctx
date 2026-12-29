@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use myctx_caller::{Caller, ServiceError};
-use myctx_config::Config;
 use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
@@ -21,6 +20,7 @@ pub use self::provider::{ProviderCheck, check_provider, model_identity};
 use crate::documents::{
     DocumentListRow, SearchDocumentsQuery, SearchPreview, map_document_list_row, shown_page,
 };
+use crate::options::SearchOptions;
 
 const QUERY_TIMEOUT: Duration = Duration::from_millis(900);
 static QUERY_SLOTS: Semaphore = Semaphore::const_new(4);
@@ -58,13 +58,13 @@ fn unavailable(stage: &'static str, profile: Option<&str>, error: &dyn std::fmt:
 /// Check enrollment and accessible vectors before sending any query text.
 /// The caller handles fallback using the actual keyword results.
 pub(crate) async fn search(
-    cfg: &Config,
+    options: &SearchOptions,
     pools: &DbPools,
     caller: &Caller,
     q: SearchDocumentsQuery,
     times: &mut QueryTimes,
 ) -> Vec<DocumentListRow> {
-    let result = try_search(cfg, pools, caller, q, times).await;
+    let result = try_search(options, pools, caller, q, times).await;
     if result.is_some() {
         times.outcome = Some("ranked");
     }
@@ -110,14 +110,14 @@ async fn set_search_scope(
 }
 
 async fn try_search(
-    cfg: &Config,
+    options: &SearchOptions,
     pools: &DbPools,
     caller: &Caller,
     q: SearchDocumentsQuery,
     times: &mut QueryTimes,
 ) -> Option<Vec<DocumentListRow>> {
     let query = q.query.as_deref()?;
-    let profiles = &cfg.secrets.embedding_profiles;
+    let profiles = &options.profiles;
     let default = profiles.get("default");
     let default_key = default
         .map(EmbeddingProvider::model_key)
