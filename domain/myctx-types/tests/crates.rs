@@ -69,13 +69,17 @@ struct FoundCrate {
     gives_database: Vec<(String, PathBuf)>,
 }
 
-/// Whoever holds one of these can use the database, also without a dependency on `myctx-core`.
-const DATABASE: [&str; 8] = [
+/// Whoever holds one of these can use the database or its keys, also without a dependency on `myctx-core`. The keys of
+/// the file stores count too.
+const DATABASE: [&str; 11] = [
     "DbPools",
     "Keys",
     "PgConnection",
     "PgPool",
     "Pool",
+    "PoolConnection",
+    "StoreKeyRuntime",
+    "StoreRegistry",
     "SystemTx",
     "Transaction",
     "UserTx",
@@ -259,8 +263,9 @@ fn without_tests(source: &str) -> String {
         .collect()
 }
 
-/// The public fields, types and functions that hand out the database. To take it is fine, because routes and tools have
-/// none to give. This finds mistakes, not code that hides them, for example in an enum or behind an alias.
+/// The public fields, types and functions that hand out the database or its keys. To take them is fine, because routes
+/// and tools have none to give. This finds mistakes, not code that hides them, for example in an enum or behind an
+/// alias.
 fn gives_database(code: &str) -> Vec<String> {
     let lines: Vec<_> = code.lines().map(str::trim).collect();
     lines
@@ -280,9 +285,15 @@ fn gives_database(code: &str) -> Vec<String> {
             } else {
                 &['{', ';', ',']
             };
-            let length = lines[start..]
-                .iter()
-                .position(|line| line.ends_with(ends))?;
+            // A wrapped pattern of a parameter has a brace too.
+            let mut open = 0_isize;
+            let length = lines[start..].iter().position(|line| {
+                if is_function {
+                    open += line.matches('(').count() as isize;
+                    open -= line.matches(')').count() as isize;
+                }
+                open == 0 && line.ends_with(ends)
+            })?;
             let item = lines[start..=start + length].join(" ");
             let given = if is_function {
                 // A closure among the parameters gets what it takes.
@@ -425,7 +436,7 @@ fn problems(plan: &Plan, sql: &Sql, found: &[FoundCrate]) -> Vec<String> {
                 if planned.layer == Layer::Service {
                     problems.extend(c.gives_database.iter().map(|(item, file)| {
                         format!(
-                            "{} gives the database to routes and tools in {}: {item}. Keep it private.",
+                            "{} gives the database or its keys to routes and tools in {}: {item}. Keep it private.",
                             c.name,
                             file.display()
                         )
@@ -785,7 +796,7 @@ fn a_correct_plan_has_no_problems() -> Result<()> {
 #[case::service_gives_database(
     r#""engine""#,
     r#""service""#,
-    "files gives the database to routes and tools in lib.rs: pub pools: DbPools,"
+    "files gives the database or its keys to routes and tools in lib.rs: pub pools: DbPools,"
 )]
 #[case::no_owner(r#"["01_files"]"#, "[]", "01_files.sql has no owner")]
 #[case::two_owners(
@@ -854,6 +865,13 @@ fn changes_are_found(#[case] code: &str, #[case] expected: &[&str]) {
 )]
 #[case::reference_to_the_field("type Target = DbPools;", true)]
 #[case::other_name("pub use myctx_core::db::DbPools;", true)]
+#[case::pattern_on_several_lines(
+    "pub async fn begin(\n    FileTransfers {\n        pools,\n        ..\n    }: &FileTransfers,\n) -> Result<UserTx, ServiceError> {",
+    true
+)]
+#[case::connection("pub async fn connection(&self) -> PoolConnection<Postgres> {", true)]
+#[case::stores("pub fn registry(&self) -> Option<&Arc<StoreRegistry>> {", true)]
+#[case::keys_of_a_store("pub keys: Arc<StoreKeyRuntime>,", true)]
 #[case::whole_crate("pub use sqlx;", true)]
 #[case::glob("pub use myctx_core::*;", true)]
 #[case::module("pub use myctx_core::db;", true)]
