@@ -1,5 +1,5 @@
 //! Changes that an assistant asks the person for: the request, the answer, and that an answer counts once.
-//! `myctx-records` shows what would change and makes the change.
+//! `myctx-requests` shows what would change and makes the change.
 use jiff::Timestamp;
 use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;

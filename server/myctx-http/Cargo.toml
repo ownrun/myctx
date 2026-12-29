@@ -22,6 +22,7 @@ myctx-caller = { workspace = true }
 myctx-core = { workspace = true }
 myctx-oauth = { workspace = true }
 myctx-records = { workspace = true }
+myctx-requests = { workspace = true }
 myctx-search = { workspace = true }
 myctx-sources = { workspace = true }
 myctx-transfers = { workspace = true }

@@ -124,9 +124,7 @@ pub struct ApprovedRecord {
     pub version_id: VersionUuid,
     pub version: i32,
     pub title: String,
-    /// Empty while the text is only in `sealed`. `myctx-records` opens it.
     pub body: String,
-    pub sealed: Option<SealedValue>,
     pub tags: Option<Vec<String>>,
     pub starts_on: Option<Timestamp>,
     pub ends_on: Option<Timestamp>,
@@ -145,14 +143,34 @@ pub struct ApprovedRecord {
     pub replaced_at: Option<Timestamp>,
 }
 
+/// An approved record whose text may still be encrypted. Only [`Self::open`] gives it, so nobody takes a missing text
+/// for an empty one.
+pub struct SealedApprovedRecord {
+    record: ApprovedRecord,
+    sealed: Option<SealedValue>,
+}
+
+impl SealedApprovedRecord {
+    /// `decrypt` opens the text of the record with this ID.
+    pub fn open(
+        mut self,
+        decrypt: impl FnOnce(RecordUuid, &SealedValue) -> Result<String, ServiceError>,
+    ) -> Result<ApprovedRecord, ServiceError> {
+        if let Some(sealed) = self.sealed {
+            self.record.body = decrypt(self.record.record_id, &sealed)?;
+        }
+        Ok(self.record)
+    }
+}
+
 /// Read a record with an approval that is in force, and log it. It needs a transaction that can write, and locks the
 /// approval, so call it after a save. With an approval, a version that is not there is `NOT_FOUND`.
 pub async fn read_approved(
     tx: &mut UserTx,
     id: RecordOrVersionUuid,
     version: Option<i32>,
-) -> Result<Option<ApprovedRecord>, ServiceError> {
-    let approved: Option<ApprovedRecord> =
+) -> Result<Option<SealedApprovedRecord>, ServiceError> {
+    let approved: Option<SealedApprovedRecord> =
         sqlx::query("SELECT * FROM context.read_approved($1, $2)")
             .bind(id.as_uuid())
             .bind(version)
@@ -160,13 +178,12 @@ pub async fn read_approved(
             .await
             .map_err(from_sqlx)?
             .map(|row| {
-                Ok::<_, ServiceError>(ApprovedRecord {
+                let record = ApprovedRecord {
                     record_id: row.entity_uuid("record_id")?,
                     version_id: row.entity_uuid("version_id")?,
                     version: row.get("version"),
                     title: row.get("title"),
                     body: row.get::<Option<_>, _>("body").unwrap_or_default(),
-                    sealed: sealed(&row)?,
                     tags: row.get("tags"),
                     starts_on: row.opt_timestamp("starts_on"),
                     ends_on: row.opt_timestamp("ends_on"),
@@ -181,6 +198,10 @@ pub async fn read_approved(
                     actor_app: row.get("actor_app"),
                     change_reason: row.get("change_reason"),
                     replaced_at: row.opt_timestamp("replaced_at"),
+                };
+                Ok::<_, ServiceError>(SealedApprovedRecord {
+                    record,
+                    sealed: sealed(&row)?,
                 })
             })
             .transpose()?;

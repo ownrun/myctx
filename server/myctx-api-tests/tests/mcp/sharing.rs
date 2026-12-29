@@ -3,8 +3,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode};
+use myctx_caller::Caller;
+use myctx_requests::{take_assistants, take_reads};
 use myctx_test_support::fixtures::{TestServer, WebClient, json_arr, json_str, shown};
-use myctx_types::{ApprovalTime, RecordKind, RecordUuid};
+use myctx_types::{AgentId, ApprovalTime, EffectiveScopes, RecordKind, RecordUuid};
 use serde_json::{Value, json};
 
 use crate::saving::set_levels;
@@ -478,6 +480,21 @@ pub async fn asking_about_assistants(env: &TestServer) -> Result<()> {
         .context("its own entry")?
         .clone();
     assert_eq!(own["document_level"], "edit", "{own}");
+
+    // Whatever a tool does, the server reads this only once for each click.
+    let agent = AgentId::try_new(json_str(&own, "id")?)?;
+    let scopes = EffectiveScopes::console_full().with_agent(Some(agent));
+    #[expect(clippy::disallowed_methods, reason = "a test")]
+    let caller = Caller::new(env.alice_id, scopes, "test");
+    let unasked = take_reads(&env.pools, &caller, id).await?;
+    assert!(unasked.is_none(), "{unasked:?}");
+    alice
+        .answer_change(&ask(&call("list")).await?, true)
+        .await?;
+    for allowed in [true, false] {
+        let list = take_assistants(&env.pools, &caller, None, 1).await?;
+        assert_eq!(list.is_some(), allowed);
+    }
 
     let sign_ins = call("list_sign_ins");
     alice.answer_change(&ask(&sign_ins).await?, true).await?;
@@ -1627,6 +1644,49 @@ pub async fn the_owner_of_a_circle_locks_in_order(env: &TestServer) -> Result<()
         tokio::try_join!(other, change)
     })
     .await??;
+    Ok(())
+}
+
+/// Taking away one access locks the record first, like the call for several records. Otherwise each could wait for the other.
+pub async fn taking_one_access_away_locks_the_record_first(env: &TestServer) -> Result<()> {
+    let [id, _] = two_of_bob(env, "family").await?;
+    share_with_alice(env, id, "read").await?;
+    let member = format!("{}/members/{}", path(id), env.alice_role);
+    // Bob owns the record, and Alice the circle.
+    for (person, url, access) in [
+        (
+            env.bob_web().await?,
+            member,
+            "SELECT FROM context.record_members WHERE record_id = $1 AND role = 'read' FOR UPDATE NOWAIT",
+        ),
+        (
+            env.alice_web().await?,
+            format!("{}/circles/family", path(id)),
+            "SELECT FROM context.record_circles WHERE record_id = $1 FOR UPDATE NOWAIT",
+        ),
+    ] {
+        let mut changing = env.ephemeral_admin_pool.begin().await?;
+        sqlx::query(LOCK_RECORD)
+            .bind(id.as_uuid())
+            .execute(&mut *changing)
+            .await?;
+        let other = async {
+            somebody_waits_for(env, &mut changing).await?;
+            let locked = sqlx::query(access)
+                .bind(id.as_uuid())
+                .execute(&mut *changing)
+                .await
+                .with_context(|| format!("{url} holds the access"))?;
+            assert_eq!(locked.rows_affected(), 1);
+            changing.rollback().await?;
+            anyhow::Ok(())
+        };
+        let change = person.req_status(Method::DELETE, &url, Some(json!({})), StatusCode::OK);
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::try_join!(other, change)
+        })
+        .await??;
+    }
     Ok(())
 }
 

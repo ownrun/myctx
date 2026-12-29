@@ -8,7 +8,6 @@ use axum::http::StatusCode;
 use myctx_access::approvals;
 use myctx_access::approvals::Decided;
 use myctx_oauth::WebSessionUser;
-use myctx_records::requests;
 use myctx_types::{QuestionUuid, RecordUuid};
 use myctx_wire::agents::{
     AgentApprovalsQuery, AnswerQuestionRequest, AnswerQuestionResponse, EndedApprovalsResponse,
@@ -66,7 +65,7 @@ async fn get_question(
         return Ok(no_cache_json(&question_view(question)));
     }
     let caller = session.caller().with_reason("Looked at a request");
-    let request = requests::open_request(&state.pools, &caller, id)
+    let request = myctx_requests::open_request(&state.pools, &caller, id)
         .await?
         .ok_or_else(no_question)?;
     Ok(no_cache_json(&request_view(request)?))
@@ -88,7 +87,7 @@ async fn post_answer(
     if let Some(allowed) = approvals::answer_question(&state.pools, &caller, id, allow).await? {
         return Ok(no_cache_json(&AnswerQuestionResponse { allowed }));
     }
-    if !requests::answer_request(&state.pools, &caller, id, seen).await? {
+    if !myctx_requests::answer_request(&state.pools, &caller, id, seen).await? {
         return Err(no_question());
     }
     let allowed = Vec::new();

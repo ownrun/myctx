@@ -113,7 +113,7 @@ pub async fn archive_records(
     Ok(out)
 }
 
-pub(crate) async fn archive_records_in_tx(
+pub async fn archive_records_in_tx(
     tx: &mut UserTx,
     records: &RecordsToChange,
     archive: bool,

@@ -26,11 +26,8 @@ pub(crate) async fn open_approved_in_tx(
     version: Option<i32>,
     keys: &Keys,
 ) -> Result<Option<ApprovedRecord>, ServiceError> {
-    let mut approved = read_approved(tx, id, version).await?;
-    if let Some(record) = &mut approved
-        && let Some(sealed) = record.sealed.take()
-    {
-        record.body = keys.open_text(record.record_id, &sealed)?;
-    }
-    Ok(approved)
+    read_approved(tx, id, version)
+        .await?
+        .map(|approved| approved.open(|id, sealed| keys.open_text(id, sealed)))
+        .transpose()
 }

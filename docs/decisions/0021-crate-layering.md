@@ -320,11 +320,11 @@ A small public API shows that a border is right. Everything else is private.
 | `myctx-admin` | One function for each command |
 | `myctx-auth` | Sign in, sign out, check a token, look up a person. Each check returns a `Caller` |
 | `myctx-access` | Share, stop sharing, move to another space, circles, limits of an assistant, ask for and answer an approval |
-| `myctx-records` | Open, save, attach, archive, restore and delete, always by ID. Make a record sensitive. Do what a person allowed an assistant |
+| `myctx-records` | Open, save, attach, archive, restore and delete, always by ID. Make a record sensitive |
 | `myctx-transfers` | Start, continue and finish an upload, open a file, create a file link |
 | `myctx-search` | Find, list, and the job that keeps the index |
 | `myctx-plugins` | Connect, browse, import, and the job that syncs |
-| `myctx-caller` | `Caller`, `ServiceError` with its codes, and the details of a version conflict |
+| `myctx-caller` | Two types: `Caller` and `ServiceError` |
 | `myctx-db` | The connection, `UserTx`, `SystemTx`, and reading typed rows |
 | `myctx-schema` | Check, migrate, revert |
 | `myctx-blobs` | Write, read and delete, an upload in parts, the store keys, and check, re-encrypt or clean a whole store |
@@ -365,10 +365,7 @@ way, on 2026-12-28:
   a cycle.
 - **Access can be separate from records.** Moving a record to another space stays with access,
   because it changes who can see it. So does the list of files that a person or circle cannot see.
-  A few small types move down.
-- **Doing what a person allowed an assistant needs both.** It can share a record, but also restore
-  it or go back to an earlier version. So `myctx-access` keeps the request and the answer, and
-  `myctx-records` shows the change and makes it, in the same transaction as the answer.
+  A few small types move down, such as the details of a version conflict to `myctx-caller`.
 - **`myctx-files` does four jobs.** Only moving the bytes stays in `myctx-transfers`. Where a file
   may go and adding it as a record go to `myctx-records`. Reading its text for search goes to
   `myctx-search`. It also encrypts large uploads itself and calls S3. That goes to `myctx-blobs`.

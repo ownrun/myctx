@@ -105,6 +105,12 @@ never_knows = "Stored bytes, other systems or lists"
 uses = ["myctx-access", "myctx-caller", "myctx-core", "myctx-types"]
 owns = ["04_records", "06_links", "07_history", "08_files", "13_quotas", "16_trash"]
 
+[crates.myctx-requests]
+layer = "service"
+question = "How is a change made that the person allowed with one click?"
+never_knows = "How the change itself works: it asks the service"
+uses = ["myctx-access", "myctx-caller", "myctx-core", "myctx-records", "myctx-types"]
+
 [crates.myctx-search]
 layer = "service"
 question = "How do I find it? This includes the lists of documents and files."
@@ -162,6 +168,7 @@ uses = [
   "myctx-caller",
   "myctx-oauth",
   "myctx-records",
+  "myctx-requests",
   "myctx-search",
   "myctx-sources",
   "myctx-transfers",
@@ -180,6 +187,7 @@ uses = [
   "myctx-caller",
   "myctx-oauth",
   "myctx-records",
+  "myctx-requests",
   "myctx-search",
   "myctx-sources",
   "myctx-transfers",

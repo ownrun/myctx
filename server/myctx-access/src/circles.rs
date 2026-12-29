@@ -1116,7 +1116,7 @@ async fn circle_has_sensitive(tx: &mut UserTx, circle: &CircleName) -> Result<bo
         .map_err(from_sqlx)
 }
 
-fn sensitive_confirm_err(msg: String, details: Value) -> ServiceError {
+pub(crate) fn sensitive_confirm_err(msg: String, details: Value) -> ServiceError {
     ServiceError::tool_with_details(ErrorCode::SensitiveShareConfirmationRequired, msg, details)
 }
 
@@ -1253,7 +1253,7 @@ pub async fn set_document_member_role(
         .await
 }
 
-/// Returns whether the record is sensitive.
+/// Returns whether the record is sensitive. The caller has called [`lock_approvals`].
 pub(crate) async fn remove_member(
     tx: &mut UserTx,
     document_id: RecordUuid,
@@ -1310,6 +1310,7 @@ pub async fn remove_document_member(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
+                lock_approvals(tx, &[document_id], None).await?;
                 let sensitive = remove_member(tx, document_id, &member).await?;
                 let files_still_shared =
                     files_by_share(tx, document_id, Some(&member), None, true).await?;
@@ -1524,7 +1525,7 @@ pub async fn set_document_circle_access(
         .await
 }
 
-/// Returns whether the record is sensitive.
+/// Returns whether the record is sensitive. The caller has called [`lock_approvals`].
 pub(crate) async fn unlink_circle(
     tx: &mut UserTx,
     document_id: RecordUuid,
@@ -1590,6 +1591,7 @@ pub async fn unlink_document_circle(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
+                lock_approvals(tx, &[document_id], Some(&circle)).await?;
                 let sensitive = unlink_circle(tx, document_id, &circle).await?;
                 let files_still_shared =
                     files_by_share(tx, document_id, None, Some(&circle), true).await?;

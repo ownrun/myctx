@@ -370,7 +370,7 @@ pub async fn restore_version(
     Ok(revision)
 }
 
-pub(crate) async fn restore_version_in_tx(
+pub async fn restore_version_in_tx(
     tx: &mut UserTx,
     id: RecordUuid,
     expected_revision: i32,
