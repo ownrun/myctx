@@ -2,12 +2,10 @@
 use jiff::Timestamp;
 use myctx_access::sharing::{CannotSee, cannot_see};
 use myctx_caller::ServiceError;
-use myctx_core::db::add_blob;
 use myctx_core::tx::UserTx;
 use myctx_core::{Keys, RowTimestamp, RowValidated, from_sqlx};
 use myctx_types::{
-    BlobPutResult, RecordPrefix, RecordUuid, SealedValue, Sha256Hex, SpaceName, UploadFilename,
-    VersionUuid,
+    RecordPrefix, RecordUuid, SealedValue, Sha256Hex, SpaceName, UploadFilename, VersionUuid,
 };
 use sqlx::Row;
 
@@ -37,8 +35,8 @@ pub struct UploadedFileResult {
     pub cannot_see: CannotSee,
 }
 
-/// Uploaded contents that are stored but not yet a file.
-pub struct CommitUploadParams {
+/// Contents that are stored but not yet a file.
+pub struct NewContents {
     pub place: UploadPlace,
     pub filename: String,
     /// Not used for a new version, which keeps the description of the file.
@@ -46,20 +44,22 @@ pub struct CommitUploadParams {
     pub mime_type: String,
 }
 
-pub async fn publish_version(
+/// Add contents as a new file or as a new version of one, if the caller may. `version` is the ID that the version
+/// gets. The same transaction must have recorded the contents before, because it locks them before any record.
+pub async fn add_contents(
     tx: &mut UserTx,
-    params: CommitUploadParams,
-    staged: BlobPutResult,
+    new: NewContents,
     version: VersionUuid,
+    checksum: Sha256Hex,
+    size_bytes: u64,
     keys: &Keys,
 ) -> Result<UploadedFileResult, ServiceError> {
-    let CommitUploadParams {
+    let NewContents {
         place,
         filename,
         description,
         mime_type,
-    } = params;
-    add_blob(tx, &staged).await?;
+    } = new;
     let document_id = place.attach_to();
     match place {
         UploadPlace::New {
@@ -82,7 +82,7 @@ pub async fn publish_version(
             .bind(prefix.as_str())
             .bind(sensitive)
             .bind(&mime_type)
-            .bind(staged.sha256_hex.as_str())
+            .bind(checksum.as_str())
             .bind(version.as_uuid())
             .bind(attach_to.map(RecordUuid::into_uuid))
             .bind(id.as_uuid())
@@ -106,7 +106,7 @@ pub async fn publish_version(
             .bind(current.id.as_uuid())
             .bind(current.revision)
             .bind(&mime_type)
-            .bind(staged.sha256_hex.as_str())
+            .bind(checksum.as_str())
             .bind(name.as_str())
             .bind(version.as_uuid())
             .execute(&mut **tx)
@@ -119,8 +119,8 @@ pub async fn publish_version(
         version,
         document_id,
         mime_type,
-        staged.size_bytes,
-        staged.sha256_hex,
+        size_bytes,
+        checksum,
         keys,
     )
     .await

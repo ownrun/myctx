@@ -20,21 +20,6 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
 $$;
 GRANT EXECUTE ON FUNCTION mcp.check_file_published(uuid) TO myctx_mcp;
 
--- Record contents that the server has just stored and hashed. The new copy replaces an
--- older one, which repairs contents that were lost or damaged. gc-blobs removes the old copy.
-CREATE FUNCTION context.add_blob(p_sha256 text, p_size bigint, p_uri text) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-BEGIN
-  IF NOT coalesce(context.my_is_enabled() AND context.has_scope('vault:write'), false) THEN
-    RAISE insufficient_privilege;
-  END IF;
-  INSERT INTO context.blobs AS b (sha256, size_bytes, uri) VALUES (p_sha256, p_size, p_uri)
-  ON CONFLICT (sha256) DO UPDATE SET size_bytes = EXCLUDED.size_bytes, uri = EXCLUDED.uri, data = NULL
-    WHERE b.uri IS DISTINCT FROM EXCLUDED.uri;
-END;
-$$;
-GRANT EXECUTE ON FUNCTION context.add_blob(text, bigint, text) TO myctx_user;
-
 -- Whether these contents were attached to a document before. An import must also see files that are sensitive,
 -- archived, replaced or in the trash. Otherwise each new message of a thread would bring them back as they were.
 -- It does not tell of a file that the person cannot see.

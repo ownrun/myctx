@@ -11,8 +11,11 @@ use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
 use myctx_records::files::FileContents;
+use myctx_records::files::text::{FileText, save_text, saved_text};
 use myctx_transfers::download::find_contents;
-use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, Sha256Hex, UserId, VersionUuid};
+use myctx_types::{
+    EffectiveScopes, FILE_EXTRACTOR_VERSION, RecordUuid, Sha256Hex, UserId, VersionUuid,
+};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -27,16 +30,6 @@ pub type UnreadableFiles = HashSet<(VersionUuid, String)>;
 
 /// The version, the file, the checksum and the MIME type.
 pub type FileCandidate = (Uuid, Uuid, String, String);
-
-/// Whether the worker may read the version `f` of the file `r`. The text is saved unencrypted, so the
-/// contents of an encrypted store and sensitive files are read only for semantic search ($1) with files.
-macro_rules! may_read_text {
-    () => {
-        "NOT r.sensitive AND (($1 AND context.file_embedding_access(r.space)>=2 AND NOT ('no-embed'=ANY(r.tags)))
-          OR EXISTS (SELECT FROM context.blobs b WHERE b.sha256=f.checksum
-            AND (b.uri IS NULL OR b.uri LIKE 'blob:%')))"
-    };
-}
 
 pub struct Extractor {
     /// Whether semantic search is on.
@@ -85,22 +78,12 @@ pub async fn read_text(
     }
     let version = file.version_id;
     // A read with an approval is logged.
-    let pages: Option<String> = pools
+    let text = pools
         .with_write_tx(caller, move |tx| {
-            Box::pin(async move {
-                sqlx::query_scalar(
-                    "SELECT coalesce(
-                       (SELECT string_agg(body, E'\\n\\n' ORDER BY page_no) FROM context.record_pages WHERE version_id = $1),
-                       context.read_approved_pages($1))",
-                )
-                .bind(version.as_uuid())
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(from_sqlx)
-            })
+            Box::pin(async move { saved_text(tx, version).await })
         })
         .await?;
-    Ok(pages.filter(|text| !text.is_empty()).ok_or(NoText::NoText))
+    Ok(text.filter(|text| !text.is_empty()).ok_or(NoText::NoText))
 }
 
 /// The next file after `after` that has no text yet.
@@ -125,7 +108,7 @@ pub async fn next_candidate(
            AND (f.mime_type LIKE 'text/%' OR f.mime_type='application/json')
            AND COALESCE(f.size_bytes,0)<=$2 AND f.checksum IS NOT NULL
            AND ",
-        may_read_text!(),
+        myctx_records::may_read_text!(),
         "
            AND ($3::uuid IS NULL OR f.id > $3)
            AND NOT EXISTS (SELECT FROM context.record_pages p WHERE p.version_id = f.id
@@ -186,39 +169,18 @@ impl Extractor {
             unreadable.insert((id, checksum));
             return Ok(true);
         };
-        let inserted = pools
+        let read = FileText {
+            version: id,
+            file: RecordUuid::from_non_nil(record)?,
+            mime_type: mime,
+            text,
+        };
+        let saved = pools
             .with_write_tx(&caller.with_reason("Index file text"), move |tx| {
-                Box::pin(async move {
-                    // Lock the file, then the version, and check again that it is current and may be read.
-                    // The policy for new pages checks the access.
-                    let result = sqlx::query(concat!(
-                        "WITH source AS (
-                    SELECT f.id, r.id AS record_id FROM context.records r
-                    JOIN context.record_versions f ON f.record_id = r.id
-                    WHERE r.id = $3 AND f.id = $2 AND f.replaced_at IS NULL AND r.archived_at IS NULL
-                      AND f.mime_type = $4 AND ",
-                        may_read_text!(),
-                        "
-                    FOR SHARE OF r
-                 )
-                 INSERT INTO context.record_pages(version_id, record_id, extractor, page_no, body)
-                 SELECT s.id, s.record_id, $5, 1, $6 FROM source s
-                 ON CONFLICT DO NOTHING",
-                    ))
-                    .bind(embeddings)
-                    .bind(id.as_uuid())
-                    .bind(record)
-                    .bind(mime)
-                    .bind(FILE_EXTRACTOR_VERSION)
-                    .bind(text)
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)?;
-                    Ok(result.rows_affected() > 0)
-                })
+                Box::pin(async move { save_text(tx, embeddings, &read).await })
             })
             .await?;
-        if inserted {
+        if saved {
             pools.wake_embeddings();
         }
         Ok(true)

@@ -4,7 +4,7 @@ use myctx_blobs::uploads::{FinishedUpload, PartUpload};
 use myctx_blobs::{CompletedPart, S3EncryptedBlobStore};
 use myctx_caller::{Caller, ServiceError};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
-use myctx_records::files::contents::{CommitUploadParams, UploadedFileResult, uploaded_file};
+use myctx_records::files::contents::{NewContents, UploadedFileResult, uploaded_file};
 use myctx_records::files::place::UploadPlace;
 use myctx_types::{
     AgentId, AuditReason, AuthScope, BlobPutResult, BlobRef, EffectiveScopes, MimeType,
@@ -1121,7 +1121,7 @@ impl FileTransfers {
         let commit_res = commit_multipart_upload(
             &self.pools,
             &publisher,
-            CommitUploadParams {
+            NewContents {
                 place: session.place.clone(),
                 filename: session.filename.clone(),
                 description,

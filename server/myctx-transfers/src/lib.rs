@@ -1,6 +1,6 @@
 //! How do the bytes of a file get in and out?
 //!
-//! Never knows: The web addresses and tools of the server.
+//! Never knows: How bytes are encrypted and stored, or where a file may go.
 
 pub mod capability;
 pub mod download;

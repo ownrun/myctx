@@ -4,15 +4,25 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx_blobs::BlobStore;
+use myctx_caller::{Caller, ServiceError};
 use myctx_database_tests::enroll_embeddings;
+use myctx_records::files::contents::NewContents;
+use myctx_records::files::place::UploadPlace;
 use myctx_search::text::{Extractor, UnreadableFiles};
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, NewFile, TestServer, WebClient, build_multipart_body, count_disk_blobs,
     json_str, protect, shown,
 };
-use myctx_types::{ApprovalTime, RecordUuid};
+use myctx_transfers::upload::commit_direct_upload;
+use myctx_transfers::{MintUploadRequest, UploadState};
+use myctx_types::{
+    ApprovalTime, DbRole, EffectiveScopes, RecordPrefix, RecordUuid, ShortDescription, SpaceName,
+    VersionUuid,
+};
 use reqwest::Response;
 use serde_json::{Value, json};
+
+use crate::shared::remove_unused_contents;
 
 /// Upload in the console. `place` is the query.
 async fn upload(web: &WebClient<'_>, place: &str, name: &str, text: &str) -> Result<Response> {
@@ -675,5 +685,112 @@ pub async fn who_may_upload(env: &TestServer) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// The checks before an upload can be out of date when its bytes are stored. Then adding the file is refused, nothing
+/// of it stays in the database, the clean-up removes the bytes, and the link is not used up.
+#[expect(clippy::disallowed_methods, reason = "callers of the test")]
+pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
+    let alice = Caller::new(env.alice_id, EffectiveScopes::console_full(), "console");
+    let bob = Caller::new(env.bob_id, EffectiveScopes::console_full(), "console");
+    let web = env.alice_web().await?;
+    let document = env
+        .add_document(env.alice_id, &env.alice_space, "Trip", false)
+        .await?;
+    let file = created(upload(&web, "", "note.txt", "one").await?).await?;
+    let old: VersionUuid = json_str(&file, "version_id")?.parse()?;
+    let place = format!(
+        "replace_file_id={}&expected_revision=1",
+        json_str(&file, "file_id")?
+    );
+    let file = created(upload(&web, &place, "note.txt", "two").await?).await?;
+    let current: VersionUuid = json_str(&file, "version_id")?.parse()?;
+
+    let new = |space: Option<&str>, attach_to| {
+        anyhow::Ok(UploadPlace::New {
+            space: space.map(SpaceName::try_new).transpose()?,
+            prefix: RecordPrefix::default(),
+            sensitive: false,
+            attach_to,
+        })
+    };
+    let store = async |text: &'static str| {
+        env.blobs
+            .put(Box::pin(text.as_bytes()), text.len() as u64)
+            .await
+    };
+    let contents = |place| NewContents {
+        place,
+        filename: "late.txt".into(),
+        description: String::new(),
+        mime_type: "text/plain".into(),
+    };
+    let saved = async || -> Result<(i64, i64, i64)> {
+        Ok(sqlx::query_as(
+            "SELECT (SELECT count(*) FROM context.blobs), (SELECT count(*) FROM context.records),
+                    (SELECT count(*) FROM context.record_versions)",
+        )
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?)
+    };
+    let (in_database, in_store) = (saved().await?, count_disk_blobs(&env.blob_dir));
+
+    let refusals = [
+        (&bob, new(Some(&env.alice_space), None)?, "in her space"),
+        (&bob, new(None, Some(document))?, "on her document"),
+        (&bob, UploadPlace::Replace { version: current }, "her file"),
+        (&alice, UploadPlace::Replace { version: old }, "old version"),
+    ];
+    let expected_in_store = in_store + refusals.len();
+    for (caller, place, text) in refusals {
+        let stored = store(text).await?;
+        let refused = commit_direct_upload(&env.pools, caller, contents(place), stored).await;
+        assert!(
+            matches!(
+                refused,
+                Err(ServiceError::Forbidden(_)
+                    | ServiceError::NotFound(_)
+                    | ServiceError::Tool { .. })
+            ),
+            "{text}: {refused:?}"
+        );
+        assert_eq!(saved().await?, in_database, "{text}");
+    }
+    assert_eq!(count_disk_blobs(&env.blob_dir), expected_in_store);
+    remove_unused_contents(env).await?;
+    assert_eq!(count_disk_blobs(&env.blob_dir), in_store);
+
+    // Publishing uses up the link and adds the file in one transaction.
+    let (token, _) = env
+        .files
+        .links()
+        .mint_upload(MintUploadRequest {
+            place: UploadPlace::Replace { version: old },
+            caller: alice,
+            db_role: DbRole::parse(&env.alice_role)?,
+            description: ShortDescription::default(),
+            reason: None,
+        })
+        .await?;
+    let link = env.files.reserve_upload(&token).await?;
+    let stored = store("by a link").await?;
+    let publish = link.publish(
+        "late.txt".into(),
+        None,
+        "text/plain".into(),
+        stored,
+        "Upload",
+    );
+    assert!(link.run(publish).await.is_err());
+    assert_eq!(saved().await?, in_database);
+    let state = env
+        .files
+        .links()
+        .get_upload(&token)
+        .await?
+        .context("the link is gone")?
+        .state;
+    assert_eq!(state, UploadState::Idle { failed_attempts: 0 });
     Ok(())
 }

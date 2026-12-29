@@ -4,8 +4,9 @@ use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, Caller, ServiceError};
 use myctx_core::Keys;
 use myctx_core::db::DbPools;
+use myctx_core::from_sqlx;
 use myctx_core::tx::UserTx;
-use myctx_records::files::contents::{CommitUploadParams, UploadedFileResult, publish_version};
+use myctx_records::files::contents::{NewContents, UploadedFileResult, add_contents};
 use myctx_records::files::place::PlaceRequest;
 use myctx_types::{AuditReason, BlobPutResult, DocumentBody, UploadFilename, VersionUuid};
 use uuid::Uuid;
@@ -35,16 +36,16 @@ pub struct DirectUploadRequest {
 pub async fn commit_direct_upload(
     pools: &DbPools,
     caller: &Caller,
-    params: CommitUploadParams,
+    new: NewContents,
     staged: BlobPutResult,
 ) -> Result<UploadedFileResult, ServiceError> {
-    commit_upload(pools, caller, params, staged, UploadOrigin::Direct).await
+    commit_upload(pools, caller, new, staged, UploadOrigin::Direct).await
 }
 
 pub async fn commit_multipart_upload(
     pools: &DbPools,
     caller: &Caller,
-    params: CommitUploadParams,
+    new: NewContents,
     staged: BlobPutResult,
     version: VersionUuid,
 ) -> Result<UploadedFileResult, UploadError> {
@@ -53,9 +54,7 @@ pub async fn commit_multipart_upload(
     let published = pools
         .with_file_timeout()
         .with_write_tx_err(caller, move |tx| {
-            Box::pin(
-                async move { publish_multipart_upload(tx, params, staged, version, &keys).await },
-            )
+            Box::pin(async move { publish_multipart_upload(tx, new, staged, version, &keys).await })
         })
         .await?;
     pools.wake_file_indexing();
@@ -70,7 +69,7 @@ pub(crate) enum UploadOrigin {
 pub(crate) async fn commit_upload(
     pools: &DbPools,
     caller: &Caller,
-    params: CommitUploadParams,
+    new: NewContents,
     staged: BlobPutResult,
     origin: UploadOrigin,
 ) -> Result<UploadedFileResult, ServiceError> {
@@ -79,7 +78,7 @@ pub(crate) async fn commit_upload(
     let published = pools
         .with_file_timeout()
         .with_write_tx(caller, move |tx| {
-            Box::pin(async move { publish_upload(tx, params, staged, origin, &keys).await })
+            Box::pin(async move { publish_upload(tx, new, staged, origin, &keys).await })
         })
         .await?;
     pools.wake_file_indexing();
@@ -88,7 +87,7 @@ pub(crate) async fn commit_upload(
 
 async fn publish_multipart_upload(
     tx: &mut UserTx,
-    params: CommitUploadParams,
+    new: NewContents,
     staged: BlobPutResult,
     version: VersionUuid,
     keys: &Keys,
@@ -105,14 +104,14 @@ async fn publish_multipart_upload(
             "Upload session is no longer publishable.",
         ));
     }
-    publish_version(tx, params, staged, version, keys)
+    publish_version(tx, new, staged, version, keys)
         .await
         .map_err(UploadError::App)
 }
 
 async fn publish_upload(
     tx: &mut UserTx,
-    params: CommitUploadParams,
+    new: NewContents,
     staged: BlobPutResult,
     origin: UploadOrigin,
     keys: &Keys,
@@ -124,7 +123,33 @@ async fn publish_upload(
             VersionUuid::now_v7()
         }
     };
-    publish_version(tx, params, staged, version, keys).await
+    publish_version(tx, new, staged, version, keys).await
+}
+
+/// Record contents that a store has just written. Do this before anything that locks or saves a record, or two
+/// transactions can wait for each other. With several blobs, go in the order of their checksums.
+pub async fn add_blob(tx: &mut UserTx, blob: &BlobPutResult) -> Result<(), ServiceError> {
+    let size = i64::try_from(blob.size_bytes)
+        .map_err(|_out_of_range| ServiceError::PayloadTooLarge("File is too large.".into()))?;
+    sqlx::query("SELECT context.add_blob($1, $2, $3)")
+        .bind(blob.sha256_hex.as_str())
+        .bind(size)
+        .bind(blob.blob_ref.to_uri())
+        .execute(&mut **tx)
+        .await
+        .map_err(from_sqlx)?;
+    Ok(())
+}
+
+async fn publish_version(
+    tx: &mut UserTx,
+    new: NewContents,
+    staged: BlobPutResult,
+    version: VersionUuid,
+    keys: &Keys,
+) -> Result<UploadedFileResult, ServiceError> {
+    add_blob(tx, &staged).await?;
+    add_contents(tx, new, version, staged.sha256_hex, staged.size_bytes, keys).await
 }
 
 /// Store a direct (in-memory) file upload for the MCP `upload_file` tool.
@@ -166,7 +191,7 @@ pub async fn store_direct_upload(
     let result = commit_direct_upload(
         pools,
         &auth.caller.with_reason(reason.into_inner()),
-        CommitUploadParams {
+        NewContents {
             place,
             filename,
             description,

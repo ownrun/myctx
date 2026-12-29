@@ -2,6 +2,7 @@
 
 pub mod contents;
 pub mod place;
+pub mod text;
 
 use jiff::Timestamp;
 use myctx_access::approvals::{ApprovedRecord, log_opened};

@@ -18,7 +18,7 @@ use myctx_core::db::DbPools;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
 use myctx_options::stores;
-use myctx_records::files::contents::CommitUploadParams;
+use myctx_records::files::contents::NewContents;
 use myctx_records::files::place::UploadPlace;
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets, mint_web_cookie,
@@ -1790,7 +1790,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
     let late_res = commit_multipart_upload(
         &env.pools,
         &caller,
-        CommitUploadParams {
+        NewContents {
             place: UploadPlace::New {
                 space: None,
                 prefix: myctx_types::RecordPrefix::default(),

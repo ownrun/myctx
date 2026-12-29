@@ -3450,6 +3450,7 @@ dependencies = [
  "myctx-email",
  "myctx-outbound",
  "myctx-sealing",
+ "myctx-transfers",
  "myctx-types",
  "rand 0.10.5",
  "reqwest",

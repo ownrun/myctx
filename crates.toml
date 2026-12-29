@@ -70,7 +70,6 @@ layer = "database"
 question = "With whose rights does this run?"
 never_knows = "The web addresses and tools of the server"
 uses = ["myctx-caller", "myctx-keyfiles", "myctx-sealing", "myctx-types"]
-sql_exceptions."context.add_blob" = "Adds the contents of a file. This and its SQL belong to the crate of the files"
 sql_exceptions."context.reserve_embedding_bytes" = "Counts what embeddings use. This belongs next to the quotas"
 
 [crates.myctx-database]
@@ -121,16 +120,13 @@ uses = [
   "myctx-types",
 ]
 owns = ["11_search", "12_embeddings"]
-sql_exceptions."context.read_approved_pages" = "Reads the text of a sensitive file and notes it. It should ask the crate of the approvals"
-sql_exceptions."context.record_pages" = "Saves the text of a file for search. This belongs in the crate of the records"
 
 [crates.myctx-transfers]
 layer = "service"
 question = "How do the bytes of a file get in and out?"
-never_knows = "The web addresses and tools of the server"
+never_knows = "How bytes are encrypted and stored, or where a file may go"
 uses = ["myctx-access", "myctx-blobs", "myctx-caller", "myctx-core", "myctx-records", "myctx-types"]
 owns = ["15_transfers"]
-sql_exceptions."context.read_approved" = "Opens a sensitive file and notes it. It should ask the crate of the approvals"
 
 [crates.myctx-sources]
 layer = "service"
@@ -143,6 +139,7 @@ uses = [
   "myctx-email",
   "myctx-outbound",
   "myctx-sealing",
+  "myctx-transfers",
   "myctx-types",
 ]
 exceptions.myctx-config = "Reads the settings of the sync. It needs options of its own"

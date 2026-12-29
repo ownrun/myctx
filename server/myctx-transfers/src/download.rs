@@ -2,11 +2,11 @@ use std::io::Cursor;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use myctx_access::approved_files::{find_approved_contents, read_approved_range};
 use myctx_blobs::{BlobRangeStream, BlobStore};
 use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::DbPools;
 use myctx_core::from_sqlx;
-use myctx_core::tx::UserTx;
 use myctx_types::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture, Sha256Hex, VersionUuid};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
@@ -67,27 +67,35 @@ pub async fn find_contents(
     file_id: VersionUuid,
 ) -> Result<Option<StoredFile>, ServiceError> {
     let mut approved = false;
-    let mut found = query_contents(
-        pools.begin_read_tx(caller).await?,
+    let mut tx = pools.begin_read_tx(caller).await?;
+    let mut found: Option<FoundContents> = sqlx::query_as(
         "SELECT b.sha256, b.size_bytes, b.uri, v.mime_type, r.archived_at IS NOT NULL AS archived,
                 CASE WHEN v.replaced_at IS NULL THEN r.title ELSE v.title END AS filename
          FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
          JOIN context.blobs b ON b.sha256 = v.checksum
          WHERE v.id = $1",
-        file_id,
     )
-    .await?;
+    .bind(file_id.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(from_sqlx)?;
+    tx.commit().await.map_err(from_sqlx)?;
     if found.is_none() && caller.scopes().agent_id().is_some() {
         approved = true;
-        found = query_contents(
-            // The read is logged.
-            pools.begin_write_tx(caller).await?,
-            // An approval rests while the record is archived.
-            "SELECT checksum AS sha256, size_bytes, uri, mime_type, false AS archived, title AS filename
-             FROM context.read_approved($1) WHERE checksum IS NOT NULL",
-            file_id,
-        )
-        .await?;
+        // The read is logged.
+        let mut tx = pools.begin_write_tx(caller).await?;
+        found = find_approved_contents(&mut tx, file_id)
+            .await?
+            .map(|contents| FoundContents {
+                sha256: contents.sha256,
+                size_bytes: contents.size_bytes,
+                uri: contents.uri,
+                filename: contents.filename,
+                mime_type: contents.mime_type,
+                // An approval rests while the record is archived.
+                archived: false,
+            });
+        tx.commit().await.map_err(from_sqlx)?;
     }
     let Some(FoundContents {
         sha256: checksum,
@@ -132,20 +140,6 @@ pub async fn find_contents(
     }))
 }
 
-async fn query_contents(
-    mut tx: UserTx,
-    sql: &'static str,
-    file_id: VersionUuid,
-) -> Result<Option<FoundContents>, ServiceError> {
-    let found = sqlx::query_as(sql)
-        .bind(file_id.as_uuid())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(from_sqlx)?;
-    tx.commit().await.map_err(from_sqlx)?;
-    Ok(found)
-}
-
 /// Older versions kept small files in the database. Read them like any other store, under the
 /// access rules of the caller. `migrate-blobs --from database` moves them out.
 struct DatabaseContents {
@@ -182,14 +176,6 @@ impl BlobStore for DatabaseContents {
         _expected_sha256: Option<&str>,
     ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
         let file_id = self.file_id;
-        let sql = if self.approved {
-            "SELECT octet_length(data)::bigint, substring(data FROM $2 + 1 FOR $3)
-             FROM context.read_approved($1) WHERE data IS NOT NULL"
-        } else {
-            "SELECT octet_length(b.data)::bigint, substring(b.data FROM $2 + 1 FOR $3)
-             FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
-             WHERE f.id = $1 AND b.data IS NOT NULL"
-        };
         Box::pin(async move {
             // The table limits these files to 25 MiB, so both numbers fit.
             let first = i32::try_from(start).unwrap_or(i32::MAX - 1);
@@ -197,19 +183,25 @@ impl BlobStore for DatabaseContents {
                 .and_then(|end| i32::try_from(end.saturating_sub(start) + 1).ok())
                 .unwrap_or(i32::MAX - 1 - first);
             let found: Result<Option<(i64, Vec<u8>)>, ServiceError> = async {
-                let mut tx = if self.approved {
+                if self.approved {
                     // The read is logged.
-                    self.pools.begin_file_write_tx(&self.caller).await?
-                } else {
-                    self.pools.begin_file_read_tx(&self.caller).await?
-                };
-                let found = sqlx::query_as(sql)
-                    .bind(file_id.as_uuid())
-                    .bind(first)
-                    .bind(length)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(from_sqlx)?;
+                    let mut tx = self.pools.begin_file_write_tx(&self.caller).await?;
+                    let found = read_approved_range(&mut tx, file_id, first, length).await?;
+                    tx.commit().await.map_err(from_sqlx)?;
+                    return Ok(found);
+                }
+                let mut tx = self.pools.begin_file_read_tx(&self.caller).await?;
+                let found = sqlx::query_as(
+                    "SELECT octet_length(b.data)::bigint, substring(b.data FROM $2 + 1 FOR $3)
+                     FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
+                     WHERE f.id = $1 AND b.data IS NOT NULL",
+                )
+                .bind(file_id.as_uuid())
+                .bind(first)
+                .bind(length)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(from_sqlx)?;
                 tx.commit().await.map_err(from_sqlx)?;
                 Ok(found)
             }

@@ -15,7 +15,7 @@ use myctx_blobs::BlobStore;
 use myctx_caller::{Caller, ServiceError};
 use myctx_core::db::{DbPools, UploadBudget, UploadTarget};
 use myctx_oauth::WebSessionUser;
-use myctx_records::files::contents::{CommitUploadParams, UploadedFileResult};
+use myctx_records::files::contents::{NewContents, UploadedFileResult};
 use myctx_records::files::place::{PlaceRequest, UploadPlace};
 use myctx_transfers::UploadError;
 use myctx_transfers::multipart::{MultipartCaller, MultipartInitInput};
@@ -411,7 +411,7 @@ async fn commit_single_shot_upload(
     commit_direct_upload(
         &pools,
         caller,
-        CommitUploadParams {
+        NewContents {
             place,
             filename,
             description,
