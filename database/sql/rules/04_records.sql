@@ -372,8 +372,6 @@ BEGIN
   ELSIF r.revision IS DISTINCT FROM p_revision THEN
     RAISE EXCEPTION 'Someone else changed the record first' USING ERRCODE = '23514', DETAIL = 'version_replaced';
   END IF;
-  -- The lock of _quota_charge. A save also locks the job for the vectors, and that must come second.
-  PERFORM pg_advisory_xact_lock(509);
   RETURN r;
 END;
 $$;
@@ -520,8 +518,10 @@ DECLARE
   new_contents boolean;
   changed text[];
 BEGIN
-  -- The new version needs its contents. An upload of the same ones locks them before the counters of the quota too.
+  -- The new version needs its contents, and an upload locks them first too. Then comes the lock of _quota_charge, and
+  -- after that the job for the vectors.
   PERFORM FROM context.blobs WHERE sha256 = v.checksum FOR KEY SHARE;
+  PERFORM pg_advisory_xact_lock(509);
   SELECT * INTO STRICT before FROM context.record_versions WHERE record_id = old.id AND replaced_at IS NULL;
   SELECT * INTO STRICT old_text FROM context.record_texts WHERE record_id = old.id;
   new_text := v.body <> old_text.body OR v.sealed IS DISTINCT FROM old_text.sealed;
