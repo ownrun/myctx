@@ -476,11 +476,9 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
     assert_eq!(counts.dismissed, 1);
     assert_eq!(messages[0].kind, PluginKind::Paperless);
     assert_eq!(open_item(&messages[0].item)?, (pl_id, scan));
-    assert_eq!(messages[0].correspondent.as_deref(), Some("IRS"));
-    assert_eq!(
-        messages[0].external_uri.as_deref(),
-        Some("paperless:doc/418")
-    );
+    let document = messages[0].document.as_ref().context("no document")?;
+    assert_eq!(document.correspondent.as_deref(), Some("IRS"));
+    assert_eq!(document.external_uri, "paperless:doc/418");
     assert_eq!(messages[0].from, "IRS");
     assert_eq!(messages[0].subject, "2025 Federal Tax Return");
     assert!(messages[0].has_attachments);

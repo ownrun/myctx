@@ -59,40 +59,47 @@ pub struct PluginSearchHit {
     pub existing_space: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<Timestamp>,
-    // IMAP fields
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub from: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subject: Option<String>,
+    #[serde(flatten)]
+    pub details: HitDetails,
+}
+
+/// What only a mail or only a scan has.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum HitDetails {
+    Mail(MailHit),
+    Scan(ScanHit),
+}
+
+#[derive(Debug, Serialize)]
+pub struct MailHit {
+    pub from: String,
+    pub subject: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub size_bytes: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub unseen: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub has_attachments: Option<bool>,
+    pub size_bytes: u32,
+    pub unseen: bool,
+    pub has_attachments: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub thread_count: Option<usize>,
+    pub thread_count: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub thread_participants: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub thread_messages: Vec<EmailSearchThreadMember>,
-    // Paperless fields
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ScanHit {
+    pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub correspondent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub paperless_tags: Option<Vec<String>>,
+    pub paperless_tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub original_file_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub external_uri: Option<String>,
+    pub external_uri: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archive_serial_number: Option<i64>,
 }
@@ -152,40 +159,49 @@ pub struct GetPluginItemOutput {
     pub existing_document_id: Option<RecordUuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_space: Option<String>,
-    // IMAP fields
+    #[serde(flatten)]
+    pub details: ItemDetails,
+}
+
+/// What only a mail or only a scan has.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum ItemDetails {
+    Mail(MailItem),
+    Scan(ScanItem),
+}
+
+#[derive(Debug, Serialize)]
+pub struct MailItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<SyncPart>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub from: Option<String>,
+    pub from: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subject: Option<String>,
+    pub subject: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attachments: Option<Vec<EmailAttachmentSummary>>,
-    // Paperless fields
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
+    pub attachments: Vec<EmailAttachmentSummary>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ScanItem {
+    pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub correspondent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tags: Option<Vec<String>>,
+    pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archive_serial_number: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub original_file_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub external_uri: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub default_save_files: Option<bool>,
+    pub external_uri: String,
+    pub default_save_files: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
