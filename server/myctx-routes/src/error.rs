@@ -46,6 +46,7 @@ impl HttpError for ServiceError {
                 | ErrorCode::ApprovalRequired
                 | ErrorCode::PersonRequired
                 | ErrorCode::PluginsOff
+                | ErrorCode::PasswordsOff
                 | ErrorCode::RequestDenied
                 | ErrorCode::FreshAuthRequired
                 | ErrorCode::InviteIssuerMismatch

@@ -117,6 +117,9 @@ pub async fn the_list_of_a_password_manager(env: &TestServer) -> Result<()> {
     }
     let jwt = env.mint_jwt_with_scopes("rauthy-sub-alice", FULL_MCP_SCOPES)?;
     env.use_plugins(&[&jwt]).await?;
+    let find = json!({ "query": "shop" });
+    env.tool_err(&jwt, "search_passwords", find, "PASSWORDS_OFF")
+        .await?;
     let start = env.tool_ok(&jwt, "orient", json!({})).await?;
     assert!(!start.to_string().contains("vault.example.com"), "{start}");
     assert!(!start.to_string().contains("bitwarden"), "{start}");
@@ -263,5 +266,151 @@ pub async fn the_list_of_a_password_manager(env: &TestServer) -> Result<()> {
         .fetch_one(&env.ephemeral_admin_pool)
         .await?;
     assert_eq!(left, 0);
+    Ok(())
+}
+
+/// "Use passwords" lets an assistant search the list. It sees no secret, and the phone is not asked.
+pub async fn an_assistant_finds_a_login(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let created = alice
+        .post_json(
+            "/api/plugins",
+            vault("alice@example.com", "API-SECRET"),
+            StatusCode::CREATED,
+        )
+        .await?;
+    let plugin = &created["plugin"]["id"];
+    let one = format!("/api/plugins/{}", json_str(&created["plugin"], "id")?);
+    let passwords = &format!("{one}/passwords");
+    let mcp = env.url("/mcp");
+    let sign_in = |sub: &str, client: &str| {
+        env.rauthy
+            .sign_client_token(&mcp, sub, FULL_MCP_SCOPES, client)
+    };
+    let jwt = sign_in("rauthy-sub-alice", "app")?;
+    let (search, manage) = ("search_passwords", "manage_assistant");
+    let query = json!({ "query": "SHOP alice" });
+
+    // It starts off, and one click turns it on. The page says what that means.
+    env.tool_err(&jwt, search, query.clone(), "PASSWORDS_OFF")
+        .await?;
+    let start = env.tool_ok(&jwt, "orient", json!({})).await?;
+    assert_eq!(start["use_passwords"], false);
+    assert!(start.get("plugins").is_none(), "{start}");
+    let on = json!({ "use_passwords": true, "reason": "find the shop" });
+    let asked = env
+        .tool_err(&jwt, manage, on.clone(), "PERSON_REQUIRED")
+        .await?;
+    let change = alice.answer_change(&asked, true).await?;
+    let effects = change["effects"].to_string();
+    [
+        "in the lists of your password managers",
+        "It cannot see a password",
+    ]
+    .into_iter()
+    .for_each(|text| assert!(effects.contains(text), "{text}: {change}"));
+
+    // Before the first list it only learns where the person can get one.
+    let found = env.tool_ok(&jwt, search, query.clone()).await?;
+    assert_eq!(found["items"], json!([]));
+    assert_eq!(found["lists"][0]["plugin_id"], *plugin);
+    assert_eq!(found["lists"][0]["read_at"], Value::Null);
+    let page = json_str(&found, "update_page")?;
+    assert!(page.ends_with("/?tab=plugins"), "{page}");
+
+    ask(&alice, passwords).await?;
+    let list = check(&alice, passwords).await?["list"].clone();
+    let polls = PHONE_POLLS.load(Ordering::Relaxed);
+    let found = env.tool_ok(&jwt, search, query.clone()).await?;
+    assert_eq!(found["found"], 1);
+    assert_eq!(
+        found["items"],
+        json!([{
+            "plugin_id": plugin, "item_id": "00000000-0000-0000-0000-000000000001", "kind": "login",
+            "name": "Example shop", "username": "alice@example.com",
+            "websites": ["https://shop.example.com"], "secrets": [{ "key": "password" }]
+        }])
+    );
+    assert_eq!(found["lists"][0]["read_at"], list["read_at"]);
+    let nothing = json!({ "query": "shop harvey" });
+    assert_eq!(env.tool_ok(&jwt, search, nothing).await?["found"], 0);
+    env.tool_err(&jwt, search, json!({ "query": " " }), "INVALID_INPUT")
+        .await?;
+    // The database logs neither the names nor what the assistant looked for.
+    let logged: String = sqlx::query_scalar(
+        "SELECT concat((SELECT jsonb_agg(a) FROM ingest.audit_log a), (SELECT jsonb_agg(a) FROM mcp.auth_audit_log a))",
+    )
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    ["Example shop", "SHOP alice", "harvey"]
+        .into_iter()
+        .for_each(|name| assert!(!logged.contains(name), "{name} in {logged}"));
+
+    // It sees the plugin, but mail and Paperless stay closed, and it cannot make the server use the vault.
+    let start = env.tool_ok(&jwt, "orient", json!({})).await?;
+    assert_eq!(start["use_plugins"], false);
+    assert_eq!(start["plugins"][0]["id"], *plugin);
+    let mail = json!({ "query": "shop" });
+    env.tool_err(&jwt, "search_plugin_items", mail, "PLUGINS_OFF")
+        .await?;
+    env.use_plugins(&[&jwt]).await?;
+    for action in ["sync", "test", "setup_link"] {
+        let args = json!({ "action": action, "plugin_id": plugin });
+        env.tool_err(&jwt, "manage_plugin", args, "INVALID_INPUT")
+            .await?;
+    }
+    assert_eq!(PHONE_POLLS.load(Ordering::Relaxed), polls);
+
+    // The list of a paused plugin is left out.
+    let toggle = format!("{one}/toggle");
+    alice.post_json(&toggle, json!({}), StatusCode::OK).await?;
+    let found = env.tool_ok(&jwt, search, query.clone()).await?;
+    assert_eq!((&found["found"], &found["lists"]), (&json!(0), &json!([])));
+    alice.post_json(&toggle, json!({}), StatusCode::OK).await?;
+
+    // Another assistant of the person has to ask, and that of somebody else finds nothing.
+    let other = sign_in("rauthy-sub-alice", "other")?;
+    env.tool_err(&other, search, query.clone(), "PASSWORDS_OFF")
+        .await?;
+    let bob = sign_in("rauthy-sub-bob", "app")?;
+    let asked = env
+        .tool_err(&bob, manage, on.clone(), "PERSON_REQUIRED")
+        .await?;
+    env.bob_web().await?.answer_change(&asked, true).await?;
+    let found = env.tool_ok(&bob, search, query.clone()).await?;
+    assert_eq!((&found["found"], &found["lists"]), (&json!(0), &json!([])));
+
+    // An app that nobody can identify never gets it.
+    let unknown = sign_in("rauthy-sub-alice", "")?;
+    for (tool, args) in [(search, &query), (manage, &on)] {
+        env.tool_err(&unknown, tool, args.clone(), "WRITE_ACCESS_DENIED")
+            .await?;
+    }
+
+    // Off works from the next call on, and a selection turns it off too.
+    let agents = alice.get_json("/api/agents").await?;
+    let agent = agents
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|agent| agent["client"] == "app")
+        .context("the assistant")?;
+    assert_eq!(agent["use_passwords"], true);
+    let path = format!("/api/agents/{}", json_str(agent, "id")?);
+    let set = async |mut limits: Value| {
+        limits["revision"] = alice.get_json(&path).await?["revision"].clone();
+        limits["level"] = json!("edit");
+        alice.put_status(&path, limits, StatusCode::OK).await
+    };
+    set(json!({ "selected": false, "use_passwords": false })).await?;
+    env.tool_err(&jwt, search, query.clone(), "PASSWORDS_OFF")
+        .await?;
+    set(json!({ "selected": false, "use_passwords": true })).await?;
+    env.tool_ok(&jwt, search, query.clone()).await?;
+    set(json!({ "selected": true, "records": [], "circles": [] })).await?;
+    env.tool_err(&jwt, search, query, "WRITE_ACCESS_DENIED")
+        .await?;
+    env.tool_err(&jwt, manage, on, "WRITE_ACCESS_DENIED")
+        .await?;
     Ok(())
 }

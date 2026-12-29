@@ -112,10 +112,16 @@ pub struct NewLimits {
     /// Whether it can use the mailboxes and Paperless servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_plugins: Option<bool>,
+    /// Whether it can find logins in the password managers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_passwords: Option<bool>,
 }
 
 /// What "Use plugins" allows, for the switch in the console and for the page of a request.
 pub const USE_PLUGINS_ALLOWS: &str = "It can search and read everything in your mailboxes and Paperless servers, also in those that you connect later. It can import from them only as far as its level and sign-in allow. Mail can hold login codes, and anybody can send you one.";
+
+/// What "Use passwords" allows, for the same two places.
+pub const USE_PASSWORDS_ALLOWS: &str = "It can find logins, cards, notes and personal details in the lists of your password managers, also of those that you connect later: names, web addresses, apps, usernames, folders, collections, the names of your own fields and which secrets there are. It cannot see a password or another secret.";
 
 impl AssistantAction {
     pub fn records(&self) -> &[RecordUuid] {

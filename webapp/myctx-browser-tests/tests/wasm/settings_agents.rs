@@ -53,6 +53,7 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
         selected: false,
         level: RecordLevel::Edit,
         use_plugins: false,
+        use_passwords: false,
         records: Vec::new(),
         circles: Vec::new(),
         tokens: vec![AgentTokenView {
@@ -231,6 +232,7 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
                         selected: false,
                         level: RecordLevel::Edit,
                         use_plugins: false,
+                        use_passwords: false,
                         records: Vec::new(),
                         circles: Vec::new(),
                         tokens: vec![AgentTokenView {
@@ -248,6 +250,7 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
                         selected: false,
                         level: RecordLevel::Edit,
                         use_plugins: false,
+                        use_passwords: false,
                         records: Vec::new(),
                         circles: Vec::new(),
                         tokens: Vec::new(),
@@ -431,6 +434,7 @@ async fn settings_agents_tab_saves_optimistic_revision_and_discards_edit_page_on
             records: Some(vec![RecordUuid::parse(DOC_IN_CIRCLE)?]),
             circles: Some(vec![routes.family_circle]),
             use_plugins: None,
+            use_passwords: None,
         })
     );
 
@@ -533,6 +537,7 @@ async fn settings_agents_tab_shows_what_the_sign_in_leaves_of_a_level() -> Resul
             selected: false,
             level: RecordLevel::Edit,
             use_plugins: false,
+            use_passwords: false,
             records: Vec::new(),
             circles: Vec::new(),
             tokens: vec![AgentTokenView {

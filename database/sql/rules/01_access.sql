@@ -352,9 +352,18 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT FROM context.agents g
     WHERE g.user_id = context.acting_user_id() AND g.agent_id = current_setting('myctx.agent_id',true) AND g.use_plugins))
 $$;
+
+-- Whether the person turned on "Use passwords" for this assistant. Background work never uses a password manager.
+CREATE FUNCTION context.may_use_passwords() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT context.is_assistant() AND context.has_scope('context:read') AND EXISTS (
+    SELECT FROM context.agents g
+    WHERE g.user_id = context.acting_user_id() AND g.agent_id = current_setting('myctx.agent_id',true) AND g.use_passwords)
+$$;
 GRANT EXECUTE ON FUNCTION context.is_assistant(),
 context.is_console(),
 context.may_use_plugins(),
+context.may_use_passwords(),
 context.agent_level(),
 context.my_level(text) TO myctx_user;
 

@@ -30,6 +30,7 @@ use serde_json::Value;
 use crate::schema::access::approvals::CreateApprovalLinkInput;
 use crate::schema::access::assistants::ManageAssistantInput;
 use crate::schema::access::sharing::{ManageCircleInput, ManageRecordAccessInput};
+use crate::schema::passwords::SearchPasswordsInput;
 use crate::schema::plugins::{
     GetPluginItemInput, ImportPluginItemsInput, ManagePluginInput, SearchPluginItemsInput,
 };
@@ -154,6 +155,7 @@ impl MyctxMcpServer {
             tool_router.remove_route("get_plugin_item");
             tool_router.remove_route("import_plugin_items");
             tool_router.remove_route("manage_plugin");
+            tool_router.remove_route("search_passwords");
         }
         Self { deps, tool_router }
     }
@@ -224,7 +226,6 @@ impl MyctxMcpServer {
             title = "Orient",
             read_only_hint = true,
             destructive_hint = false,
-            idempotent_hint = true,
             open_world_hint = false
         )
     )]
@@ -244,7 +245,6 @@ impl MyctxMcpServer {
             title = "Search Records",
             read_only_hint = true,
             destructive_hint = false,
-            idempotent_hint = true,
             open_world_hint = false
         )
     )]
@@ -266,7 +266,6 @@ impl MyctxMcpServer {
             title = "Get Record",
             read_only_hint = true,
             destructive_hint = false,
-            idempotent_hint = true,
             open_world_hint = false
         )
     )]
@@ -412,7 +411,6 @@ impl MyctxMcpServer {
             title = "Search Plugin Items",
             read_only_hint = true,
             destructive_hint = false,
-            idempotent_hint = true,
             open_world_hint = true
         )
     )]
@@ -434,7 +432,6 @@ impl MyctxMcpServer {
             title = "Get Plugin Item",
             read_only_hint = true,
             destructive_hint = false,
-            idempotent_hint = true,
             open_world_hint = true
         )
     )]
@@ -489,6 +486,27 @@ impl MyctxMcpServer {
     ) -> Result<CallToolResult, McpError> {
         self.dispatch(&parts, |auth| tools::manage_plugin(&self.deps, auth, input))
             .await
+    }
+
+    #[tool(
+        name = "search_passwords",
+        description = "Find logins in a password manager by name, website or username. Shows no secrets.",
+        annotations(
+            title = "Search Passwords",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn search_passwords(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<SearchPasswordsInput>,
+    ) -> Result<CallToolResult, McpError> {
+        self.dispatch(&parts, |auth| {
+            tools::search_passwords(&self.deps, auth, input)
+        })
+        .await
     }
 
     #[tool(
@@ -701,7 +719,7 @@ mod tests {
     {
         let router = MyctxMcpServer::tools();
         let tools = router.list_all();
-        assert_eq!(tools.len(), 16);
+        assert_eq!(tools.len(), 17);
 
         let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
         names.sort_unstable();
@@ -721,6 +739,7 @@ mod tests {
             "save_record",
             "search_records",
             "search_plugin_items",
+            "search_passwords",
             "upload_file",
         ];
         expected.sort_unstable();
@@ -749,13 +768,14 @@ mod tests {
                 .with_context(|| format!("missing tool {name}"))
         };
 
-        ["orient", "search_records", "get_record"]
+        // MCP gives `idempotentHint` a meaning only for tools that change something.
+        ["orient", "search_records", "get_record", "search_passwords"]
             .into_iter()
             .try_for_each(|ro| {
                 let ann = by_name(ro)?.annotations.as_ref().context("annotations")?;
                 assert_eq!(ann.read_only_hint, Some(true), "{ro} read_only_hint");
                 assert_eq!(ann.destructive_hint, Some(false), "{ro} destructive_hint");
-                assert_eq!(ann.idempotent_hint, Some(true), "{ro} idempotent_hint");
+                assert_eq!(ann.idempotent_hint, None, "{ro} idempotent_hint");
                 assert_eq!(ann.open_world_hint, Some(false), "{ro} open_world_hint");
                 anyhow::Ok(())
             })?;
@@ -854,11 +874,7 @@ mod tests {
                     Some(false),
                     "{ro_open_world} destructive_hint"
                 );
-                assert_eq!(
-                    ann.idempotent_hint,
-                    Some(true),
-                    "{ro_open_world} idempotent_hint"
-                );
+                assert_eq!(ann.idempotent_hint, None, "{ro_open_world} idempotent_hint");
                 assert_eq!(
                     ann.open_world_hint,
                     Some(true),
@@ -1039,7 +1055,7 @@ mod tests {
             plugins: Some(PluginsHandle { sync }),
             ..deps
         });
-        assert_eq!(server_all.tool_router.list_all().len(), 16);
+        assert_eq!(server_all.tool_router.list_all().len(), 17);
 
         let info = server.get_info();
         assert_eq!(info.server_info.name, "myctx-mcp");

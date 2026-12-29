@@ -15,7 +15,7 @@ pub use draft::PluginDraft;
 pub use error::service_error;
 use myctx_caller::ServiceError;
 use myctx_db::db::DbPools;
-pub use myctx_plugin_api::{Login, Settings};
+pub use myctx_plugin_api::{Login, PasswordItemKind, Settings};
 use myctx_types::PluginKind;
 pub use plugins::Plugins;
 use serde_json::Value;

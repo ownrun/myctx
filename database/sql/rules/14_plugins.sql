@@ -137,13 +137,16 @@ GRANT EXECUTE ON FUNCTION mcp.take_setup_draft(bytea, uuid) TO myctx_mcp;
 -- ingest.plugins
 GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.plugins TO myctx_user;
 -- An assistant only reads them. The person adds, changes and deletes them in the console.
--- "Use plugins" is only about these kinds. Another one, such as a password manager, needs a permission of its own.
--- So neither an assistant nor background work can use it before somebody decides about it. The other tables follow this
--- one, or have only these keys.
+-- Each switch of an assistant is only about its own kinds. Neither an assistant nor background work can use a new kind
+-- before somebody decides about it. The other tables follow this one, or have only the keys of mail and Paperless.
 CREATE POLICY covered_kinds ON ingest.plugins AS RESTRICTIVE
-USING (kind IN ('imap', 'paperless') OR context.is_console());
+USING (
+  context.is_console()
+  OR kind IN ('imap', 'paperless') AND (SELECT context.may_use_plugins())
+  OR kind = 'bitwarden' AND (SELECT context.may_use_passwords())
+);
 CREATE POLICY own_read ON ingest.plugins FOR SELECT
-USING (owner_user_id = context.acting_user_id() AND (SELECT context.may_use_plugins()));
+USING (owner_user_id = context.acting_user_id());
 CREATE POLICY own_insert ON ingest.plugins FOR INSERT
 WITH CHECK (owner_user_id = context.acting_user_id() AND context.is_console());
 -- The sync of the server writes when it ran, also if an assistant started it.
@@ -173,6 +176,16 @@ USING (
   context.is_console() AND EXISTS (
     SELECT FROM ingest.plugins s
     WHERE s.id = password_lists.plugin_id
+  )
+);
+
+-- An assistant that finds the plugin reads its list too, but not during a pause. It never sees the request to the
+-- phone.
+CREATE POLICY assistant_read ON ingest.password_lists FOR SELECT
+USING (
+  EXISTS (
+    SELECT FROM ingest.plugins s
+    WHERE s.id = password_lists.plugin_id AND s.enabled
   )
 );
 

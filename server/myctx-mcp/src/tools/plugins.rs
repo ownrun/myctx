@@ -1,5 +1,5 @@
 use anyhow::Context as _;
-use myctx_access::{NoPlugins, no_plugins};
+use myctx_access::{NoPlugins, Switch, no_plugins};
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_plugins::store::{
     AuditEvent, PluginAuditAction, PluginAuditActor, PluginAuditMeta, get_user_plugin,
@@ -7,12 +7,13 @@ use myctx_plugins::store::{
 };
 use myctx_plugins::sync::{ImportOptions, ImportOutcome, ImportRequest, TestFailure};
 use myctx_plugins::{
-    EmailFeedHit, EmailFeedRequest, EmailThreadMember, PluginDraft, PluginsHandle, SyncAuditContext,
+    EmailFeedHit, EmailFeedRequest, EmailThreadMember, PluginDraft, PluginRecord, PluginsHandle,
+    SyncAuditContext,
 };
 use myctx_records::imports::ImportLink;
 use myctx_types::{
     AuditReason, AuthScope, DocumentTitle, ImapFolder, MAX_QUERY_CHARS, PluginItem, PluginKind,
-    PluginName, RecordPrefix, SpaceName, SyncMode, Tag,
+    PluginName, PluginUuid, RecordPrefix, SpaceName, SyncMode, Tag,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
@@ -39,34 +40,39 @@ pub(super) fn require_plugins(deps: &ToolDeps) -> Result<&PluginsHandle, Service
     })
 }
 
-/// The scopes and the switch "Use plugins". PostgreSQL checks them too, but there a plugin is only not found.
-async fn may_use_plugins<'a>(
+/// The scopes and the switch. PostgreSQL checks them too, but there a plugin is only not found.
+pub(super) async fn may_use<'a>(
+    switch: Switch,
     deps: &'a ToolDeps,
     auth: &AuthUser,
     scopes: &[AuthScope],
 ) -> Result<&'a PluginsHandle, ServiceError> {
     let enabled = require_plugins(deps)?;
-    let why = no_plugins(&deps.access, &auth.caller).await?;
+    let why = no_plugins(&deps.access, &auth.caller, switch).await?;
     // Another sign-in helps only against the switch, not against the other reasons.
     if matches!(why, None | Some(NoPlugins::Off)) {
         require_scopes(auth, scopes)?;
     }
-    why.map_or(Ok(enabled), |why| Err(plugins_refused(why)))
+    why.map_or(Ok(enabled), |why| Err(plugins_refused(why, switch)))
 }
 
-pub(super) fn plugins_refused(why: NoPlugins) -> ServiceError {
+pub(super) fn plugins_refused(why: NoPlugins, switch: Switch) -> ServiceError {
     let (code, message) = match why {
+        NoPlugins::Off if switch == Switch::Passwords => (
+            ErrorCode::PasswordsOff,
+            "The person has not turned on \"Use passwords\" for you. If you need to find a login, ask with `manage_assistant` and `use_passwords: true`.",
+        ),
         NoPlugins::Off => (
             ErrorCode::PluginsOff,
             "The person has not turned on \"Use plugins\" for you. If you need mail or Paperless, ask with `manage_assistant` and `use_plugins: true`.",
         ),
         NoPlugins::Selected => (
             ErrorCode::WriteAccessDenied,
-            "The person lets you use only some records and circles, so you cannot use plugins. Signing in again does not help.",
+            "The person lets you use only some records and circles, so you cannot use plugins or passwords. Signing in again does not help.",
         ),
         NoPlugins::Unidentified => (
             ErrorCode::WriteAccessDenied,
-            "This server cannot identify your app, so it cannot use plugins.",
+            "This server cannot identify your app, so it cannot use plugins or passwords.",
         ),
     };
     ServiceError::tool(code, message)
@@ -163,7 +169,7 @@ pub async fn search_plugin_items(
     auth: &AuthUser,
     input: SearchPluginItemsInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = may_use_plugins(deps, auth, &[AuthScope::ContextRead]).await?;
+    let enabled = may_use(Switch::Plugins, deps, auth, &[AuthScope::ContextRead]).await?;
     let plugin_id = parse_opt_uuid(input.plugin_id.as_deref(), "plugin_id")?;
     let folder = ImapFolder::try_optional(input.folder.as_deref())?;
     let query = validate_imap_search_term(input.query.as_deref(), "query", MAX_QUERY_CHARS)?;
@@ -220,7 +226,7 @@ pub async fn get_plugin_item(
     auth: &AuthUser,
     input: GetPluginItemInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = may_use_plugins(deps, auth, &[AuthScope::ContextRead]).await?;
+    let enabled = may_use(Switch::Plugins, deps, auth, &[AuthScope::ContextRead]).await?;
     let item = PluginItem::try_new(input.item)?;
     let max_text_chars = input.max_text_chars.unwrap_or(8_000);
     if !(100..=MAX_GET_TEXT_CHARS).contains(&max_text_chars) {
@@ -310,7 +316,7 @@ pub async fn import_plugin_items(
     auth: &AuthUser,
     input: ImportPluginItemsInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = may_use_plugins(deps, auth, &WRITE).await?;
+    let enabled = may_use(Switch::Plugins, deps, auth, &WRITE).await?;
     let space = SpaceName::try_optional(input.space.as_deref())?;
     let title = input.title.map(DocumentTitle::try_new).transpose()?;
     let tags = match input.tags.as_deref() {
@@ -388,7 +394,7 @@ pub async fn manage_plugin(
     auth: &AuthUser,
     input: ManagePluginInput,
 ) -> Result<CallToolResult, ServiceError> {
-    let enabled = may_use_plugins(deps, auth, &WRITE).await?;
+    let enabled = may_use(Switch::Plugins, deps, auth, &WRITE).await?;
 
     match input.action {
         ManagePluginAction::SetupLink => manage_plugin_setup_link(deps, enabled, auth, input).await,
@@ -413,19 +419,9 @@ async fn manage_plugin_setup_link(
         ));
     }
     let plugin_id = parse_opt_uuid(input.plugin_id.as_deref(), "plugin_id")?;
-    let existing = if let Some(id) = plugin_id {
-        let owned = get_user_plugin(&deps.connections, &auth.caller, id).await?;
-        match owned {
-            Some(src) => Some(src),
-            None => {
-                return Err(ServiceError::tool(
-                    ErrorCode::NotFound,
-                    "Plugin not found in your account.",
-                ));
-            }
-        }
-    } else {
-        None
+    let existing = match plugin_id {
+        Some(id) => Some(mail_or_paperless(deps, auth, id).await?),
+        None => None,
     };
 
     let explicit_kind = input.kind;
@@ -588,6 +584,25 @@ async fn manage_plugin_setup_link(
     })
 }
 
+/// With "Use passwords" an assistant finds a password manager too, but it only searches its list. Only the person
+/// changes one.
+async fn mail_or_paperless(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    plugin_id: PluginUuid,
+) -> Result<PluginRecord, ServiceError> {
+    let plugin = get_user_plugin(&deps.connections, &auth.caller, plugin_id)
+        .await?
+        .ok_or_else(|| {
+            ServiceError::tool(ErrorCode::NotFound, "Plugin not found in your account.")
+        })?;
+    reject_if(
+        plugin.kind == PluginKind::Bitwarden,
+        "This is a password manager. Use `search_passwords`.",
+    )?;
+    Ok(plugin)
+}
+
 async fn manage_plugin_sync(
     deps: &ToolDeps,
     enabled: &PluginsHandle,
@@ -615,11 +630,7 @@ async fn manage_plugin_sync(
     })?;
     let plugin_id = parse_uuid(raw_id, "plugin_id")?;
 
-    let src = get_user_plugin(&deps.connections, &auth.caller, plugin_id)
-        .await?
-        .ok_or_else(|| {
-            ServiceError::tool(ErrorCode::NotFound, "Plugin not found in your account.")
-        })?;
+    let src = mail_or_paperless(deps, auth, plugin_id).await?;
 
     if src.kind == PluginKind::Paperless {
         return Err(ServiceError::tool(
@@ -712,11 +723,7 @@ async fn manage_plugin_test(
         "`plugin_id` is required for `action: \"test\"`.",
     )?;
     let plugin_id = parse_uuid(&raw_id, "plugin_id")?;
-    get_user_plugin(&deps.connections, &auth.caller, plugin_id)
-        .await?
-        .ok_or_else(|| {
-            ServiceError::tool(ErrorCode::NotFound, "Plugin not found in your account.")
-        })?;
+    mail_or_paperless(deps, auth, plugin_id).await?;
     let audit = PluginAuditMeta {
         actor: PluginAuditActor::McpClient(auth.caller.actor()),
         auth_key_id: auth.caller.credential_id(),

@@ -158,27 +158,28 @@ $$;
 GRANT EXECUTE ON FUNCTION context.agent_includes(text, uuid) TO myctx_user;
 
 -- p_level is what the assistant may do with ordinary records without asking: find, read or edit.
--- p_records and groups replace the selection. NULL leaves them and p_plugins, the switch "Use plugins", as they are.
--- A selection turns the switch off, and it stays off afterwards.
+-- p_records and groups replace the selection. NULL leaves them and the switches "Use plugins" and "Use passwords" as
+-- they are. A selection turns both off, and they stay off afterwards.
 CREATE FUNCTION context.set_agent_access(
   aid text, revision bigint, limited boolean, p_level text, p_records uuid[], groups text[],
-  p_plugins boolean DEFAULT null
+  p_plugins boolean DEFAULT null, p_passwords boolean DEFAULT null
 ) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE uid uuid := context._acting_enabled_user_id();
 BEGIN
-  IF NOT context.is_console() OR limited IS NULL OR p_level IS NULL OR limited AND p_plugins
+  IF NOT context.is_console() OR limited IS NULL OR p_level IS NULL OR limited AND (p_plugins OR p_passwords)
      OR NOT limited AND coalesce(cardinality(p_records),0)+coalesce(cardinality(groups),0)>0
      THEN RETURN false; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(uid::text,507));
   IF EXISTS (SELECT FROM unnest(p_records) d WHERE context._record_access_for_user(d,uid) < 1)
      OR EXISTS (SELECT FROM unnest(groups) c WHERE context._circle_access_for_user(c,uid) < 1)
      THEN RETURN false; END IF;
-  -- Apps that cannot be identified share one entry, so nobody knows which one would read the mail.
+  -- Apps that cannot be identified share one entry, so nobody knows which one would read the mail or the logins.
   UPDATE context.agents SET selected_only = limited, level = p_level, access_revision = access_revision+1,
-    use_plugins = NOT limited AND coalesce(p_plugins,use_plugins)
+    use_plugins = NOT limited AND coalesce(p_plugins,use_plugins),
+    use_passwords = NOT limited AND coalesce(p_passwords,use_passwords)
     WHERE user_id = uid AND agent_id = aid AND access_revision = revision AND last_seen IS NOT NULL
-      AND (client_id <> 'external-as' OR p_plugins IS NOT TRUE);
+      AND (client_id <> 'external-as' OR p_plugins IS NOT TRUE AND p_passwords IS NOT TRUE);
   IF NOT FOUND THEN RETURN false; END IF;
   DELETE FROM context.agent_records WHERE user_id = uid AND agent_id = aid AND (p_records IS NOT NULL OR NOT limited);
   DELETE FROM context.agent_circles WHERE user_id = uid AND agent_id = aid AND (groups IS NOT NULL OR NOT limited);
@@ -190,13 +191,15 @@ BEGIN
     SELECT p.id FROM context.record_grants p
     WHERE p.user_id = uid AND p.agent_id = aid AND NOT context.agent_allows_record(uid,aid,p.record_id)));
   INSERT INTO mcp.auth_audit_log(occurred_at,user_id,action,actor,details)
-    VALUES(clock_timestamp(),uid,'agent.access','console',jsonb_build_object(
+    SELECT clock_timestamp(),uid,'agent.access','console',jsonb_build_object(
       'agent_id',aid,'selected_only',limited,'level',p_level,'records',p_records,'circles',groups,
-      'use_plugins',(SELECT use_plugins FROM context.agents WHERE user_id = uid AND agent_id = aid)));
+      'use_plugins',g.use_plugins,'use_passwords',g.use_passwords)
+    FROM context.agents g WHERE g.user_id = uid AND g.agent_id = aid;
   RETURN true;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.set_agent_access(text, bigint, boolean, text, uuid[], text[], boolean) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.set_agent_access(text, bigint, boolean, text, uuid[], text[], boolean, boolean)
+TO myctx_user;
 
 -- A label reset must never remove a restriction, an approval or denial, or detach a live token.
 -- An empty selection is the starting point while the setting is on, so it does not keep an unused

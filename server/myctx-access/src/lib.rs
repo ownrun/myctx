@@ -186,18 +186,27 @@ pub async fn only_selected_in_tx(tx: &mut UserTx) -> Result<bool, ServiceError> 
         .map_err(from_sqlx)
 }
 
-/// Whether the person turned on "Use plugins" for this assistant.
-pub async fn may_use_plugins_in_tx(tx: &mut UserTx) -> Result<bool, ServiceError> {
-    sqlx::query_scalar("SELECT context.may_use_plugins()")
+/// Whether the person turned on "Use plugins" and "Use passwords" for this assistant.
+pub async fn switches_in_tx(tx: &mut UserTx) -> Result<(bool, bool), ServiceError> {
+    sqlx::query_as("SELECT context.may_use_plugins(), context.may_use_passwords()")
         .fetch_one(&mut **tx)
         .await
         .map_err(from_sqlx)
 }
 
-/// Why an assistant cannot use the mailboxes and Paperless servers of the person.
+/// What the person turns on for each assistant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    /// Mailboxes and Paperless servers.
+    Plugins,
+    /// Password managers.
+    Passwords,
+}
+
+/// Why an assistant cannot use the plugins of the person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoPlugins {
-    /// The person did not turn on "Use plugins". It can ask for that.
+    /// The person did not turn on the switch. It can ask for that.
     Off,
     /// The person lets it use only a selection of records and circles.
     Selected,
@@ -205,15 +214,18 @@ pub enum NoPlugins {
     Unidentified,
 }
 
-/// `None` if the caller may use plugins.
+/// `None` if the caller may use the plugins of this switch.
 pub async fn no_plugins(
     Access { pools }: &Access,
     caller: &Caller,
+    switch: Switch,
 ) -> Result<Option<NoPlugins>, ServiceError> {
     let (on, selected, unidentified): (bool, bool, bool) = sqlx::query_as(
-        "SELECT context.may_use_plugins(), NOT context.agent_allows_circle(NULL::text),
+        "SELECT CASE WHEN $1 THEN context.may_use_passwords() ELSE context.may_use_plugins() END,
+           NOT context.agent_allows_circle(NULL::text),
            coalesce(nullif(current_setting('myctx.secret_client', true), '')::jsonb ->> 'client_id' = 'external-as', false)",
     )
+    .bind(switch == Switch::Passwords)
     .fetch_one(&mut *pools.begin_read_tx(caller).await?)
     .await
     .map_err(from_sqlx)?;

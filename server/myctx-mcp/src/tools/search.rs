@@ -183,13 +183,19 @@ pub async fn orient(
         expiring_soon,
         expiring_has_more: found.expiring_has_more,
         use_plugins: deps.plugins.is_some().then_some(found.use_plugins),
+        use_passwords: deps.plugins.is_some().then_some(found.use_passwords),
         plugins: None,
         console_pages: console_pages(deps),
     };
 
-    if output.use_plugins == Some(true) {
+    if output.use_plugins == Some(true) || output.use_passwords == Some(true) {
         let records = list_user_plugins(&deps.connections, &auth.caller).await?;
-        let plugin_ids: Vec<PluginUuid> = records.iter().map(|s| s.id).collect();
+        // Nobody can import from a password manager.
+        let plugin_ids: Vec<PluginUuid> = records
+            .iter()
+            .filter(|plugin| plugin.kind != PluginKind::Bitwarden)
+            .map(|plugin| plugin.id)
+            .collect();
         let mut stats_by_plugin = if plugin_ids.is_empty() {
             HashMap::new()
         } else {

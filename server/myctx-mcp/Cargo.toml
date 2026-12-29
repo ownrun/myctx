@@ -26,6 +26,7 @@ serde_json = { workspace = true }
 strum = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "sync"] }
 tracing = { workspace = true }
+uuid = { workspace = true }
 
 [dev-dependencies]
 myctx-db = { workspace = true }
@@ -33,7 +34,6 @@ myctx-transfers = { workspace = true, features = ["test-util"] }
 rstest = { workspace = true }
 sqlx = { workspace = true }
 tempfile = { workspace = true }
-uuid = { workspace = true }
 
 [lints]
 workspace = true

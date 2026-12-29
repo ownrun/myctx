@@ -13,6 +13,8 @@ pub struct ManageAssistantInput {
     pub record_ids: Option<Vec<String>>,
     /// Mail and Paperless. Not with a selection.
     pub use_plugins: Option<bool>,
+    /// Not with a selection.
+    pub use_passwords: Option<bool>,
     /// Why, shown to the person.
     pub reason: String,
     /// Only get the result.
