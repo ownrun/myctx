@@ -20,7 +20,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
             json!({
                 "space": env.alice_space,
                 "title": "Alice Pre-Rename Note",
-                "body": "Must survive username rename cleanly.",
+                "text": "Must survive username rename cleanly.",
                 "tags": ["rename-e2e"],
                 "reason": "Seed document before rename"
             }),
@@ -65,7 +65,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
                 "filename": "pre-rename.pdf",
                 "mime_type": "application/pdf",
                 "content_base64": B64_STD.encode(pre_rename_file_bytes),
-                "description": "Uploaded before rename",
+                "text": "Uploaded before rename",
                 "reason": "Seed pre-rename file"
             }),
         )
@@ -89,7 +89,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
             "create_upload_link",
             json!({
                 "document_id": document_id,
-                "description": "Uploaded via pre-rename link",
+                "text": "Uploaded via pre-rename link",
                 "reason": "Mint upload cap before rename"
             }),
         )

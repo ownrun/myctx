@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use myctx_access::circles::{list_circles, list_known_users};
+use myctx_access::circles::{KnownUser, list_circles, list_known_users};
 use myctx_access::{MemberOrder, my_level};
 use myctx_caller::{AuthUser, ServiceError};
 use myctx_plugins::query_plugin_import_stats;
@@ -41,6 +41,21 @@ fn console_pages(deps: &ToolDeps) -> ConsolePages {
     }
 }
 
+/// The people to share with, first those from the circles of the person, and whether there are more.
+fn first_people(
+    mut people: Vec<KnownUser>,
+    in_circles: &HashSet<&str>,
+) -> (Vec<KnownUserEntry>, bool) {
+    people.sort_by_key(|user| !in_circles.contains(user.username.as_str()));
+    let truncated = people.len() > TAG_LIMIT as usize;
+    let people = people.into_iter().take(TAG_LIMIT as usize);
+    let people = people.map(|user| KnownUserEntry {
+        member: user.username,
+        name: user.display_name,
+    });
+    (people.collect(), truncated)
+}
+
 pub async fn orient(
     deps: &ToolDeps,
     auth: &AuthUser,
@@ -59,14 +74,6 @@ pub async fn orient(
     let effective_scopes = auth.caller.scopes().to_strings();
     let caller = &auth.caller;
 
-    let known_users = list_known_users(&deps.access)
-        .await?
-        .into_iter()
-        .map(|user| KnownUserEntry {
-            member: user.username,
-            name: user.display_name,
-        })
-        .collect();
     let archived_circles =
         list_circles(&deps.access, caller, true, false, MemberOrder::UsernameAsc)
             .await?
@@ -84,6 +91,13 @@ pub async fn orient(
         .collect();
 
     let mut members_by_circle = found.members_by_circle;
+    let in_circles = members_by_circle
+        .values()
+        .flatten()
+        .map(|member| member.member.as_str())
+        .collect();
+    let known_users = list_known_users(&deps.access).await?;
+    let (known_users, people_truncated) = first_people(known_users, &in_circles);
     let circles: Vec<CircleSummary> = found
         .circles
         .into_iter()
@@ -172,6 +186,7 @@ pub async fn orient(
         circles,
         archived_circles,
         known_users,
+        people_truncated,
         effective_scopes,
         selected_only: found.selected_only,
         level: found.level,
@@ -344,5 +359,30 @@ fn search_hit(r: DocumentListRow) -> SearchHit {
         page: r.page,
         excerpt: r.excerpt,
         my_access: r.my_access,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use myctx_types::Username;
+
+    use super::*;
+
+    #[test]
+    fn people_from_the_circles_come_first() -> anyhow::Result<()> {
+        let person = |n: u32| {
+            anyhow::Ok(KnownUser {
+                username: Username::try_new(format!("p{n:03}"))?,
+                display_name: String::new(),
+            })
+        };
+        let people = |count| (1..=count).map(person).collect::<Result<Vec<_>, _>>();
+        let in_circles = HashSet::from(["p101", "p007"]);
+        let (first, truncated) = first_people(people(TAG_LIMIT + 1)?, &in_circles);
+        let names: Vec<_> = first.iter().map(|user| user.member.as_str()).collect();
+        assert_eq!(names[..4], ["p007", "p101", "p001", "p002"]);
+        assert_eq!((names.len(), truncated), (TAG_LIMIT as usize, true));
+        assert!(!first_people(people(TAG_LIMIT)?, &in_circles).1);
+        Ok(())
     }
 }

@@ -204,7 +204,7 @@ struct RawUpdateContentDocumentInput {
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
-    body: Option<String>,
+    text: Option<String>,
     #[serde(default)]
     tags: Option<Vec<String>>,
     #[serde(default)]
@@ -226,7 +226,7 @@ impl TryFrom<RawUpdateContentDocumentInput> for UpdateContentDocumentRequest {
         Ok(Self {
             expected_revision: raw.expected_revision,
             title: raw.title.map(RecordTitle::try_new).transpose()?,
-            body: raw.body.map(DocumentBody::try_new).transpose()?,
+            text: raw.text.map(DocumentBody::try_new).transpose()?,
             tags: raw.tags,
             prefix: raw.prefix.map(RecordPrefix::try_new).transpose()?,
             starts_on: raw.starts_on,
@@ -252,7 +252,7 @@ fn validate_update_document_request(
         .transpose()?;
     let patch = RecordPatch {
         title: req.title,
-        body: req.body,
+        body: req.text,
         tags,
         prefix: req.prefix,
         starts_on: req.starts_on,

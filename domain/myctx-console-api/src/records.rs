@@ -102,7 +102,7 @@ pub struct UpdateContentDocumentRequest {
     #[serde(default)]
     pub title: Option<RecordTitle>,
     #[serde(default)]
-    pub body: Option<DocumentBody>,
+    pub text: Option<DocumentBody>,
     #[serde(default)]
     pub tags: Option<Vec<String>>,
     /// An empty one removes it.

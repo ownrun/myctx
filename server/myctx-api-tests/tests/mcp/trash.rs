@@ -205,7 +205,7 @@ pub async fn an_earlier_version_in_the_trash(env: &TestServer) -> Result<()> {
         match kind {
             RecordKind::Document => {
                 let args = json!({
-                    "id": id, "expected_revision": 1, "body": "Newer", "reason": "test"
+                    "id": id, "expected_revision": 1, "text": "Newer", "reason": "test"
                 });
                 env.tool_ok(&jwt, "save_record", args).await?;
             }
@@ -269,7 +269,7 @@ pub async fn who_can_open_after_a_restore(env: &TestServer) -> Result<()> {
     let (alice, bob) = (env.alice_web().await?, env.bob_web().await?);
     let id = add(env, RecordKind::Document, "Song").await?;
     let path = format!("/api/content/records/{id}");
-    let save = |revision: &Value, body: &str| json!({ "id": id, "expected_revision": revision, "body": body, "reason": "test" });
+    let save = |revision: &Value, body: &str| json!({ "id": id, "expected_revision": revision, "text": body, "reason": "test" });
     let jwt = env.alice_jwt()?;
     let readers_of = async |path: &str, version: usize| -> Result<(Value, Value)> {
         let history = alice.get_json(&format!("{path}/versions")).await?;
@@ -380,7 +380,7 @@ pub async fn who_can_open_after_a_restore(env: &TestServer) -> Result<()> {
     join(&env.kid_role).await?;
     let choir = json!({ "action": "share", "ids": [id], "circle": "choir", "role": "read", "reason": "test" });
     env.tool_ok(&jwt, "manage_record_access", choir).await?;
-    let save = json!({ "id": id, "expected_revision": 1, "body": "Second", "reason": "test" });
+    let save = json!({ "id": id, "expected_revision": 1, "text": "Second", "reason": "test" });
     env.tool_ok(&jwt, "save_record", save).await?;
     join(&env.bob_role).await?;
     let own = json!({ "action": "share", "ids": [id], "member": env.kid_role, "role": "read", "reason": "test" });
@@ -629,7 +629,7 @@ pub async fn an_assistant_asks_to_delete_a_version(env: &TestServer) -> Result<(
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let id = add(env, RecordKind::Document, "Boiler").await?;
     let path = format!("/api/content/records/{id}");
-    let edit = json!({ "id": id, "expected_revision": 1, "body": "Newer", "reason": "test" });
+    let edit = json!({ "id": id, "expected_revision": 1, "text": "Newer", "reason": "test" });
     env.tool_ok(&jwt, "save_record", edit).await?;
     let delete = |version: i32| json!({ "action": "delete", "ids": [id], "version": version, "reason": "test" });
     // The current one goes only with the record.

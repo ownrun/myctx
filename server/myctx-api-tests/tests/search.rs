@@ -35,16 +35,16 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
     env.check_indexing_wakeups(true, false)?;
     env.tool_ok(&jwt, "save_record", article.clone()).await?;
     env.check_indexing_wakeups(false, false)?;
-    article["body"] = json!("New body");
+    article["text"] = json!("New body");
     let updated = env.tool_ok(&jwt, "save_record", article).await?;
     env.check_indexing_wakeups(true, false)?;
 
     // The key fails after the new text is saved, so both are undone.
-    let other = json!({ "title": "Other", "body": "Other body", "reason": "test" });
+    let other = json!({ "title": "Other", "text": "Other body", "reason": "test" });
     let other = env.tool_ok(&jwt, "save_record", other).await?;
     env.check_indexing_wakeups(true, false)?;
     let both = json!({
-        "id": other["id"], "expected_revision": 1, "body": "Rolled back", "external_key": "wakeups",
+        "id": other["id"], "expected_revision": 1, "text": "Rolled back", "external_key": "wakeups",
         "reason": "test"
     });
     env.tool_err(&jwt, "save_record", both, "EXTERNAL_KEY_CONFLICT")
@@ -59,7 +59,7 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
         (json!({"tags":["notes"]}), false, false),
         (json!({"title":"Review repo"}), true, false),
         (json!({"tags":["no-embed"]}), false, false),
-        (json!({"body":"Updated while excluded"}), false, false),
+        (json!({"text":"Updated while excluded"}), false, false),
         (json!({"tags":[]}), true, true),
     ] {
         let mut args = patch;
@@ -322,7 +322,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
                 &jwt,
                 "save_record",
                 json!({
-                    "title":"How to review a repository", "body":"Useful steps. ".repeat(80),
+                    "title":"How to review a repository", "text":"Useful steps. ".repeat(80),
                     "reason":"save while the indexer is busy"
                 }),
             )

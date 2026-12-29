@@ -18,7 +18,8 @@ pub struct CreateUploadLinkInput {
     pub sensitive: Option<bool>,
     pub space: Option<String>,
     pub prefix: Option<String>,
-    pub description: Option<String>,
+    /// The description of a new file.
+    pub text: Option<String>,
     /// Without it, the file name.
     pub title: Option<String>,
     pub tags: Option<Vec<String>>,
@@ -45,8 +46,8 @@ pub struct UploadFileInput {
     pub content_text: Option<String>,
     pub content_base64: Option<String>,
     pub mime_type: Option<String>,
-    /// For a PDF or scan, what it says, so that a search finds it.
-    pub description: Option<String>,
+    /// The description. For a PDF or scan, what it says, so that a search finds it.
+    pub text: Option<String>,
     /// Without it, `filename`.
     pub title: Option<String>,
     pub tags: Option<Vec<String>>,
@@ -76,7 +77,7 @@ impl fmt::Debug for UploadFileInput {
                 &self.content_base64.as_ref().map(String::len),
             )
             .field("mime_type", &self.mime_type)
-            .field("description", &self.description)
+            .field("text", &self.text)
             .field("title", &self.title)
             .field("tags", &self.tags)
             .field("starts_on", &self.starts_on)

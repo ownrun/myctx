@@ -73,9 +73,7 @@ pub async fn list(
 ) -> Result<Option<DocumentHistory>, ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
     let current = sqlx::query(
-        "SELECT r.revision, v.version, context.my_record_added_at(r.id) AS added_at FROM context.records r
-         JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
-         WHERE r.id = $1",
+        "SELECT revision, context.my_record_added_at(id) AS added_at FROM context.records WHERE id = $1",
     )
     .bind(document_id.as_uuid())
     .fetch_optional(&mut **tx)
@@ -84,9 +82,8 @@ pub async fn list(
     let Some(current) = current else {
         return Ok(None);
     };
-    let current_version: i32 = current.get("version");
 
-    // Leave the body out of the list.
+    // Leave the body out of the list. Only one of the two has rows.
     let rows = sqlx::query(
         "SELECT
            version_id,
@@ -108,6 +105,11 @@ pub async fn list(
            char_length(body)::integer AS body_chars
          FROM context.record_history
          WHERE record_id = $1
+         UNION ALL
+         SELECT version_id, kind, version, changed_at, changed_by, actor_app, change_reason,
+           COALESCE(changed_fields, '{}'), title, tags, starts_on, ends_on, mime_type, external_uri, size_bytes,
+           checksum, body_chars
+         FROM context.approved_history($1, $2::integer)
          ORDER BY version DESC
          LIMIT $2",
     )
@@ -140,6 +142,11 @@ pub async fn list(
         })
         .collect::<Result<Vec<_>, ServiceError>>()?;
 
+    // The caller must not read it.
+    let Some(newest) = versions.first() else {
+        return Ok(None);
+    };
+
     // A number above 1 is not enough. Numbers can have gaps, and the list has an end.
     let added_at = current.opt_timestamp("added_at");
     let hidden_earlier_versions = versions
@@ -148,7 +155,7 @@ pub async fn list(
 
     Ok(Some(DocumentHistory {
         document_id,
-        current_version,
+        current_version: newest.version,
         revision: current.get("revision"),
         hidden_earlier_versions,
         has_more,

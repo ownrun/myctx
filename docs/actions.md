@@ -47,7 +47,7 @@ What confirms an action depends on what can go wrong:
 | Open a document or the text of a file | No | No | Approval | `GET /api/content/records/{id}` | `get_record` |
 | Open a file | No | No | Approval | `GET /api/content/files/{id}` | `get_record`, for links with `file_as: download` |
 | See links and attached files | No | No | No | `GET /api/content/records/{id}/relations`, `GET /api/content/records/{id}/attached` | `get_record` |
-| Read the history | No | No | Approval for one version. The list of versions stays closed | `GET /api/content/records/{id}/versions`, `GET /api/content/records/{id}` | `get_record` |
+| Read the history | No | No | Approval | `GET /api/content/records/{id}/versions`, `GET /api/content/records/{id}` | `get_record` |
 
 ### 2.2 Write
 

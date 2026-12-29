@@ -253,7 +253,7 @@ pub async fn who_leaves_can_lose_earlier_versions(env: &TestServer) -> Result<()
         }
         let revision = bob.get_json(&path(id)).await?["revision"].clone();
         let save =
-            json!({ "id": id, "expected_revision": revision, "body": "Second", "reason": "test" });
+            json!({ "id": id, "expected_revision": revision, "text": "Second", "reason": "test" });
         env.tool_ok(&env.bob_jwt()?, "save_record", save).await?;
         if !circle_first {
             bob.share([id], family).await?;
@@ -289,7 +289,7 @@ pub async fn the_console_asks_like_an_assistant_elsewhere(env: &TestServer) -> R
     let console = add(env, RecordKind::Document, "Alarm").await?;
     let assistant = add(env, RecordKind::Document, "Alarm").await?;
     for id in [console, assistant] {
-        let body = json!({ "id": id, "expected_revision": 1, "body": "Newer", "reason": "test" });
+        let body = json!({ "id": id, "expected_revision": 1, "text": "Newer", "reason": "test" });
         env.tool_ok(&jwt, "save_record", body).await?;
         alice.set_sensitive(&id.to_string(), true).await?;
     }
@@ -1295,8 +1295,8 @@ pub async fn old_names_are_refused(env: &TestServer) -> Result<()> {
         ),
         (
             "manage_record",
-            json!({ "action": "archive", "ids": [id], "file_ids": [id], "reason": "test" }),
-            "`ids`",
+            json!({ "action": "archive", "ids": [id], "target_space": "family", "reason": "test" }),
+            "`action: move`",
         ),
         (
             ACCESS,
@@ -1305,8 +1305,8 @@ pub async fn old_names_are_refused(env: &TestServer) -> Result<()> {
         ),
         (
             "manage_circle",
-            json!({ "action": "set_member_role", "circle": "family", "member": env.bob_role, "role": "read", "reason": "test" }),
-            "`set_role`",
+            json!({ "action": "invite", "circle": "family", "member": env.bob_role, "role": "read", "reason": "test" }),
+            "`add_member`",
         ),
         (
             "save_record",

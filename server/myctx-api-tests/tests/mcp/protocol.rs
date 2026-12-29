@@ -57,7 +57,7 @@ async fn real_client_saves_and_reads_a_document(
         let body = "Lee keeps the spare key in the blue box.";
         let saved = call(
             "save_record",
-            json!({"space": env.alice_space, "title": "Spare key", "body": body, "reason": "client test"}),
+            json!({"space": env.alice_space, "title": "Spare key", "text": body, "reason": "client test"}),
         )
         .await?;
         let read = call("get_record", json!({"id": json_str(&saved, "id")?})).await?;

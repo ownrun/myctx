@@ -256,7 +256,7 @@ async fn measure(env: &TestServer, mode: &str, case: &Case, samples: u32) -> Res
             env.tool_ok(
                 jwt,
                 "save_record",
-                json!({"title":query,"external_key":"bench","body":body,"reason":"benchmark"}),
+                json!({"title":query,"external_key":"bench","text":body,"reason":"benchmark"}),
             )
             .await
         }

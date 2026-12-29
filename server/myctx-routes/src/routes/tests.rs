@@ -498,7 +498,7 @@ async fn patch_document_requires_session_before_reading_body() -> anyhow::Result
     let app = router(state.clone());
     let document_id = Uuid::now_v7();
     let large_body = format!(
-        r#"{{"expected_revision":1,"body":"{}"}}"#,
+        r#"{{"expected_revision":1,"text":"{}"}}"#,
         "a".repeat(80 * 1024)
     );
     let unauth_resp = app

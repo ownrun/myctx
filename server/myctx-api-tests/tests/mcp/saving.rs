@@ -87,7 +87,7 @@ fn new_title(id: RecordUuid, revision: i32) -> Value {
 pub async fn marking_what_the_assistant_loses(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let save = async |title: &str| {
-        let save = json!({ "title": title, "body": "marigold", "reason": "test" });
+        let save = json!({ "title": title, "text": "marigold", "reason": "test" });
         let saved = env.tool_ok(&jwt, "save_record", save).await?;
         anyhow::Ok(json_str(&saved, "id")?.to_owned())
     };
@@ -132,7 +132,7 @@ pub async fn a_long_text(env: &TestServer) -> Result<()> {
         .tool_ok(
             &jwt,
             "save_record",
-            json!({ "space": env.alice_space, "title": "Diary", "body": body, "reason": "test" }),
+            json!({ "space": env.alice_space, "title": "Diary", "text": body, "reason": "test" }),
         )
         .await?;
     let id = json_str(&saved, "id")?;
@@ -155,7 +155,7 @@ pub async fn a_long_text(env: &TestServer) -> Result<()> {
     assert_eq!(end["text"], "lighthouse");
 
     let path = format!("/api/content/records/{id}");
-    let change = json!({ "expected_revision": 1, "body": format!("{body} keeper") });
+    let change = json!({ "expected_revision": 1, "text": format!("{body} keeper") });
     let response = alice
         .req_status(Method::PATCH, &path, Some(change), StatusCode::OK)
         .await?;
@@ -213,7 +213,7 @@ pub async fn who_may_save(env: &TestServer) -> Result<()> {
     let files_only =
         env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read vault:read vault:write")?;
     let described = json!({
-        "id": file, "expected_revision": 2, "body": "Signed by both", "prefix": "House", "tags": ["Flat"],
+        "id": file, "expected_revision": 2, "text": "Signed by both", "prefix": "House", "tags": ["Flat"],
         "ends_on": "2028-06-15", "reason": "test"
     });
     let saved = env.tool_ok(&files_only, "save_record", described).await?;
@@ -286,7 +286,7 @@ pub async fn who_may_save(env: &TestServer) -> Result<()> {
 pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let secret = json!({
-        "title": "Bank login", "body": "PIN 4826", "external_key": "bank", "sensitive": true, "reason": "test"
+        "title": "Bank login", "text": "PIN 4826", "external_key": "bank", "sensitive": true, "reason": "test"
     });
     let mut refused = secret.clone();
     refused["search_aliases"] = json!(["money"]);
@@ -314,7 +314,7 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     env.tool_err(&jwt, "save_record", secret, "APPROVAL_REQUIRED")
         .await?;
     let upload = json!({
-        "filename": "codes.txt", "content_text": "snapdragon", "description": "About the snapdragon",
+        "filename": "codes.txt", "content_text": "snapdragon", "text": "About the snapdragon",
         "sensitive": true, "reason": "test"
     });
     let codes = env.tool_ok(&jwt, "upload_file", upload).await?;
@@ -322,7 +322,7 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     assert_eq!(tables_with(env, "snapdragon").await?, [""; 0]);
 
     let shared = json!({
-        "title": "Alarm", "body": "PIN 1379", "space": "family", "sensitive": true, "reason": "test"
+        "title": "Alarm", "text": "PIN 1379", "space": "family", "sensitive": true, "reason": "test"
     });
     let shared = env.tool_ok(&jwt, "save_record", shared).await?;
     assert_eq!(
@@ -332,7 +332,7 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
 
     // One that is there already, with an ordinary file.
     let note = json!({
-        "title": "Router", "body": "Password marigold", "external_key": "router", "reason": "test"
+        "title": "Router", "text": "Password marigold", "external_key": "router", "reason": "test"
     });
     let saved = env.tool_ok(&jwt, "save_record", note.clone()).await?;
     let document: RecordUuid = json_str(&saved, "id")?.parse()?;
@@ -345,11 +345,11 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     env.tool_err(&jwt, "save_record", update, "INVALID_INPUT")
         .await?;
     let edit = json!({
-        "id": document, "expected_revision": 1, "body": "It is still marigold", "reason": "test"
+        "id": document, "expected_revision": 1, "text": "It is still marigold", "reason": "test"
     });
     env.tool_ok(&jwt, "save_record", edit).await?;
     let upload = json!({
-        "filename": "router.txt", "content_text": "admin", "description": "With marigold", "reason": "test"
+        "filename": "router.txt", "content_text": "admin", "text": "With marigold", "reason": "test"
     });
     let upload = env.tool_ok(&jwt, "upload_file", upload).await?;
     let file: RecordUuid = json_str(&upload, "id")?.parse()?;
@@ -400,7 +400,7 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
     // Many in one call, as they are now, and all or none.
     let mut ids = Vec::new();
     for title in ["Alarm code", "Safe code"] {
-        let note = json!({ "title": title, "body": "1234", "reason": "test" });
+        let note = json!({ "title": title, "text": "1234", "reason": "test" });
         ids.push(json_str(&env.tool_ok(&jwt, "save_record", note).await?, "id")?.to_owned());
     }
     ids.sort_unstable();
@@ -428,16 +428,21 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
         .collect();
     assert_eq!(json!(changed), json!(ids), "{marked}");
     assert_eq!(json_arr(&marked, "records")?.len(), 3);
+    let effects = marked["effects"].to_string();
+    let all = ["search aliases are gone", "approvals", "runs the server"];
+    assert!(all.iter().all(|said| effects.contains(said)), "{marked}");
+    let again = env.tool_ok(&jwt, "manage_record", mark(json!(ids))).await?;
+    assert_eq!(again.get("effects"), None, "{again}");
     Ok(())
 }
 
 /// An assistant undoes an edit without sending the whole text again.
 pub async fn earlier_versions_come_back(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
-    let note = json!({ "title": "Recipe", "body": "Two eggs", "reason": "test" });
+    let note = json!({ "title": "Recipe", "text": "Two eggs", "reason": "test" });
     let saved = env.tool_ok(&jwt, "save_record", note).await?;
     let id = &saved["id"];
-    let edit = json!({ "id": id, "expected_revision": 1, "body": "Three eggs", "reason": "test" });
+    let edit = json!({ "id": id, "expected_revision": 1, "text": "Three eggs", "reason": "test" });
     env.tool_ok(&jwt, "save_record", edit).await?;
     let go_back = |revision: i32, version: Option<i32>| {
         json!({
@@ -513,7 +518,7 @@ pub async fn sensitive_records_need_an_approval(env: &TestServer) -> Result<()> 
     let jwt = env.alice_jwt()?;
     let alice = env.alice_web().await?;
     let keyed = json!({
-        "title": "Bank login", "body": "old", "external_key": "bank", "reason": "test"
+        "title": "Bank login", "text": "old", "external_key": "bank", "reason": "test"
     });
     let document = env.tool_ok(&jwt, "save_record", keyed.clone()).await?;
     let document: RecordUuid = json_str(&document, "id")?.parse()?;
@@ -526,7 +531,7 @@ pub async fn sensitive_records_need_an_approval(env: &TestServer) -> Result<()> 
         alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
         Ok(())
     };
-    let save = |id: RecordUuid, revision: i32| json!({ "id": id, "expected_revision": revision, "body": "new", "reason": "test" });
+    let save = |id: RecordUuid, revision: i32| json!({ "id": id, "expected_revision": revision, "text": "new", "reason": "test" });
 
     // The key does not get around it either, and does not make a second document.
     env.tool_err(&jwt, "save_record", keyed.clone(), "APPROVAL_REQUIRED")
@@ -602,7 +607,7 @@ pub async fn sensitive_records_need_an_approval(env: &TestServer) -> Result<()> 
             .req_json(
                 Method::PATCH,
                 &format!("/api/content/records/{id}"),
-                Some(json!({ "expected_revision": revision, "body": "By Bob" })),
+                Some(json!({ "expected_revision": revision, "text": "By Bob" })),
                 StatusCode::OK,
             )
             .await?;
@@ -662,7 +667,7 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
         .tool_ok(
             &bob_jwt,
             "save_record",
-            json!({ "title": "Relabel Target", "body": "plain", "reason": "relabel target" }),
+            json!({ "title": "Relabel Target", "text": "plain", "reason": "relabel target" }),
         )
         .await?;
     let relabel_err = env
@@ -685,7 +690,7 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
             "save_record",
             json!({
                 "title": "Owner Key",
-                "body": "plain",
+                "text": "plain",
                 "external_key": thread_key,
                 "reason": "plugin owner may set an importer key"
             }),
@@ -716,7 +721,7 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
     assert_eq!(details["document_id"], owner_keyed["id"]);
     assert_eq!(details["archived"], true);
     // Another document does not get it either. An assistant that cannot find the archived one learns no more than that.
-    let other = json!({ "title": "Other", "body": "plain", "reason": "test" });
+    let other = json!({ "title": "Other", "text": "plain", "reason": "test" });
     let other = env.tool_ok(&alice_jwt, "save_record", other).await?;
     let by_id = json!({
         "id": other["id"], "expected_revision": 1, "external_key": thread_key, "reason": "test"
@@ -747,7 +752,7 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
     set_limits(&alice, "edit", &[json_str(&other, "id")?]).await?;
     assert_eq!(save_by_id().await?, refused);
     set_level(&alice, "edit").await?;
-    again["body"] = json!("upserted");
+    again["text"] = json!("upserted");
     let upserted = env.tool_ok(&alice_jwt, "save_record", again).await?;
     assert_eq!(upserted["id"], owner_keyed["id"]);
     assert_eq!(upserted["outcome"], "updated");
@@ -843,7 +848,7 @@ async fn only_with_approval(
 /// Detaching a sensitive file follows the selection, the approvals and the denials of its document.
 pub async fn detaching_a_sensitive_file(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    let note = |title: &str| json!({ "title": title, "body": "plain", "reason": "test" });
+    let note = |title: &str| json!({ "title": title, "text": "plain", "reason": "test" });
     let document = env.tool_ok(&jwt, "save_record", note("Bank")).await?;
     let document = json_str(&document, "id")?;
     let other = env.tool_ok(&jwt, "save_record", note("Other")).await?;
@@ -876,7 +881,7 @@ pub async fn detaching_a_sensitive_file(env: &TestServer) -> Result<()> {
 /// Removing an import key follows the selection, the approvals and the denials of its document.
 pub async fn removing_an_import_key(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
-    let note = |title: &str| json!({ "title": title, "body": "plain", "reason": "test" });
+    let note = |title: &str| json!({ "title": title, "text": "plain", "reason": "test" });
     let document = env.tool_ok(&jwt, "save_record", note("Mail")).await?;
     let document = json_str(&document, "id")?;
     let other = env.tool_ok(&jwt, "save_record", note("Other")).await?;
@@ -951,7 +956,7 @@ pub async fn a_key_removed_during_a_save(env: &TestServer) -> Result<()> {
         tx.commit().await?;
         anyhow::Ok(())
     };
-    let save = json!({ "title": "Import", "body": "Mail", "external_key": key, "reason": "test" });
+    let save = json!({ "title": "Import", "text": "Mail", "external_key": key, "reason": "test" });
     let refused = env.tool_err(&jwt, "save_record", save, "EXTERNAL_KEY_CONFLICT");
     tokio::time::timeout(Duration::from_secs(20), async {
         tokio::try_join!(refused, release)
@@ -995,7 +1000,7 @@ pub async fn console_edits(env: &TestServer) -> Result<()> {
     // A file has the same versions as a document.
     let path = format!("/api/content/records/{file}");
     let edit = json!({
-        "expected_revision": 1, "title": "front.png", "body": "Front side", "prefix": "Travel/2026",
+        "expected_revision": 1, "title": "front.png", "text": "Front side", "prefix": "Travel/2026",
         "tags": ["Passport"], "ends_on": "2028-06-15T00:00:00Z"
     });
     let refused = bob
@@ -1090,7 +1095,7 @@ pub async fn versions(env: &TestServer) -> Result<()> {
             &alice_jwt,
             "save_record",
             json!({
-                "title": "Roadmap", "body": format!("Draft: {pre_share_secret_draft}"), "tags": ["draft"],
+                "title": "Roadmap", "text": format!("Draft: {pre_share_secret_draft}"), "tags": ["draft"],
                 "ends_on": "2028-06-15", "reason": "Initial private draft"
             }),
         )
@@ -1098,7 +1103,7 @@ pub async fn versions(env: &TestServer) -> Result<()> {
     let ver_document_id: RecordUuid = json_str(&created, "id")?.parse()?;
     let save = async |revision: i32, body: &str| {
         let save = json!({
-            "id": ver_document_id, "expected_revision": revision, "body": body, "tags": ["plan"],
+            "id": ver_document_id, "expected_revision": revision, "text": body, "tags": ["plan"],
             "clear_fields": ["ends_on"], "reason": "test"
         });
         env.tool_ok(&alice_jwt, "save_record", save).await
@@ -1311,7 +1316,7 @@ pub async fn versions_of_a_file(env: &TestServer) -> Result<()> {
     alice.set_sensitive(&sensitive, false).await?;
 
     let revision = &alice.get_json(&path).await?["revision"];
-    let edit = json!({ "expected_revision": revision, "title": "flat.pdf", "body": "The flat" });
+    let edit = json!({ "expected_revision": revision, "title": "flat.pdf", "text": "The flat" });
     alice
         .req_status(Method::PATCH, &path, Some(edit), StatusCode::OK)
         .await?;
@@ -1419,7 +1424,7 @@ async fn verify_console_edits(
     let invalid = patch(json!({"expected_revision":version,"title":"  "})).await?;
     assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let body = "x".repeat(90 * 1024);
-    let edit = |title| patch(json!({"expected_revision":version,"title":title,"body":body}));
+    let edit = |title| patch(json!({"expected_revision":version,"title":title,"text":body}));
     let (first, second) = tokio::try_join!(edit("First edit"), edit("Second edit"))?;
     let (success, conflict, title) = if first.status() == StatusCode::OK {
         (first, second, "First edit")
@@ -1516,7 +1521,7 @@ async fn verify_successive_edits(
             .header("x-csrf-token", &owner.csrf)
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(
-                json!({"expected_revision":version,"title":"First committed","body":"A"})
+                json!({"expected_revision":version,"title":"First committed","text":"A"})
                     .to_string(),
             ))?,
     );
@@ -1526,7 +1531,7 @@ async fn verify_successive_edits(
             .req_json(
                 Method::PATCH,
                 path,
-                Some(json!({"expected_revision":version+1,"title":"Next committed","body":"B"})),
+                Some(json!({"expected_revision":version+1,"title":"Next committed","text":"B"})),
                 StatusCode::OK,
             )
             .await;

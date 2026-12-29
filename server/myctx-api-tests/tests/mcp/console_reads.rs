@@ -139,7 +139,7 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
             json!({
                 "space": "family",
                 "title": "Content Preview Expiring Dossier",
-                "body": long_body,
+                "text": long_body,
                 "tags": ["preview-test", "passport-renewal"],
                 "ends_on": expiry_date,
                 "external_key": "content-preview-family-dossier",
@@ -161,7 +161,7 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
         json!({
             "space": "family",
             "title": "Dossier notes",
-            "body": "Bring the dossier and the **important** checklist.",
+            "text": "Bring the dossier and the **important** checklist.",
             "reason": "Seed ordinary search hit"
         }),
     )
@@ -231,7 +231,7 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
             json!({
                 "space": env.alice_space,
                 "title": "Archived Preview Fixture",
-                "body": "Hidden unless archived filter is enabled.",
+                "text": "Hidden unless archived filter is enabled.",
                 "tags": ["preview-archived"],
                 "reason": "Seed archived fixture"
             }),
@@ -1015,7 +1015,7 @@ async fn verify_preview_facets_versions_and_relations(
             json!({
                 "space": env.alice_space,
                 "title": "Shared Roadmap Draft",
-                "body": format!("Version 1 private draft: {pre_share_secret_draft}"),
+                "text": format!("Version 1 private draft: {pre_share_secret_draft}"),
                 "tags": ["roadmap", "rel-test"],
                 "external_key": "shared-roadmap-key",
                 "reason": "Initial private draft"
@@ -1031,7 +1031,7 @@ async fn verify_preview_facets_versions_and_relations(
             "id": ver_document_id.to_string(),
             "expected_revision": 1,
             "title": "Shared Roadmap v2",
-            "body": "Version 2 cleaned up for sharing with Bob.",
+            "text": "Version 2 cleaned up for sharing with Bob.",
             "tags": ["roadmap", "rel-test"],
             "reason": "Cleaned for sharing"
         }),
@@ -1077,7 +1077,7 @@ async fn verify_preview_facets_versions_and_relations(
             "id": ver_document_id.to_string(),
             "expected_revision": 2,
             "title": "Shared Roadmap v3",
-            "body": format!("Version 3 post-share revision. See related dossier {}.", fx.fam_document_id),
+            "text": format!("Version 3 post-share revision. See related dossier {}.", fx.fam_document_id),
             "tags": ["roadmap", "rel-test"],
             "reason": "Post-share update"
         }),
@@ -1092,7 +1092,7 @@ async fn verify_preview_facets_versions_and_relations(
             json!({
                 "space": "family",
                 "title": "Old Roadmap Predecessor",
-                "body": "Superseded roadmap doc.",
+                "text": "Superseded roadmap doc.",
                 "tags": ["roadmap"],
                 "external_key": "shared-roadmap-key",
                 "reason": "Seed predecessor"
@@ -1118,7 +1118,7 @@ async fn verify_preview_facets_versions_and_relations(
             json!({
                 "space": "family",
                 "title": "Meeting Notes Mentioning Roadmap",
-                "body": format!("Follow up on roadmap {ver_document_id} next Tuesday."),
+                "text": format!("Follow up on roadmap {ver_document_id} next Tuesday."),
                 "tags": ["notes"],
                 "reason": "Seed incoming reference"
             }),
@@ -1133,7 +1133,7 @@ async fn verify_preview_facets_versions_and_relations(
             json!({
                 "space": "family",
                 "title": "Related Roadmap Checklist",
-                "body": "Independent checklist sharing tags.",
+                "text": "Independent checklist sharing tags.",
                 "tags": ["roadmap", "rel-test"],
                 "reason": "Seed shared tag document"
             }),

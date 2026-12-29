@@ -56,7 +56,7 @@ pub async fn run(env: &TestServer) -> Result<()> {
         .add_document(env.alice_id, &env.alice_space, "Boiler", false)
         .await?;
     let path = format!("/api/content/records/{id}");
-    let change = json!({ "expected_revision": 1, "body": "Serviced in May" }).to_string();
+    let change = json!({ "expected_revision": 1, "text": "Serviced in May" }).to_string();
     for (bytes, expected) in [
         (MAX_SAVE_BYTES + 1, StatusCode::PAYLOAD_TOO_LARGE),
         (MAX_SAVE_BYTES, StatusCode::OK),

@@ -147,8 +147,10 @@ pub struct OrientOutput {
     /// Those that the person can see. Only `restore` of `manage_circle` works on them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub archived_circles: Vec<CircleName>,
-    /// Everybody that a record can be shared with.
+    /// People that a record can be shared with, first those from the circles of the person.
     pub known_users: Vec<KnownUserEntry>,
+    /// There are more. Sharing also takes a name that is not in the list.
+    pub people_truncated: bool,
     pub effective_scopes: Vec<String>,
     /// The person lets the assistant use only some records and circles.
     pub selected_only: bool,

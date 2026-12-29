@@ -23,7 +23,7 @@ struct Place<'a> {
     sensitive: Option<bool>,
     space: Option<&'a str>,
     prefix: Option<&'a str>,
-    has_description: bool,
+    has_text: bool,
     details: NewFileDetails,
 }
 
@@ -31,8 +31,8 @@ fn upload_place(auth: &AuthUser, place: Place<'_>) -> Result<PlaceRequest, Servi
     require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
     let replaces = place.replace_file_id.is_some();
     reject_if(
-        replaces && (place.has_description || place.sensitive.is_some()),
-        "A new version keeps the description of the file and stays as sensitive as it is. Leave out `description` and `sensitive`.",
+        replaces && (place.has_text || place.sensitive.is_some()),
+        "A new version keeps the description of the file and stays as sensitive as it is. Leave out `text` and `sensitive`.",
     )?;
     reject_if(
         replaces != place.expected_revision.is_some(),
@@ -76,7 +76,7 @@ pub async fn create_upload_link(
             sensitive: input.sensitive,
             space: input.space.as_deref(),
             prefix: input.prefix.as_deref(),
-            has_description: input.description.is_some(),
+            has_text: input.text.is_some(),
             details: NewFileDetails {
                 title: input.title.map(RecordTitle::try_new).transpose()?,
                 tags: input.tags.unwrap_or_default(),
@@ -86,7 +86,7 @@ pub async fn create_upload_link(
             },
         },
     )?;
-    let description = DocumentBody::try_new(input.description.unwrap_or_default().trim())?;
+    let description = DocumentBody::try_new(input.text.unwrap_or_default().trim())?;
     let reason = AuditReason::try_new(&input.reason)?;
     let replace_file_id = request.replace_file_id;
 
@@ -149,7 +149,7 @@ pub async fn upload_file(
             sensitive: input.sensitive,
             space: input.space.as_deref(),
             prefix: input.prefix.as_deref(),
-            has_description: input.description.is_some(),
+            has_text: input.text.is_some(),
             details: NewFileDetails {
                 title: input.title.map(RecordTitle::try_new).transpose()?,
                 tags: input.tags.unwrap_or_default(),
@@ -189,7 +189,7 @@ pub async fn upload_file(
             bytes,
             mime_type,
             is_text,
-            description: input.description.unwrap_or_default(),
+            description: input.text.unwrap_or_default(),
             reason,
         },
     )

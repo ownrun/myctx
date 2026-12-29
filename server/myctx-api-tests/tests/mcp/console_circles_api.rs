@@ -63,7 +63,7 @@ async fn circle_with_secret_asks_before_opening(
         .tool_ok(
             bob_jwt,
             "save_record",
-            json!({ "title": "Bob's locker", "body": "Locker code.", "reason": "test" }),
+            json!({ "title": "Bob's locker", "text": "Locker code.", "reason": "test" }),
         )
         .await?;
     let id = json_str(&document, "id")?;
@@ -329,7 +329,7 @@ async fn run_flow_15a_circles_api(
             "save_record",
             json!({
                 "title": "Flow 15 Kid Linked Note",
-                "body": "Owned solely by kid and linked to flow15-circle.",
+                "text": "Owned solely by kid and linked to flow15-circle.",
                 "tags": ["flow15"],
                 "reason": "seed kid document"
             }),
@@ -422,10 +422,12 @@ async fn run_flow_15a_circles_api(
 
     // 15.3 `orient` names the archived circles of an owner, and everybody that a record can be shared with.
     let start = env.tool_ok(alice_jwt, "orient", json!({})).await?;
-    let mcp_known_users: Vec<String> = json_arr(&start, "known_users")?
+    assert_eq!(start["people_truncated"], false);
+    let mut mcp_known_users: Vec<String> = json_arr(&start, "known_users")?
         .iter()
         .filter_map(|user| user["member"].as_str().map(ToString::to_string))
         .collect();
+    mcp_known_users.sort();
     assert_eq!(mcp_known_users, expected_known_users);
     let active = |start: &Value| start["circles"].to_string().contains(CIRCLE_NAME);
     assert!(!active(&start), "{start}");
@@ -468,7 +470,7 @@ async fn run_flow_15b_document_access(
             "save_record",
             json!({
                 "title": "Flow 15 Secret Sharing Target",
-                "body": "Contains a vault secret for testing share confirmation.",
+                "text": "Contains a vault secret for testing share confirmation.",
                 "tags": ["flow15", "secret-share"],
                 "reason": "create flow15 secret document"
             }),
@@ -664,7 +666,7 @@ async fn run_flow_15b_document_access(
             "save_record",
             json!({
                 "title": "Flow 15 Archived Share Guard",
-                "body": "Archived documents must reject sharing.",
+                "text": "Archived documents must reject sharing.",
                 "tags": ["flow15"],
                 "reason": "create archived document share test"
             }),
@@ -708,7 +710,7 @@ async fn run_flow_15d_space_move(
             "save_record",
             json!({
                 "title": "Flow 15d Secret & Space Move Target",
-                "body": "Testing web console secret CRUD and space move.",
+                "text": "Testing web console secret CRUD and space move.",
                 "tags": ["flow15d"],
                 "reason": "create flow15d document"
             }),
@@ -863,7 +865,7 @@ async fn run_flow_15e_document_links_api(
                     json!({
                         "space": space,
                         "title": title,
-                        "body": format!("Summary for {title}."),
+                        "text": format!("Summary for {title}."),
                         "tags": ["flow15e"],
                         "reason": "seed document for console document_links E2E"
                     }),

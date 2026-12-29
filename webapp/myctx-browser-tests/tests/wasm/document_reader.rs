@@ -568,7 +568,7 @@ async fn one_document(
         let conflict = version_conflict(change.expected_revision, doc.revision, "bob");
         return Ok(RouteAction::json_status(409, conflict));
     }
-    if let Some(body) = change.body {
+    if let Some(body) = change.text {
         doc.text = body.into_inner();
     }
     doc.revision += 1;

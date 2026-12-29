@@ -11,8 +11,8 @@ use myctx_search::documents::{
 use myctx_search::lists::{ListQuery, RecordFilter, browse_in_tx, list_records};
 use myctx_test_support::fixtures::{NewFile, TestServer, json_arr, json_str, protect, shown};
 use myctx_types::{
-    AgentId, AuthScope, EffectiveScopes, FILE_EXTRACTOR_VERSION, FileKind, RecordKind, RecordUuid,
-    UserId,
+    AgentId, ApprovalTime, AuthScope, EffectiveScopes, FILE_EXTRACTOR_VERSION, FileKind,
+    RecordKind, RecordUuid, UserId,
 };
 use serde_json::{Value, json};
 use sqlx::Executor;
@@ -148,12 +148,12 @@ pub async fn pages_and_versions(env: &TestServer) -> Result<()> {
     paging_while_records_change(env).await?;
 
     let save = json!({
-        "title": "Stove", "body": "Gas", "search_aliases": ["cooker"], "reason": "first"
+        "title": "Stove", "text": "Gas", "search_aliases": ["cooker"], "reason": "first"
     });
     let saved = env.tool_ok(&jwt, "save_record", save).await?;
     let id = json_str(&saved, "id")?;
     let save = json!({
-        "id": id, "expected_revision": 1, "body": "Petrol", "search_aliases": ["burner"],
+        "id": id, "expected_revision": 1, "text": "Petrol", "search_aliases": ["burner"],
         "reason": "changed the fuel"
     });
     env.tool_ok(&jwt, "save_record", save).await?;
@@ -162,24 +162,35 @@ pub async fn pages_and_versions(env: &TestServer) -> Result<()> {
     assert_eq!(found["search_aliases"], json!(["burner"]));
     let versions: Vec<_> = json_arr(&found, "versions")?
         .iter()
-        .map(|v| (&v["version"], &v["change_reason"]))
+        .map(|v| (&v["version"], &v["change_reason"], &v["changed_fields"]))
         .collect();
     assert_eq!(
         versions,
         [
-            (&json!(2), &json!("changed the fuel")),
-            (&json!(1), &json!("first"))
+            (&json!(2), &json!("changed the fuel"), &json!(["text"])),
+            (&json!(1), &json!("first"), &json!([]))
         ]
     );
+    let second = json!({ "id": id, "version": 2 });
+    let second = env.tool_ok(&jwt, "get_record", second).await?;
+    assert_eq!(second["changed_fields"], json!(["text"]), "{second}");
     let first = json!({ "id": id, "version": 1 });
     let first = env.tool_ok(&jwt, "get_record", first).await?;
     assert_eq!(first["text"], "Gas");
     assert!(first.get("search_aliases").is_none(), "{first}");
     assert!(first.get("versions").is_none(), "{first}");
     alice.set_sensitive(id, true).await?;
-    let closed = env.tool_ok(&jwt, "get_record", read).await?;
+    let closed = env.tool_ok(&jwt, "get_record", read.clone()).await?;
     assert_eq!(closed.get("versions"), None, "{closed}");
     assert!(!closed.to_string().contains("changed the fuel"), "{closed}");
+    let ask = json!({ "read_ids": [id], "reason": "test" });
+    let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
+    alice.answer(&asked, Some(ApprovalTime::TenMinutes)).await?;
+    let open = env.tool_ok(&jwt, "get_record", read).await?;
+    assert_eq!(open["text"], "Petrol", "{open}");
+    assert_eq!(open["versions"][0]["change_reason"], "changed the fuel");
+    assert_eq!(open["versions"][1]["change_reason"], "first", "{open}");
+    assert_eq!(open["hidden_earlier_versions"], false);
     Ok(())
 }
 

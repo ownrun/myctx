@@ -402,7 +402,7 @@ impl EditorState {
         Ok(Some(UpdateContentDocumentRequest {
             expected_revision: self.acked_revision,
             title: title_change,
-            body: body_change,
+            text: body_change,
             tags: tags_change,
             prefix: prefix_change,
             starts_on,
@@ -809,7 +809,7 @@ mod tests {
             req.title.as_ref().map(RecordTitle::as_str),
             Some("Updated title")
         );
-        assert_eq!(req.body, None);
+        assert_eq!(req.text, None);
         assert_eq!(req.tags, None);
         Ok(())
     }
@@ -857,7 +857,7 @@ mod tests {
         };
         assert_eq!(req2.expected_revision, 8);
         assert_eq!(
-            req2.body.as_ref().map(DocumentBody::as_str),
+            req2.text.as_ref().map(DocumentBody::as_str),
             Some("Draft 2")
         );
 

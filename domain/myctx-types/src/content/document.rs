@@ -166,7 +166,7 @@ impl RecordPrefix {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DocumentBodyError {
-    #[error("`body` must not contain NUL bytes.")]
+    #[error("`text` must not contain NUL bytes.")]
     NulByte,
 }
 

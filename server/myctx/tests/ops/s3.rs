@@ -292,7 +292,7 @@ pub async fn s3_operations(env: &TestServer) -> Result<()> {
                     json!({
                         "space": env.alice_space,
                         "title": title,
-                        "body": "Phase 3 E2E test document",
+                        "text": "Phase 3 E2E test document",
                         "tags": ["phase3"],
                         "reason": "e2e phase3 setup"
                     }),
@@ -1143,7 +1143,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             json!({
                 "document_id": document_migrate_1.to_string(),
                 "filename": "shared-1.pdf",
-                "description": "Shared payload 1",
+                "text": "Shared payload 1",
                 "mime_type": "application/pdf",
                 "content_base64": B64_STD.encode(shared_pt),
                 "reason": "e2e migrate seed 1"
@@ -1160,7 +1160,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             json!({
                 "document_id": document_migrate_2.to_string(),
                 "filename": "shared-2.pdf",
-                "description": "Shared payload 2 (identical plaintext)",
+                "text": "Shared payload 2 (identical plaintext)",
                 "mime_type": "application/pdf",
                 "content_base64": B64_STD.encode(shared_pt),
                 "reason": "e2e migrate seed 2"
@@ -1177,7 +1177,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             json!({
                 "document_id": document_migrate_1.to_string(),
                 "filename": "archived-local.pdf",
-                "description": "Archived local payload",
+                "text": "Archived local payload",
                 "mime_type": "application/pdf",
                 "content_base64": B64_STD.encode(arch_local_pt),
                 "reason": "e2e migrate seed 3"

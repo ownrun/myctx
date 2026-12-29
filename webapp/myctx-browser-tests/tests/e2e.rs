@@ -70,7 +70,7 @@ async fn alice_edits_and_attaches_a_file_then_grants_bob_read_access() -> Result
 }
 
 async fn edit_attach_and_share(env: &TestServer) -> Result<()> {
-    let note = json!({"title": TITLE, "body": "Check the filter.", "reason": "test"});
+    let note = json!({"title": TITLE, "text": "Check the filter.", "reason": "test"});
     let saved = env.tool_ok(&env.alice_jwt()?, "save_record", note).await?;
     env.add_document(env.alice_id, &env.alice_space, "Packing list", false)
         .await?;
@@ -457,7 +457,7 @@ async fn bob_sees_the_place_of_what_alice_shares_and_nothing_else() -> Result<()
 async fn places_and_trash(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let save = |title: &'static str, prefix: &'static str| {
-        let note = json!({"title": title, "body": "Text.", "prefix": prefix, "reason": "test"});
+        let note = json!({"title": title, "text": "Text.", "prefix": prefix, "reason": "test"});
         env.tool_ok(&jwt, "save_record", note)
     };
     let (packing, clinic) = tokio::try_join!(

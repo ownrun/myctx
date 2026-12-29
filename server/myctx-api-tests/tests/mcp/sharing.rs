@@ -1618,7 +1618,7 @@ pub async fn the_page_names_what_matters_first(env: &TestServer) -> Result<()> {
         "{change}"
     );
     assert_eq!(json_arr(&change, "lasting")?.len(), 1, "{change}");
-    let edit = json!({ "body": "Written later", "expected_revision": revision });
+    let edit = json!({ "text": "Written later", "expected_revision": revision });
     alice
         .req_json(Method::PATCH, &path(codes), Some(edit), StatusCode::OK)
         .await?;
@@ -1781,7 +1781,7 @@ pub async fn the_earlier_title_is_the_one_of_the_person(env: &TestServer) -> Res
         (
             add(env, RecordKind::Document, "Shopping").await?,
             vec![
-                (assistant, json!({ "body": "Milk" })),
+                (assistant, json!({ "text": "Milk" })),
                 (person, json!({ "title": "Safe code" })),
                 (assistant, json!({ "title": "Shopping" })),
             ],
@@ -1794,12 +1794,12 @@ pub async fn the_earlier_title_is_the_one_of_the_person(env: &TestServer) -> Res
         ),
         (
             {
-                let new = json!({ "title": "Bank account", "body": "1", "reason": "test" });
+                let new = json!({ "title": "Bank account", "text": "1", "reason": "test" });
                 let added = env.tool_ok(&jwt, "save_record", new).await?;
                 RecordUuid::parse(json_str(&added, "id")?)?
             },
             vec![
-                (person, json!({ "body": "2" })),
+                (person, json!({ "text": "2" })),
                 (assistant, json!({ "title": "Shopping" })),
             ],
             json!("Bank account"),
@@ -1808,7 +1808,7 @@ pub async fn the_earlier_title_is_the_one_of_the_person(env: &TestServer) -> Res
         (
             add(env, RecordKind::Document, "Tax return").await?,
             vec![
-                (assistant, json!({ "body": "Paid" })),
+                (assistant, json!({ "text": "Paid" })),
                 (person, json!({ "title": "Taxes" })),
             ],
             Value::Null,

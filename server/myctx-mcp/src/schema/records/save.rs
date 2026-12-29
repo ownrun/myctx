@@ -26,17 +26,17 @@ pub struct SaveRecordInput {
     /// Title or file name.
     pub title: Option<String>,
     /// All of the Markdown, not only a part. For a file, its description or what it says.
-    pub body: Option<String>,
+    pub text: Option<String>,
     /// Lowercase.
     pub tags: Option<Vec<String>>,
-    /// Synonyms, translations, name variants. No secrets. Send all again with a new title or body.
+    /// Synonyms, translations, name variants. No secrets. Replaces all. Without it, they stay.
     pub search_aliases: Option<Vec<String>>,
     /// `YYYY-MM-DD` or RFC 3339.
     pub starts_on: Option<String>,
     pub ends_on: Option<String>,
     /// Your upsert slug, while it is in `space`.
     pub external_key: Option<String>,
-    /// Create only: encrypt the body. Later reads need approval.
+    /// Create only: encrypt the text. Later reads need approval.
     pub sensitive: Option<bool>,
     /// Update only.
     pub clear_fields: Option<Vec<ClearableField>>,
