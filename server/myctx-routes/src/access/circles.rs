@@ -243,7 +243,6 @@ async fn get_api_circles(
         &state.access,
         &caller,
         include_archived,
-        true,
         MemberOrder::RoleThenUsername,
     )
     .await?;

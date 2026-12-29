@@ -15,10 +15,9 @@ use myctx_auth::db::{
 use myctx_auth::{ConsoleSessionError, WebSessionUser, encode_identity_id};
 use myctx_caller::ServiceError;
 use myctx_console_api::auth::{
-    AuthActivityResponse, AuthAuditEntryView, AuthIdentitiesResponse, AuthInfoResponse,
-    AuthProviderView, AuthProvidersResponse, AuthSessionsResponse, ConsoleFlashError,
-    LinkIdentityPayload, LoginQuery, LogoutResponse, MeResponse, UploadCapabilitiesView,
-    UserIdentityView, WebSessionView,
+    AuthAuditEntryView, AuthInfoResponse, AuthProviderView, AuthProvidersResponse,
+    ConsoleFlashError, LinkIdentityPayload, LoginQuery, LogoutResponse, MeResponse,
+    UploadCapabilitiesView, UserIdentityView, WebSessionView,
 };
 use myctx_console_api::endpoints;
 use myctx_types::{AgentId, RecordUuid, SessionUuid, SpaceName};

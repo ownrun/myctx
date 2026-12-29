@@ -363,7 +363,7 @@ An assistant cannot confirm this. Triggers refuse it: sharing or moving a sensit
 
 | Action | Role needed | Assistant needs | Enforced by |
 | --- | --- | --- | --- |
-| See a circle and its members | Any member, also when archived. The console lists archived circles only to owners | `context:read` | Row rule. Console list by server |
+| See a circle and its members | Any member, also when archived | `context:read` | Row rule |
 | Create | Any enabled person | Edit and `context:write` | Row rule |
 | Archive or restore | Circle `owner` | `sharing:write`, `context:write` and `vault:write`, and the level [Edit](#levels) | Row rule |
 | Change settings | Circle `owner`, active circle | The same, and a [click](#requests) of the person to turn joint ownership on | Row rule and trigger. Active circle by server |
@@ -690,8 +690,6 @@ Each write scope also needs its read scope, and `sharing:write` needs `context:r
 | --- | --- | --- |
 | Mark a record as sensitive | Only that record and the files you tick | A new file that it uploads or imports to a sensitive document becomes sensitive too. Attaching an existing file does not change it |
 | Version check when moving | No | Yes |
-| List archived circles | Only for their owners | For every member |
-| Sync a mail plugin set to manual | Allowed | Refused |
 
 <a name="links-uploads-and-background-work"></a>
 

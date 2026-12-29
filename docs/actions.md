@@ -107,7 +107,7 @@ hides it from everybody. Only its owners still see it, in the trash.
 | What is shared with a person or circle | Shown | Hidden |
 | Linked records | Shown | Hidden |
 | Files on a document, and documents of a file | Shown | Hidden |
-| Its own page | Opens. Its owners can restore it | "Not found", even for its owners |
+| Its own page | Opens. Its owners can restore it | "Not found". Its owners see until when they can restore it, with a link to the trash |
 | Feed of a plugin | Marked as archived | Shown as skipped. You can import it again |
 | **Trash** | Hidden | Shown to its owners |
 
@@ -165,7 +165,7 @@ An assistant can do these only if the person turned on [**Use plugins**](permiss
 | Change the name, or turn it or its sync on or off | No | It gives a link to the page | `PUT /api/plugins/{id}`, `POST /api/plugins/{id}/toggle` | `orient` |
 | Change the server, login, folders or rules | No | It gives a link to the page | `PUT /api/plugins/{id}` | `orient` |
 | Test | No | No | `POST /api/plugins/{id}/test` | `manage_plugin: test` |
-| Sync now | No | No, only if it syncs by itself | `POST /api/plugins/{id}/sync` | `manage_plugin: sync` |
+| Sync now, only if it syncs by itself | No | No | `POST /api/plugins/{id}/sync` | `manage_plugin: sync` |
 | Hide an item | No | No | `POST /api/plugins/items/dismiss` | `manage_plugin: dismiss` |
 | Show it again | No | No | `POST /api/plugins/items/undismiss` | `manage_plugin: undismiss` |
 | Delete a plugin | Dialog | It gives a link to the page | `DELETE /api/plugins/{id}` | `orient` |
@@ -199,8 +199,7 @@ An assistant can search a [password manager](permissions.md#password-managers) o
 
 | Action | Console | Assistant | Server | MCP |
 | --- | --- | --- | --- | --- |
-| See the latest sign-ins | No | It gives a link to the page | `GET /api/auth/activity` | `orient` |
-| See your account, sessions and linked sign-ins | No | It gives a link to the page | `GET /api/me`, `GET /api/auth`, `GET /api/auth/sessions`, `GET /api/auth/identities` | `orient` |
+| See your account, sessions, linked sign-ins and the latest sign-ins | No | It gives a link to the page | `GET /api/me`, `GET /api/auth` | `orient` |
 | Sign out here | No | It gives a link to the page | `POST /api/auth/logout`, `POST /api/logout` | `orient` |
 | Sign out another session | Dialog | It gives a link to the page | `DELETE /api/auth/sessions/{id}` | `orient` |
 | Sign out everywhere | Dialog and a new sign-in | It gives a link to the page | `POST /api/auth/logout-all` | `orient` |

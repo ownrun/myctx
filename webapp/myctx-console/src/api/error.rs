@@ -1,7 +1,9 @@
 use std::fmt;
 
 use myctx_console_api::ApiErrorEnvelope;
+use myctx_console_api::Timestamp;
 use myctx_console_api::access::ConfirmView;
+use myctx_console_api::records::InTrashView;
 use myctx_console_api::transfers::UploadedFileView;
 use myctx_types::RecordUuid;
 use serde::Deserialize as _;
@@ -189,6 +191,14 @@ impl ApiClientError {
         (self.status == 409 && self.code.as_deref() == Some("person_required"))
             .then(|| ConfirmView::deserialize(self.details.as_deref()?).ok())
             .flatten()
+    }
+
+    /// Until when the person can restore the deleted record that they opened.
+    pub fn in_trash_until(&self) -> Option<Timestamp> {
+        (self.status == 404)
+            .then(|| InTrashView::deserialize(self.details.as_deref()?).ok())
+            .flatten()
+            .map(|found| found.purge_at)
     }
 
     pub fn next_part_number(&self) -> Option<u32> {

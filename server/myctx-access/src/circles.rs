@@ -494,33 +494,24 @@ pub async fn list_circles(
     Access { pools }: &Access,
     caller: &Caller,
     include_archived: bool,
-    only_owner_archived: bool,
     order: MemberOrder,
 ) -> Result<Vec<CircleDetail>, ServiceError> {
     let caller_user_id = caller.user_id();
     pools
         .with_read_tx(caller, move |tx| {
             Box::pin(async move {
-                let circle_sql = if only_owner_archived {
-                    "SELECT c.name, c.description, c.auto_co_own, c.created_at, c.archived_at
-                     FROM context.circles c
-                     WHERE c.archived_at IS NULL
-                        OR ($1::boolean AND context.my_circle_access_any(c.name) = 3)
-                     ORDER BY (c.archived_at IS NOT NULL) ASC, c.name ASC"
-                } else {
+                let circle_rows = sqlx::query(
                     "SELECT c.name, c.description, c.auto_co_own, c.created_at, c.archived_at
                      FROM context.circles c
                      JOIN context.circle_members cm
                        ON cm.circle = c.name AND cm.user_id = context.acting_user_id()
                      WHERE ($1::boolean OR c.archived_at IS NULL)
-                     ORDER BY (c.archived_at IS NOT NULL) ASC, c.name ASC"
-                };
-
-                let circle_rows = sqlx::query(circle_sql)
-                    .bind(include_archived)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(from_sqlx)?;
+                     ORDER BY (c.archived_at IS NOT NULL) ASC, c.name ASC",
+                )
+                .bind(include_archived)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(from_sqlx)?;
                 if circle_rows.is_empty() {
                     return Ok(Vec::new());
                 }

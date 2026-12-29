@@ -102,27 +102,27 @@ async fn the_list_says_what_happened_and_filters_stay_in_the_address() -> Result
     let next = added.id;
     let first = ActionsResponse {
         actions: vec![shared.clone(), deleted, many.clone(), added],
-        next: Some(next),
+        next_cursor: Some(next),
     };
     let last = ActionsResponse {
         actions: vec![lost],
-        next: None,
+        next_cursor: None,
     };
     let access = ActionsResponse {
         actions: vec![shared.clone(), many],
-        next: None,
+        next_cursor: None,
     };
     let one = ActionsResponse {
         actions: vec![shared],
-        next: None,
+        next_cursor: None,
     };
     page.route("**/api/actions*", move |req| {
         let answer = match (
-            req.query_param("before"),
+            req.query_param("cursor"),
             req.query_param("assistant"),
             req.query_param("access_only"),
         ) {
-            (Some(before), None, None) if before == next.to_string() => last.clone(),
+            (Some(cursor), None, None) if cursor == next.to_string() => last.clone(),
             (None, None, None) => first.clone(),
             (None, None, Some(only)) if only == "1" => access.clone(),
             (None, Some(assistant), Some(only)) if assistant == AGENT_1 && only == "1" => {
@@ -229,7 +229,7 @@ async fn serve_archived(page: &Page, back_already: bool) -> Result<watch::Sender
             }
             RouteAction::json(ActionsResponse {
                 actions: vec![action],
-                next: None,
+                next_cursor: None,
             })
         }
     })

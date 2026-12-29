@@ -4,18 +4,13 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
-use myctx_auth::db::{list_user_identities, list_user_web_sessions};
 use myctx_caller::ServiceError;
 use myctx_console_api::OkResponse;
 use myctx_console_api::auth::{LinkIdentityResponse, LogoutAllResponse};
 use myctx_console_api::endpoints;
 
 use super::invalidate_feed_cache;
-use super::{
-    AuthActivityResponse, AuthIdentitiesResponse, AuthSessionsResponse, LinkIdentityPayload,
-    attach_session_clear_headers, load_activity, require_fresh_auth, user_identity_view,
-    web_session_view,
-};
+use super::{LinkIdentityPayload, attach_session_clear_headers, require_fresh_auth};
 use crate::ConsoleState;
 use crate::cookies::AuthCookie;
 use crate::http::ConsoleRouter;
@@ -26,38 +21,9 @@ use crate::session::Session;
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
         .on(endpoints::LOG_OUT_ALL, post_api_auth_logout_all)
-        .on(endpoints::LIST_SESSIONS, get_api_auth_sessions)
         .on(endpoints::REVOKE_SESSION, delete_api_auth_session)
-        .on(endpoints::LIST_IDENTITIES, get_api_auth_identities)
         .on(endpoints::LINK_IDENTITY, post_api_auth_link_identity)
         .on(endpoints::UNLINK_IDENTITY, delete_api_auth_identity)
-        .on(endpoints::LIST_AUTH_ACTIVITY, get_api_auth_activity)
-}
-
-async fn get_api_auth_sessions(
-    State(state): State<Arc<ConsoleState>>,
-    Session(session): Session,
-) -> ApiResult {
-    let raw_sessions = list_user_web_sessions(&state.sign_ins, session.user_id)
-        .await
-        .map_err(|err| {
-            tracing::error!(error = %err, db_role = %session.db_role, "failed listing user web sessions");
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed loading active browser sessions.",
-            )
-        })?;
-    let sessions = raw_sessions
-        .into_iter()
-        .map(|rec| web_session_view(rec, session.session_id, &state.options))
-        .collect();
-    Ok(api_json(
-        StatusCode::OK,
-        &AuthSessionsResponse {
-            current_session_id: session.session_id,
-            sessions,
-        },
-    ))
 }
 
 async fn delete_api_auth_session(
@@ -106,29 +72,6 @@ async fn post_api_auth_logout_all(
     Ok(attach_session_clear_headers(&state, resp))
 }
 
-async fn get_api_auth_identities(
-    State(state): State<Arc<ConsoleState>>,
-    Session(session): Session,
-) -> ApiResult {
-    let raw_identities = list_user_identities(&state.sign_ins, session.user_id)
-        .await
-        .map_err(|err| {
-            tracing::error!(error = %err, db_role = %session.db_role, "failed listing user OIDC identities");
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed loading linked sign-in identities.",
-            )
-        })?;
-    let identities = raw_identities
-        .into_iter()
-        .map(|rec| user_identity_view(rec, &state.options))
-        .collect();
-    Ok(api_json(
-        StatusCode::OK,
-        &AuthIdentitiesResponse { identities },
-    ))
-}
-
 async fn post_api_auth_link_identity(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
@@ -175,20 +118,4 @@ async fn delete_api_auth_identity(
 
     state.oauth.unlink_identity(&session, &identity_id).await?;
     Ok(api_json(StatusCode::OK, &OkResponse::OK))
-}
-
-async fn get_api_auth_activity(
-    State(state): State<Arc<ConsoleState>>,
-    Session(session): Session,
-) -> ApiResult {
-    let entries = load_activity(&state, &session)
-        .await
-        .map_err(|err| {
-            tracing::error!(error = %err, db_role = %session.db_role, "failed listing user auth activity");
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed loading recent security activity.",
-            )
-        })?;
-    Ok(api_json(StatusCode::OK, &AuthActivityResponse { entries }))
 }

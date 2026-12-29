@@ -199,9 +199,9 @@ pub async fn questions_and_approvals(env: &TestServer) -> Result<()> {
     assert_eq!(status(&asked, records.document)?, "pending");
 
     // The log has IDs. The list of the person shows names, and only what the person can still see.
-    let entries = alice.get_json("/api/auth/activity").await?;
+    let entries = alice.get_json("/api/auth").await?;
     let entry = |action: &str, id: RecordUuid| {
-        json_arr(&entries, "entries")?
+        json_arr(&entries, "audit_log")?
             .iter()
             .find(|row| row["action"] == action && row["details"]["record_id"] == json!(id))
             .with_context(|| format!("no {action} in {entries}"))
@@ -220,8 +220,8 @@ pub async fn questions_and_approvals(env: &TestServer) -> Result<()> {
         anyhow::Ok(())
     })?;
     entry("approval.ask_again", records.alone)?;
-    let theirs = bob.get_json("/api/auth/activity").await?;
-    assert!(!theirs.to_string().contains("approval."));
+    let theirs = bob.get_json("/api/auth").await?;
+    assert!(!theirs["audit_log"].to_string().contains("approval."));
     Ok(())
 }
 
@@ -977,13 +977,13 @@ pub async fn what_assistants_did(env: &TestServer) -> Result<()> {
     assert_eq!(list(&format!("?assistant={agent}")).await?, all);
     let other = "b".repeat(64);
     assert!(list(&format!("?assistant={other}")).await?.is_empty());
-    let nothing = json!({ "actions": [], "next": null });
+    let nothing = json!({ "actions": [], "next_cursor": null });
     assert_eq!(env.bob_web().await?.get_json(actions).await?, nothing);
     // The assistant itself has no way to the list.
     let own = env.http.get(env.url(actions)).bearer_auth(&jwt);
     assert_eq!(own.send().await?.status(), StatusCode::UNAUTHORIZED);
     alice
-        .get_status("/api/actions?before=x", StatusCode::BAD_REQUEST)
+        .get_status("/api/actions?cursor=x", StatusCode::BAD_REQUEST)
         .await?;
 
     // What one call archived comes back with the revisions of the list, but only as long as nobody changed it.
@@ -1048,13 +1048,13 @@ pub async fn what_assistants_did(env: &TestServer) -> Result<()> {
     tx.commit().await?;
     let page = alice.get_json(actions).await?;
     assert_eq!(page["actions"].as_array().map(Vec::len), Some(50));
-    let next = json_str(&page, "next")?;
+    let next = json_str(&page, "next_cursor")?;
     assert_eq!(page["actions"][49]["id"], next);
-    let last = alice.get_json(&format!("{actions}?before={next}")).await?;
-    let earlier = list(&format!("?before={next}")).await?;
+    let last = alice.get_json(&format!("{actions}?cursor={next}")).await?;
+    let earlier = list(&format!("?cursor={next}")).await?;
     assert_eq!(earlier.len(), 4);
     assert_eq!(earlier[1..], all);
-    assert_eq!(last["next"], Value::Null);
+    assert_eq!(last["next_cursor"], Value::Null);
     Ok(())
 }
 

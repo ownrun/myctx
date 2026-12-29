@@ -74,13 +74,12 @@ pub async fn orient(
     let effective_scopes = auth.caller.scopes().to_strings();
     let caller = &auth.caller;
 
-    let archived_circles =
-        list_circles(&deps.access, caller, true, false, MemberOrder::UsernameAsc)
-            .await?
-            .into_iter()
-            .filter(|circle| circle.archived_at.is_some())
-            .map(|circle| circle.name)
-            .collect();
+    let archived_circles = list_circles(&deps.access, caller, true, MemberOrder::UsernameAsc)
+        .await?
+        .into_iter()
+        .filter(|circle| circle.archived_at.is_some())
+        .map(|circle| circle.name)
+        .collect();
     let found = orientation(&deps.search, caller, space.as_deref(), TAG_LIMIT).await?;
     let username = found.who.username.into_inner();
     let allowed_spaces: Vec<String> = found

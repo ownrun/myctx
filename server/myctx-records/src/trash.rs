@@ -76,6 +76,23 @@ pub async fn list(
     Ok((entries, overdue))
 }
 
+/// Until when the caller can restore this deleted record. Only its owners in the console get an answer.
+pub async fn restorable_until(
+    Records { pools }: &Records,
+    caller: &Caller,
+    id: RecordUuid,
+) -> Result<Option<Timestamp>, ServiceError> {
+    let tx = &mut pools.begin_read_tx(caller).await?;
+    let found = sqlx::query(
+        "SELECT purge_at FROM context.my_trash() WHERE record_id = $1 AND version_id IS NULL",
+    )
+    .bind(id.as_uuid())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(from_sqlx)?;
+    Ok(found.map(|row| row.timestamp("purge_at")))
+}
+
 /// The files on these documents that stay when the documents are deleted, as far as the caller can see them.
 pub async fn attached_in_tx(
     tx: &mut UserTx,

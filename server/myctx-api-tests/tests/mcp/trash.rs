@@ -85,8 +85,21 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
         assert_eq!(trash(&alice).await?.len(), 0);
         let deleted = alice.delete(seen).await?;
 
-        alice.get_status(&path, StatusCode::NOT_FOUND).await?;
-        bob.get_status(&path, StatusCode::NOT_FOUND).await?;
+        // Its owner reads until when it can come back. For others it is like one that never existed.
+        let not_found = async |web: &WebClient<'_>, path: &str| {
+            let resp = web.get_status(path, StatusCode::NOT_FOUND).await?;
+            anyhow::Ok(resp.json::<Value>().await?)
+        };
+        let to_owner = not_found(&alice, &path).await?;
+        assert_eq!(
+            to_owner["error"]["details"],
+            json!({ "purge_at": deleted["purge_at"] })
+        );
+        let nothing = format!("/api/content/records/{}", Uuid::now_v7());
+        assert_eq!(
+            not_found(&bob, &path).await?,
+            not_found(&bob, &nothing).await?
+        );
         for jwt in [&alice_jwt, &bob_jwt] {
             env.tool_err(jwt, tool, open.clone(), "NOT_FOUND").await?;
             let search = json!({ "query": title, "archived": "include" });
@@ -155,6 +168,10 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
         alice
             .post_status(&restore, json!({}), StatusCode::NOT_FOUND)
             .await?;
+        assert_eq!(
+            not_found(&alice, &path).await?,
+            not_found(&bob, &path).await?
+        );
         let left = alice.get_json("/api/trash").await?;
         assert_eq!(left["entries"], json!([]));
         assert_eq!(left["overdue"]["records"], number + 1);

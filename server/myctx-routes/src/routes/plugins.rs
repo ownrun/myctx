@@ -43,7 +43,7 @@ use self::views::{feed_view, imported_view, preview_view};
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
 use crate::http::EndpointRouter as _;
-use crate::http::{ApiErr, ApiResult, api_error, api_json, parse_json, parse_uuid};
+use crate::http::{ApiErr, ApiResult, api_error, api_json, bad_request, parse_json, parse_uuid};
 use crate::session::Session;
 
 pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
@@ -434,6 +434,12 @@ async fn post_api_sync_plugin(
     let src = get_user_plugin(&state.connections, &session.caller(), plugin_id)
         .await?
         .ok_or_else(plugin_not_found)?;
+    if src.settings.sync_mode == SyncMode::Manual {
+        return Err(bad_request(format!(
+            "{:?} does not sync by itself. Turn on automatic sync first, or import single items.",
+            src.name
+        )));
+    }
 
     let auth = web_session_auth_user(&session);
     let outcome = sync

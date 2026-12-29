@@ -11,14 +11,15 @@ use myctx_access::MemberOrder;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_console_api::endpoints;
 use myctx_console_api::records::{
-    ContentDocumentDetailResponse, DocumentDetailQuery, MailView, UpdateContentDocumentRequest,
-    VersionChangeView,
+    ContentDocumentDetailResponse, DocumentDetailQuery, InTrashView, MailView,
+    UpdateContentDocumentRequest, VersionChangeView,
 };
 use myctx_records::documents as documents_domain;
 use myctx_records::documents::save::{
     RecordPatch, VersionedMutationError, normalize_search_aliases,
 };
 use myctx_records::documents::{DocumentLookup, GetDocumentParams, OpenedRecord};
+use myctx_records::trash::restorable_until;
 use myctx_types::{
     AuditReason, DocumentBody, RecordKind, RecordPrefix, RecordTitle, RecordUuid, Tag, TextOf,
 };
@@ -136,6 +137,13 @@ async fn get_api_content_document(
             code: ErrorCode::NotFound,
             ..
         }) => {
+            if let Some(purge_at) = restorable_until(&state.records, &caller, document_id).await? {
+                let details = serde_json::json!(InTrashView { purge_at });
+                let message = "This is in the trash. You can restore it there.";
+                return Err(
+                    ServiceError::tool_with_details(ErrorCode::NotFound, message, details).into(),
+                );
+            }
             let message = match query.version {
                 Some(_) => "Version not found.",
                 None => "Document not found.",

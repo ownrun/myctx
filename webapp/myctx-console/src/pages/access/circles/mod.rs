@@ -1171,7 +1171,7 @@ pub fn CirclesView(
                         <section class="section-block" aria-label="Danger zone">
                             <SectionHead title="Danger zone" />
                             <div class="surface-box danger-box">
-                                {move || (!is_archived.get()).then(|| {
+                                {move || {
                                     let cname_action = target_store.try_get_value()?;
                                     let self_user = current_user_store.try_get_value()?;
                                     Some(view! {
@@ -1179,7 +1179,9 @@ pub fn CirclesView(
                                             <div class="row-main">
                                                 <div class="row-title">"Leave circle"</div>
                                                 <div class="row-sub">
-                                                    {move || if cannot_leave.get() {
+                                                    {move || if cannot_leave.get() && is_archived.get() {
+                                                        "Restore the circle and add another owner before leaving."
+                                                    } else if cannot_leave.get() {
                                                         "Add another owner before leaving."
                                                     } else {
                                                         "Documents and files that only you own return to your personal space."
@@ -1205,7 +1207,7 @@ pub fn CirclesView(
                                             </button>
                                         </div>
                                     })
-                                })}
+                                }}
 
                                 {move || is_owner.get().then(|| {
                                     let archived = is_archived.get();
@@ -1246,7 +1248,7 @@ pub fn CirclesView(
                                                             open_confirm(PendingConfirm {
                                                                 spec: ConfirmDialogSpec {
                                                                     title: format!("Archive circle \"{cname_archive}\"?"),
-                                                                    body: "Hides this circle and blocks new shares. Owners can restore it anytime.".to_string(),
+                                                                    body: "Hides this circle and blocks new shares. Members lose access to what they can open only through it. Owners can restore it anytime.".to_string(),
                                                                     confirm_label: "Archive Circle".to_string(),
                                                                     danger: true,
                                                                 },

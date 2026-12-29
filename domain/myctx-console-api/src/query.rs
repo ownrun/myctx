@@ -164,12 +164,12 @@ impl QueryValues for ActionsQuery {
         let Self {
             assistant,
             access_only,
-            before,
+            cursor,
         } = self;
         vec![
             ("assistant", text(assistant.as_ref())),
             ("access_only", flag(*access_only)),
-            ("before", text(*before)),
+            ("cursor", text(*cursor)),
         ]
     }
 }
