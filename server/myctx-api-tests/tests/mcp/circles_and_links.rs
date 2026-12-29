@@ -1313,12 +1313,22 @@ pub async fn mcp_uploads(
     let empty = env.http.put(&retry_url).body("").send().await?;
     assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
 
+    // A description that is too long is refused, not cut.
     let description = "x".repeat(ShortDescription::MAX_CHARS);
+    let too_long = env
+        .http
+        .put(&retry_url)
+        .header("x-description", format!("{description}x"))
+        .body(raw_pdf_bytes.as_slice())
+        .send()
+        .await?;
+    assert_eq!(too_long.status(), StatusCode::BAD_REQUEST);
+
     let ok_raw_put = env
         .http
         .put(&retry_url)
         .header("x-filename", "raw-scan.pdf")
-        .header("x-description", format!("{description}extra"))
+        .header("x-description", &description)
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .body(raw_pdf_bytes.as_slice())
         .send()

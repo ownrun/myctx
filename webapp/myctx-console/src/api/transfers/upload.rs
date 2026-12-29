@@ -625,8 +625,7 @@ mod tests {
             Some(session_a)
         );
 
-        // Existing saved session with a 501-character description resumes with its original upload_id
-        // and new uploads truncate consistently with server ShortDescription::try_truncated.
+        // A session that was saved with a description that is too long now still resumes with its upload_id.
         let long_desc = "x".repeat(501);
         let long_upload_id = UploadUuid::from_non_nil(uuid::Uuid::from_u128(99))?;
         let mut long_session = sample_session(
@@ -653,8 +652,6 @@ mod tests {
             &long_identity,
         );
         assert_eq!(resumed.map(|s| s.upload_id), Some(long_upload_id));
-        let truncated = myctx_types::ShortDescription::try_truncated(&long_desc);
-        assert_eq!(truncated.map(|d| d.as_str().len()), Ok(500));
         Ok(())
     }
 

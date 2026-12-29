@@ -377,7 +377,7 @@ BEGIN
           AND p.record_id IN (SELECT unnest(scans)) AND context._read_cost(p.version_id)
         ORDER BY p.version_id,p.extractor,p.page_no
     ), pages AS (
-        -- Imported text stays with an earlier version, but nobody finds it there.
+        -- The text of a file stays with an earlier version, but nobody finds it there.
         SELECT p.* FROM first_pages p JOIN context.record_versions v ON v.id=p.version_id AND v.replaced_at IS NULL
     ), lexical AS (
         SELECT * FROM context._rank_keywords(q,
