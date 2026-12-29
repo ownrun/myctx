@@ -126,14 +126,26 @@ impl<Path: PathValues, Query: QueryValues, Body, Answer> Endpoint<Path, Query, B
 const fn count_names(path: &[u8]) -> usize {
     match path {
         [] => 0,
-        [b'/', b'{', rest @ ..] => 1 + count_names(rest),
+        [b'/', b'{', b'a'..=b'z', rest @ ..] => 1 + after_name(rest),
         [first, rest @ ..] => {
             assert!(
-                *first != b'{' && (*first != b'}' || matches!(rest, [] | [b'/', ..])),
+                *first != b'{' && *first != b'}',
                 "a name in braces fills a whole part of the path"
             );
             count_names(rest)
         }
+    }
+}
+
+const fn after_name(path: &[u8]) -> usize {
+    assert!(
+        matches!(path, [b'}'] | [b'}', b'/', ..] | [b'a'..=b'z' | b'_', ..]),
+        "a name in braces fills a whole part of the path"
+    );
+    match path {
+        [] => 0,
+        [b'}', rest @ ..] => count_names(rest),
+        [_, rest @ ..] => after_name(rest),
     }
 }
 
