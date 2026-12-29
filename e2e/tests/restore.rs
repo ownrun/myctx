@@ -45,20 +45,42 @@ async fn a_backup_and_the_recovery_key_are_enough_for_a_new_server() -> Result<(
     let (note, file) = save(&agent).await?;
     check(&agent, &note, &file).await?;
 
+    let psql = "exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres";
+    let seed_unlogged = b"INSERT INTO ingest.password_sign_ins (plugin_id, sign_in, ends_at) \
+        SELECT id, decode('02' || repeat('5a', 48), 'hex'), now() + interval '15 minutes' \
+        FROM ingest.plugins LIMIT 1;";
+    compose(&old, &format!("{psql} -d context"), seed_unlogged)?;
+    let before_count = compose(
+        &old,
+        &format!("{psql} -XAt -d context"),
+        b"SELECT count(*) FROM ingest.password_sign_ins;",
+    )?;
+    assert_eq!(str::from_utf8(&before_count)?.trim(), "1");
+
     let dump = compose(
         &old,
-        "exec -T postgres pg_dump -U postgres -Fc context",
+        "exec -T postgres pg_dump -U postgres -Fc --no-unlogged-table-data context",
         b"",
     )?;
-    let readable = compose(&old, "exec -T postgres pg_dump -U postgres context", b"")?;
+    let readable = compose(
+        &old,
+        "exec -T postgres pg_dump -U postgres --no-unlogged-table-data context",
+        b"",
+    )?;
     let files = compose(&old, "cp -a myctx:/var/lib/myctx/. -", b"")?;
     compose(&old, "stop rauthy", b"")?;
     let accounts = compose(&old, "cp -a rauthy:/app/data/. -", b"")?;
     stack.lose()?;
 
-    // Whoever has only the backup sees the names, but nothing that is sensitive.
+    // Whoever has only the backup sees the names, but nothing that is sensitive, and no UNLOGGED rows.
     let has = |bytes: &[u8], text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
     assert!(has(&readable, "passport.txt"));
+    assert!(has(
+        &readable,
+        "CREATE UNLOGGED TABLE ingest.password_sign_ins"
+    ));
+    assert!(!has(&readable, "COPY ingest.password_sign_ins"));
+    assert!(!has(&readable, "5a5a5a5a5a5a5a5a"));
     [NOTE, FILE, USERNAME, PASSWORD, &server.private]
         .iter()
         .for_each(|secret| assert!(!has(&readable, secret) && !has(&files, secret), "{secret}"));
@@ -68,7 +90,6 @@ async fn a_backup_and_the_recovery_key_are_enough_for_a_new_server() -> Result<(
     let new = settings(config, &new_server, &recovery);
     compose(&new, "up -d --wait postgres", b"")?;
     compose(&new, "run --rm -T bootstrap", b"")?;
-    let psql = "exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres";
     let rename = b"ALTER DATABASE context RENAME TO context_empty;\nCREATE DATABASE context;";
     compose(&new, psql, rename)?;
     let setup = compose(&new, "run --rm -T bootstrap db setup-sql", b"")?;
@@ -78,6 +99,13 @@ async fn a_backup_and_the_recovery_key_are_enough_for_a_new_server() -> Result<(
     restore.arg("../.github/release/restore_pg.sh");
     restore.args([str::from_utf8(&postgres)?.trim(), "context"]);
     run(&mut restore, &dump)?;
+    let restored_unlogged = compose(
+        &new,
+        &format!("{psql} -XAt -d context"),
+        b"SELECT relpersistence, (SELECT count(*) FROM ingest.password_sign_ins) \
+          FROM pg_class WHERE oid = 'ingest.password_sign_ins'::regclass;",
+    )?;
+    assert_eq!(str::from_utf8(&restored_unlogged)?.trim(), "u|0");
     compose(&new, "create", b"")?;
     compose(&new, "cp -a - myctx:/var/lib/myctx", &files)?;
     compose(&new, "cp -a - rauthy:/app/data", &accounts)?;

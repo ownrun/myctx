@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Database backups now leave out `UNLOGGED` table data** (`--no-unlogged-table-data`), so pending password-manager sign-ins stay out of logical backups as well as the write-ahead log. The tables are restored empty. If you run your own `pg_dump` command, add `--no-unlogged-table-data` as shown in [backup and restore](docs/operations/backup-and-restore.md#back-up-the-instance).
 - **A file now has the same versions as a document.** Every saved change of its name, description, tags, dates or contents makes a version. Going back to a version brings all of them back, and the console shows what each version changed. A version with the same contents stores, reads and embeds nothing again. See [replace or restore a file](docs/using.md#replace-or-restore-a-file).
 - **A new file takes a title, description, tags, dates and search aliases right away**, in the console, in `upload_file` and in `create_upload_link`. The description can be long and have several lines, as it could when you edited it.
 - **Files count in the limits like documents.** `documents` in `[quotas]` counts both, and `content_bytes` also counts the names and descriptions of files. The same contents in several versions of a file count only once in `file_bytes`, so going back to an earlier version needs no more of `file_bytes`. The name and description that are current then count in `content_bytes`. [Check your limits](#upgrade-from-v020) before you upgrade.

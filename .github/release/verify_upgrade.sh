@@ -53,7 +53,7 @@ for db in installed recovered; do myctx "$old" "$db" db setup-sql | sql "$db"; d
 sql installed -c "ALTER ROLE context PASSWORD 'context'; ALTER ROLE myctx_mcp PASSWORD 'runtime'"
 myctx "$old" installed db migrate
 sql installed -v seed=true < .github/release/persistence.sql
-docker exec "$pg" pg_dump -U postgres -Fc installed | bash .github/release/restore_pg.sh "$pg" recovered
+docker exec "$pg" pg_dump -U postgres -Fc --no-unlogged-table-data installed | bash .github/release/restore_pg.sh "$pg" recovered
 
 for db in installed recovered; do
   echo "Upgrading the $db database"

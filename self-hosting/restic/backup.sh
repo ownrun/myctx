@@ -205,8 +205,9 @@ fi
 # Fail fast before dumping PostgreSQL if config, local stores, or identity env paths are invalid.
 load_and_validate_manifest
 
-# 1. T0: Atomic single-DB MVCC snapshot (`context.*`, `mcp.*`, and `ingest.*`)
-pg_dump -Fc -d "${PGDATABASE}" -f "${DUMP_TMP}"
+# 1. T0: Atomic single-DB MVCC snapshot (`context.*`, `mcp.*`, and `ingest.*`),
+#    omitting UNLOGGED table rows (such as pending password-manager sign-ins).
+pg_dump -Fc --no-unlogged-table-data -d "${PGDATABASE}" -f "${DUMP_TMP}"
 mv -f "${DUMP_TMP}" "${DUMP_FILE}"
 
 if [[ ! -f "${DUMP_FILE}" || ! -s "${DUMP_FILE}" ]]; then
