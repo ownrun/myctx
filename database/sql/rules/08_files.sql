@@ -48,11 +48,12 @@ $$;
 GRANT EXECUTE ON FUNCTION context.file_to_replace(uuid) TO myctx_user;
 
 -- An earlier version that the caller may go back to, for restore_version. An assistant with only an approval to edit
--- cannot read the table of versions.
+-- cannot read the table of versions. For a sensitive record the person goes back, so the assistant learns nothing.
 CREATE FUNCTION context.earlier_version(p_id uuid, p_version integer) RETURNS TABLE (version_id uuid, mime_type text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT v.id, v.mime_type FROM context.record_versions v
+  SELECT v.id, v.mime_type FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
   WHERE v.record_id = p_id AND v.version = p_version AND v.purge_at IS NULL
+    AND NOT (r.sensitive AND context.is_assistant())
     AND v.replaced_at > context.my_record_added_at(p_id) AND context.may_edit(p_id)
 $$;
 GRANT EXECUTE ON FUNCTION context.earlier_version(uuid, integer) TO myctx_user;
