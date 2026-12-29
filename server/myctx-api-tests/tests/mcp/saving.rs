@@ -675,18 +675,23 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
     assert_eq!(upserted["id"], replacement["id"]);
     assert_eq!(upserted["outcome"], "updated");
 
-    // The person must allow a save under the key of a sensitive document too.
+    // More rights for the assistant would help with an ordinary document.
     let id = json_str(&replacement, "id")?;
+    let detach = json!({
+        "id": id, "expected_revision": upserted["revision"], "clear_fields": ["external_key"],
+        "reason": "test"
+    });
+    set_levels(&alice, "read", "edit").await?;
+    env.tool_err(&alice_jwt, "save_record", detach, "WRITE_ACCESS_DENIED")
+        .await?;
+    set_levels(&alice, "edit", "edit").await?;
+
+    // The person must allow a save under the key of a sensitive document too.
     alice.set_sensitive(id, true).await?;
     let again = json!({ "title": "Replacement", "external_key": thread_key, "reason": "test" });
     env.tool_err(&alice_jwt, "save_record", again, "APPROVAL_REQUIRED")
         .await?;
-    // That does not cover the key itself, and the assistant learns it.
-    let args = json!({ "edit_ids": [id], "reason": "test" });
-    let asked = env
-        .tool_ok(&alice_jwt, "create_approval_link", args)
-        .await?;
-    alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+    // That does not cover the key itself. The assistant learns it before it asks, and also afterwards.
     let revision = &alice
         .get_json(&format!("/api/content/records/{id}"))
         .await?["revision"];
@@ -695,6 +700,33 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
     });
     env.tool_err(&alice_jwt, "save_record", detach.clone(), "PERSON_REQUIRED")
         .await?;
+    // Nor would it help to let the assistant change documents.
+    set_levels(&alice, "read", "edit").await?;
+    env.tool_err(&alice_jwt, "save_record", detach.clone(), "PERSON_REQUIRED")
+        .await?;
+    set_levels(&alice, "edit", "edit").await?;
+    detach["clear_fields"] = json!(["ends_on"]);
+    env.tool_err(
+        &alice_jwt,
+        "save_record",
+        detach.clone(),
+        "APPROVAL_REQUIRED",
+    )
+    .await?;
+    let same = json!({ "id": id, "expected_revision": revision, "external_key": thread_key, "reason": "test" });
+    env.tool_err(&alice_jwt, "save_record", same, "APPROVAL_REQUIRED")
+        .await?;
+    detach["clear_fields"] = json!(["external_key"]);
+    let args = json!({ "edit_ids": [id], "reason": "test" });
+    let asked = env
+        .tool_ok(&alice_jwt, "create_approval_link", args)
+        .await?;
+    alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+    for level in ["read", "edit"] {
+        set_levels(&alice, level, "edit").await?;
+        env.tool_err(&alice_jwt, "save_record", detach.clone(), "PERSON_REQUIRED")
+            .await?;
+    }
     detach["clear_fields"] = json!(["ends_on"]);
     env.tool_ok(&alice_jwt, "save_record", detach).await?;
     Ok(())

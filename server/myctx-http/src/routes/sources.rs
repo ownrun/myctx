@@ -10,7 +10,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use axum::routing::{get, post, put};
+use axum::routing::post;
 use myctx_caller::AuthUser;
 use myctx_oauth::WebSessionUser;
 use myctx_sources::draft::SourceDraft;
@@ -22,6 +22,7 @@ use myctx_sources::store::{
 use myctx_sources::sync::{ConnectionTest, SourceSyncEngine, SyncAuditContext, SyncOutcome};
 use myctx_types::UserId;
 use myctx_wire::DeletedResponse;
+use myctx_wire::endpoints;
 use myctx_wire::sources::{
     DraftEnvelope, EmailTriageResponse, ImapTestResponse, PaperlessTestResponse,
     PaperlessTriageResponse, SourceDraftView, SourceEnvelope, SourceToggleResponse,
@@ -42,6 +43,7 @@ use self::views::{
 };
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
+use crate::http::EndpointRouter as _;
 use crate::http::{ApiErr, ApiResult, api_error, api_json, parse_json, parse_uuid};
 use crate::session::Session;
 
@@ -54,60 +56,32 @@ pub fn router(state: &Arc<ConsoleState>) -> ConsoleRouter {
     use crate::session::protected;
 
     let slow = ConsoleRouter::new()
-        .route("/api/sources/feed", post(post_api_sources_feed))
-        .route("/api/sources/{id}/test", post(post_api_test_source))
-        .route("/api/sources/{id}/sync", post(post_api_sync_source))
+        .on(endpoints::BROWSE_EMAILS, post_api_sources_feed)
+        .on(endpoints::TEST_SOURCE, post_api_test_source)
+        .on(endpoints::SYNC_SOURCE, post_api_sync_source)
         .route(
             "/api/sources/{id}/emails/search",
             post(post_api_search_source_emails),
         )
-        .route(
-            "/api/sources/{id}/emails/preview",
-            post(post_api_preview_source_email),
+        .on(endpoints::PREVIEW_EMAIL, post_api_preview_source_email)
+        .on(endpoints::IMPORT_EMAIL, post_api_import_source_email)
+        .on(
+            endpoints::IMPORT_EMAIL_THREAD,
+            post_api_import_source_email_thread,
         )
-        .route(
-            "/api/sources/{id}/emails/import",
-            post(post_api_import_source_email),
-        )
-        .route(
-            "/api/sources/{id}/emails/import-thread",
-            post(post_api_import_source_email_thread),
-        )
-        .route(
-            "/api/sources/{id}/paperless/preview",
-            post(post_api_preview_paperless),
-        )
-        .route(
-            "/api/sources/{id}/paperless/import",
-            post(post_api_import_paperless),
-        );
+        .on(endpoints::PREVIEW_PAPERLESS, post_api_preview_paperless)
+        .on(endpoints::IMPORT_PAPERLESS, post_api_import_paperless);
     let management = ConsoleRouter::new()
-        .route("/api/draft/{tok}", get(get_api_draft))
-        .route(
-            "/api/sources",
-            get(get_api_sources).post(post_api_create_source),
-        )
-        .route(
-            "/api/sources/{id}",
-            put(put_api_update_source).delete(delete_api_source),
-        )
-        .route("/api/sources/{id}/toggle", post(post_api_toggle_source))
-        .route(
-            "/api/sources/{id}/emails/dismiss",
-            post(post_api_dismiss_source_email),
-        )
-        .route(
-            "/api/sources/{id}/emails/undismiss",
-            post(post_api_undismiss_source_email),
-        )
-        .route(
-            "/api/sources/{id}/paperless/dismiss",
-            post(post_api_dismiss_paperless),
-        )
-        .route(
-            "/api/sources/{id}/paperless/undismiss",
-            post(post_api_undismiss_paperless),
-        );
+        .on(endpoints::TAKE_SOURCE_DRAFT, get_api_draft)
+        .on(endpoints::LIST_SOURCES, get_api_sources)
+        .on(endpoints::CREATE_SOURCE, post_api_create_source)
+        .on(endpoints::UPDATE_SOURCE, put_api_update_source)
+        .on(endpoints::DELETE_SOURCE, delete_api_source)
+        .on(endpoints::TOGGLE_SOURCE, post_api_toggle_source)
+        .on(endpoints::DISMISS_EMAIL, post_api_dismiss_source_email)
+        .on(endpoints::UNDISMISS_EMAIL, post_api_undismiss_source_email)
+        .on(endpoints::DISMISS_PAPERLESS, post_api_dismiss_paperless)
+        .on(endpoints::UNDISMISS_PAPERLESS, post_api_undismiss_paperless);
     let guard = |routes: ConsoleRouter| {
         if state.sources.is_some() {
             protected(routes, state).layer(DefaultBodyLimit::max(64 * 1024))

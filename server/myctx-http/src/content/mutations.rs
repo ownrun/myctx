@@ -5,7 +5,6 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::routing::{post, put};
 use myctx_oauth::WebSessionUser;
 use myctx_store::documents::archive::archive_records;
 use myctx_store::documents::links::{delete_document_link, upsert_document_link};
@@ -14,6 +13,7 @@ use myctx_store::set_sensitive;
 use myctx_store::sharing::{ChangedRecords, RecordsToChange};
 use myctx_types::{AuditReason, RecordUuid};
 use myctx_wire::content::DocumentLinkDirection;
+use myctx_wire::endpoints;
 
 use super::document::reload_first;
 use super::dto::{
@@ -25,22 +25,18 @@ use super::sharing::check_count;
 use crate::ConsoleState;
 use crate::files::views::cannot_see_view;
 use crate::http::ConsoleRouter;
+use crate::http::EndpointRouter as _;
 use crate::http::{ApiErr, ApiResult, api_json, bad_request, parse_document_id, parse_json};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
-        .route(
-            "/api/content/records/{id}/versions/{version}/restore",
-            post(restore_record_version),
-        )
-        .route("/api/content/records/sensitive", put(put_records_sensitive))
-        .route("/api/content/records/archive", post(post_archive_records))
-        .route("/api/content/records/restore", post(post_restore_records))
-        .route(
-            "/api/content/records/{id}/links",
-            post(post_api_content_document_link).delete(delete_api_content_document_link),
-        )
+        .on(endpoints::RESTORE_VERSION, restore_record_version)
+        .on(endpoints::SET_SENSITIVE, put_records_sensitive)
+        .on(endpoints::ARCHIVE_RECORDS, post_archive_records)
+        .on(endpoints::RESTORE_RECORDS, post_restore_records)
+        .on(endpoints::LINK_RECORD, post_api_content_document_link)
+        .on(endpoints::UNLINK_RECORD, delete_api_content_document_link)
 }
 
 pub(super) fn parse_version(raw: &str) -> Result<i32, ApiErr> {

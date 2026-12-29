@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result};
 use futures_util::stream::{self, StreamExt as _};
+use myctx_blobs::RecipientPolicy;
 use myctx_blobs::{BlobStore as _, EncryptedStore};
-use myctx_config::RecipientPolicy;
 use myctx_types::{BlobRef, StoreId, StoreName};
 use serde::Serialize;
 use sqlx::PgPool;
@@ -88,7 +88,7 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
             opts.concurrency
         );
     }
-    if store.encryption_config().recipient_policy != RecipientPolicy::PqRequired {
+    if store.encryption().recipient_policy != RecipientPolicy::PqRequired {
         anyhow::bail!(
             "store {:?} has recipient_policy = \"legacy-read-only\" and cannot re-encrypt blobs",
             store.store_name()

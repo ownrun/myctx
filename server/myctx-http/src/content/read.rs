@@ -3,7 +3,6 @@ use std::sync::Arc;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::routing::get;
 use myctx_caller::ServiceError;
 use myctx_oauth::WebSessionUser;
 use myctx_store::documents::catalog::ListingParams;
@@ -11,6 +10,7 @@ use myctx_store::documents::{DocumentListRow, catalog, history, open_document_ve
 use myctx_store::files::{FileFilter, FileSearch, browse_files};
 use myctx_store::{approvals, compute_body_pagination};
 use myctx_types::{AclRole, SpaceName};
+use myctx_wire::endpoints;
 
 use super::dto::{
     ContentDocumentSummary, ContentDocumentsResponse, ContentVersionDetailResponse, FileListEntry,
@@ -26,6 +26,7 @@ use super::parsing::{
 };
 use super::{file_view, record_ref};
 use crate::ConsoleState;
+use crate::http::EndpointRouter as _;
 use crate::http::{
     ApiErr, ApiResult, ConsoleRouter, api_error, api_json, bad_request, no_cache_json,
     parse_document_id, parse_query,
@@ -34,24 +35,18 @@ use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
-        .route("/api/content/overview", get(get_api_content_overview))
-        .route("/api/content/files", get(get_api_content_files))
-        .route("/api/content/prefixes", get(get_prefixes))
-        .route("/api/content/documents", get(get_api_content_documents))
-        .route("/api/content/search", get(search_records))
-        .route(
-            "/api/content/records/{id}/versions",
-            get(get_api_content_document_versions),
+        .on(endpoints::GET_OVERVIEW, get_api_content_overview)
+        .on(endpoints::LIST_FILES, get_api_content_files)
+        .on(endpoints::LIST_PREFIXES, get_prefixes)
+        .on(endpoints::LIST_DOCUMENTS, get_api_content_documents)
+        .on(endpoints::SEARCH_RECORDS, search_records)
+        .on(endpoints::LIST_VERSIONS, get_api_content_document_versions)
+        .on(endpoints::GET_VERSION, get_api_content_document_version)
+        .on(
+            endpoints::LIST_RELATIONS,
+            get_api_content_document_relations,
         )
-        .route(
-            "/api/content/records/{id}/versions/{version}",
-            get(get_api_content_document_version),
-        )
-        .route(
-            "/api/content/records/{id}/relations",
-            get(get_api_content_document_relations),
-        )
-        .route("/api/content/records/{id}/reads", get(get_record_reads))
+        .on(endpoints::LIST_RECORD_READS, get_record_reads)
 }
 
 async fn get_api_content_overview(

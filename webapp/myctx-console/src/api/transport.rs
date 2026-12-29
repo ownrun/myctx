@@ -3,12 +3,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gloo_net::http::Request;
+use myctx_wire::endpoint::Method;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{AbortController, AbortSignal, FormData, RequestCredentials, RequestMode};
 
 use crate::api::error::{ApiClientError, End, parse_api_error_for_effect};
-use crate::api::request::{ApiRequest, HttpMethod, RequestBody, ResponseDecoder, TimeoutPolicy};
+use crate::api::request::{ApiRequest, RequestBody, ResponseDecoder, TimeoutPolicy};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StopCause {
@@ -235,18 +236,18 @@ fn validate_same_origin_path(path: &str) -> Result<(), ApiClientError> {
 
 fn build_gloo_request(
     csrf_token: &str,
-    method: HttpMethod,
+    method: Method,
     path: &str,
     requires_csrf: bool,
     body: RequestBody,
     signal: &AbortSignal,
 ) -> Result<Request, ApiClientError> {
     let mut builder = match method {
-        HttpMethod::Get => Request::get(path),
-        HttpMethod::Post => Request::post(path),
-        HttpMethod::Put => Request::put(path),
-        HttpMethod::Patch => Request::patch(path),
-        HttpMethod::Delete => Request::delete(path),
+        Method::Get => Request::get(path),
+        Method::Post => Request::post(path),
+        Method::Put => Request::put(path),
+        Method::Patch => Request::patch(path),
+        Method::Delete => Request::delete(path),
     }
     .mode(RequestMode::SameOrigin)
     .credentials(RequestCredentials::SameOrigin)
@@ -259,10 +260,6 @@ fn build_gloo_request(
     match body {
         RequestBody::None => builder
             .build()
-            .map_err(|err| ApiClientError::local(format!("Failed building request: {err}"))),
-        RequestBody::EmptyJson => builder
-            .header("Content-Type", "application/json")
-            .body("{}")
             .map_err(|err| ApiClientError::local(format!("Failed building request: {err}"))),
         RequestBody::Json(payload) => {
             let json = payload.map_err(|err| {

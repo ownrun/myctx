@@ -1,20 +1,17 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use myctx_config::{
-    EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget, FilesConfig,
-    RecipientPolicy,
-};
 use myctx_keyfiles::ParsedIdentities;
 use myctx_types::{GenerationCommitment, StoreId, StoreName};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
+use crate::options::{
+    EncryptedStoreOptions, KeyLocation, KeySetupOptions, MaintenanceOptions, RecipientPolicy,
+};
 use crate::{
-    EncryptedStore, GenKekEnvelope, KeyEnvelopeBackend, LocalEncryptedBlobStore, S3Client,
-    S3EncryptedBlobStore, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope,
+    GenKekEnvelope, KeyEnvelopeBackend, S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope,
     decrypt_gen_kek_envelope_bootstrap, encode_hex_lower, encrypt_gen_kek_envelope,
     init_local_encrypted_store, inspect_local_encrypted_store,
     open_local_key_envelope_backend_for_maintenance, recover_existing_local_encrypted_store,
@@ -22,11 +19,11 @@ use crate::{
 };
 
 fn open_key_envelope_backend_for_maintenance(
-    bundle: &EncryptedStoreCliConfig,
+    bundle: &MaintenanceOptions,
     store_id: StoreId,
 ) -> Result<Box<dyn KeyEnvelopeBackend>> {
-    match &bundle.target {
-        EncryptedStoreCliTarget::Local(local) => {
+    match &bundle.store {
+        EncryptedStoreOptions::Local(local) => {
             let backend = open_local_key_envelope_backend_for_maintenance(
                 &local.blob_dir,
                 &bundle.store_name,
@@ -34,8 +31,8 @@ fn open_key_envelope_backend_for_maintenance(
             )?;
             Ok(Box::new(backend))
         }
-        EncryptedStoreCliTarget::S3 { store, credentials } => {
-            let client = S3Client::new(store, credentials).with_context(|| {
+        EncryptedStoreOptions::S3 { store, credentials } => {
+            let client = S3Client::new(&store.connection, credentials).with_context(|| {
                 format!(
                     "failed initializing S3 client for store {:?}",
                     bundle.store_name
@@ -43,28 +40,29 @@ fn open_key_envelope_backend_for_maintenance(
             })?;
             Ok(Box::new(S3KeyEnvelopeBackend::new(
                 client,
-                (**store).clone(),
+                store.connection.clone(),
             )))
         }
     }
 }
 
 fn pre_create_local_roots_and_siblings(
-    files: &FilesConfig,
-    store_name: &StoreName,
+    bundle: &KeySetupOptions,
     target_root: &Path,
 ) -> Result<Vec<(StoreName, PathBuf)>> {
-    let all_local_roots: Vec<(StoreName, PathBuf)> = files
-        .local_stores()
-        .map(|(name, path, _)| (name.clone(), path.to_path_buf()))
-        .collect();
     #[cfg(unix)]
-    validate_pre_create_local_store_dirfd_overlaps(store_name, target_root, &all_local_roots)?;
+    validate_pre_create_local_store_dirfd_overlaps(
+        &bundle.store_name,
+        target_root,
+        &bundle.local_roots,
+    )?;
     #[cfg(not(unix))]
     let _ = target_root;
-    Ok(all_local_roots
-        .into_iter()
-        .filter(|(name, _)| name != store_name)
+    Ok(bundle
+        .local_roots
+        .iter()
+        .filter(|(name, _)| *name != bundle.store_name)
+        .cloned()
         .collect())
 }
 
@@ -92,24 +90,23 @@ pub struct KeysInitOutcome {
 /// - Encrypts `GenKekEnvelope` strictly to configured PQ recipients (`recipient_policy = "pq-required"`).
 /// - If `verify_identities` is supplied, verifies round-trip decryption & commitment match BEFORE commit.
 pub async fn run_keys_init_encrypted(
-    bundle: &EncryptedStoreBootstrapConfig,
+    bundle: &KeySetupOptions,
     verify_identities: Option<&ParsedIdentities>,
     force: bool,
 ) -> Result<KeysInitOutcome> {
-    let enc = bundle.target.encryption();
-    if enc.recipient_policy != RecipientPolicy::PqRequired {
+    if bundle.recipient_policy != RecipientPolicy::PqRequired {
         anyhow::bail!(
             "store {:?} has recipient_policy = \"legacy-read-only\" and cannot be initialized with `keys init`",
             bundle.store_name
         );
     }
-    if !force && (enc.store_id.is_some() || !enc.generations.is_empty()) {
+    if !force && bundle.has_pinned_keys {
         anyhow::bail!(
             "store {:?} already configures `store_id` or `generations` in config.toml; refusing to mint a fresh store_id (pass --force only if intentionally re-initializing a clean S3 bucket/prefix)",
             bundle.store_name
         );
     }
-    if enc.recipients.is_empty() {
+    if bundle.recipients.is_empty() {
         anyhow::bail!(
             "store {:?} must configure at least one hybrid PQ age recipient (age1pq1...)",
             bundle.store_name
@@ -121,8 +118,9 @@ pub async fn run_keys_init_encrypted(
     let min_next_gen = 2u32;
 
     let (envelope, kek, commitment) = GenKekEnvelope::generate(store_id, gen_id)?;
-    let ciphertext = encrypt_gen_kek_envelope(&envelope, &enc.recipients, enc.recipient_policy)
-        .context("failed encrypting generation 1 KEK envelope")?;
+    let ciphertext =
+        encrypt_gen_kek_envelope(&envelope, &bundle.recipients, bundle.recipient_policy)
+            .context("failed encrypting generation 1 KEK envelope")?;
     drop(envelope);
     drop(kek);
 
@@ -139,23 +137,18 @@ pub async fn run_keys_init_encrypted(
     };
 
     let envelope_bytes = ciphertext.len();
-    let (object_key, etag) = match &bundle.target {
-        EncryptedStoreCliTarget::Local(local) => {
-            let sibling_roots = pre_create_local_roots_and_siblings(
-                &bundle.files,
-                &bundle.store_name,
-                &local.blob_dir,
-            )?;
+    let (object_key, etag) = match &bundle.location {
+        KeyLocation::Local { blob_dir } => {
+            let sibling_roots = pre_create_local_roots_and_siblings(bundle, blob_dir)?;
             let _marker = init_local_encrypted_store(
-                &local.blob_dir,
+                blob_dir,
                 &bundle.store_name,
                 store_id,
                 &ciphertext,
                 &sibling_roots,
             )
             .await?;
-            let location = local
-                .blob_dir
+            let location = blob_dir
                 .join("keys")
                 .join(format!("gen-{gen_id}.age"))
                 .display()
@@ -163,15 +156,18 @@ pub async fn run_keys_init_encrypted(
             let sha_hex = encode_hex_lower(&Sha256::digest(&ciphertext));
             (location, sha_hex)
         }
-        EncryptedStoreCliTarget::S3 { store, credentials } => {
-            let client = S3Client::new(store, credentials).with_context(|| {
+        KeyLocation::S3 {
+            connection,
+            credentials,
+        } => {
+            let client = S3Client::new(connection, credentials).with_context(|| {
                 format!(
                     "failed initializing S3 client for store {:?}",
                     bundle.store_name
                 )
             })?;
-            let key = store.gen_key_object_key(gen_id);
-            let backend = S3KeyEnvelopeBackend::new(client, (**store).clone());
+            let key = connection.gen_key_object_key(gen_id);
+            let backend = S3KeyEnvelopeBackend::new(client, (**connection).clone());
             let ver = backend
                 .create_envelope_exclusive(gen_id, &ciphertext)
                 .await
@@ -193,7 +189,7 @@ pub async fn run_keys_init_encrypted(
         object_key,
         etag,
         envelope_bytes,
-        recipient_count: enc.recipients.len(),
+        recipient_count: bundle.recipients.len(),
         roundtrip_verified,
     })
 }
@@ -216,18 +212,17 @@ pub struct KeysRecoverExistingOutcome {
 /// Reconstructed commitments are strictly trust-on-first-use operator output and never modify
 /// `config.toml` automatically (RFC 0008 Section 5.5).
 pub async fn run_keys_init_recover_existing(
-    bundle: &EncryptedStoreBootstrapConfig,
+    bundle: &KeySetupOptions,
     identity_path: &Path,
 ) -> Result<KeysRecoverExistingOutcome> {
-    let EncryptedStoreCliTarget::Local(local) = &bundle.target else {
+    let KeyLocation::Local { blob_dir } = &bundle.location else {
         anyhow::bail!(
             "`keys init --recover-existing` is only applicable to interrupted local encrypted store initialization; for S3 stores use `myctx keys --store {} inspect --gen 1 --identity <path>`",
             bundle.store_name
         );
     };
 
-    let sibling_roots =
-        pre_create_local_roots_and_siblings(&bundle.files, &bundle.store_name, &local.blob_dir)?;
+    let sibling_roots = pre_create_local_roots_and_siblings(bundle, blob_dir)?;
     let identities = ParsedIdentities::from_file(identity_path, false).with_context(|| {
         format!(
             "failed reading --identity file {} for --recover-existing",
@@ -235,7 +230,7 @@ pub async fn run_keys_init_recover_existing(
         )
     })?;
     let recovered = recover_existing_local_encrypted_store(
-        &local.blob_dir,
+        blob_dir,
         &bundle.store_name,
         &identities,
         &sibling_roots,
@@ -271,15 +266,14 @@ pub struct KeysInspectOutcome {
 /// `S3Encrypted` store (RFC 0008 Section 5.5). Never mutates disk or S3 and never modifies
 /// `config.toml`.
 pub async fn run_keys_inspect(
-    bundle: &EncryptedStoreBootstrapConfig,
+    bundle: &KeySetupOptions,
     gen_id: u32,
     identity_path: &Path,
 ) -> Result<KeysInspectOutcome> {
     if gen_id == 0 {
         anyhow::bail!("--gen must be >= 1");
     }
-    let allow_legacy =
-        bundle.target.encryption().recipient_policy == RecipientPolicy::LegacyReadOnly;
+    let allow_legacy = bundle.recipient_policy == RecipientPolicy::LegacyReadOnly;
     let identities =
         ParsedIdentities::from_file(identity_path, allow_legacy).with_context(|| {
             format!(
@@ -288,11 +282,10 @@ pub async fn run_keys_inspect(
             )
         })?;
 
-    let outcome = match &bundle.target {
-        EncryptedStoreCliTarget::Local(local) => {
-            let res = inspect_local_encrypted_store(&local.blob_dir, gen_id, &identities).await?;
-            let location = local
-                .blob_dir
+    let outcome = match &bundle.location {
+        KeyLocation::Local { blob_dir } => {
+            let res = inspect_local_encrypted_store(blob_dir, gen_id, &identities).await?;
+            let location = blob_dir
                 .join("keys")
                 .join(format!("gen-{gen_id}.age"))
                 .display()
@@ -308,14 +301,17 @@ pub async fn run_keys_inspect(
                 marker_initial_store_name: res.marker.map(|m| m.initial_store_name),
             }
         }
-        EncryptedStoreCliTarget::S3 { store, credentials } => {
-            let client = S3Client::new(store, credentials).with_context(|| {
+        KeyLocation::S3 {
+            connection,
+            credentials,
+        } => {
+            let client = S3Client::new(connection, credentials).with_context(|| {
                 format!(
                     "failed initializing S3 client for store {:?}",
                     bundle.store_name
                 )
             })?;
-            let backend = S3KeyEnvelopeBackend::new(client, (**store).clone());
+            let backend = S3KeyEnvelopeBackend::new(client, (**connection).clone());
             let versioned = backend.read_envelope(gen_id).await?;
             let (envelope, kek, commitment) =
                 decrypt_gen_kek_envelope_bootstrap(&versioned.bytes, &identities, Some(gen_id))
@@ -370,7 +366,7 @@ pub struct KeysRewrapOutcome {
 /// - `verify_identity_path` (mutually exclusive with `skip_roundtrip_check`) verifies that the
 ///   newly re-encrypted envelope decrypts using ONLY `verify_identity_path` before committing!
 pub async fn run_keys_rewrap_encrypted(
-    bundle: &EncryptedStoreCliConfig,
+    bundle: &MaintenanceOptions,
     target_gen: Option<u32>,
     identity_override_path: Option<&Path>,
     verify_identity_path: Option<&Path>,
@@ -379,7 +375,7 @@ pub async fn run_keys_rewrap_encrypted(
     if skip_roundtrip_check && verify_identity_path.is_some() {
         anyhow::bail!("--verify-identity cannot be combined with --skip-roundtrip-check");
     }
-    if bundle.target.encryption().recipient_policy != RecipientPolicy::PqRequired {
+    if bundle.store.encryption().recipient_policy != RecipientPolicy::PqRequired {
         anyhow::bail!(
             "store {:?} has recipient_policy = \"legacy-read-only\" and cannot be rewrapped (migrate off legacy generations via rotate-gen)",
             bundle.store_name
@@ -430,7 +426,7 @@ pub async fn run_keys_rewrap_encrypted(
 /// Testable unified rewrap helper accepting pre-parsed decryption and optional independent
 /// verification identities.
 pub(super) async fn run_keys_rewrap_encrypted_with_parsed_identities(
-    bundle: &EncryptedStoreCliConfig,
+    bundle: &MaintenanceOptions,
     target_gen: Option<u32>,
     decrypt_identities: ParsedIdentities,
     verify_identities: Option<&ParsedIdentities>,
@@ -439,14 +435,14 @@ pub(super) async fn run_keys_rewrap_encrypted_with_parsed_identities(
     if skip_roundtrip_check && verify_identities.is_some() {
         anyhow::bail!("--verify-identity cannot be combined with --skip-roundtrip-check");
     }
-    let enc = bundle.target.encryption();
+    let enc = bundle.store.encryption();
     if enc.recipient_policy != RecipientPolicy::PqRequired {
         anyhow::bail!(
             "store {:?} has recipient_policy = \"legacy-read-only\" and cannot be rewrapped",
             bundle.store_name
         );
     }
-    let store_id = enc.require_store_id()?;
+    let store_id = enc.store_id;
 
     let targets: Vec<_> = match target_gen {
         Some(gen_id) => {
@@ -471,9 +467,9 @@ pub(super) async fn run_keys_rewrap_encrypted_with_parsed_identities(
 
     let mut rewrapped = Vec::with_capacity(targets.len());
     for g in &targets {
-        let loc = match &bundle.target {
-            EncryptedStoreCliTarget::S3 { store, .. } => store.gen_key_object_key(g.id),
-            EncryptedStoreCliTarget::Local(_) => backend.envelope_location(g.id),
+        let loc = match &bundle.store {
+            EncryptedStoreOptions::S3 { store, .. } => store.connection.gen_key_object_key(g.id),
+            EncryptedStoreOptions::Local(_) => backend.envelope_location(g.id),
         };
         let current = backend
             .read_envelope(g.id)
@@ -578,10 +574,10 @@ pub(super) async fn run_keys_rewrap_encrypted_with_parsed_identities(
 /// Computes `next_id = max(config.min_next_gen, max_existing_gen + 1)` with checked `u32`
 /// arithmetic so retired generation IDs are never reused and `u32::MAX` exhaustion fails closed.
 pub async fn run_keys_rotate_gen_init_encrypted(
-    bundle: &EncryptedStoreCliConfig,
+    bundle: &MaintenanceOptions,
     verify_identities: Option<&ParsedIdentities>,
 ) -> Result<KeysInitOutcome> {
-    let enc = bundle.target.encryption();
+    let enc = bundle.store.encryption();
     if enc.recipient_policy != RecipientPolicy::PqRequired {
         anyhow::bail!(
             "store {:?} has recipient_policy = \"legacy-read-only\" and cannot mint new generations with `rotate-gen --init-only`",
@@ -595,8 +591,7 @@ pub async fn run_keys_rotate_gen_init_encrypted(
         );
     }
 
-    let store_id = enc.require_store_id()?;
-    let config_min_next_gen = enc.require_min_next_gen()?;
+    let store_id = enc.store_id;
 
     let backend = open_key_envelope_backend_for_maintenance(bundle, store_id)?;
     let listed = backend.list_generations().await?;
@@ -615,7 +610,7 @@ pub async fn run_keys_rotate_gen_init_encrypted(
             .context("generation ID overflow: u32::MAX exhausted")?,
         None => 1u32,
     };
-    let next_id = config_min_next_gen.max(backend_next);
+    let next_id = enc.min_next_gen.max(backend_next);
     if next_id == 0 {
         anyhow::bail!("computed next generation ID must be >= 1");
     }
@@ -648,9 +643,9 @@ pub async fn run_keys_rotate_gen_init_encrypted(
         false
     };
 
-    let object_key = match &bundle.target {
-        EncryptedStoreCliTarget::S3 { store, .. } => store.gen_key_object_key(next_id),
-        EncryptedStoreCliTarget::Local(_) => backend.envelope_location(next_id),
+    let object_key = match &bundle.store {
+        EncryptedStoreOptions::S3 { store, .. } => store.connection.gen_key_object_key(next_id),
+        EncryptedStoreOptions::Local(_) => backend.envelope_location(next_id),
     };
     let envelope_bytes = ciphertext.len();
     let version = backend
@@ -674,34 +669,4 @@ pub async fn run_keys_rotate_gen_init_encrypted(
         recipient_count: enc.recipients.len(),
         roundtrip_verified,
     })
-}
-
-/// Open an [`EncryptedStore`] (`LocalEncrypted` or `S3Encrypted`) from a CLI bundle.
-pub async fn open_encrypted_store_from_cli_bundle(
-    bundle: &EncryptedStoreCliConfig,
-    identities: &SecretString,
-) -> Result<EncryptedStore> {
-    match &bundle.target {
-        EncryptedStoreCliTarget::Local(local) => {
-            let store = LocalEncryptedBlobStore::open(
-                bundle.store_name.clone(),
-                (**local).clone(),
-                &bundle.files,
-                identities,
-            )
-            .await?;
-            Ok(EncryptedStore::Local(Arc::new(store)))
-        }
-        EncryptedStoreCliTarget::S3 { store, credentials } => {
-            let s3 = S3EncryptedBlobStore::open(
-                bundle.store_name.clone(),
-                (**store).clone(),
-                &bundle.files,
-                credentials,
-                identities,
-            )
-            .await?;
-            Ok(EncryptedStore::S3(Arc::new(s3)))
-        }
-    }
 }

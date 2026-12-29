@@ -1161,8 +1161,10 @@ blob_dir = "{}"
         use std::os::unix::fs::PermissionsExt as _;
 
         use age::secrecy::ExposeSecret as _;
-        use myctx_blobs::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
-        use myctx_config::{RecipientPolicy, StoreSecrets};
+        use myctx_blobs::{
+            GenKekEnvelope, RecipientPolicy, encrypt_gen_kek_envelope, init_local_encrypted_store,
+        };
+        use myctx_config::StoreSecrets;
         use myctx_keyfiles::AgeRecipient;
         use myctx_types::{StoreId, StoreName};
 
@@ -1243,7 +1245,7 @@ recipients = ["{pub_rec}"]
             RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:1/context");
         secrets.store_secrets = store_secrets;
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
-        let registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
+        let registry = Arc::new(myctx_options::stores::open_registry(&config).await?);
         let blobs: Arc<dyn BlobStore> = registry.clone();
 
         // Lazy pool pointing to unreachable port 1 so DB is deterministically "error",

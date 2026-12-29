@@ -5,8 +5,8 @@ use anyhow::{Context, Result};
 use myctx_admin::blobs::{
     GcBlobsOptions, MigrateBlobsOptions, run_gc_blobs, run_gc_blobs_with_options, run_migrate_blobs,
 };
-use myctx_blobs::StoreRegistry;
 use myctx_database_tests::store_blob;
+use myctx_options::stores;
 use myctx_test_support::fixtures::{TestServer, json_arr, json_str};
 use myctx_types::StoreName;
 use serde_json::json;
@@ -156,7 +156,7 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    let registry = Arc::new(StoreRegistry::open_from_config(&env.config).await?);
+    let registry = Arc::new(stores::open_registry(&env.config).await?);
     let options = MigrateBlobsOptions::new(
         StoreName::parse_strict("database")?,
         env.config.files.default_store.clone(),

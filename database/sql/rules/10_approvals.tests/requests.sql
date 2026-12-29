@@ -31,6 +31,7 @@ BEGIN
   INSERT INTO context.circles (name, created_by) VALUES ('family', mom);
   bank := context.add_record('document', 'r_mom', 'Bank', p_sensitive => true, p_sealed => pg_temp.seal('5'));
   visa := context.add_record('document', 'r_mom', 'Visa', p_sensitive => true, p_sealed => pg_temp.seal('6'));
+  scan := context.add_record('file', 'r_mom', 'scan', p_mime => 'text/plain', p_checksum => pg_temp.blob('x'));
   PERFORM pg_temp.same('the console asks', pg_temp.refusal(format('SELECT pg_temp.want(''share'', ARRAY[%L::uuid])', bank)), '42501');
 
   -- The sign-in, the settings and the person must allow the same with an ordinary record.
@@ -48,7 +49,6 @@ BEGIN
   END LOOP;
 
   -- One record of a kind that the assistant may not change refuses the whole request, also beside a sensitive one.
-  scan := context.add_record('file', 'r_mom', 'scan', p_mime => 'text/plain', p_checksum => pg_temp.blob('x'));
   FOR item IN SELECT * FROM (VALUES
       ('context:read,context:write,vault:read,sharing:write', 'edit', '42501'),
       ('context:read,vault:read,vault:write,sharing:write', 'edit', '42501'),

@@ -70,9 +70,13 @@ impl Backchannel<'_> {
             .and_then(|ts| Timestamp::from_second(ts).ok()?.checked_add(skew).ok())
             .unwrap_or_else(|| Timestamp::now() + BCL_JTI_RETENTION);
 
+        let Ok(issued_at) = Timestamp::from_second(claims.iat) else {
+            return Err(LogoutError::Invalid("Invalid logout_token."));
+        };
         let request = LogoutRequest {
             issuer: canonical_issuer,
             jti: claims.jti.trim(),
+            issued_at,
             expires_at: jti_expires_at,
             sid: claims
                 .sid

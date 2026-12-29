@@ -274,6 +274,22 @@ pub async fn upsert_document_link(
         .await
 }
 
+async fn is_sensitive_attachment(
+    tx: &mut UserTx,
+    document: RecordUuid,
+    file: RecordUuid,
+) -> Result<bool, ServiceError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM context.record_links l JOIN context.records f ON f.id = l.to_id
+         WHERE l.from_id = $1 AND l.to_id = $2 AND l.relation = 'attachment' AND f.sensitive)",
+    )
+    .bind(document.as_uuid())
+    .bind(file.as_uuid())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(from_sqlx)
+}
+
 /// Remove an explicit typed directional link from `context.record_links`.
 pub async fn delete_document_link(
     pools: &DbPools,
@@ -312,7 +328,17 @@ pub async fn delete_document_link(
                             "You need write or owner access on the source document to remove this link.",
                         ));
                     }
-                    Some(_) => check_link_rights(tx, from_id, &relation).await?,
+                    Some(_) => {}
+                }
+                if let Err(err) = check_link_rights(tx, from_id, &relation).await {
+                    // An approval to edit does not cover this, so do not send the assistant to ask for one.
+                    if err.code() == ErrorCode::ApprovalRequired
+                        && relation == "attachment"
+                        && is_sensitive_attachment(tx, from_id, to_id).await?
+                    {
+                        return Err(ServiceError::person_required());
+                    }
+                    return Err(err);
                 }
 
                 if check_to_id_after {

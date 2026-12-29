@@ -707,12 +707,9 @@ pub async fn store_direct_upload(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use anyhow::Context as _;
     use myctx_blobs::LocalPlaintextBlobStore;
-    use myctx_blobs::test_helpers::test_runtime_secrets;
-    use myctx_config::{Config, DbRole};
+    use myctx_config::{Config, DbRole, RuntimeSecrets};
     use myctx_types::{AuthScope, EffectiveScopes};
     use sqlx::postgres::PgPoolOptions;
 
@@ -764,7 +761,8 @@ max_direct_upload_bytes = 1024
 "#,
             root.path().display()
         );
-        let secrets = test_runtime_secrets(HashMap::new());
+        let secrets =
+            RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1:5432/context");
         let files_config = Config::from_toml_and_secrets(&toml, secrets)?.files;
         let auth = AuthUser {
             caller: Caller::new(

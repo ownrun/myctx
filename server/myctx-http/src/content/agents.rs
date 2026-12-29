@@ -3,32 +3,29 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
-use axum::routing::{get, post, put};
 use myctx_store::agents::{self, AgentLimits, AgentRecordsFilter};
 use myctx_store::approvals;
 use myctx_types::AgentId;
 use myctx_wire::OkResponse;
 use myctx_wire::agents::{AgentLimitsRequest, AgentRecordsQuery, NewAgentDefaults};
+use myctx_wire::endpoints;
 
 use super::dto::{AgentNameRequest, agent_records_view, agent_view, inactive_agent_view};
 use crate::ConsoleState;
+use crate::http::EndpointRouter as _;
 use crate::http::{ApiErr, ApiResult, ConsoleRouter, bad_request, no_cache_json, parse_json};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
-        .route("/api/agents/inactive", get(get_inactive_agents))
-        .route("/api/agents/{agent}/forget", post(forget_agent))
-        .route("/api/agents/{agent}/name", put(put_agent_name))
-        .route("/api/agents", get(get_agents))
-        .route(
-            "/api/agent-defaults",
-            get(get_agent_defaults).put(put_agent_defaults),
-        )
-        .route(
-            "/api/agents/{agent}",
-            get(get_agent_records).put(put_agent_access),
-        )
+        .on(endpoints::LIST_INACTIVE_AGENTS, get_inactive_agents)
+        .on(endpoints::FORGET_AGENT, forget_agent)
+        .on(endpoints::RENAME_AGENT, put_agent_name)
+        .on(endpoints::LIST_AGENTS, get_agents)
+        .on(endpoints::GET_AGENT_DEFAULTS, get_agent_defaults)
+        .on(endpoints::SET_AGENT_DEFAULTS, put_agent_defaults)
+        .on(endpoints::LIST_AGENT_RECORDS, get_agent_records)
+        .on(endpoints::LIMIT_AGENT, put_agent_access)
 }
 
 async fn get_agents(

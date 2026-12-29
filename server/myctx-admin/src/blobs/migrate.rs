@@ -5,6 +5,7 @@ use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::blob_store::{BlobRangeStream, BlobStore as _, encode_hex_lower};
 use myctx_blobs::registry::StoreRegistry;
 use myctx_config::{Config, StoreConfig};
+use myctx_options::stores::registry_options;
 use myctx_types::{BlobPutResult, BlobRef, StoreName};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -69,7 +70,13 @@ pub async fn open_registry_for_migrate_blobs(
     config: &Config,
     opts: &MigrateBlobsOptions,
 ) -> Result<StoreRegistry> {
-    StoreRegistry::open_from_config_for_migration(config, &opts.to_store, opts.dry_run).await
+    StoreRegistry::open_for_migration(
+        config.files.default_store.clone(),
+        registry_options(config)?,
+        &opts.to_store,
+        opts.dry_run,
+    )
+    .await
 }
 
 /// Per-file failure captured during [`run_migrate_blobs`].
@@ -559,18 +566,19 @@ async fn migrate_one_row_inner(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::fs;
     use std::sync::Arc;
 
+    use myctx_blobs::RecipientPolicy;
     use myctx_blobs::blob_store::{BlobStore, LocalPlaintextBlobStore};
     use myctx_blobs::mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
     use myctx_blobs::s3_store::S3EncryptedBlobStore;
     use myctx_blobs::test_helpers::TestS3Fixture;
-    use myctx_config::RecipientPolicy;
+    use myctx_config::{LocalPlaintextConfig, RuntimeSecrets, StoreSecrets};
     use myctx_types::{BlobError, StoreName};
 
     use super::*;
+    use crate::blobs::tests::test_s3_store_cfg;
 
     async fn make_s3_store(
         store_name: &str,
@@ -667,10 +675,10 @@ mod tests {
             anyhow::bail!("expected StoreV1");
         };
         let ct1 = mock_a
-            .get_raw_object(&s3_a.store_config().blob_object_key(id1))
+            .get_raw_object(&s3_a.options().connection.blob_object_key(id1))
             .context("row1 ciphertext missing")?;
         let ct2 = mock_a
-            .get_raw_object(&s3_a.store_config().blob_object_key(id2))
+            .get_raw_object(&s3_a.options().connection.blob_object_key(id2))
             .context("row2 ciphertext missing")?;
         assert_ne!(
             ct1, ct2,
@@ -696,7 +704,7 @@ mod tests {
         };
         assert!(
             mock_b
-                .get_raw_object(&s3_b.store_config().blob_object_key(id_b))
+                .get_raw_object(&s3_b.options().connection.blob_object_key(id_b))
                 .is_some()
         );
         // Source s3_a blob MUST NOT be deleted during migration.
@@ -757,6 +765,10 @@ mod tests {
         let enc_a_name = enc_a_fx.store_name.clone();
         let enc_b_name = enc_b_fx.store_name.clone();
         let s3_name = StoreName::try_new("my_s3")?;
+        let enc_files = Config::from_toml_files_only(&format!(
+            "[files]\ndefault_store = \"local_enc_a\"\n\n{}",
+            enc_a_fx.toml_block()
+        ))?;
 
         let registry = StoreRegistry::from_all_parts(
             enc_a_name.clone(),
@@ -770,29 +782,39 @@ mod tests {
 
         // Default verify policy: plaintext -> encrypted AND encrypted -> plaintext default to true;
         // encrypted -> encrypted defaults to false.
-        let cas_cfg = StoreConfig::LocalPlaintext(myctx_config::LocalPlaintextConfig {
+        let cas_cfg = StoreConfig::LocalPlaintext(LocalPlaintextConfig {
             blob_dir: local_root.path().to_path_buf(),
         });
-        let enc_cfg = StoreConfig::LocalEncrypted(Box::new(enc_a_fx.config));
-        let s3_cfg = StoreConfig::S3Encrypted(Box::new(s3_store.store_config().clone()));
+        let enc_cfg = enc_files
+            .store(&enc_a_name)
+            .context("missing local_enc_a")?;
+        let s3_keys = &s3_store.options().encryption;
+        let s3_cfg = StoreConfig::S3Encrypted(Box::new(test_s3_store_cfg(
+            "https://s3.example.com".to_string(),
+            "mig-all-s3",
+            "prod",
+            s3_keys.store_id,
+            s3_keys.generations[0].commitment.clone(),
+            s3_keys.recipients[0].clone(),
+        )?));
         let default_opts = MigrateBlobsOptions::new(local_name.clone(), enc_a_name.clone());
-        assert!(default_opts.resolve_verify(&cas_cfg, &enc_cfg));
+        assert!(default_opts.resolve_verify(&cas_cfg, enc_cfg));
         assert!(default_opts.resolve_verify(&cas_cfg, &s3_cfg));
         assert!(
-            default_opts.resolve_verify(&enc_cfg, &cas_cfg),
+            default_opts.resolve_verify(enc_cfg, &cas_cfg),
             "reverse migration local_enc -> local CAS must default verify to true"
         );
         assert!(
             default_opts.resolve_verify(&s3_cfg, &cas_cfg),
             "reverse migration s3 -> local CAS must default verify to true"
         );
-        assert!(!default_opts.resolve_verify(&enc_cfg, &s3_cfg));
+        assert!(!default_opts.resolve_verify(enc_cfg, &s3_cfg));
         let no_verify_opts = MigrateBlobsOptions {
             verify: Some(false),
             ..default_opts.clone()
         };
-        assert!(!no_verify_opts.resolve_verify(&cas_cfg, &enc_cfg));
-        assert!(!no_verify_opts.resolve_verify(&enc_cfg, &cas_cfg));
+        assert!(!no_verify_opts.resolve_verify(&cas_cfg, enc_cfg));
+        assert!(!no_verify_opts.resolve_verify(enc_cfg, &cas_cfg));
 
         let payload = b"%PDF-1.7 full 3x3 migration matrix verification payload!".to_vec();
         let cas_put = registry
@@ -927,18 +949,28 @@ mod tests {
         let local_name = StoreName::try_new("local")?;
         let enc_name = enc_fx.store_name.clone();
 
-        let toml = myctx_blobs::test_helpers::test_config_toml(&format!(
-            "[files]\ndefault_store = \"local_enc\"\n\n\
+        let toml = format!(
+            "[server]\npublic_base_url = \"https://ctx.example.com\"\n\n\
+             [auth.provider]\nid = \"rauthy\"\ndisplay_name = \"Rauthy\"\n\
+             issuer = \"https://id.ts.example.com/auth/v1\"\nclient_id = \"myctx-console\"\n\n\
+             [auth.external_as]\nprovider = \"rauthy\"\n\
+             scopes_supported = [\"context:read\"]\nrequired_scopes = [\"context:read\"]\n\n\
+             [files]\ndefault_store = \"local_enc\"\n\n\
              [files.stores.local]\ntype = \"local\"\nblob_dir = {:?}\n\n{}",
             local_root.path().display().to_string(),
             enc_fx.toml_block(),
-        ));
-        let mut store_secrets = HashMap::new();
-        store_secrets.insert(enc_name.clone(), enc_fx.store_secrets());
-        let cfg = Config::from_toml_and_secrets(
-            &toml,
-            myctx_blobs::test_helpers::test_runtime_secrets(store_secrets),
-        )?;
+        );
+        let mut secrets =
+            RuntimeSecrets::empty_for_db_url("postgres://context:pw@127.0.0.1:5432/context");
+        secrets.store_secrets.insert(
+            enc_name.clone(),
+            StoreSecrets {
+                s3: None,
+                identities: Some(enc_fx.identities_raw.clone()),
+                identities_path: None,
+            },
+        );
+        let cfg = Config::from_toml_and_secrets(&toml, secrets)?;
 
         // Dry-run reverse migration targeting `local` CAS MUST open it read-only without mutating.
         let dry_opts = MigrateBlobsOptions {

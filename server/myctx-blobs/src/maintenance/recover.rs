@@ -3,7 +3,6 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use myctx_config::{EncryptedStoreCliConfig, RecipientPolicy};
 use myctx_keyfiles::ParsedIdentities;
 use myctx_types::{BlobId, BlobRef, StoreId};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -11,10 +10,10 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
-use super::keys::open_encrypted_store_from_cli_bundle;
+use crate::options::{MaintenanceOptions, RecipientPolicy};
 use crate::{
-    BlobStore as _, MAX_GEN_ENVELOPE_BYTES, RecoveredBlobInfo, decrypt_gen_kek_envelope_unpinned,
-    decrypt_lcb2_reader_to_writer, encode_hex_lower,
+    BlobStore as _, EncryptedStore, MAX_GEN_ENVELOPE_BYTES, RecoveredBlobInfo,
+    decrypt_gen_kek_envelope_unpinned, decrypt_lcb2_reader_to_writer, encode_hex_lower,
 };
 
 /// `flush` + `sync_all`, atomic `hard_link`, automatic cleanup on any error or unwind).
@@ -225,7 +224,7 @@ pub struct RecoverBlobFromStoreOptions {
 ///   links into `--output` only after full verification succeeds.
 /// - Tries to remove the temp file on every error path, and logs a warning if that fails.
 pub async fn run_recover_blob_from_store(
-    bundle: &EncryptedStoreCliConfig,
+    bundle: &MaintenanceOptions,
     opts: &RecoverBlobFromStoreOptions,
 ) -> Result<RecoveredBlobInfo> {
     if opts.output_path.exists() {
@@ -236,7 +235,7 @@ pub async fn run_recover_blob_from_store(
     }
 
     let allow_legacy =
-        bundle.target.encryption().recipient_policy == RecipientPolicy::LegacyReadOnly;
+        bundle.store.encryption().recipient_policy == RecipientPolicy::LegacyReadOnly;
     let identities_secret: SecretString = if let Some(ref path) = opts.identity_override {
         let secret = ParsedIdentities::read_secret_file(path).with_context(|| {
             format!("failed reading override --identity file {}", path.display())
@@ -256,7 +255,12 @@ pub async fn run_recover_blob_from_store(
         })?
     };
 
-    let store = open_encrypted_store_from_cli_bundle(bundle, &identities_secret).await?;
+    let store = EncryptedStore::open(
+        bundle.store_name.clone(),
+        bundle.store.clone(),
+        &identities_secret,
+    )
+    .await?;
     drop(identities_secret);
 
     let footer = store

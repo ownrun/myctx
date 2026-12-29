@@ -20,6 +20,7 @@ use myctx_files::{
 };
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
+use myctx_options::stores;
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets, mint_web_cookie,
     sha256_hex,
@@ -184,7 +185,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 
     let mut cfg_mut = Config::from_toml_and_secrets(&toml, secrets)?;
     cfg_mut.verify_runtime_prereqs()?;
-    let registry = Arc::new(StoreRegistry::open_from_config(&cfg_mut).await?);
+    let registry = Arc::new(stores::open_registry(&cfg_mut).await?);
     cfg_mut.secrets.drop_private_keys();
     let config = Arc::new(cfg_mut);
 
@@ -349,7 +350,12 @@ recipients = ["{pub1}", "{pub_recovery}"]
         |_p| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
     let parsed_id1 = ParsedIdentities::parse(id1.to_string().expose_secret(), false)?;
-    let init_outcome = run_keys_init_encrypted(&bootstrap_bundle, Some(&parsed_id1), false).await?;
+    let init_outcome = run_keys_init_encrypted(
+        &stores::key_setup(&bootstrap_bundle),
+        Some(&parsed_id1),
+        false,
+    )
+    .await?;
 
     let server_opts = S3ServerOpts {
         store_name,

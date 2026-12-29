@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::routing::{get, post};
@@ -179,6 +178,18 @@ impl MockMultiIdp {
         groups: &[&str],
     ) -> Result<String> {
         let now = Timestamp::now().as_second();
+        self.sign_access_token_at(now, resource_mcp_url, sub, email, scope, groups)
+    }
+
+    fn sign_access_token_at(
+        &self,
+        now: i64,
+        resource_mcp_url: &str,
+        sub: &str,
+        email: &str,
+        scope: &str,
+        groups: &[&str],
+    ) -> Result<String> {
         sign_jwt(
             &self.kid,
             Some("at+jwt"),
@@ -837,13 +848,25 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
     assert_eq!(unlink_last.status(), StatusCode::BAD_REQUEST);
 
     // 6. Back-Channel Logout revokes session + advances identity `tokens_valid_after`, and replays return 400.
-    let mcp_jwt_before_bcl = srv.idp.sign_access_token(
+    //    The clock of the provider is 20 seconds ahead, and it dates the token and the logout.
+    let provider_now = Timestamp::now().as_second() + 20;
+    let mcp_jwt_before_bcl = srv.idp.sign_access_token_at(
+        provider_now,
         &srv.mcp_url(),
         "sub-carol",
         "carol@example.com",
         "context:read",
         &["myctx"],
     )?;
+    let list_tools = || {
+        srv.http
+            .post(srv.mcp_url())
+            .bearer_auth(&mcp_jwt_before_bcl)
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+            .send()
+    };
+    assert_eq!(list_tools().await?.status(), StatusCode::OK);
     let bcl_tok = sign_jwt(
         &srv.idp.kid,
         Some("logout+jwt"),
@@ -853,7 +876,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
             "sub": "sub-carol",
             "sid": "sid-carol-2",
             "aud": "lc-p1",
-            "iat": Timestamp::now().as_second(),
+            "iat": provider_now,
             "jti": "e2e-bcl-jti-1",
             "events": { "http://schemas.openid.net/event/backchannel-logout": {} }
         }),
@@ -913,18 +936,16 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         .await?;
     assert_eq!(me_after_bcl["authenticated"], false);
 
-    let mcp_after_bcl = srv
-        .http
-        .post(srv.mcp_url())
-        .bearer_auth(&mcp_jwt_before_bcl)
-        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
-        .send()
-        .await?;
-    assert_eq!(mcp_after_bcl.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(list_tools().await?.status(), StatusCode::UNAUTHORIZED);
 
     // 7. Sign-in after the BCL cutoff with a reused IdP session (auth_time older than the cutoff)
     //    must work; RP-Initiated Logout then returns `logout_url` on `POST /api/auth/logout`.
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    //    The cutoff is ahead of our clock, so set it back instead of waiting.
+    sqlx::query(
+        "UPDATE mcp.user_identities SET tokens_valid_after = now() WHERE subject = 'sub-carol'",
+    )
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
     let logout_cookie = srv
         .complete_web_login(&WebLoginParams {
             provider_id: "rauthy",

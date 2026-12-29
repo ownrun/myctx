@@ -10,6 +10,7 @@ use myctx_test_support::fixtures::{
 };
 use myctx_test_support::mocks::TINY_PNG;
 use myctx_types::{ApprovalTime, RecordLevel, UserId};
+use myctx_wire::endpoints;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -119,8 +120,10 @@ fn missing_in_the_list(tools: &[Value]) -> Result<Vec<String>> {
         .flat_map(|text| text.split(".route(").skip(1))
         .filter_map(|route| route.split('"').nth(1))
         .filter(|route| route.starts_with("/api/"))
+        .chain(endpoints::ALL.iter().map(|address| address.path))
         .collect();
-    assert!(routes.contains("/api/circles"), "{routes:?}");
+    // This one is not in `ALL`, so it shows that the search in the code finds routes.
+    assert!(routes.contains("/api/logout"), "{routes:?}");
     let calls = tools.iter().flat_map(|tool| {
         let name = tool["name"].as_str().unwrap_or_default();
         let actions = &tool["inputSchema"]["properties"]["action"]["enum"];
