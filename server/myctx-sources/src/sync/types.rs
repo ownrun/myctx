@@ -13,22 +13,10 @@ use myctx_types::{
     SpaceName, UserId, Username,
 };
 pub use myctx_types::{EmailImportStatus, ImportEmailStatus};
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 
 use super::SourceSyncEngine;
 use crate::store::{SourceAuditActor, SourceKind};
-
-#[expect(
-    clippy::ref_option,
-    reason = "serde `serialize_with` passes &Option<T>"
-)]
-fn serialize_opt_zero<S, T>(value: &Option<T>, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-    T: Copy + Into<u32>,
-{
-    serializer.serialize_u32(value.map_or(0, Into::into))
-}
 
 /// Runtime handle to enabled external source services (sync engine).
 #[derive(Clone)]
@@ -104,7 +92,6 @@ pub struct SearchEmailsOutcome {
     pub source_id: SourceUuid,
     pub source_name: SourceName,
     pub folder: ImapFolder,
-    #[serde(serialize_with = "serialize_opt_zero")]
     pub uidvalidity: Option<ImapUidValidity>,
     pub total_matches: usize,
     pub messages: Vec<SearchEmailHit>,

@@ -1259,7 +1259,7 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
         .is_err()
     );
 
-    // Paperless feed hit preserves uid/uidvalidity=0 JSON wire format while typing doc_id/external_key.
+    // A Paperless hit has no folder and no numbers of a message. Older servers sent "" and 0 for them.
     let src_id = Uuid::now_v7();
     let paperless_hit: EmailFeedHitView = serde_json::from_value(serde_json::json!({
         "source_id": src_id,
@@ -1282,9 +1282,13 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
         Some(ExternalKey::try_new("paperless:abc:99")?)
     );
     let serialized_hit = serde_json::to_value(&paperless_hit)?;
-    assert_eq!(serialized_hit["folder"], "");
-    assert_eq!(serialized_hit["uid"], 0);
-    assert_eq!(serialized_hit["uidvalidity"], 0);
+    assert_eq!(serialized_hit.get("folder"), None);
+    assert_eq!(serialized_hit.get("uid"), None);
+    assert_eq!(serialized_hit.get("uidvalidity"), None);
+    assert_eq!(
+        serde_json::from_value::<EmailFeedHitView>(serialized_hit.clone())?,
+        paperless_hit
+    );
     assert_eq!(serialized_hit["doc_id"], 99);
 
     // Duration serialized as integer seconds under `poll_interval_secs`.
@@ -1445,8 +1449,12 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     }))?;
     assert_eq!(zero_status.folder, None);
     assert_eq!(zero_status.uidvalidity, None);
-    assert_eq!(serde_json::to_value(&zero_status)?["folder"], "");
-    assert_eq!(serde_json::to_value(&zero_status)?["uidvalidity"], 0);
+    let sent = serde_json::to_value(&zero_status)?;
+    assert_eq!((sent.get("folder"), sent.get("uidvalidity")), (None, None));
+    assert_eq!(
+        serde_json::from_value::<EmailFeedSourceStatusView>(sent)?,
+        zero_status
+    );
 
     // SourcePayload validates SourceName, skips blanks in folders/tags, and rejects invalid items.
     let src_payload: SourcePayload = serde_json::from_value(serde_json::json!({

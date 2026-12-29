@@ -1,5 +1,6 @@
 //! `myctx keys`: the keys of an encrypted store.
 
+use std::io::Write as _;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
@@ -142,11 +143,9 @@ struct KeysRewrapTarget {
     all: bool,
 }
 
-#[expect(
-    clippy::print_stderr,
-    reason = "command output for the operator, stdout stays machine-readable"
-)]
 pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
+    // Only text for config.toml goes to stdout.
+    let mut notes = std::io::stderr();
     let store_name = StoreName::parse_strict(&args.store)
         .map_err(|e| anyhow::anyhow!("invalid --store {:?}: {e}", args.store))?;
     match args.action {
@@ -163,19 +162,22 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 let outcome =
                     run_keys_init_recover_existing(&stores::key_setup(&bundle), id_path).await?;
                 if outcome.marker_created {
-                    eprintln!(
+                    writeln!(
+                        notes,
                         "Recovered interrupted init for store {:?}: committed missing .myctx-store (store_id={}).",
                         outcome.store_name, outcome.store_id
-                    );
+                    )?;
                 } else {
-                    eprintln!(
+                    writeln!(
+                        notes,
                         "Verified existing store {:?}: .myctx-store matches keys/gen-1.age (store_id={}, initial_store_name={:?}).",
                         outcome.store_name, outcome.store_id, outcome.initial_store_name
-                    );
+                    )?;
                 }
-                eprintln!(
+                writeln!(
+                    notes,
                     "NOTE: Reconstructed commitment is trust-on-first-use operator output; never silently replace existing trusted pins in config.toml.\n"
-                );
+                )?;
                 print!(
                     "{}",
                     render_keys_recover_existing_snippet(
@@ -206,15 +208,16 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
             } else {
                 "round-trip decryption skipped (no identity configured yet)"
             };
-            eprintln!(
+            writeln!(
+                notes,
                 "Initialized store {:?}: published {} ({} bytes, version={}, recipients={}, {verify_note}).",
                 outcome.store_name,
                 outcome.object_key,
                 outcome.envelope_bytes,
                 outcome.etag,
                 outcome.recipient_count
-            );
-            eprintln!("Add the following block to config.toml:\n");
+            )?;
+            writeln!(notes, "Add the following block to config.toml:\n")?;
             print!(
                 "{}",
                 render_keys_init_snippet(&outcome, &bundle.target.encryption().recipients)
@@ -231,13 +234,15 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 None if outcome.marker_present => "marker verified".to_string(),
                 None => "no local marker".to_string(),
             };
-            eprintln!(
+            writeln!(
+                notes,
                 "Inspected store {:?} gen {} at {} (store_id={}, {marker_note}).",
                 outcome.store_name, outcome.gen_id, outcome.envelope_location, outcome.store_id
-            );
-            eprintln!(
+            )?;
+            writeln!(
+                notes,
                 "NOTE: Inspected commitment is trust-on-first-use operator output; never silently replace existing trusted pins in config.toml.\n"
-            );
+            )?;
             print!(
                 "{}",
                 render_keys_inspect_snippet(&outcome, &bundle.target.encryption().recipients)
@@ -297,7 +302,8 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 } else {
                     "round-trip decryption skipped (no identity configured)"
                 };
-                eprintln!(
+                writeln!(
+                    notes,
                     "Minted generation {} for store {:?}: published {} ({} bytes, version={}, recipients={}, {verify_note}).",
                     outcome.gen_id,
                     outcome.store_name,
@@ -305,7 +311,7 @@ pub async fn cmd_keys(args: KeysArgs) -> Result<()> {
                     outcome.envelope_bytes,
                     outcome.etag,
                     outcome.recipient_count
-                );
+                )?;
                 print!("{}", render_keys_update_hint(&outcome));
                 return Ok(());
             }
