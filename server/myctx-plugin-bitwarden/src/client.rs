@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use myctx_net_guard::resolve_public_host;
+use myctx_net_guard::{Port, resolve_public_host};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder, Response};
@@ -116,7 +116,10 @@ impl Connection {
         let url = Url::parse(&server).map_err(|_not_an_address| Error::InvalidAddress)?;
         let host = url.host_str().ok_or(Error::InvalidAddress)?;
         let host = host.trim_matches(['[', ']']);
-        let port = url.port_or_known_default().ok_or(Error::InvalidAddress)?;
+        let port = url
+            .port_or_known_default()
+            .and_then(Port::new)
+            .ok_or(Error::InvalidAddress)?;
         let is_allowed_private = allowed_private_hosts.iter().any(|allowed| {
             let allowed = allowed.trim().trim_matches(['[', ']']);
             allowed.eq_ignore_ascii_case(host)
@@ -124,8 +127,13 @@ impl Connection {
         if url.scheme() != "https" && !is_allowed_private {
             return Err(Error::NotHttps);
         }
+        let allowed_private_hosts: Vec<_> = allowed_private_hosts
+            .iter()
+            .map(|allowed| allowed.as_str().into())
+            .collect();
         let addresses =
-            resolve_public_host(host, port, allowed_private_hosts, CONNECT_TIMEOUT).await?;
+            resolve_public_host(&host.into(), port, &allowed_private_hosts, CONNECT_TIMEOUT)
+                .await?;
         let pinned_name = matches!(url.host(), Some(Host::Domain(_))).then_some(host);
         Ok(Self {
             server,

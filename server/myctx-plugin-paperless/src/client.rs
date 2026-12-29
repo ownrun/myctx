@@ -6,7 +6,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use myctx_net_guard::{ResolveError, resolve_public_host};
+use myctx_net_guard::{Host, Port, ResolveError, resolve_public_host};
 use myctx_plugin_api::{Content, Draft, DraftFile, DraftMessage, PluginError, Reason};
 use myctx_types::mime::enforce_mime_extension;
 use myctx_types::{
@@ -439,17 +439,27 @@ async fn build_pinned_client(
         .trim_matches(['[', ']']);
     let port = parsed
         .port_or_known_default()
+        .and_then(Port::new)
         .ok_or_else(|| PluginError::Invalid("Paperless server URL has no valid port.".into()))?;
-    let addrs = resolve_public_host(host, port, allowed_private_hosts, PAPERLESS_CONNECT_TIMEOUT)
-        .await
-        .map_err(|e| {
-            let reason = if matches!(e, ResolveError::TimedOut(_)) {
-                Reason::TimedOut
-            } else {
-                Reason::Other
-            };
-            PluginError::unavailable(reason, format!("Paperless connection failed: {e}."))
-        })?;
+    let allowed_private_hosts: Vec<_> = allowed_private_hosts
+        .iter()
+        .map(|allowed| Host::from(allowed.as_str()))
+        .collect();
+    let addrs = resolve_public_host(
+        &host.into(),
+        port,
+        &allowed_private_hosts,
+        PAPERLESS_CONNECT_TIMEOUT,
+    )
+    .await
+    .map_err(|e| {
+        let reason = if matches!(e, ResolveError::TimedOut(_)) {
+            Reason::TimedOut
+        } else {
+            Reason::Other
+        };
+        PluginError::unavailable(reason, format!("Paperless connection failed: {e}."))
+    })?;
     pinned_client(host, &addrs)
 }
 

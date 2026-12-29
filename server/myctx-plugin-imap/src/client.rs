@@ -11,7 +11,7 @@ use futures_util::TryStreamExt;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_email::parse_rfc5322_header_preview;
-use myctx_net_guard::{ResolveError, resolve_public_host};
+use myctx_net_guard::{Host, Port, ResolveError, resolve_public_host};
 use myctx_plugin_api::{FIND_NEW_TIMEOUT, Failure, PluginError, Reason};
 use myctx_types::{
     BoxFuture, ImapFolder, ImapMessageFetchRef, ImapTlsMode, ImapUid, ImapUidValidity, MailLogin,
@@ -1301,10 +1301,17 @@ async fn connect_and_login(
     creds: &MailLogin,
     allowed_private_hosts: &[String],
 ) -> Result<ImapSession, Failure> {
+    let port = Port::new(cfg.port)
+        .context("the IMAP port is 0")
+        .map_err(|error| failure(Reason::Other, error))?;
+    let allowed_private_hosts: Vec<_> = allowed_private_hosts
+        .iter()
+        .map(|allowed| Host::from(allowed.as_str()))
+        .collect();
     let addrs = resolve_public_host(
-        &cfg.host,
-        cfg.port,
-        allowed_private_hosts,
+        &cfg.host.as_str().into(),
+        port,
+        &allowed_private_hosts,
         IMAP_CONNECT_TIMEOUT,
     )
     .await
