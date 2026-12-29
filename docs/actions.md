@@ -13,23 +13,25 @@ What confirms an action depends on what can go wrong:
 
 | Word in the tables | What happens | When |
 | --- | --- | --- |
-| **No** | It happens at once | The person can take most of it back, or it takes access away. What stays is that a new owner can only be removed by themselves |
+| **No** | It happens at once | The person can take most of it back, or it takes access away from others |
 | **Dialog** | The console asks before it happens | A mistake would be annoying or would show something to others |
 | **Approval** | The person allows reading or editing the named records, for a time that they choose. Then the assistant does it | The contents of something sensitive, or more than the assistant's level |
-| **One click** | The person sees what one request would change and allows it. Then the server does it, once | Who can open something sensitive, what assistants may do, and logs |
+| **One click** | The person sees what one request would change and allows it. Then the server does it, once | It gives more people something sensitive, it adds an owner, somebody loses what they cannot take back, it deletes something, or an assistant wants other limits |
 | **Only the person** | An assistant cannot do it and cannot ask for it | It cannot be undone, it needs a password, or it is about being asked |
 
 - "Ordinary" and "Sensitive" in the tables are about the record. For an ordinary one the assistant needs the
-  [level](permissions.md#levels) Edit and the scopes, and nobody is asked. It is told to ask in the chat before it adds an owner
-  or moves something, but nothing enforces that.
+  [level](permissions.md#levels) Edit and the scopes, and mostly nobody is asked. It is told to ask in the chat before it moves
+  something, but nothing enforces that.
 - With the level Find or Read, opening or editing something ordinary needs an approval. Editing means all of 2.2 except creating
   a document and uploading a new file. Every other change is refused, not asked. It can still ask for a higher level.
 - With a [selection](permissions.md#limits-set-by-the-person) it can ask for clicks only about its own records and its own rights.
-- An app that cannot be identified gets a link to the page instead of a click for making something ordinary and for all of
-  `manage_assistant`. The person does it there.
+- An app that cannot be identified gets a link to the page instead of a click for making something ordinary and for other limits.
+  The person does it there.
+- If the server keeps deleted records for 0 days, every assistant gets only a link to delete something, because it is final then.
 - If one record of a call needs a click, the whole call waits for it.
 - Archiving something sensitive or restoring it from the archive needs no click. Neither changes who can open the record.
-- Deleting is never possible through an assistant, not even with a click.
+- To stop sharing something sensitive of yours needs no click either, and neither does letting somebody edit it who can read it already.
+- After a click to delete, everything goes to the trash. An assistant cannot see the trash, restore from it or empty it.
 
 ## 2. All actions
 
@@ -57,24 +59,24 @@ What confirms an action depends on what can go wrong:
 | Upload or replace a file | No | No | Approval to replace one, or to add one to a sensitive document | `POST /api/content/files`, `POST /api/content/files/multipart/init`, `PUT /api/content/files/multipart/{upload_id}/parts/{part_number}`, `GET /api/content/files/multipart/{upload_id}/status`, `POST /api/content/files/multipart/{upload_id}/complete`, `DELETE /api/content/files/multipart/{upload_id}` | `upload_file`, `create_upload_link` |
 | Link two documents, or attach a file | No | No | Approval | `POST /api/content/records/{id}/links` | `manage_record_links: link` |
 | Remove a link, or detach a file | Dialog, but not on the page of a file | No, but only the person detaches a sensitive file | Approval, but only the person detaches a sensitive file | `DELETE /api/content/records/{id}/links` | `manage_record_links: unlink` |
-| Go back to an earlier version | Dialog | No | One click | `POST /api/content/records/{id}/versions/{version}/restore` | `manage_record: restore_version` |
+| Go back to an earlier version | Dialog | No | Approval | `POST /api/content/records/{id}/versions/{version}/restore` | `manage_record: restore_version` |
 
 ### 2.3 Share and move
 
 | Action | Console | Assistant: ordinary | Assistant: sensitive | Server | MCP |
 | --- | --- | --- | --- | --- | --- |
-| Share with a person | Dialog for an owner or something sensitive | No | One click | `POST /api/content/records/{id}/members`, `POST /api/content/records/access` | `manage_record_access: add_member` |
-| Change what a person can do | Dialog to make an owner. Stepping down is not built | No | One click | `PUT /api/content/records/{id}/members/{member}` | `manage_record_access: set_member_role` |
-| Stop sharing with a person | Dialog | No | One click | `DELETE /api/content/records/{id}/members/{member}`, `DELETE /api/content/records/access` | `manage_record_access: remove_member` |
-| Give up your own access | Dialog, only for an owner beside another one | No | One click | `DELETE /api/content/records/{id}/members/{member}` | `manage_record_access: leave` |
-| Share with a circle | Dialog for something sensitive | No | One click | `POST /api/content/records/{id}/circles`, `POST /api/content/records/access` | `manage_record_access: link_circle` |
-| Change what a circle can do | No | No | One click | `PUT /api/content/records/{id}/circles/{circle}` | `manage_record_access: set_circle_access` |
-| Stop sharing with a circle | Dialog | No | One click | `DELETE /api/content/records/{id}/circles/{circle}`, `DELETE /api/content/records/access` | `manage_record_access: unlink_circle` |
+| Share with a person | Dialog for an owner or something sensitive | No. One click for a new owner | One click | `POST /api/content/records/{id}/members`, `POST /api/content/records/access` | `manage_record_access: add_member` |
+| Change what a person can do | Dialog to make an owner. Stepping down is not built | No. One click for a new owner, or to step down | No. One click for a new owner, or to step down | `PUT /api/content/records/{id}/members/{member}` | `manage_record_access: set_member_role` |
+| Stop sharing with a person | Dialog | No | No | `DELETE /api/content/records/{id}/members/{member}`, `DELETE /api/content/records/access` | `manage_record_access: remove_member` |
+| Give up your own access | Dialog, only for an owner beside another one | One click | One click | `DELETE /api/content/records/{id}/members/{member}` | `manage_record_access: leave` |
+| Share with a circle | Dialog for something sensitive | No. One click if it adds owners | One click | `POST /api/content/records/{id}/circles`, `POST /api/content/records/access` | `manage_record_access: link_circle` |
+| Change what a circle can do | No | No | No | `PUT /api/content/records/{id}/circles/{circle}` | `manage_record_access: set_circle_access` |
+| Stop sharing with a circle | Dialog | No. One click if the person does not own the record | No. One click if the person does not own the record | `DELETE /api/content/records/{id}/circles/{circle}`, `DELETE /api/content/records/access` | `manage_record_access: unlink_circle` |
 | See which attached files are not shared | No | No | No | `GET /api/content/records/{id}/unshared-files` | In the answer of `manage_record_access` for one document, or in the result after a click |
-| Move to another space | Dialog if it is sensitive or has files | No | One click | `PUT /api/content/records/space` | `manage_record: move_space` |
+| Move to another space | Dialog if it is sensitive or has files | No. One click if it adds owners | One click | `PUT /api/content/records/space` | `manage_record: move_space` |
 
 Sharing with a circle for writing, or moving a record into it, can add owners: if the circle has
-[joint ownership](sharing.md#joint-ownership), its owners become owners of the record. That needs no question of its own.
+[joint ownership](sharing.md#joint-ownership), its owners become owners of the record. The console does not ask about that yet.
 
 ### 2.4 Sensitive, archive and trash
 
@@ -84,7 +86,7 @@ Sharing with a circle for writing, or moving a record into it, can add owners: i
 | Make ordinary | Dialog | - | One click | `PUT /api/content/records/sensitive` | `manage_record: mark_ordinary` |
 | Archive | Dialog, but not for one file | No | No | `POST /api/content/records/archive` | `manage_record: archive` |
 | Restore from the archive | Dialog, but not for a file | No | No | `POST /api/content/records/restore` | `manage_record: restore` |
-| Delete a record or an earlier version | Dialog | Only the person | Only the person | `POST /api/content/records/delete`, `POST /api/content/records/{id}/versions/{version}/delete` | - |
+| Delete a record or an earlier version | Dialog | One click | One click | `POST /api/content/records/delete`, `POST /api/content/records/{id}/versions/{version}/delete` | `manage_record: delete` |
 | See the trash, or restore from it | No | Only the person | Only the person | `GET /api/trash`, `POST /api/trash/{id}/restore` | - |
 | Delete for good now | Dialog | Only the person | Only the person | `POST /api/trash/{id}/delete-now` | - |
 
@@ -132,15 +134,15 @@ hides it from everybody. Only its owners still see it, in the trash.
 
 ### 2.5 Circles
 
-Here "sensitive" means that the circle shows something sensitive.
+Here "sensitive" means that something sensitive is shared with the circle, in use or archived.
 
 | Action | Console | Assistant: ordinary | Assistant: sensitive | Server | MCP |
 | --- | --- | --- | --- | --- | --- |
 | See circles and members | No | No | No | `GET /api/circles` | `orient` |
 | Create | No | No | - | `POST /api/circles` | `manage_circle: create` |
-| Change the description or joint ownership | No | No | No | `PUT /api/circles/{name}` | `manage_circle: update` |
-| Invite | Dialog for an owner or something sensitive | No | One click | `POST /api/circles/{name}/members` | `manage_circle: add_member` |
-| Change a role | Dialog to make an owner or step down | No | One click to raise it | `PUT /api/circles/{name}/members/{member}` | `manage_circle: set_member_role` |
+| Change the description or joint ownership | No | No. One click to turn joint ownership on | No. One click to turn joint ownership on | `PUT /api/circles/{name}` | `manage_circle: update` |
+| Invite | Dialog for an owner or something sensitive | No. One click for a new owner | One click | `POST /api/circles/{name}/members` | `manage_circle: add_member` |
+| Change a role | Dialog to make an owner or step down | No. One click for a new owner, or to step down | No. One click for a new owner, or to step down | `PUT /api/circles/{name}/members/{member}` | `manage_circle: set_member_role` |
 | Remove a member | Dialog | One click | One click | `DELETE /api/circles/{name}/members/{member}` | `manage_circle: remove_member` |
 | Leave | Dialog | One click | One click | `DELETE /api/circles/{name}/members/{member}` | `manage_circle: leave` |
 | Archive | Dialog | No | No | `POST /api/circles/{name}/archive` | `manage_circle: archive` |
@@ -169,20 +171,20 @@ Here "sensitive" means that the circle shows something sensitive.
 | --- | --- | --- | --- | --- |
 | Ask to read or edit something sensitive | - | It gets a link for the person | - | `create_approval_link` |
 | See and answer what assistants ask | The answer is the confirmation | Only the person | `GET /api/questions`, `GET /api/questions/{id}`, `POST /api/questions/{id}` | - |
-| See assistants, their limits and approvals | No | One click | `GET /api/agents`, `GET /api/agents/{agent}`, `GET /api/agents/{agent}/approvals`, `GET /api/content/records/{id}/agents` | `manage_assistant: list` |
-| Change what an assistant may do | No | One click | `PUT /api/agents/{agent}` | `manage_assistant: set_access` |
-| End approvals | No | One click | `DELETE /api/agents/{agent}/approvals`, `DELETE /api/agents/{agent}/approvals/{record}` | `manage_assistant: end_approvals` |
+| See assistants, their limits and approvals | No | It gives a link to the page | `GET /api/agents`, `GET /api/agents/{agent}`, `GET /api/agents/{agent}/approvals`, `GET /api/content/records/{id}/agents` | `manage_assistant: list` |
+| Change what an assistant may do | No | One click for itself. For another one it gives a link to the page | `PUT /api/agents/{agent}` | `manage_assistant: set_access` |
+| End approvals | No | It gives a link to the page | `DELETE /api/agents/{agent}/approvals`, `DELETE /api/agents/{agent}/approvals/{record}` | `manage_assistant: end_approvals` |
 | Let it ask again, for all denials at once | No | Only the person | `DELETE /api/agents/{agent}/denials` | - |
 | Rename an assistant | No | Only the person | `PUT /api/agents/{agent}/name` | - |
 | Forget an assistant | Dialog | Only the person | `GET /api/agents/inactive`, `POST /api/agents/{agent}/forget` | - |
 | Limit new assistants | No | Only the person | `GET /api/agent-defaults`, `PUT /api/agent-defaults` | - |
-| See who opened something sensitive | No | One click | `GET /api/content/records/{id}/reads` | `manage_assistant: list_reads` |
+| See who opened something sensitive | No | It gives a link to the page | `GET /api/content/records/{id}/reads` | `manage_assistant: list_reads` |
 
 ### 2.8 Account
 
 | Action | Console | Assistant | Server | MCP |
 | --- | --- | --- | --- | --- |
-| See the latest sign-ins | No | One click | `GET /api/auth/activity` | `manage_assistant: list_sign_ins` |
+| See the latest sign-ins | No | It gives a link to the page | `GET /api/auth/activity` | `manage_assistant: list_sign_ins` |
 | See your account, sessions and linked sign-ins | No | Only the person | `GET /api/me`, `GET /api/auth`, `GET /api/auth/sessions`, `GET /api/auth/identities` | - |
 | Sign out here | No | Only the person | `POST /api/auth/logout`, `POST /api/logout` | - |
 | Sign out another session | Dialog | It gives a link to the page | `DELETE /api/auth/sessions/{id}` | `manage_assistant: sign_out` |
@@ -208,8 +210,8 @@ Here "sensitive" means that the circle shows something sensitive.
    last.
 4. When the person allows it, the server makes the change with the person's rights, in the transaction of the answer. If it would
    not do exactly what the page showed, everything is undone and the page has to be loaded again.
-5. The assistant repeats its call with `request_id` and gets the result, for one day after the answer. Lists and
-   logs it can read only for 10 minutes. Such a call never changes anything. The same call without the ID is a new request.
+5. The assistant repeats its call with `request_id` and gets the result, for one day after the answer. Such a call never
+   changes anything. The same call without the ID is a new request.
 
 The [limits of requests](permissions.md#requests) are listed with the permissions. The rules behind them:
 
@@ -217,7 +219,7 @@ The [limits of requests](permissions.md#requests) are listed with the permission
 - The text of a sensitive record is decrypted only after the person allowed it. PostgreSQL may not get a readable text for a
   look, not even in a transaction that is undone.
 - If the change is no longer possible, the page says so and the person can still deny it. Otherwise it would block a place among
-  the open requests. Making a record ordinary is stricter: if the record changed since the assistant asked, the request is over.
+  the open requests. Making a record ordinary and deleting are stricter: if the record changed since the assistant asked, the request is over.
 - A request remembers people by their account, so a new username changes nothing and nobody can take over an old one.
 - The result holds IDs and revisions. Titles are looked up when the assistant asks, so it gets none that it cannot find now.
 - `APPROVAL_REQUIRED` means "ask with `create_approval_link`". `PERSON_REQUIRED` means "only the person can do this, here is

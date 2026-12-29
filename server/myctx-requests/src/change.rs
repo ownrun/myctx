@@ -2,7 +2,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
-use myctx_access::approvals::approvals_in_tx;
 use myctx_access::circles::records_that_leave;
 use myctx_caller::{ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
@@ -11,7 +10,7 @@ use myctx_db::{
 };
 use myctx_types::{
     AclRole, AssistantAction, CircleAccess, CircleName, RecordKind, RecordUuid, SERVER_ACTORS,
-    Sha256Hex, ShareWith, SpaceName, UnshareWith, UserId, Username,
+    Sha256Hex, ShareWith, SpaceName, UserId, Username,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -33,8 +32,6 @@ pub struct Change {
     pub effects: Vec<String>,
     /// What the person cannot take back.
     pub lasting: Vec<String>,
-    /// Which settings of the assistant this changes. Only for the digest, so that an old page changes nothing.
-    pub settings: Option<i64>,
     /// More records than the page shows. Only for the digest, so that none of them changes unnoticed.
     pub others: Vec<RecordUuid>,
 }
@@ -51,7 +48,7 @@ pub struct ChangedRecord {
     /// From the last version of a person, if an assistant made a newer one in the last days. Otherwise it could rename a
     /// record and then ask for it.
     pub title_before: Option<String>,
-    /// The earlier version that it goes back to.
+    /// The earlier version that this is about.
     pub version: Option<i32>,
 }
 
@@ -72,6 +69,16 @@ pub(crate) struct State {
     pub(crate) record: ChangedRecord,
     space: SpaceName,
     people: BTreeMap<String, i16>,
+}
+
+impl State {
+    /// After the record is deleted, or the person lost it. Nobody knows then what the others can do, so nothing says that
+    /// it changed.
+    fn gone(&self, deleted: bool) -> Self {
+        let mut gone = self.clone();
+        gone.people.retain(|name, _| !deleted && name != YOU);
+        gone
+    }
 }
 
 /// The records that the person can see, in the order of `ids`.
@@ -164,6 +171,44 @@ async fn listed(
     Ok((records.map(|state| state.record).collect(), others.to_vec()))
 }
 
+/// The other members of a circle, or only its other owners.
+async fn members(
+    tx: &mut UserTx,
+    circle: &CircleName,
+    owners: bool,
+) -> Result<Vec<String>, ServiceError> {
+    sqlx::query_scalar(
+        "SELECT context.person_label(u.username, u.display_name)
+         FROM context.circle_members m JOIN context.user_directory u ON u.id = m.user_id
+         WHERE m.circle = $1 AND m.user_id <> context.acting_user_id() AND (m.role = 'owner' OR NOT $2) ORDER BY 1",
+    )
+    .bind(circle.as_str())
+    .bind(owners)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(from_sqlx)
+}
+
+/// When and by whom an earlier version was saved.
+async fn version_from(
+    tx: &mut UserTx,
+    id: RecordUuid,
+    version: i32,
+) -> Result<Option<String>, ServiceError> {
+    let from: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') || ' by ' || context.person_name(created_by)
+         FROM context.record_versions WHERE record_id = $1 AND version = $2",
+    )
+    .bind(id.as_uuid())
+    .bind(version)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(from_sqlx)?;
+    Ok(from
+        .flatten()
+        .map(|from| format!("That version is from {from}.")))
+}
+
 /// `Dad (dad)`. Anyone can choose a display name, so the username is always there.
 async fn person(tx: &mut UserTx, member: &Username) -> Result<String, ServiceError> {
     sqlx::query_scalar(
@@ -191,6 +236,10 @@ async fn is_due(tx: &mut UserTx, action: &AssistantAction) -> Result<bool, Servi
             "SELECT EXISTS (SELECT FROM context.circles WHERE name = $2 AND archived_at IS NOT NULL)",
             Some(circle.as_str()),
         ),
+        AssistantAction::JoinOwnership { circle, .. } => (
+            "SELECT NOT EXISTS (SELECT FROM context.circles WHERE name = $2 AND auto_co_own)",
+            Some(circle.as_str()),
+        ),
         _ => return Ok(true),
     };
     sqlx::query_scalar(sql)
@@ -201,6 +250,10 @@ async fn is_due(tx: &mut UserTx, action: &AssistantAction) -> Result<bool, Servi
         .map_err(from_sqlx)
 }
 
+fn like_this() -> ServiceError {
+    ServiceError::tool(ErrorCode::InvalidInput, "It is like this already.")
+}
+
 /// Make the change and say what is different afterwards. The caller commits or undoes it. Making a record ordinary is
 /// only checked here, because PostgreSQL may not get a readable text for a look, not even in what is undone. After the
 /// person allowed what they saw, `make_ordinary` does it.
@@ -208,30 +261,80 @@ pub(crate) async fn run(
     tx: &mut UserTx,
     user: UserId,
     action: &AssistantAction,
+    trash_days: u16,
 ) -> Result<(Change, Outcome), ServiceError> {
     let before = states(tx, action.records()).await?;
     if before.len() != action.records().len() {
         return Err(ServiceError::tool(ErrorCode::NotFound, "Not found."));
     }
     if !is_due(tx, action).await? {
-        return Err(ServiceError::tool(
-            ErrorCode::InvalidInput,
-            "It is like this already.",
-        ));
+        return Err(like_this());
     }
+    let mut effects = Vec::new();
+    // Before the change, because then it is gone.
+    let leaving = match action {
+        AssistantAction::LeaveCircle { circle } => {
+            Some(records_that_leave(tx, circle, None).await?)
+        }
+        AssistantAction::RemoveCircleMember { circle, member } => {
+            Some(records_that_leave(tx, circle, Some(member)).await?)
+        }
+        _ => None,
+    };
+    let leaving = match leaving {
+        Some(found) => {
+            let ids: Vec<RecordUuid> = found.into_iter().map(|(id, _)| id).collect();
+            Some(listed(tx, &ids).await?)
+        }
+        None => None,
+    };
+    match (action, action.records()) {
+        (
+            AssistantAction::Delete {
+                version: Some(version),
+                ..
+            },
+            [id],
+        ) => effects.extend(version_from(tx, *id, *version).await?),
+        (AssistantAction::SetAssistantAccess { assistant, limits }, _) => {
+            let now = assistant_now(tx, assistant).await?;
+            let next = merged(&now, limits)?;
+            effects.extend(limit_changes(tx, &now, &next).await?);
+        }
+        _ => {}
+    }
+
+    let outcome = perform(tx, user, action, &before, trash_days).await?;
+    let (same, before): (Vec<State>, Vec<_>) = before
+        .into_iter()
+        .partition(|state| outcome.unchanged.contains(&state.record.id));
+    if before.is_empty() && !same.is_empty() {
+        return Err(like_this());
+    }
+    let mut found = states(tx, action.records()).await?;
+    found.retain(|now| !outcome.unchanged.contains(&now.record.id));
+    let mut found = found.into_iter().peekable();
+    let after: Vec<State> = before
+        .iter()
+        .map(|was| {
+            found
+                .next_if(|now| now.record.id == was.record.id)
+                .unwrap_or_else(|| was.gone(matches!(action, AssistantAction::Delete { .. })))
+        })
+        .collect();
+    // From here on only the records that change count.
+    effects.extend((!same.is_empty()).then(|| format!("Nothing changes for {}.", titles(&same))));
     let what = match before.as_slice() {
-        [one] => format!("\"{}\"", one.record.title),
+        [one] => titles([one]),
         many => format!("{} records", many.len()),
     };
-    let mut effects = Vec::new();
     let mut lasting = Vec::new();
-    let mut settings = None;
     let mut to_circle = matches!(
         action,
         AssistantAction::Share {
             with: ShareWith::Circle(..),
             ..
-        } | AssistantAction::SetCircleAccess { .. }
+        }
     );
     let title = match action {
         AssistantAction::Move { space, .. } => {
@@ -251,21 +354,24 @@ pub(crate) async fn run(
             lasting.push("What assistants have read or shared by then stays so, also if you make it sensitive again.".into());
             format!("Make {what} ordinary, so no longer sensitive")
         }
-        AssistantAction::RestoreVersion { ids: [id], version } => {
-            let from: Option<String> = sqlx::query_scalar(
-                "SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') || ' by ' || context.person_name(created_by)
-                 FROM context.record_versions WHERE record_id = $1 AND version = $2",
-            )
-            .bind(id.as_uuid())
-            .bind(version)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(from_sqlx)?
-            .flatten();
-            effects.extend(from.map(|from| format!("That version is from {from}.")));
-            effects.push("The version of today stays in the history.".into());
-            effects.push("People who got access later can then read the older one too.".into());
-            format!("Go back to version {version} of {what}")
+        AssistantAction::Delete { version, .. } => {
+            let days = if trash_days == 1 {
+                "1 day".to_string()
+            } else {
+                format!("{trash_days} days")
+            };
+            let (what, them) = match version {
+                Some(version) => {
+                    effects.push("The version of today stays.".into());
+                    (format!("version {version} of {what}"), "it")
+                }
+                None => (what, it(&before)),
+            };
+            effects.push(format!(
+                "An owner can restore {them} from the trash for {days}."
+            ));
+            lasting.push(format!("After {days} nobody can restore {them}."));
+            format!("Delete {what}")
         }
         AssistantAction::Share { with, .. } => match with {
             ShareWith::Member(member, AclRole::Owner) => {
@@ -283,25 +389,23 @@ pub(crate) async fn run(
                 to_do(*access == CircleAccess::Write)
             ),
         },
-        AssistantAction::Unshare { with, .. } => match with {
-            UnshareWith::Member(member) => {
-                format!("Stop sharing {what} with {}", person(tx, member).await?)
-            }
-            UnshareWith::Circle(circle) => {
-                format!("Stop sharing {what} with the circle {circle}")
-            }
-        },
-        AssistantAction::SetMemberRole { member, role, .. } => {
-            let name = person(tx, member).await?;
-            match role {
-                AclRole::Owner => format!("Make {name} an owner of {what}"),
-                AclRole::Write => format!("Let {name} read and change {what}"),
-                AclRole::Read => format!("Let {name} only read {what}"),
-            }
+        AssistantAction::Unshare { circle, .. } => {
+            effects.push(format!(
+                "The members of the circle {circle} can no longer open {} there.",
+                it(&before)
+            ));
+            lasting.push(format!(
+                "Only an owner of {} can share {0} with the circle again.",
+                it(&before)
+            ));
+            format!("Take {what} out of the circle {circle}")
         }
-        AssistantAction::SetCircleAccess { circle, access, .. } => match access {
-            CircleAccess::Write => format!("Let the circle {circle} read and change {what}"),
-            CircleAccess::Read => format!("Let the circle {circle} only read {what}"),
+        AssistantAction::SetMemberRole { member, role, .. } => match role {
+            AclRole::Owner => format!("Make {} an owner of {what}", person(tx, member).await?),
+            role => format!(
+                "Step down as an owner of {what}, and only {} it",
+                to_do(role.can_write())
+            ),
         },
         AssistantAction::Leave { .. } => format!("Give up your own access to {what}"),
         AssistantAction::AddCircleMember {
@@ -312,7 +416,7 @@ pub(crate) async fn run(
         | AssistantAction::SetCircleMemberRole {
             circle,
             member,
-            role,
+            role: role @ AclRole::Owner,
         } => {
             let name = person(tx, member).await?;
             effects.push(format!(
@@ -345,22 +449,43 @@ pub(crate) async fn run(
                 AssistantAction::AddCircleMember { .. } => {
                     format!("Add {name} to the circle {circle}")
                 }
-                _ => format!("Change the role of {name} in the circle {circle}"),
+                _ => format!("Make {name} an owner of the circle {circle}"),
             }
+        }
+        AssistantAction::SetCircleMemberRole { circle, role, .. } => {
+            effects.push("You can no longer change the circle or who is in it.".into());
+            effects.extend((!role.can_write()).then(|| {
+                "What you do not own you can only read there, and you cannot add anything.".into()
+            }));
+            lasting.push(
+                "You cannot make yourself an owner of the circle again. Only an owner can.".into(),
+            );
+            format!("Step down as an owner of the circle {circle}")
+        }
+        AssistantAction::JoinOwnership {
+            circle,
+            description,
+        } => {
+            effects.push("Everybody who owns the circle becomes an owner of what is shared with it for changes from now on.".into());
+            let owners = members(tx, circle, true).await?;
+            effects
+                .extend((!owners.is_empty()).then(|| format!("They are you, {}.", all(&owners))));
+            effects.push("What is shared with it already stays as it is.".into());
+            effects.extend(
+                description
+                    .as_ref()
+                    .map(|text| format!("The new description of the circle: \"{text}\"")),
+            );
+            lasting.push(
+                "Who becomes an owner in this way stays one, also if you turn it off again.".into(),
+            );
+            format!("Turn on joint ownership of the circle {circle}")
         }
         AssistantAction::RestoreCircle { circle } => {
             effects.push(
                 "Its members can open everything in it again, also what is sensitive.".into(),
             );
-            let members: Vec<String> = sqlx::query_scalar(
-                "SELECT context.person_label(u.username, u.display_name)
-                 FROM context.circle_members m JOIN context.user_directory u ON u.id = m.user_id
-                 WHERE m.circle = $1 AND m.user_id <> context.acting_user_id() ORDER BY 1",
-            )
-            .bind(circle.as_str())
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(from_sqlx)?;
+            let members = members(tx, circle, false).await?;
             effects
                 .extend((!members.is_empty()).then(|| format!("They are you, {}.", all(&members))));
             format!("Restore the circle {circle}")
@@ -379,84 +504,32 @@ pub(crate) async fn run(
             );
             format!("Leave the circle {circle}")
         }
-        AssistantAction::ListAssistants => {
-            effects.push("It gets the names and limits of your assistants, and the titles of what you allowed them.".into());
-            effects.push(READ_SOON.into());
-            "Show your assistants and what they may do".into()
-        }
-        AssistantAction::ListReads { .. } => {
-            effects.push("It gets who opened this, when, and with which assistant.".into());
-            effects.push(READ_SOON.into());
-            format!("Show who opened {what}")
-        }
-        AssistantAction::ListSignIns => {
-            effects.push("It gets when you or somebody else signed in, signed out or linked a sign-in, and with which provider.".into());
-            effects.push(READ_SOON.into());
-            "Show your latest sign-ins".into()
-        }
-        AssistantAction::SetAssistantAccess { assistant, limits } => {
-            let now = assistant_now(tx, assistant).await?;
-            let next = merged(&now, limits)?;
-            effects.extend(limit_changes(tx, &now, &next).await?);
-            settings = Some(now.revision);
-            format!("Change what {} may do", now.name)
-        }
-        AssistantAction::EndApprovals { assistant, record } => {
-            let now = assistant_now(tx, assistant).await?;
-            effects.extend(
-                approvals_in_tx(tx, assistant, None)
-                    .await?
-                    .approvals
-                    .into_iter()
-                    .filter(|approval| record.is_none_or(|id| id == approval.record_id))
-                    .map(|approval| format!("It has to ask again for \"{}\".", approval.title)),
-            );
-            if effects.is_empty() {
-                return Err(ServiceError::tool(
-                    ErrorCode::NotFound,
-                    "It has no approval that could end.",
-                ));
-            }
-            format!("End approvals of {}", now.name)
+        AssistantAction::SetAssistantAccess { assistant, .. } => {
+            let name = assistant_now(tx, assistant).await?.name;
+            format!("Change what {name} may do")
         }
     };
 
-    // Before the change, because then they are gone.
-    let leaving = match action {
-        AssistantAction::LeaveCircle { circle } => {
-            Some(records_that_leave(tx, circle, None).await?)
-        }
-        AssistantAction::RemoveCircleMember { circle, member } => {
-            Some(records_that_leave(tx, circle, Some(member)).await?)
-        }
-        _ => None,
-    };
-    let leaving = match leaving {
-        Some(found) => {
-            let ids: Vec<RecordUuid> = found.into_iter().map(|(id, _)| id).collect();
-            Some(listed(tx, &ids).await?)
-        }
-        None => None,
-    };
-
-    let outcome = perform(tx, user, action, &before).await?;
-    let after = states(tx, action.records()).await?;
     match action {
         // Nobody new gets it, but it matters who has it.
         AssistantAction::MarkOrdinary { .. } => {
             effects.extend(who_can_open(&after));
         }
-        AssistantAction::RestoreVersion { .. }
+        AssistantAction::Delete { version: None, .. } => {
+            effects.extend(differences(&before, &after));
+            let files = states(tx, &outcome.files_left_out).await?;
+            effects.extend(
+                (!files.is_empty()).then(|| format!("Attached files stay: {}.", titles(&files))),
+            );
+        }
+        AssistantAction::Delete { .. }
         | AssistantAction::AddCircleMember { .. }
         | AssistantAction::SetCircleMemberRole { .. }
+        | AssistantAction::JoinOwnership { .. }
         | AssistantAction::RestoreCircle { .. }
         | AssistantAction::RemoveCircleMember { .. }
         | AssistantAction::LeaveCircle { .. }
-        | AssistantAction::ListAssistants
-        | AssistantAction::SetAssistantAccess { .. }
-        | AssistantAction::EndApprovals { .. }
-        | AssistantAction::ListReads { .. }
-        | AssistantAction::ListSignIns => {}
+        | AssistantAction::SetAssistantAccess { .. } => {}
         _ => {
             effects.extend(differences(&before, &after));
             lasting.extend(not_yours_again(&before, &after));
@@ -468,8 +541,23 @@ pub(crate) async fn run(
             );
         }
     }
+    let new_owner = match action {
+        AssistantAction::AddCircleMember { role, .. }
+        | AssistantAction::SetCircleMemberRole { role, .. } => role.is_owner(),
+        AssistantAction::JoinOwnership { .. } => true,
+        _ => before.iter().zip(&after).any(|(was, now)| {
+            let owner = AclRole::Owner.level();
+            now.people
+                .iter()
+                .any(|(name, level)| *level == owner && was.people.get(name) != Some(level))
+        }),
+    };
     let mut records: Vec<ChangedRecord> = before.into_iter().map(|state| state.record).collect();
-    if let AssistantAction::RestoreVersion { version, .. } = action {
+    if let AssistantAction::Delete {
+        version: Some(version),
+        ..
+    } = action
+    {
         records
             .iter_mut()
             .for_each(|record| record.version = Some(*version));
@@ -485,7 +573,9 @@ pub(crate) async fn run(
             "The records do not come back by adding the member again. An owner has to share each one again.".into()
         }));
         (records, others) = (found, more);
-    } else if let Some(circle) = action.circle() {
+    } else if let AssistantAction::AddCircleMember { circle, .. }
+    | AssistantAction::RestoreCircle { circle } = action
+    {
         // After the change, because an archived circle shows nobody anything.
         let ids = sensitive_in(tx, circle).await?;
         (records, others) = listed(tx, &ids).await?;
@@ -496,38 +586,55 @@ pub(crate) async fn run(
             others.len()
         ));
     }
+    let sensitive = records.iter().any(|record| record.sensitive);
+    records.extend(same.into_iter().map(|state| state.record));
     records.sort_by_key(|record| !record.sensitive);
     let change = Change {
         title,
-        reason: reason(action),
+        reason: reason(action, sensitive, new_owner),
         records,
         effects,
         lasting,
-        settings,
         others,
     };
     Ok((change, outcome))
 }
 
 /// Why this needs a click.
-fn reason(action: &AssistantAction) -> &'static str {
+fn reason(action: &AssistantAction, sensitive: bool, new_owner: bool) -> &'static str {
     match action {
-        AssistantAction::ListAssistants
-        | AssistantAction::SetAssistantAccess { .. }
-        | AssistantAction::EndApprovals { .. }
-        | AssistantAction::ListReads { .. }
-        | AssistantAction::ListSignIns => {
-            "It needs you, because only you decide what your assistants may do and which logs they read."
+        AssistantAction::SetAssistantAccess { .. } => {
+            "It needs you, because only you decide what your assistants may do."
         }
-        AssistantAction::RemoveCircleMember { .. } | AssistantAction::LeaveCircle { .. } => {
-            "It needs you, because somebody loses access."
+        AssistantAction::Delete { .. } => "It needs you, because it deletes something.",
+        AssistantAction::RemoveCircleMember { .. }
+        | AssistantAction::LeaveCircle { .. }
+        | AssistantAction::Leave { .. } => "It needs you, because somebody loses access.",
+        AssistantAction::Unshare { .. } => {
+            "It needs you, because you do not own this, so you cannot put it back."
         }
-        _ if action.circle().is_some() => {
-            "It needs you, because something in this circle is sensitive."
+        AssistantAction::SetMemberRole { role, .. }
+        | AssistantAction::SetCircleMemberRole { role, .. }
+            if !role.is_owner() =>
+        {
+            "It needs you, because you give up a right that you cannot take back."
         }
-        _ => "It needs you, because it is about something sensitive.",
+        AssistantAction::SetMemberRole { .. }
+        | AssistantAction::SetCircleMemberRole { .. }
+        | AssistantAction::JoinOwnership { .. } => NEW_OWNER,
+        _ if new_owner && !sensitive => NEW_OWNER,
+        // The person may not find what is sensitive there.
+        AssistantAction::RestoreCircle { .. } | AssistantAction::AddCircleMember { .. } => {
+            IN_CIRCLE
+        }
+        // Somebody can have made it ordinary since the assistant asked.
+        _ => SENSITIVE,
     }
 }
+
+const IN_CIRCLE: &str = "It needs you, because something in this circle is sensitive.";
+const SENSITIVE: &str = "It needs you, because it is about something sensitive.";
+const NEW_OWNER: &str = "It needs you, because nobody can take away what somebody owns.";
 
 /// `Dad (dad), Lee (lee) and Harvey (harvey)`.
 pub(crate) fn all(names: &[String]) -> String {
@@ -536,6 +643,19 @@ pub(crate) fn all(names: &[String]) -> String {
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
         None => String::new(),
     }
+}
+
+/// `"Visa", "Bank" and "Alarm"`.
+fn titles<'a>(records: impl IntoIterator<Item = &'a State>) -> String {
+    let titles: Vec<_> = records
+        .into_iter()
+        .map(|state| format!("\"{}\"", state.record.title))
+        .collect();
+    all(&titles)
+}
+
+fn it<T>(records: &[T]) -> &'static str {
+    if records.len() == 1 { "it" } else { "them" }
 }
 
 fn to_do(change: bool) -> &'static str {
@@ -559,12 +679,8 @@ fn about<K: Ord>(
             if of.len() == records.len() {
                 return said;
             }
-            let titles: Vec<String> = of
-                .into_iter()
-                .filter_map(|index| records.get(index))
-                .map(|state| format!("\"{}\"", state.record.title))
-                .collect();
-            format!("{}: {said}", all(&titles))
+            let some = of.into_iter().filter_map(|index| records.get(index));
+            format!("{}: {said}", titles(some))
         })
         .collect()
 }
@@ -589,9 +705,6 @@ fn who_can_open(records: &[State]) -> Vec<String> {
 
 /// Who can do more or less with the records than before.
 fn differences(before: &[State], after: &[State]) -> Vec<String> {
-    if after.len() < before.len() {
-        return vec!["You can no longer open it.".into()];
-    }
     let changes = before
         .iter()
         .zip(after)
@@ -636,11 +749,15 @@ fn differences(before: &[State], after: &[State]) -> Vec<String> {
     lines
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Lasting {
+    Owner(String),
+    Closed,
+    NotOwned,
+}
+
 /// What the person cannot undo afterwards: a new owner, and the loss of their own rights.
 fn not_yours_again(before: &[State], after: &[State]) -> Vec<String> {
-    if after.len() < before.len() {
-        return vec!["You cannot give yourself access again. Only an owner can.".into()];
-    }
     let owner = AclRole::Owner.level();
     let owns = |state: &State, name: &str| state.people.get(name) == Some(&owner);
     let changes = before
@@ -652,14 +769,25 @@ fn not_yours_again(before: &[State], after: &[State]) -> Vec<String> {
                 .people
                 .keys()
                 .filter(|name| *name != YOU && owns(now, name) && !owns(was, name));
-            let lost = (owns(was, YOU) && !owns(now, YOU)).then_some((None, index));
-            new.map(|name| (Some(name.clone()), index))
+            let closed = was.people.contains_key(YOU) && !now.people.contains_key(YOU);
+            let lost = if closed {
+                Some(Lasting::Closed)
+            } else {
+                (owns(was, YOU) && !owns(now, YOU)).then_some(Lasting::NotOwned)
+            };
+            new.map(|name| Lasting::Owner(name.clone()))
                 .chain(lost)
+                .map(|lasting| (lasting, index))
                 .collect::<Vec<_>>()
         });
-    about(before, changes, |name, it| match name {
-        Some(name) => format!("You cannot take {it} away from {name} again."),
-        None => format!("You cannot make yourself an owner of {it} again. Only an owner can."),
+    about(before, changes, |lasting, it| match lasting {
+        Lasting::Owner(name) => format!("You cannot take {it} away from {name} again."),
+        Lasting::Closed => {
+            format!("You cannot give yourself access to {it} again. Only an owner can.")
+        }
+        Lasting::NotOwned => {
+            format!("You cannot make yourself an owner of {it} again. Only an owner can.")
+        }
     })
 }
 
@@ -675,8 +803,6 @@ fn moved(before: &[State], after: &[State]) -> Vec<String> {
         format!("This moves {it} from {from} to {to}.")
     })
 }
-
-const READ_SOON: &str = "It can read this in the next 10 minutes.";
 
 #[cfg(test)]
 mod tests {
@@ -727,13 +853,18 @@ mod tests {
             differences(&before, &before),
             ["Nobody gets or loses access now."]
         );
-        assert_eq!(differences(&before, &[]), ["You can no longer open it."]);
         assert_eq!(
             not_yours_again(&before, &after),
             ["You cannot take it away from Dad (dad) again."]
         );
         assert_eq!(not_yours_again(&after, &before), [""; 0]);
-        assert_eq!(not_yours_again(&before, &[]).len(), 1);
+        let mine = [state(&[(YOU, 3), ("lee", 1)])?];
+        let lost = [mine[0].gone(false)];
+        assert_eq!(differences(&mine, &lost), ["You can no longer open it."]);
+        assert_eq!(
+            not_yours_again(&mine, &lost),
+            ["You cannot give yourself access to it again. Only an owner can."]
+        );
         Ok(())
     }
 
@@ -774,15 +905,12 @@ mod tests {
             records: vec![state(&[])?.record],
             effects: vec!["lee can only read it.".into()],
             lasting: Vec::new(),
-            settings: Some(1),
             others: Vec::new(),
         };
         let mut other = change.clone();
         other.effects.clear();
         let mut edited = change.clone();
         edited.records[0].revision = 2;
-        let mut limited = change.clone();
-        limited.settings = Some(2);
         let mut lasting = change.clone();
         lasting.lasting.push("You cannot remove them again.".into());
         let mut renamed = change.clone();
@@ -792,10 +920,36 @@ mod tests {
         assert_eq!(change.digest()?, change.digest()?);
         assert_ne!(change.digest()?, other.digest()?);
         assert_ne!(change.digest()?, edited.digest()?);
-        assert_ne!(change.digest()?, limited.digest()?);
         let mut longer = change.clone();
         longer.others.push(RecordUuid::now_v7());
         assert_ne!(change.digest()?, longer.digest()?);
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_new_owner_is_the_reason_for_one() -> anyhow::Result<()> {
+        let circle = CircleName::try_new("family")?;
+        let member = Username::try_new("bob")?;
+        let add = |role| AssistantAction::AddCircleMember {
+            circle: circle.clone(),
+            member: member.clone(),
+            role,
+        };
+        let restore = AssistantAction::RestoreCircle {
+            circle: circle.clone(),
+        };
+        // The person finds nothing sensitive there.
+        assert_eq!(reason(&add(AclRole::Read), false, false), IN_CIRCLE);
+        assert_eq!(reason(&restore, false, false), IN_CIRCLE);
+        assert_eq!(reason(&add(AclRole::Owner), false, true), NEW_OWNER);
+        assert_eq!(reason(&add(AclRole::Owner), true, true), IN_CIRCLE);
+        // Somebody made it ordinary.
+        let share = AssistantAction::Share {
+            ids: vec![RecordUuid::now_v7()],
+            with: ShareWith::Circle(circle, CircleAccess::Read),
+        };
+        assert_eq!(reason(&share, false, false), SENSITIVE);
+        assert_eq!(reason(&share, false, true), NEW_OWNER);
         Ok(())
     }
 }

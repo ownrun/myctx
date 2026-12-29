@@ -196,7 +196,7 @@ impl From<FileToShare> for AttachedFile {
             revision: found.revision,
             sensitive: found.file.sensitive,
             archived_at: found.archived_at,
-            cannot_share: !found.can_share && !(found.file.sensitive && found.owned),
+            cannot_share: !found.can_share,
             cannot_stop: found.shared && !found.can_stop,
         }
     }

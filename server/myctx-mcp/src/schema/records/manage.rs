@@ -14,6 +14,7 @@ pub enum ManageRecordAction {
     MoveSpace,
     MarkSensitive,
     MarkOrdinary,
+    Delete,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -25,6 +26,7 @@ pub struct ManageRecordInput {
     /// `restore_version` only, with `expected_revision` and `version`.
     pub id: Option<String>,
     pub expected_revision: Option<i32>,
+    /// With `delete`, only this earlier version goes.
     pub version: Option<i32>,
     pub target_space: Option<String>,
     pub reason: String,

@@ -395,8 +395,8 @@ async fn asking_about_assistants() -> Result<()> {
 }
 
 #[tokio::test]
-async fn asking_about_another_assistant() -> Result<()> {
-    with_server(async |env| sharing::asking_about_another_assistant(env).await).await
+async fn asking_for_another_level() -> Result<()> {
+    with_server(async |env| sharing::asking_for_another_level(env).await).await
 }
 
 #[tokio::test]
@@ -422,6 +422,21 @@ async fn a_deleted_record_is_like_none() -> Result<()> {
 #[tokio::test]
 async fn several_records_in_the_trash() -> Result<()> {
     with_server(async |env| trash::several_at_once(env).await).await
+}
+
+#[tokio::test]
+async fn an_assistant_asks_to_delete() -> Result<()> {
+    with_server(async |env| trash::an_assistant_asks_to_delete(env).await).await
+}
+
+#[tokio::test]
+async fn an_assistant_asks_to_delete_a_version() -> Result<()> {
+    with_server(async |env| trash::an_assistant_asks_to_delete_a_version(env).await).await
+}
+
+#[tokio::test]
+async fn an_assistant_never_deletes_for_good() -> Result<()> {
+    with_server(async |env| trash::an_assistant_never_deletes_for_good(env).await).await
 }
 
 #[tokio::test]
@@ -530,8 +545,8 @@ async fn nobody_is_renamed_during_an_answer() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_new_role_is_a_change() -> Result<()> {
-    with_server(async |env| sharing::a_new_role_is_a_change(env).await).await
+async fn owners_and_what_is_not_yours() -> Result<()> {
+    with_server(async |env| sharing::owners_and_what_is_not_yours(env).await).await
 }
 
 #[tokio::test]

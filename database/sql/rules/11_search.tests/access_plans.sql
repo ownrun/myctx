@@ -97,7 +97,9 @@ BEGIN
     DELETE FROM context.circle_members WHERE user_id=reader AND circle='batch_small';
     PERFORM set_config('myctx.agent_id',aid,true);
     PERFORM pg_temp.check_access(2);
+    SET LOCAL myctx.agent_id='';
     DELETE FROM context.record_members WHERE user_id=reader AND record_id=direct;
+    PERFORM set_config('myctx.agent_id',aid,true);
     PERFORM pg_temp.check_access(1);
 
     SET LOCAL myctx.agent_id='';

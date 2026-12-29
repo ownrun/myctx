@@ -31,7 +31,7 @@ $$;
 GRANT EXECUTE ON FUNCTION context.my_circles() TO myctx_user;
 
 -- Inviting to a circle or restoring it opens its records to more people. Its owner may not be able
--- to open all of them, so answer only whether one is sensitive.
+-- to open all of them, so answer only whether one is sensitive. An archived one counts too.
 CREATE FUNCTION context.circle_has_sensitive(p_circle text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('sharing:write') AND context.my_circle_access_any(p_circle) = 3 AND EXISTS (
@@ -41,8 +41,9 @@ $$;
 GRANT EXECUTE ON FUNCTION context.circle_has_sensitive(text) TO myctx_user;
 
 -- Who joins a circle can open all its documents and files, so an assistant needs the level Edit, and the
--- scopes for both. The triggers below also refuse an assistant that invites to a circle with a sensitive record,
--- gives a member more rights in it, or restores it.
+-- scopes for both. The triggers below leave to the person what gives somebody more or takes something away:
+-- inviting to a circle with a sensitive record or restoring it, a new owner, joint ownership, stepping down, and
+-- members who go.
 CREATE FUNCTION context.may_open_circles() RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('sharing:write') AND (NOT context.is_assistant()
@@ -189,8 +190,9 @@ BEGIN
       RAISE EXCEPTION 'Cannot add members to archived circle %', NEW.circle
         USING ERRCODE = '23514', DETAIL = 'circle_archived';
     END IF;
-    IF context.is_assistant() AND context.circle_has_sensitive(NEW.circle) THEN
-      RAISE EXCEPTION 'Only a person can invite to circle %, because it holds a sensitive record', NEW.circle
+    -- Whoever creates a circle owns it. That is not at depth 1.
+    IF context.is_assistant() AND (NEW.role = 'owner' AND pg_trigger_depth() = 1 OR context.circle_has_sensitive(NEW.circle)) THEN
+      RAISE EXCEPTION 'Only a person can add an owner to circle %, or anybody if it holds a sensitive record', NEW.circle
         USING ERRCODE = '42501', DETAIL = 'person_required';
     END IF;
 
@@ -211,13 +213,6 @@ BEGIN
     NEW.joined_at  := OLD.joined_at;
     NEW.invited_by := OLD.invited_by;
 
-    -- Whoever becomes an owner can invite others.
-    IF context.role_rank(NEW.role) > context.role_rank(OLD.role)
-      AND context.is_assistant() AND context.circle_has_sensitive(OLD.circle) THEN
-      RAISE EXCEPTION 'Only a person can raise a role in circle %, because it holds a sensitive record', OLD.circle
-        USING ERRCODE = '42501', DETAIL = 'person_required';
-    END IF;
-
     IF OLD.role = 'owner' AND NEW.role <> 'owner' THEN
       IF OLD.user_id IS DISTINCT FROM v_caller_id AND pg_trigger_depth() = 1 THEN
         RAISE EXCEPTION 'Cannot demote another owner of circle %', OLD.circle
@@ -235,6 +230,11 @@ BEGIN
         RAISE EXCEPTION 'Cannot demote the last owner of circle %', OLD.circle
           USING ERRCODE = '23514', DETAIL = 'last_owner_protected';
       END IF;
+    END IF;
+    -- Nobody can take it back from an owner, and who steps down cannot become one again without another owner.
+    IF (OLD.role = 'owner') <> (NEW.role = 'owner') AND context.is_assistant() THEN
+      RAISE EXCEPTION 'Only a person can change who owns circle %', OLD.circle
+        USING ERRCODE = '42501', DETAIL = 'person_required';
     END IF;
     RETURN NEW;
   END IF;
@@ -314,6 +314,10 @@ BEGIN
     IF OLD.archived_at IS NOT NULL AND NEW.archived_at IS NULL
       AND context.is_assistant() AND context.circle_has_sensitive(OLD.name) THEN
       RAISE EXCEPTION 'Only a person can restore circle %, because it holds a sensitive record', OLD.name
+        USING ERRCODE = '42501', DETAIL = 'person_required';
+    END IF;
+    IF NEW.auto_co_own AND NOT OLD.auto_co_own AND context.is_assistant() THEN
+      RAISE EXCEPTION 'Only a person can turn on joint ownership of circle %', OLD.name
         USING ERRCODE = '42501', DETAIL = 'person_required';
     END IF;
     IF pg_trigger_depth() = 1 THEN

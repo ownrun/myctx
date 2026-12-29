@@ -2887,6 +2887,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "jiff",
+ "jiff-sqlx",
  "myctx-caller",
  "myctx-db",
  "myctx-types",
@@ -3241,7 +3242,6 @@ dependencies = [
  "http",
  "jiff",
  "myctx-access",
- "myctx-auth",
  "myctx-blobs",
  "myctx-caller",
  "myctx-db",

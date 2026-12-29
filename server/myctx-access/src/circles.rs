@@ -683,49 +683,50 @@ pub async fn update_circle(
     pools
         .with_write_tx(caller, move |tx| {
             Box::pin(async move {
-                let archived_at = require_circle_owner(
-                    tx,
-                    &name,
-                    "Only a circle owner can update circle settings.",
-                )
-                .await?;
-                if archived_at.is_some() {
-                    return Err(ServiceError::tool(
-                        archived_err_code,
-                        "Circle is archived; restore it before updating settings.",
-                    ));
-                }
-
-                let upd = sqlx::query(
-                    "UPDATE context.circles
-                     SET description = COALESCE($2::text, description),
-                         auto_co_own = COALESCE($3::boolean, auto_co_own)
-                     WHERE name = $1 AND archived_at IS NULL",
-                )
-                .bind(name.as_str())
-                .bind(description.as_deref())
-                .bind(auto_co_own)
-                .execute(&mut **tx)
-                .await
-                .map_err(from_sqlx)?;
-
-                if upd.rows_affected() == 0 {
-                    require_circle_owner(
-                        tx,
-                        &name,
-                        "Only a circle owner can update circle settings.",
-                    )
-                    .await?;
-                    return Err(ServiceError::tool(
-                        archived_err_code,
-                        "Circle is archived; restore it before updating settings.",
-                    ));
-                }
-
+                change_circle(tx, &name, description, auto_co_own, archived_err_code).await?;
                 load_circle_detail(tx, &name, caller_user_id, detail_options).await
             })
         })
         .await
+}
+
+pub async fn change_circle(
+    tx: &mut UserTx,
+    name: &CircleName,
+    description: Option<String>,
+    auto_co_own: Option<bool>,
+    archived_err_code: ErrorCode,
+) -> Result<(), ServiceError> {
+    let archived_at =
+        require_circle_owner(tx, name, "Only a circle owner can update circle settings.").await?;
+    if archived_at.is_some() {
+        return Err(ServiceError::tool(
+            archived_err_code,
+            "Circle is archived; restore it before updating settings.",
+        ));
+    }
+
+    let upd = sqlx::query(
+        "UPDATE context.circles
+         SET description = COALESCE($2::text, description),
+             auto_co_own = COALESCE($3::boolean, auto_co_own)
+         WHERE name = $1 AND archived_at IS NULL",
+    )
+    .bind(name.as_str())
+    .bind(description)
+    .bind(auto_co_own)
+    .execute(&mut **tx)
+    .await
+    .map_err(from_sqlx)?;
+
+    if upd.rows_affected() == 0 {
+        require_circle_owner(tx, name, "Only a circle owner can update circle settings.").await?;
+        return Err(ServiceError::tool(
+            archived_err_code,
+            "Circle is archived; restore it before updating settings.",
+        ));
+    }
+    Ok(())
 }
 
 pub async fn archive_circle(

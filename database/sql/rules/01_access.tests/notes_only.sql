@@ -171,7 +171,7 @@ BEGIN
     ('context.answer_question(uuid,uuid[],text[],text[])', format('SELECT context.answer_question(question_id) FROM context.record_grants WHERE id = %L', approval)),
     ('context.ask_action(jsonb,uuid[],text,text,boolean)', format('SELECT status FROM context.ask_action(''{"do":"leave"}'', ARRAY[%L::uuid], NULL, NULL)', secret)),
     ('context.answer_request(uuid,boolean)', 'SELECT context.answer_request(uuidv7(), true)'),
-    ('context.finish_request(uuid,uuid[],uuid[])', 'SELECT context.finish_request(uuidv7(), ''{}'', ''{}'')'),
+    ('context.finish_request(uuid,uuid[],uuid[],timestamp with time zone)', 'SELECT context.finish_request(uuidv7(), ''{}'', ''{}'')'),
     ('context.request_result(uuid)', format('SELECT status FROM context.request_result(%L)', request)),
     ('context.end_denials(text)', 'SELECT context.end_denials(repeat(''a'', 64))'),
     ('context.end_approvals(uuid[])', format('SELECT context.end_approvals(ARRAY[%L::uuid])', approval)),

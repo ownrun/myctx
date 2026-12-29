@@ -8,7 +8,7 @@ use myctx_console_api::access::{
     DocumentCircleView, DocumentMemberView, InactiveAgentView, OpenQuestionView,
     QuestionRecordView, QuestionView, RecordAgentView, RecordReadView, RecordReader, RecordRef,
 };
-use myctx_types::{AUDIT_ACTOR_UI, AssistantAction};
+use myctx_types::AUDIT_ACTOR_UI;
 
 pub fn document_member_view(row: DocumentMemberRow) -> DocumentMemberView {
     DocumentMemberView {
@@ -200,16 +200,10 @@ pub fn approvals_view(row: approvals::Approvals) -> AgentApprovalsResponse {
 }
 
 fn denied_request_view(row: approvals::DeniedRequest) -> DeniedRequestView {
-    let about = match (row.titles.as_slice(), &row.action) {
-        ([], AssistantAction::SetAssistantAccess { .. }) => "What an assistant may do".into(),
-        ([], AssistantAction::ListSignIns) => "Your sign-ins".into(),
-        ([], AssistantAction::ListAssistants | AssistantAction::EndApprovals { .. }) => {
-            "Your assistants".into()
-        }
-        ([], action) => action.circle().map_or_else(
-            || "Something that you can no longer see".into(),
-            |circle| format!("The circle {circle}"),
-        ),
+    let about = match (row.titles.as_slice(), row.circle) {
+        ([], _) if row.about_rights => "What an assistant may do".into(),
+        ([], Some(circle)) => format!("The circle {circle}"),
+        ([], None) => "Something that you can no longer see".into(),
         (titles, _) => titles.join(", "),
     };
     DeniedRequestView {

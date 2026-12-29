@@ -95,8 +95,7 @@ BEGIN
     '4|Bank account|pin 4, 4|front.txt|front side|new');
   FOREACH attempt IN ARRAY ARRAY[
     format('UPDATE context.records SET space = ''r_mom'', external_key = ''x'' WHERE id = %L', bank),
-    format('INSERT INTO context.record_members (record_id, user_id, role) VALUES (%L, %L, ''read'')', bank, lee),
-    format('DELETE FROM context.record_members WHERE record_id = %L AND user_id = %L', bank, dad)
+    format('INSERT INTO context.record_members (record_id, user_id, role) VALUES (%L, %L, ''read'')', bank, lee)
   ] LOOP
     BEGIN
       EXECUTE attempt;

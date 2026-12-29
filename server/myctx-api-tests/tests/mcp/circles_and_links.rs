@@ -105,8 +105,8 @@ pub async fn circles_and_acls(
         .await?;
     assert_eq!(parents_updated["description"], "Parents joint documents");
 
-    let inv_bob = env
-        .tool_ok(
+    let refused = env
+        .tool_err(
             alice_jwt,
             "manage_circle",
             json!({
@@ -116,9 +116,10 @@ pub async fn circles_and_acls(
                 "role": "owner",
                 "reason": "add bob as co-owner"
             }),
+            "PERSON_REQUIRED",
         )
         .await?;
-    assert_eq!(json_arr(&inv_bob, "members")?.len(), 2);
+    env.alice_web().await?.answer_change(&refused, true).await?;
 
     let inv_kid = env
         .tool_ok(
@@ -303,18 +304,21 @@ pub async fn circles_and_acls(
         }),
     )
     .await?;
-    env.tool_ok(
-        sharing_jwt,
-        "manage_circle",
-        json!({
-            "action": "add_member",
-            "circle": "trip2027",
-            "member": env.bob_role,
-            "role": "owner",
-            "reason": "co-owner for trip"
-        }),
-    )
-    .await?;
+    let refused = env
+        .tool_err(
+            sharing_jwt,
+            "manage_circle",
+            json!({
+                "action": "add_member",
+                "circle": "trip2027",
+                "member": env.bob_role,
+                "role": "owner",
+                "reason": "co-owner for trip"
+            }),
+            "PERSON_REQUIRED",
+        )
+        .await?;
+    env.alice_web().await?.answer_change(&refused, true).await?;
     let leave =
         json!({ "action": "leave", "circle": "trip2027", "reason": "bob leaves trip circle" });
     let refused = env
@@ -458,14 +462,21 @@ pub async fn circles_and_acls(
         "CANNOT_MODIFY_CO_OWNER",
     )
     .await?;
-    let bob_left_document = env
-        .tool_ok(
+    // The circle still lets Bob read it, and the page says so.
+    let refused = env
+        .tool_err(
             bob_jwt,
             "manage_record_access",
             json!({ "id": co_document_id, "action": "leave", "reason": "bob leaves co-owned document" }),
+            "PERSON_REQUIRED",
         )
         .await?;
-    assert_eq!(bob_left_document["my_access"], "read");
+    let change = env.bob_web().await?.answer_change(&refused, true).await?;
+    assert_eq!(change["effects"], json!(["You can only read it."]));
+    let left = env
+        .tool_ok(bob_jwt, "get_record", json!({ "id": co_document_id }))
+        .await?;
+    assert_eq!(left["my_access"], "read");
 
     env.tool_err(
         alice_jwt,

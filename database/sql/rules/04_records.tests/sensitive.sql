@@ -1,5 +1,5 @@
 -- Only an owner makes a record sensitive, also with an assistant that may change it. Only the console makes it
--- ordinary. An assistant can archive and restore a sensitive one, but never moves or shares it.
+-- ordinary. An assistant can archive and restore a sensitive one or stop sharing it, but never moves or shares it.
 BEGIN;
 \ir ../../helpers/records.sql
 \ir ../../helpers/blob.sql
@@ -49,7 +49,7 @@ BEGIN
   RESET ROLE;
   UPDATE context.records SET external_key = 'thread:' || replace(id::text, '-', '') || ':1' WHERE id IN (doc, file);
   SET LOCAL ROLE myctx_user;
-  -- What an assistant with all rights does with a record that is ordinary, and not when it is sensitive.
+  -- What an assistant with all rights does with a record that is ordinary. If it is sensitive, only what takes it away.
   FOR attempt IN SELECT * FROM (VALUES
       ('archive', 'UPDATE context.records SET archived_at = now() WHERE id = $1'),
       ('move', 'UPDATE context.records SET space = ''fp_home'' WHERE id = $1'),
@@ -70,7 +70,7 @@ BEGIN
       WHEN SQLSTATE 'UNDO0' THEN NULL;
       WHEN insufficient_privilege THEN n := 0;
     END;
-    IF (n > 0) = (attempt.sensitive AND attempt.what <> 'archive') THEN
+    IF (n > 0) = (attempt.sensitive AND attempt.what NOT IN ('archive', 'stop sharing')) THEN
       problems := problems || format(E'\nan assistant: %s, sensitive %s, changed %s', attempt.what, attempt.sensitive, n);
     END IF;
   END LOOP;

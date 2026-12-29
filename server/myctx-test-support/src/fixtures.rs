@@ -13,7 +13,7 @@ use futures_util::FutureExt as _;
 use http::{StatusCode, header};
 use myctx_access::Access;
 use myctx_auth::db::{NewWebSession, create_web_session};
-use myctx_auth::{OAuthState, SignIns, generate_random_token};
+use myctx_auth::{OAuthState, generate_random_token};
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, encode_hex_lower};
 use myctx_caller::Caller;
@@ -699,9 +699,8 @@ max_initial_messages = 25
             options: Arc::new(mcp_options(&config)?),
             access: Access::new(self.pools.clone()),
             records: Records::new(self.pools.clone()),
-            requests: Requests::new(self.pools.clone()),
+            requests: Requests::new(self.pools.clone(), config.server.trash_days),
             search: Search::new(Arc::new(search_options(&config)), self.pools.clone()),
-            sign_ins: SignIns::new(self.pools.clone()),
             connections: Connections::new(self.pools.clone(), mock_plugins()),
             transfers: Arc::new(FileTransfers::new(
                 Arc::new(file_options(&config)),

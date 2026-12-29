@@ -1,14 +1,13 @@
 //! Make the change: every action asks the service that has it.
+use jiff::Timestamp;
 use myctx_access::agents;
-use myctx_access::approvals::end_approvals_in_tx;
 use myctx_access::circles::{self, InviteCircleMemberParams, MoveRecordsParams};
 use myctx_access::rights::{ChangedRecords, RecordsToChange, lock_owned};
 use myctx_access::sharing::{files_left_out, share, unshare};
 use myctx_caller::{ErrorCode, ServiceError};
-use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
-use myctx_records::files::restore_version_in_tx;
-use myctx_types::{AssistantAction, RecordUuid, ShareWith, UnshareWith, UserId};
+use myctx_records::trash::{attached_in_tx, delete_in_tx, delete_version_in_tx};
+use myctx_types::{AssistantAction, RecordUuid, ShareWith, ShortDescription, UnshareWith, UserId};
 
 use crate::change::State;
 use crate::limits::{assistant_now, merged};
@@ -23,6 +22,8 @@ pub(crate) struct Outcome {
     pub(crate) unchanged: Vec<RecordUuid>,
     /// Attached files that the call did not name.
     pub(crate) files_left_out: Vec<RecordUuid>,
+    /// After a deletion: the last day in the trash.
+    pub(crate) purge_at: Option<Timestamp>,
 }
 
 impl Outcome {
@@ -35,6 +36,7 @@ impl Outcome {
                 .map(|record| record.id)
                 .collect(),
             files_left_out: changed.files_left_out.iter().map(id).collect(),
+            purge_at: None,
         }
     }
 }
@@ -44,6 +46,7 @@ pub(crate) async fn perform(
     user: UserId,
     action: &AssistantAction,
     before: &[State],
+    trash_days: u16,
 ) -> Result<Outcome, ServiceError> {
     let mut outcome = Outcome::default();
     let records: RecordsToChange = before
@@ -69,11 +72,18 @@ pub(crate) async fn perform(
                 .map(|record| record.id)
                 .collect();
         }
-        AssistantAction::RestoreVersion { ids: [id], version } => {
-            let revision = before.first().ok_or_else(no_record)?.record.revision;
-            if restore_version_in_tx(tx, id, revision, version).await? == revision {
-                outcome.unchanged.push(id);
-            }
+        AssistantAction::Delete { ids, version: None } => {
+            outcome.files_left_out = attached_in_tx(tx, &ids).await?;
+            outcome.purge_at = Some(delete_in_tx(tx, &records, trash_days).await?);
+        }
+        AssistantAction::Delete {
+            version: Some(version),
+            ..
+        } => {
+            let record = &before.first().ok_or_else(no_record)?.record;
+            let (id, revision) = (record.id, record.revision);
+            outcome.purge_at =
+                Some(delete_version_in_tx(tx, id, revision, trash_days, version).await?);
         }
         AssistantAction::Share { ids, with } => {
             outcome.unchanged = share(tx, ids.clone(), &with, CONFIRMED).await?;
@@ -89,19 +99,16 @@ pub(crate) async fn perform(
             };
             outcome.files_left_out = files_left_out(tx, &ids, member, circle, false).await?;
         }
-        AssistantAction::Unshare { ids, with } => {
-            outcome.unchanged = unshare(tx, ids.clone(), &with).await?;
+        AssistantAction::Unshare { ids, circle } => {
+            outcome.unchanged =
+                unshare(tx, ids.clone(), &UnshareWith::Circle(circle.clone())).await?;
             if outcome.unchanged.len() == ids.len() {
                 return Err(ServiceError::tool(
                     ErrorCode::NotFound,
                     "It is not shared with them directly.",
                 ));
             }
-            let (member, circle) = match &with {
-                UnshareWith::Member(member) => (Some(member), None),
-                UnshareWith::Circle(circle) => (None, Some(circle)),
-            };
-            outcome.files_left_out = files_left_out(tx, &ids, member, circle, true).await?;
+            outcome.files_left_out = files_left_out(tx, &ids, None, Some(&circle), true).await?;
         }
         AssistantAction::SetMemberRole {
             ids: [id],
@@ -109,15 +116,6 @@ pub(crate) async fn perform(
             role,
         } => {
             if !circles::change_member_role(tx, user, id, &member, role).await? {
-                outcome.unchanged.push(id);
-            }
-        }
-        AssistantAction::SetCircleAccess {
-            ids: [id],
-            circle,
-            access,
-        } => {
-            if !circles::change_circle_access(tx, id, &circle, access).await? {
                 outcome.unchanged.push(id);
             }
         }
@@ -146,6 +144,20 @@ pub(crate) async fn perform(
             circles::change_circle_role(tx, user, &circle, &member, role, ErrorCode::InvalidInput)
                 .await?;
         }
+        AssistantAction::JoinOwnership {
+            circle,
+            description,
+        } => {
+            let description = description.map(ShortDescription::into_inner);
+            circles::change_circle(
+                tx,
+                &circle,
+                description,
+                Some(true),
+                ErrorCode::InvalidInput,
+            )
+            .await?;
+        }
         AssistantAction::RemoveCircleMember { circle, member } => {
             circles::remove_from_circle(tx, &circle, &member, ErrorCode::InvalidInput).await?;
         }
@@ -155,29 +167,9 @@ pub(crate) async fn perform(
         AssistantAction::RestoreCircle { circle } => {
             circles::archive_circle(tx, &circle, false, CONFIRMED).await?;
         }
-        // The assistant reads it with the ID of the request.
-        AssistantAction::ListAssistants | AssistantAction::ListSignIns => {}
-        AssistantAction::ListReads { ids: [id] } => {
-            let logged: bool = sqlx::query_scalar(
-                "SELECT sensitive AND context.my_record_access(id) = 3 FROM context.records WHERE id = $1",
-            )
-            .bind(id.as_uuid())
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(from_sqlx)?;
-            if !logged {
-                return Err(ServiceError::tool(
-                    ErrorCode::InvalidInput,
-                    "Nobody can see that. The log shows only who opened a sensitive record, and only to its owners.",
-                ));
-            }
-        }
         AssistantAction::SetAssistantAccess { assistant, limits } => {
             let limits = merged(&assistant_now(tx, &assistant).await?, &limits)?;
             agents::set_access(tx, &assistant, limits).await?;
-        }
-        AssistantAction::EndApprovals { assistant, record } => {
-            end_approvals_in_tx(tx, &assistant, record).await?;
         }
     }
     Ok(outcome)

@@ -12,6 +12,9 @@ DECLARE
   lee uuid := context.resolve_user_id('ca_lee');
   harvey uuid := context.resolve_user_id('ca_harvey');
   scopes text;
+  state text;
+  change record;
+  locker uuid;
   app text;
   allowed text;
   expected text;
@@ -20,6 +23,8 @@ BEGIN
   PERFORM pg_temp.console(mom);
   INSERT INTO context.circles (name) VALUES ('ca_home');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('ca_home', dad, 'read'), ('ca_home', harvey, 'read');
+  INSERT INTO context.circles (name, auto_co_own) VALUES ('ca_joint', true);
+  INSERT INTO context.circle_members (circle, user_id, role) VALUES ('ca_joint', harvey, 'owner');
   PERFORM pg_temp.assistant(mom, 'app');
   app := current_setting('myctx.agent_id');
 
@@ -35,7 +40,7 @@ BEGIN
     -- A policy hides the rows of an update.
     UPDATE context.circle_members SET role = 'write' WHERE circle = 'ca_home' AND user_id = dad;
     PERFORM pg_temp.same('change a role with ' || allowed, FOUND::text, (expected = 'allowed')::text);
-    UPDATE context.circles SET auto_co_own = true WHERE name = 'ca_home';
+    UPDATE context.circles SET description = 'Ours' WHERE name = 'ca_home';
     PERFORM pg_temp.same('change the circle with ' || allowed, FOUND::text, (expected = 'allowed')::text);
     -- Only the person removes somebody. Below the level Edit an assistant does not even find the row.
     PERFORM pg_temp.same('remove a member with ' || allowed,
@@ -50,7 +55,7 @@ BEGIN
   FOREACH scopes IN ARRAY ARRAY['context:read,context:write,vault:read,vault:write',
     'context:read,context:write,vault:read,sharing:write', 'context:read,vault:read,vault:write,sharing:write'] LOOP
     PERFORM pg_temp.assistant(mom, 'app', scopes);
-    UPDATE context.circles SET auto_co_own = false WHERE name = 'ca_home';
+    UPDATE context.circles SET description = '' WHERE name = 'ca_home';
     PERFORM pg_temp.same('change the circle with ' || scopes, FOUND::text, 'false');
     PERFORM pg_temp.same('invite with ' || scopes,
       pg_temp.refusal(format('INSERT INTO context.circle_members (circle, user_id, role) VALUES (''ca_home'', %L, ''read'')', harvey)),
@@ -59,17 +64,44 @@ BEGIN
     PERFORM pg_temp.same('remove a member with ' || scopes, FOUND::text, 'false');
   END LOOP;
 
-  -- With a sensitive record in the circle, the assistant gives nobody more rights. It can lower a role.
-  PERFORM pg_temp.console(mom);
-  PERFORM pg_temp.sensitive(context.add_record('document', 'ca_home', 'Locker', 'Code 1234'));
-  PERFORM pg_temp.assistant(mom, 'app');
-  PERFORM pg_temp.same('invite to a sensitive record',
-    pg_temp.refusal(format('INSERT INTO context.circle_members (circle, user_id, role) VALUES (''ca_home'', %L, ''read'')', harvey)), '42501');
-  PERFORM pg_temp.same('make an owner', pg_temp.refusal(format('UPDATE context.circle_members SET role = ''owner'' WHERE user_id = %L', dad)), '42501');
-  PERFORM pg_temp.same('let a reader write', pg_temp.refusal(format('UPDATE context.circle_members SET role = ''write'' WHERE user_id = %L', lee)), '42501');
-  UPDATE context.circle_members SET role = 'read' WHERE circle = 'ca_home' AND user_id = dad;
-  PERFORM pg_temp.same('lower a role', FOUND::text, 'true');
-  PERFORM pg_temp.same('remove a member', pg_temp.refusal(format('DELETE FROM context.circle_members WHERE circle = ''ca_home'' AND user_id = %L', lee)), '42501');
+  -- The person decides about owners, joint ownership and who goes. With a sensitive record in the circle, in use or
+  -- archived, they also decide who joins and if it comes back. Other roles change without them.
+  FOREACH state IN ARRAY ARRAY['ordinary', 'sensitive', 'archived'] LOOP
+    PERFORM pg_temp.console(mom);
+    IF state = 'sensitive' THEN
+      locker := context.add_record('document', 'ca_home', 'Locker', 'Code 1234');
+      PERFORM pg_temp.sensitive(locker);
+    ELSIF state = 'archived' THEN
+      UPDATE context.records SET archived_at = now() WHERE id = locker;
+    END IF;
+    FOREACH app IN ARRAY ARRAY['', 'app'] LOOP
+      IF app = '' THEN PERFORM pg_temp.console(mom); ELSE PERFORM pg_temp.assistant(mom, app); END IF;
+      FOR change IN SELECT * FROM (VALUES
+          ('invite', format('INSERT INTO context.circle_members (circle, user_id, role) VALUES (''ca_home'', %L, ''write'')', harvey), 'person_required if sensitive'),
+          ('invite an owner', format('INSERT INTO context.circle_members (circle, user_id, role) VALUES (''ca_home'', %L, ''owner'')', harvey), 'person_required'),
+          ('make an owner', format('UPDATE context.circle_members SET role = ''owner'' WHERE circle = ''ca_home'' AND user_id = %L', dad), 'person_required'),
+          ('let a reader write', format('UPDATE context.circle_members SET role = ''write'' WHERE circle = ''ca_home'' AND user_id = %L', lee), 'allowed'),
+          ('lower a role', format('UPDATE context.circle_members SET role = ''read'' WHERE circle = ''ca_home'' AND user_id = %L', dad), 'allowed'),
+          ('remove a member', format('DELETE FROM context.circle_members WHERE circle = ''ca_home'' AND user_id = %L', lee), 'person_required'),
+          ('turn joint ownership on', 'UPDATE context.circles SET auto_co_own = true WHERE name = ''ca_home''', 'person_required'),
+          ('leave it off', 'UPDATE context.circles SET auto_co_own = false, description = ''Us'' WHERE name = ''ca_home''', 'allowed'),
+          ('turn it off', 'UPDATE context.circles SET auto_co_own = false WHERE name = ''ca_joint''', 'allowed'),
+          ('leave it on', 'UPDATE context.circles SET auto_co_own = true, description = ''Us'' WHERE name = ''ca_joint''', 'allowed'),
+          ('step down', format('UPDATE context.circle_members SET role = ''write'' WHERE circle = ''ca_joint'' AND user_id = %L', mom), 'person_required'),
+          ('archive', 'UPDATE context.circles SET archived_at = now() WHERE name = ''ca_home''', 'allowed')
+        ) c (what, statement, expected) LOOP
+        PERFORM pg_temp.same(concat_ws(' ', change.what, state, app), pg_temp.attempt(change.statement), CASE
+          WHEN app = '' THEN 'allowed'
+          WHEN change.expected = 'person_required if sensitive' THEN CASE state WHEN 'ordinary' THEN 'allowed' ELSE 'person_required' END
+          ELSE change.expected END);
+      END LOOP;
+    END LOOP;
+    UPDATE context.circles SET archived_at = now() WHERE name = 'ca_home';
+    PERFORM pg_temp.same('restore ' || state, pg_temp.attempt('UPDATE context.circles SET archived_at = NULL WHERE name = ''ca_home'''),
+      CASE state WHEN 'ordinary' THEN 'allowed' ELSE 'person_required' END);
+    PERFORM pg_temp.console(mom);
+    UPDATE context.circles SET archived_at = NULL WHERE name = 'ca_home';
+  END LOOP;
   PERFORM pg_temp.console(mom);
   DELETE FROM context.circle_members WHERE circle = 'ca_home' AND user_id = lee;
   PERFORM pg_temp.same('a person removes a member', FOUND::text, 'true');

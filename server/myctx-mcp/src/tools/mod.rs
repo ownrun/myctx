@@ -13,7 +13,6 @@ use myctx_access::Access;
 use myctx_access::only_selected;
 use myctx_access::requests::RequestedRecord;
 use myctx_access::sharing::RecordName;
-use myctx_auth::SignIns;
 use myctx_blobs::BlobStore;
 use myctx_caller::{AuthUser, ErrorCode, ServiceError};
 use myctx_plugins::{Connections, SourcesHandle};
@@ -48,15 +47,11 @@ pub struct ToolDeps {
     pub records: Records,
     pub requests: Requests,
     pub search: Search,
-    pub sign_ins: SignIns,
     pub connections: Connections,
     pub transfers: Arc<FileTransfers>,
     pub blobs: Arc<dyn BlobStore>,
     pub sources: Option<SourcesHandle>,
 }
-
-/// Approvals of each assistant.
-const SHOWN_APPROVALS: u32 = 20;
 
 /// What to do after a conflict. Which tool it is depends on the scopes.
 const RELOAD: &str = "Call `get_record` or `get_file` to reload before retrying.";
@@ -129,13 +124,12 @@ async fn or_ask(
     deps: &ToolDeps,
     auth: &AuthUser,
     reason: &str,
-    expected_revision: Option<i32>,
     action: Option<AssistantAction>,
     result: Result<CallToolResult, ServiceError>,
 ) -> Result<CallToolResult, ServiceError> {
     match (action, result) {
         (Some(action), Err(err)) if err.code() == ErrorCode::PersonRequired => {
-            Err(ask_person(deps, auth, reason, expected_revision, &action).await?)
+            Err(ask_person(deps, auth, reason, &action).await?)
         }
         (_, result) => result,
     }
@@ -146,12 +140,11 @@ async fn ask_person(
     deps: &ToolDeps,
     auth: &AuthUser,
     reason: &str,
-    expected_revision: Option<i32>,
     action: &AssistantAction,
 ) -> Result<ServiceError, ServiceError> {
     let why = AuditReason::try_new(reason)?;
     let caller = auth.caller.with_reason(why.as_str().to_string());
-    let asked = ask_action(&deps.requests, &caller, action, expected_revision, &why).await?;
+    let asked = ask_action(&deps.requests, &caller, action, &why).await?;
     let base = &deps.options.public_base_url;
     Ok(match (asked.status, asked.id, asked.ends_at) {
         (RequestStatus::Pending, Some(id), Some(ends_at)) => waits(deps, id, ends_at),
@@ -162,15 +155,14 @@ async fn ask_person(
             json!({ "console_url": format!("{base}/?tab=agents") }),
         ),
         (RequestStatus::Link, ..) => {
-            let url = match (action, action.records().first()) {
-                (AssistantAction::ListSignIns, _) => format!("{base}/?tab=auth"),
+            let url = match action.records().first() {
                 // The console opens a file here too. With several records the person starts with the first one.
-                (_, Some(id)) => format!("{base}/?document={id}"),
-                (_, None) => format!("{base}/?tab=agents"),
+                Some(id) => format!("{base}/?document={id}"),
+                None => format!("{base}/?tab=agents"),
             };
             ServiceError::tool_with_details(
                 ErrorCode::PersonRequired,
-                "Nothing happened, because you cannot be told apart from other apps. Give the person `approval_url`. They can do it there themselves. Several records have a page each. Do not repeat this call.",
+                "Nothing happened, because only the person can do this. Give them `approval_url`, where they do it themselves. Several records have a page each. Do not repeat this call.",
                 json!({ "approval_url": url }),
             )
         }
@@ -209,6 +201,9 @@ struct RequestDoneOutput {
     records: Vec<RequestedRecord>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     files_left_out: Vec<RecordName>,
+    /// Until then an owner can restore what is deleted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    purge_at: Option<Timestamp>,
 }
 
 /// The answer to a call with `request_id`. It changes nothing, so the other arguments do not matter.
@@ -222,7 +217,7 @@ async fn request_result(
         require_scopes(auth, &[AuthScope::ContextRead])?;
     }
     let id = parse_uuid(id, "request_id")?;
-    let answer = request_answer(&deps.requests, &auth.caller, id, SHOWN_APPROVALS)
+    let answer = request_answer(&deps.requests, &auth.caller, id)
         .await?
         .ok_or_else(|| {
             ServiceError::tool(
@@ -236,16 +231,13 @@ async fn request_result(
         RequestAnswer::Done {
             records,
             files_left_out,
+            purge_at,
         } => json_success(&RequestDoneOutput {
             allowed: true,
             records,
             files_left_out,
+            purge_at,
         }),
-        RequestAnswer::Assistants(found) => {
-            access::assistants::list(found, auth.caller.scopes().agent_id())
-        }
-        RequestAnswer::Reads(found) => access::assistants::reads(found),
-        RequestAnswer::SignIns => access::assistants::sign_ins(deps, auth).await,
     }
 }
 

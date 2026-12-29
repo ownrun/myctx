@@ -38,13 +38,29 @@ BEGIN
   FOR item IN SELECT * FROM (VALUES
       ('share', bank, 'home', 'context:read,context:write,sharing:write', 'allowed'),
       ('share', bank, 'home', 'context:read,context:write', '42501'),
-      ('restore_version', bank, 'home', 'context:read,context:write', 'allowed'),
-      ('restore_version', bank, 'home', 'context:read,sharing:write', '42501'),
       ('share', dads, 'home', 'context:read,context:write,sharing:write', '42501'),
-      ('mark_ordinary', bank, 'home', 'context:read,context:write', 'allowed')
+      ('mark_ordinary', bank, 'home', 'context:read,context:write', 'allowed'),
+      ('delete', bank, 'bin', 'context:read,context:write', 'allowed'),
+      ('delete', bank, 'bin', 'context:read,sharing:write', '42501'),
+      ('delete', scan, 'bin', 'context:read,context:write', '42501'),
+      ('delete', dads, 'bin', 'context:read,context:write', '42501')
     ) c (what, record, app, scopes, expected) LOOP
     PERFORM pg_temp.assistant(mom, item.app, item.scopes);
     PERFORM pg_temp.same(item::text, pg_temp.refusal(format('SELECT pg_temp.want(%L, ARRAY[%L::uuid])', item.what, item.record)), item.expected);
+  END LOOP;
+
+  -- A change of a circle needs the scopes for documents and files, but leaving one does not.
+  FOR item IN SELECT * FROM (VALUES
+      ('add_circle_member', 'context:read,context:write,vault:read,vault:write,sharing:write', 'allowed'),
+      ('add_circle_member', 'context:read,context:write,vault:read,sharing:write', '42501'),
+      ('restore_circle', 'context:read,vault:read,vault:write,sharing:write', '42501'),
+      ('join_ownership', 'context:read,context:write,sharing:write', '42501'),
+      ('leave_circle', 'context:read,context:write,sharing:write', 'allowed'),
+      ('leave_circle', 'context:read,context:write,vault:read,vault:write', '42501')
+    ) c (what, scopes, expected) LOOP
+    PERFORM pg_temp.assistant(mom, 'circles', item.scopes);
+    PERFORM pg_temp.same(item::text, pg_temp.refusal(format('SELECT context.ask_action(%L, ''{}'', ''family'', NULL, false)',
+      jsonb_build_object('do', item.what))), item.expected);
   END LOOP;
 
   -- One record of a kind that the assistant may not change refuses the whole request, also beside a sensitive one.
@@ -134,7 +150,7 @@ BEGIN
 
   -- A denial covers everything about the same record or circle, for this assistant.
   PERFORM pg_temp.console(mom);
-  PERFORM context.answer_request(pg_temp.request('restore_version'), false);
+  PERFORM context.answer_request(pg_temp.request('mark_ordinary'), false);
   PERFORM pg_temp.assistant(mom, 'home');
   PERFORM pg_temp.same('denied', pg_temp.want('move', ARRAY[visa, bank]), 'denied');
   PERFORM pg_temp.same('another record after a denial', pg_temp.want('move', ARRAY[visa]), 'pending');
@@ -144,27 +160,24 @@ BEGIN
   PERFORM pg_temp.assistant(mom, 'home');
   PERFORM pg_temp.same('the denied circle', pg_temp.want('add_circle_member', '{}', 'family'), 'denied');
 
-  -- About assistants and logs.
+  -- About assistants it can ask only for its own limits.
   FOR item IN SELECT * FROM (VALUES
-      ('list_sign_ins', 'home', 'context:read', false, 'allowed'),
-      ('list_sign_ins', 'home', 'sources:read', false, '42501'),
-      ('list_sign_ins', 'chosen', 'context:read', true, '42501'),
-      ('list_reads', 'chosen', 'context:read', true, '42501'),
-      ('set_assistant_access', 'chosen', 'context:read', true, '42501')
-    ) c (what, app, scopes, chosen, expected) LOOP
+      ('set_assistant_access', 'home', 'context:read', false, true, 'allowed'),
+      ('set_assistant_access', 'home', 'sources:read', false, true, '42501'),
+      ('set_assistant_access', 'home', 'context:read', false, false, '42501'),
+      ('set_assistant_access', 'some', 'context:read', true, true, 'allowed'),
+      ('set_assistant_access', 'some', 'context:read', true, false, '42501')
+    ) c (what, app, scopes, chosen, own, expected) LOOP
     PERFORM pg_temp.assistant(mom, item.app, item.scopes);
     RESET ROLE;
     UPDATE context.agents SET selected_only = item.chosen WHERE user_id = mom AND agent_id = current_setting('myctx.agent_id');
     SET LOCAL ROLE myctx_user;
     PERFORM pg_temp.same(item::text, pg_temp.refusal(format(
-      'SELECT context.ask_action(jsonb_build_object(''do'', %L, ''assistant'', ''another''), ''{}'', NULL, NULL)', item.what)), item.expected);
+      'SELECT context.ask_action(jsonb_build_object(''do'', %L, ''assistant'', %L), ''{}'', NULL, NULL)', item.what,
+      CASE WHEN item.own THEN current_setting('myctx.agent_id') ELSE 'another' END)), item.expected);
   END LOOP;
-  PERFORM pg_temp.assistant(mom, 'logs', 'context:read');
-  PERFORM pg_temp.same('who opened a file, without the scope', pg_temp.refusal(format('SELECT pg_temp.want(''list_reads'', ARRAY[%L::uuid])', scan)), '42501');
-  PERFORM pg_temp.assistant(mom, 'logs', 'context:read,vault:read');
-  PERFORM pg_temp.same('who opened a file', pg_temp.want('list_reads', ARRAY[scan]), 'pending');
   -- A request keeps no name that belongs to nobody.
-  PERFORM pg_temp.assistant(mom, 'logs');
+  PERFORM pg_temp.assistant(mom, 'names');
   FOR item IN SELECT * FROM (VALUES
       ('{"do":"share","with":{"member":["r_dad","read"]}}', 'allowed'),
       ('{"do":"share","with":{"member":["r_nobody","read"]}}', '23514'),
@@ -176,22 +189,18 @@ BEGIN
     PERFORM pg_temp.same(item::text, pg_temp.refusal(format(
       'SELECT status FROM context.ask_action(%L, ARRAY[%L::uuid], NULL, NULL)', item.action, visa)), item.expected);
   END LOOP;
-  -- Below the level Edit it asks only about assistants and logs. With a selection it can make its own records ordinary.
+  -- Below the level Edit it asks only for its own limits. With a selection it can make its own records ordinary.
   PERFORM pg_temp.assistant(mom, 'lower');
   FOR item IN SELECT * FROM (VALUES
       ('read', false, 'add_circle_member', '{}'::uuid[], '42501'),
       ('read', false, 'mark_ordinary', ARRAY[visa], '42501'),
-      ('find', false, 'list_reads', ARRAY[visa], 'allowed'),
-      ('find', false, 'list_assistants', '{}', 'allowed'),
       ('edit', false, 'add_circle_member', '{}', 'allowed'),
       ('edit', true, 'mark_ordinary', ARRAY[visa], 'allowed'),
       ('edit', true, 'mark_ordinary', ARRAY[bank], '42501'),
-      ('edit', true, 'list_reads', ARRAY[visa], '42501'),
-      -- Without the name of an assistant this is about all of them.
-      ('edit', true, 'list_assistants', '{}', '42501'),
-      ('edit', true, 'end_approvals', '{}', '42501'),
-      ('edit', true, 'set_assistant_access', '{}', '42501'),
-      ('find', false, 'end_approvals', '{}', 'allowed')
+      ('read', false, 'delete', ARRAY[visa], '42501'),
+      ('edit', true, 'delete', ARRAY[visa], 'allowed'),
+      ('edit', true, 'delete', ARRAY[bank], '42501'),
+      ('find', false, 'set_assistant_access', '{}', 'allowed')
     ) c (level, chosen, what, records, expected) LOOP
     RESET ROLE;
     UPDATE context.agents SET level = item.level, selected_only = item.chosen
@@ -199,26 +208,22 @@ BEGIN
     INSERT INTO context.agent_records VALUES (mom, current_setting('myctx.agent_id'), visa) ON CONFLICT DO NOTHING;
     SET LOCAL ROLE myctx_user;
     PERFORM pg_temp.same(item::text, pg_temp.refusal(format('SELECT context.ask_action(%L, %L, NULL, NULL, false)',
-      jsonb_build_object('do', item.what), item.records)), item.expected);
+      jsonb_build_object('do', item.what, 'assistant', current_setting('myctx.agent_id')), item.records)), item.expected);
   END LOOP;
   -- An app that cannot be identified gets a link for this, also for a circle that does not exist. Nothing is saved.
   PERFORM pg_temp.assistant(mom, 'external-as');
   PERFORM pg_temp.same('unidentified', (SELECT string_agg(a.status, ' ') FROM (VALUES
-      ('{"do":"mark_ordinary"}'::jsonb, ARRAY[bank]), ('{"do":"list_reads"}', ARRAY[bank]), ('{"do":"list_sign_ins"}', '{}'),
-      ('{"do":"list_assistants"}', '{}'), ('{"do":"end_approvals"}', '{}'),
+      ('{"do":"mark_ordinary"}'::jsonb, ARRAY[bank]),
       ('{"do":"set_assistant_access","limits":{"circles":["nowhere"]}}', '{}')
-    ) c (action, records), context.ask_action(c.action, c.records, NULL, NULL) a), 'link link link link link link');
+    ) c (action, records), context.ask_action(
+      c.action || jsonb_build_object('assistant', current_setting('myctx.agent_id')), c.records, NULL, NULL) a), 'link link');
   PERFORM pg_temp.same('unidentified, not its record',
     pg_temp.refusal(format('SELECT pg_temp.want(''mark_ordinary'', ARRAY[%L::uuid])', dads)), '42501');
-  -- With a selection, it gets no link either for what is beyond it.
   RESET ROLE;
   UPDATE context.agents SET selected_only = true WHERE user_id = mom AND client_id = 'external-as';
   SET LOCAL ROLE myctx_user;
-  PERFORM pg_temp.same('unidentified with a selection, sign-ins',
-    pg_temp.refusal('SELECT pg_temp.want(''list_sign_ins'', ''{}'')'), '42501');
-  PERFORM pg_temp.same('unidentified with a selection, its rights', (SELECT string_agg(a.status, ' ')
-    FROM unnest('{set_assistant_access,end_approvals}'::text[]) x (what), context.ask_action(
-      jsonb_build_object('do', x.what, 'assistant', current_setting('myctx.agent_id')), '{}', NULL, NULL) a), 'link link');
+  PERFORM pg_temp.same('unidentified with a selection, its rights', (SELECT a.status FROM context.ask_action(
+      jsonb_build_object('do', 'set_assistant_access', 'assistant', current_setting('myctx.agent_id')), '{}', NULL, NULL) a), 'link');
   RESET ROLE;
   PERFORM pg_temp.same('unidentified, saved', (SELECT count(*)::text FROM context.action_requests q
     JOIN context.agents g USING (user_id, agent_id) WHERE g.client_id = 'external-as'), '0');
@@ -234,12 +239,12 @@ BEGIN
   END LOOP;
   -- A denial counts for the same kind.
   PERFORM pg_temp.assistant(mom, 'kinds');
-  PERFORM pg_temp.want('list_sign_ins', '{}');
+  PERFORM pg_temp.want('one', '{}');
   PERFORM pg_temp.console(mom);
-  PERFORM context.answer_request(pg_temp.request('list_sign_ins'), false);
+  PERFORM context.answer_request(pg_temp.request('one'), false);
   PERFORM pg_temp.assistant(mom, 'kinds');
-  PERFORM pg_temp.same('denied kind', pg_temp.want('list_sign_ins', '{}'), 'denied');
-  PERFORM pg_temp.same('another kind', pg_temp.want('list_assistants', '{}'), 'pending');
+  PERFORM pg_temp.same('denied kind', pg_temp.want('one', '{}'), 'denied');
+  PERFORM pg_temp.same('another kind', pg_temp.want('another', '{}'), 'pending');
 
   -- Only 5 wait at the same time.
   PERFORM pg_temp.assistant(mom, 'many');

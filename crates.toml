@@ -199,7 +199,6 @@ question = "What can an assistant do?"
 never_knows = "SQL, keys and stored secrets"
 uses = [
   "myctx-access",
-  "myctx-auth",
   "myctx-blobs",
   "myctx-caller",
   "myctx-plugins",

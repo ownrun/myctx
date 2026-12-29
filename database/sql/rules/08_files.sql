@@ -58,12 +58,11 @@ $$;
 GRANT EXECUTE ON FUNCTION context.file_to_replace(uuid) TO myctx_user;
 
 -- An earlier version that the caller may go back to, for restore_version. An assistant with only an approval to edit
--- cannot read the table of versions. For a sensitive record the person goes back, so the assistant learns nothing.
+-- cannot read the table of versions.
 CREATE FUNCTION context.earlier_version(p_id uuid, p_version integer) RETURNS TABLE (version_id uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT v.id FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
+  SELECT v.id FROM context.record_versions v
   WHERE v.record_id = p_id AND v.version = p_version AND v.purge_at IS NULL
-    AND NOT (r.sensitive AND context.is_assistant())
     AND v.replaced_at > context.my_record_added_at(p_id) AND context.may_edit(p_id)
 $$;
 GRANT EXECUTE ON FUNCTION context.earlier_version(uuid, integer) TO myctx_user;
@@ -148,17 +147,16 @@ BEGIN
 END;
 $$;
 
--- Go back to an earlier version by adding a new one like it: title, text, tags, dates and the contents of a file. An
--- assistant does it only with an ordinary record. Returns the new revision, or the same one if nothing changed.
+-- Go back to an earlier version by adding a new one like it: title, text, tags, dates and the contents of a file.
+-- Returns the new revision, or the same one if nothing changed.
 CREATE FUNCTION context.restore_version(p_id uuid, p_revision integer, p_version uuid) RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   old context.records;
   v context.record_versions;
 BEGIN
-  IF NOT (context.is_console() OR context.is_assistant()
-    AND EXISTS (SELECT FROM context.records WHERE id = p_id AND NOT sensitive)) THEN
-    RAISE EXCEPTION 'Only a person in the console can go back to an earlier version of this record' USING ERRCODE = '42501';
+  IF NOT (context.is_console() OR context.is_assistant()) THEN
+    RAISE EXCEPTION 'Only a person or an assistant can go back to an earlier version' USING ERRCODE = '42501';
   END IF;
   old := context._lock_for_edit(p_id, p_revision);
   SELECT * INTO v FROM context.record_versions x

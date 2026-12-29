@@ -441,7 +441,7 @@ pub async fn earlier_versions_come_back(env: &TestServer) -> Result<()> {
     let shown = env.tool_ok(&jwt, "get_record", json!({ "id": id })).await?;
     assert_eq!(shown["body"], "Two eggs");
 
-    // For a sensitive one the person allows it, and PostgreSQL still gets no readable text.
+    // For a sensitive one it needs an approval to edit, and PostgreSQL still gets no readable text.
     let alice = env.alice_web().await?;
     alice
         .set_sensitive(id.as_str().context("id")?, true)
@@ -449,16 +449,20 @@ pub async fn earlier_versions_come_back(env: &TestServer) -> Result<()> {
     let path = format!("/api/content/records/{}", id.as_str().context("id")?);
     let before = alice.get_json(&path).await?;
     let revision = i32::try_from(before["revision"].as_i64().context("revision")?)?;
-    let refused = env
-        .tool_err(
+    for list in ["read_ids", "edit_ids"] {
+        env.tool_err(
             &jwt,
             "manage_record",
             go_back(revision, Some(2)),
-            "PERSON_REQUIRED",
+            "APPROVAL_REQUIRED",
         )
         .await?;
+        let mut ask = json!({ "reason": "test" });
+        ask[list] = json!([id]);
+        let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
+        alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+    }
     assert_eq!(alice.get_json(&path).await?, before);
-    // The person is not asked about a record that the assistant does not know as it is now.
     env.tool_err(
         &jwt,
         "manage_record",
@@ -466,16 +470,13 @@ pub async fn earlier_versions_come_back(env: &TestServer) -> Result<()> {
         "VERSION_CONFLICT",
     )
     .await?;
+    let restored = env
+        .tool_ok(&jwt, "manage_record", go_back(revision, Some(2)))
+        .await?;
     assert_eq!(
-        alice
-            .get_json("/api/questions")
-            .await?
-            .as_array()
-            .map(Vec::len),
-        Some(1)
+        restored,
+        json!({ "id": id, "revision": revision + 1, "changed": true })
     );
-    let change = alice.answer_change(&refused, true).await?;
-    assert_eq!(change["title"], "Go back to version 2 of \"Recipe\"");
     let shown = alice.get_json(&path).await?;
     assert_eq!(
         (&shown["body"], &shown["sensitive"]),
@@ -1348,7 +1349,7 @@ async fn verify_successive_edits(
         options: Arc::new(myctx_server::options::http_options(&env.config)),
         access: Access::new(pools.clone()),
         records: Records::new(pools.clone()),
-        requests: Requests::new(pools.clone()),
+        requests: Requests::new(pools.clone(), 3),
         search: Search::new(Arc::default(), pools.clone()),
         sign_ins: SignIns::new(pools.clone()),
         connections: Connections::new(pools.clone(), mock_plugins()),

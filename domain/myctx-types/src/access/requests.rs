@@ -3,7 +3,7 @@ use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 
 use super::{AclRole, AgentId, CircleAccess, CircleName, SpaceName};
 use crate::auth::Username;
-use crate::content::RecordLevel;
+use crate::content::{RecordLevel, ShortDescription};
 use crate::ids::RecordUuid;
 
 /// Who gets access to a record.
@@ -22,9 +22,8 @@ pub enum UnshareWith {
     Circle(CircleName),
 }
 
-/// A change that an assistant may only ask for, mostly of something sensitive. The server makes it after the person allows it.
-/// PostgreSQL keeps it as JSON until then. Nothing here deletes, and nothing holds the text of a record. Changes to
-/// assistants and reading the logs are asked for in the same way.
+/// A change that an assistant may only ask for. The server makes it after the person allows it.
+/// PostgreSQL keeps it as JSON until then. Nothing here holds the text of a record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AssistantAction {
@@ -35,27 +34,25 @@ pub enum AssistantAction {
     MarkOrdinary {
         ids: Vec<RecordUuid>,
     },
-    RestoreVersion {
-        ids: [RecordUuid; 1],
-        version: i32,
+    /// Move records to the trash, or only this earlier version of one.
+    Delete {
+        ids: Vec<RecordUuid>,
+        version: Option<i32>,
     },
     Share {
         ids: Vec<RecordUuid>,
         with: ShareWith,
     },
+    /// Take records out of a circle that the person owns, but not all of the records.
     Unshare {
         ids: Vec<RecordUuid>,
-        with: UnshareWith,
+        circle: CircleName,
     },
+    /// A new owner, or the person steps down.
     SetMemberRole {
         ids: [RecordUuid; 1],
         member: Username,
         role: AclRole,
-    },
-    SetCircleAccess {
-        ids: [RecordUuid; 1],
-        circle: CircleName,
-        access: CircleAccess,
     },
     Leave {
         ids: [RecordUuid; 1],
@@ -65,10 +62,16 @@ pub enum AssistantAction {
         member: Username,
         role: AclRole,
     },
+    /// A new owner, or the person steps down.
     SetCircleMemberRole {
         circle: CircleName,
         member: Username,
         role: AclRole,
+    },
+    /// Turn joint ownership on, with a new description if the call had one.
+    JoinOwnership {
+        circle: CircleName,
+        description: Option<ShortDescription>,
     },
     RestoreCircle {
         circle: CircleName,
@@ -80,23 +83,11 @@ pub enum AssistantAction {
     LeaveCircle {
         circle: CircleName,
     },
-    /// The assistant then reads this with the ID of the request.
-    ListAssistants,
+    /// Only its own. For everything else about assistants and logs it gets a link to the page.
     SetAssistantAccess {
         assistant: AgentId,
         limits: NewLimits,
     },
-    /// For one record or for all.
-    EndApprovals {
-        assistant: AgentId,
-        record: Option<RecordUuid>,
-    },
-    /// The assistant then reads who opened this sensitive record.
-    ListReads {
-        ids: [RecordUuid; 1],
-    },
-    /// The assistant then reads this.
-    ListSignIns,
 }
 
 /// What an assistant may do afterwards. What is missing stays as it is.
@@ -115,22 +106,17 @@ impl AssistantAction {
         match self {
             Self::Move { ids, .. }
             | Self::MarkOrdinary { ids }
+            | Self::Delete { ids, .. }
             | Self::Share { ids, .. }
             | Self::Unshare { ids, .. } => ids,
-            Self::RestoreVersion { ids, .. }
-            | Self::SetMemberRole { ids, .. }
-            | Self::SetCircleAccess { ids, .. }
-            | Self::Leave { ids }
-            | Self::ListReads { ids } => ids,
+            Self::SetMemberRole { ids, .. } | Self::Leave { ids } => ids,
             Self::AddCircleMember { .. }
             | Self::SetCircleMemberRole { .. }
+            | Self::JoinOwnership { .. }
             | Self::RestoreCircle { .. }
             | Self::RemoveCircleMember { .. }
             | Self::LeaveCircle { .. }
-            | Self::ListAssistants
-            | Self::SetAssistantAccess { .. }
-            | Self::EndApprovals { .. }
-            | Self::ListSignIns => &[],
+            | Self::SetAssistantAccess { .. } => &[],
         }
     }
 
@@ -139,6 +125,7 @@ impl AssistantAction {
         match self {
             Self::AddCircleMember { circle, .. }
             | Self::SetCircleMemberRole { circle, .. }
+            | Self::JoinOwnership { circle, .. }
             | Self::RestoreCircle { circle }
             | Self::RemoveCircleMember { circle, .. }
             | Self::LeaveCircle { circle } => Some(circle),
@@ -176,7 +163,7 @@ pub enum RequestStatus {
     Denied,
     /// Too many other requests wait for an answer.
     RateLimited,
-    /// An app that cannot be identified never gets this. The person does it on the page.
+    /// There is no request for this. The person does it on the page.
     Link,
 }
 

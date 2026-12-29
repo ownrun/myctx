@@ -2,10 +2,12 @@
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_access::circles::require_document_owner;
-use myctx_access::rights::{RecordsToChange, check_seen, read_owned};
+use myctx_access::rights::{RecordsToChange, check_assistant_all, check_seen, read_owned};
 use myctx_caller::{Caller, ErrorCode, ServiceError};
 use myctx_db::tx::UserTx;
-use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx, to_raw_uuids};
+use myctx_db::{
+    RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, from_sqlx, to_raw_uuids,
+};
 use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
 use sqlx::Row;
 use uuid::Uuid;
@@ -83,20 +85,59 @@ pub async fn delete(
     days: u16,
 ) -> Result<Timestamp, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
+    let purge_at = delete_in_tx(&mut tx, records, days).await?;
+    tx.commit().await.map_err(from_sqlx)?;
+    Ok(purge_at)
+}
+
+/// The files on these documents that stay when the documents are deleted, as far as the caller can see them.
+pub async fn attached_in_tx(
+    tx: &mut UserTx,
+    documents: &[RecordUuid],
+) -> Result<Vec<RecordUuid>, ServiceError> {
+    let ids = sqlx::query_scalar(
+        "SELECT r.id FROM context.records r
+         WHERE r.id <> ALL($1) AND r.deleted_at IS NULL AND EXISTS (
+           SELECT FROM context.record_links l
+           WHERE l.to_id = r.id AND l.from_id = ANY($1) AND l.relation = 'attachment')
+         ORDER BY lower(r.title), r.id",
+    )
+    .bind(to_raw_uuids(documents))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(from_sqlx)?;
+    collect_entity_uuids(ids)
+}
+
+pub async fn delete_in_tx(
+    tx: &mut UserTx,
+    records: &RecordsToChange,
+    days: u16,
+) -> Result<Timestamp, ServiceError> {
     let ids: Vec<_> = records.keys().copied().collect();
     sqlx::query("SELECT context.lock_to_delete($1)")
         .bind(to_raw_uuids(&ids))
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(from_sqlx)?;
-    let owned = read_owned(&mut tx, records).await?;
+    let owned = read_owned(tx, records).await?;
     check_seen(&owned)?;
     let mut purge_at = Timestamp::now();
     for record in owned {
-        purge_at = move_to_trash(&mut tx, record.id, record.revision, days, None).await?;
+        purge_at = move_to_trash(tx, record.id, record.revision, days, None).await?;
     }
-    tx.commit().await.map_err(from_sqlx)?;
     Ok(purge_at)
+}
+
+/// Whether an assistant may ask the person to delete these. PostgreSQL never lets it do that itself.
+pub async fn check_ask_to_delete(
+    Records { pools }: &Records,
+    caller: &Caller,
+    records: &RecordsToChange,
+) -> Result<(), ServiceError> {
+    let tx = &mut pools.begin_read_tx(caller).await?;
+    let owned = read_owned(tx, records).await?;
+    check_assistant_all(tx, &owned, false, |_| true).await
 }
 
 /// Delete one earlier version of a record. Returns when it will be gone for good.
@@ -109,19 +150,29 @@ pub async fn delete_version(
     version: i32,
 ) -> Result<Timestamp, ServiceError> {
     let mut tx = pools.begin_write_tx(caller).await?;
-    require_document_owner(&mut tx, id, "Only an owner can delete it.", None).await?;
+    let purge_at = delete_version_in_tx(&mut tx, id, expected_revision, days, version).await?;
+    tx.commit().await.map_err(from_sqlx)?;
+    Ok(purge_at)
+}
+
+pub async fn delete_version_in_tx(
+    tx: &mut UserTx,
+    id: RecordUuid,
+    expected_revision: i32,
+    days: u16,
+    version: i32,
+) -> Result<Timestamp, ServiceError> {
+    require_document_owner(tx, id, "Only an owner can delete it.", None).await?;
     let version: Uuid = sqlx::query_scalar(
         "SELECT version_id FROM context.record_history WHERE record_id = $1 AND version = $2",
     )
     .bind(id.as_uuid())
     .bind(version)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(from_sqlx)?
     .ok_or_else(|| ServiceError::tool(ErrorCode::NotFound, "Version not found."))?;
-    let purge_at = move_to_trash(&mut tx, id, expected_revision, days, Some(version)).await?;
-    tx.commit().await.map_err(from_sqlx)?;
-    Ok(purge_at)
+    move_to_trash(tx, id, expected_revision, days, Some(version)).await
 }
 
 async fn move_to_trash(

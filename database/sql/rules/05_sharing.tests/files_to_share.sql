@@ -41,8 +41,9 @@ BEGIN
     (dad, 'console:full', '', bob, NULL, 'dads:fft'),
     -- He can read two of the files, but share none.
     (bob, 'console:full', '', dad, NULL, 'bob:fff home:fff'),
-    -- An assistant can share no sensitive file, and none without the rights for files and for sharing.
-    (mom, every, repeat('a', 64), bob, NULL, 'alone:fft attic:ttt bob:ttt home:tft secret:fff'),
+    -- An assistant can share a sensitive file with a click of the person, and none without the rights for files and
+    -- for sharing.
+    (mom, every, repeat('a', 64), bob, NULL, 'alone:fft attic:ttt bob:ttt home:tft secret:fft'),
     (mom, 'context:read,context:write,vault:read,sharing:write', '', bob, NULL, 'alone:fff attic:ttf bob:ttf home:tff secret:fff'),
     (mom, 'context:read,context:write,vault:read,vault:write', '', bob, NULL, 'alone:fff attic:ttf bob:ttf home:tff secret:fff')
   ) a (caller, scopes, agent, person, circle, expected) LOOP

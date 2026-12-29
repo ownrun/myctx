@@ -493,13 +493,12 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT FROM context.records r WHERE r.id = p_record_id AND context.my_level(r.kind) >= 3)
 $$;
 
--- Whether the caller may change who can see the record, so far as the assistant goes. The rules for sharing
--- and moving also ask for the role.
+-- Whether the caller may change who can see the record, so far as the scopes and the level of the assistant go. The
+-- rules for sharing and moving also ask for the role, and stop an assistant where the person has to decide.
 CREATE FUNCTION context.may_share(p_record_id uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('sharing:write') AND context.my_record_access(p_record_id) >= 1 AND EXISTS (
-    SELECT FROM context.records r
-    WHERE r.id = p_record_id AND context.my_level(r.kind) >= 3 AND NOT (r.sensitive AND context.is_assistant()))
+    SELECT FROM context.records r WHERE r.id = p_record_id AND context.my_level(r.kind) >= 3)
 $$;
 
 -- What the person approved for this assistant and record: 'read', 'edit' or NULL. An app that cannot be

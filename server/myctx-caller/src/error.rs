@@ -166,11 +166,11 @@ impl ServiceError {
         )
     }
 
-    /// Assistants never open sensitive records to more people themselves. An approval does not change that.
+    /// What an assistant never does by itself. An approval does not change that.
     pub fn person_required() -> Self {
         Self::tool(
             ErrorCode::PersonRequired,
-            "This would open or change something sensitive, so only the person can do it, in the console.",
+            "Only the person can do this, in the console.",
         )
     }
 

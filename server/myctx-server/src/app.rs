@@ -100,7 +100,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
 
     let access = Access::new(pools.clone());
     let records = Records::new(pools.clone());
-    let requests = Requests::new(pools.clone());
+    let requests = Requests::new(pools.clone(), config.server.trash_days);
     let search = Search::new(Arc::new(search_options(&config)), pools.clone());
     let sign_ins = SignIns::new(pools.clone());
     let connections = Connections::new(pools.clone(), plugins());
@@ -139,7 +139,6 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
         records: records.clone(),
         requests: requests.clone(),
         search: search.clone(),
-        sign_ins: sign_ins.clone(),
         connections: connections.clone(),
         transfers: files.transfers.clone(),
         blobs: blobs.clone(),

@@ -101,7 +101,7 @@ When Mom gives the Household circle write access to Home insurance, Dad becomes 
 
 </details>
 
-- Granted roles persist after unlinking, archiving the circle, or disabling the setting.
+- Granted roles persist after unlinking, archiving the circle, or disabling the setting. So an assistant [asks you](#allow-a-change) before it turns the setting on, or shares or moves something to such a circle if that adds an owner.
 - Adding circle owners, changing settings or upgrading an existing link leaves prior ownership unchanged.
 
 <a name="5-when-permissions-overlap"></a>
@@ -171,7 +171,7 @@ Ask your assistant to use the record. It returns a link with a question, such as
 - **It may:** only read, or read and edit. You can allow editing only if you can edit the record yourself.
 - **For:** 10 minutes, one day, or until you end it.
 
-Untick a record to deny it. After a denial the assistant cannot ask about that record again for one day, also not to share or change it, unless you choose **Let it ask again** on its page. That ends everything you did not allow it. Then tell the assistant to go on. An approval covers the whole record, also after it changes. It never lets the assistant share, move or delete it.
+Untick a record to deny it. After a denial the assistant cannot ask about that record again for one day, also not to share or change it, unless you choose **Let it ask again** on its page. That ends everything you did not allow it. Then tell the assistant to go on. An approval covers the whole record, also after it changes. If the assistant may edit it, it can also bring back an earlier version, which everybody with access can then read. An approval never lets the assistant share, move or delete the record.
 
 An approval ends when its time is over, when you end it, when you lose access to the record or limit the assistant to others, and when the record is deleted. It goes on while a record is archived. The [permissions reference](permissions.md#approvals) has every rule.
 
@@ -189,11 +189,13 @@ The console asks before you share a sensitive record, move it to a circle, invit
 
 <a name="allow-a-change"></a>
 
-You can also tell your assistant to do it. It cannot do any of these alone, and gives you a link instead. The page says what would change, such as **Share "Passport" with Dad (dad)**, and who can then read or change the record. If an assistant changed the record in the last days, you see an earlier title too, and what you cannot take back has a box of its own. **Allow** makes exactly this change. **Deny** stops the assistant from asking about that record again for one day, also from asking to open it. Tell the assistant when you have answered, and it looks up the result.
+You can also tell your assistant to do it. It cannot do any of these alone, and gives you a link instead. The same goes for making somebody an owner of any document, file or circle, because nobody can undo that but the new owner. The page says what would change, such as **Share "Passport" with Dad (dad)**, and who can then read or change the record. If an assistant changed the record in the last days, you see an earlier title too, and what you cannot take back has a box of its own. **Allow** makes exactly this change. **Deny** stops the assistant from asking about that record again for one day, also from asking to open it. Tell the assistant when you have answered, and it looks up the result.
 
-It asks in the same way before it raises a role in such a circle, makes a record ordinary or goes back to an earlier version of a sensitive one. It also asks before it removes somebody from any circle or leaves one for you, and the page lists the documents and files that leave the circle too. It can archive a sensitive record of yours and restore it from the archive without asking, because that shows it to nobody new. It can never delete anything, and cannot ask for that.
+It asks in the same way before it makes a record ordinary. It also asks before you or somebody else loses something for good: before it leaves a record or circle for you, gives up your ownership, removes somebody from a circle, or takes a record of somebody else out of one. If a member goes, the page lists the documents and files that leave the circle too. It can archive a sensitive record of yours, restore it from the archive or stop sharing it without asking, because that shows it to nobody new. It also asks nobody before it lets someone edit what they can read already.
 
-Your assistant can also ask to change what an assistant may do, to end approvals, or to see your assistants, who opened a sensitive record or your latest sign-ins. For example: "Let Pi only read." You allow each of these on the same page. If it names a circle or record that does not exist, only you see that there, and the assistant does not.
+It also needs your click to delete a document, a file or an earlier version. The page names the attached files that stay, and says how many days an owner can restore everything from the [trash](using.md#delete-and-restore).
+
+Your assistant can also ask to change what it may do itself. For example: "From now on, only read." You allow that on the same page. If it names a circle or record that does not exist, only you see that there, and the assistant does not. To change another assistant, to end approvals, or to see who opened a sensitive record or your latest sign-ins, it gives you a link to the page in the console.
 
 <a name="7-links-and-visibility"></a>
 <a name="links-and-visibility"></a>

@@ -511,16 +511,18 @@ pub async fn originals_of_sensitive_records(env: &TestServer) -> Result<()> {
         let into = json!({ "ids": [id], "action": "move_space", "target_space": "family", "reason": "test" });
         let out =
             json!({ "id": id, "action": "unlink_circle", "circle": "family", "reason": "test" });
-        for (tool, args, space) in [
-            ("manage_record", into, "family"),
-            ("manage_record_access", out, &*env.alice_role),
-        ] {
-            let asked = env.tool_err(&jwt, tool, args, "PERSON_REQUIRED").await?;
-            alice.answer_change(&asked, true).await?;
-            assert_eq!(record(&alice, &json!(id)).await?["space"], space);
+        let space = async || {
             env.tool_err(&jwt, preview, original.clone(), "APPROVAL_REQUIRED")
                 .await?;
-        }
+            anyhow::Ok(record(&alice, &json!(id)).await?["space"].clone())
+        };
+        let asked = env
+            .tool_err(&jwt, "manage_record", into, "PERSON_REQUIRED")
+            .await?;
+        alice.answer_change(&asked, true).await?;
+        assert_eq!(space().await?, "family");
+        env.tool_ok(&jwt, "manage_record_access", out).await?;
+        assert_eq!(space().await?, json!(env.alice_role));
     }
 
     let ask = json!({ "read_ids": [thread, scan], "reason": "compare" });
