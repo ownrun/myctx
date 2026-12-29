@@ -109,7 +109,14 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
                     .rev()
                     .filter(|number| server.deleted != Some(*number))
                     .filter(|_| server.file.my_access == AclRole::Owner)
-                    .map(|number| version(number, "lease.pdf"))
+                    .map(|number| {
+                        let mut version = version(number, "lease.pdf");
+                        // The page has loaded this one.
+                        if let (2, Some(loaded)) = (number, &server.file.contents) {
+                            version.version_id = loaded.version_id;
+                        }
+                        version
+                    })
                     .collect(),
             }),
             "/versions/1" | "/versions/3" => {
@@ -498,7 +505,7 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
             .click()
             .await?;
     }
-    // An answer that comes late opens nothing.
+    // An answer that comes late opens nothing. The page already has the description of version 2, so it asks for nothing.
     let late = Arc::new(Notify::new());
     server.lock().await.late = Some(Arc::clone(&late));
     let asked = page.watch_request(|url, _| url.path().ends_with("/versions/1"));
@@ -507,11 +514,11 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
         .click()
         .await?;
     asked.await?;
-    page.get_by_role("button", button("Preview version 3"))
+    page.get_by_role("button", button("Preview version 2"))
         .click()
         .await?;
     page.get_by_role("dialog", None)
-        .get_by_text("Bob: it ended")
+        .get_by_text("The signed lease")
         .wait_for()
         .await?;
     page.get_by_role("button", button("Close preview"))
