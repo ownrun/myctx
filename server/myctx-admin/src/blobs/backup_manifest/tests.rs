@@ -499,6 +499,7 @@ fn restic_backup_script_smoke_and_sanity_guards() -> Result<()> {
     let staging_dir = base.join("staging");
     let store_dir = base.join("store");
     let restic_log = base.join("restic-args.log");
+    let pg_dump_log = base.join("pg-dump-args.log");
     let manifest_src = base.join("manifest.nul");
     let excludes_src = base.join("excludes.nul");
     let config_file = base.join("config.toml");
@@ -528,7 +529,7 @@ fn restic_backup_script_smoke_and_sanity_guards() -> Result<()> {
     )?;
     write_stub(
         "pg_dump",
-        "#!/usr/bin/env bash\nwhile (( $# > 0 )); do if [[ \"$1\" == \"-f\" ]]; then printf 'PGDMP' > \"$2\"; exit 0; fi; shift; done\nexit 1\n",
+        "#!/usr/bin/env bash\n: > \"${MOCK_PG_DUMP_LOG}\"\nfor a in \"$@\"; do printf '%s\\0' \"$a\" >> \"${MOCK_PG_DUMP_LOG}\"; done\nwhile (( $# > 0 )); do if [[ \"$1\" == \"-f\" ]]; then printf 'PGDMP' > \"$2\"; exit 0; fi; shift; done\nexit 1\n",
     )?;
     write_stub(
         "restic",
@@ -556,16 +557,23 @@ fn restic_backup_script_smoke_and_sanity_guards() -> Result<()> {
         {
             tracing::warn!(error = %err, "failed to clean up temporary path");
         }
+        if let Err(err) = fs::remove_file(&pg_dump_log)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(error = %err, "failed to clean up temporary path");
+        }
         Ok(Command::new("/bin/bash")
             .arg(&script_path)
             .env("PATH", &base_path_env)
             .env("RESTIC_REPOSITORY", "local:/tmp/unused-repo")
+            .env("PGDATABASE", "context")
             .env("BACKUP_STAGING_DIR", &staging_dir)
             .env("ALLOW_UNLOCKED_BACKUP", "1")
             .env("MYCTX_BIN", &stub_lc)
             .env("MOCK_MANIFEST_FILE", &manifest_src)
             .env("MOCK_EXCLUDES_FILE", &excludes_src)
             .env("MOCK_RESTIC_LOG", &restic_log)
+            .env("MOCK_PG_DUMP_LOG", &pg_dump_log)
             .env_remove("CONFIG_FILE")
             .env_remove("MCP_CONFIG_FILE")
             .output()?)
@@ -585,6 +593,17 @@ fn restic_backup_script_smoke_and_sanity_guards() -> Result<()> {
         out_ok.status.success(),
         "backup.sh smoke test failed; stderr={}",
         String::from_utf8_lossy(&out_ok.stderr)
+    );
+    let pg_dump_args: Vec<String> = fs::read(&pg_dump_log)?
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).to_string())
+        .collect();
+    assert!(
+        pg_dump_args
+            .iter()
+            .any(|arg| arg == "--no-unlogged-table-data"),
+        "backup.sh must pass --no-unlogged-table-data to pg_dump; got {pg_dump_args:?}"
     );
     let args: Vec<String> = fs::read(&restic_log)?
         .split(|b| *b == 0)
@@ -622,6 +641,10 @@ fn restic_backup_script_smoke_and_sanity_guards() -> Result<()> {
         assert!(
             !out_bad.status.success(),
             "bad manifest path must be rejected: {bad_entry}"
+        );
+        assert!(
+            !pg_dump_log.exists(),
+            "pg_dump must not run on bad manifest path: {bad_entry}"
         );
         assert!(
             !restic_log.exists(),

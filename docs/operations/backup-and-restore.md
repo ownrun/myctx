@@ -15,18 +15,18 @@ Never run `gc`, `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits duri
 
 A backup holds ordinary notes in [readable form](secrets.md#what-is-encrypted), so encrypt it.
 
-1. Create a private backup directory outside the checkout. Use the command for your deployment and wait for it to finish successfully before copying files.
+1. Create a private backup directory outside the checkout. Use the command for your deployment and wait for it to finish successfully before copying files. Keep `--no-unlogged-table-data` so pending password-manager sign-ins stay out of logical backups; `UNLOGGED` tables are restored empty.
 
    ```sh
    # From your Compose deployment directory
    backup=$(mktemp -d "$HOME/myctx-backup.XXXXXXXX") &&
-     docker compose exec -T postgres pg_dump -U postgres -Fc context > "$backup/context.dump"
+     docker compose exec -T postgres pg_dump -U postgres -Fc --no-unlogged-table-data context > "$backup/context.dump"
    ```
 
    ```sh
    # Host PostgreSQL with peer authentication
    backup=$(mktemp -d "$HOME/myctx-backup.XXXXXXXX") &&
-     sudo -u postgres pg_dump -Fc -d context > "$backup/context.dump"
+     sudo -u postgres pg_dump -Fc --no-unlogged-table-data -d context > "$backup/context.dump"
    ```
 
 2. Back up `$backup/context.dump` and the paths from `myctx backup-manifest`. Honor its exclusions. For file-based Compose, run `docker compose exec -T myctx myctx backup-manifest` and copy the listed paths from the container mounts.
