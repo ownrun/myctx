@@ -81,30 +81,42 @@ What confirms an action depends on what can go wrong:
 
 <a name="archived-and-deleted"></a>
 
-**Where archived and deleted records appear.** Archiving takes away no access. Deleting does, and only the owners see the record, in the trash.
+**Where archived and deleted records appear.** Archiving hides a record from the everyday lists, but nobody loses access. Deleting
+hides it from everybody. Only its owners still see it, in the trash.
 
-| Place | Archived | Deleted |
+| Where in the console | Archived record | Deleted record |
 | --- | --- | --- |
-| Console: lists of documents, and their search | Left out. The filter **Archived** adds them, with a badge | Never |
-| Console: list of files | Left out. The filter **Archived** shows only them | Never |
-| Console: **Shared with me**, and what is shared with a person or circle | Always there, with a badge | Never |
-| Console: linked records | There. The Links panel marks them | Never |
-| Console: attached files, and the documents of a file | A document in use leaves out its archived files, except in the dialog to delete it. A file leaves out its archived documents | Never |
-| Console: the page of the record | Opens, and its owners can restore it | The same as for a record that never existed, even for its owners |
-| Console: the feed of a source | "Archived". A conversation with a new reply is "New" | Does not count, so it looks new or skipped |
-| Console: **Trash** | Never | The only place, and only for owners. A restored record is in use, even if it was archived before |
-| `orient` | Only the names of archived circles | Never |
-| `search_records` | Left out. `include_archived` adds them. `shared_with` always has them | Never |
-| `search_files` | Left out. `archived` shows only them | Never |
-| `get_record`, `get_file` | Open by ID, with `archived_at`. By `external_key` only a document in use is found | `NOT_FOUND` |
-| `search_sources` | `archived`, as in the feed. Without `context:read` it does not know what is saved | As in the feed |
-| `import_source_document` | Changes nothing and answers `archived_skip`. For something sensitive: `DOCUMENT_ARCHIVED` | Imports it again. For something sensitive: `DOCUMENT_ARCHIVED` |
+| Lists of documents, and their search | Hidden. The filter **Archived** adds it to the others | Hidden |
+| List of files | Hidden. The filter **Archived** shows only archived files | Hidden |
+| **Shared with me**, and what is shared with a person or circle | Shown | Hidden |
+| Linked records | Shown | Hidden |
+| Files on a document, and documents of a file | Hidden. An archived document still shows all its files | Hidden |
+| Its own page | Opens. Its owners can restore it | "Not found", even for its owners |
+| Feed of a source | Marked as archived | The mail looks new, or skipped |
+| **Trash** | Hidden | Shown to its owners |
+
+| MCP tool | Archived record | Deleted record |
+| --- | --- | --- |
+| `orient` | Hidden. Archived circles are shown by name | Hidden |
+| `search_records` | Hidden. `include_archived` adds it to the others. With `shared_with` it is always shown | Hidden |
+| `search_files` | Hidden. `archived` shows only archived files | Hidden |
+| `get_record`, `get_file` | Opens by ID. By `external_key` it is not found | `NOT_FOUND` |
+| `search_sources` | Marked as `archived` | The mail looks new, or dismissed |
+| `import_source_document` | Changes nothing: `archived_skip`. If it is sensitive: `DOCUMENT_ARCHIVED` | Imports it again. If it is sensitive: `DOCUMENT_ARCHIVED` |
+
+<details>
+<summary><b>Details and exceptions</b></summary>
 
 - An assistant cannot read an archived sensitive record, even with an approval. Its owner has to restore it first.
-- For an archived file, only the link for the person works. `get_file` still returns a download link for programs, but it answers "not found".
+- For an archived file, only the link for the person works. `get_file` also returns a download link for programs, but that one answers "not found".
 - Search finds an archived file by its name, tags and description, but not by its pages or its meaning.
-- Someone who got access to a file after it was archived does not see it anywhere, unless they own it.
-- An earlier version that was deleted alone is not in the history any more, but in the trash.
+- Someone who got access to a file after it was archived does not see it, unless they own it.
+- A conversation with a new reply is shown as new, even if its record is archived. Without `context:read`, `search_sources` does not know what is saved.
+- The dialog to delete a document also names its archived files.
+- An earlier version that was deleted alone is only in the trash.
+- A record restored from the trash is in use, even if it was archived before.
+
+</details>
 
 ### 2.5 Circles
 

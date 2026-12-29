@@ -460,39 +460,48 @@ works for every assistant, because it only opens a page.
 
 ### 3.4 Where archived and deleted records appear
 
-**Archived** means "not in my way". It takes away nobody's access, and whoever could open the record still finds it by asking for it. **Deleted** means "gone".
-Only its owners see it, and only in the console.
+1. **Archiving only hides a record from the everyday lists.** Nobody loses access, and everything about it can still be read.
+2. **To change an archived record, restore it first.**
+3. **Deleting hides a record from everybody.** Only its owners still see it, and only in the console. An assistant does not learn that it is in the trash.
+4. **Restoring from the trash brings a record back as it was.** If it was archived, it is archived again.
 
-| | Place | Archived | Deleted |
-| --- | --- | --- | --- |
-| F1 | Overview, recent and expiring documents | Left out, but with the number of archived documents and files | Never |
-| F2 | Search and browse | Left out. The filter `archived` can add them or show only them | Never |
-| F3 | What others share with you | The same as F2 | Never |
-| F3 | What another person or a circle can open | There without asking, because they can open them | Never |
-| F4 | Open by address or ID | Opens. Its owners can restore it there | An owner in the console sees until when it is in the trash, and can restore it. Everybody else, and every assistant: "Not found" |
-| F5 | Links, attached files, and the documents of a file | There | Never |
-| F6 | Versions | As before it was archived | A version that was deleted alone is left out |
-| M2 | Mail and Paperless documents that were imported | `archived`, with the record | `dismissed`, without the record |
-| A3 | Approvals, and the selection of an assistant | There | Approvals have ended. The selection has it again after a restore |
-| A11 | What assistants did | There | There, with a link to the trash |
-| P6 | Trash | Never | There, for owners |
-| C1 | Circles | There for all members, but the circle gives no access | A circle cannot be deleted |
+| Where | Archived record | Deleted record |
+| --- | --- | --- |
+| Lists, search, overview and **Shared with me** (F1 to F3) | Hidden. The filter `archived` shows it | Hidden |
+| What another person or a circle can open (F3) | Shown | Hidden |
+| On other records: links, attached files, the documents of a file (F5) | Shown | Hidden |
+| Its own address or ID (F4) | Opens | Its owners in the console see until when they can restore it. Everybody else and every assistant: "Not found" |
+| Mail and Paperless it was imported from (M2) | Marked as `archived` | Hidden, like an item that the person dismissed |
+| Trash (P6) | Hidden | Shown to its owners |
+| What assistants did (A11) | Shown | Shown, with a link to the trash |
 
-- **Archived is always marked:** with a badge in the console, and with `archived_at` over MCP.
-- **Reading goes on as before.** This includes downloads, earlier versions and approvals. An assistant can also ask to read something sensitive that is
-  archived, and it stays archived.
-- **Changing it needs a restore first.** Without one, its owners can only change or end existing shares, mark it as sensitive or ordinary, and delete it. The
-  rules for leaving stay the same. The console offers the same as MCP.
-- **A link belongs to the record that it starts from.** A record in use can get a link to an archived one, or lose it, and an archived file can be detached.
-  To attach a file, both must be in use.
-- **"Not found" is the same text for a deleted record and one that never existed.** An assistant can still give the person a link to its place in the trash
-  (P6), without learning if it is there.
-- **Deleting an imported mail hides it,** also after its last day in the trash. So neither the sync nor an assistant that looks for new mail brings it back.
-  Whoever wants it again can import it.
-- **A restore from the trash brings a record back as it was.** If it was archived, it is archived again. Only its approvals have ended.
-- **New replies to an archived conversation** are not added until it is restored.
-- **An archived file stays hidden from people who got access after it was archived,** for example as new members of a circle, unless they own it. F3 leaves it out
-  for them too. Search finds an archived file by its name, tags and description, but not by its pages or its meaning.
+Where an archived record is shown, it is marked: with a badge in the console, and with `archived_at` over MCP.
+
+<details>
+<summary><b>Details and exceptions</b></summary>
+
+**Archived**
+
+- **Still possible without a restore:** its owners can change or end existing shares, mark it as sensitive or ordinary, and delete it. Leaving works as always.
+- **Assistants:** approvals go on, and an assistant can ask for a new one to read. Downloads work too. The record stays archived.
+- **Links** belong to the record that they start from. A record in use can link to an archived one, or remove that link. It can also detach an archived file. To
+  attach a file, both must be in use.
+- **Files:** people who got access after a file was archived do not see it, for example new members of a circle. Only owners always do. F3 leaves it out for
+  these people too.
+- **Search** finds an archived file by its name, tags and description, but not by its pages or its meaning.
+- **New replies** to an archived conversation are not added until it is restored.
+- **The overview** says how many documents and files are archived.
+- **Archived circles** are shown to all their members, but give no access.
+
+**Deleted**
+
+- **"Not found"** has the same text for a deleted record and one that never existed. An assistant can still give the person a link to its place in the trash (P6).
+- **Imported mail** stays hidden after its last day in the trash, so neither the sync nor an assistant that looks for new mail brings it back. Whoever wants it
+  can import it again.
+- **Approvals** end, and a restore does not bring them back. An assistant that is limited to certain records has the record again after a restore.
+- **An earlier version** can be deleted alone. It is then only in the trash.
+
+</details>
 
 <a name="one-click"></a>
 
