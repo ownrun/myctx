@@ -16,7 +16,7 @@ pub enum ResolveError {
     #[error("DNS resolution for {0} returned no addresses")]
     NoAddresses(String),
     #[error(
-        "refusing to connect to private/reserved address for host {0:?} (add to plugins.allowed_private_hosts if this is an intentional local server)"
+        "refusing to connect to private/reserved address for host {0:?}, which is not an allowed private host"
     )]
     NonPublic(String),
 }
@@ -89,6 +89,8 @@ mod tests {
                 !message.contains("127.0.0.1") && !message.contains("::1"),
                 "{message}"
             );
+            // The names of the settings are not known here.
+            assert!(!message.contains("allowed_private_hosts"), "{message}");
         }
     }
 
