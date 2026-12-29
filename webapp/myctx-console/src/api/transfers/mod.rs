@@ -46,6 +46,7 @@ impl UploadCall {
             &self.file,
             self.target.filename().map(UploadFilename::as_str),
             self.description.as_deref(),
+            self.target.details().filter(|details| !details.is_empty()),
         );
         let req = ApiRequest::send_bytes(
             endpoints::UPLOAD_FILE,

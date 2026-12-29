@@ -25,6 +25,16 @@ use crate::shared::remove_unused_contents;
 
 /// Upload in the console. `place` is the query.
 async fn upload(web: &WebClient<'_>, place: &str, name: &str, text: &str) -> Result<Response> {
+    upload_with(web, place, &[], name, text).await
+}
+
+async fn upload_with(
+    web: &WebClient<'_>,
+    place: &str,
+    fields: &[(&str, &str)],
+    name: &str,
+    text: &str,
+) -> Result<Response> {
     Ok(web
         .env
         .http
@@ -35,7 +45,7 @@ async fn upload(web: &WebClient<'_>, place: &str, name: &str, text: &str) -> Res
         .header(header::CONTENT_TYPE, "multipart/form-data; boundary=file")
         .body(build_multipart_body(
             "file",
-            &[],
+            fields,
             Some(("file", name, "text/plain", text.as_bytes())),
         ))
         .send()
@@ -229,6 +239,141 @@ pub async fn new_files_have_a_place(env: &TestServer) -> Result<()> {
     let photo = created(upload(&alice, &place, "photo.txt", "a photo").await?).await?;
     let path = format!("/api/content/records/{}", json_str(&photo, "file_id")?);
     assert_eq!(alice.get_json(&path).await?["sensitive"], false);
+    Ok(())
+}
+
+/// A new file has the same details as a new document, however it is uploaded. A new version keeps them.
+pub async fn new_files_have_details(env: &TestServer) -> Result<()> {
+    let jwt = env.alice_jwt()?;
+    let alice = env.alice_web().await?;
+    let details = json!({
+        "title": "Lease", "tags": ["Home", "rent", "home"], "starts_on": "2026-02-01",
+        "ends_on": "2027-01-31", "search_aliases": ["Flat"]
+    });
+    let with = |more: Value| -> Result<Value> {
+        let mut args = details.clone();
+        args.as_object_mut()
+            .context("arguments")?
+            .extend(more.as_object().context("arguments")?.clone());
+        Ok(args)
+    };
+    let text = "Two years\nwith Lee";
+    let args = json!({
+        "filename": "a.txt", "content_text": "a", "description": text, "reason": "test"
+    });
+    let direct = env.tool_ok(&jwt, "upload_file", with(args)?).await?;
+    let args = json!({"description": text, "reason": "test"});
+    let link = env.tool_ok(&jwt, "create_upload_link", with(args)?).await?;
+    let linked = created(put(env, &link, "b.txt", "b").await?).await?;
+    let mut given = with(json!({}))?;
+    given["starts_on"] = json!("2026-02-01T00:00:00Z");
+    given["ends_on"] = json!("2027-01-31T00:00:00Z");
+    let given = given.to_string();
+    let fields = [("description", text), ("details", given.as_str())];
+    let console = created(upload_with(&alice, "", &fields, "c.txt", "c").await?).await?;
+    let files = [&direct["id"], &linked["file_id"], &console["file_id"]];
+    for id in files {
+        let id = id.as_str().context("id")?;
+        let shown = alice
+            .get_json(&format!("/api/content/records/{id}"))
+            .await?;
+        assert_eq!(
+            (&shown["title"], &shown["body"], &shown["tags"]),
+            (&json!("Lease"), &json!(text), &json!(["home", "rent"]))
+        );
+        assert_eq!(shown["starts_on"], "2026-02-01T00:00:00Z", "{shown}");
+        assert_eq!(shown["ends_on"], "2027-01-31T00:00:00Z", "{shown}");
+        assert_eq!(shown["version"], 1, "{shown}");
+    }
+    let found = env
+        .tool_ok(&jwt, "search_files", json!({"query": "flat"}))
+        .await?;
+    assert_eq!(found["files"].as_array().map(Vec::len), Some(3), "{found}");
+
+    // Everybody who finds a sensitive record could read its aliases. And a new version has no details of its own.
+    let id = json_str(&console, "file_id")?;
+    let before = count_disk_blobs(&env.blob_dir);
+    for args in [
+        json!({"sensitive": true, "search_aliases": ["Flat"]}),
+        json!({"replace_file_id": id, "expected_revision": 1, "title": "Another"}),
+        json!({"replace_file_id": id, "expected_revision": 1, "tags": ["x"]}),
+        json!({"tags": ["bad\ntag"]}),
+    ] {
+        let mut args = args;
+        args["reason"] = json!("test");
+        env.tool_err(&jwt, "create_upload_link", args.clone(), "INVALID_INPUT")
+            .await?;
+        args["filename"] = json!("d.txt");
+        args["content_text"] = json!("d");
+        env.tool_err(&jwt, "upload_file", args, "INVALID_INPUT")
+            .await?;
+    }
+    assert_eq!(count_disk_blobs(&env.blob_dir), before);
+    let place = format!("replace_file_id={id}&expected_revision=1");
+    for (place, details) in [
+        (place.as_str(), r#"{"tags": ["x"]}"#),
+        ("sensitive=true", r#"{"search_aliases": ["flat"]}"#),
+        ("", r#"{"colour": "red"}"#),
+    ] {
+        let fields = [("details", details)];
+        let refused = upload_with(&alice, place, &fields, "d.txt", "d").await?;
+        assert!(refused.status().is_client_error(), "{details}");
+    }
+
+    // The same contents again change nothing.
+    let same = created(upload(&alice, &place, "d.txt", "c").await?).await?;
+    assert_eq!(same["version_id"], console["version_id"]);
+    assert_eq!(
+        (&same["version"], &same["revision"]),
+        (&json!(1), &json!(1))
+    );
+    let other = created(upload(&alice, &place, "d.txt", "d").await?).await?;
+    assert_eq!(other["version"], 2);
+    let shown = alice
+        .get_json(&format!("/api/content/records/{id}"))
+        .await?;
+    assert_eq!(
+        (&shown["title"], &shown["body"], &shown["tags"]),
+        (&json!("Lease"), &json!(text), &json!(["home", "rent"]))
+    );
+    Ok(())
+}
+
+/// An assistant made an upload link for an ordinary document, and then the person marked the document as sensitive. The
+/// file would be ordinary, so its readable description must not get into the database.
+pub async fn a_document_becomes_sensitive(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let document = env
+        .add_document(env.alice_id, &env.alice_space, "Passport", false)
+        .await?;
+    let place = json!({"document_id": document, "description": "The number is on page 2", "reason": "test"});
+    let link = async || env.tool_ok(&jwt, "create_upload_link", place.clone()).await;
+    let old = link().await?;
+    alice.set_sensitive(&document.to_string(), true).await?;
+    allow(&alice, &jwt, "edit_ids", document).await?;
+    let before = count_disk_blobs(&env.blob_dir);
+    let refused = put(env, &old, "scan.txt", "A1").await?;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let refused = refused.text().await?;
+    assert!(refused.contains("became sensitive"), "{refused}");
+    assert_eq!(count_disk_blobs(&env.blob_dir), before);
+
+    let new = created(put(env, &link().await?, "scan.txt", "A1").await?).await?;
+    let id = json_str(&new, "file_id")?;
+    let shown = alice
+        .get_json(&format!("/api/content/records/{id}"))
+        .await?;
+    assert_eq!(
+        (&shown["sensitive"], &shown["body"]),
+        (&json!(true), &json!("The number is on page 2"))
+    );
+    let files: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT r.title, nullif(t.body, '') FROM context.records r JOIN context.record_texts t ON t.record_id = r.id
+         WHERE r.kind = 'file'",
+    )
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(files, [("scan.txt".to_owned(), None)]);
     Ok(())
 }
 
@@ -715,6 +860,7 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
             prefix: RecordPrefix::default(),
             sensitive: false,
             attach_to,
+            details: Default::default(),
         })
     };
     let store = async |text: &'static str| {
@@ -748,7 +894,7 @@ pub async fn refused_after_storing(env: &TestServer) -> Result<()> {
         (
             &bob,
             new(None, Some(document))?,
-            ErrorCode::SpaceAccessDenied,
+            ErrorCode::NotFound,
             "on her document",
         ),
         (

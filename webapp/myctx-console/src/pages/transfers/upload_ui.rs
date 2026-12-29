@@ -8,7 +8,7 @@ use super::engine::UploadController;
 use crate::api::transfers::upload::{
     PendingInitAction, UploadPhase, calculate_upload_progress, remove_stored_session,
 };
-use crate::components::PlacePicker;
+use crate::components::{NewFileFields, PlacePicker};
 use crate::ui::{Icon, IconName, IconSize, SensitiveFileOption, format_bytes};
 
 #[component]
@@ -147,17 +147,6 @@ pub(crate) fn UploadStagingAndProgress(
                                         <span class="badge badge-warn u-ml-6">"Sensitive"</span>
                                     </Show>
                                     <div class="u-flex u-gap-10 u-items-center u-flex-wrap u-mt-8">
-                                        <input
-                                            type="text"
-                                            placeholder="Description (optional)"
-                                            aria-label="File description (optional)"
-                                            class="u-min-w-240"
-                                            disabled=is_resuming
-                                            prop:value=move || upload.choice_description.get()
-                                            on:input=move |ev| {
-                                                upload.set_choice_description.set(event_target_value(&ev));
-                                            }
-                                        />
                                         <SensitiveFileOption
                                             checked=upload.choice_sensitive
                                             disabled=Signal::derive(move || {
@@ -169,6 +158,7 @@ pub(crate) fn UploadStagingAndProgress(
                                         />
                                     </div>
                                     {(!is_resuming).then(|| view! {
+                                        <NewFileFields choice=upload.new_file sensitive=upload.choice_sensitive.into() />
                                         <PlacePicker
                                             choice=upload.place
                                             spaces=spaces
@@ -186,7 +176,7 @@ pub(crate) fn UploadStagingAndProgress(
                                 type="button"
                                 class="btn btn-primary btn-sm"
                                 disabled=move || {
-                                    !is_resuming && !is_replace && upload.place.chosen().is_err()
+                                    !is_resuming && !is_replace && !upload.is_new_file_ready(upload.choice_sensitive.get())
                                 }
                                 on:click=move |_| upload.confirm_choice()
                             >

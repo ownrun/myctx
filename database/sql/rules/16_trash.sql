@@ -245,18 +245,19 @@ BEGIN
   -- document stays, and so does its upload.
   DELETE FROM mcp.file_links WHERE target_id = ANY(recs || gone);
   DELETE FROM context.action_requests q WHERE q.records && recs;
-  DELETE FROM mcp.blob_uploads u WHERE u.file_id = ANY(gone)
+  DELETE FROM mcp.blob_uploads u WHERE u.file_id = ANY(gone) OR u.published_version_id = ANY(gone)
     OR u.status = 'aborted' AND (u.document_id = ANY(recs) OR u.replace_file_id = ANY(gone));
   UPDATE mcp.blob_uploads u SET status = 'abort_requested', filename = 'deleted', description = '',
-    sealed_description = NULL, reason = 'deleted', in_flight_part = NULL, in_flight_attempt_id = NULL, in_flight_until = NULL, updated_at = now()
+    sealed_description = NULL, details = '{}', reason = 'deleted', in_flight_part = NULL, in_flight_attempt_id = NULL, in_flight_until = NULL, updated_at = now()
   WHERE u.status <> 'published' AND (u.document_id = ANY(recs) OR u.replace_file_id = ANY(gone))
-    AND NOT EXISTS (SELECT FROM context.record_versions v WHERE v.id = u.file_id);
+    AND u.published_version_id IS NULL AND NOT EXISTS (SELECT FROM context.record_versions v WHERE v.id = u.file_id);
 
   -- Old reads name the field that was read, such as passport_number.
   UPDATE mcp.auth_audit_log SET details = details - 'key'
   WHERE details ? 'key'
     AND coalesce(details ->> 'record_id', details ->> 'document_id', details ->> 'item_id') = ANY(recs::text[]);
 
+  PERFORM context._move_pages(ARRAY(SELECT v.record_id FROM context.record_versions v WHERE v.id = ANY(vers)), vers);
   -- Everything else goes with the record or the version by its key, and triggers give back the quota. That comes
   -- last, because from then on every save waits.
   DELETE FROM context.records WHERE id = ANY(recs);

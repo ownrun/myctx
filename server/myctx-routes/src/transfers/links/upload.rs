@@ -11,10 +11,10 @@ use futures_util::StreamExt;
 use myctx_blobs::BlobStore;
 use myctx_caller::ServiceError;
 use myctx_records::files::contents::UploadedFileResult;
-use myctx_records::quotas::{UploadBudget, UploadTarget, upload_budget};
+use myctx_records::quotas::{UploadBudget, upload_budget};
 use myctx_transfers::ReservedUpload;
 use myctx_transfers::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
-use myctx_types::{BlobPutResult, MimeType, ShortDescription, UploadFilename};
+use myctx_types::{BlobPutResult, DocumentBody, MimeType, UploadFilename};
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
 
@@ -51,6 +51,7 @@ pub async fn parse_and_stage_gateway_multipart(
         max_fields: None,
         reject_unnamed_fields: false,
         allow_reason: false,
+        place: None,
         duplicate_file_message: "Only one file may be uploaded per link.",
     };
     parse_and_stage_multipart_upload(opts, multipart).await
@@ -225,7 +226,7 @@ enum LinkBody {
         body: Body,
         filename: UploadFilename,
         mime_type: Option<String>,
-        description: Option<ShortDescription>,
+        description: Option<DocumentBody>,
     },
 }
 
@@ -254,7 +255,7 @@ impl LinkBody {
             let text = std::str::from_utf8(value.as_bytes()).map_err(|_not_text| {
                 ServiceError::BadRequest("X-Description header must be valid UTF-8.".into())
             })?;
-            Some(ShortDescription::try_new(text)?)
+            Some(DocumentBody::try_new(text.trim())?)
         } else {
             None
         };
@@ -298,7 +299,7 @@ async fn upload_from_link(
     cap.place
         .preflight(state.transfers.records(), &cap.caller)
         .await?;
-    let budget = upload_budget(state.transfers.records(), &cap.caller, UploadTarget::File).await?;
+    let budget = upload_budget(state.transfers.records(), &cap.caller, (&cap.place).into()).await?;
     let maximum = state.transfers.options().max_blob_bytes;
     let limit = budget.file_limit(maximum);
     let (file, default_reason) = match input {
@@ -326,8 +327,9 @@ async fn upload_from_link(
                 ParsedUpload {
                     filename,
                     mime_type,
-                    description: description.map(ShortDescription::into_inner),
+                    description: description.map(DocumentBody::into_inner),
                     reason: None,
+                    place: None,
                     staged,
                 },
                 "Programmatic file upload",

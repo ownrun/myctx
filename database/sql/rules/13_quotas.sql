@@ -61,10 +61,11 @@ BEGIN
     RAISE insufficient_privilege;
   END IF;
   IF p_record IS NOT NULL THEN
-    -- The person who added the document pays, and for a file the one who uploaded its current version.
+    -- The person who added the document pays, and for a file the one who uploaded its current contents.
     SELECT o.user_id INTO account
     FROM context.records i JOIN context.record_versions v ON v.record_id = i.id AND v.replaced_at IS NULL
-    JOIN context.quota_objects o ON (o.kind, o.object_id) IN (('content_bytes', i.id), ('file_bytes', v.id))
+    JOIN context.quota_objects o ON o.kind = CASE i.kind WHEN 'file' THEN 'file_bytes' ELSE 'content_bytes' END
+      AND o.object_id = CASE i.kind WHEN 'file' THEN context._counted_version(v) ELSE i.id END
     WHERE i.id = p_record AND context.has_scope('context:write') AND context.my_record_access(i.id) >= 2
       AND CASE i.kind WHEN 'file' THEN context.file_embedding_access(i.space) ELSE context.embedding_access(i.space) END >= 2
       AND NOT ('no-embed' = ANY(i.tags));
@@ -75,8 +76,10 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION context.reserve_embedding_bytes(bigint, uuid) TO myctx_user;
 
+-- What the caller can still add: with a new record its title, text and contents, with an edited document new text and
+-- files, and without both only contents.
 CREATE FUNCTION context.upload_budget(
-  new_document boolean, edited_document uuid, OUT file_bytes bigint, OUT content_bytes bigint
+  new_record boolean, edited_document uuid, OUT file_bytes bigint, OUT content_bytes bigint
 ) RETURNS record
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
@@ -99,8 +102,8 @@ BEGIN
     IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
   END IF;
   FOREACH metric IN ARRAY ARRAY['documents','content_bytes','file_bytes'] LOOP
-    CONTINUE WHEN metric = 'documents' AND NOT new_document;
-    CONTINUE WHEN metric = 'content_bytes' AND NOT new_document AND edited_document IS NULL;
+    CONTINUE WHEN metric = 'documents' AND NOT new_record;
+    CONTINUE WHEN metric = 'content_bytes' AND NOT new_record AND edited_document IS NULL;
     account := CASE WHEN metric = 'file_bytes' THEN uploader ELSE creator END;
     SELECT * INTO limits FROM context._quota_limits(account, metric);
     available := least(
@@ -122,7 +125,14 @@ GRANT EXECUTE ON FUNCTION context.upload_budget(boolean, uuid) TO myctx_user;
 -- context.quota_objects has row security and no policy, so only its owner can use it.
 -- context.quota_usage has row security and no policy, so only its owner can use it.
 
--- A document costs its title and text, a file its contents. Its description never counted.
+-- The version of a file that the quota counts for the contents of v. Several versions can have the same ones.
+CREATE FUNCTION context._counted_version(v context.record_versions) RETURNS uuid
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT x.id FROM context.record_versions x JOIN context.quota_objects o ON o.kind = 'file_bytes' AND o.object_id = x.id
+  WHERE x.record_id = v.record_id AND coalesce(x.checksum, x.external_uri) = coalesce(v.checksum, v.external_uri) LIMIT 1
+$$;
+
+-- A record costs its title and text, and a file also its contents, once for all of its versions that have them.
 CREATE FUNCTION context.track_storage_quota() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -139,15 +149,28 @@ BEGIN
     RETURN NULL;
   END IF;
   IF TG_OP = 'INSERT' THEN
+    IF resource = 'file_bytes' THEN
+      IF context._counted_version(NEW) IS NOT NULL THEN RETURN NULL; END IF;
+    END IF;
     account := context.acting_user_id();
     INSERT INTO context.quota_objects VALUES (resource, NEW.id, account);
   ELSIF TG_OP = 'DELETE' THEN
+    IF resource = 'file_bytes' THEN
+      -- Another version still has these contents. It counts for them now.
+      UPDATE context.quota_objects o SET object_id = v.id FROM (
+        SELECT x.id FROM context.record_versions x WHERE x.record_id = OLD.record_id
+          AND coalesce(x.checksum, x.external_uri) = coalesce(OLD.checksum, OLD.external_uri) LIMIT 1
+      ) v WHERE o.kind = resource AND o.object_id = OLD.id;
+      IF FOUND THEN RETURN NULL; END IF;
+    END IF;
     DELETE FROM context.quota_objects WHERE kind = resource AND object_id = OLD.id
     RETURNING user_id INTO account;
     -- Nothing to give back. An error would keep the record forever.
     IF NOT FOUND THEN RETURN OLD; END IF;
   ELSE
-    SELECT user_id INTO STRICT account FROM context.quota_objects WHERE kind = resource AND object_id = OLD.id;
+    SELECT user_id INTO account FROM context.quota_objects WHERE kind = resource AND object_id = OLD.id;
+    -- Another version of the file counts for these contents.
+    IF NOT FOUND THEN RETURN NULL; END IF;
   END IF;
   IF resource = 'content_bytes' THEN
     IF TG_OP <> 'UPDATE' THEN
@@ -167,14 +190,10 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER track_document_quota AFTER INSERT OR UPDATE OF title ON context.records
-FOR EACH ROW
-WHEN (new.kind = 'document')
-EXECUTE FUNCTION context.track_storage_quota('content_bytes');
+FOR EACH ROW EXECUTE FUNCTION context.track_storage_quota('content_bytes');
 -- Before, because the text must still be there.
 CREATE TRIGGER track_removed_document_quota BEFORE DELETE ON context.records
-FOR EACH ROW
-WHEN (old.kind = 'document')
-EXECUTE FUNCTION context.track_storage_quota('content_bytes');
+FOR EACH ROW EXECUTE FUNCTION context.track_storage_quota('content_bytes');
 CREATE TRIGGER track_text_quota AFTER INSERT OR UPDATE OF body, sealed ON context.record_texts
 FOR EACH ROW EXECUTE FUNCTION context.track_storage_quota('content_bytes');
 CREATE TRIGGER track_file_quota AFTER INSERT OR UPDATE OF size_bytes ON context.record_versions

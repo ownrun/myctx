@@ -122,6 +122,7 @@ fn builds_the_addresses_of_files_and_uploads() -> anyhow::Result<()> {
             prefix: RecordPrefix::try_new("house/boiler")?,
             attach_to: Some(doc_id),
             sensitive: true,
+            details: Default::default(),
         }),
         format!(
             "/api/content/files?space=family&prefix=house%2Fboiler&attach_to={doc_id}&sensitive=true"

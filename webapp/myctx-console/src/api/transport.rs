@@ -278,6 +278,7 @@ fn build_gloo_request(
             file,
             filename,
             description,
+            details,
         } => {
             let form = FormData::new()
                 .map_err(|_js_error| ApiClientError::local("Failed to construct upload form."))?;
@@ -285,6 +286,15 @@ fn build_gloo_request(
                 form.append_with_str("description", &desc)
                     .map_err(|_js_error| {
                         ApiClientError::local("Failed to attach description to upload request.")
+                    })?;
+            }
+            if let Some(details) = details {
+                let details = details.map_err(|err| {
+                    ApiClientError::local(format!("Failed serializing request: {err}"))
+                })?;
+                form.append_with_str("details", &details)
+                    .map_err(|_js_error| {
+                        ApiClientError::local("Failed to attach details to upload request.")
                     })?;
             }
             let effective_name = filename.unwrap_or_else(|| file.name());

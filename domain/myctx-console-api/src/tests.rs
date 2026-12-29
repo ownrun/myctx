@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use myctx_types::{
-    AgentId, CircleName, DocumentTitle, ExternalKey, ImapUid, ImapUidValidity, LinkRelation,
-    PaperlessDocId, QuestionUuid, RecordPrefix, RecordTitle, RecordUuid, Sha256Hex,
+    AgentId, CircleName, DocumentBody, DocumentTitle, ExternalKey, ImapUid, ImapUidValidity,
+    LinkRelation, PaperlessDocId, QuestionUuid, RecordPrefix, RecordTitle, RecordUuid, Sha256Hex,
     ShortDescription, SpaceName, UserId, Username,
 };
 use uuid::Uuid;
@@ -289,14 +289,16 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
     let init: MultipartInitRequest = serde_json::from_value(serde_json::json!({
         "filename": "  scan.pdf  ",
         "total_size_bytes": 1024,
-        "description": "  Receipt  ",
+        "description": "One\ntwo",
+        "details": { "tags": ["home"] },
         "expected_sha256": digest
     }))?;
     assert_eq!(init.filename.as_str(), "scan.pdf");
     assert_eq!(
-        init.description.as_ref().map(ShortDescription::as_str),
-        Some("Receipt")
+        init.description.as_ref().map(DocumentBody::as_str),
+        Some("One\ntwo")
     );
+    assert_eq!(init.details.tags, ["home"]);
     assert!(
         serde_json::from_value::<MultipartInitRequest>(serde_json::json!({
             "filename": "bad\nname.pdf",

@@ -597,10 +597,6 @@ fn render_upload_page_interpolates_all_placeholders_without_leftovers() {
     assert!(!html.contains("}}"));
     assert!(html.contains(r#"action="/u/tok123""#));
     assert!(html.contains(r#"<script nonce="nonceXYZ">"#));
-    assert!(html.contains(&format!(
-        "var maxDescriptionChars = {};",
-        myctx_types::ShortDescription::MAX_CHARS
-    )));
     assert!(html.contains("var maxBytes = 26214400;"));
     assert!(
         html.split_once(r#"name="description""#)

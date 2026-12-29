@@ -76,6 +76,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
             prefix: myctx_types::RecordPrefix::default(),
             sensitive: false,
             attach_to: Some(myctx_types::RecordUuid::now_v7()),
+            details: Default::default(),
         },
         caller: alice_with(
             env,
@@ -85,7 +86,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
             ])?,
         ),
         db_role: DbRole::parse("alice")?,
-        description: myctx_types::ShortDescription::try_new("Scan")?,
+        description: myctx_types::DocumentBody::try_new("Scan")?,
         reason: Some(myctx_types::AuditReason::try_new("Upload")?),
     };
     let (tok, _) = caps.mint_upload(request).await?;
@@ -162,7 +163,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
         .await?;
     assert_eq!(resp_ct.status(), StatusCode::BAD_REQUEST);
 
-    // 5. Oversized X-Description (> 4 KiB) -> 413 Payload Too Large
+    // 5. Oversized X-Description (> 64 KiB) -> 413 Payload Too Large
     let resp_desc = app
         .clone()
         .oneshot(
@@ -170,29 +171,11 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
                 .method(Method::PUT)
                 .uri(format!("/u/{tok}/raw"))
                 .header("x-filename", "scan.pdf")
-                .header("x-description", "a".repeat(8192))
+                .header("x-description", "a".repeat(64 * 1024 + 1))
                 .body(Body::from("hello"))?,
         )
         .await?;
     assert_eq!(resp_desc.status(), StatusCode::PAYLOAD_TOO_LARGE);
-
-    // Even a control character beyond the limit must fail before acquiring the link.
-    let invalid = format!(
-        "{}\tmore",
-        "a".repeat(myctx_types::ShortDescription::MAX_CHARS)
-    );
-    let bad_desc = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::PUT)
-                .uri(format!("/u/{tok}/raw"))
-                .header("x-filename", "scan.pdf")
-                .header("x-description", invalid)
-                .body(Body::from("hello"))?,
-        )
-        .await?;
-    assert_eq!(bad_desc.status(), StatusCode::BAD_REQUEST);
 
     // The raw endpoint must use the same bounded slot as downloads.
 
@@ -245,6 +228,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
                 prefix: myctx_types::RecordPrefix::default(),
                 sensitive: false,
                 attach_to: Some(myctx_types::RecordUuid::now_v7()),
+                details: Default::default(),
             },
             caller: alice_with(
                 env,
@@ -254,7 +238,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
                 ])?,
             ),
             db_role: DbRole::parse("alice")?,
-            description: myctx_types::ShortDescription::try_new("Clip")?,
+            description: myctx_types::DocumentBody::try_new("Clip")?,
             reason: Some(myctx_types::AuditReason::try_new("Upload")?),
         })
         .await?;

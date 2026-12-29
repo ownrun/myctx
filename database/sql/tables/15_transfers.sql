@@ -23,7 +23,7 @@ CREATE TABLE mcp.blob_uploads (
   gen_commitment context.generation_commitment NOT NULL,
   encrypted_dek bytea,
   filename context.upload_filename NOT NULL,
-  description context.short_description DEFAULT '' NOT NULL,
+  description context.document_body DEFAULT '' NOT NULL,
   declared_mime_type context.mime_type,
   resolved_mime_type context.mime_type,
   reason context.audit_reason NOT NULL,
@@ -47,6 +47,10 @@ CREATE TABLE mcp.blob_uploads (
   declaration_digest bytea,
   -- The description for a sensitive file, encrypted. Then description is empty.
   sealed_description context.sealed_value,
+  -- The title, tags, dates and search aliases for a new file.
+  details jsonb DEFAULT '{}' NOT NULL,
+  -- The version with these contents, once it exists. It is not file_id if the file had the same contents before.
+  published_version_id uuid,
   CONSTRAINT blob_uploads_sealed CHECK (CASE WHEN sensitive THEN description = '' ELSE sealed_description IS NULL END),
   CONSTRAINT blob_uploads_check CHECK (part_size_bytes = (chunks_per_part::bigint * 1048576)),
   CONSTRAINT blob_uploads_check1 CHECK (total_parts = ((total_size_bytes - 1) / part_size_bytes + 1)::integer),

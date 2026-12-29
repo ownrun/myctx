@@ -19,6 +19,12 @@ pub struct CreateUploadLinkInput {
     pub space: Option<String>,
     pub prefix: Option<String>,
     pub description: Option<String>,
+    /// Without it, the file name.
+    pub title: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub starts_on: Option<String>,
+    pub ends_on: Option<String>,
+    pub search_aliases: Option<Vec<String>>,
     /// Add a version (needs `expected_revision`).
     pub replace_file_id: Option<String>,
     pub expected_revision: Option<i32>,
@@ -41,6 +47,12 @@ pub struct UploadFileInput {
     pub mime_type: Option<String>,
     /// For a PDF or scan, what it says, so that a search finds it.
     pub description: Option<String>,
+    /// Without it, `filename`.
+    pub title: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub starts_on: Option<String>,
+    pub ends_on: Option<String>,
+    pub search_aliases: Option<Vec<String>>,
     /// Add a version (needs `expected_revision`).
     pub replace_file_id: Option<String>,
     pub expected_revision: Option<i32>,
@@ -65,6 +77,11 @@ impl fmt::Debug for UploadFileInput {
             )
             .field("mime_type", &self.mime_type)
             .field("description", &self.description)
+            .field("title", &self.title)
+            .field("tags", &self.tags)
+            .field("starts_on", &self.starts_on)
+            .field("ends_on", &self.ends_on)
+            .field("search_aliases", &self.search_aliases)
             .field("replace_file_id", &self.replace_file_id)
             .field("expected_revision", &self.expected_revision)
             .field("reason", &self.reason)

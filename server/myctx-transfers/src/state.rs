@@ -156,8 +156,10 @@ impl FilesState {
             capability_token_hash: Some(TokenHash::of(token)),
         };
         let reason = cap.reason_or("Multipart capability upload");
+        // The page sends an empty one if the person wrote nothing.
         let description = req
             .description
+            .filter(|text| !text.trim().is_empty())
             .unwrap_or_else(|| cap.description.as_str().to_owned());
 
         // Any failure after the claim must happen inside `run_multipart`, which releases the link.
@@ -318,7 +320,9 @@ impl ReservedUpload<'_> {
             NewContents {
                 place: cap.place.clone(),
                 filename,
-                description: description.unwrap_or_else(|| cap.description.as_str().to_owned()),
+                description: description
+                    .filter(|text| !text.trim().is_empty())
+                    .unwrap_or_else(|| cap.description.as_str().to_owned()),
                 mime_type,
             },
             staged,

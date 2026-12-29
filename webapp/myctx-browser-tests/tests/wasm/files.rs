@@ -16,8 +16,8 @@ use myctx_console_api::transfers::{
     MultipartInitRequest, MultipartInitResponse, MultipartPartResponse,
 };
 use myctx_types::{
-    AclRole, PageNumber, RecordPrefix, RecordUuid, SpaceName, StoreName, UploadUuid, Username,
-    VersionUuid,
+    AclRole, DocumentBody, PageNumber, RecordPrefix, RecordUuid, SpaceName, StoreName, UploadUuid,
+    Username, VersionUuid,
 };
 use tokio::sync::{Mutex, Notify};
 
@@ -606,6 +606,15 @@ async fn a_large_file_goes_up_in_parts_and_old_unfinished_uploads_are_gone() -> 
 
     choose_file(&page, "film.txt", "0123456789").await?;
     page.get_by_label("Prefix").fill("Films").await?;
+    page.get_by_label("File description (optional)")
+        .fill("Two lines\nabout it")
+        .await?;
+    page.get_by_label("Tags").fill("Holiday, home").await?;
+    page.get_by_label("Other words to find it by")
+        .fill("video")
+        .await?;
+    page.get_by_label("Ends on").fill("2027-01-31").await?;
+    page.screenshots("files-upload-details").await?;
     page.get_by_role("button", Some(NameMatch::exact("Upload file")))
         .click()
         .await?;
@@ -615,6 +624,18 @@ async fn a_large_file_goes_up_in_parts_and_old_unfinished_uploads_are_gone() -> 
     assert_eq!(started[0].space, Some(SpaceName::try_new("alice")?));
     assert_eq!(started[0].prefix, Some(RecordPrefix::try_new("Films")?));
     assert_eq!(started[0].attach_to, None);
+    let description = started[0].description.as_ref();
+    assert_eq!(
+        description.map(DocumentBody::as_str),
+        Some("Two lines\nabout it")
+    );
+    let details = &started[0].details;
+    assert_eq!(details.tags, ["holiday", "home"]);
+    assert_eq!(details.search_aliases, ["video"]);
+    assert_eq!(
+        details.ends_on,
+        Some(myctx_browser_tests::fixtures::utc_ts(2027, 1, 31, 0, 0, 0))
+    );
     page.close().await
 }
 

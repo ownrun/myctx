@@ -64,6 +64,17 @@ BEGIN
     RAISE EXCEPTION 'Exceeded document cap';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   IF (SELECT file_bytes FROM context.upload_budget(false,NULL)) <> 4 THEN RAISE EXCEPTION 'Missing override'; END IF;
+  -- A file counts as a record, with its title and text.
+  BEGIN
+    PERFORM pg_temp.file(doc, 'a.txt', 'text/plain', pg_temp.blob('x'));
+    RAISE EXCEPTION 'A file exceeded the document cap';
+  EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
+  PERFORM set_config('myctx.quotas','{
+    "period":"day",
+    "server":{"documents":5,"content_bytes":16,"file_bytes":7,"embedding_bytes":10},
+    "per_user":{"documents":3,"content_bytes":6,"file_bytes":3,"embedding_bytes":8},
+    "users":{"quota_alice":{"content_bytes":17,"file_bytes":4}}
+  }',true);
   f := pg_temp.file(doc, 'a.txt', 'text/plain', pg_temp.blob(decode('61626364','hex')));
   -- Failed replacement must roll back both the archive and the new charge.
   BEGIN
@@ -99,13 +110,13 @@ BEGIN
     RAISE EXCEPTION 'Exceeded server budget';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   BEGIN
-    PERFORM context.add_record('document', 'quota_bob', 'four');
+    PERFORM context.add_record('document', 'quota_bob', 'five!');
     RAISE EXCEPTION 'Exceeded aggregate content cap';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   -- Failed content check must have rolled back the document count.
   doc := context.add_record('document', 'quota_bob', 'abc');
   PERFORM context.add_blob(repeat('b',64),3,'blob:sha256/'||repeat('b',64));
-  PERFORM pg_temp.file(doc, 'c.txt', 'text/plain', repeat('b',64));
+  PERFORM pg_temp.file(doc, 'c', 'text/plain', repeat('b',64));
   IF (SELECT file_bytes FROM context.upload_budget(false,NULL)) <> 0 THEN RAISE EXCEPTION 'Stored bytes unaccounted'; END IF;
   PERFORM set_config('myctx.quotas','{"per_user":{"content_bytes":0}}',true);
   PERFORM pg_temp.save(doc, p_title => 'a');
@@ -115,14 +126,15 @@ BEGIN
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   UPDATE context.records SET archived_at=now() WHERE id=doc;
   RESET ROLE;
-  IF (SELECT used FROM context.quota_usage WHERE user_id IS NULL AND resource='documents') IS DISTINCT FROM 2
-    OR (SELECT used FROM context.quota_usage WHERE user_id IS NULL AND resource='content_bytes') IS DISTINCT FROM 8
+  IF (SELECT used FROM context.quota_usage WHERE user_id IS NULL AND resource='documents') IS DISTINCT FROM 4
+    OR (SELECT used FROM context.quota_usage WHERE user_id IS NULL AND resource='content_bytes') IS DISTINCT FROM 14
     OR (SELECT used FROM context.quota_usage WHERE user_id IS NULL AND resource='file_bytes') IS DISTINCT FROM 7
     OR (SELECT used FROM context.quota_usage WHERE user_id IS NULL AND resource='embedding_bytes') IS DISTINCT FROM 10 THEN
     RAISE EXCEPTION 'Rollback or shrink left incorrect server totals';
   END IF;
-  DELETE FROM context.record_versions WHERE record_id = f;
-  IF (SELECT used FROM context.quota_usage WHERE user_id IS NULL AND resource='file_bytes') IS DISTINCT FROM 3
+  DELETE FROM context.records WHERE id = f;
+  IF (SELECT jsonb_object_agg(resource, used) FROM context.quota_usage WHERE user_id IS NULL) - 'embedding_bytes'
+       IS DISTINCT FROM '{"documents":3,"content_bytes":9,"file_bytes":3}'
      OR EXISTS (SELECT FROM context.quota_objects WHERE object_id=f) THEN
     RAISE EXCEPTION 'Physical deletion did not release file usage';
   END IF;
@@ -207,7 +219,7 @@ DECLARE
   original UUID := context.resolve_user_id('quota_original');
 BEGIN
   IF EXISTS (SELECT FROM context.quota_usage WHERE user_id = context.resolve_user_id('quota_first'))
-     OR (SELECT used FROM context.quota_usage WHERE user_id=original AND resource='content_bytes') IS DISTINCT FROM 4
+     OR (SELECT used FROM context.quota_usage WHERE user_id=original AND resource='content_bytes') IS DISTINCT FROM 12
      OR (SELECT used FROM context.quota_usage WHERE user_id=original AND resource='file_bytes') IS DISTINCT FROM 5 THEN
     RAISE EXCEPTION 'Reused username changed historical ownership';
   END IF;
@@ -240,7 +252,7 @@ END;
 $$;
 ROLLBACK;
 
--- A file costs what it holds, never a document. Who uploaded its current version pays for its vectors.
+-- Everything counts as a record, and a file also with its contents. Who uploaded the current ones pays for the vectors.
 BEGIN;
 \ir ../../helpers/records.sql
 \ir ../../helpers/blob.sql
@@ -259,7 +271,7 @@ DECLARE
   doc uuid;
 BEGIN
   PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.user_id', mom::text, true),
-    set_config('myctx.quotas', '{"per_user":{"documents":1,"file_bytes":9}}', true);
+    set_config('myctx.quotas', '{"per_user":{"documents":4,"file_bytes":9}}', true);
   SET LOCAL ROLE myctx_user;
   INSERT INTO context.circles (name) VALUES ('quota_home');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('quota_home', dad, 'write');
@@ -271,13 +283,15 @@ BEGIN
   file := context.add_record('file', 'quota_home', 'a.txt', p_mime => 'text/plain', p_checksum => pg_temp.blob('x'));
   RESET ROLE;
   ASSERT (SELECT jsonb_object_agg(resource, used) FROM context.quota_usage WHERE user_id = mom) - 'content_bytes'
-    = '{"documents":1,"file_bytes":9}', 'one document with two files, and a file on its own';
+    = '{"documents":4,"file_bytes":9}', 'one document with two files, and a file on its own';
 
   SET LOCAL ROLE myctx_user;
   PERFORM context.reserve_embedding_bytes(5, file);
   PERFORM set_config('myctx.user_id', dad::text, true);
   PERFORM pg_temp.replace_file(file, 'text/plain', pg_temp.blob('y'));
   PERFORM set_config('myctx.user_id', mom::text, true);
+  -- A new title does not change who uploaded the contents.
+  PERFORM pg_temp.save(file, 'd.txt');
   PERFORM context.reserve_embedding_bytes(7, file);
   RESET ROLE;
   ASSERT (SELECT array_agg(used ORDER BY used) FROM context.quota_usage WHERE resource = 'embedding_bytes' AND user_id IS NOT NULL)
@@ -308,5 +322,53 @@ BEGIN
   DELETE FROM context.quota_objects WHERE object_id = doc;
   DELETE FROM context.records WHERE id = doc;
   ASSERT NOT EXISTS (SELECT FROM context.records WHERE id = doc), 'removed';
+END $$;
+ROLLBACK;
+
+-- The same contents count once in all versions of a file, for the person who added them first, until the last of these
+-- versions is gone.
+BEGIN;
+\ir ../../helpers/records.sql
+\ir ../../helpers/blob.sql
+INSERT INTO context.users (username) VALUES ('once_mom'), ('once_dad');
+CREATE FUNCTION pg_temp.used() RETURNS text LANGUAGE sql SECURITY DEFINER AS $$
+  SELECT string_agg(CASE WHEN user_id IS NULL THEN 'server' ELSE context.person_name(user_id) END || ' ' || used, ', ' ORDER BY user_id IS NULL, context.person_name(user_id))
+  FROM context.quota_usage WHERE resource = 'file_bytes' AND used > 0
+$$;
+DO $$
+DECLARE
+  mom uuid := context.resolve_user_id('once_mom');
+  dad uuid := context.resolve_user_id('once_dad');
+  file uuid;
+  step record;
+BEGIN
+  PERFORM set_config('myctx.scopes', 'console:full', true), set_config('myctx.user_id', mom::text, true);
+  SET LOCAL ROLE myctx_user;
+  file := context.add_record('file', 'once_mom', 'a.txt', p_mime => 'text/plain', p_checksum => pg_temp.blob('one'));
+  INSERT INTO context.record_members (record_id, user_id, role) VALUES (file, dad, 'owner');
+  FOR step IN SELECT * FROM (VALUES
+    ('a new title', mom, $q$SELECT pg_temp.save($1, 'b.txt')$q$, 'once_mom 3, server 3'),
+    ('other contents', dad, $q$SELECT pg_temp.replace_file($1, 'text/plain', pg_temp.blob('two!'))$q$, 'once_dad 4, once_mom 3, server 7'),
+    ('the first contents again', dad, $q$SELECT pg_temp.replace_file($1, 'text/plain', pg_temp.blob('one'))$q$, 'once_dad 4, once_mom 3, server 7'),
+    ('another type', dad, $q$SELECT pg_temp.replace_file($1, 'text/csv', pg_temp.blob('one'))$q$, 'once_dad 4, once_mom 3, server 7'),
+    ('going back', mom, $q$SELECT context.restore_version($1, 5, (SELECT id FROM context.record_versions WHERE record_id = $1 AND version = 3))$q$,
+      'once_dad 4, once_mom 3, server 7'),
+    ('going back again', mom, $q$SELECT context.restore_version($1, 6, (SELECT id FROM context.record_versions WHERE record_id = $1 AND version = 1))$q$,
+      'once_dad 4, once_mom 3, server 7'),
+    ('another owner', mom, $q$DELETE FROM context.record_members WHERE record_id = $1 AND user_id = context.resolve_user_id('once_mom')$q$,
+      'once_dad 4, once_mom 3, server 7')
+  ) t (what, person, query, expected) LOOP
+    PERFORM set_config('myctx.user_id', step.person::text, true);
+    EXECUTE step.query USING file;
+    ASSERT pg_temp.used() = step.expected, format('%s: %s', step.what, pg_temp.used());
+  END LOOP;
+  RESET ROLE;
+  -- Versions 1, 2, 4, 5 and 7 have the first contents.
+  DELETE FROM context.record_versions WHERE record_id = file AND version IN (1, 3);
+  ASSERT pg_temp.used() = 'once_dad 4, once_mom 3, server 7', 'two versions are gone: ' || pg_temp.used();
+  DELETE FROM context.record_versions WHERE record_id = file AND version IN (2, 4, 5, 6);
+  ASSERT pg_temp.used() = 'once_mom 3, server 3', 'only the current version is left: ' || pg_temp.used();
+  DELETE FROM context.records WHERE id = file;
+  ASSERT pg_temp.used() IS NULL AND NOT EXISTS (SELECT FROM context.quota_objects), 'the file is gone';
 END $$;
 ROLLBACK;

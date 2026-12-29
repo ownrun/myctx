@@ -1,13 +1,17 @@
+use std::sync::atomic::Ordering;
+
 use leptos::prelude::*;
-use myctx_console_api::records::{
-    ContentDocumentVersionsResponse, ContentVersionSummary, VersionMutationRequest,
-};
+use leptos::task::spawn_local;
+use myctx_console_api::Timestamp;
+use myctx_console_api::records::{ContentDocumentVersionsResponse, ContentVersionSummary};
 
 use super::FilePage;
 use crate::api::transfers::build_file_download_url;
 use crate::components::Loaded;
+use crate::pages::records::history::{VersionChange, VersionChangeDialog};
+use crate::routes::FlashMessage;
 use crate::ui::{
-    ConfirmDialogSpec, ConfirmModal, PreviewTarget, SectionHead, format_bytes, format_person,
+    AliveGuard, PreviewTarget, SectionHead, date_text, format_bytes, format_person,
     format_relative_past_ts, format_ts_iso,
 };
 
@@ -17,34 +21,25 @@ pub(super) fn VersionsSection(
     file: FilePage,
     preview: RwSignal<Option<PreviewTarget>>,
 ) -> impl IntoView {
-    let deleting = RwSignal::new(Option::<i32>::None);
+    let change = RwSignal::new(Option::<VersionChange>::None);
     // Deleting an earlier version does not change the revision of the file.
     let deleted = RwSignal::new(0u32);
-    let current = Memo::new(move |_| file.record.with(|record| (record.id, record.revision)));
-    let request = move || VersionMutationRequest {
-        expected_revision: current.get_untracked().1,
-        reason: None,
-    };
-
-    let restore = Callback::new(move |version: i32| {
-        let req = request();
-        file.run(
-            move |api| api.restore_version(current.get_untracked().0, version, &req),
-            "Restored as a new version.",
-            move |_| file.reload.run(()),
-        );
+    // The version whose description is on its way. If the person opens or closes a preview meanwhile, it comes too late.
+    let awaited = StoredValue::new(Option::<i32>::None);
+    Effect::new(move |_| {
+        preview.track();
+        awaited.set_value(None);
     });
-    let delete = move |version: i32| {
-        let req = request();
-        file.run(
-            move |api| api.delete_version(current.get_untracked().0, version, &req),
-            "Moved the version to the trash.",
-            move |_| {
-                deleting.set(None);
-                deleted.update(|count| *count += 1);
-            },
-        );
-    };
+    let current = Memo::new(move |_| file.record.with(|record| (record.id, record.revision)));
+    let ask = Callback::new(move |(version, delete)| {
+        let (record_id, revision) = current.get_untracked();
+        change.set(Some(VersionChange {
+            record_id,
+            version,
+            revision,
+            delete,
+        }));
+    });
 
     view! {
         <section class="section-block" aria-label="Versions">
@@ -62,7 +57,7 @@ pub(super) fn VersionsSection(
                     view! {
                         <div class="flush-list">
                             {history.versions.into_iter().map(|version| view! {
-                                <VersionRow file version latest preview restore deleting />
+                                <VersionRow file version latest preview awaited ask />
                             }).collect_view()}
                             {history.hidden_earlier_versions.then(|| view! {
                                 <div class="flush-note">
@@ -74,20 +69,53 @@ pub(super) fn VersionsSection(
                 }
             />
         </section>
-        {move || deleting.get().map(|version| view! {
-            <ConfirmModal
-                spec=ConfirmDialogSpec {
-                    title: format!("Delete version {version}?"),
-                    body: "Only this version goes to the trash. An owner can restore it from there until its days are over. Backups keep a copy until they expire, and people or assistants may have copied it. A password that leaked must still be changed.".to_string(),
-                    confirm_label: "Delete version".to_string(),
-                    danger: true,
+        <VersionChangeDialog
+            api_store=file.api
+            change=change
+            on_done=Callback::new(move |done: VersionChange| {
+                if done.delete {
+                    deleted.update(|count| *count += 1);
+                } else {
+                    file.reload.run(());
                 }
-                busy=file.busy.into()
-                on_confirm=Callback::new(move |()| delete(version))
-                on_cancel=Callback::new(move |()| deleting.set(None))
-            />
-        })}
+            })
+            on_reload=file.reload
+            on_flash=file.on_flash
+            on_auth_err=file.on_auth_err
+        />
     }
+}
+
+/// What a version changed, and its tags and dates, so that the person can tell versions with the same contents apart.
+fn version_details(
+    changed: &[String],
+    tags: &[String],
+    starts_on: Option<Timestamp>,
+    ends_on: Option<Timestamp>,
+) -> Option<String> {
+    let changed: Vec<&str> = [
+        ("contents", "contents"),
+        ("title", "name"),
+        ("body", "description"),
+        ("tags", "tags"),
+        ("starts_on", "start date"),
+        ("ends_on", "end date"),
+    ]
+    .into_iter()
+    .filter(|(field, _)| changed.iter().any(|name| name == field))
+    .map(|(_, label)| label)
+    .collect();
+    let parts: Vec<String> = [
+        ("Changed", changed.join(", ")),
+        ("Tags:", tags.join(", ")),
+        ("Starts on", date_text(starts_on)),
+        ("Ends on", date_text(ends_on)),
+    ]
+    .into_iter()
+    .filter(|(_, value)| !value.is_empty())
+    .map(|(label, value)| format!("{label} {value}"))
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(" \u{00B7} "))
 }
 
 #[component]
@@ -96,8 +124,9 @@ fn VersionRow(
     version: ContentVersionSummary,
     latest: i32,
     preview: RwSignal<Option<PreviewTarget>>,
-    restore: Callback<i32>,
-    deleting: RwSignal<Option<i32>>,
+    awaited: StoredValue<Option<i32>>,
+    /// Asks before it goes back to a version, or deletes it if that is `true`.
+    ask: Callback<(i32, bool)>,
 ) -> impl IntoView {
     let number = version.version;
     let earlier = number != latest;
@@ -130,6 +159,44 @@ fn VersionRow(
                 })
         });
     let shown = StoredValue::new(shown);
+    // Somebody can have changed the file since the page loaded it.
+    let loaded = file.record.with_untracked(|record| {
+        let now = record.contents.as_ref();
+        now.is_some_and(|now| now.version_id == version.version_id)
+    });
+    let alive = AliveGuard::new();
+    let open = move |_| {
+        let (Some(mut target), Some(alive_tok)) = (shown.get_value(), alive.token()) else {
+            return;
+        };
+        if loaded {
+            preview.set(Some(target));
+            return;
+        }
+        // The list has no descriptions, and the one of today can say something else.
+        let client = file.api.get_value();
+        awaited.set_value(Some(number));
+        spawn_local(async move {
+            let then = client.document_version_full(id, number).await;
+            if !alive_tok.load(Ordering::Acquire) || awaited.get_value() != Some(number) {
+                return;
+            }
+            match then {
+                Ok(then) => {
+                    target.file.description = then.body;
+                    preview.set(Some(target));
+                }
+                Err(err) if err.requires_auth_redirect() => file.on_auth_err.run(err),
+                Err(err) => file.on_flash.run(FlashMessage::err(err.message)),
+            }
+        });
+    };
+    let details = version_details(
+        &version.changed_fields,
+        version.tags.as_deref().unwrap_or_default(),
+        version.starts_on,
+        version.ends_on,
+    );
 
     view! {
         <div class="flush-row record-row">
@@ -148,6 +215,7 @@ fn VersionRow(
                     )}
                     {size.map(|size| format!(" \u{00B7} {size}"))}
                 </div>
+                {details.map(|details| view! { <div class="row-sub">{details}</div> })}
             </div>
             <div class="record-row-actions">
                 {shown.with_value(Option::is_some).then(|| view! {
@@ -155,7 +223,7 @@ fn VersionRow(
                         type="button"
                         class="btn btn-sm"
                         aria-label=format!("Preview version {number}")
-                        on:click=move |_| preview.set(shown.get_value())
+                        on:click=open
                     >
                         "Preview"
                     </button>
@@ -176,7 +244,7 @@ fn VersionRow(
                         class="btn btn-sm"
                         aria-label=format!("Restore version {number}")
                         disabled=move || file.busy.get()
-                        on:click=move |_| restore.run(number)
+                        on:click=move |_| ask.run((number, false))
                     >
                         "Restore"
                     </button>
@@ -187,12 +255,33 @@ fn VersionRow(
                         class="btn btn-sm btn-danger"
                         aria-label=format!("Delete version {number}")
                         disabled=move || file.busy.get()
-                        on:click=move |_| deleting.set(Some(number))
+                        on:click=move |_| ask.run((number, true))
                     >
                         "Delete"
                     </button>
                 </Show>
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_version_says_what_it_changed() {
+        assert_eq!(version_details(&[], &[], None, None), None);
+        let changed = ["tags", "title"].map(str::to_string);
+        assert_eq!(
+            version_details(
+                &changed,
+                &["home".to_string(), "rent".to_string()],
+                None,
+                Some(Timestamp::UNIX_EPOCH)
+            )
+            .as_deref(),
+            Some("Changed name, tags \u{00B7} Tags: home, rent \u{00B7} Ends on 1970-01-01")
+        );
     }
 }

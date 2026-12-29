@@ -49,9 +49,11 @@ expected_table (role_name, name, rights) AS (
 expected_function (role_name, name, allowed) AS (
   VALUES
     ('myctx_mcp', 'context.assert_upload_publishable(uuid, text)', false),
+    ('myctx_mcp', 'context.note_upload_published(uuid, uuid)', false),
     ('myctx_mcp', 'ingest.sources_to_sync()', true),
     ('myctx_mcp', 'mcp.check_file_published(uuid)', true),
     ('myctx_user', 'context.assert_upload_publishable(uuid, text)', true),
+    ('myctx_user', 'context.note_upload_published(uuid, uuid)', true),
     ('myctx_user', 'mcp.check_file_published(uuid)', false)
 ),
 

@@ -82,6 +82,7 @@ INSERT INTO allowed VALUES
   ('context.ask_access(uuid[],uuid[],text)'),
   ('context.ask_action(jsonb,uuid[],text,text,boolean)'),
   ('context.assert_upload_publishable(uuid,text)'),
+  ('context.note_upload_published(uuid,uuid)'),
   ('context.circle_has_sensitive(text)'),
   ('context.clear_record_chunks()'),
   ('context.embedding_cutoff(text)'),
@@ -171,7 +172,7 @@ INSERT INTO allowed VALUES
   ('context.move_to_trash(uuid,integer,integer,uuid)'),
   ('context.replace_file(uuid,integer,text,text,text,text,uuid)'),
   ('context.restore_from_trash(uuid,uuid)'),
-  ('context.restore_version(uuid,integer,uuid,text)'),
+  ('context.restore_version(uuid,integer,uuid)'),
   (
     'context.save_record(uuid,integer,timestamp with time zone,timestamp with time zone,text,text,text[],text,text[],bytea)' -- noqa: LT05
   ),

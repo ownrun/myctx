@@ -239,6 +239,8 @@ pub async fn describe(admin: &PgPool) -> Result<Vec<(String, String)>> {
     )
 }
 
+/// Whether a down migration always refuses. One that only refuses for some data says `RAISE feature_not_supported`,
+/// which is the same code.
 pub fn irreversible(m: &sqlx::migrate::Migration) -> bool {
     m.migration_type.is_down_migration()
         && m.sql

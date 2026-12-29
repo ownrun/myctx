@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use myctx_console_api::auth::UploadCapabilitiesView;
-use myctx_console_api::transfers::MultipartInitRequest;
+use myctx_console_api::transfers::{MultipartInitRequest, NewFileDetails};
 use myctx_types::{
-    RecordPrefix, RecordUuid, ShortDescription, SpaceName, UploadFilename, UploadUuid, UserId,
+    DocumentBody, RecordPrefix, RecordUuid, SpaceName, UploadFilename, UploadUuid, UserId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +75,8 @@ pub enum UploadTarget {
         prefix: RecordPrefix,
         attach_to: Option<RecordUuid>,
         sensitive: bool,
+        #[serde(default)]
+        details: NewFileDetails,
     },
     /// A new version of a file, based on this revision.
     Replace { file_id: RecordUuid, revision: i32 },
@@ -107,6 +109,13 @@ impl UploadTarget {
         }
     }
 
+    pub const fn details(&self) -> Option<&NewFileDetails> {
+        match self {
+            Self::New { details, .. } => Some(details),
+            Self::Replace { .. } => None,
+        }
+    }
+
     pub const fn sensitive(&self) -> bool {
         matches!(
             self,
@@ -121,7 +130,7 @@ impl UploadTarget {
         &self,
         filename: UploadFilename,
         total_size_bytes: u64,
-        description: Option<ShortDescription>,
+        description: Option<DocumentBody>,
         mime_type: Option<String>,
     ) -> MultipartInitRequest {
         let (space, prefix, replace_file_id, expected_revision) = match self {
@@ -140,6 +149,7 @@ impl UploadTarget {
             filename: self.filename().cloned().unwrap_or(filename),
             total_size_bytes,
             description,
+            details: self.details().cloned().unwrap_or_default(),
             mime_type,
             expected_sha256: None,
             reason: None,
@@ -347,6 +357,10 @@ pub fn resolve_resumable_session(
     {
         return Some(candidate);
     }
+    // The browser does not store the description of a sensitive file, so it cannot see that this one is another.
+    if identity.target.sensitive() {
+        return None;
+    }
     find_matching_session(stored_sessions, identity)
 }
 
@@ -501,6 +515,7 @@ mod tests {
             prefix: RecordPrefix::default(),
             attach_to: Some(document),
             sensitive,
+            details: NewFileDetails::default(),
         })
     }
 
@@ -829,6 +844,7 @@ mod tests {
             prefix: RecordPrefix::default(),
             attach_to: Some(doc_id),
             sensitive: false,
+            details: NewFileDetails::default(),
         };
         [sensitive, replaced, elsewhere].iter().for_each(|target| {
             let other = SessionIdentity { target, ..match_id };

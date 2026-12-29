@@ -5,12 +5,11 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_console_api::search::{ContentDocumentSummary, DocumentsQuery};
-use myctx_types::{RecordUuid, SpaceName, UploadFilename};
+use myctx_types::{RecordUuid, SpaceName};
 use wasm_bindgen::JsCast;
 
 use super::model::{UploadTargetMode, validate_staged_file_size};
-use crate::api::transfers::upload::UploadTarget;
-use crate::components::{Place, PlacePicker};
+use crate::components::{NewFileFields, Place, PlacePicker};
 use crate::pages::transfers::engine::UploadController;
 use crate::pages::transfers::upload_ui::UploadStagingAndProgress;
 use crate::routes::FlashMessage;
@@ -41,8 +40,6 @@ pub(super) struct UploadPickerState {
     set_picking_upload: WriteSignal<bool>,
     pending_meta: ReadSignal<Option<(String, u64)>>,
     set_pending_meta: WriteSignal<Option<(String, u64)>>,
-    pending_filename: ReadSignal<String>,
-    set_pending_filename: WriteSignal<String>,
     upload_mode: ReadSignal<UploadTargetMode>,
     set_upload_mode: WriteSignal<UploadTargetMode>,
     upload_sensitive: ReadSignal<bool>,
@@ -63,7 +60,6 @@ impl UploadPickerState {
     ) -> Self {
         let (picking_upload, set_picking_upload) = signal(false);
         let (pending_meta, set_pending_meta) = signal(Option::<(String, u64)>::None);
-        let (pending_filename, set_pending_filename) = signal(String::new());
         let (upload_mode, set_upload_mode) = signal(UploadTargetMode::Alone);
         let (upload_sensitive, set_upload_sensitive) = signal(false);
         let (attach_doc_query, set_attach_doc_query) = signal(String::new());
@@ -82,8 +78,6 @@ impl UploadPickerState {
             set_picking_upload,
             pending_meta,
             set_pending_meta,
-            pending_filename,
-            set_pending_filename,
             upload_mode,
             set_upload_mode,
             upload_sensitive,
@@ -112,7 +106,7 @@ impl UploadPickerState {
     fn clear_staged(self) {
         self.pending_file.set_value(None);
         self.set_pending_meta.set(None);
-        self.set_pending_filename.set(String::new());
+        self.upload.new_file.reset(String::new());
         self.set_upload_sensitive.set(false);
         self.choose_document(None);
     }
@@ -204,37 +198,25 @@ impl UploadPickerState {
         }
         let name = file.name();
         self.pending_file.set_value(Some(file));
-        self.set_pending_meta.set(Some((name.clone(), size_bytes)));
-        self.set_pending_filename.set(name);
+        self.upload.new_file.reset(name.clone());
+        self.set_pending_meta.set(Some((name, size_bytes)));
         self.set_picking_upload.set(true);
     }
 
-    fn valid_filename(self) -> Option<UploadFilename> {
-        UploadFilename::try_new(self.pending_filename.get().trim()).ok()
-    }
-
     fn submit(self) {
-        let (Some(filename), Ok(place)) =
-            untrack(|| (self.valid_filename(), self.upload.place.chosen()))
-        else {
+        let sensitive = self.upload_sensitive.get_untracked();
+        let attach_to = self.attach_to.get_untracked().map(|document| document.id);
+        let Some((target, description)) = self.upload.new_target(attach_to, sensitive) else {
             return;
         };
         let Some(file) = self.pending_file.try_get_value().flatten() else {
             return;
         };
-        let sensitive = self.upload_sensitive.get_untracked();
         // The offer to share the file names it as sensitive.
         self.upload.set_choice_sensitive.set(sensitive);
-        let target = UploadTarget::New {
-            filename: Some(filename),
-            space: place.space,
-            prefix: place.prefix,
-            attach_to: self.attach_to.get_untracked().map(|document| document.id),
-            sensitive,
-        };
         self.set_picking_upload.set(false);
         self.clear_staged();
-        self.upload.start(file, target, None, String::new(), None);
+        self.upload.start(file, target, None, description, None);
     }
 }
 
@@ -466,18 +448,10 @@ pub(super) fn FilesUploadPicker(
                                             state.submit();
                                         }
                                     >
-                                        <label class="field-label">
-                                            <span>"Filename"</span>
-                                            <input
-                                                type="text"
-                                                required=true
-                                                prop:value=move || state.pending_filename.get()
-                                                on:input=move |ev| state.set_pending_filename.set(event_target_value(&ev))
-                                            />
-                                        </label>
-                                        <Show when=move || state.valid_filename().is_none()>
-                                            <p class="dest-err" role="alert">"Enter a filename without slashes."</p>
-                                        </Show>
+                                        <NewFileFields
+                                            choice=state.upload.new_file
+                                            sensitive=state.upload_sensitive.into()
+                                        />
                                         <PlacePicker
                                             choice=state.upload.place
                                             spaces=spaces
@@ -491,10 +465,7 @@ pub(super) fn FilesUploadPicker(
                                             <button
                                                 class="btn btn-primary btn-sm"
                                                 type="submit"
-                                                disabled=move || {
-                                                    state.valid_filename().is_none()
-                                                        || state.upload.place.chosen().is_err()
-                                                }
+                                                disabled=move || !state.upload.is_new_file_ready(state.upload_sensitive.get())
                                             >
                                                 {submit_label}
                                             </button>

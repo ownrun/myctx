@@ -80,6 +80,9 @@ BEGIN
   INSERT INTO mcp.auth_audit_log (user_id, action, actor, details)
     VALUES (mom, 'secret.read', 'agent', jsonb_build_object('document_id', doc, 'key', pg_temp.w('zqfield', 'name of an old field')));
   PERFORM pg_temp.upload('published', version, NULL, NULL, pg_temp.w('zqupdone', 'finished upload'));
+  -- This one found that the file had its contents already, so there is no version with its own ID.
+  PERFORM pg_temp.upload('published', gen_random_uuid(), NULL, NULL, pg_temp.w('zqupsame', 'finished upload of the same contents'));
+  UPDATE mcp.blob_uploads SET published_version_id = version WHERE filename = 'zqupsame.pdf';
   PERFORM pg_temp.upload('aborted', gen_random_uuid(), doc, NULL, pg_temp.w('zqupended', 'ended upload'));
   PERFORM pg_temp.upload('object_committed', gen_random_uuid(), doc, NULL, pg_temp.w('zqupopen', 'open upload to the document'));
   PERFORM pg_temp.upload('open', gen_random_uuid(), NULL, version, pg_temp.w('zqupreplace', 'open upload that replaces the file'));
@@ -137,7 +140,8 @@ BEGIN
   ASSERT (SELECT count(*) FROM context.records) = 3 AND EXISTS (SELECT FROM context.records WHERE id = kept), 'the attached file';
   ASSERT (SELECT jsonb_object_agg(filename, status) FROM mcp.blob_uploads WHERE filename <> 'deleted') = '{"zqkeptupload.pdf":"object_committed"}', 'the upload of the attached file';
   ASSERT (SELECT array_agg(status) FROM mcp.blob_uploads WHERE filename = 'deleted') = '{abort_requested,abort_requested}', 'open uploads end';
-  ASSERT (SELECT jsonb_object_agg(resource, used) FROM context.quota_usage WHERE user_id = mom) = before || '{"file_bytes":3}', 'quota';
+  ASSERT (SELECT jsonb_object_agg(resource, used) FROM context.quota_usage WHERE user_id = mom) = before || jsonb_build_object(
+    'documents', (before ->> 'documents')::integer + 1, 'content_bytes', (before ->> 'content_bytes')::integer + 10, 'file_bytes', 3), 'quota';
 
   -- The log tells the last owners what is gone, and nobody else.
   PERFORM set_config('myctx.user_id', mom::text, true), set_config('myctx.scopes', 'console:full', true);
@@ -148,5 +152,38 @@ BEGIN
   ASSERT NOT EXISTS (SELECT FROM context.audit_log WHERE record_id IN (doc, file)), 'what an assistant sees';
   PERFORM set_config('myctx.agent_id', '', true), set_config('myctx.user_id', dad::text, true);
   ASSERT NOT EXISTS (SELECT FROM context.audit_log WHERE record_id IN (doc, file)), 'what a reader sees';
+END $$;
+ROLLBACK;
+
+-- What was read from the contents of a file stays while a version has these contents, and they count until then.
+BEGIN;
+\ir ../../helpers/records.sql
+\ir ../../helpers/blob.sql
+INSERT INTO context.users (username) VALUES ('p_mom');
+DO $$
+DECLARE
+  mom uuid := context.resolve_user_id('p_mom');
+  file uuid; first uuid; second uuid;
+  used bigint[];
+BEGIN
+  PERFORM set_config('myctx.user_id', mom::text, true), set_config('myctx.scopes', 'console:full', true);
+  SET LOCAL ROLE myctx_user;
+  file := context.add_record('file', 'p_mom', 'scan.pdf', p_mime => 'application/pdf', p_checksum => pg_temp.blob('one'));
+  first := pg_temp.current_version(file);
+  PERFORM pg_temp.page(file, 1, 'read from one');
+  PERFORM pg_temp.save(file, p_title => 'letter.pdf');
+  second := pg_temp.current_version(file);
+  PERFORM pg_temp.replace_file(file, 'application/pdf', pg_temp.blob('three'));
+  PERFORM context.move_to_trash(file, 3, 0, second);
+  RESET ROLE;
+  PERFORM context.purge_trash();
+  ASSERT (SELECT array_agg((version_id = first, body)::text) FROM context.record_pages) = '{"(t,\"read from one\")"}', 'the text moved back';
+  used := ARRAY(SELECT q.used FROM context.quota_usage q WHERE user_id = mom AND resource = 'file_bytes');
+  SET LOCAL ROLE myctx_user;
+  PERFORM context.move_to_trash(file, r.revision, 0, first) FROM context.records r WHERE r.id = file;
+  RESET ROLE;
+  PERFORM context.purge_trash();
+  ASSERT used = '{8}' AND (SELECT q.used FROM context.quota_usage q WHERE user_id = mom AND resource = 'file_bytes') = 5, 'the quota';
+  ASSERT NOT EXISTS (SELECT FROM context.record_pages), 'the text went with the last version';
 END $$;
 ROLLBACK;

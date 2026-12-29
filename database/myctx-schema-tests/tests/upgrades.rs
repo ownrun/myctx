@@ -753,6 +753,129 @@ async fn files_keep_their_ids_and_versions_after_an_upgrade() -> Result<()> {
     .await
 }
 
+// Before, only new contents made a version of a file, and a file did not count as a record.
+#[tokio::test]
+async fn the_present_state_of_each_file_becomes_a_version() -> Result<()> {
+    const BEFORE: i64 = 20270104000001;
+    const AFTER: i64 = 20270105000003;
+    const FILES: &str = "SELECT string_agg(concat_ws(' ', r.title, t.body, r.tags, r.revision), E'\\n' ORDER BY r.id)
+        FROM context.records r JOIN context.record_texts t ON t.record_id = r.id";
+    // Who pays for which files and how much, and what the server counts.
+    const QUOTA: &str = "SELECT string_agg(concat_ws(' ', coalesce(u.username, 'server'), q.resource, q.used), ', '
+            ORDER BY u.username, q.resource::text) || '; ' || (SELECT count(*) FROM context.quota_objects)
+        FROM context.quota_usage q LEFT JOIN context.users u ON u.id = q.user_id WHERE q.used > 0";
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect(&db.owner_url).await?;
+        let to_before = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(BEFORE),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &to_before).await?;
+        // same.txt never changed, tags.txt got other tags, and new.txt was changed after its second version, which has
+        // the same contents as its first one. Nobody knows who added same.txt, and dad added tags.txt with contents of mom.
+        sqlx::raw_sql(
+            "INSERT INTO context.users (username) VALUES ('mom'), ('dad');
+             INSERT INTO context.blobs (sha256, size_bytes, data) VALUES (encode(sha256('one'), 'hex'), 3, 'one');
+             INSERT INTO context.records (id, kind, space, title, tags, ends_on, revision, created_by, updated_by, updated_at)
+               SELECT ('00000000-0000-7000-8000-00000000000' || n)::uuid, 'file', 'mom', title, tags::text[], ends::timestamptz, 2,
+                 (ARRAY[NULL, d.id, m.id])[n], m.id, '2026-05-01'
+               FROM (VALUES (1, 'same.txt', '{}', NULL), (2, 'tags.txt', '{red}', '2028-01-01'), (3, 'new.txt', '{red}', NULL)) x (n, title, tags, ends),
+                 context.users m, context.users d WHERE m.username = 'mom' AND d.username = 'dad';
+             INSERT INTO context.record_texts (record_id, body) SELECT id, 'text' FROM context.records;
+             INSERT INTO context.record_versions (record_id, kind, version, title, body, mime_type, checksum, size_bytes, created_by, created_at, replaced_at)
+               SELECT r.id, 'file', v, CASE WHEN r.title = 'new.txt' THEN 'old.txt' ELSE r.title END, 'text', 'text/plain', encode(sha256('one'), 'hex'), 3,
+                 u.id, '2026-01-01'::timestamptz + v * interval '1 month', CASE WHEN v = 1 AND r.title = 'new.txt' THEN '2026-03-01'::timestamptz END
+               FROM context.records r, generate_series(1, 2) v, context.users u
+               WHERE (v = 1 OR r.title = 'new.txt') AND u.username = CASE v WHEN 1 THEN 'mom' ELSE 'dad' END;
+             INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
+               SELECT id, record_id, 1, 1, 'page' FROM context.record_versions WHERE version = 2;
+             INSERT INTO context.record_chunks (version_id, record_id, model, extractor, page_no, chunk_no, start_char, end_char, embedding)
+               SELECT id, record_id, 'compatible/v1/2/m', 0, 0, 0, 0, 4, ARRAY[1, 0]::real[] FROM context.record_versions WHERE version = 2;
+             INSERT INTO context.audit_log (table_name, action, record_id, space, changed_by, change_reason, changed_at, changed_fields)
+               SELECT 'context.records', 'UPDATE', r.id, 'mom', d.id, reason, day::timestamptz, fields::text[]
+               FROM context.records r, context.users d, (VALUES ('2026-03-02', 'Clearer', '{title}'), ('2026-04-01', 'Sorted', '{tags}'),
+                 ('2026-04-02', 'Moved', '{space}')) l (day, reason, fields)
+               WHERE r.title = 'new.txt' AND d.username = 'dad';
+             INSERT INTO context.quota_objects SELECT 'file_bytes', id, created_by FROM context.record_versions;
+             INSERT INTO context.quota_usage (user_id, resource, used)
+               SELECT id, 'file_bytes', CASE username WHEN 'mom' THEN 9 ELSE 3 END FROM context.users UNION ALL VALUES (NULL::uuid, 'file_bytes', 12)",
+        )
+        .execute(&owner)
+        .await?;
+        let text = async |query: &'static str| -> Result<String> {
+            Ok(sqlx::query_scalar(query).fetch_one(&owner).await?)
+        };
+        let (files, quota) = (text(FILES).await?, text(QUOTA).await?);
+        assert_eq!(quota, "dad file_bytes 3, mom file_bytes 9, server file_bytes 12; 4");
+
+        MIGRATOR.run_to(AFTER, &owner).await?;
+        assert_eq!(text(FILES).await?, files);
+        let versions = text(
+            "SELECT string_agg(concat_ws(' ', v.version, v.title, coalesce(v.tags::text, 'unknown'), v.ends_on::date, u.username, v.change_reason,
+                 to_char(v.created_at, 'MM-DD'), 'until ' || to_char(v.replaced_at, 'MM-DD')), E'\n' ORDER BY v.record_id, v.version)
+             FROM context.record_versions v JOIN context.users u ON u.id = v.created_by",
+        );
+        assert_eq!(
+            versions.await?,
+            "1 same.txt {} mom 02-01\n\
+             1 tags.txt {red} 2028-01-01 mom 02-01\n\
+             1 old.txt unknown mom 02-01 until 03-01\n\
+             2 old.txt unknown dad 03-01 until 03-02\n\
+             3 new.txt {red} dad Sorted 04-01"
+        );
+        let moved = text(
+            "SELECT concat((SELECT version FROM context.record_versions JOIN context.record_pages ON version_id = id),
+                 (SELECT version FROM context.record_versions JOIN context.record_chunks ON version_id = id))",
+        );
+        assert_eq!(moved.await?, "33", "the page text and the vectors belong to the newest version");
+        // Each file counts with 'text' and its title, for the person who added it. The contents of new.txt count once.
+        assert_eq!(
+            text(QUOTA).await?,
+            "dad content_bytes 12, dad documents 1, mom content_bytes 23, mom documents 2, mom file_bytes 9, \
+             server content_bytes 35, server documents 3, server file_bytes 9; 6"
+        );
+
+        // The server stopped before it noted that this upload is finished. The file had the same contents before.
+        owner
+            .execute(
+                "INSERT INTO mcp.blob_uploads (user_id, actor, store_name, store_id, blob_id, s3_key, s3_upload_id, chunks_per_part, gen_id,
+                   gen_commitment, encrypted_dek, filename, reason, total_size_bytes, part_size_bytes, total_parts, status, expires_at,
+                   published_version_id, details, next_part_number, computed_sha256, resolved_mime_type)
+                 SELECT created_by, 'console', 'store', uuidv7(), uuidv7(), 'k', 'u', 5, 1, repeat('a', 64), decode(repeat('00', 72), 'hex'),
+                   'new.txt', 'test', 3, 5242880, 1, 'object_committed', now(), id, '{\"tags\": [\"a\"]}', 2, checksum, mime_type
+                 FROM context.record_versions WHERE version = 3",
+            )
+            .await?;
+
+        // Going back keeps the versions. Each one counts again, for the person who made it.
+        MIGRATOR.undo(&owner, BEFORE).await?;
+        assert_eq!(text("SELECT status::text FROM mcp.blob_uploads").await?, "published");
+        assert_eq!(text(FILES).await?, files);
+        assert_eq!(text(QUOTA).await?, "dad file_bytes 6, mom file_bytes 9, server file_bytes 15; 5");
+        MIGRATOR.run_to(AFTER, &owner).await?;
+        assert_eq!(
+            text("SELECT count(*)::text FROM context.record_versions").await?,
+            "5",
+            "the present state is saved already"
+        );
+
+        // The old tables cannot keep the tags of an earlier version.
+        owner
+            .execute("UPDATE context.record_versions SET tags = '{a}' WHERE version = 1 AND replaced_at IS NOT NULL")
+            .await?;
+        let refused = MIGRATOR.undo(&owner, BEFORE).await;
+        let kept = text("SELECT count(tags)::text FROM context.record_versions").await?;
+        assert!(refused.is_err() && kept == "4", "{refused:?}, {kept}");
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
 // Before, an assistant had one level for documents and one for files.
 #[tokio::test]
 async fn an_assistant_never_gets_more_with_one_level() -> Result<()> {

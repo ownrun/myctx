@@ -24,12 +24,12 @@ An omitted limit is unlimited unless inherited. Zero blocks any increase. Loweri
 
 | Setting | Measure | Charged to |
 | --- | --- | --- |
-| `documents` | Number of retained documents | Original creator |
-| `content_bytes` | UTF-8 bytes of current titles and texts of documents | Original creator, including edits by collaborators |
-| `file_bytes` | Plaintext bytes of each version of a file, in any store | Uploader of that version |
+| `documents` | Number of retained documents and files | Original creator |
+| `content_bytes` | UTF-8 bytes of current titles and texts. The text of a file is its description | Original creator, including edits by collaborators |
+| `file_bytes` | Plaintext bytes of the contents of a file, in any store. The same contents in several versions of a file count once | Who added these contents to the file first |
 | `embedding_bytes` | UTF-8 input to the encoder during the period | Creator of the document or uploader of the file for indexing, person searching for queries |
 
-**Storage.** Archiving a document or replacing a file retains the old data and its charge. So does deleting it: what lies in the [trash](../using.md#delete-and-restore) counts until the [daily clean-up](../operations.md#background-jobs) removes it. Restoring an earlier file version charges its full size again, to the person restoring it. Sharing or moving a document does not create another charge. A link without a stored copy uses no file bytes. Files with the same contents each count in full, although they share [one stored copy](../decisions/0015-shared-contents.md). Quotas exclude the earlier versions of documents, names and descriptions of files, metadata, indexes, extracted text, encryption overhead, staging and backups. Monitor free disk space separately.
+**Storage.** Archiving a document or replacing a file retains the old data and its charge. So does deleting it: what lies in the [trash](../using.md#delete-and-restore) counts until the [daily clean-up](../operations.md#background-jobs) removes it. Going back to an earlier version of a file takes no more `file_bytes`, and neither does a new version with another title, description, tag or date. The title and description that are current then count in `content_bytes`. Sharing or moving a document does not create another charge. A link without a stored copy uses no file bytes. Two files with the same contents each count in full, although they share [one stored copy](../decisions/0015-shared-contents.md). Quotas exclude the titles and texts of earlier versions, metadata, indexes, extracted text, encryption overhead, staging and backups. Monitor free disk space separately.
 
 Over-limit writes return `QUOTA_EXCEEDED`. Uploads also have [per-file limits](../../self-hosting/config.toml). A concurrent upload may consume remaining capacity between the initial check and the final database write. The final write checks again and rolls back on failure. Unreferenced staged blobs may need [garbage collection](storage.md#migrate-verify-and-collect-blobs).
 

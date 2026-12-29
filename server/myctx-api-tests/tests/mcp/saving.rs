@@ -155,8 +155,7 @@ pub async fn who_may_save(env: &TestServer) -> Result<()> {
             (&saved["revision"], &saved["outcome"]),
             (&json!(2), &json!("updated"))
         );
-        // A new name is a new version of a document, but not of a file.
-        assert_eq!(saved["version"], if id == document { 2 } else { 1 });
+        assert_eq!(saved["version"], 2);
         let same = env.tool_ok(&bob, "save_record", new_title(id, 2)).await?;
         assert_eq!(
             (&same["revision"], &same["outcome"]),
@@ -535,15 +534,14 @@ pub async fn sensitive_records_need_an_approval(env: &TestServer) -> Result<()> 
             (&saved["revision"], &saved["changed"]),
             (&json!(revision + 1), &json!(true))
         );
-        // The old password stays in the history of a document. A file has no history of its description.
-        let kept = saved.get("earlier_versions_kept").is_some();
-        assert_eq!(kept, id == document, "{saved}");
+        // The old password stays in the history.
+        assert_eq!(saved["earlier_versions_kept"], true, "{saved}");
         assert!(!saved.to_string().contains("new"), "{saved}");
         let shown = alice
             .get_json(&format!("/api/content/records/{id}"))
             .await?;
         assert_eq!(shown["body"], "new");
-        assert_eq!(shown["version"], if id == document { 2 } else { 1 });
+        assert_eq!(shown["version"], 2);
     }
     let saved = env.tool_ok(&jwt, "save_record", keyed).await?;
     assert_eq!(saved["id"], json!(document));
@@ -581,6 +579,26 @@ pub async fn sensitive_records_need_an_approval(env: &TestServer) -> Result<()> 
             .await?;
         assert_eq!(saved["body"], "By Bob");
     }
+    // The owner and the approved assistant can still open the text before, and PostgreSQL never got it.
+    for id in [document, file] {
+        let version = json!({ "id": id, "version": 2 });
+        let approved = env.tool_ok(&jwt, "get_record", version.clone()).await?;
+        assert_eq!(approved["body"], "new", "{approved}");
+        let shown = alice
+            .get_json(&format!("/api/content/records/{id}/versions/2"))
+            .await?;
+        assert_eq!(shown["body"], "new", "{shown}");
+        let withheld = env.tool_ok(&other, "get_record", version).await?;
+        assert_eq!(withheld["needs_approval"], true, "{withheld}");
+        assert!(withheld.get("body").is_none(), "{withheld}");
+    }
+    let readable: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM context.record_versions WHERE record_id = ANY($1) AND body <> ''",
+    )
+    .bind(vec![document.into_uuid(), file.into_uuid()])
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(readable, 0);
     // An approval does not work while the record is archived, so asking again would not help.
     alice
         .post_json(
@@ -817,7 +835,7 @@ pub async fn console_edits(env: &TestServer) -> Result<()> {
     )
     .await?;
 
-    // A name, description, prefix, tag or date changes the file, and makes no version.
+    // A file has the same versions as a document.
     let path = format!("/api/content/records/{file}");
     let edit = json!({
         "expected_revision": 1, "title": "front.png", "body": "Front side", "prefix": "Travel/2026",
@@ -837,7 +855,7 @@ pub async fn console_edits(env: &TestServer) -> Result<()> {
         .await?;
     assert_eq!(
         (&saved["revision"], &saved["version"]),
-        (&json!(2), &json!(1))
+        (&json!(2), &json!(2))
     );
     assert_eq!(
         (&saved["title"], &saved["body"]),
@@ -861,7 +879,19 @@ pub async fn console_edits(env: &TestServer) -> Result<()> {
         (&json!(""), &json!("front.png"))
     );
     let history = alice.get_json(&format!("{path}/versions")).await?;
-    assert_eq!(json_arr(&history, "versions")?.len(), 1);
+    let versions = json_arr(&history, "versions")?;
+    let of = |version: &Value| (version["tags"].clone(), version["ends_on"].is_string());
+    let kept: Vec<_> = versions.iter().map(of).collect();
+    let passport = json!(["passport"]);
+    assert_eq!(
+        kept,
+        [
+            (passport.clone(), false),
+            (passport, true),
+            (json!([]), false)
+        ]
+    );
+    assert_eq!(versions[0]["changed_fields"], json!(["ends_on", "prefix"]));
     assert_eq!(bob.get_json(&path).await?["title"], "front.png");
     Ok(())
 }
@@ -1031,7 +1061,11 @@ pub async fn versions(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
-/// A file gets its earlier contents back, and keeps its name and description.
+fn at_revision(shown: &Value) -> Value {
+    json!({ "expected_revision": shown["revision"] })
+}
+
+/// Going back to a version brings back all that it holds, for people who can see that version.
 pub async fn versions_of_a_file(env: &TestServer) -> Result<()> {
     let (alice, bob, kid) = tokio::try_join!(env.alice_web(), env.bob_web(), env.kid_web())?;
     let file = add_file(env, "lease.png", "image/png", false).await?;
@@ -1067,7 +1101,7 @@ pub async fn versions_of_a_file(env: &TestServer) -> Result<()> {
     kid.post_status(&restore, at(2), StatusCode::FORBIDDEN)
         .await?;
 
-    // The tags and dates belong to the file, everything else to the version.
+    // Each version has its own tags and dates.
     let jwt = env.alice_jwt()?;
     let tags =
         json!({ "expected_revision": 2, "tags": ["home"], "ends_on": "2030-01-01T00:00:00Z" });
@@ -1079,8 +1113,8 @@ pub async fn versions_of_a_file(env: &TestServer) -> Result<()> {
     let first = |shown: &Value| {
         assert_eq!(shown["title"], "lease.png", "{shown}");
         assert_eq!(shown["version"], 1, "{shown}");
-        assert_eq!(shown["tags"], json!(["home"]), "{shown}");
-        assert!(shown["ends_on"].is_string(), "{shown}");
+        assert_eq!(shown["tags"], json!([]), "{shown}");
+        assert!(shown["ends_on"].is_null(), "{shown}");
     };
     first(&old);
     let changed_at = old["updated_at"].clone();
@@ -1105,11 +1139,48 @@ pub async fn versions_of_a_file(env: &TestServer) -> Result<()> {
     let shown = bob.get_json(&path).await?;
     assert_eq!(
         (&shown["title"], &shown["body"]),
-        (&json!("flat.png"), &json!("The flat"))
+        (&json!("lease.png"), &json!(""))
     );
-    assert_eq!(shown["version"], 3);
+    assert_eq!((&shown["version"], &shown["tags"]), (&json!(5), &json!([])));
+    assert!(shown["ends_on"].is_null(), "{shown}");
     assert_eq!(shown["contents"]["mime_type"], "image/png");
-    assert_eq!(content(&bob, 3, StatusCode::OK).await?, "lease.png");
+    assert_eq!(content(&bob, 5, StatusCode::OK).await?, "lease.png");
+
+    // Bob can go back to the version before, which has the tags again.
+    let restore = format!("{path}/versions/4/restore");
+    bob.post_json(&restore, at_revision(&shown), StatusCode::OK)
+        .await?;
+    let shown = alice.get_json(&path).await?;
+    assert_eq!(
+        (&shown["title"], &shown["body"], &shown["tags"]),
+        (&json!("flat.pdf"), &json!("The flat"), &json!(["home"]))
+    );
+    assert!(shown["ends_on"].is_string(), "{shown}");
+    assert_eq!(content(&kid, 6, StatusCode::OK).await?, "signed.pdf");
+
+    // A version from before the upgrade does not know its tags and dates, so the file keeps its own.
+    sqlx::query(
+        "UPDATE context.record_versions SET tags = NULL, starts_on = NULL, ends_on = NULL
+         WHERE record_id = $1 AND version = 1",
+    )
+    .bind(file.into_uuid())
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    let history = alice.get_json(&format!("{path}/versions")).await?;
+    let oldest = json_arr(&history, "versions")?
+        .last()
+        .context("version 1")?;
+    assert!(oldest["tags"].is_null(), "{oldest}");
+    let restore = format!("{path}/versions/1/restore");
+    alice
+        .post_json(&restore, at_revision(&shown), StatusCode::OK)
+        .await?;
+    let shown = alice.get_json(&path).await?;
+    assert_eq!(
+        (&shown["title"], &shown["tags"]),
+        (&json!("lease.png"), &json!(["home"]))
+    );
+    assert!(shown["ends_on"].is_string(), "{shown}");
     Ok(())
 }
 

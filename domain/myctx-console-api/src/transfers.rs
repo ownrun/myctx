@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AuditReason, RecordPrefix, RecordUuid, Sha256Hex, ShortDescription, SpaceName, StoreName,
-    UploadFilename, UploadUuid, VersionUuid,
+    AuditReason, DocumentBody, RecordPrefix, RecordTitle, RecordUuid, Sha256Hex, SpaceName,
+    StoreName, UploadFilename, UploadUuid, VersionUuid,
 };
 pub use myctx_types::{FileStorageKind, MultipartUploadStatus};
 use serde::{Deserialize, Serialize};
@@ -50,6 +50,28 @@ pub struct ContentFileTextResponse {
     pub total_bytes: u64,
 }
 
+/// What a new file can have besides its place, name and description. A new version keeps those of the file.
+/// An upload in one request sends it as JSON in the form field `details`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NewFileDetails {
+    /// Without it, the file name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<RecordTitle>,
+    pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starts_on: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends_on: Option<Timestamp>,
+    pub search_aliases: Vec<String>,
+}
+
+impl NewFileDetails {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// A new file in `space` and `prefix`, on its own or attached to a document. Or a new version of a file, which
 /// needs the revision that it is based on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,7 +97,9 @@ pub struct MultipartInitRequest {
     pub filename: UploadFilename,
     pub total_size_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<ShortDescription>,
+    pub description: Option<DocumentBody>,
+    #[serde(default, skip_serializing_if = "NewFileDetails::is_empty")]
+    pub details: NewFileDetails,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

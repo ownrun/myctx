@@ -12,6 +12,7 @@ use myctx_types::{
     MultipartUploadStatus, RecordUuid, SealedValue, Sha256Hex, StoreName, TokenHash, UploadUuid,
     UserId, Username, VersionUuid,
 };
+use sqlx::types::Json;
 use sqlx::{PgConnection, Row as _};
 use uuid::Uuid;
 
@@ -262,7 +263,10 @@ pub struct SessionAccessRow {
 /// Full `mcp.blob_uploads` row loaded for state transitions & part processing.
 pub struct UploadSessionRow {
     pub id: UploadUuid,
+    /// The ID that a new version gets.
     pub file_id: VersionUuid,
+    /// The version with these contents. It is another one if the file had them before.
+    pub version_id: VersionUuid,
     pub user_id: UserId,
     pub actor: String,
     pub place: UploadPlace,
@@ -325,6 +329,7 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
     Ok(UploadSessionRow {
         id: row.entity_uuid("id")?,
         file_id: row.entity_uuid("file_id")?,
+        version_id: row.entity_uuid("version_id")?,
         user_id: row.entity_uuid("user_id")?,
         actor: row.get("actor"),
         place: parse_place(row)?,
@@ -377,6 +382,7 @@ pub fn parse_place(row: &sqlx::postgres::PgRow) -> Result<UploadPlace, ServiceEr
             prefix: row.validated("prefix")?,
             sensitive: row.get("sensitive"),
             attach_to: row.opt_entity_uuid("document_id")?,
+            details: row.try_get::<Json<_>, _>("details").map_err(from_sqlx)?.0,
         },
     })
 }

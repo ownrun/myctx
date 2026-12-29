@@ -65,6 +65,7 @@ INSERT INTO open VALUES
   ('context.search(text,text,text[],boolean,integer,text,text)'), ('context.set_record_key(uuid,text)'),
   -- The server calls these with an identity or a claim of its own.
   ('context.assert_upload_publishable(uuid,text)'), ('context.lock_embedding_claim(uuid,uuid,text)'),
+  ('context.note_upload_published(uuid,uuid)'),
   ('context.lock_sync_source(uuid,timestamp with time zone,text,bigint,bigint)'), ('context.mail_is_known(text[])'),
   ('context.sensitive_conversations(uuid)'), ('context.sensitive_imports(text[],boolean,uuid)'),
   ('context.name_agent(text)'),
@@ -132,7 +133,7 @@ BEGIN
       format('SELECT context.save_record(%L, 1, NULL, NULL, ''other.txt'')', file)),
     ('context.replace_file(uuid,integer,text,text,text,text,uuid)',
       format('SELECT context.replace_file(%L, 1, ''text/plain'', %L)', file, sha)),
-    ('context.restore_version(uuid,integer,uuid,text)',
+    ('context.restore_version(uuid,integer,uuid)',
       format('SELECT context.restore_version(%L, 2, %L)', secret, (SELECT id FROM context.record_versions WHERE record_id = secret AND version = 1))),
     ('context.texts_to_convert(uuid[],integer[],boolean)', format('SELECT context.texts_to_convert(ARRAY[%L]::uuid[], ARRAY[2], false)', secret)),
     ('context.set_sensitive(uuid,integer,boolean,uuid[],integer[],uuid[],text[],bytea[])', format('SELECT context.set_sensitive(%L, 2, false)', secret)),

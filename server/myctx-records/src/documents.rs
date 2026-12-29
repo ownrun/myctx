@@ -60,7 +60,8 @@ pub struct DocumentVersionDetailRow {
     pub title: String,
     pub body: String,
     pub body_total_chars: i32,
-    pub tags: Vec<String>,
+    /// Missing in an old version of a file, which does not know its tags and dates.
+    pub tags: Option<Vec<String>>,
     pub starts_on: Option<Timestamp>,
     pub ends_on: Option<Timestamp>,
     pub days_left: Option<i32>,
@@ -139,11 +140,14 @@ impl DocumentDetailRecord {
             file.contents = Some(approved.clone().into());
         }
         self.title = approved.title;
-        // A file has the same tags and dates in all its versions.
-        if self.kind == RecordKind::Document {
-            self.tags = approved.tags.unwrap_or_default();
+        // An old version of a file does not know its tags and dates.
+        if let Some(tags) = approved.tags {
+            self.tags = tags;
             self.starts_on = approved.starts_on;
             self.ends_on = approved.ends_on;
+            self.days_left = approved.ends_on.map(|end| {
+                (end.as_second() - Timestamp::now().as_second()).div_euclid(86_400) as i32
+            });
         }
         if by_number {
             self.updated_by.clone_from(&approved.changed_by);
@@ -214,7 +218,7 @@ async fn load_document_version_detail(
            title,
            substring(body FROM ($3::integer + 1) FOR $4::integer) AS body,
            char_length(body)::integer AS body_total_chars, sealed,
-           COALESCE(tags, '{}') AS tags, mime_type, external_uri, size_bytes, checksum,
+           tags, mime_type, external_uri, size_bytes, checksum,
            starts_on, ends_on,
            CASE WHEN ends_on IS NOT NULL
              THEN FLOOR(EXTRACT(EPOCH FROM (ends_on - now())) / 86400)::integer
@@ -432,9 +436,9 @@ async fn get_document_detail_in_tx(
             }),
         };
         rec.title = ver.title;
-        // A file has the same tags and dates in all its versions.
-        if kind == RecordKind::Document {
-            rec.tags = ver.tags;
+        // An old version of a file does not know its tags and dates.
+        if let Some(tags) = ver.tags {
+            rec.tags = tags;
             rec.starts_on = ver.starts_on;
             rec.ends_on = ver.ends_on;
             rec.days_left = ver.days_left;

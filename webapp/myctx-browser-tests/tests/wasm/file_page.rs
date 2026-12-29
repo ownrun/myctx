@@ -14,8 +14,9 @@ use myctx_console_api::access::CannotSee;
 use myctx_console_api::auth::UploadCapabilitiesView;
 use myctx_console_api::records::{
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
-    ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionSummary,
-    DeleteDocumentLinkResponse, DeleteRecordResponse, PreviewKind, VersionContentsView,
+    ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionDetailResponse,
+    ContentVersionSummary, DeleteDocumentLinkResponse, DeleteRecordResponse, PreviewKind,
+    VersionContentsView,
 };
 use myctx_types::{
     AclRole, CircleName, LinkRelation, RecordPrefix, RecordUuid, Username, VersionUuid,
@@ -31,6 +32,10 @@ struct Server {
     changed_by_bob: Option<String>,
     /// The version that is in the trash.
     deleted: Option<i32>,
+    /// The file is like the version that comes back.
+    same: bool,
+    /// Version 1 arrives only after this.
+    late: Option<Arc<Notify>>,
 }
 
 type Shared = Arc<Mutex<Server>>;
@@ -57,9 +62,9 @@ fn version(number: i32, name: &str) -> ContentVersionSummary {
         changed_by: "alice".to_string(),
         actor_app: None,
         change_reason: None,
-        changed_fields: Vec::new(),
+        changed_fields: vec!["tags".to_string()],
         title: name.to_string(),
-        tags: Vec::new(),
+        tags: Some(vec!["home".to_string()]),
         starts_on: None,
         ends_on: None,
         body_chars: 0,
@@ -74,8 +79,14 @@ fn version(number: i32, name: &str) -> ContentVersionSummary {
 }
 
 async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
-    let mut server = server.lock().await;
     let url = req.parsed_url()?;
+    if url.path().ends_with("/versions/1") {
+        let late = server.lock().await.late.clone();
+        if let Some(late) = late {
+            late.notified().await;
+        }
+    }
+    let mut server = server.lock().await;
     let id = server.file.id;
     // Several records can be archived or deleted at once, so these paths have no ID.
     let action = url
@@ -98,9 +109,45 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
                     .rev()
                     .filter(|number| server.deleted != Some(*number))
                     .filter(|_| server.file.my_access == AclRole::Owner)
-                    .map(|number| version(number, "lease.pdf"))
+                    .map(|number| {
+                        let mut version = version(number, "lease.pdf");
+                        // The page has loaded this one.
+                        if let (2, Some(loaded)) = (number, &server.file.contents) {
+                            version.version_id = loaded.version_id;
+                        }
+                        version
+                    })
                     .collect(),
             }),
+            "/versions/1" | "/versions/3" => {
+                let number = if action.ends_with('1') { 1 } else { 3 };
+                let version = version(number, "lease.pdf");
+                let body = if number == 1 {
+                    "The unsigned lease"
+                } else {
+                    "Bob: it ended"
+                };
+                RouteAction::json(ContentVersionDetailResponse {
+                    record_id: id,
+                    version_id: version.version_id,
+                    version: number,
+                    changed_at: version.changed_at,
+                    changed_by: version.changed_by,
+                    actor_app: None,
+                    change_reason: None,
+                    changed_fields: version.changed_fields,
+                    title: version.title,
+                    body: body.to_string(),
+                    body_total_chars: i64::try_from(body.len())?,
+                    body_offset: 0,
+                    body_truncated: false,
+                    next_body_offset: None,
+                    tags: version.tags,
+                    starts_on: None,
+                    ends_on: None,
+                    contents: version.contents,
+                })
+            }
             // Which assistants can open it, and who did.
             _ => RouteAction::json(json!([])),
         });
@@ -129,6 +176,11 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
         // This changes nothing about the file.
         server.deleted = Some(2);
         return Ok(RouteAction::json(gone_later()));
+    }
+    if action == "/versions/1/restore" && server.same {
+        let mut same = mutation(&server.file);
+        same.changed = false;
+        return Ok(RouteAction::json(same));
     }
     server.file.revision += 1;
     if req.method == "PATCH" {
@@ -192,6 +244,8 @@ async fn open(page: &Page, file: ContentDocumentDetailResponse) -> Result<Shared
         sent: Vec::new(),
         changed_by_bob: None,
         deleted: None,
+        same: false,
+        late: None,
     }));
     let me = signed_in_me_builder()
         .with_uploads(UploadCapabilitiesView {
@@ -378,6 +432,10 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
     page.route("**/api/content/files*", move |req| {
         let (seen, shared) = (Arc::clone(&seen), Arc::clone(&shared));
         async move {
+            // The preview asks for the contents.
+            if req.method == "GET" {
+                return RouteAction::json_status(404, json!({}));
+            }
             seen.lock().await.push(
                 req.url
                     .split_once('?')
@@ -433,26 +491,87 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
         download.get_attribute("href").await?,
         Some(format!("/api/content/files/{id}?version=1"))
     );
+    // Each version has its own description, also if the contents are the same. Bob made version 3 after the page had
+    // loaded the file.
+    for (number, description) in [(1, "The unsigned lease"), (3, "Bob: it ended")] {
+        page.get_by_role("button", button(&format!("Preview version {number}")))
+            .click()
+            .await?;
+        page.get_by_role("dialog", None)
+            .get_by_text(description)
+            .wait_for()
+            .await?;
+        page.get_by_role("button", button("Close preview"))
+            .click()
+            .await?;
+    }
+    // An answer that comes late opens nothing. The page already has the description of version 2, so it asks for nothing.
+    let late = Arc::new(Notify::new());
+    server.lock().await.late = Some(Arc::clone(&late));
+    let asked = page.watch_request(|url, _| url.path().ends_with("/versions/1"));
+    let arrived = page.watch_response(|url, _| url.path().ends_with("/versions/1"));
+    page.get_by_role("button", button("Preview version 1"))
+        .click()
+        .await?;
+    asked.await?;
+    page.get_by_role("button", button("Preview version 2"))
+        .click()
+        .await?;
+    page.get_by_role("dialog", None)
+        .get_by_text("The signed lease")
+        .wait_for()
+        .await?;
+    page.get_by_role("button", button("Close preview"))
+        .click()
+        .await?;
+    late.notify_one();
+    arrived.await?;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(page.get_by_role("dialog", None).count().await?, 0);
+    server.lock().await.late = None;
+
     page.get_by_role("button", button("Restore version 1"))
         .click()
         .await?;
-    page.get_by_text("Restored as a new version.")
+    // Nothing happens before the person agrees.
+    page.get_by_text("It becomes a new version.")
+        .wait_for()
+        .await?;
+    assert!(server.lock().await.sent.is_empty());
+    page.get_by_role("dialog", None)
+        .get_by_role("button", button("Restore"))
+        .click()
+        .await?;
+    page.get_by_text("Restored version 1 as a new version.")
         .wait_for()
         .await?;
     page.get_by_text(NameMatch::contains("Version 4 \u{00B7} lease.pdf"))
         .wait_for()
         .await?;
     earlier.click().await?;
-    page.get_by_text("A password that leaked must still be changed.")
+    page.get_by_text("The other versions stay.")
         .wait_for()
         .await?;
-    page.get_by_role("button", button("Delete version"))
+    page.get_by_role("dialog", None)
+        .get_by_role("button", button("Delete"))
         .click()
         .await?;
-    page.get_by_text("Moved the version to the trash.")
+    page.get_by_text("Version 2 is in the trash.")
         .wait_for()
         .await?;
     earlier.wait_for_detached().await?;
+
+    server.lock().await.same = true;
+    page.get_by_role("button", button("Restore version 1"))
+        .click()
+        .await?;
+    page.get_by_role("dialog", None)
+        .get_by_role("button", button("Restore"))
+        .click()
+        .await?;
+    page.get_by_text("Nothing changed. The current version is like version 1.")
+        .wait_for()
+        .await?;
 
     let sent = server.lock().await.sent.clone();
     let named = |revision: i32| json!({"expected_revision": revision, "reason": null});
@@ -461,6 +580,7 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
         [
             ("POST /versions/1/restore".to_string(), named(8)),
             ("POST /versions/2/delete".to_string(), named(9)),
+            ("POST /versions/1/restore".to_string(), named(9)),
         ]
     );
     page.close().await

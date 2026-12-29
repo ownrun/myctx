@@ -65,7 +65,7 @@ BEGIN
   PERFORM pg_temp.same('current text', pg_temp.read(bank), '3|Bank|pin 3');
   PERFORM pg_temp.same('a version that Dad could see', pg_temp.read(bank, 2), '2|Bank|pin 2');
   PERFORM pg_temp.same('a version from before Dad got access', pg_temp.read(bank, 1), NULL);
-  PERFORM pg_temp.same('contents with the name of today', pg_temp.read(scan), '2|front.txt|front side|sharp');
+  PERFORM pg_temp.same('the current version of a file', pg_temp.read(scan), '3|front.txt|front side|sharp');
   PERFORM pg_temp.same('an earlier version of a file', pg_temp.read(scan, 1), '1|scan.txt|front|blurred');
   PERFORM pg_temp.same('a version by its own ID', pg_temp.read((SELECT version_id FROM context.read_approved(scan, 1))), '1|scan.txt|front|blurred');
   PERFORM pg_temp.same('another record', pg_temp.read(other), NULL);
@@ -92,7 +92,7 @@ BEGIN
   PERFORM pg_temp.approve(bank, 'edit'), pg_temp.approve(scan, 'edit');
   PERFORM pg_temp.save(bank, 'Bank account', 'pin 4', '{money}', 'House'), pg_temp.replace_file(scan, 'text/plain', pg_temp.blob('new'));
   PERFORM pg_temp.same('after a save and a new file', pg_temp.read(bank) || ', ' || pg_temp.read(scan),
-    '4|Bank account|pin 4, 3|front.txt|front side|new');
+    '4|Bank account|pin 4, 4|front.txt|front side|new');
   FOREACH attempt IN ARRAY ARRAY[
     format('UPDATE context.records SET space = ''r_mom'', external_key = ''x'' WHERE id = %L', bank),
     format('INSERT INTO context.record_members (record_id, user_id, role) VALUES (%L, %L, ''read'')', bank, lee),
@@ -133,7 +133,7 @@ BEGIN
   PERFORM pg_temp.console(dad);
   PERFORM pg_temp.same('Dad ends an approval', context.end_approvals(ARRAY(SELECT id FROM mine WHERE record_id = bank))::text, '1');
   PERFORM pg_temp.assistant(dad, 'helper');
-  PERFORM pg_temp.same('after the end', concat_ws(', ', pg_temp.read(bank), pg_temp.read(scan)), '3|front.txt|front side|new');
+  PERFORM pg_temp.same('after the end', concat_ws(', ', pg_temp.read(bank), pg_temp.read(scan)), '4|front.txt|front side|new');
 
   -- Every read of a document by the assistant is in the log, and of a file one for each version in 10 minutes. In the console, opening a version is one entry in 10 minutes, and only
   -- for a sensitive record that the person can see.
@@ -163,7 +163,7 @@ BEGIN
   PERFORM pg_temp.same('of a file', (
     SELECT string_agg(concat_ws(' ', person, 'v' || version, entries), ', ' ORDER BY person, version)
     FROM (SELECT person, version, count(*) AS entries FROM context.record_reads(scan) GROUP BY 1, 2) x),
-    'r_dad v1 1, r_dad v2 1, r_dad v3 1, r_mom v3 1');
+    'r_dad v1 1, r_dad v3 1, r_dad v4 1, r_mom v4 1');
   RESET ROLE;
   UPDATE context.agents SET client_id = 'external-as', default_name = NULL, custom_name = NULL, fallback_name = false WHERE user_id = mom AND client_id = 'helper';
   SET LOCAL ROLE myctx_user;

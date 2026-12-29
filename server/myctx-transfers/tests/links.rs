@@ -11,7 +11,7 @@ use myctx_schema_tests::isolated;
 use myctx_transfers::options::FileOptions;
 use myctx_transfers::{FileLinks, MintUploadRequest};
 use myctx_types::{
-    AuditReason, AuthScope, DbRole, EffectiveScopes, RecordPrefix, RecordUuid, ShortDescription,
+    AuditReason, AuthScope, DbRole, DocumentBody, EffectiveScopes, RecordPrefix, RecordUuid,
     UserId, VersionUuid,
 };
 use sqlx::PgPool;
@@ -95,6 +95,7 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
                 prefix: RecordPrefix::default(),
                 sensitive: false,
                 attach_to: None,
+                details: Default::default(),
             },
             caller: Caller::new(
                 alice_id,
@@ -102,15 +103,9 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
                 "claude-mcp",
             ),
             db_role: DbRole::parse("alice")?,
-            description: ShortDescription::try_new("Scan")?,
+            description: DocumentBody::try_new("Scan")?,
             reason: AuditReason::try_optional(Some("Upload"))?,
         };
-        [
-            "bad\ntext".to_string(),
-            "x".repeat(ShortDescription::MAX_CHARS + 1),
-        ]
-        .into_iter()
-        .for_each(|bad| assert!(ShortDescription::try_new(bad).is_err()));
         let mut console = request.clone();
         console.caller = Caller::new(alice_id, EffectiveScopes::console_full(), "console-ui");
         let (_, download_expires) = caps
@@ -141,6 +136,7 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
             prefix: RecordPrefix::default(),
             sensitive: false,
             attach_to: Some(RecordUuid::now_v7()),
+            details: Default::default(),
         };
         let (token, _) = caps.mint_upload(attached).await?;
         let stored = caps.get_upload(&token).await?.context("attaching link")?;
@@ -152,10 +148,10 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
         for (reason, expected) in [(" \t ", "fallback"), ("  scanned  ", "scanned")] {
             let mut trimmed = request.clone();
             trimmed.reason = AuditReason::try_optional(Some(reason))?;
-            trimmed.description = ShortDescription::try_new("  Scan  ")?;
+            trimmed.description = DocumentBody::try_new("One\ntwo")?;
             let (token, _) = caps.mint_upload(trimmed).await?;
             let cap = caps.get_upload(&token).await?.context("upload metadata")?;
-            assert_eq!(cap.description.as_str(), "Scan");
+            assert_eq!(cap.description.as_str(), "One\ntwo");
             assert_eq!(cap.reason_or("fallback"), expected);
         }
         pools.close().await;

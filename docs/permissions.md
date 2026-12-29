@@ -283,7 +283,7 @@ The **Assistant needs** column is about ordinary records. **Edit** there means t
 | Read, search in the text | `read` | Read | Row rule |
 | Create in your own space | Any enabled person | Edit | Function |
 | Create in a circle | Circle `write`, active circle | Edit | Function |
-| Change the text, title, tags, dates or prefix, or a file's description | `write` | Edit, or an approval to edit | Function |
+| Change the text, title, tags, dates or prefix. The text of a file is its description | `write` | Edit, or an approval to edit | Function |
 | Replace a file | `write` | Edit, or an approval to edit | Function |
 | Open an earlier version | `read`, [from the start of your access](#48-history) | Read, or an approval | Row rule. Function with an approval |
 | Restore an earlier version | `write` | Edit, or an approval to edit. For a sensitive one it [asks for that](#requests) | Function |
@@ -419,7 +419,7 @@ A person sees the version that was current when they got access, and every later
 
 [What new members can see](sharing.md#what-new-members-can-see) explains when access starts. Removing a share and adding it again restarts its date.
 
-A version of a document keeps its title, text, tags and dates. A version of a file keeps its contents, with the name and description that the file had when that version was made. An old description stays readable there until an owner deletes that version. Other changes of a file make no version: the change log says that its name, description, tags, dates or prefix changed, but not what they were.
+A version keeps the title, text, tags and dates, and for a file also the contents. The text of a file is its description. Every saved change of one of these makes a version, for documents and files. An old text stays readable there until an owner deletes that version. Sharing, moving, another prefix or key, archiving and the sensitive mark make no version. Earlier versions of files that v0.2.0 or an older release saved have no tags and dates.
 
 <a name="trash"></a>
 
@@ -674,8 +674,8 @@ Everything else uses a token: a download by a program and an upload link. A toke
 | A download token lasts at most one hour. | Server |
 | It names one version of a file and still opens that one after the file is replaced. | Function |
 | A single token cannot be cancelled. Only the events above stop it, or losing access to the file. Archiving the file also stops it, and deletion or the end of an approval. | - |
-| An upload link stores one file: on its own, on one document, or as a new version of one file. | Function |
-| An upload link for a sensitive document stores a sensitive file. One that replaces a sensitive file needs an approval to edit. | Function |
+| An upload link stores one file: on its own, on one document, or as a new version of one file. The assistant that made the link chose the title, tags, dates and search aliases of a new file. Without a title, the file keeps the name that it was uploaded with. It can also give a description, and whoever uploads can write another one. A new version keeps all of these from the file. | Function |
+| An upload link for a sensitive document stores a sensitive file. If the link was made for an ordinary file and the document became sensitive since, the upload is refused. One that replaces a sensitive file needs an approval to edit. | Function |
 | The page of an upload link shows the space and who can open the file there at that moment, to anyone who has the link. It names no document or file. People whom the caller cannot see are only counted. | Function |
 | The number of new tokens and links per person and minute is limited, and so is the number open on the whole server. | Function |
 

@@ -578,7 +578,7 @@ async fn a_page_waits_for_an_open_replacement() -> Result<()> {
         let mut replace = begin_role_tx(&db.admin, "myctx_user", ana).await?;
         replace
             .execute(
-                "SELECT context.replace_file(id, 1, 'application/pdf', repeat('a', 64))
+                "SELECT context.replace_file(id, 1, 'text/plain', repeat('a', 64))
                  FROM context.records WHERE kind = 'file'",
             )
             .await?;
@@ -706,12 +706,12 @@ async fn two_uploads_do_not_deadlock_on_the_quota() -> Result<()> {
         )
         .fetch_all(&db.admin)
         .await?;
-        // "Of ana" and "New", "Of ben" and "Some text".
+        // "Of ana" and "New", "Of ben" and "Some text", and twice "scan.pdf".
         assert_eq!(
             used,
             [
-                ("content_bytes".to_string(), 24),
-                ("documents".to_string(), 2),
+                ("content_bytes".to_string(), 40),
+                ("documents".to_string(), 4),
                 ("file_bytes".to_string(), 10)
             ]
         );
@@ -885,10 +885,24 @@ async fn an_upload_and_the_trash_do_not_deadlock() -> Result<()> {
     .await
 }
 
-// An upload locks its contents and then the counters of the quota, so an earlier version with the same contents must
-// come back in this order too.
+// An upload locks its contents and then the counters of the quota, so a new version with the same contents must take
+// them in this order too.
+#[rstest]
+#[case::edit(
+    "SELECT context.save_record(id, revision, NULL, NULL, p_title => 'A longer name.pdf') FROM context.records"
+)]
+#[case::replace(
+    "SELECT context.replace_file(id, revision, 'application/pdf', repeat('a', 64), p_title => 'A longer name.pdf')
+     FROM context.records"
+)]
+#[case::restore(
+    "SELECT context.restore_version(r.id, r.revision, v.id)
+     FROM context.records r JOIN context.record_versions v ON v.record_id = r.id AND v.version = 1"
+)]
 #[tokio::test]
-async fn an_upload_and_an_earlier_version_with_the_same_contents_do_not_deadlock() -> Result<()> {
+async fn an_upload_and_a_version_with_the_same_contents_do_not_deadlock(
+    #[case] save: &'static str,
+) -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
         let ana = db.create_user("ana").await?;
@@ -904,10 +918,10 @@ async fn an_upload_and_an_earlier_version_with_the_same_contents_do_not_deadlock
 
         let mut upload = begin_role_tx(&db.admin, "myctx_user", ben).await?;
         upload
-            .execute("SELECT context.add_blob(repeat('a', 64), 5, 'store:local/v1/new')")
+            .execute("SELECT context.add_blob(repeat(x, 64), 5, 'store:local/v1/new-' || x) FROM unnest('{a,b}'::text[]) x")
             .await?;
-        let mut restore = begin_role_tx(&db.admin, "myctx_user", ana).await?;
-        let (uploaded, restored) = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut version = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (uploaded, saved) = tokio::time::timeout(Duration::from_secs(10), async {
             tokio::join!(
                 async {
                     until_blocked(&db.admin).await?;
@@ -920,20 +934,15 @@ async fn an_upload_and_an_earlier_version_with_the_same_contents_do_not_deadlock
                     upload.commit().await
                 },
                 async {
-                    restore
-                        .execute(
-                            "SELECT context.restore_version(r.id, r.revision, v.id)
-                             FROM context.records r JOIN context.record_versions v ON v.record_id = r.id AND v.version = 1",
-                        )
-                        .await?;
-                    restore.commit().await
+                    version.execute(save).await?;
+                    version.commit().await
                 }
             )
         })
         .await
-        .context("going back never waited for the upload")?;
+        .context("the new version never waited for the upload")?;
         uploaded?;
-        restored?;
+        saved?;
         Ok(())
     })
     .await
@@ -1737,6 +1746,65 @@ async fn the_purge_leaves_a_record_that_is_restored_meanwhile() -> Result<()> {
                 .fetch_one(&db.admin)
                 .await?;
         assert!(kept);
+        Ok(())
+    })
+    .await
+}
+
+// The purge removes an earlier version while somebody gives the file the same contents again. The one who comes second
+// must see what the first one did, or nobody pays for the contents, and their text stays with an old version.
+#[rstest]
+#[tokio::test]
+async fn the_purge_and_a_replacement_wait_for_each_other(
+    #[values(true, false)] replace_first: bool,
+) -> Result<()> {
+    const REPLACE: &str = "SELECT context.replace_file(id, revision, 'application/pdf', repeat('a', 64)) FROM context.records";
+    const PURGE: &str = "SELECT context.purge_trash()";
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute(
+            "SELECT context.add_blob(repeat(x, 64), 5, 'store:local/v1/' || x) FROM unnest('{a,b}'::text[]) x;
+             SELECT context.add_record('file', 'ana', 'scan.pdf', p_mime => 'application/pdf', p_checksum => repeat('a', 64));
+             INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
+               SELECT id, record_id, 1, 1, 'page' FROM context.record_versions;
+             SELECT context.replace_file(id, revision, 'application/pdf', repeat('b', 64)) FROM context.records;
+             SELECT context.move_to_trash(r.id, r.revision, 0, v.id)
+               FROM context.records r JOIN context.record_versions v ON v.record_id = r.id AND v.version = 1",
+        )
+        .await?;
+        tx.commit().await?;
+
+        let mut replace = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let mut purge = db.admin.begin().await?;
+        let (first, mut second, then) = if replace_first {
+            replace.execute(REPLACE).await?;
+            (replace, purge, PURGE)
+        } else {
+            purge.execute(PURGE).await?;
+            (purge, replace, REPLACE)
+        };
+        let (committed, waited) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(commit_once_blocked(&db.admin, first), async {
+                second.execute(then).await?;
+                second.commit().await
+            })
+        })
+        .await
+        .context("the second one never waited for the first")?;
+        committed?;
+        waited?;
+        let result: (i64, Option<i64>, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM context.record_versions),
+                    (SELECT used FROM context.quota_usage WHERE user_id IS NULL AND resource = 'file_bytes'),
+                    (SELECT count(*) FROM context.record_pages p JOIN context.record_versions v ON v.id = p.version_id
+                     WHERE v.replaced_at IS NULL)",
+        )
+        .fetch_one(&db.admin)
+        .await?;
+        // The old and the new contents. The text that was read goes with the last version that has the contents.
+        assert_eq!(result, (2, Some(10), i64::from(replace_first)));
         Ok(())
     })
     .await

@@ -8,7 +8,7 @@ use myctx_db::from_sqlx;
 use myctx_db::tx::UserTx;
 use myctx_records::files::contents::{NewContents, UploadedFileResult, add_contents};
 use myctx_records::files::place::PlaceRequest;
-use myctx_records::quotas::check_file_size;
+use myctx_records::quotas::check_upload;
 use myctx_types::{AuditReason, BlobPutResult, DocumentBody, UploadFilename, VersionUuid};
 use uuid::Uuid;
 
@@ -105,9 +105,15 @@ async fn publish_multipart_upload(
             "Upload session is no longer publishable.",
         ));
     }
-    publish_version(tx, new, staged, version, keys)
+    let published = publish_version(tx, new, staged, version, keys)
         .await
-        .map_err(UploadError::App)
+        .map_err(UploadError::App)?;
+    sqlx::query("SELECT context.note_upload_published($1, $2)")
+        .bind(version.as_uuid())
+        .bind(published.version_id.as_uuid())
+        .execute(&mut **tx)
+        .await?;
+    Ok(published)
 }
 
 async fn publish_upload(
@@ -184,7 +190,15 @@ pub async fn store_direct_upload(
     // Pre-flight RLS & privilege check BEFORE writing to BlobStore (zero orphan blobs)
     let place = req.place.resolve(&transfers.records, &auth.caller).await?;
 
-    check_file_size(&transfers.records, &auth.caller, size_bytes).await?;
+    check_upload(
+        &transfers.records,
+        &auth.caller,
+        &place,
+        &filename,
+        &description,
+        size_bytes,
+    )
+    .await?;
     let staged = blobs
         .put(Box::pin(std::io::Cursor::new(req.bytes)), effective_max)
         .await?;

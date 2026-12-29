@@ -29,7 +29,8 @@ pub struct VersionSummary {
     pub change_reason: Option<String>,
     pub changed_fields: Vec<String>,
     pub title: String,
-    pub tags: Vec<String>,
+    /// Missing in an old version of a file, which does not know its tags and dates.
+    pub tags: Option<Vec<String>>,
     pub starts_on: Option<Timestamp>,
     pub ends_on: Option<Timestamp>,
     /// Zero for a sensitive text, because PostgreSQL cannot count its characters.
@@ -72,7 +73,7 @@ pub async fn list(
 ) -> Result<Option<DocumentHistory>, ServiceError> {
     let tx = &mut pools.begin_read_tx(caller).await?;
     let current = sqlx::query(
-        "SELECT r.revision, r.title, v.version, context.my_record_added_at(r.id) AS added_at FROM context.records r
+        "SELECT r.revision, v.version, context.my_record_added_at(r.id) AS added_at FROM context.records r
          JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
          WHERE r.id = $1",
     )
@@ -84,7 +85,6 @@ pub async fn list(
         return Ok(None);
     };
     let current_version: i32 = current.get("version");
-    let current_title: String = current.get("title");
 
     // Leave the body out of the list.
     let rows = sqlx::query(
@@ -98,7 +98,7 @@ pub async fn list(
            change_reason,
            COALESCE(changed_fields, '{}') AS changed_fields,
            title,
-           COALESCE(tags, '{}') AS tags,
+           tags,
            starts_on,
            ends_on,
            mime_type,
@@ -131,12 +131,7 @@ pub async fn list(
                 actor_app: r.get("actor_app"),
                 change_reason: r.get("change_reason"),
                 changed_fields: r.get("changed_fields"),
-                // A file can get a new name without a new version.
-                title: if r.get::<i32, _>("version") == current_version {
-                    current_title.clone()
-                } else {
-                    r.get("title")
-                },
+                title: r.get("title"),
                 tags: r.get("tags"),
                 starts_on: r.opt_timestamp("starts_on"),
                 ends_on: r.opt_timestamp("ends_on"),

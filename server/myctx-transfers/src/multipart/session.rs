@@ -4,15 +4,18 @@ use myctx_blobs::uploads::{FinishedUpload, PartUpload};
 use myctx_blobs::{CompletedPart, S3EncryptedBlobStore};
 use myctx_caller::{Caller, ServiceError};
 use myctx_db::{RowEntityUuid, RowTimestamp, RowValidated, from_sqlx};
-use myctx_records::files::contents::{NewContents, UploadedFileResult, uploaded_file};
-use myctx_records::files::place::UploadPlace;
-use myctx_records::quotas::check_file_size;
+use myctx_records::files::contents::{
+    NewContents, PublishedUpload, UploadedFileResult, uploaded_file,
+};
+use myctx_records::files::place::{NewFileDetails, UploadPlace};
+use myctx_records::quotas::check_upload;
 use myctx_types::{
-    AgentId, AuditReason, AuthScope, BlobPutResult, BlobRef, EffectiveScopes, MimeType,
-    MultipartUploadStatus, RecordUuid, SealedValue, ShortDescription, SpaceName, StoreName,
-    TokenHash, UploadUuid, UserId, VersionUuid,
+    AgentId, AuditReason, AuthScope, BlobPutResult, BlobRef, DocumentBody, EffectiveScopes,
+    MimeType, MultipartUploadStatus, RecordUuid, SealedValue, SpaceName, StoreName, TokenHash,
+    UploadUuid, UserId, VersionUuid,
 };
 use sqlx::Row as _;
+use sqlx::types::Json;
 use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
 
@@ -135,7 +138,7 @@ impl FileTransfers {
         let row = sqlx::query(
             "SELECT
                user_id,
-               document_id, replace_file_id, space, prefix, sensitive,
+               document_id, replace_file_id, space, prefix, sensitive, details,
                capability_token_hash,
                status,
                (expires_at <= now()) AS is_expired,
@@ -268,7 +271,7 @@ impl FileTransfers {
         };
 
         let filename = extract_and_validate_filename(&input.filename)?;
-        let description = ShortDescription::try_new(&input.description)?;
+        let description = DocumentBody::try_new(input.description.trim())?;
         let declared_mime_type = match input.declared_mime_type.as_deref() {
             Some(raw) if !raw.trim().is_empty() => {
                 let norm = MimeType::from_header(raw).map_err(|_invalid| {
@@ -294,7 +297,15 @@ impl FileTransfers {
 
         // Live preflight RLS, write permission, vault USAGE, and optional replace_file_id check.
         self.verify_live_write_authz(caller, &input.place).await?;
-        check_file_size(&self.records, &caller.caller, input.total_size_bytes).await?;
+        check_upload(
+            &self.records,
+            &caller.caller,
+            &input.place,
+            filename.as_str(),
+            description.as_str(),
+            input.total_size_bytes,
+        )
+        .await?;
 
         let upload_id = UploadUuid::now_v7();
         let file_id = VersionUuid::now_v7();
@@ -360,18 +371,20 @@ impl FileTransfers {
             ));
         }
 
-        let (space, prefix, sensitive) = match &input.place {
+        let (space, prefix, sensitive, details) = match &input.place {
             UploadPlace::New {
                 space,
                 prefix,
                 sensitive,
+                details,
                 ..
             } => (
                 space.as_ref().map(SpaceName::as_str),
                 prefix.as_str(),
                 *sensitive,
+                (*details != NewFileDetails::default()).then_some(Json(details)),
             ),
-            UploadPlace::Replace { .. } => (None, "", false),
+            UploadPlace::Replace { .. } => (None, "", false, None),
         };
         sqlx::query(
             "INSERT INTO mcp.blob_uploads (
@@ -381,7 +394,7 @@ impl FileTransfers {
                filename, description, sealed_description, declared_mime_type, reason,
                total_size_bytes, part_size_bytes, total_parts,
                next_part_number, expected_sha256, status, expires_at, agent_id, sensitive,
-               space, prefix
+               space, prefix, details
              ) VALUES (
                $1, $2, $3, $4, $5, $6, $7,
                $8, $9, $10, $11, NULL,
@@ -389,7 +402,7 @@ impl FileTransfers {
                $16, $17, $29, $18, $19,
                $20, $21, $22,
                1, $23, 'initializing', $24, $25, $26,
-               $27, $28
+               $27, $28, coalesce($30, '{}'::jsonb)
              )",
         )
         .bind(upload_id.as_uuid())
@@ -421,6 +434,7 @@ impl FileTransfers {
         .bind(space)
         .bind(prefix)
         .bind(sealed_description.as_ref().map(SealedValue::as_bytes))
+        .bind(details)
         .execute(&mut *init_tx)
         .await
         .map_err(from_sqlx)?;
@@ -651,7 +665,7 @@ impl FileTransfers {
 
         Ok(MultipartStatusResponse {
             upload_id: session.id,
-            version_id: session.file_id,
+            version_id: session.version_id,
             document_id: session.place.attach_to(),
             store_name: session.store_name,
             filename: session.filename,
@@ -1230,8 +1244,16 @@ impl FileTransfers {
         caller: &MultipartCaller,
         session: &UploadSessionRow,
     ) -> Result<UploadedFileResult, ServiceError> {
-        let version = session.file_id;
-        let document_id = session.place.attach_to();
+        // The session was read before its version was known.
+        let version: VersionUuid = sqlx::query(
+            "SELECT coalesce(published_version_id, file_id) AS version_id FROM mcp.blob_uploads WHERE id = $1",
+        )
+        .bind(session.id.as_uuid())
+        .fetch_one(self.upload_sessions())
+        .await
+        .map_err(from_sqlx)?
+        .entity_uuid("version_id")?;
+        let (place, at) = (session.place.clone(), session.updated_at);
         let (Some(checksum), Some(mime_type)) = (
             session.upload.computed_sha256.clone(),
             session.resolved_mime_type.clone(),
@@ -1240,21 +1262,22 @@ impl FileTransfers {
                 "published session without checksum or type"
             )));
         };
+        // Not the title of the file, which somebody can have changed since.
+        let filename = place.file_name(&session.filename, &mime_type)?;
         let size_bytes = session.upload.total_size_u64()?;
         let keys = self.pools.keys().clone();
         self.pools
             .with_read_tx(&caller.caller, move |tx| {
                 Box::pin(async move {
-                    uploaded_file(
-                        tx,
-                        version,
-                        document_id,
+                    let upload = PublishedUpload {
+                        place: &place,
+                        filename,
                         mime_type,
                         size_bytes,
                         checksum,
-                        &keys,
-                    )
-                    .await
+                        at,
+                    };
+                    uploaded_file(tx, version, upload, &keys).await
                 })
             })
             .await

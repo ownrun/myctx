@@ -301,7 +301,7 @@ pub struct VersionContentsView {
     pub preview_kind: Option<PreviewKind>,
 }
 
-/// A version keeps its title and text, or name, description and contents. A document also keeps tags and dates.
+/// What a record was like: title, text, tags and dates, and the contents of a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentVersionSummary {
     pub version_id: VersionUuid,
@@ -312,7 +312,8 @@ pub struct ContentVersionSummary {
     pub change_reason: Option<String>,
     pub changed_fields: Vec<String>,
     pub title: String,
-    pub tags: Vec<String>,
+    /// Missing in an old version of a file, which does not know its tags and dates.
+    pub tags: Option<Vec<String>>,
     pub starts_on: Option<Timestamp>,
     pub ends_on: Option<Timestamp>,
     /// Zero for a sensitive text, because PostgreSQL cannot count its characters.
@@ -336,7 +337,8 @@ pub struct ContentVersionDetailResponse {
     pub body_offset: i64,
     pub body_truncated: bool,
     pub next_body_offset: Option<i64>,
-    pub tags: Vec<String>,
+    /// Missing in an old version of a file, which does not know its tags and dates.
+    pub tags: Option<Vec<String>>,
     pub starts_on: Option<Timestamp>,
     pub ends_on: Option<Timestamp>,
     pub contents: Option<VersionContentsView>,

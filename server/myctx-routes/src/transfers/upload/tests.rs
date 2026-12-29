@@ -22,6 +22,16 @@ use crate::error::HttpError as _;
 use crate::http::api_json;
 use crate::transfers::form::{MAX_DESCRIPTION_BYTES, map_multipart_rejection};
 
+fn somewhere() -> UploadPlace {
+    UploadPlace::New {
+        space: None,
+        prefix: RecordPrefix::default(),
+        sensitive: false,
+        attach_to: None,
+        details: Default::default(),
+    }
+}
+
 #[test]
 fn single_shot_body_limit_and_query_parsing() -> anyhow::Result<()> {
     assert_eq!(single_shot_body_limit(1024), 1024 + 256 * 1024);
@@ -195,6 +205,7 @@ fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
         match parse_and_stage_single_shot_multipart(
             st.blobs.as_ref(),
             st.strict_mime,
+            somewhere(),
             multipart,
             Default::default(),
             st.max_bytes,
@@ -641,12 +652,12 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     assert_eq!(decrypted, pdf_bytes);
 
     // 2. Reject bad metadata after staging and delete the uncommitted encrypted blob.
-    let too_long = "x".repeat(myctx_types::ShortDescription::MAX_CHARS + 1);
     for (name, value) in [
         ("unexpected", "boom"),
         ("reason", "bad\nreason"),
-        ("description", "bad\ndescription"),
-        ("description", &too_long),
+        ("details", r#"{"tags": "home"}"#),
+        ("details", r#"{"colour": "red"}"#),
+        ("details", r#"{"tags": ["bad\ntag"]}"#),
     ] {
         let bad_trailing = build_multipart_body(
             boundary,
@@ -733,18 +744,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         AUDIT_ACTOR_UI,
     );
 
-    let commit_err = commit_single_shot_upload(
-        &failing,
-        &caller,
-        UploadPlace::New {
-            space: None,
-            prefix: RecordPrefix::default(),
-            sensitive: false,
-            attach_to: None,
-        },
-        parsed_for_commit_err,
-    )
-    .await;
+    let commit_err = commit_single_shot_upload(&failing, &caller, parsed_for_commit_err).await;
     assert!(
         commit_err.is_err(),
         "commit against unreachable pool must fail"

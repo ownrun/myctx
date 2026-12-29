@@ -82,7 +82,7 @@ BEGIN
   PERFORM set_config('myctx.scopes', every, true), set_config('myctx.secret_client', '{"binding":"token"}', true);
   SET LOCAL ROLE myctx_user;
   -- It allows to change the text and contents, and stays sensitive.
-  PERFORM pg_temp.save(doc, p_body => 'changed'), pg_temp.replace_file(file, 'text/plain', (SELECT encode(sha256('x'), 'hex')));
+  PERFORM pg_temp.save(doc, p_body => 'changed'), pg_temp.replace_file(file, 'text/plain', pg_temp.blob('y'));
   IF (SELECT count(*) FROM context.records WHERE sensitive AND revision = 2) <> 2 THEN
     problems := problems || E'\nan approval to edit did not allow to save';
   END IF;

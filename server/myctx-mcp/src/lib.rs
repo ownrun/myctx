@@ -768,8 +768,8 @@ mod tests {
         per_tool.sort_by_key(|(_, sz)| std::cmp::Reverse(*sz));
         let serialized_bytes = serde_json::to_string(&tools)?.len();
         assert!(
-            serialized_bytes < 18_000,
-            "serialized tools/list JSON must stay < 18,000 bytes (actual: {serialized_bytes} bytes; breakdown: {per_tool:?})"
+            serialized_bytes < 18_500,
+            "serialized tools/list JSON must stay < 18,500 bytes (actual: {serialized_bytes} bytes; breakdown: {per_tool:?})"
         );
 
         let by_name = |name: &str| {

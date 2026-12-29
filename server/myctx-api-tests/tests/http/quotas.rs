@@ -7,26 +7,37 @@ use myctx_db::tx::UserTx;
 use myctx_options::pools::pool_options;
 use myctx_test_support::fixtures::{TestServer, build_multipart_body, count_disk_blobs, json_str};
 use myctx_types::EffectiveScopes;
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub const CONFIG: &str = r#"
 [quotas]
 period = "hour"
 [quotas.server]
-documents = 2
+documents = 3
 embedding_bytes = 5
 [quotas.per_user]
-documents = 1
-content_bytes = 8
+documents = 2
+content_bytes = 16
 file_bytes = 4
 "#;
 
 pub async fn run(env: &TestServer) -> Result<()> {
     let alice = env.alice_jwt()?;
-    let note = |title: &str| json!({"space":env.alice_space,"title":title,"body":"abc","reason":"quota test"});
+    let note = json!({"space":env.alice_space,"title":"First","body":"abc","reason":"quota test"});
+    let created = env.tool_ok(&alice, "save_record", note).await?;
+    let id = json_str(&created, "id")?;
+    let file = |name: &str, body: &str| json!({"document_id":id,"filename":name,"content_text":body,"reason":"quota test"});
+    // Refused before anything is stored: too many bytes, or no room for the name.
+    let before = count_disk_blobs(&env.blob_dir);
+    for (name, body) in [("test.txt", "large"), ("long-name.txt", "ab")] {
+        env.tool_err(&alice, "upload_file", file(name, body), "QUOTA_EXCEEDED")
+            .await?;
+    }
+    assert_eq!(count_disk_blobs(&env.blob_dir), before);
+    // A file counts as a record, and there is room for one more. Two uploads at once do not both get it.
     let (first, other) = tokio::join!(
-        env.call_tool(&alice, "save_record", note("First")),
-        env.call_tool(&alice, "save_record", note("Other"))
+        env.call_tool(&alice, "upload_file", file("test.txt", "ab")),
+        env.call_tool(&alice, "upload_file", file("last.txt", "cd"))
     );
     let (failed, first, _) = first?;
     let (other_failed, other, _) = other?;
@@ -37,15 +48,27 @@ pub async fn run(env: &TestServer) -> Result<()> {
         (first, other)
     };
     assert_eq!(rejected["error"]["code"], "QUOTA_EXCEEDED");
-    let id = json_str(&created, "id")?;
-    let file = |body: &str| json!({"document_id":id,"filename":"test.txt","content_text":body,"reason":"quota test"});
-    let before = count_disk_blobs(&env.blob_dir);
-    env.tool_err(&alice, "upload_file", file("large"), "QUOTA_EXCEEDED")
+    env.tool_err(&alice, "upload_file", file("a", "x"), "QUOTA_EXCEEDED")
         .await?;
-    assert_eq!(count_disk_blobs(&env.blob_dir), before);
-    env.tool_ok(&alice, "upload_file", file("fits")).await?;
-    env.tool_err(&alice, "upload_file", file("x"), "QUOTA_EXCEEDED")
+    // A new version is no new record, and only its contents count.
+    let replace = |revision: i32, body: &str| json!({"replace_file_id":created["id"],"expected_revision":revision,"filename":"test.txt","content_text":body,"reason":"quota test"});
+    env.tool_ok(&alice, "upload_file", replace(1, "xy")).await?;
+    env.tool_err(&alice, "upload_file", replace(2, "z"), "QUOTA_EXCEEDED")
         .await?;
+    // Other changes and the way back need no more room for contents.
+    let change = |revision: i32, field: &str, value: Value| {
+        let mut args =
+            json!({"id":created["id"],"expected_revision":revision,"reason":"quota test"});
+        args[field] = value;
+        args
+    };
+    let tag = change(2, "tags", json!(["home"]));
+    env.tool_ok(&alice, "save_record", tag).await?;
+    let rename = change(3, "title", json!("a.txt"));
+    env.tool_ok(&alice, "save_record", rename).await?;
+    let mut back = change(4, "version", json!(1));
+    back["action"] = json!("restore_version");
+    env.tool_ok(&alice, "manage_record", back).await?;
 
     #[expect(clippy::disallowed_methods, reason = "a caller of the test")]
     let caller = |user| Caller::new(user, EffectiveScopes::console_full(), "test");
@@ -88,7 +111,7 @@ pub async fn run(env: &TestServer) -> Result<()> {
     let third = DbPools::connect(&pool_options(&env.config)?).await?;
     assert!(third.reserve_embedding_bytes(&a, None, 2).await?);
     assert!(!second.reserve_embedding_bytes(&b, None, 1).await?);
-    // A file counts by its contents only: neither as a document nor by its name. Reject before staging.
+    // Reject before staging.
     let (bob, _) = env.web_session(env.bob_id, "rauthy-sub-bob").await?;
     let upload = |name: &str, data: &[u8]| {
         env.http
@@ -106,7 +129,7 @@ pub async fn run(env: &TestServer) -> Result<()> {
     let before = count_disk_blobs(&env.blob_dir);
     for (name, data, status, stored) in [
         ("note.txt", "large", StatusCode::TOO_MANY_REQUESTS, 0),
-        ("a long name.txt", "abcd", StatusCode::CREATED, 1),
+        ("long-name.txt", "abcd", StatusCode::CREATED, 1),
         ("note.txt", "x", StatusCode::TOO_MANY_REQUESTS, 1),
     ] {
         let res = upload(name, data.as_bytes()).send().await?;
