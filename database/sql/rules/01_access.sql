@@ -322,14 +322,14 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT NOT context.is_assistant() AND context.has_scope('console:full') AND context.my_is_enabled()
 $$;
 
--- What the person lets the assistant do with ordinary records without asking: 1 find, 2 read, 3 edit. The person
--- themselves has no such limit, and neither has a worker of the server that has fewer rights.
+-- What the person lets the assistant do with ordinary records without asking: 1 find, 2 read, 3 edit, and 0 for an
+-- unknown one. The person themselves has no such limit, and neither has a worker of the server with fewer rights.
 CREATE FUNCTION context.agent_level() RETURNS smallint
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT coalesce((
+  SELECT CASE WHEN context.is_assistant() THEN coalesce((
     SELECT array_position('{find,read,edit}', g.level::text) FROM context.agents g
-    WHERE g.user_id = context.acting_user_id() AND g.agent_id = nullif(current_setting('myctx.agent_id',true),'')
-  ), 3)::smallint
+    WHERE g.user_id = context.acting_user_id() AND g.agent_id = current_setting('myctx.agent_id',true)
+  ), 0) ELSE 3 END::smallint
 $$;
 
 -- What the caller may do with ordinary records of a kind without asking: 0 nothing, 1 find, 2 read, 3 edit.

@@ -84,6 +84,16 @@ BEGIN
     DELETE FROM context.circle_members WHERE circle = 'ca_home' AND user_id = dad;
     PERFORM pg_temp.same('leave with ' || allowed, FOUND::text, (allowed = 'edit')::text);
   END LOOP;
+  -- An assistant that the server does not know has no level.
+  PERFORM pg_temp.console(dad);
+  INSERT INTO context.circles (name) VALUES ('ca_garden');
+  INSERT INTO context.circle_members (circle, user_id, role) VALUES ('ca_garden', mom, 'read');
+  PERFORM pg_temp.assistant(mom, 'app');
+  PERFORM set_config('myctx.agent_id', repeat('0', 64), true);
+  DELETE FROM context.circle_members WHERE circle = 'ca_garden' AND user_id = mom;
+  PERFORM pg_temp.same('an unknown assistant', concat_ws(' ', FOUND, context.agent_level()), 'f 0');
+  PERFORM pg_temp.console(mom);
+  PERFORM pg_temp.same('without an assistant', context.agent_level()::text, '3');
   PERFORM pg_temp.assistant(mom, 'app');
   PERFORM pg_temp.same('create with the level Edit', pg_temp.refusal('INSERT INTO context.circles (name) VALUES (''ca_new'')'), 'allowed');
 END $$;
