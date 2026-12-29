@@ -2,6 +2,7 @@ use anyhow::{Context as _, Result};
 use myctx_blobs::S3Client;
 use myctx_config::S3StoreCliConfig;
 use myctx_core::{RowEntityUuid, RowValidated};
+use myctx_options::stores;
 use myctx_types::{MultipartUploadStatus, StoreId, StoreName, UploadUuid, VersionUuid};
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
@@ -44,7 +45,11 @@ pub async fn run_keys_drain_uploads(
         .context("keys drain-uploads MUST connect as PostgreSQL owner role `context`")?;
 
     let store_id = bundle.store.encryption.require_store_id()?;
-    let client = S3Client::new(&bundle.store, &bundle.credentials).with_context(|| {
+    let client = S3Client::new(
+        &stores::s3_connection(&bundle.store),
+        &stores::s3_credentials(&bundle.credentials),
+    )
+    .with_context(|| {
         format!(
             "failed initializing S3 client for store {:?}",
             bundle.store_name

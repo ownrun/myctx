@@ -12,9 +12,9 @@ use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
 use myctx_blobs::test_helpers::TestTempDir;
-use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, StoreRegistry, encode_hex_lower};
+use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, encode_hex_lower};
 use myctx_caller::Caller;
-use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
+use myctx_config::{Config, EmbeddingBackend, RuntimeSecrets, S3Credentials, StoreSecrets};
 use myctx_core::Keys;
 use myctx_core::db::DbPools;
 use myctx_core::tx::UserTx;
@@ -24,6 +24,7 @@ use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::db::{NewWebSession, create_web_session};
 use myctx_oauth::{OAuthState, generate_random_token};
+use myctx_options::stores::open_registry;
 use myctx_sealing::{SealedKey, new_identity};
 use myctx_sources::SourceSyncEngine;
 use myctx_types::{
@@ -374,7 +375,7 @@ max_initial_messages = 25
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         config.verify_runtime_prereqs()?;
         let pools = DbPools::connect(&config).await?;
-        let registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
+        let registry = Arc::new(open_registry(&config).await?);
         let blobs: Arc<dyn BlobStore> = registry.clone();
         let oauth = Arc::new(OAuthState::new(oauth_options(&config), pools.clone())?);
         let files = Arc::new(FilesState::with_registry(
@@ -783,6 +784,17 @@ max_initial_messages = 25
 
 pub fn sha256_hex(data: &[u8]) -> String {
     encode_hex_lower(&Sha256::digest(data))
+}
+
+pub fn test_s3_credentials(access_key: &str, secret_key: &str) -> S3Credentials {
+    S3Credentials {
+        access_key_id: SecretString::from(access_key),
+        access_key_id_path: None,
+        secret_access_key: SecretString::from(secret_key),
+        secret_access_key_path: None,
+        session_token: None,
+        session_token_path: None,
+    }
 }
 
 pub fn default_test_runtime_secrets(

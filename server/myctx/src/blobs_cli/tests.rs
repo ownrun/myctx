@@ -8,6 +8,7 @@ use myctx_blobs::maintenance::{KeysInitOutcome, KeysInspectOutcome, run_keys_ini
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_config::Config;
 use myctx_keyfiles::{AgeRecipient, ParsedIdentities};
+use myctx_options::stores;
 use myctx_types::{GenerationCommitment, StoreId, StoreName};
 use secrecy::ExposeSecret as _;
 
@@ -100,7 +101,8 @@ impl TestLocalEncFixture {
             |_| None,
             no_fs_read,
         )?;
-        let init = run_keys_init_encrypted(&boot, Some(&parsed_id1), false).await?;
+        let init =
+            run_keys_init_encrypted(&stores::key_setup(&boot), Some(&parsed_id1), false).await?;
         Ok(Self {
             base,
             enc_dir,

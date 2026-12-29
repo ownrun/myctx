@@ -16,12 +16,13 @@ use myctx_blobs::maintenance::{
     run_recover_blob_offline,
 };
 use myctx_blobs::test_helpers::TestTempDir;
-use myctx_blobs::{BlobStore, EncryptedStore, S3EncryptedBlobStore, StoreRegistry};
+use myctx_blobs::{BlobStore, EncryptedStore, S3EncryptedBlobStore};
 use myctx_config::{Config, S3Credentials, StoreSecrets};
 use myctx_files::FilesState;
 use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::OAuthState;
+use myctx_options::stores;
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, build_multipart_body,
     default_test_runtime_secrets, mint_web_cookie,
@@ -108,7 +109,8 @@ recipients = ["{pub1}", "{pub_recovery}"]
     )?;
 
     let parsed_id1 = ParsedIdentities::parse(id1.to_string().expose_secret(), false)?;
-    let init_outcome = run_keys_init_encrypted(&bootstrap_bundle, Some(&parsed_id1), false).await?;
+    let setup = stores::key_setup(&bootstrap_bundle);
+    let init_outcome = run_keys_init_encrypted(&setup, Some(&parsed_id1), false).await?;
     assert_eq!(init_outcome.gen_id, 1);
     assert_eq!(init_outcome.min_next_gen, 2);
     assert_eq!(init_outcome.object_key, "prod/keys/gen-1.age");
@@ -125,7 +127,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 
     // Second `keys init` MUST fail closed via `If-None-Match: *` (refusing overwrite of `gen-1.age`).
     assert!(
-        run_keys_init_encrypted(&bootstrap_bundle, Some(&parsed_id1), false)
+        run_keys_init_encrypted(&setup, Some(&parsed_id1), false)
             .await
             .is_err(),
         "second keys init must fail via If-None-Match: *"
@@ -258,7 +260,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let remote_only_cfg =
         Config::from_toml_and_secrets(&remote_only_toml, build_s3_secrets(&id1_raw))?;
     remote_only_cfg.verify_runtime_prereqs()?;
-    let remote_only_reg = StoreRegistry::open_from_config(&remote_only_cfg).await?;
+    let remote_only_reg = stores::open_registry(&remote_only_cfg).await?;
     assert!(remote_only_reg.local_store().is_none());
     assert!(remote_only_reg.s3_store(&store_name).is_some());
 
@@ -341,7 +343,7 @@ recipients = [{recipients_toml}]
     let mut s3_config_mut =
         Config::from_toml_and_secrets(&dual_toml_v1, build_s3_secrets(&id1_raw))?;
     s3_config_mut.verify_runtime_prereqs()?;
-    let registry = Arc::new(StoreRegistry::open_from_config(&s3_config_mut).await?);
+    let registry = Arc::new(stores::open_registry(&s3_config_mut).await?);
     assert!(
         s3_config_mut
             .secrets
@@ -905,7 +907,14 @@ recipients = [{recipients_toml}]
         },
         |_p| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
     )?;
-    let rewrap_out = run_keys_rewrap_encrypted(&rewrap_bundle, None, None, None, false).await?;
+    let rewrap_out = run_keys_rewrap_encrypted(
+        &stores::maintenance(&rewrap_bundle)?,
+        None,
+        None,
+        None,
+        false,
+    )
+    .await?;
     assert_eq!(rewrap_out.rewrapped.len(), 1);
     assert_eq!(rewrap_out.rewrapped[0].gen_id, 1);
     assert_ne!(
@@ -915,21 +924,22 @@ recipients = [{recipients_toml}]
 
     // Reopen `S3EncryptedBlobStore` with ONLY `id2` -> reads existing blobs seamlessly!
     let s3_cfg_v2 = Config::from_toml_and_secrets(&dual_toml_v2, build_s3_secrets(&id2_raw))?;
-    let s3_store_v2 = S3EncryptedBlobStore::open(
-        store_name.clone(),
+    let options_v2 = stores::s3_store(
         s3_cfg_v2
             .files
             .s3_store(&store_name)
-            .context("missing myb2 s3 store")?
-            .clone(),
+            .context("missing myb2 s3 store")?,
         &s3_cfg_v2.files,
+    )?;
+    let creds_v2 = stores::s3_credentials(
         s3_cfg_v2
             .secrets
             .s3_credentials(&store_name)
             .context("missing myb2 creds")?,
-        &id2_raw,
-    )
-    .await?;
+    );
+    let s3_store_v2 =
+        S3EncryptedBlobStore::open(store_name.clone(), options_v2.clone(), &creds_v2, &id2_raw)
+            .await?;
     let mut reopened_stream = s3_store_v2
         .open_verified_full(
             &BlobRef::StoreV1 {
@@ -949,22 +959,9 @@ recipients = [{recipients_toml}]
 
     // Reopening with ONLY retired `id1` MUST fail closed!
     assert!(
-        S3EncryptedBlobStore::open(
-            store_name.clone(),
-            s3_cfg_v2
-                .files
-                .s3_store(&store_name)
-                .context("missing myb2 s3 store")?
-                .clone(),
-            &s3_cfg_v2.files,
-            s3_cfg_v2
-                .secrets
-                .s3_credentials(&store_name)
-                .context("missing myb2 creds")?,
-            &id1_raw,
-        )
-        .await
-        .is_err(),
+        S3EncryptedBlobStore::open(store_name.clone(), options_v2, &creds_v2, &id1_raw)
+            .await
+            .is_err(),
         "reopening with retired id1 after keys rewrap must fail closed"
     );
 
@@ -1010,7 +1007,10 @@ recipients = [{recipients_toml}]
 
     // Flip 1 ciphertext byte in the 10.5 MiB S3 object -> `verify-blobs` FAILS and
     // streaming full `GET` aborts strictly short of `Content-Length`!
-    let large_s3_key = s3_store_v2.store_config().blob_object_key(large_blob_id);
+    let large_s3_key = s3_store_v2
+        .options()
+        .connection
+        .blob_object_key(large_blob_id);
     assert!(mock_s3.mutate_object_bytes(&large_s3_key, false, |bytes| {
         // Flip a ciphertext byte inside the final record so earlier records may have streamed
         // while the final record AEAD/SHA-256 check aborts strictly short of Content-Length!
@@ -1068,7 +1068,7 @@ recipients = [{recipients_toml}]
     let Some(BlobRef::StoreV1 { blob_id, .. }) = BlobRef::parse(&damaged_uri) else {
         anyhow::bail!("expected an encrypted store, got {damaged_uri}")
     };
-    let damaged_key = s3_store_v2.store_config().blob_object_key(blob_id);
+    let damaged_key = s3_store_v2.options().connection.blob_object_key(blob_id);
     assert!(mock_s3.mutate_object_bytes(&damaged_key, false, |bytes| {
         let idx = bytes.len() - 200;
         bytes[idx] ^= 0x01;

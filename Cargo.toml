@@ -18,6 +18,7 @@ members = [
   "server/myctx-keyfiles",
   "server/myctx-mcp",
   "server/myctx-oauth",
+  "server/myctx-options",
   "server/myctx-outbound",
   "server/myctx-sealing",
   "server/myctx-sources",
@@ -85,6 +86,7 @@ myctx-http = { path = "server/myctx-http" }
 myctx-keyfiles = { path = "server/myctx-keyfiles" }
 myctx-mcp = { path = "server/myctx-mcp" }
 myctx-oauth = { path = "server/myctx-oauth" }
+myctx-options = { path = "server/myctx-options" }
 myctx-outbound = { path = "server/myctx-outbound" }
 myctx-database = { path = "database/myctx-database" }
 myctx-database-tests = { path = "database/myctx-database-tests" }

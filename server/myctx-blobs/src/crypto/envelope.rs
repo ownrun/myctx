@@ -8,14 +8,16 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use jiff::Timestamp;
-use myctx_config::{MAX_STORE_RECIPIENTS, RecipientPolicy};
 use myctx_keyfiles::{AgeRecipient, ParsedIdentities};
+use myctx_types::blob::MAX_STORE_RECIPIENTS;
 use myctx_types::{GenerationCommitment, GenerationCommitmentError, StoreId};
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
+
+use crate::options::RecipientPolicy;
 
 /// Current Tier 1 JSON generation KEK envelope schema version (RFC 0006 Section 2.1).
 pub const GEN_KEK_ENVELOPE_VERSION: u32 = 3;

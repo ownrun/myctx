@@ -3,11 +3,10 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
-use myctx_config::LocalEncryptedConfig;
 use myctx_types::blob::{
     BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobRef, BoxFuture,
 };
-use myctx_types::{BlobId, StoreName};
+use myctx_types::{BlobId, StoreId, StoreName};
 use rustix::fs::FileType;
 use serde::Serialize;
 
@@ -34,13 +33,12 @@ pub struct TmpSweepStats {
 ///
 /// Used by offline `gc-blobs`:
 /// - Requires ZERO `age` private identities and structurally NEVER opens or enumerates `keys/`.
-/// - Validates `.myctx-store` `store_id == config.encryption.store_id` AND fails closed if
+/// - Validates that `.myctx-store` has the given `store_id` AND fails closed if
 ///   `initial_store_name != configured store_name`.
 /// - Provides sorted within-shard `BlobStoreGc::list_page` and `.tmp/*.part` orphan sweeps with strict timestamp safety.
 #[derive(Clone, Debug)]
 pub struct LocalEncryptedGcStore {
     store_name: StoreName,
-    store_config: LocalEncryptedConfig,
     root_dir: SafeDir,
     blobs_dir: SafeDir,
     tmp_dir: SafeDir,
@@ -49,18 +47,17 @@ pub struct LocalEncryptedGcStore {
 
 impl LocalEncryptedGcStore {
     /// Open an identity-free GC handle for a configured `LocalEncrypted` store.
-    pub fn open(store_name: StoreName, store_config: LocalEncryptedConfig) -> Result<Self> {
-        let expected_store_id = store_config.encryption.require_store_id()?;
+    pub fn open(store_name: StoreName, blob_dir: &Path, store_id: StoreId) -> Result<Self> {
         // Strict store_name check: destructive GC fails closed on rename/name-reuse mismatch!
         let (root_dir, marker) = open_verified_local_root(
-            &store_config.blob_dir,
+            blob_dir,
             &store_name,
-            expected_store_id,
+            store_id,
             true,
             &format!(
                 "gc-blobs failed opening local encrypted store {:?} at {}",
                 store_name,
-                store_config.blob_dir.display()
+                blob_dir.display()
             ),
         )?;
         let blobs_dir = root_dir.open_child_dir("blobs", true).with_context(|| {
@@ -71,7 +68,6 @@ impl LocalEncryptedGcStore {
         })?;
         Ok(Self {
             store_name,
-            store_config,
             root_dir,
             blobs_dir,
             tmp_dir,
@@ -81,10 +77,6 @@ impl LocalEncryptedGcStore {
 
     pub fn store_name(&self) -> &StoreName {
         &self.store_name
-    }
-
-    pub fn store_config(&self) -> &LocalEncryptedConfig {
-        &self.store_config
     }
 
     pub fn root(&self) -> &Path {

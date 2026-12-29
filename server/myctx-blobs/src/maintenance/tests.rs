@@ -1,24 +1,26 @@
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use myctx_config::{Config, EncryptedStoreCliTarget, RecipientPolicy};
 use myctx_keyfiles::{AgeRecipient, ParsedIdentities};
 use myctx_types::{BlobId, BlobRef, StoreId, StoreName};
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::keys::run_keys_rewrap_encrypted_with_parsed_identities;
 use super::*;
-use crate::test_helpers::TestTempDir;
-use crate::{
-    BlobStore as _, GenKekEnvelope, KeyEnvelopeBackend as _, MockS3Server, S3Client,
-    S3KeyEnvelopeBackend, decrypt_gen_kek_envelope, encrypt_gen_kek_envelope, encrypt_lcb2_bytes,
+use crate::options::{
+    EncryptedStoreOptions, EncryptionOptions, KeyLocation, KeySetupOptions, LocalEncryptedOptions,
+    MaintenanceOptions, RecipientPolicy,
 };
-
-fn no_fs_read(_: &str) -> std::io::Result<String> {
-    Err(std::io::Error::new(ErrorKind::NotFound, "unused"))
-}
+use crate::test_helpers::{
+    TestTempDir, test_encryption_options, test_s3_connection, test_s3_credentials,
+    test_s3_store_options,
+};
+use crate::{
+    BlobStore as _, EncryptedStore, GenKekEnvelope, KeyEnvelopeBackend as _, MockS3Server,
+    S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope, encrypt_gen_kek_envelope,
+    encrypt_lcb2_bytes,
+};
 
 fn write_0600_key(dir: &Path, filename: &str, id: &age::pq::Identity) -> Result<PathBuf> {
     let path = dir.join(filename);
@@ -31,101 +33,83 @@ fn write_0600_key(dir: &Path, filename: &str, id: &age::pq::Identity) -> Result<
     Ok(path)
 }
 
-type PinnedEnc<'a> = (StoreId, u32, u32, &'a [(u32, &'a str)]);
+fn recipient(id: &age::pq::Identity) -> Result<AgeRecipient> {
+    Ok(AgeRecipient::try_new(id.to_public().to_string())?)
+}
 
-fn s3_toml(
+/// A store without keys. No other local store is configured.
+fn new_store(
+    store_name: &str,
+    location: KeyLocation,
+    key: &AgeRecipient,
+) -> Result<KeySetupOptions> {
+    let store_name = StoreName::parse_strict(store_name)?;
+    let local_roots = match &location {
+        KeyLocation::Local { blob_dir } => vec![(store_name.clone(), blob_dir.clone())],
+        KeyLocation::S3 { .. } => Vec::new(),
+    };
+    Ok(KeySetupOptions {
+        store_name,
+        location,
+        recipient_policy: RecipientPolicy::PqRequired,
+        recipients: vec![key.clone()],
+        has_pinned_keys: false,
+        local_roots,
+    })
+}
+
+fn new_s3_store(mock: &MockS3Server, key: &AgeRecipient) -> Result<KeySetupOptions> {
+    let location = KeyLocation::S3 {
+        connection: Box::new(test_s3_connection(&mock.endpoint(), mock.bucket(), "prod")?),
+        credentials: test_s3_credentials("AKIAUNIT", "secretunit"),
+    };
+    new_store("myb2", location, key)
+}
+
+fn new_local_store(blob_dir: &Path, key: &AgeRecipient) -> Result<KeySetupOptions> {
+    let blob_dir = blob_dir.to_path_buf();
+    new_store("local_enc", KeyLocation::Local { blob_dir }, key)
+}
+
+fn s3_store(
     mock: &MockS3Server,
-    store_name: &str,
-    pinned: Option<PinnedEnc<'_>>,
-    recipients: &[&str],
-) -> String {
-    let recs: Vec<String> = recipients.iter().map(|r| format!("\"{r}\"")).collect();
-    let pin_lines = match pinned {
-        Some((sid, active_gen, min_next_gen, gens)) => {
-            let gens_list: Vec<String> = gens
-                .iter()
-                .map(|(id, c)| format!("{{ id = {id}, commitment = \"{c}\" }}"))
-                .collect();
-            format!(
-                "store_id = \"{sid}\"\nactive_gen = {active_gen}\nmin_next_gen = {min_next_gen}\ngenerations = [{}]\n",
-                gens_list.join(", ")
-            )
-        }
-        None => String::new(),
-    };
-    format!(
-        "[files]\ndefault_store = \"{store_name}\"\n\n\
-         [files.stores.{store_name}]\n\
-         type = \"s3\"\n\
-         endpoint = \"{ep}\"\n\
-         region = \"us-east-1\"\n\
-         bucket = \"{bkt}\"\n\
-         prefix = \"prod\"\n\
-         path_style = true\n\
-         allow_insecure_http = true\n\n\
-         [files.stores.{store_name}.encryption]\n\
-         mode = \"encrypted\"\n\
-         {pin_lines}\
-         recipient_policy = \"pq-required\"\n\
-         recipients = [{recs}]\n",
-        ep = mock.endpoint(),
-        bkt = mock.bucket(),
-        recs = recs.join(", "),
-    )
+    encryption: EncryptionOptions,
+    identities: Option<&str>,
+) -> Result<MaintenanceOptions> {
+    let connection = test_s3_connection(&mock.endpoint(), mock.bucket(), "prod")?;
+    Ok(MaintenanceOptions {
+        store_name: StoreName::parse_strict("myb2")?,
+        store: EncryptedStoreOptions::S3 {
+            store: Box::new(test_s3_store_options(connection, encryption)),
+            credentials: test_s3_credentials("AKIAUNIT", "secretunit"),
+        },
+        identities: identities.map(SecretString::from),
+    })
 }
 
-fn local_enc_toml(
-    store_name: &str,
+fn local_store(
     blob_dir: &Path,
-    pinned: Option<PinnedEnc<'_>>,
-    recipients: &[&str],
-    cas_dir: Option<&Path>,
-    default_store: Option<&str>,
-) -> String {
-    let def = default_store.unwrap_or(store_name);
-    let cas_block = match cas_dir {
-        Some(c) => format!(
-            "\n[files.stores.local]\ntype = \"local\"\nblob_dir = \"{}\"\n",
-            c.display()
-        ),
-        None => String::new(),
-    };
-    let recs: Vec<String> = recipients.iter().map(|r| format!("\"{r}\"")).collect();
-    let pin_lines = match pinned {
-        Some((sid, active_gen, min_next_gen, gens)) => {
-            let gens_list: Vec<String> = gens
-                .iter()
-                .map(|(id, c)| format!("{{ id = {id}, commitment = \"{c}\" }}"))
-                .collect();
-            format!(
-                "store_id = \"{sid}\"\nactive_gen = {active_gen}\nmin_next_gen = {min_next_gen}\ngenerations = [{}]\n",
-                gens_list.join(", ")
-            )
-        }
-        None => String::new(),
-    };
-    format!(
-        "[files]\ndefault_store = \"{def}\"\n{cas_block}\n\
-         [files.stores.{store_name}]\n\
-         type = \"local\"\n\
-         blob_dir = \"{root}\"\n\n\
-         [files.stores.{store_name}.encryption]\n\
-         mode = \"encrypted\"\n\
-         {pin_lines}\
-         recipient_policy = \"pq-required\"\n\
-         recipients = [{recs}]\n",
-        root = blob_dir.display(),
-        recs = recs.join(", "),
-    )
+    encryption: EncryptionOptions,
+    identities: Option<&str>,
+) -> Result<MaintenanceOptions> {
+    Ok(MaintenanceOptions {
+        store_name: StoreName::parse_strict("local_enc")?,
+        store: EncryptedStoreOptions::Local(Box::new(LocalEncryptedOptions {
+            blob_dir: blob_dir.to_path_buf(),
+            encryption,
+            upload_cutoff_bytes: 1024 * 1024,
+        })),
+        identities: identities.map(SecretString::from),
+    })
 }
 
-fn s3_env(id_str: Option<&str>) -> impl Fn(&str) -> Option<String> + '_ {
-    move |v| match v {
-        "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some("AKIAUNIT".to_string()),
-        "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some("secretunit".to_string()),
-        "MYCTX_STORE_MYB2_IDENTITIES" => id_str.map(ToOwned::to_owned),
-        _ => None,
-    }
+async fn open_store(options: &MaintenanceOptions, identities: &str) -> Result<EncryptedStore> {
+    EncryptedStore::open(
+        options.store_name.clone(),
+        options.store.clone(),
+        &SecretString::from(identities),
+    )
+    .await
 }
 
 #[cfg(unix)]
@@ -133,7 +117,7 @@ struct TestLocalEncFixture {
     base: TestTempDir,
     enc_dir: PathBuf,
     store_name: StoreName,
-    pub1: String,
+    key1: AgeRecipient,
     id1_file: PathBuf,
     init: KeysInitOutcome,
 }
@@ -144,46 +128,26 @@ impl TestLocalEncFixture {
         let base = TestTempDir::new(label)?;
         let enc_dir = base.join("enc");
         let id1 = age::pq::Identity::generate();
-        let pub1 = id1.to_public().to_string();
+        let key1 = recipient(&id1)?;
         let id1_file = write_0600_key(base.path(), "id1.key", &id1)?;
         let parsed_id1 = ParsedIdentities::from_file(&id1_file, false)?;
-        let store_name = StoreName::parse_strict("local_enc")?;
-        let boot_toml = local_enc_toml("local_enc", &enc_dir, None, &[&pub1], None, None);
-        let boot = Config::from_toml_for_encrypted_keys_init_with_env(
-            &boot_toml,
-            &store_name,
-            |_| None,
-            no_fs_read,
-        )?;
+        let boot = new_local_store(&enc_dir, &key1)?;
         let init = run_keys_init_encrypted(&boot, Some(&parsed_id1), false).await?;
         Ok(Self {
             base,
             enc_dir,
-            store_name,
-            pub1,
+            store_name: boot.store_name,
+            key1,
             id1_file,
             init,
         })
     }
 
-    fn boot_toml(&self) -> String {
-        local_enc_toml("local_enc", &self.enc_dir, None, &[&self.pub1], None, None)
-    }
-
-    fn g1_toml(&self, recipients: &[&str]) -> String {
-        local_enc_toml(
-            "local_enc",
-            &self.enc_dir,
-            Some((
-                self.init.store_id,
-                1,
-                2,
-                &[(1, self.init.commitment.as_str())],
-            )),
-            recipients,
-            None,
-            None,
-        )
+    /// The store with generation 1, whose keys are encrypted for `recipients` from now on.
+    fn generation_1(&self, recipients: &[&AgeRecipient]) -> Result<MaintenanceOptions> {
+        let commitments = [&self.init.commitment];
+        let encryption = test_encryption_options(self.init.store_id, &commitments, recipients);
+        local_store(&self.enc_dir, encryption, None)
     }
 }
 
@@ -265,52 +229,42 @@ fn recover_blob_offline_refuses_existing_output_and_writes_0600_atomically() -> 
 async fn keys_rewrap_roundtrip_check_blocks_wrong_recipient_and_escape_hatch_allows() -> Result<()>
 {
     let mock = MockS3Server::start("rewrap-check-bucket").await?;
-    let store_name = StoreName::parse_strict("myb2")?;
-
     let id1 = age::pq::Identity::generate();
     let id_unrelated = age::pq::Identity::generate();
-    let pub1 = id1.to_public().to_string();
-    let pub_unrelated = id_unrelated.to_public().to_string();
     let id1_str = id1.to_string().expose_secret().to_string();
     let parsed_id1 = ParsedIdentities::parse(&id1_str, false)?;
 
-    let bootstrap_toml = s3_toml(&mock, "myb2", None, &[&pub1]);
-    let bootstrap = Config::from_toml_for_encrypted_keys_init_with_env(
-        &bootstrap_toml,
-        &store_name,
-        s3_env(None),
-        no_fs_read,
-    )?;
+    let bootstrap = new_s3_store(&mock, &recipient(&id1)?)?;
     let init = run_keys_init_encrypted(&bootstrap, Some(&parsed_id1), false).await?;
 
     // `keys init` refuses when store_id/generations already pinned unless `--force`
-    let already_pinned_toml = s3_toml(
-        &mock,
-        "myb2",
-        Some((init.store_id, 1, 2, &[(1, init.commitment.as_str())])),
-        &[&pub_unrelated],
-    );
-    let pinned_boot = Config::from_toml_for_encrypted_keys_init_with_env(
-        &already_pinned_toml,
-        &store_name,
-        s3_env(None),
-        no_fs_read,
-    )?;
+    let pinned_boot = KeySetupOptions {
+        has_pinned_keys: true,
+        ..bootstrap
+    };
+    mock.reset_request_count();
     assert!(
         run_keys_init_encrypted(&pinned_boot, Some(&parsed_id1), false)
             .await
             .is_err(),
         "keys init without --force must refuse when store_id/generations already set"
     );
+    assert_eq!(
+        mock.request_count(),
+        0,
+        "the pinned keys must be the reason, not gen-1.age that already exists in S3"
+    );
 
-    // `keys rewrap` to `pub_unrelated` while holding ONLY `id1`:
+    // `keys rewrap` to the key of `id_unrelated` while holding ONLY `id1`:
     // - default (`skip_roundtrip_check = false`) MUST FAIL BEFORE PUT (preserving gen-1.age intact!)
-    let cli_bundle = Config::from_toml_for_encrypted_cli_with_env(
-        &already_pinned_toml,
-        &store_name,
-        true,
-        s3_env(Some(&id1_str)),
-        no_fs_read,
+    let cli_bundle = s3_store(
+        &mock,
+        test_encryption_options(
+            init.store_id,
+            &[&init.commitment],
+            &[&recipient(&id_unrelated)?],
+        ),
+        Some(&id1_str),
     )?;
     let before_bytes = mock
         .get_raw_object("prod/keys/gen-1.age")
@@ -350,37 +304,22 @@ async fn keys_rewrap_roundtrip_check_blocks_wrong_recipient_and_escape_hatch_all
 async fn keys_rotate_gen_init_honors_min_next_gen_and_rejects_noncanonical_key_names() -> Result<()>
 {
     let mock = MockS3Server::start("rotate-init-bucket").await?;
-    let store_name = StoreName::parse_strict("myb2")?;
 
     let id1 = age::pq::Identity::generate();
-    let pub1 = id1.to_public().to_string();
+    let key1 = recipient(&id1)?;
     let parsed_id1 = ParsedIdentities::parse(id1.to_string().expose_secret(), false)?;
 
-    let boot_toml = s3_toml(&mock, "myb2", None, &[&pub1]);
-    let boot = Config::from_toml_for_encrypted_keys_init_with_env(
-        &boot_toml,
-        &store_name,
-        s3_env(None),
-        no_fs_read,
-    )?;
+    let boot = new_s3_store(&mock, &key1)?;
     let init = run_keys_init_encrypted(&boot, Some(&parsed_id1), false).await?;
 
     // Put a higher retired key `gen-4.age` in S3 AND set `min_next_gen = 3` in config ->
     // next_id MUST be max(3, 4 + 1) = 5, new min_next_gen = 6!
     mock.put_raw_object("prod/keys/gen-4.age", b"retired-placeholder".to_vec());
-    let strict_toml = s3_toml(
-        &mock,
-        "myb2",
-        Some((init.store_id, 1, 3, &[(1, init.commitment.as_str())])),
-        &[&pub1],
-    );
-    let bundle = Config::from_toml_for_encrypted_cli_with_env(
-        &strict_toml,
-        &store_name,
-        false,
-        s3_env(None),
-        no_fs_read,
-    )?;
+    let encryption = EncryptionOptions {
+        min_next_gen: 3,
+        ..test_encryption_options(init.store_id, &[&init.commitment], &[&key1])
+    };
+    let bundle = s3_store(&mock, encryption, None)?;
     let out = run_keys_rotate_gen_init_encrypted(&bundle, Some(&parsed_id1)).await?;
     assert_eq!(out.gen_id, 5);
     assert_eq!(out.min_next_gen, 6);
@@ -406,14 +345,7 @@ async fn local_keys_rotate_gen_init_fails_closed_on_non_regular_canonical_key_en
 
     let fx = TestLocalEncFixture::init_new("lc-rotate-local-nonreg").await?;
     let parsed_id1 = ParsedIdentities::from_file(&fx.id1_file, false)?;
-    let strict_toml = fx.g1_toml(&[&fx.pub1]);
-    let bundle = Config::from_toml_for_encrypted_cli_with_env(
-        &strict_toml,
-        &fx.store_name,
-        false,
-        |_| None,
-        no_fs_read,
-    )?;
+    let bundle = fx.generation_1(&[&fx.key1])?;
 
     // 1. Directory named `gen-9.age` inside `keys/` MUST fail rotation closed (never skipped).
     let dir_entry = fx.enc_dir.join("keys/gen-9.age");
@@ -460,36 +392,21 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
     let dir = TestTempDir::new("lc-recover-s3-unit")?;
 
     let mock = MockS3Server::start("recover-s3-unit").await?;
-    let store_name = StoreName::parse_strict("myb2")?;
     let id1 = age::pq::Identity::generate();
-    let pub1 = id1.to_public().to_string();
+    let key1 = recipient(&id1)?;
     let id1_str = id1.to_string().expose_secret().to_string();
     let parsed_id1 = ParsedIdentities::parse(&id1_str, false)?;
 
-    let boot_toml = s3_toml(&mock, "myb2", None, &[&pub1]);
-    let boot = Config::from_toml_for_encrypted_keys_init_with_env(
-        &boot_toml,
-        &store_name,
-        s3_env(None),
-        no_fs_read,
-    )?;
+    let boot = new_s3_store(&mock, &key1)?;
     let init = run_keys_init_encrypted(&boot, Some(&parsed_id1), false).await?;
 
-    let strict_toml = s3_toml(
+    let bundle = s3_store(
         &mock,
-        "myb2",
-        Some((init.store_id, 1, 2, &[(1, init.commitment.as_str())])),
-        &[&pub1],
-    );
-    let bundle = Config::from_toml_for_encrypted_cli_with_env(
-        &strict_toml,
-        &store_name,
-        true,
-        s3_env(Some(&id1_str)),
-        no_fs_read,
+        test_encryption_options(init.store_id, &[&init.commitment], &[&key1]),
+        Some(&id1_str),
     )?;
 
-    let store = open_encrypted_store_from_cli_bundle(&bundle, &SecretString::from(id1_str)).await?;
+    let store = open_store(&bundle, &id1_str).await?;
     let payload = b"direct S3 streaming recovery unit payload 0123456789abcdef".to_vec();
     let put = store
         .put(Box::pin(std::io::Cursor::new(payload.clone())), 1024 * 1024)
@@ -542,13 +459,7 @@ async fn recover_blob_from_s3_streams_verifies_0600_and_refuses_clobber() -> Res
 async fn local_encrypted_keys_init_interrupted_recovery_and_inspect() -> Result<()> {
     let fx = TestLocalEncFixture::init_new("lc-local-init-rec").await?;
     let parsed_id1 = ParsedIdentities::from_file(&fx.id1_file, false)?;
-    let boot_toml = fx.boot_toml();
-    let boot = Config::from_toml_for_encrypted_keys_init_with_env(
-        &boot_toml,
-        &fx.store_name,
-        |_| None,
-        no_fs_read,
-    )?;
+    let boot = new_local_store(&fx.enc_dir, &fx.key1)?;
 
     // 1. Clean `keys init` on LocalEncrypted creates gen-1.age + .myctx-store
     assert_eq!(fx.init.gen_id, 1);
@@ -565,13 +476,7 @@ async fn local_encrypted_keys_init_interrupted_recovery_and_inspect() -> Result<
     );
 
     // 3. `keys inspect` is strictly read-only and matches `init` store_id & commitment
-    let inspect_boot = Config::from_toml_for_encrypted_inspect_with_env(
-        &boot_toml,
-        &fx.store_name,
-        |_| None,
-        no_fs_read,
-    )?;
-    let inspected = run_keys_inspect(&inspect_boot, 1, &fx.id1_file).await?;
+    let inspected = run_keys_inspect(&boot, 1, &fx.id1_file).await?;
     assert_eq!(inspected.store_id, fx.init.store_id);
     assert_eq!(inspected.commitment, fx.init.commitment);
     assert!(inspected.marker_present);
@@ -590,14 +495,14 @@ async fn local_encrypted_keys_init_interrupted_recovery_and_inspect() -> Result<
     );
 
     // `keys init --recover-existing --identity` restores missing .myctx-store
-    let recovered = run_keys_init_recover_existing(&inspect_boot, &fx.id1_file).await?;
+    let recovered = run_keys_init_recover_existing(&boot, &fx.id1_file).await?;
     assert!(recovered.marker_created);
     assert_eq!(recovered.store_id, fx.init.store_id);
     assert_eq!(recovered.commitment, fx.init.commitment);
     assert!(fx.enc_dir.join(".myctx-store").is_file());
 
     // Re-running `--recover-existing` on already-complete root succeeds with marker_created=false
-    let recovered_again = run_keys_init_recover_existing(&inspect_boot, &fx.id1_file).await?;
+    let recovered_again = run_keys_init_recover_existing(&boot, &fx.id1_file).await?;
     assert!(!recovered_again.marker_created);
     assert_eq!(recovered_again.store_id, fx.init.store_id);
     assert_eq!(recovered_again.commitment, fx.init.commitment);
@@ -612,21 +517,14 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
     let fx = TestLocalEncFixture::init_new("lc-local-rewrap").await?;
     let id2 = age::pq::Identity::generate();
     let id_unrelated = age::pq::Identity::generate();
-    let pub2 = id2.to_public().to_string();
+    let key2 = recipient(&id2)?;
     let id2_file = write_0600_key(fx.base.path(), "id2.key", &id2)?;
     let id_unrel_file = write_0600_key(fx.base.path(), "id_unrelated.key", &id_unrelated)?;
     let parsed_id1 = ParsedIdentities::from_file(&fx.id1_file, false)?;
     let parsed_id2 = ParsedIdentities::from_file(&id2_file, false)?;
 
     // Mint gen 2 via `rotate-gen --init-only`
-    let g1_toml = fx.g1_toml(&[&fx.pub1]);
-    let g1_bundle = Config::from_toml_for_encrypted_cli_with_env(
-        &g1_toml,
-        &fx.store_name,
-        false,
-        |_| None,
-        no_fs_read,
-    )?;
+    let g1_bundle = fx.generation_1(&[&fx.key1])?;
     let g2 = run_keys_rotate_gen_init_encrypted(&g1_bundle, Some(&parsed_id1)).await?;
     assert_eq!(g2.gen_id, 2);
     assert_eq!(g2.min_next_gen, 3);
@@ -644,33 +542,19 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
     );
     fs::remove_file(&bad_key)?;
 
-    // Staged Step 1 rewrap: recipients = [pub1, pub2].
-    let staged_toml = local_enc_toml(
-        "local_enc",
-        &fx.enc_dir,
-        Some((
-            fx.init.store_id,
-            2,
-            3,
-            &[
-                (1, fx.init.commitment.as_str()),
-                (2, g2.commitment.as_str()),
-            ],
-        )),
-        &[&fx.pub1, &pub2],
-        None,
-        None,
-    );
-    let staged_bundle = Config::from_toml_for_encrypted_cli_with_env(
-        &staged_toml,
-        &fx.store_name,
-        false,
-        |_| None,
-        no_fs_read,
-    )?;
+    // Staged Step 1 rewrap: recipients = [key1, key2].
+    let staged = |recipients: &[&AgeRecipient]| {
+        let commitments = [&fx.init.commitment, &g2.commitment];
+        let encryption = EncryptionOptions {
+            active_gen: 2,
+            ..test_encryption_options(fx.init.store_id, &commitments, recipients)
+        };
+        local_store(&fx.enc_dir, encryption, None)
+    };
+    let staged_bundle = staged(&[&fx.key1, &key2])?;
 
     // Passing `--verify-identity` pointing to `id_unrelated` MUST FAIL before modifying disk,
-    // even though `--identity` (`id1`) CAN decrypt `[pub1, pub2]`!
+    // even though `--identity` (`id1`) CAN decrypt `[key1, key2]`!
     let g1_before = fs::read(fx.enc_dir.join("keys/gen-1.age"))?;
     assert!(
         run_keys_rewrap_encrypted(
@@ -701,15 +585,8 @@ async fn local_encrypted_keys_rewrap_verify_identity_and_rotate_gen_init() -> Re
     .await?;
     assert_eq!(out_step1.rewrapped.len(), 2);
 
-    // Staged Step 2 rewrap: drop `pub1`, keep ONLY `pub2`, decrypt with `id1`, verify with `id2`
-    let step2_toml = staged_toml.replace(&format!("\"{}\", ", fx.pub1), "");
-    let step2_bundle = Config::from_toml_for_encrypted_cli_with_env(
-        &step2_toml,
-        &fx.store_name,
-        false,
-        |_| None,
-        no_fs_read,
-    )?;
+    // Staged Step 2 rewrap: drop `key1`, keep ONLY `key2`, decrypt with `id1`, verify with `id2`
+    let step2_bundle = staged(&[&key2])?;
     let out_step2 = run_keys_rewrap_encrypted(
         &step2_bundle,
         None,
@@ -746,58 +623,34 @@ async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<(
     let base = TestTempDir::new("lc-local-rec-qual")?;
     let enc_dir = base.join("enc");
     let id1 = age::pq::Identity::generate();
-    let pub1 = id1.to_public().to_string();
+    let key1 = recipient(&id1)?;
     let id1_str = id1.to_string().expose_secret().to_string();
     let parsed_id1 = ParsedIdentities::parse(&id1_str, false)?;
-    let store_name = StoreName::parse_strict("local_enc")?;
-    let boot_toml = local_enc_toml("local_enc", &enc_dir, None, &[&pub1], None, None);
 
     // Pre-init `local-qualify` passes without DB, OAuth, or age identities
-    let qual_cfg = Config::from_toml_for_local_qualify(&boot_toml, &store_name)?;
-    assert!(qual_cfg.is_encrypted);
-    let pre_report = run_local_filesystem_qualification(&qual_cfg.blob_dir, qual_cfg.is_encrypted)?;
+    let pre_report = run_local_filesystem_qualification(&enc_dir, true)?;
     assert!(
         pre_report.passed,
         "pre-init local-qualify failed: {pre_report:?}"
     );
 
-    let boot = Config::from_toml_for_encrypted_keys_init_with_env(
-        &boot_toml,
-        &store_name,
-        |_| None,
-        no_fs_read,
-    )?;
+    let boot = new_local_store(&enc_dir, &key1)?;
     let init = run_keys_init_encrypted(&boot, Some(&parsed_id1), false).await?;
 
     // Post-init `local-qualify` also passes (and probes both `blobs/` and `keys/`)
-    let post_report =
-        run_local_filesystem_qualification(&qual_cfg.blob_dir, qual_cfg.is_encrypted)?;
+    let post_report = run_local_filesystem_qualification(&enc_dir, true)?;
     assert!(
         post_report.passed,
         "post-init local-qualify failed: {post_report:?}"
     );
 
-    let strict_toml = local_enc_toml(
-        "local_enc",
+    let cli_bundle = local_store(
         &enc_dir,
-        Some((init.store_id, 1, 2, &[(1, init.commitment.as_str())])),
-        &[&pub1],
-        None,
-        None,
-    );
-    let cli_bundle = Config::from_toml_for_encrypted_cli_with_env(
-        &strict_toml,
-        &store_name,
-        true,
-        |v| match v {
-            "MYCTX_STORE_LOCAL_ENC_IDENTITIES" => Some(id1_str.clone()),
-            _ => None,
-        },
-        no_fs_read,
+        test_encryption_options(init.store_id, &[&init.commitment], &[&key1]),
+        Some(&id1_str),
     )?;
 
-    let store =
-        open_encrypted_store_from_cli_bundle(&cli_bundle, &SecretString::from(id1_str)).await?;
+    let store = open_store(&cli_bundle, &id1_str).await?;
     let payload = b"local encrypted direct recover-blob --store payload 0123456789".to_vec();
     let put = store
         .put(Box::pin(std::io::Cursor::new(payload.clone())), 1024 * 1024)
@@ -842,41 +695,13 @@ async fn local_encrypted_recover_blob_from_store_and_local_qualify() -> Result<(
 
 #[cfg(unix)]
 #[tokio::test]
-async fn keys_rewrap_with_identity_override_ignores_missing_env_identity_file() -> Result<()> {
+async fn keys_rewrap_with_identity_override_needs_no_configured_identities() -> Result<()> {
     let fx = TestLocalEncFixture::init_new("lc-rewrap-override").await?;
     let new_server_id = age::pq::Identity::generate();
-    let new_server_pub = new_server_id.to_public().to_string();
     let new_server_path = write_0600_key(fx.base.path(), "new-server.key", &new_server_id)?;
 
-    let rewrap_toml = fx.g1_toml(&[&fx.pub1, &new_server_pub]);
-    let missing_path = fx.base.join("lost-server.key").display().to_string();
-    let lookup = |k: &str| match k {
-        "MYCTX_BLOBS_IDENTITIES_FILE" => Some(missing_path.clone()),
-        _ => None,
-    };
-
-    // Without skipping env identities, missing MYCTX_BLOBS_IDENTITIES_FILE fails.
-    assert!(
-        Config::from_toml_for_encrypted_cli_with_env(
-            &rewrap_toml,
-            &fx.store_name,
-            true,
-            lookup,
-            |p| fs::read_to_string(p),
-        )
-        .is_err(),
-        "loading env identities must fail when MYCTX_BLOBS_IDENTITIES_FILE is missing"
-    );
-
-    // When `--identity` is passed, `load_identities = false` skips the broken env path
-    // and lost-key recovery rewrap succeeds cleanly!
-    let bundle = Config::from_toml_for_encrypted_cli_with_env(
-        &rewrap_toml,
-        &fx.store_name,
-        false,
-        lookup,
-        |p| fs::read_to_string(p),
-    )?;
+    // `--identity` is enough, so the lost key of the server is not needed.
+    let bundle = fx.generation_1(&[&fx.key1, &recipient(&new_server_id)?])?;
     assert!(bundle.identities.is_none());
     let outcome = run_keys_rewrap_encrypted(
         &bundle,
@@ -904,43 +729,19 @@ async fn keys_init_and_recover_existing_reject_stage2_symlink_dirfd_overlaps() -
 
     let symlink_to_cas = base.join("alias_to_cas");
     let id1 = age::pq::Identity::generate();
-    let pub1 = id1.to_public().to_string();
+    let key1 = recipient(&id1)?;
     let id1_path = write_0600_key(base.path(), "id1.key", &id1)?;
-    let enc_name = StoreName::parse_strict("local_enc")?;
+    let beside = |blob_dir: &Path, local: &Path| -> Result<KeySetupOptions> {
+        let mut options = new_local_store(blob_dir, &key1)?;
+        let local = (StoreName::parse_strict("local")?, local.to_path_buf());
+        options.local_roots.push(local);
+        Ok(options)
+    };
 
-    // 1. `keys init` with a symlink root aliasing existing `local` store fails closed in
-    //    Stage 2 even if the symlink appears after Stage 1 TOML validation.
-    let alias_root_toml = local_enc_toml(
-        "local_enc",
-        &symlink_to_cas,
-        None,
-        &[&pub1],
-        Some(&cas_dir),
-        Some("local"),
-    );
-    let boot1 = Config::from_toml_for_encrypted_keys_init_with_env(
-        &alias_root_toml,
-        &enc_name,
-        |_| None,
-        no_fs_read,
-    )?;
-    // 2. Also parse the nested-under-alias config before creating the symlink so Stage 1 sees
-    //    distinct lexical paths while Stage 2 inspects real `(st_dev, st_ino)`.
-    let nested_under_alias = symlink_to_cas.join("nested_enc");
-    let nested_toml = local_enc_toml(
-        "local_enc",
-        &nested_under_alias,
-        None,
-        &[&pub1],
-        Some(&cas_dir),
-        Some("local"),
-    );
-    let boot2 = Config::from_toml_for_encrypted_keys_init_with_env(
-        &nested_toml,
-        &enc_name,
-        |_| None,
-        no_fs_read,
-    )?;
+    // 1. `keys init` with a symlink root aliasing the existing `local` store, and
+    // 2. nested under that alias. The settings look distinct, only the opened folders do not.
+    let boot1 = beside(&symlink_to_cas, &cas_dir)?;
+    let boot2 = beside(&symlink_to_cas.join("nested_enc"), &cas_dir)?;
 
     std::os::unix::fs::symlink(&cas_dir, &symlink_to_cas)?;
 
@@ -965,29 +766,10 @@ async fn keys_init_and_recover_existing_reject_stage2_symlink_dirfd_overlaps() -
     //    via symlinked parent (created after Stage 1 config load).
     let real_enc = base.join("real_enc");
     let parent_alias = base.join("parent_alias");
-    let init_solo_toml = local_enc_toml("local_enc", &real_enc, None, &[&pub1], None, None);
-    let solo_boot = Config::from_toml_for_encrypted_keys_init_with_env(
-        &init_solo_toml,
-        &enc_name,
-        |_| None,
-        no_fs_read,
-    )?;
+    let solo_boot = new_local_store(&real_enc, &key1)?;
     let _ = run_keys_init_encrypted(&solo_boot, None, false).await?;
 
-    let recover_overlap_toml = local_enc_toml(
-        "local_enc",
-        &parent_alias.join("real_enc"),
-        None,
-        &[&pub1],
-        Some(&real_enc),
-        Some("local"),
-    );
-    let recover_boot = Config::from_toml_for_encrypted_inspect_with_env(
-        &recover_overlap_toml,
-        &enc_name,
-        |_| None,
-        no_fs_read,
-    )?;
+    let recover_boot = beside(&parent_alias.join("real_enc"), &real_enc)?;
     std::os::unix::fs::symlink(base.path(), &parent_alias)?;
     assert!(
         run_keys_init_recover_existing(&recover_boot, &id1_path)
@@ -998,20 +780,7 @@ async fn keys_init_and_recover_existing_reject_stage2_symlink_dirfd_overlaps() -
 
     // 4. Disjoint newly-created target succeeds with sibling `local` store configured.
     let disjoint_new = base.join("disjoint_new");
-    let disjoint_toml = local_enc_toml(
-        "local_enc",
-        &disjoint_new,
-        None,
-        &[&pub1],
-        Some(&cas_dir),
-        Some("local"),
-    );
-    let disjoint_boot = Config::from_toml_for_encrypted_keys_init_with_env(
-        &disjoint_toml,
-        &enc_name,
-        |_| None,
-        no_fs_read,
-    )?;
+    let disjoint_boot = beside(&disjoint_new, &cas_dir)?;
     let init_ok = run_keys_init_encrypted(&disjoint_boot, None, false).await?;
     assert!(disjoint_new.join(".myctx-store").exists());
     let recover_ok = run_keys_init_recover_existing(&disjoint_boot, &id1_path).await?;
@@ -1024,51 +793,17 @@ async fn keys_init_and_recover_existing_reject_stage2_symlink_dirfd_overlaps() -
 async fn auto_fallback_on_501_supports_b2_lifecycle_with_head_guards() -> Result<()> {
     let mock = crate::mock_s3::MockS3Server::start("b2-cli-test").await?;
     mock.set_reject_conditional_put(true);
-    let store_name = StoreName::try_new("myb2")?;
 
     let id1 = age::pq::Identity::generate();
-    let pub1 = id1.to_public().to_string();
     let id1_str = id1.to_string().expose_secret().to_string();
     let parsed_id1 = ParsedIdentities::parse(&id1_str, false)?;
 
     let id2 = age::pq::Identity::generate();
-    let pub2 = id2.to_public().to_string();
     let id2_str = id2.to_string().expose_secret().to_string();
     let both_ids = ParsedIdentities::parse(&format!("{id1_str}\n{id2_str}"), false)?;
 
     // 1. Zero-config: keys init automatically falls back on 501 and refuses duplicate overwrite.
-    let boot_toml = format!(
-        r#"
-[files]
-default_store = "myb2"
-
-[files.stores.myb2]
-type = "s3"
-endpoint = "{ep}"
-region = "us-east-005"
-bucket = "{bkt}"
-prefix = "prod"
-path_style = true
-allow_insecure_http = true
-
-[files.stores.myb2.encryption]
-mode = "encrypted"
-recipient_policy = "pq-required"
-recipients = ["{pub1}"]
-"#,
-        ep = mock.endpoint(),
-        bkt = mock.bucket(),
-    );
-    let boot = Config::from_toml_for_encrypted_keys_init_with_env(
-        &boot_toml,
-        &store_name,
-        |v| match v {
-            "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some("AKIAUNIT".to_string()),
-            "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some("secretunit".to_string()),
-            _ => None,
-        },
-        |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
-    )?;
+    let boot = new_s3_store(&mock, &recipient(&id1)?)?;
     let init = run_keys_init_encrypted(&boot, Some(&parsed_id1), false).await?;
     assert_eq!(init.gen_id, 1);
 
@@ -1079,46 +814,9 @@ recipients = ["{pub1}"]
     assert!(format!("{dup_err:#}").contains("already exists"));
 
     // 2. keys rewrap automatically falls back on 501 and rotates recipients cleanly.
-    let strict_toml = format!(
-        r#"
-[files]
-default_store = "myb2"
-
-[files.stores.myb2]
-type = "s3"
-endpoint = "{ep}"
-region = "us-east-005"
-bucket = "{bkt}"
-prefix = "prod"
-path_style = true
-allow_insecure_http = true
-
-[files.stores.myb2.encryption]
-mode = "encrypted"
-store_id = "{sid}"
-recipient_policy = "pq-required"
-active_gen = 1
-min_next_gen = 2
-generations = [{{ id = 1, commitment = "{commit}" }}]
-recipients = ["{pub2}"]
-"#,
-        ep = mock.endpoint(),
-        bkt = mock.bucket(),
-        sid = init.store_id,
-        commit = init.commitment,
-    );
-    let bundle = Config::from_toml_for_encrypted_cli_with_env(
-        &strict_toml,
-        &store_name,
-        true,
-        |v| match v {
-            "MYCTX_STORE_MYB2_ACCESS_KEY_ID" => Some("AKIAUNIT".to_string()),
-            "MYCTX_STORE_MYB2_SECRET_ACCESS_KEY" => Some("secretunit".to_string()),
-            "MYCTX_STORE_MYB2_IDENTITIES" => Some(format!("{id1_str}\n{id2_str}")),
-            _ => None,
-        },
-        |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
-    )?;
+    let encryption =
+        test_encryption_options(init.store_id, &[&init.commitment], &[&recipient(&id2)?]);
+    let bundle = s3_store(&mock, encryption, Some(&format!("{id1_str}\n{id2_str}")))?;
     let rewrap =
         run_keys_rewrap_encrypted_with_parsed_identities(&bundle, None, both_ids, None, false)
             .await?;
@@ -1131,11 +829,11 @@ recipients = ["{pub2}"]
     assert_eq!(rot.gen_id, 2);
     assert_eq!(rot.min_next_gen, 3);
 
-    let EncryptedStoreCliTarget::S3 { store, credentials } = &bundle.target else {
+    let EncryptedStoreOptions::S3 { store, credentials } = &bundle.store else {
         anyhow::bail!("expected S3 store target");
     };
-    let client = S3Client::new(store, credentials)?;
-    let backend = S3KeyEnvelopeBackend::new(client, (**store).clone());
+    let client = S3Client::new(&store.connection, credentials)?;
+    let backend = S3KeyEnvelopeBackend::new(client, store.connection.clone());
     assert!(
         backend
             .create_envelope_exclusive(rot.gen_id, b"overwrite")

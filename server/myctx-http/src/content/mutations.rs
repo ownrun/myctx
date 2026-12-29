@@ -4,8 +4,8 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
+use axum::handler::Handler as _;
 use axum::http::StatusCode;
-use axum::routing::{post, put};
 use myctx_oauth::WebSessionUser;
 use myctx_store::documents::archive::{bulk_archive_documents, set_document_archived};
 use myctx_store::documents::links::{delete_document_link, upsert_document_link};
@@ -13,6 +13,7 @@ use myctx_store::files::restore_version;
 use myctx_store::set_sensitive;
 use myctx_types::{AuditReason, MAX_BULK_ARCHIVE_IDS, RecordUuid};
 use myctx_wire::content::DocumentLinkDirection;
+use myctx_wire::endpoints;
 
 use super::document::reload_first;
 use super::dto::{
@@ -24,6 +25,7 @@ use super::dto::{
 use crate::ConsoleState;
 use crate::files::views::cannot_see_view;
 use crate::http::ConsoleRouter;
+use crate::http::EndpointRouter as _;
 use crate::http::{
     ApiErr, ApiResult, api_json, bad_request, many_ids, parse_document_id, parse_json,
 };
@@ -31,30 +33,22 @@ use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
-        .route(
-            "/api/content/records/{id}/versions/{version}/restore",
-            post(restore_record_version),
+        .on(endpoints::RESTORE_VERSION, restore_record_version)
+        .on(
+            endpoints::SET_SENSITIVE,
+            put_record_sensitive.layer(many_ids()),
         )
-        .route(
-            "/api/content/records/{id}/sensitive",
-            put(put_record_sensitive).layer(many_ids()),
+        .on(endpoints::ARCHIVE_RECORDS, post_api_content_bulk_archive)
+        .on(
+            endpoints::ARCHIVE_RECORD,
+            post_api_content_document_archive.layer(many_ids()),
         )
-        .route(
-            "/api/content/records/bulk-archive",
-            post(post_api_content_bulk_archive),
+        .on(
+            endpoints::RESTORE_RECORD,
+            post_api_content_document_restore.layer(many_ids()),
         )
-        .route(
-            "/api/content/records/{id}/archive",
-            post(post_api_content_document_archive).layer(many_ids()),
-        )
-        .route(
-            "/api/content/records/{id}/restore",
-            post(post_api_content_document_restore).layer(many_ids()),
-        )
-        .route(
-            "/api/content/records/{id}/links",
-            post(post_api_content_document_link).delete(delete_api_content_document_link),
-        )
+        .on(endpoints::LINK_RECORD, post_api_content_document_link)
+        .on(endpoints::UNLINK_RECORD, delete_api_content_document_link)
 }
 
 pub(super) fn parse_version(raw: &str) -> Result<i32, ApiErr> {

@@ -21,6 +21,7 @@ use myctx_wire::auth::{
     LinkIdentityPayload, LoginQuery, LogoutResponse, MeResponse, UploadCapabilitiesView,
     UserIdentityView, WebSessionView,
 };
+use myctx_wire::endpoints;
 
 use super::sources::{SourceDefaultsView, invalidate_feed_cache, load_source_views};
 use crate::ConsoleState;
@@ -28,21 +29,22 @@ use crate::cookies::AuthCookie;
 use crate::files::headers::verify_same_origin;
 use crate::http::ApiResult;
 use crate::http::ConsoleRouter;
+use crate::http::EndpointRouter as _;
 use crate::http::{api_error, api_json, api_reauth_error, redirect_found, redirect_with_err};
 use crate::session::{Session, submitted_csrf_header, verify_csrf};
 
 pub fn router() -> ConsoleRouter {
     ConsoleRouter::new()
-        .route("/api/auth", get(get_api_auth))
+        .on(endpoints::GET_AUTH, get_api_auth)
         .merge(admin::router())
 }
 
 pub fn public_routes() -> ConsoleRouter {
     ConsoleRouter::new()
         .route("/login", get(get_console_login))
-        .route("/api/auth/providers", get(get_api_auth_providers))
-        .route("/api/me", get(get_api_me))
-        .route("/api/auth/logout", post(post_api_logout))
+        .on(endpoints::LIST_AUTH_PROVIDERS, get_api_auth_providers)
+        .on(endpoints::GET_ME, get_api_me)
+        .on(endpoints::LOG_OUT, post_api_logout)
         .route("/api/logout", post(post_api_logout))
         .route(
             "/api/auth/sessions/revoke-all",

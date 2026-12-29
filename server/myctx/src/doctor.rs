@@ -16,6 +16,7 @@ use myctx_core::db::DbPools;
 use myctx_http::oauth::oauth_options;
 use myctx_keyfiles::ParsedIdentities;
 use myctx_oauth::probe_oidc_provider_discovery_and_jwks;
+use myctx_options::stores;
 use myctx_types::StoreName;
 use secrecy::ExposeSecret as _;
 
@@ -462,7 +463,8 @@ async fn check_local_encrypted_store(
     store_cfg: &LocalEncryptedConfig,
 ) -> Result<String> {
     let root = &store_cfg.blob_dir;
-    let dirs = LocalEncryptedDirs::open(store_name, store_cfg)?;
+    let dirs =
+        LocalEncryptedDirs::open(store_name, root, store_cfg.encryption.require_store_id()?)?;
     let mut warnings = Vec::new();
     let marker = &dirs.marker;
     if &marker.initial_store_name != store_name {
@@ -497,9 +499,10 @@ async fn check_s3_store(
         .with_context(|| format!("missing S3 credentials for store {store_name:?}"))?;
     verify_s3_credentials_file_modes(store_name, creds)?;
 
-    let client = S3Client::new(store_cfg, creds)
+    let connection = stores::s3_connection(store_cfg);
+    let client = S3Client::new(&connection, &stores::s3_credentials(creds))
         .with_context(|| format!("failed initializing S3 client for store {store_name:?}"))?;
-    let backend = S3KeyEnvelopeBackend::new(client, store_cfg.clone());
+    let backend = S3KeyEnvelopeBackend::new(client, connection);
     let mut warnings = Vec::new();
     verify_encrypted_store_keys(
         config,
@@ -1036,7 +1039,7 @@ enabled = {enabled}
         let env_ct = encrypt_gen_kek_envelope(
             &env,
             std::slice::from_ref(&rec),
-            RecipientPolicy::PqRequired,
+            myctx_blobs::RecipientPolicy::PqRequired,
         )?;
         let _marker =
             init_local_encrypted_store(&enc_dir, &init_name, store_id, &env_ct, &[]).await?;
